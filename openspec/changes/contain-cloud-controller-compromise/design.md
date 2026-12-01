@@ -78,7 +78,7 @@ A cell verifies with the proof key and falls back to the upload key when the pro
 A cell trusts four values:
 - the gateway's request-verifying key, which the cell reads from both `EXOMEM_CLOUD_PROOF_PUBLIC_KEY` and `EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY`, and the proof key wins when both are set (D1);
 - Substrate's grant-verifying key;
-- the object-store endpoint and bucket;
+- the object-store endpoints and buckets: the staging store for exports and imports, and the backup store for backups and restores;
 - the escrow recipient.
 
 Today `cellctl` renders such values into the cell environment, so a compromised `cellctl` could swap a verifying key for its own and then sign proofs or grants itself.
@@ -134,9 +134,11 @@ The subcommands:
 - `cell-backup-migrate`, which runs once per existing cell (D5)
 
 **Backup and restore move off shell strings.**
-- `exomem cell-backup` runs the vault check, `restic init` if needed, `restic backup`, the snapshot-ID capture, `forget`/`prune` and the termination message. Every step that the joined shell string runs today moves inside the subcommand.
-- `exomem cell-restore` takes the snapshot ID and validates it.
+- `exomem cell-backup --retention <token> --captured-at <hold start>` runs the vault check, `restic init` if needed, `restic backup`, the snapshot-ID capture, `forget`/`prune`, the media steps and the termination message. Every step that the joined shell string runs today moves inside the subcommand. `--captured-at` only labels a census or storage record that the Job could not read; it never reaches restic.
+- The cell owns what a backup covers: the backed-up paths, the excludes and the restic flags of each retention. `cellctl` picks only the retention token from a closed set: `daily` for the nightly backup, `hourly` for an hourly hold's pruning run, and `none` for every backup that does not prune (an hourly run outside its prune, a pre-upgrade backup and a move's backup). So no argument can widen or empty a backup, or shorten retention.
+- `exomem cell-restore --snapshot <ID>` restores exactly the backed-up paths from restic. `exomem cell-restore --from-clone` replaces them from the read-only clone at `/snapshot`, as the clone restore's shell string does today. Both forms accept `--grant=<token>` and `--operation-id <ID>` from their first release and check only their shape, so a later release can pass them to an image of this release.
 - The restic binary stays in the image. The subcommands run it with argument vectors, never through a shell.
+- **Older images.** A backup or restore can run on an image older than the subcommands: for example a pre-upgrade backup on a cell without volume snapshots and a rollback restore, which run on the image the cell upgrades from, and every Job of a cell that the rollout has not reached yet. So until task 4.2, the Job runs the subcommand when the image has its module, and today's shell string otherwise.
 
 The policy also pins the remaining arguments where they carry trust. `cell-backup` takes no destination argument (D4).
 
@@ -155,7 +157,7 @@ Why pin the environment names? An unpinned environment could set `PYTHONPATH`, `
 - for a restore, the snapshot ID;
 - `iat`, `exp` and `jti`.
 
-`cellctl` relays the grant from the request row to the Job, as an argument. For exports and imports the relay is in place. Substrate writes the grant to the nullable column `operation_grant` of `exomem_cloud_exports` at creation and of `exomem_cloud_imports` when the upload completes. `cellctl`'s role can read the column and cannot write it. When the column is non-NULL, `cellctl` passes `--grant=<token>` to the export Job (including its `--verify` form) and to the `import` phase of the import Job. The token is one argument that the Job's `exec "$@"` receives as a positional, never part of the `sh -c` string. `cellctl` checks only that the token is printable ASCII within the cell's length limit, and it never logs the token. Restore grants wait for a Substrate restore request flow and for `cell-restore` (task 4.1).
+`cellctl` relays the grant from the request row to the Job, as an argument. For exports and imports the relay is in place. Substrate writes the grant to the nullable column `operation_grant` of `exomem_cloud_exports` at creation and of `exomem_cloud_imports` when the upload completes. `cellctl`'s role can read the column and cannot write it. When the column is non-NULL, `cellctl` passes `--grant=<token>` to the export Job (including its `--verify` form) and to the `import` phase of the import Job. The token is one argument that the Job's `exec "$@"` receives as a positional, never part of the `sh -c` string. `cellctl` checks only that the token is printable ASCII within the cell's length limit, and it never logs the token. Restore grants wait for a Substrate restore request flow and the authorization decision of task 3.5.
 
 **The cell checks before it moves data.**
 1. It verifies the grant against the pinned grant key (D2).
@@ -175,9 +177,9 @@ The fix in both cases:
 - **Export verification.** The verify Job cannot read an archive encrypted to the browser's key. So the export Job checks the plaintext archive with the canonical reader as it streams, before encryption. The verify Job then checks the uploaded ciphertext's size and SHA-256 against what the cell reported.
 - **Imports.** The serving cell publishes its import recipient on a route that the gateway calls with a signed proof (D1). `cellctl` cannot reach that port, so the path excludes it. Substrate puts the recipient into the signed import grant, and the cell checks that the grant's recipient is its own before it decrypts.
 
-**Backups need no grant.** The cell derives its repository from its own cell ID, its repository generation and the pinned endpoint and bucket: `cells/<cell_id>/repo-<generation>`. It keeps the generation on its volume and raises it only on a migration or on leaving the lock. `cell-backup` takes no destination.
+**Backups need no grant.** The cell derives its repository from its own cell ID, its repository generation and the pinned endpoint and bucket: `cells/<cell_id>/repo-<generation>`. It keeps the generation on its volume and raises it only on a migration or on leaving the lock. `cell-backup` takes no destination. Until task 6.1 adds the generation, the cell checks the repository that `cellctl` passes against `cells/<cell_id>` in the backup store, in report mode (task 4.1). Task 5.1's query sets aside only the expected legacy-destination mismatch for known stored-key cells, by cell ID, until D5 moves them. It keeps every other mismatch visible. Only the pinned store satisfies the check. The pinned store must meet the recovery and Object Lock requirements in `lock-cloud-backups-against-deletion`. From task 6.1 the cell derives the repository when its volume holds a generation; a cell without one keeps `RESTIC_REPOSITORY` under the report-mode check, and `RESTIC_REPOSITORY` leaves both Jobs once task 6.2 has moved every cell.
 
-**Restores need a grant.** A restore can roll a cell back. Substrate signs a restore grant only for an operator-initiated or tenant-initiated restore request.
+**Restores need a grant.** A restore can roll a cell back. Substrate signs a restore grant only for an operator-initiated or tenant-initiated restore request. `cellctl` itself starts most restores: the rollback after a failed upgrade, from a pre-upgrade snapshot or a clone, and the restore that moves a cell after a lost node or a planned move. None of them has a Substrate request. Task 3.5 must therefore settle what authorizes a restore that `cellctl` starts, before task 5.1 enforces restores; until then `cell-restore` runs no grant check.
 
 **The grant key is separate.** Substrate's control plane holds a grant key apart from the gateway's request key. A gateway compromise then cannot authorize exports, and a grant-key compromise cannot impersonate requests.
 
@@ -263,11 +265,11 @@ A compromised `cellctl` cannot suppress these signals, because they come from th
 
 ### D8. Old attested images
 
-The admission policy accepts any digest from the cell image repository. The attested-image verifier (`make-cloud-cells-operator-resistant` task 4.1) limits digests to release-attested ones. A compromised `cellctl` could still choose an older attested image with a known flaw.
+The admission policy accepts any digest from the cell image repository. The attested-image verifier (`require-attested-cloud-deploys` task 4.1) limits digests to release-attested ones. A compromised `cellctl` could still choose an older attested image with a known flaw.
 
 This change adds a minimum release that the chart pins, so that admission refuses a rollback below it. This is a required task, not an option: without it, `cellctl` can roll a cell back to a release that lacks these checks.
 
-The cellctl admission policy matches only the digest pattern, and it cannot order releases. The attested-image verifier (`make-cloud-cells-operator-resistant` task 4.1) therefore enforces the floor. It reads the release version from the attestation and refuses one below the pinned minimum.
+The cellctl admission policy matches only the digest pattern, and it cannot order releases. The attested-image verifier (`require-attested-cloud-deploys` task 4.1) therefore enforces the floor. It reads the release version from the attestation and refuses one below the pinned minimum.
 
 ### D9. One key custodian creates object-store keys
 
@@ -455,6 +457,22 @@ Grant claims, as `cloud_grant.py` verifies them. The token is an `EdDSA` JWT wit
 Destination rule. The cell parses each URL with `urllib.parse`. The scheme, host and port must equal the endpoint anchor's. The URL may carry no user information and no fragment. The path must be `/<bucket anchor>/<object key>` with every segment decoded once, no empty, `.` or `..` segment, and no encoded slash. The key must sit under `cells/<own cell ID>/`, and it must equal the grant's `object_key` when a grant is present. `cellctl` presigns path-style URLs of this shape (checked with botocore 1.43.111), and its S3 client pins path style so the check does not rest on a library default.
 
 The query may hold only these names, each once and in exact case, and no raw `;`: the six SigV4 presign names (`X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`, `X-Amz-SignedHeaders` and `X-Amz-Signature`), `partNumber` and `uploadId` for an upload part, and `versionId` and `response-content-disposition` for a download. The SigV4 and S3 protocols fix these names. They come from presigning with `cellctl`'s own export and import storage classes, and a `cellctl` test fails when a URL gains another name. A name such as `x-amz-acl` or `x-amz-copy-source` changes what the request does, so the cell reports `url_query`. An operation with no URL reports `url_missing`.
+
+### Task 4.1: the backup and restore subcommands
+
+**Job command.** Each Job uses the fixed preamble of the other Jobs, in the form without the scratch `mkdir` for the backup Job (it mounts `/data` read-only) and with it for the restore Job (its `TMPDIR` and restic cache live under `/data/scratch`, which a relocation's new claim does not have yet), then `exomem cell-backup` or `exomem cell-restore` and its arguments as positionals. Until task 4.2 the preamble first asks the image whether it has the subcommands' module, without running it, and runs today's shell string when it has not. Every renderer of these Jobs goes through the same function: `cellctl`'s reconcile, the operator restore tool and the rehearsal.
+
+**Report.** `cell-backup` writes the same termination message as the shell string, line for line.
+
+**A failed prune.** The prune runs with its own time bound inside the Job's 900-second deadline, so that a slow prune still leaves the Job time to report. A prune that fails or runs out of time fails the Job, as today, so `last_backup_at` does not move and the `backup-stale` alert keeps firing on repeated failures. At its time bound the subcommand stops restic with SIGTERM, never SIGKILL, so restic releases its exclusive lock. The Job's message is then `BACKUP_PRUNE_FAILED <snapshot ID>`: `cellctl` parses the code and one 64-hex snapshot ID, and `cellctl` writes that snapshot to `last_backup_snapshot`, the cell's newest restore point, without moving `last_backup_at`. The media collection runs only after a prune that succeeded, as today.
+
+**Failure codes.** A failed Job writes one value-free code as its message (the prune code alone adds its snapshot ID): the two vault-check codes as today, one code for each restic step that can fail (repository, backup, snapshot ID, prune, restore, clone copy), and one for an invalid argument. `cellctl` logs only a code from the closed set.
+
+**Repository check.** Both subcommands, except `cell-restore --from-clone`, parse `RESTIC_REPOSITORY` and compare it with `s3:<backup endpoint>/<backup bucket>/cells/<own cell ID>`: the same scheme, host and port, no user information, query or fragment, and exactly that path. The anchors are `EXOMEM_CLOUD_BACKUP_ENDPOINT` and `EXOMEM_CLOUD_BACKUP_BUCKET`, which `cellctl` renders from its cell-data endpoint and backup bucket settings. They reach the restore renderer as arguments, as the bucket and endpoint already do, so the operator restore tool renders them too. The cell ID comes from `EXOMEM_CLOUD_CELL_ID`, which both Jobs gain.
+
+**Events.** Each checked run logs `cloud_operation_check` with operation `backup` or `restore`, no `operation_id` for a backup, and a reason from the existing set: `destination_unconfigured`, `url_malformed`, `url_scheme`, `url_userinfo`, `url_host`, `url_path`, `url_query`, `check_failed` or `none`. `backup` is an event value only; no grant can name it. While `ENFORCE` is off, no check changes what a Job does.
+
+**Proof.** The Live K3s job's protected-import group (the one that builds the cell image from source) renders the backup and restore Jobs with `cellctl`'s renderer and runs them on the source-built cell image, with real restic against its object-store stand-in: a `daily` backup, a second backup with `none` on the same day, a `daily` backup that prunes, then a restore of the recorded snapshot and a clone restore. The test asserts that the subcommand ran (its `cloud_operation_check` line in the pod log, and for the clone form its completion line, since that form checks no repository) and that one snapshot of that day remains. One case on the stand-in image asserts that the old-image path ran instead.
 
 ## Reuse
 
