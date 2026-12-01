@@ -1430,6 +1430,11 @@ _INSTRUCTION_HEADERS = ("# AGENTS.md instructions",)
 _READ_TOOL_SUFFIX = "read_page"
 # Hook deployers copy standalone bytes; these closed API spellings need no package or runtime name resource.
 _ANCHOR_TOOL_SUFFIXES = ("activate_context", "recall_context")
+# Copy of `exomem.context_refs.SCHEMES` for a hook, which cannot import the package: the closed
+# scheme pair a stored reference may carry, not vocabulary. The identity reader tests keep it in
+# step.
+# nosemgrep: ep-word-set -- closed protocol pair fixed by the rename-stored-identifiers-to-evermatter spec
+_REF_SCHEMES = ("exomem://", "evermatter://")
 
 
 def _safe_regular_fd(path: Path) -> int:
@@ -1519,7 +1524,7 @@ def _tool_refs(name: str, arguments) -> list[str]:
     if tool.endswith(_READ_TOOL_SUFFIX):
         ref = arguments.get("page")
         # The ref scheme is a protocol token; a title or a page id names no ref.
-        ref = ref if isinstance(ref, str) and ref.startswith("exomem://") else ""
+        ref = ref if isinstance(ref, str) and ref.lower().startswith(_REF_SCHEMES) else ""
     elif tool.endswith(_ANCHOR_TOOL_SUFFIXES):
         ref = arguments.get("anchor")
     return [ref.strip()] if isinstance(ref, str) and ref.strip() else []
