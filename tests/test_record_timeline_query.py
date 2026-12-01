@@ -335,6 +335,21 @@ def test_two_moves_stated_on_one_date_both_stay_and_keep_their_order(lamps):
     assert second["continuation"] is None
 
 
+def test_a_move_placed_after_the_point_it_follows_shows_the_time_it_takes_effect(lamps):
+    """A current move orders no earlier than the point before it, but each span showed its own stated or written
+    time, so the span before such a move ended before it started."""
+    key = add(lamps, {"asset_tag": "L-20", "location": "Shelf A"}, "2026-02-01")
+    edit(lamps, key, {"location": "Shelf B"}, effective_at="2026-03-12T09:00:00Z")
+    # The same day as the latest point, so the move is current; its date alone would order it before that point.
+    edit(lamps, key, {"location": "Shelf C"}, effective_at="2026-03-12")
+
+    reply = query(lamps, filters=[{"column": "asset_tag", "op": "eq", "value": "L-20"}], timeline={"field": "location"})
+
+    assert spans(lamps, reply) == [("L-20", "Shelf A", "2026-02-01", "2026-03-12T09:00:00Z"),
+                                   ("L-20", "Shelf B", "2026-03-12T09:00:00Z", "2026-03-12T09:00:00Z"),
+                                   ("L-20", "Shelf C", "2026-03-12T09:00:00Z", None)]
+
+
 def test_a_retracted_row_has_no_spans(typed_lamps):
     """A retracted lamp still on Shelf A in a timeline would contradict every other query, which treats it as absent."""
     container, version = typed_lamps.current_guards(LAMPS, typed_lamps.keys["L-18"])
@@ -642,6 +657,35 @@ def test_a_restricted_link_timeline_stops_at_the_records_budget_on_every_route(m
 
     assert [refused.code for refused in found] == ["QUERY_TIMEOUT"] * 4
     assert all("narrow from and to" in refused.details["remediation"] for refused in found)
+
+
+def test_filters_that_read_every_row_name_their_cause_when_the_budget_runs_out(manual_lamps, monkeypatch):
+    """Every such refusal said to filter on a field that is not a link, though a guest's filter on a plain field
+    reads every row too, and only asking without filters helps it."""
+    writer = manual_lamps
+    by_manual = {"column": "manual", "op": "eq", "value": "Open Guide"}
+    with monkeypatch.context() as tight:
+        tight.setitem(query_runtime.PROFILES["records"], "timeout_ms", 0)
+        guest = pytest.raises(OpError, query, writer, who=_external(), timeline={"field": "location"},
+                              filters=[L17]).value
+        owner = pytest.raises(OpError, query, writer, timeline={"field": "location"}, filters=[by_manual]).value
+
+    assert [guest.code, owner.code] == ["QUERY_TIMEOUT"] * 2
+    assert "without filters" in guest.details["remediation"]
+    assert "manual" in owner.details["remediation"] and "without filters" not in owner.details["remediation"]
+
+
+def test_filters_on_a_link_name_the_cause_that_reads_every_row_first(tmp_path, monkeypatch):
+    """A field that shadows a system column also reads every row, and filtering on a plain field would not help."""
+    text = manifest("json-v1").replace("    status: {type: string}\n", "    status: {type: string}\n"
+                                       "    manual: {type: link}\n    ambiguous: {type: string}\n")
+    by_manual = {"column": "manual", "op": "eq", "value": "Open Guide"}
+    with stocked(tmp_path, "json-v1", text=text) as writer, monkeypatch.context() as tight:
+        tight.setitem(query_runtime.PROFILES["records"], "timeout_ms", 0)
+        refused = pytest.raises(OpError, query, writer, timeline={"field": "location"}, filters=[by_manual]).value
+
+    assert refused.code == "QUERY_TIMEOUT"
+    assert "manual" not in refused.details["remediation"] and "without filters" in refused.details["remediation"]
 
 
 def test_a_link_timeline_is_refused_while_the_link_index_is_coming(manual_lamps, monkeypatch):

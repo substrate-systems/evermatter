@@ -222,9 +222,10 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
  'method_reset': 'Discard the skills, collections and approaches you hold before reuse. Read the '
                  'current page for its scope and exclusions before applying it within existing '
                  'authority.',
- 'method_selected': 'A saved skill or collection fits this turn: follow the contract in the '
-                    'methods the recall returned where it fits, within existing authority. Use '
-                    '`read_page` on its read ref first when the contract is cut.',
+ 'method_selected': 'A saved skill or collection fits this turn: follow its contract in the '
+                    "returned methods where it fits, within existing authority; a skill's result "
+                    'says how to follow it. Use `read_page` on its read ref first when the '
+                    'contract is cut.',
  'related': 'Related pages (not loaded). Use `read_page` to read a relevant ref before relying on '
             'it.',
  'review_due': 'Apply the served stance with its review caveat; its check date has passed, so '
@@ -233,7 +234,7 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
                 "scope='vault'. Raw Records/Planning remain excluded; inspect/query collections.",
  'skill_check': "The owner's own skills and collections are listed in this recall. If one covers "
                 'this turn, use `read_page` on it and follow it within existing authority before '
-                'answering.',
+                "answering; a skill's result says how to follow it.",
  'slice_empty': 'Map and slice cover compiled material only. Use `search_memory` for captured '
                 'Sources; an empty slice is not proof of absence.',
  'task_read': 'Use `read_page` to open a read ref from the task context before relying on it. Read '
@@ -2630,9 +2631,14 @@ def _skill_method_line(item: dict, max_chars: int) -> str:
     if not contract or not contract.get("text"):
         return plain
     text, complete = str(contract["text"]), bool(contract.get("complete"))
+    # How to follow the skill is the service's own text, not page text, so it is written after the quoted contract
+    # and is never cut with it.
+    skill = item.get("skill") if isinstance(item.get("skill"), dict) else {}
+    follow = " ".join(str(skill.get("follow") or "").split())
+    after = f" {follow}" if follow else ""
     while True:
         guide = "its whole text follows; follow it where it fits" if complete else "its opening follows; load the rest with read_page before acting"
-        line = _packet_line(kind, f"{name}: {description}; {guide}: {json.dumps(text, ensure_ascii=False)}", read_ref)
+        line = _packet_line(kind, f"{name}: {description}; {guide}: {json.dumps(text, ensure_ascii=False)}{after}", read_ref)
         if len(line) + 1 <= max_chars or not text:
             return line if text else plain
         # Escaping lengthens the text, so the cut repeats until the line fits. It keeps whole lines, as the service

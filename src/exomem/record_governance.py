@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import stat
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -1244,11 +1245,12 @@ class _LinkProjector:
     # the visible page a value named, and the visible pages an ambiguous title matched.
     named_pages: dict[str, str] = dataclass_field(default_factory=dict)
     ambiguous_pages: dict[str, tuple[str, ...]] = dataclass_field(default_factory=dict)
-    # The label of the row that a canonical row ref names for this reader, or None when the reader may not read
-    # it. Only a creator that reads rows through a query session supplies it
-    # (`reference_resolution.row_labeller`); without one a row ref is withheld, as it was before rows resolved.
-    row_label: Callable[[tuple[str, str, str]], str | None] | None = None
-    named_rows: dict[str, str] = dataclass_field(default_factory=dict)
+    # The label of the row that a canonical row ref names for this reader, deferred until `resolve` shows it, or
+    # None when the reader may not read the row: a read only decides whether a link names a readable row. Only a
+    # creator that reads rows supplies it (`reference_resolution.row_labeller`, `row_labels.RowLabels`); without
+    # one a row ref is withheld, as it was before rows resolved.
+    row_label: Callable[[tuple[str, str, str]], Callable[[], str] | None] | None = None
+    named_rows: dict[str, Callable[[], str]] = dataclass_field(default_factory=dict)
 
     @classmethod
     def create(
@@ -1260,7 +1262,7 @@ class _LinkProjector:
         cold_index: ColdIndex = "walk",
         authorize_path: Callable[[str], bool] | None = None,
         visible_path: Callable[[str], bool] | None = None,
-        row_label: Callable[[tuple[str, str, str]], str | None] | None = None,
+        row_label: Callable[[tuple[str, str, str]], Callable[[], str] | None] | None = None,
         link_text: LinkText | None = None,
     ) -> _LinkProjector:
         # Keep the common numeric/event query path independent of vault-wide
@@ -1358,7 +1360,7 @@ class _LinkProjector:
         raw = value.strip()
         if self._allowed(raw):
             if raw in self.named_rows:
-                return LinkResolution("row", label=self.named_rows[raw])
+                return LinkResolution("row", label=self.named_rows[raw]())
             page = self.named_pages.get(raw)
             return LinkResolution("page", page) if page is not None else LinkResolution("none")
         candidates = self.ambiguous_pages.get(raw)
@@ -1485,6 +1487,8 @@ class _LinkProjector:
     def __call__(self, values: Mapping[str, Any]) -> dict[str, Any]:
         if self.manifest is None:
             raise TypeError("a page-only link projector projects no row")
+        # A row that no page primed still resolves its own row refs together.
+        self.prime((values,))
         projected = dict(values)
         for name, spec in self.manifest.schema.fields.items():
             if name not in projected:
@@ -1503,6 +1507,39 @@ class _LinkProjector:
         if column.type != "link":
             return value
         return self._project_value(value, collections.FieldSpec("link", link_kind=column.link_kind), id(column))
+
+    def prime(self, rows: Iterable[Mapping[str, Any]]) -> None:
+        """Resolve together the row refs that the link values of `rows` hold, before they are projected.
+
+        Only a row labeller that resolves many refs at once (`row_labels.RowLabels`) has anything to do here;
+        projecting a primed row then looks up no row. Each site that projects many rows primes them first
+        (`query_data.prime_rows`)."""
+        prime = getattr(self.row_label, "prime", None)
+        if prime is None or self.manifest is None:
+            return
+        refs: set[tuple[str, str, str]] = set()
+        for values in rows:
+            for name, spec in self.manifest.schema.fields.items():
+                if name in values:
+                    self._row_refs(values[name], spec, refs)
+            for table in self.manifest.child_tables:
+                children = values.get(table.field)
+                for child in children if isinstance(children, list) else ():
+                    if isinstance(child, Mapping):
+                        for column in table.columns:
+                            self._row_refs(child.get(column.field), collections.FieldSpec(column.type), refs)
+        if refs:
+            prime(refs)
+
+    def _row_refs(self, value: Any, spec: collections.FieldSpec, refs: set[tuple[str, str, str]]) -> None:
+        """Add to `refs` each canonical row ref in a link value that this projector has not decided yet."""
+        if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
+            for item in value:
+                self._row_refs(item, spec.items, refs)
+        elif spec.type == "link" and type(value) is str and (raw := value.strip()) not in self.by_value:
+            row = collections.parse_row_ref(raw)
+            if row is not None and raw == collections._profile_item_ref(*row):  # noqa: SLF001
+                refs.add(row)
 
     @staticmethod
     def carries_links(spec: collections.FieldSpec) -> bool:
@@ -1648,6 +1685,9 @@ class _LinkProjector:
             allowed = self.verdicts[relative]
         elif relative in self.admitted and not self.admitted[relative]:
             allowed = self._remember(relative, False)
+        elif relative in self.admitted and self.visible_path is None and self.authorize_path is not None:
+            # With no `visible_path`, `_visible` already asked `authorize_path` about this page.
+            allowed = self._remember(relative, True)
         else:
             with call_spans.span("records.link_authorize"):
                 allowed = self._remember(relative, (
@@ -1791,7 +1831,24 @@ def query_collection(
     late_link_projection: bool = False,
     **kwargs: Any,
 ) -> record_formats.RecordQueryResult:
-    """Query released Records only; authorization happens before adapter parsing.
+    """Query released Records only; authorization happens before adapter parsing (`query_collection_and_links`)."""
+    return query_collection_and_links(vault_root, collection, semantic_profile=semantic_profile,
+                                      late_link_projection=late_link_projection, **kwargs)[0]
+
+
+def query_collection_and_links(
+    vault_root: Path,
+    collection: str | Path | collections.CollectionManifest,
+    *,
+    semantic_profile: str = "records",
+    late_link_projection: bool = False,
+    **kwargs: Any,
+) -> tuple[record_formats.RecordQueryResult, _LinkProjector]:
+    """Query released Records only, with the link projector that decided the reply's links.
+
+    A caller that adds more of the collection's values to the reply, such as a Planning hierarchy, projects
+    them through that projector inside its own read scope, so they read as the rows do, and lists the texts
+    they show through its `link_text`.
 
     `late_link_projection` is an internal opt-in, not a request parameter --
     no public tool surface declares it, so nothing in a caller's input can
@@ -1813,7 +1870,7 @@ def query_collection(
     writer = selected_writer(root, collection)
     if writer is not None and writer._operation is None:
         with writer.read_collection(collection, facade_profile=semantic_profile) as manifest:
-            return query_collection(
+            return query_collection_and_links(
                 root, manifest, semantic_profile=semantic_profile,
                 late_link_projection=late_link_projection, **kwargs,
             )
@@ -1829,6 +1886,7 @@ def query_collection(
                 def visible_path(path: str) -> bool:
                     # A page only consulted to resolve a link is not released by it.
                     return _authorize(root, path, policy=policy)
+                row_label = None  # Without a store, no row ref names a row this read can find.
             else:
                 if (getattr(writer.handle, "query_snapshot", None) is not None
                         and not writer._operation.permits_records_snapshot()):
@@ -1837,6 +1895,10 @@ def query_collection(
                 policy = writer._operation.policy
                 authorize_path = writer._operation.allows_file
                 visible_path = None
+                # Imported here: `row_labels` loads the query engine, whose route imports this module.
+                from .collection_store.row_labels import RowLabels
+
+                row_label = RowLabels(writer)
             if manifest.semantic_profile != semantic_profile:
                 error_code = (
                     "RECORDS_PROFILE_REQUIRED"
@@ -1854,7 +1916,7 @@ def query_collection(
             links = _LinkProjector.create(
                 root, manifest, policy=policy,
                 cold_index="never" if late_link_projection else "unless_corpus_coming",
-                authorize_path=authorize_path, visible_path=visible_path,
+                authorize_path=authorize_path, visible_path=visible_path, row_label=row_label,
             )
             # Without a store there is no field plan: a collection released to the caller is read whole.
             plan = None if writer is None else writer._operation.field_plan(manifest)
@@ -1868,6 +1930,11 @@ def query_collection(
             # Without the index a link field's values are left out, so selecting on one would answer wrongly.
             if (selected := _selected_link_fields(readable, shaping)) and links.awaits_corpus():
                 raise _link_index_warming(selected)
+            # The reply lists link values shown as text only to a reader that nothing could be withheld from,
+            # after the page is sized, so the page leaves room for the most that list can take.
+            reserve = (LINKS_WITHOUT_PAGE_MAX_BYTES
+                       if collections.declared_links(readable.schema) and links.link_text is not None
+                       and links.link_text.allowed() else 0)
             try:
                 result = record_formats.query_collection(
                     root,
@@ -1878,6 +1945,7 @@ def query_collection(
                     project_child_value=links.project_presentation_value,
                     late_link_projection=late_link_projection,
                     stage_store_projection=writer is not None and not late_link_projection,
+                    reserve=reserve,
                     **kwargs,
                 )
             except collections.CollectionError as error:
@@ -1894,12 +1962,27 @@ def query_collection(
             if links.link_text is not None and (shown := links.link_text.shown_in((result.rows, result.aggregate))):
                 result = replace(result, links_without_page=shown)
         egress.emit_boundary_receipt(collector)
-        return result
+        return result, links
 
 
-#: The bytes of saved text that one `links_without_page` note may list. The read adds the note after it
-#: sizes its page, so the note keeps to a small fixed share of the reply's bound.
+#: The bytes that the encoded values of one `links_without_page` note may take, quotes and escapes included.
 _LISTED_TEXT_BYTES = 2048
+
+_LINKS_WITHOUT_PAGE_NOTE = (
+    "These saved link values did not resolve to a page or row in this read, so they show the text that was "
+    "saved. A title or path among them links by itself once exactly one page you can open matches it; a ref "
+    "to a deleted page stays text.")
+
+
+def _encoded_bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+#: The most bytes that a `links_without_page` note adds to a reply: its key, the note, a count and the
+#: listed values with a comma between each two. A read that may add one sizes its page this much smaller.
+LINKS_WITHOUT_PAGE_MAX_BYTES = (
+    _encoded_bytes({"links_without_page": {"values": [], "count": 10 ** 18, "note": _LINKS_WITHOUT_PAGE_NOTE}})
+    + _LISTED_TEXT_BYTES + record_formats._MAX_OBSERVED_VALUES - 1)
 
 
 def links_without_page(values: Sequence[str]) -> dict[str, Any]:
@@ -1912,14 +1995,11 @@ def links_without_page(values: Sequence[str]) -> dict[str, Any]:
     for value in values[:record_formats._MAX_OBSERVED_VALUES]:
         if len(value) > record_formats._MAX_OBSERVED_VALUE_CHARS:
             value = value[:record_formats._MAX_OBSERVED_VALUE_CHARS] + "…"
-        spent += len(value.encode())
+        spent += _encoded_bytes(value)
         if spent > _LISTED_TEXT_BYTES:
             break
         listed.append(value)
-    return {"values": listed, "count": len(values),
-            "note": "These saved link values did not resolve to a page or row in this read, so they show the text "
-                    "that was saved. A title or path among them links by itself once exactly one page you can "
-                    "open matches it; a ref to a deleted page stays text."}
+    return {"values": listed, "count": len(values), "note": _LINKS_WITHOUT_PAGE_NOTE}
 
 
 def _link_fields(
