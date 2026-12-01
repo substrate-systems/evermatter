@@ -7293,8 +7293,9 @@ def postfilter_error(
     Mutates in place and returns the same object, so the caller re-raises with
     its original type, error code and traceback intact.
     """
-    # Only a fixed internal type contains no content that needs reference scanning.
-    if getattr(type(error), "fixed_terminal", False) is True:
+    # Only a fixed internal type contains no content that needs reference scanning. The class must declare
+    # it itself, so a subclass that adds content to a fixed terminal is scanned unless it declares it too.
+    if vars(type(error)).get("fixed_terminal") is True:
         return error
     vault_root = Path(vault_root)
     gate = _ArtifactReferenceGate(
