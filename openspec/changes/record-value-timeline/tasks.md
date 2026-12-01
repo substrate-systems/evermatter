@@ -10,9 +10,9 @@
   - edit by id with `effective_at`, with a past placement and with `corrects`;
   - the 5,000-row import with one indexed field;
   - the index build time for one field, each batch's boundary hold, and the index size in bytes;
-  - a restricted reader's link timeline over many distinct linked pages in a store-mode vault, with links written as memory refs and as paths (batched) and as bare titles (the control), on the commit before batching (47424f5b1234a19cefcc3e48b718992d06bd1dda) and on the change;
+  - a restricted reader's link timeline over many distinct linked pages in a store-mode vault, with links written as memory refs and as paths (batched) and as bare titles (the control), on `main` just before batching (43c3af3ab6, the parent of the batching merge) and on the batching merge (930ad1a455), so the pair differs only by batching;
   - edits and the import on a collection that already keeps the index limit.
-  - Check: the script runs the existing cases on `main` unchanged, the restricted link-timeline case on 47424f5b1234a19cefcc3e48b718992d06bd1dda and on the change, and the other timeline cases on the change.
+  - Check: the script runs the existing cases on `main` unchanged, the restricted link-timeline case on 43c3af3ab6 and on 930ad1a455, and the other timeline cases on the change.
 - [ ] 1.2 Record the baseline on `main` for the existing Records bounds (edit by id, filtered query at 5,000 and 100,000 rows, 5,000-row import, boundary hold, import status), 3 repeats each.
   - Check: the run files are kept with the maintainer's evidence, and this task names their dates and results.
 
