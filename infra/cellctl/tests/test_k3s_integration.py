@@ -104,6 +104,12 @@ from cellctl.manifests import (
     namespace_name,
 )
 from cellctl.reconcile import ClusterConfig, SecretsConfig, reconcile_once
+from cellctl.state import (
+    NODE_CORE_CONTROLLED,
+    NODE_CORE_LABEL,
+    NODE_SWAP_ACTIVE,
+    NODE_SWAP_LABEL,
+)
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
 
 from .conftest import CellDatabase
@@ -1311,6 +1317,28 @@ def test_cellctl_against_a_real_k3s_cluster(k3s: K3sCluster, cell_db: CellDataba
     pvcs = json.loads(_kubectl(k3s.name, ["get", "pvc", "--namespace", namespace, "--output=json"]).stdout)["items"]
     assert len(pvcs) == 1
     assert pvcs[0]["status"]["phase"] == "Bound", pvcs[0]["status"]
+
+    # Task 1.7: the real Node of the cell's pod, read through the cellctl identity's own node list.
+    # Without the labels the node role converges the custody observation says unknown; with swap
+    # active it says so and compliance reads unmet, never met.
+    print("[1.7] scenario: the cell's node labels reach its custody observation")
+    node_name = json.loads(_kubectl(k3s.name, ["get", "pod", "--namespace", namespace, "cell-0", "--output=json"]).stdout)[
+        "spec"]["nodeName"]
+
+    def _node_custody() -> dict:
+        asyncio.run(_pass())
+        return json.loads(asyncio.run(_row())["custody_observation"])
+
+    unlabelled = _node_custody()
+    assert (unlabelled["node_swap"], unlabelled["node_core_policy"]) == ("unknown", "unknown")
+    _kubectl(k3s.name, ["label", "node", node_name, f"{NODE_SWAP_LABEL}={NODE_SWAP_ACTIVE}",
+                        f"{NODE_CORE_LABEL}={NODE_CORE_CONTROLLED}", "--overwrite"])
+    try:
+        custody = _node_custody()
+        assert (custody["node_swap"], custody["node_core_policy"], custody["compliance"]) == (
+            NODE_SWAP_ACTIVE, NODE_CORE_CONTROLLED, "unmet")
+    finally:
+        _kubectl(k3s.name, ["label", "node", node_name, f"{NODE_SWAP_LABEL}-", f"{NODE_CORE_LABEL}-"])
 
     pod_name = _pod_name()
     write_source = (

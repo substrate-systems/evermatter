@@ -729,6 +729,142 @@ that holds it. Its row records the old volume's ID, its namespace has no
 `exomem.io/move-volume` mark, and no new move starts. It passes the acceptance in step 5 of the move. The new volume
 stays retained until you delete its PV.
 
+## Move a cell to its own volume key
+
+A cell created before the per-cell class sits on the shared volume key: one passphrase opens every such volume.
+A volume's key cannot change in place, so this is a planned move to the per-cell Hetzner class
+(`cloudStorage.perCellClassName`, `exomem-cloud-cell-key` by default).
+cellctl stops the cell and takes a fresh stopped backup. It retains the old volume and restores the backup into a new claim of the per-cell class.
+It starts the cell only after the restore succeeds. Only the passphrase in the cell's own `cell-credentials`
+Secret opens the new volume. cellctl derives that passphrase from the cell's root key.
+The cell is down from the stop until it is ready again.
+
+Move the owner's cell first, then the rest one at a time, each accepted before the next. The shared passphrase stays in
+the chart (Secret `exomem-cloud-volume-encryption`) until no volume uses it. A later change removes it; this procedure does not.
+
+Preconditions:
+
+- The per-cell class exists: `kubectl get storageclass exomem-cloud-cell-key`, or the name set in `cloudStorage.perCellClassName`.
+- The cell's row reads `legacy-shared-key`, as the control database owner:
+
+  ```sql
+  SELECT custody_observation->>'volume' AS volume, custody_observation->>'compliance' AS compliance, custody_observation->'retained_volumes' AS retained FROM exomem_cloud_cells WHERE cell_id = '<cell id>';
+  ```
+
+  A cell that reads `per-cell-key` has its own key already. A cell that reads `unsupported-local` is out of scope: it
+  needs the per-volume layer of OpenSpec task 1.6 first.
+- No other hold runs on the cell. A move waits until an upgrade, backup or restore on it ends.
+
+Steps, with `CELL_ID` set to the cell's ID:
+
+1. Agree the window with the cell's owner. For the owner's cell, agree it before the move.
+2. Run step 2 of [Move a cell to a new claim](#move-a-cell-to-a-new-claim). It sets `NS` and `VOLUME` and saves the governance status before the move.
+3. Set the class that the cell moves to: `CLASS=exomem-cloud-cell-key`.
+4. Mark the cell with both annotations in one command. A cell marked only with `exomem.io/move-volume` moves to the local class when local storage is enabled, and a local cell has no per-cell volume key.
+
+   ```bash
+   kubectl annotate namespace "$NS" "exomem.io/move-volume=$VOLUME" "exomem.io/move-storage-class=$CLASS"
+   ```
+
+5. Watch the row, as in step 4 of the move. Record the time from the mark to `ready` and the volume's size in GiB.
+6. Check the retained inventory, as the control database owner:
+
+   ```sql
+   SELECT volume_id, relocation_old_volume_id, relocation_accepted_at, custody_observation->>'volume' AS volume, custody_observation->>'compliance' AS compliance, custody_observation->'retained_volumes' AS retained FROM exomem_cloud_cells WHERE cell_id = '<cell id>';
+   ```
+
+   Expect `volume_id` to be the new volume, `volume` `per-cell-key`, `compliance` `unmet`, and one retained entry with the old volume's ID and its class `exomem-cloud-encrypted`.
+7. Check the volume key. Read the new volume, and the node that runs the cell:
+
+   ```bash
+   NEW_VOLUME=$(kubectl get pv "$(kubectl -n "$NS" get persistentvolumeclaim cell-data -o jsonpath='{.spec.volumeName}')" -o jsonpath='{.spec.csi.volumeHandle}')
+   kubectl -n "$NS" get pod cell-0 --output wide
+   ```
+
+8. Test the cell's own passphrase against the new volume. Pipe the passphrase through standard input, so that no file holds it. `NODE_LOGIN` is your administrator login on that node, and Hetzner names the device `/dev/disk/by-id/scsi-0HC_Volume_<volume ID>`:
+
+   ```bash
+   kubectl -n "$NS" get secret cell-credentials -o jsonpath='{.data.encryption-passphrase}' | base64 -d | ssh "$NODE_LOGIN" sudo -n cryptsetup open --test-passphrase --key-file=- "/dev/disk/by-id/scsi-0HC_Volume_$NEW_VOLUME"
+   ```
+
+   Expect exit status 0 and no output.
+9. Test the shared passphrase against the same volume:
+
+   ```bash
+   kubectl -n exomem-platform get secret exomem-cloud-volume-encryption -o jsonpath='{.data.encryption-passphrase}' | base64 -d | ssh "$NODE_LOGIN" sudo -n cryptsetup open --test-passphrase --key-file=- "/dev/disk/by-id/scsi-0HC_Volume_$NEW_VOLUME"
+   ```
+
+   Expect cryptsetup to refuse it with a non-zero exit status. If it accepts the passphrase, stop: the volume is not under the cell's own key. Roll the cell back, below, and find why before another move.
+10. Accept the cell as in step 5 of the move. Its governance status must match the first file, and recall must answer for an older note. One governed write must read back.
+11. Remove both marks:
+
+    ```bash
+    kubectl annotate namespace "$NS" exomem.io/move-volume- exomem.io/move-storage-class-
+    ```
+
+12. Record the old volume's PV, the rollback copy until you destroy it. Expect its status `Released` and its reclaim policy `Retain`:
+
+    ```bash
+    OLD_PV=$(kubectl get persistentvolume -o json | jq -r --arg volume "$VOLUME" '.items[] | select(.spec.csi.volumeHandle == $volume) | .metadata.name')
+    ```
+
+13. Run the cell on the new volume for the soak. Its length is yours to set: cellctl has no timer for it. The old volume still opens with the shared passphrase until you destroy it.
+
+Expected result: the cell serves from a new volume that only its own passphrase opens. Its old volume stays retained,
+so `compliance` stays `unmet`. After you destroy the retained volume, `compliance` reads `unknown`, not `met`.
+It stays `unmet` while the cell's node reports swap on or no core-dump control.
+The volume key is one of several controls, and cellctl holds no proof of the others here. Keep the measured downtime and the
+volume's size in your private migration record. Never commit them.
+
+For the owner's cell, check the restart against cellctl's readiness deadline, as the move above describes.
+If the move fails, follow "If the move fails" in the move above. Where it says to remove the mark, remove both marks (step 11).
+
+### Accept the old volume's destruction
+
+Run this only when the soak is over and the cell is accepted. It cannot be undone: the old volume and its data are gone,
+so rollback is no longer possible.
+
+1. In the shell of the move, check that the cell serves from the new volume. The row's `volume_id` must be `$NEW_VOLUME`, not `$VOLUME`.
+2. Delete the old volume at the provider. If it refuses because a server holds the volume, run `hcloud volume detach "$VOLUME"` first:
+
+   ```bash
+   hcloud volume delete "$VOLUME"
+   ```
+
+3. Check the provider no longer lists it: `hcloud volume describe "$VOLUME"`. Expect "not found".
+4. Delete the retained PV object that you recorded in step 12: `kubectl delete persistentvolume "$OLD_PV"`.
+5. Name the old volume to cellctl:
+
+   ```bash
+   kubectl annotate namespace "$NS" "exomem.io/move-accepted-volume=$VOLUME"
+   ```
+
+6. Read the row, as in step 6 above. Expect `retained` to list no entry for `$VOLUME`, `relocation_old_volume_id` empty and `relocation_accepted_at` set.
+7. Remove the mark: `kubectl annotate namespace "$NS" exomem.io/move-accepted-volume-`.
+
+cellctl removes an entry only when all of these hold:
+
+- the mark names the volume exactly, and one entry has that ID;
+- the entry's class is a Hetzner class;
+- the cell serves from another volume;
+- the provider reports the volume absent.
+
+A mark that names another volume, or a volume that the provider still lists, changes nothing. An entry with no recorded
+class stays, and so does the cell's `unmet` state. Report that entry; do not edit the row.
+
+### Roll a moved cell back to the shared key
+
+Until you destroy the old volume, the cell can go back to it. It then serves the old volume as it was when the move
+stopped it: writes accepted since then are lost. Run this only when the moved cell cannot be accepted.
+
+1. Follow [Roll a moved cell back](#roll-a-moved-cell-back). The old volume is a Hetzner volume, so `OLD_NODE` stays empty and nothing is uncordoned.
+2. In its step 1, remove both marks: `kubectl annotate namespace "$NS" exomem.io/move-volume- exomem.io/move-storage-class-`.
+3. Once the cell serves from the old volume, delete the abandoned new volume and its PV. Use steps 2 to 4 of "Accept the old volume's destruction", with `$NEW_VOLUME` in place of `$VOLUME`, and `$NEW_PV` of the rollback in place of `$OLD_PV`.
+
+cellctl does not record the abandoned new volume in `retained_volumes`, and it keeps the old volume's entry while the cell
+serves from it. The row therefore reads `unmet` after a rollback, which is true: the cell is on the shared key again.
+Never mark `exomem.io/move-accepted-volume` with the volume the cell serves from: cellctl ignores it.
+
 ## Remove the host
 
 Move the host's cells off it first, and accept each one while its old volume

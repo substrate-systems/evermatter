@@ -316,13 +316,18 @@ def test_verification_foreground_delete_fences_same_name_replacement() -> None:
 class _Core:
     """Lists across every namespace, as the API server serves them."""
 
-    def __init__(self, pods: list, *, namespaces: list | None = None, pvcs: list = (), pvs: list = ()) -> None:
+    def __init__(
+        self, pods: list, *, namespaces: list | None = None, pvcs: list = (), pvs: list = (), nodes: list = ()
+    ) -> None:
         self._pods = pods
         self._namespaces = namespaces or [NS(metadata=NS(name=NAMESPACE, labels={CELL_LABEL: CELL_ID}))]
-        self._pvcs, self._pvs = list(pvcs), list(pvs)
+        self._pvcs, self._pvs, self._nodes = list(pvcs), list(pvs), list(nodes)
 
     def list_namespace(self):
         return NS(items=self._namespaces)
+
+    def list_node(self):
+        return NS(items=self._nodes)
 
     def list_persistent_volume_claim_for_all_namespaces(self, field_selector):
         return NS(items=_named(self._pvcs, field_selector))

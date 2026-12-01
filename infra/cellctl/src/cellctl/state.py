@@ -256,6 +256,31 @@ class ResticVerificationJob:
     finished_at: datetime | None = None
 
 
+# make-cloud-cells-operator-resistant task 1.7: what a cell's node says about swap and core dumps.
+# The k3s role converges these two Node labels from the node's own checks and removes a label whose
+# check it cannot read; the role defaults k3s_custody_* repeat the keys and values, and
+# test_node_custody.py checks they agree. The prefix is one the kubelet cannot set on its own Node,
+# so a compromised node cannot claim a control it lacks. The values are the custody observation's
+# statuses too: "unknown" is the only status no label carries.
+NODE_CUSTODY_UNKNOWN = "unknown"
+NODE_SWAP_LABEL = "node-restriction.kubernetes.io/exomem-node-swap"
+NODE_SWAP_INACTIVE = "inactive"
+NODE_SWAP_ACTIVE = "active"
+NODE_CORE_LABEL = "node-restriction.kubernetes.io/exomem-core-policy"
+NODE_CORE_CONTROLLED = "controlled"
+NODE_CORE_ABSENT = "absent"
+
+
+@dataclass(frozen=True)
+class NodeCustody:
+    """The swap and core dump state of the node that runs a cell's pod, as that node's role last
+    converged it. Both are "unknown" when the pod is unscheduled, its node is gone, or the node
+    carries no recognised label: no label never reads as a safe node."""
+
+    swap: str = NODE_CUSTODY_UNKNOWN
+    core_policy: str = NODE_CUSTODY_UNKNOWN
+
+
 @dataclass(frozen=True)
 class ClusterObservation:
     """What cellctl can see for one cell's namespace this pass.
@@ -348,6 +373,8 @@ class ClusterObservation:
     pod_terminating: bool = False
     pod_uses_volume: bool = False
     pod_node: str | None = None
+    # Task 1.7: that node's swap and core dump state; both "unknown" with no node or no evidence.
+    pod_node_custody: NodeCustody = field(default_factory=NodeCustody)
     pod_created_at: datetime | None = None
     # D4: whether the current pod's cell-init init container has terminated
     # with exit code 0. The init deadline applies only while it has not.

@@ -132,7 +132,7 @@ def test_a_local_volume_is_matched_to_the_node_its_pv_is_pinned_to(listed: str, 
     client: ClusterClient = _client(hold_started_at=None, jobs={}, pods=[])
     client._core = _Core([], pvcs=[pvc], pvs=[pv])
     taints = [NS(key="node.kubernetes.io/out-of-service", effect="NoExecute")] if listed == "out-of-service" else []
-    node = NS(metadata=NS(name="agent-2"), spec=NS(taints=taints),
+    node = NS(metadata=NS(name="agent-2", labels=None), spec=NS(taints=taints),
               status=NS(conditions=[NS(type="Ready", status="True" if listed == "ready" else "Unknown")]))
     client._core.list_node = lambda: NS(items=[] if listed == "absent" else [node])
     client._storage_config = MIGRATING

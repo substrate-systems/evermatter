@@ -317,6 +317,115 @@ def test_a_module_result_cannot_shadow_an_inventory_variable(tmp_path: Path) -> 
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def _audit_level(policy: dict, *, verb: str, group: str, resource: str, subresource: str = "") -> str:
+    """The level the API server records for a request from an ordinary operator: the first rule that
+    matches wins, and no match records nothing (k8s.io/apiserver pkg/audit/policy checker.go). Only the
+    matchers this policy uses are modelled; a rule with another one fails here instead of being misread."""
+    user, groups = "alice", {"system:authenticated"}
+    combined = f"{resource}/{subresource}" if subresource else resource
+    for rule in policy["rules"]:
+        assert set(rule) <= {"level", "users", "userGroups", "verbs", "resources"}, rule
+        if rule.get("users") and user not in rule["users"]:
+            continue
+        if rule.get("userGroups") and not groups & set(rule["userGroups"]):
+            continue
+        if rule.get("verbs") and verb not in rule["verbs"]:
+            continue
+        if rule.get("resources") and not any(
+            entry["group"] == group and any(
+                name in (combined, "*") or (subresource and name == "*/" + subresource)
+                or (name.endswith("/*") and name[:-2] == resource)
+                for name in entry["resources"])
+            for entry in rule["resources"]
+        ):
+            continue
+        return rule["level"]
+    return "None"
+
+
+@pytest.mark.parametrize(("verb", "group", "resource", "subresource"), [
+    ("create", "", "pods", "exec"),
+    ("create", "", "pods", "attach"),
+    ("create", "", "pods", "portforward"),
+    ("get", "", "pods", "proxy"),
+    ("get", "", "secrets", ""),
+    ("create", "rbac.authorization.k8s.io", "clusterrolebindings", ""),
+    ("update", "admissionregistration.k8s.io", "mutatingwebhookconfigurations", ""),
+    ("create", "certificates.k8s.io", "certificatesigningrequests", ""),
+    ("update", "certificates.k8s.io", "certificatesigningrequests", "approval"),
+], ids=["exec", "attach", "portforward", "proxy", "secret", "rbac", "admission", "csr-create", "csr-approval"])
+def test_the_audit_policy_records_every_operator_path_to_cell_content_or_trust(
+    verb: str, group: str, resource: str, subresource: str
+) -> None:
+    """Defect: a noise-trimming rule added above or in place of the catch-all stops recording an
+    operator's exec, secret read or trust change, and no test notices until the audit log is needed."""
+    import yaml
+
+    policy = yaml.safe_load(_read("roles/k3s/files/audit-policy.yaml"))
+
+    assert _audit_level(policy, verb=verb, group=group, resource=resource, subresource=subresource) in {
+        "Metadata", "Request", "RequestResponse"}
+
+
+_NO_SWAP = "Filename\tType\tSize\tUsed\tPriority"
+_A_SWAP = _NO_SWAP + "\n/swapfile\tfile\t1048576\t0\t-2"
+_SAFE_CORE = {"k3s_custody_pattern": {"rc": 0, "stdout": "|/bin/false"},
+              "k3s_custody_core_limit": {"rc": 0, "stdout": "0 0"}}
+
+
+@pytest.mark.parametrize(("role", "evidence", "swap", "core"), [
+    ("agent", {"k3s_custody_swaps": {"rc": 0, "stdout": _NO_SWAP}, **_SAFE_CORE}, "inactive", "controlled"),
+    # A node with an active swap area must be labelled so, not left looking safe.
+    ("agent", {"k3s_custody_swaps": {"rc": 0, "stdout": _A_SWAP}, **_SAFE_CORE}, "active", "controlled"),
+    # A pattern that is not the installed one is not a control, whatever the unit file says.
+    ("agent", {"k3s_custody_swaps": {"rc": 0, "stdout": _NO_SWAP}, **_SAFE_CORE,
+               "k3s_custody_pattern": {"rc": 0, "stdout": "core.%p"}}, "inactive", "absent"),
+    # A hard limit above zero lets the process raise its own soft limit again.
+    ("agent", {"k3s_custody_swaps": {"rc": 0, "stdout": _NO_SWAP}, **_SAFE_CORE,
+               "k3s_custody_core_limit": {"rc": 0, "stdout": "0 unlimited"}}, "inactive", "absent"),
+    # A check that could not be read removes its label: unknown, never a claimed control.
+    ("agent", {"k3s_custody_swaps": {"rc": 1, "stdout": ""}, **_SAFE_CORE,
+               "k3s_custody_core_limit": {"rc": 1, "stdout": ""}}, None, None),
+    ("server", {"k3s_custody_swaps": {"rc": 0, "stdout": _NO_SWAP}, **_SAFE_CORE}, "inactive", "controlled"),
+], ids=["safe", "swap-active", "other-core-pattern", "raisable-core-limit", "unreadable", "server-node-name"])
+def test_the_node_role_labels_only_what_its_checks_prove(
+    tmp_path: Path, role: str, evidence: dict, swap: str | None, core: str | None
+) -> None:
+    """Defect: a label claiming swap off or core dumps controlled on a node that the checks did not prove."""
+    import yaml
+
+    if ANSIBLE_PLAYBOOK is None:
+        pytest.skip("set ANSIBLE_PLAYBOOK_BIN to run pinned Ansible")
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text("#!/usr/bin/python3\nimport json, sys\n"
+                       f"open({str(tmp_path / 'calls.jsonl')!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                       "print('node/x labeled')\n", encoding="utf-8")
+    kubectl.chmod(0o755)
+    evidence = {name: {**result, "stdout_lines": result["stdout"].splitlines()} for name, result in evidence.items()}
+    play = tmp_path / "labels.yml"
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {
+        **evidence, "k3s_node_role": role, "k3s_server_host": "localhost", "k3s_custody_kubectl": [str(kubectl)],
+        "ansible_facts": {"nodename": "Server-1"},
+    }, "tasks": [{"ansible.builtin.include_role": {"name": "k3s", "tasks_from": "node_custody_labels.yml"}}]}]))
+
+    result = subprocess.run(
+        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+        env={**os.environ, "ANSIBLE_ROLES_PATH": str(ANSIBLE / "roles")}, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, check=False)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    defaults = yaml.safe_load(_read("roles/k3s/defaults/main.yml"))
+
+    def labelled(key: str, value: str | None) -> str:
+        """The kubectl argument that sets a label, or removes it when the check proved nothing."""
+        return key + ("=" + value if value else "-")
+
+    assert [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()] == [[
+        "label", "node", "server-1" if role == "server" else "localhost",
+        labelled(defaults["k3s_custody_swap_label"], swap), labelled(defaults["k3s_custody_core_label"], core),
+        "--overwrite"]]
+
+
 def test_ansible_syntax_with_pinned_binary() -> None:
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN to run pinned Ansible syntax validation")

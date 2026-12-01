@@ -1,0 +1,29 @@
+---
+# Prevents: a node claiming a control it was not checked for. A check that could
+# not be read removes its label, so "unknown" stays visible instead of reading as
+# a safe node. Fires wrongly: only when a probe is missing from the image, which
+# leaves one label off until the probe exists; no unrelated service stops.
+- name: Decide what the node's checks prove
+  ansible.builtin.set_fact:
+    k3s_custody_swap_value: >-
+      {{ '' if k3s_custody_swaps.rc != 0
+         else k3s_custody_swap_active if k3s_custody_swaps.stdout_lines | length > 1
+         else k3s_custody_swap_inactive }}
+    k3s_custody_core_value: >-
+      {{ '' if k3s_custody_pattern.rc != 0 or k3s_custody_core_limit.rc | default(1) != 0
+         else k3s_custody_core_controlled
+              if k3s_custody_pattern.stdout == k3s_custody_core_pattern
+                 and k3s_custody_core_limit.stdout.split() == ['0', '0']
+         else k3s_custody_core_absent }}
+
+- name: Converge the node's swap and core dump labels
+  ansible.builtin.command:
+    argv: >-
+      {{ k3s_custody_kubectl
+         + ['label', 'node', k3s_custody_node_name,
+            k3s_custody_swap_label ~ ('=' ~ k3s_custody_swap_value if k3s_custody_swap_value else '-'),
+            k3s_custody_core_label ~ ('=' ~ k3s_custody_core_value if k3s_custody_core_value else '-'),
+            '--overwrite'] }}
+  delegate_to: "{{ k3s_server_host }}"
+  register: k3s_custody_labeled
+  changed_when: "'not labeled' not in k3s_custody_labeled.stdout"

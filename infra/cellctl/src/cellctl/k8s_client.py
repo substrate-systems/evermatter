@@ -89,11 +89,19 @@ from .manifests import (
 from .media_edge import ACTIVE_SET_NAME, EdgeEvidence, read_edge_evidence
 from .state import (
     INIT_REFUSAL_CODES,
+    NODE_CORE_ABSENT,
+    NODE_CORE_CONTROLLED,
+    NODE_CORE_LABEL,
+    NODE_CUSTODY_UNKNOWN,
+    NODE_SWAP_ACTIVE,
+    NODE_SWAP_INACTIVE,
+    NODE_SWAP_LABEL,
     SNAPSHOT_BACKUP,
     ClusterObservation,
     MediaCensus,
     MediaCollection,
     MediaStorage,
+    NodeCustody,
     PodPlacement,
     ResticVerificationJob,
 )
@@ -809,11 +817,14 @@ class ClusterClient:
         pods: dict[str, list] = {}
         for pod in self._core.list_pod_for_all_namespaces(label_selector=f"!{JOB_KIND_LABEL}").items:
             pods.setdefault(pod.metadata.namespace, []).append(pod)
-        # D4: lost nodes, only read once local storage is configured, since
-        # only a local volume is relocated: those the operator confirmed
-        # stopped, and any a local volume names that the API no longer has.
-        nodes = self._core.list_node().items if self._storage_config.local is not None else None
-        node_presence = _node_presence(nodes)
+        # One node list serves every cell this pass. D4: lost nodes, only
+        # read once local storage is configured, since only a local volume
+        # is relocated: those the operator confirmed stopped, and any a
+        # local volume names that the API no longer has. Task 1.7: each
+        # node's swap and core dump labels, for the cell whose pod runs there.
+        nodes = self._core.list_node().items
+        node_presence = _node_presence(nodes) if self._storage_config.local is not None else None
+        node_custody = {node.metadata.name: _node_custody(node) for node in nodes}
 
         family_secret_references: frozenset[tuple[str, str]] | None = frozenset()
         if any((sts.metadata.annotations or {}).get(BACKUP_FAMILY_ANNOTATION) for sts in statefulsets.values()):
@@ -848,6 +859,7 @@ class ClusterClient:
                     pods.get(namespace, []),
                     node_presence,
                     family_secret_references,
+                    node_custody,
                 )
             except Exception as error:  # noqa: BLE001 - H4: one cell's failure is that cell's alone
                 observations[cell_id] = error
@@ -856,6 +868,7 @@ class ClusterClient:
     def _observation(
         self, namespace: str, namespace_obj, pvc, pv, statefulset, pods: list, node_presence=None,
         family_secret_references: frozenset[tuple[str, str]] | None = frozenset(),
+        node_custody: dict[str, NodeCustody] | None = None,
     ) -> ClusterObservation:
         namespace_labels = namespace_obj.metadata.labels or {}
         namespace_cell_label = namespace_labels.get(CELL_LABEL)
@@ -1086,6 +1099,7 @@ class ClusterClient:
             pod_terminating=pod_terminating,
             pod_uses_volume=pod_uses_volume,
             pod_node=pod_node,
+            pod_node_custody=(node_custody or {}).get(pod_node, NodeCustody()) if pod_node else NodeCustody(),
             pod_created_at=pod_created_at,
             pod_init_completed=pod_init_completed,
             init_rerun=init_rerun,
@@ -1454,6 +1468,21 @@ def _node_presence(nodes) -> tuple[frozenset[str], frozenset[str]] | None:
         return None
     return (frozenset(node.metadata.name for node in nodes),
             frozenset(node.metadata.name for node in nodes if _stop_confirmed(node)))
+
+
+def _node_custody(node) -> NodeCustody:
+    """Task 1.7: what the node's role last converged for swap and core dumps. The kubelet's own
+    `nodeInfo.swap` cannot stand in for the swap label: the kubelet sets it only when it finds swap
+    and never clears it, so a missing field proves nothing and a present one can be stale.
+    A label that is absent or holds a value the role does not write stays unknown."""
+
+    labels = node.metadata.labels or {}
+    swap = labels.get(NODE_SWAP_LABEL)
+    core = labels.get(NODE_CORE_LABEL)
+    return NodeCustody(
+        swap=swap if swap in (NODE_SWAP_INACTIVE, NODE_SWAP_ACTIVE) else NODE_CUSTODY_UNKNOWN,
+        core_policy=core if core in (NODE_CORE_CONTROLLED, NODE_CORE_ABSENT) else NODE_CUSTODY_UNKNOWN,
+    )
 
 
 def _stop_confirmed(node) -> bool:
