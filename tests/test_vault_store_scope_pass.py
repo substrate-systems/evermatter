@@ -7,7 +7,10 @@ test reads the tables the way a later reader's view will, through `scope_sets.cu
 from __future__ import annotations
 
 import json
+import logging
 import shutil
+import sqlite3
+from contextlib import closing
 
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
@@ -449,6 +452,61 @@ def test_a_failure_to_derive_a_scope_set_never_fails_the_commit_of_its_page(stor
     commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n")})
     assert writer.connection.execute("SELECT 1 FROM store_pages WHERE path = ?", (SECRET,)).fetchone()
     assert stored_rows(writer.connection)[SECRET][0] == scope_sets.UNRESOLVED
+
+
+def kernel_that_fails_for(monkeypatch, failing_path):
+    real = membership.evaluate_subject
+
+    def broken(root, subject, compiled):
+        if subject.path == failing_path:
+            raise RuntimeError("kernel failure")
+        return real(root, subject, compiled)
+
+    monkeypatch.setattr(membership, "evaluate_subject", broken)
+
+
+def test_a_kernel_error_for_one_page_in_the_pass_leaves_its_row_unresolved_and_derives_the_rest(stored, writer, monkeypatch, caplog):  # noqa: F811
+    """Defect: one page whose kernel evaluation raises in the pass, which rolls back its batch at every tick, so that
+    no other page of the batch gets its row and the pass never finishes the epoch."""
+    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n"), OPEN: page("title: Open\ntype: note\n")})
+    # A policy moves the epoch, so the pass owes both pages a row.
+    restrict_external(stored, 'tags: ["secret"]')
+    kernel_that_fails_for(monkeypatch, SECRET)
+    retry = scope_pass.Retry()
+    now = 1000.0
+
+    def logged():
+        return [record for record in caplog.records if SECRET in record.getMessage()]
+
+    with caplog.at_level(logging.WARNING, logger=scope_sets.__name__):
+        drain(stored, writer, retry, now)
+        assert stored_rows(writer.connection)[SECRET][0] == scope_sets.UNRESOLVED
+        assert set(answering(stored, writer, [SECRET, OPEN])) == {OPEN}
+        attempts = len(logged())
+        assert attempts > 0, "the failure names its page in the log"
+
+        # The next sweep tries the page again and logs that attempt once.
+        now = retry.due
+        assert scope_pass.pending(writer.connection, stored, retry, now=now) == rederive.READY
+        drain(stored, writer, retry, now)
+        assert len(logged()) == attempts + 1
+    assert stored_rows(writer.connection)[SECRET][0] == scope_sets.UNRESOLVED
+
+
+def test_a_kernel_error_for_one_page_does_not_fail_the_derivation_from_the_files(stored, writer, monkeypatch, tmp_path):  # noqa: F811
+    """Defect: one page whose kernel evaluation raises, which fails the migration or the verification of the whole vault."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n"), OPEN: page("title: Open\ntype: note\n")})
+    assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().held == 0
+    kernel_that_fails_for(monkeypatch, SECRET)
+
+    expected = tmp_path / "expected.sqlite"
+    verify.derive_expected(stored, expected)
+
+    with closing(sqlite3.connect(expected)) as derived:
+        rows = stored_rows(derived)
+    assert rows[SECRET][0] == scope_sets.UNRESOLVED
+    assert rows[OPEN][0] == scope_sets.RESOLVED
 
 
 def test_idle_scope_ticks_leave_the_commit_generation_and_the_idle_clock_alone(served_store):  # noqa: F811

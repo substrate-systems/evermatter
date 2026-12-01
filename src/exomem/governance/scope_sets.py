@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -24,6 +25,8 @@ from pathlib import Path
 from .. import find_corpus
 from ..find_types import ParsedPage
 from . import connector_boundary, membership, page_admission, policy, raw_protection
+
+log = logging.getLogger(__name__)
 
 #: Bump when the row shape or the rule that derives a row changes without a release: it moves every epoch.
 VERSION = 1
@@ -261,8 +264,14 @@ def _derive_safely(
 ) -> _Row | None:
     try:
         return _derive(conn, root, path, raw, page, basis)
-    except Exception:  # noqa: BLE001 - nothing reads a row yet, so a failing derivation must not fail the page's own; the row stays unresolved
-        return _Row(UNRESOLVED, None)
+    except Exception:  # noqa: BLE001 - one page's kernel error must fail neither its own derivation nor the batch it is in
+        return _failed(path)
+
+
+def _failed(path: str) -> _Row:
+    """The row of a page whose derivation raised: unresolved, so the pass tries it again, and logged at each try."""
+    log.warning("the scope set of %s could not be derived; its row stays unresolved", path, exc_info=True)
+    return _Row(UNRESOLVED, None)
 
 
 def refresh_from_facts(
@@ -271,14 +280,17 @@ def refresh_from_facts(
     """Derive a plain page's row from the admission facts that describe its bytes, which reads no page.
 
     The facts hold exactly the subject that `markdown_subject` gives the parsed page, so this row
-    equals the one `replace_row` derives from the bytes. A malformed fact leaves the row unresolved;
-    the retry derives it from the bytes.
+    equals the one `replace_row` derives from the bytes. A malformed fact or a kernel error leaves the
+    row unresolved. The retry reads the facts again, not the bytes: a malformed fact keeps the row
+    unresolved until the page's own derivation writes its facts anew.
     """
     try:
         subject = page_admission.decode_subject(subject_text, path)
         row = _Row(RESOLVED, membership.evaluate_subject(root, subject, basis.policy))
-    except (TypeError, ValueError, membership.MembershipUnresolved):
+    except membership.MembershipUnresolved:
         row = _Row(UNRESOLVED, None)
+    except Exception:  # noqa: BLE001 - one page's kernel error or malformed fact must not fail the batch or the migration it is in
+        row = _failed(path)
     _write_row(conn, path, sha256, row, basis)
 
 
