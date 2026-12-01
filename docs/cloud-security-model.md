@@ -123,7 +123,7 @@ and in encrypted recovery copies whose key it keeps off its servers. The interne
 read them.
 
 **Public code.**
-- The key custodian alone creates each cell's object-storage key (`ensure_cell_key` in
+- For a new cell, the key custodian alone creates the cell's object-storage key (`ensure_cell_key` in
   [custodian.py](../infra/key-custodian/src/keycustodian/custodian.py)). It limits the key to that cell's
   prefix in the backup bucket (`create_prefix_key` in
   [b2_keys.py](../infra/key-custodian/src/keycustodian/storage/b2_keys.py)). `keyCustodian.enabled` is off by
@@ -131,8 +131,8 @@ read them.
 - The admission policy `exomem-key-custodian-scope` in
   [key-custodian.yaml](../infra/helm/platform/templates/key-custodian.yaml) lets the key custodian write two
   objects only. They are that key's Secret in a cell namespace, and its own record of finished purges.
-- `exomem-cellctl-scope` names the only Secrets that cellctl may write. The key's Secret is not one of them,
-  so cellctl cannot write a cell's object-storage key.
+- `exomem-cellctl-scope` names the only Secrets that cellctl may write. The custodian's key Secret is not one
+  of them, so cellctl cannot write a new cell's object-storage key.
 
 **Operator's statement.**
 - cellctl wraps each cell's root key under a master key that cellctl holds. The volume passphrase derives from
@@ -147,6 +147,9 @@ read them.
 
 **Limits.** cellctl can unwrap every cell's keys. It can also render a Job that reads a cell's object-storage
 key, as the first comment in `key-custodian.yaml` says.
+An older cell keeps the object-storage key that cellctl stored, wrapped, before the key custodian existed.
+cellctl unwraps that key and writes it into the cell's `cell-credentials` Secret until the cell is deleted
+(`_stored_object_storage_key` in cellctl), so the custodian's scope does not cover that key.
 
 **Changing.** `contain-cloud-controller-compromise` closes the pod template and moves the backup password
 into the cell.
@@ -273,8 +276,8 @@ within about 40 days. Otherwise an operator deletes them by hand after deletion 
   day. The media edge has the same verifier in [cell_deletion_grant.py](../src/exomem/cell_deletion_grant.py).
   The [contract](../infra/contracts/cell-deletion-grants-v1.json) holds the grants that both verifiers accept
   or refuse alike.
-- [cell-deletion-policy.yaml](../infra/helm/platform/templates/cell-deletion-policy.yaml) gives both executors
-  the grant public keys and the hold list. Neither executor purges a cell on the hold list. The admission
+- [cell-deletion-policy.yaml](../infra/helm/platform/templates/cell-deletion-policy.yaml) gives both executors,
+  the key custodian and the media edge, the grant public keys and the hold list. Neither executor purges a cell on the hold list. The admission
   policies let neither cellctl nor the key custodian write that ConfigMap.
 - `exomem-cellctl-scope` lets cellctl delete only a cell namespace and a short list of named objects in it.
 
@@ -309,8 +312,8 @@ retention sources. The chart declares none. The cell row is the operator's state
 **Claim.** Backups are encrypted. Backblaze holds them in its EU region.
 
 **Public code.** The key custodian limits each cell's backup key to that cell's prefix in the backup bucket
-(`create_prefix_key` in [b2_keys.py](../infra/key-custodian/src/keycustodian/storage/b2_keys.py)). One cell's
-key therefore cannot read another cell's backups.
+(`create_prefix_key` in [b2_keys.py](../infra/key-custodian/src/keycustodian/storage/b2_keys.py)). So a key
+that the custodian made cannot read another cell's backups.
 
 **Operator's statement.** Each cell's restic repository has its own backup password, wrapped under the cell's
 root key. The backup bucket adds provider encryption and a compliance Object Lock of 30 days by default. The
