@@ -69,6 +69,9 @@ class NameIndex:
     forms: Mapping[str, frozenset[str]]
     #: The spellings each Entity answers to, for comparing its old and new names.
     names_by_path: Mapping[str, frozenset[str]]
+    #: The core (`_core`) of the first word of every registered name, built once with the index.
+    #: A word that starts a name has its core here, so the matcher passes over the rest.
+    cores: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,7 +151,10 @@ def index_spellings(
         for word in key.split(" "):
             node = node.children.setdefault(word, _NameNode())
         node.key = key
-    return NameIndex(owners, root, {key: frozenset(held) for key, held in forms.items()}, names_by_path)
+    return NameIndex(
+        owners, root, {key: frozenset(held) for key, held in forms.items()}, names_by_path,
+        frozenset(_core(word) for word in root.children),
+    )
 
 
 def changed_spellings(
@@ -420,6 +426,12 @@ def _find_spans(text: str, index: NameIndex, words: Sequence[Span]) -> list[tupl
     spans = []
     position = 0
     while position < len(words):
+        first = text[slice(*words[position])]
+        # An ASCII word is its own normal form in lower case, and every cut of it keeps its core, so
+        # a core that no registered name starts with rules the word out. Other words take the walk.
+        if first.isascii() and _core(first).lower() not in index.cores:
+            position += 1
+            continue
         match = _longest_match(text, words, position, index, norm, tail_keys)
         if match is None:
             position += 1
@@ -430,6 +442,23 @@ def _find_spans(text: str, index: NameIndex, words: Sequence[Span]) -> list[tupl
     return spans
 
 
+def _is_core(char: str) -> bool:
+    """A letter, a digit or a combining mark: what stops a cut at the edge of a word."""
+    return char.isalnum() or unicodedata.category(char).startswith("M")
+
+
+def _core(word: str) -> str:
+    """The word between its first and last `_is_core` character, edge punctuation cut off."""
+    if word.isalnum():
+        return word
+    start, end = 0, len(word)
+    while start < end and not _is_core(word[start]):
+        start += 1
+    while end > start and not _is_core(word[end - 1]):
+        end -= 1
+    return word[start:end]
+
+
 def _trims(word: str, *, trailing: bool = False) -> list[int]:
     """Try the whole word, its bare core, and nearby literal punctuation.
 
@@ -438,7 +467,7 @@ def _trims(word: str, *, trailing: bool = False) -> list[int]:
     """
     count = 0
     for char in reversed(word) if trailing else iter(word):
-        if char.isalnum() or unicodedata.category(char).startswith("M"):
+        if _is_core(char):
             break
         count += 1
     first = min(_MAX_EDGE, count) + 1
