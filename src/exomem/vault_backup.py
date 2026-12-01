@@ -52,9 +52,11 @@ STAGE_DIRNAME = "exomem-state-stage"
 #: Names a sampled restore's temporary folder under the store.
 SAMPLE_PREFIX = "sample-"
 #: Marks this service's snapshots, so retention and restore never act on another tool's in the same repository.
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 TAG = "exomem-vault"
 #: Starts the tag that names the vault root a snapshot was taken from. The root is a tag, not a snapshot path:
 #: a backup without originals lists each file it keeps as a path, so the paths cannot name the root.
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 ROOT_TAG = "exomem-vault-root="
 #: The first restic release with distinct exit codes for a missing repository (10) and a wrong password (12).
 MIN_RESTIC = (0, 17, 1)

@@ -80,6 +80,7 @@ class CloudCellTokenVerifier(TokenVerifier):
     async def verify_token(self, token: str) -> AccessToken | None:
         if not token or not self.matches(token):
             return None
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         return CloudCellAccessToken(
             token="exomem-cloud-cell",
             client_id=self._cell_id,

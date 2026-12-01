@@ -2485,6 +2485,7 @@ def _remove_lexical_rebuild_artifact(
 
 
 # v5 retires NULL payload hashes derived before legacy Evidence identity support.
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _CATALOG_IDENTITY_SCHEMA = "exomem.semantic-catalog.row-identity.v5"
 
 

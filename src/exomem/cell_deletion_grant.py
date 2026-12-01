@@ -23,6 +23,7 @@ from .cloud_cell import CELL_ID_PATTERN
 
 log = logging.getLogger("exomem.cell_deletion_grant")
 
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 GRANT_AUDIENCE = "exomem-cell-delete"
 # The grant's closed claim set, fixed by the contract with Substrate. It has no `exp`: a deletion is final.
 GRANT_CLAIMS = frozenset({"aud", "iat", "jti", "cell_id", "purge_after"})

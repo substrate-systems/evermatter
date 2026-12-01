@@ -358,7 +358,7 @@ repository moved is in `ghcr.io/artexis10/exomem`, built by `Artexis10/exomem`.
 Where `operatorDeploy.enabled` is off, admission checks no signatures, and Substrate's admin token can set a
 cell image without the deploy check.
 
-**Changing.** `make-cloud-cells-operator-resistant` makes admission verify each image's attestation.
+**Changing.** `require-attested-cloud-deploys` makes admission verify each image's attestation.
 `adopt-fair-source-licence` moves the platform to private repositories. The platform's own release key then
 signs the cellctl image, and the trust-set images keep their public attestations.
 

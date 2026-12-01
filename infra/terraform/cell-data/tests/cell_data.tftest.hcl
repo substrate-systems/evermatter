@@ -148,7 +148,7 @@ run "cellctl_backup_key_can_only_list_the_backup_bucket" {
   }
 }
 
-run "key_watcher_backup_key_can_only_list_the_backup_bucket" {
+run "key_watcher_backup_key_lists_the_backup_bucket_and_reads_its_locks" {
   command = plan
 
   assert {
@@ -157,8 +157,8 @@ run "key_watcher_backup_key_can_only_list_the_backup_bucket" {
       b2_application_key.key_watcher_backup_list.bucket_id == null &&
       b2_application_key.key_watcher_backup_list.bucket_ids == toset(["mock-backup-bucket"]) &&
       b2_application_key.key_watcher_backup_list.name_prefix == null &&
-      toset(b2_application_key.key_watcher_backup_list.capabilities) == toset(["listFiles"])
+      toset(b2_application_key.key_watcher_backup_list.capabilities) == toset(["listFiles", "readFileRetentions"])
     )
-    error_message = "The key watcher's backup key must only list the backup bucket's file versions."
+    error_message = "The key watcher's backup key must only list the backup bucket's file versions and read their locks."
   }
 }
