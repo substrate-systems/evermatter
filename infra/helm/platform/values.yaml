@@ -336,6 +336,16 @@ cellDeletion:
   # deletion; take it off to resume the purge on its existing grant.
   holdCells: []
 
+# contain-cloud-controller-compromise D4: a cell moves its data only on an operation grant that the control
+# plane signed.
+cellOperations:
+  # The public half of the control plane's operation-grant key, one Ed25519 PEM string. The control plane signs
+  # grants with the private half, which never reaches the cluster. cellctl gives this key to the export and
+  # import Jobs, and each Job verifies its grant with it. An empty list renders no key, so every cell's
+  # operation check reports grant_unconfigured. The list holds at most one key until a cell can verify against
+  # a current-plus-next set. This key is not cellDeletion.grantPublicKeys, which verifies deletion grants.
+  grantPublicKeys: []
+
 # D9: capacity is observed from the cluster (CSINode allocatable + live
 # VolumeAttachments), never a chart constant or a Hetzner server id. The old
 # cellctl.nodeName/attachmentsLimit values are gone -- nothing reads them.
@@ -378,8 +388,10 @@ artifactBroker:
   endpoint: ""
   cellIds: []
   allCells: false
-  # The public half of the gateway's artifact signing pair. The broker verifies grants
-  # with it, and cellctl gives it to the cells cloudGateway.uploadCellIds selects.
+  # The public half of the gateway's artifact signing pair. The broker verifies grants with it.
+  # cellctl holds it whenever the gateway signs (cloudGateway.artifactTransportEnabled or a
+  # non-empty cloudGateway.uploadCellIds), gives every cell it as the proof key, and gives the
+  # cells cloudGateway.uploadCellIds selects it as the upload key too.
   publicKeySecretName: exomem-artifact-broker-public-key
   publicKeySecretKey: public-key
   resources:
@@ -470,12 +482,15 @@ cloudGateway:
   # Cells that serve the exact-byte upload handoff (docs/runbooks/cloud-upload-handoff.md).
   # This one list selects them for the gateway (EXOMEM_CLOUD_UPLOAD_CELL_IDS) and for
   # cellctl, which gives exactly these cells the public half of the signing pair
-  # (artifactBroker.publicKeySecretName), so the two selections cannot differ. The
-  # gateway has no all-cells switch for uploads. Empty is off and renders as before.
+  # (artifactBroker.publicKeySecretName) as their upload key, so the two selections cannot
+  # differ. Every cell gets that public half as its proof key, whenever the gateway holds
+  # the private half: with this list or with artifactTransportEnabled. The gateway has no
+  # all-cells switch for uploads, and an empty list selects no cell for them.
   # A non-empty list needs cloudGateway.enabled, cellctl.enabled, the signing key
   # Secret above, and traefik.ports.websecure.transport.respondingTimeouts.readTimeout
   # of at least 900s: Traefik reads a whole request body within that time, 60s by default.
-  # The chart checks the timeout only when cloudIngress.enabled; it never checks the Secrets.
+  # The chart checks the timeout only when cloudIngress.enabled; it never checks the Secrets,
+  # and cellctl does not start without the public-key Secret whenever the gateway signs.
   uploadCellIds: []
   # Enable only after the matched web/gateway release, reviewer schema/grants,
   # and dedicated complimentary sample account are verified. Ordinary Cloud

@@ -33,7 +33,7 @@ list into both consumers, so the two lists cannot differ:
 | Consumer | What the chart renders |
 |---|---|
 | Gateway | `EXOMEM_CLOUD_UPLOAD_ENABLED=true`, `EXOMEM_CLOUD_UPLOAD_CELL_IDS` with the list, and `EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY` from the private signing-key Secret. |
-| cellctl | `CELLCTL_UPLOAD_CELL_IDS` with the same list, and `CELLCTL_UPLOAD_PUBLIC_KEY` from the public-key Secret. |
+| cellctl | `CELLCTL_UPLOAD_CELL_IDS` with the same list. `CELLCTL_UPLOAD_PUBLIC_KEY` from the public-key Secret, whenever the gateway holds the signing key: `cloudGateway.artifactTransportEnabled` is true or the list is not empty. |
 | Selected cell | `EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY`: the PEM public half of the gateway's Ed25519 artifact signing pair. cellctl sets it only on listed cells, and it is the switch that registers the upload and download routes. |
 | Every cell | `EXOMEM_CLOUD_PROOF_PUBLIC_KEY`: the same PEM public key. cellctl sets it on every cell whenever it holds `CELLCTL_UPLOAD_PUBLIC_KEY`. The cell verifies the gateway's request proofs with it, and registers no route for it. |
 | Ingress | One route for `POST /upload` and one for `GET /download` on the gateway host. Each adds only the trusted-ingress header and sets no body limit or buffering, so the Traefik edge stays a pass-through for large bodies. |
@@ -51,8 +51,10 @@ The gateway has no switch for all cells, so uploads follow the list only. A cell
 in the list restarts once when the list first names it, and again when the
 signing pair rotates. Every cell restarts once when cellctl first renders the
 proof key, and again when the signing pair rotates. The chart sets
-`CELLCTL_UPLOAD_PUBLIC_KEY` only while `cloudGateway.uploadCellIds` is not empty,
-so the proof key follows that condition until the chart changes.
+`CELLCTL_UPLOAD_PUBLIC_KEY` whenever the gateway holds the signing key, that is,
+when `cloudGateway.artifactTransportEnabled` is true or
+`cloudGateway.uploadCellIds` is not empty. A platform with artifact transport
+and an empty list therefore gives every cell the proof key and no cell the upload key.
 
 The chart refuses to render a non-empty list unless these hold:
 
@@ -97,7 +99,7 @@ gateway change, because the gateway must build `upload_url` on another origin.
 
 1. Remove the cell from `cloudGateway.uploadCellIds` and upgrade the chart; the gateway stops selecting it, so new uploads to it fail.
 2. Wait for cellctl to restart the cell; `upload_files` is withdrawn.
-3. Empty `cloudGateway.uploadCellIds` to withdraw the handoff everywhere; the chart then renders as it did before.
+3. Empty `cloudGateway.uploadCellIds` to withdraw the handoff everywhere. The cells keep the proof key while `cloudGateway.artifactTransportEnabled` is true; with it false, the chart renders as it did before.
 4. Emptying the list does not revert the 900 s read timeout. Remove `traefik.ports.websecure.transport.respondingTimeouts.readTimeout` from the private values, or set the earlier value, and upgrade the chart. The Traefik pod restarts, which causes a short edge outage.
 
 Existing capture receipts stay valid. Unused holds and tickets expire through

@@ -376,19 +376,70 @@ What the check shows against D3:
 - The environment allowlist is per rendered variant, not per subcommand: `cell-export` renders two sets, and the serving container's conditional names depend on the cell.
 - `model_env` is still a denylist. `check_model_env` refuses the names in `MODEL_ENV_FORBIDDEN_KEYS`, `MODEL_ENV_FORBIDDEN_PREFIXES` and `MODEL_ENV_FORBIDDEN_SUFFIXES`, and accepts any other upper-case name. So the serving container's names are not a closed set yet, and task 4.2 needs an allowlist in its place. The denylist already refuses the `EXOMEM_CLOUD_` prefix, so it cannot set the trust anchors below.
 
+### Task 2.3: every caller of the bearer
+
+Method: a search of the cell, `cellctl`, the chart, the rehearsal harness, the operator scripts and Substrate's gateway for the bearer, its fleet key and their environment names. It ran on 2026-12-01 against `origin/main` at `5530dff5c`.
+
+The cell:
+- `cloud_cell.CloudCellCredentials.from_env` loads `EXOMEM_CLOUD_CELL_TOKEN` and `EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS`. It requires the token: without it, the cell does not start.
+- The cell reads its own ID through `CloudCellCredentials` at startup, in `cloud_origin._serving_cell_id` for every proof check, and in `governance/principal.cloud_owner_binding_matches`, which the write, import and capture paths call. So a cell without the token would also refuse every proof.
+- `server_auth.CloudCellTokenVerifier`, the FastMCP auth of `/mcp`, checks the bearer.
+- `register_cloud_upload_route` and `register_cloud_download_route` in `server_transfer.py` check the bearer, then require the gateway's proof bound to the request.
+- `governance/principal.resolve_mcp_principal` binds the owner only from a `CloudCellAccessToken`, which only the bearer check issues.
+- `cloud_origin.CloudOriginMiddleware._admits` reads the bearer check's result for the `cloud_request_credential` event.
+
+`cellctl` and the chart:
+- `secrets.derive_cell_bearer` derives each cell's bearer as HMAC-SHA256 of the fleet key over `exomem-cloud-cell-token-v1:` and the cell ID.
+- `cellctl` loads the current and previous fleet keys from `CELLCTL_CELL_TOKEN_KEY_*`, and `reconcile.py` derives both bearers for each cell.
+- `manifests.py` renders them as `cell-token` and `cell-token-previous` in the cell's Secret, and as `EXOMEM_CLOUD_CELL_TOKEN` and `EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS` in the serving container.
+- `cellctl` never sends the bearer to a cell. It reads only the health port.
+- The chart gives the fleet key Secret to `cellctl` (`cellctl.cellTokenKeySecretName`) and to the gateway (`cloudGateway.cellTokenKeySecretName`, as `EXOMEM_CLOUD_CELL_TOKEN_KEY`).
+
+Substrate's gateway derives the bearer in one function with the same HMAC. It sends the bearer on its three request kinds to a cell: MCP, upload and download. The upload and download requests always carry a proof bound to the request. An MCP request carries a proof whenever the gateway holds its signing key. When signing fails, the gateway removes the proof and sends the MCP request with the bearer only.
+
+Callers outside the gateway:
+- The rehearsal harness runs three probes inside a cell: the drill, the scratch probe of `scenarios.py` and the operator-restore abort. Each sends `EXOMEM_CLOUD_CELL_TOKEN` to the cell's own `/mcp` on the loopback address, with no proof.
+- The operator's scratch-restore renderer, `infra/scripts/cloud_restore_manifests.py`, renders a random bearer, because the cell manifest spec requires one.
+- Two local measurement scripts, `scripts/cell_memory_profile.py` and `scripts/passage_evidence_latency.py`, start a local cell with a random token and call it with that token.
+
+What the list shows against D1:
+- Every remote caller is the gateway. The other callers run inside a cell, or start a cell of their own.
+- The cell requires the bearer on all three routes today. The proof is an added check: required on `/upload` and `/download`, and reported on `/mcp`.
+- So migration step 1 ("accepts either") is not in force yet. On `/mcp`, the origin middleware runs first: it logs a request with a proof and no bearer as `proof_only`, and then the route's FastMCP auth refuses it. On `/upload` and `/download`, the bearer check refuses it first. Task 3.4 puts step 1 in force.
+- Retiring the bearer does not contain `cellctl`. Until task 4.2 pins the proof key in the admission policy (D2), `cellctl` can render a proof key of its own choosing.
+
+The dual-accept plan for each caller:
+
+| Caller | Today | Change |
+|---|---|---|
+| `/mcp` | Requires the bearer; reports the proof | Task 3.4 accepts a valid proof alone and binds the owner from it. Task 5.1 requires the proof |
+| `/upload`, `/download` | Require the bearer and a proof bound to the request | Task 3.4 accepts the proof alone |
+| Cell startup | Requires the token, and reads its own ID through it | Task 3.4 makes the token optional and reads the ID from `EXOMEM_CLOUD_CELL_ID` |
+| Gateway | Sends the bearer and the proof, or the bearer alone when signing fails | Task 5.1 refuses a request without the proof. Task 7.1 stops deriving and sending the bearer |
+| In-cell rehearsal probes | Send the bearer with no proof to the served `/mcp` | Task 5.1 refuses them, so before it they move to a path that carries a valid proof |
+| `scripts/passage_evidence_latency.py` | Calls a local cell through the served middleware with the bearer only | Task 5.1 refuses it, so before it the script sends a proof |
+| Scratch restore, `scripts/cell_memory_profile.py` | Render or start a cell with a random token | Task 7.1 drops the bearer from the manifest spec and from the local cell |
+| `cellctl`, chart | Derive and render the bearer | Task 7.1 stops rendering it and drops the fleet key Secret |
+
+Order: task 5.1 switches only after the rehearsal probes and the latency script carry a proof. Task 7.1 follows task 5.1 and a release whose logs show no bearer-only request (D1 step 2), and it starts only once every cell runs the image of task 3.4. A cell image older than 3.4 does not start without the token.
+
 ### Tasks 3.1 and 3.2: names that the report-mode release fixes
 
 The mode is a constant of the cell image, `cloud_containment.ENFORCE` in `src/exomem/cloud_containment.py`. No environment value, flag or rendered argument selects it, so nothing that `cellctl` writes can switch it. Each check also takes an `enforce` parameter that defaults to the constant, so tests cover the enforce branch. Task 5.1 changes the constant, and the minimum-release floor (D8) then stops a rollback.
 
 Events. Both are in `EVENT_CATALOG`, carry no content and name no token, claim or URL. A serving cell writes them to its JSONL log. A Job writes them to its stderr in the `key=value` form.
-- `cloud_request_credential`, once per `/mcp` request. Fields: `credential` (`both`, `bearer_only`, `proof_only` or `neither`), `proof` (`valid`, `invalid`, `absent` or `unconfigured`), `cell_id` and `verdict`. The `credential` follows from the bearer's validity and the proof's alone. A cell without the proof key reports a valid bearer as `bearer_only`, with `proof` `unconfigured`, so the D1 step-2 query for no bearer-only requests covers that cell too.
+- `cloud_request_credential`, once per `/mcp` request. Fields: `credential` (`both`, `bearer_only`, `proof_only` or `neither`), `proof` (`valid`, `invalid`, `absent` or `unconfigured`), `cell_id` and `verdict`. The `credential` follows from the bearer's validity and the proof's alone. A cell without the proof key reports a valid bearer as `bearer_only`, with `proof` `unconfigured`, so the D1 step-2 query for no bearer-only requests covers that cell too. `/upload` and `/download` log no such event and have no report mode: each already refuses a request without the bearer and a proof bound to the request.
 - `cloud_operation_check`, once per reason for each `cell-export` or `cell-import` run that moves data, or once with `reason=none` when the run passes. Fields: `operation`, `operation_id`, `cell_id`, `reason` and `verdict`. The cell logs `cell_id` only as sixteen base32 characters and `operation_id` only as a canonical UUID, and logs `invalid` otherwise, so no value can add a line to the log.
 - `verdict` is `pass`, `would_refuse` (report mode) or `refused` (enforce mode).
 - The reasons are `grant_missing`, `grant_unconfigured`, `grant_invalid`, `grant_operation`, `grant_request`, `destination_unconfigured`, `url_malformed`, `url_scheme`, `url_userinfo`, `url_host`, `url_path`, `url_foreign_key`, `url_grant_key`, `url_query`, `url_missing`, `check_failed` and `none`.
 
+Proof key. The chart gives `cellctl` the gateway's public key under the condition that gives the gateway its private half: `cloudGateway.artifactTransportEnabled`, or a non-empty `cloudGateway.uploadCellIds`. `cellctl` then renders `EXOMEM_CLOUD_PROOF_PUBLIC_KEY` into every cell, so every cell can verify the proofs that the gateway signs.
+- That condition is enough for report mode, where a cell without the key only reports. In enforce mode, a cell without the key refuses every `/mcp` request. So before task 5.1 switches, the gateway holds its signing key, and `cellctl` its public key, whenever the gateway is enabled, whatever the transport and upload settings.
+- The public key comes from a Secret today. Task 4.2 moves it to a chart value, as for the grant key below, so that the admission policy can pin it as a literal and one value feeds the artifact broker, `cellctl` and the policy.
+
 Trust anchors. `cellctl` renders them as literal values into the import, export and export-verification Jobs, from its own object-store endpoint and bucket settings:
 - `EXOMEM_CLOUD_OBJECT_STORE_ENDPOINT` and `EXOMEM_CLOUD_OBJECT_STORE_BUCKET`;
-- `EXOMEM_CLOUD_GRANT_PUBLIC_KEY`, an Ed25519 public key PEM that `cellctl` reads from its own `CELLCTL_GRANT_PUBLIC_KEY`. Nothing sets that variable yet. The controller wiring, and the choice between a chart value and a Secret, come with the Substrate grant batch (task 3.3). An empty anchor is not rendered.
+- `EXOMEM_CLOUD_GRANT_PUBLIC_KEY`, an Ed25519 public key PEM that `cellctl` reads from its own `CELLCTL_GRANT_PUBLIC_KEY`. The chart value `cellOperations.grantPublicKeys` sets that variable as a literal. It is a public key, so it is a chart value and not a Secret, and task 4.2 pins the same value in the admission policy. The list holds one key until task 5.1 gives the cell a current-plus-next set. An empty anchor is not rendered.
 
 Today `cellctl` renders these anchors, so a compromised `cellctl` can change them and the cell's checks report without yet protecting. Once task 4.2 pins them in the admission policy (D2), `cellctl` can change none of them.
 

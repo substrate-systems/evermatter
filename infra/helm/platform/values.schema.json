@@ -386,6 +386,14 @@
         "holdCells": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}}
       }
     },
+    "cellOperations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["grantPublicKeys"],
+      "properties": {
+        "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 1, "items": {"type": "string", "pattern": "^-----BEGIN PUBLIC KEY-----\\n[A-Za-z0-9+/=\\n]+-----END PUBLIC KEY-----\\n?$"}}
+      }
+    },
     "artifactBroker": {
       "type": "object",
       "additionalProperties": false,

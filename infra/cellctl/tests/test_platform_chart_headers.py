@@ -1394,6 +1394,81 @@ def test_the_chart_env_gives_every_cell_the_proof_key_and_only_the_listed_cells_
     assert proof_keyed == dict.fromkeys(("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc"), public_key)
 
 
+# --- The gateway's proof key and the control plane's operation-grant key, as cellctl holds them ---
+
+PUBLIC_KEY_SECRET = {"name": "exomem-artifact-broker-public-key", "key": "public-key"}
+
+
+def _public_key_pem() -> str:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    return Ed25519PrivateKey.generate().public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_cellctl_holds_the_proof_key_when_the_gateway_signs_artifacts_and_no_cell_serves_uploads() -> None:
+    """Defect: the gateway signs proofs for every cell, but cellctl holds the key only for an upload list, so
+    on a platform with artifact transport and no upload cells no cell ever receives a key to verify them."""
+    documents = _helm_template(*ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true")
+    gateway_env = _container_env(documents, "exomem-cloud-gateway")
+    cellctl_env = _container_env(documents, "cellctl")
+    assert "EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY" in gateway_env
+    assert "CELLCTL_UPLOAD_PUBLIC_KEY" in cellctl_env
+    assert cellctl_env["CELLCTL_UPLOAD_PUBLIC_KEY"]["valueFrom"]["secretKeyRef"] == PUBLIC_KEY_SECRET
+    # No cell serves uploads, so no cell is selected for them.
+    assert "CELLCTL_UPLOAD_CELL_IDS" not in cellctl_env
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_cellctl_holds_no_proof_key_while_the_gateway_signs_nothing() -> None:
+    """A staged broker alone changes nothing for cellctl: the key follows the gateway's private half."""
+    documents = _helm_template(*ARTIFACT_BROKER_ARGS)
+    assert "EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY" not in _container_env(documents, "exomem-cloud-gateway")
+    assert not any("UPLOAD" in name for name in _container_env(documents, "cellctl"))
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_cellctl_reads_the_operation_grant_key_from_the_chart_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: the chart value is not wired, so every cell's operation check reports grant_unconfigured."""
+    from cellctl.main import build_cluster_config
+
+    grant_key = _public_key_pem()
+    documents = _helm_template("--set-json", f"cellOperations.grantPublicKeys={json.dumps([grant_key])}")
+    entry = _container_env(documents, "cellctl").get("CELLCTL_GRANT_PUBLIC_KEY")
+    assert entry is not None, "cellctl is given no CELLCTL_GRANT_PUBLIC_KEY"
+    assert entry.get("value") == grant_key
+    # The text that the chart renders loads as cellctl's grant key, with its line breaks intact.
+    monkeypatch.setenv("CELLCTL_B2_BUCKET_NAME", "bucket")
+    monkeypatch.setenv("CELLCTL_B2_ENDPOINT", "https://s3.example")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME", "backup-bucket")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_STAGING_BUCKET_NAME", "staging-bucket")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_ENDPOINT", "https://s3.cell-data.example")
+    monkeypatch.setenv("CELLCTL_GRANT_PUBLIC_KEY", entry["value"])
+    assert build_cluster_config().grant_public_key == grant_key
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_cellctl_gets_no_operation_grant_key_while_the_list_is_empty() -> None:
+    documents = _helm_template()
+    assert "CELLCTL_GRANT_PUBLIC_KEY" not in _container_env(documents, "cellctl")
+    assert _helm_template("--set-json", "cellOperations.grantPublicKeys=[]") == documents
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("keys", [
+    pytest.param(lambda: [_public_key_pem(), _public_key_pem()], id="two keys"),
+    pytest.param(lambda: ["not a key"], id="not a PEM"),
+])
+def test_the_operation_grant_key_list_refuses_what_cellctl_would_not_start_on(keys) -> None:
+    """The cell verifies with one key until the current-plus-next set lands, and cellctl refuses to start on a
+    key that is not an Ed25519 public key, which stops every cell's reconcile."""
+    result = _helm_template_result("--set-json", f"cellOperations.grantPublicKeys={json.dumps(keys())}")
+    assert result.returncode != 0
+    assert "/cellOperations/grantPublicKeys" in result.stderr, result.stderr
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_the_upload_route_posts_to_the_gateway_without_buffering_and_traefik_waits_for_the_body() -> None:
     documents = _helm_template(*UPLOAD_ARGS)

@@ -14,8 +14,8 @@
 
 ## 2. Bucket and keys
 
-- [ ] 2.1 Add the locked backup bucket and its noncurrent-only lifecycle rule in Terraform, in the cell-data member account (`contain-cloud-controller-compromise` task 1.1).
-- [ ] 2.2 Scope new per-cell keys to the locked bucket, and point new cells' repositories at it. Alert on each cell's storage growth, because a key that writes the locked bucket adds objects that no one can remove for 30 days.
+- [x] 2.1 Add the locked backup bucket and its noncurrent-only lifecycle rule in Terraform, in the cell-data member account (`contain-cloud-controller-compromise` task 1.1). Evidence: `infra/terraform/cell-data/storage.tf` sets compliance mode for 30 days, and its lifecycle rule deletes a version one day after it is hidden and never expires a current version. The key watcher's scheduled runs pass, so the provider shows the bucket with its pinned settings.
+- [ ] 2.2 Scope new per-cell keys to the locked bucket, and point new cells' repositories at it. Alert on each cell's storage growth, because a key that writes the locked bucket adds objects that no one can remove for 30 days. The custodian's keys and new cells' repositories already use the locked bucket; the growth alert is still missing.
 - [ ] 2.3 Add the lock-extension CronJob in its own namespace, with its own extend-only key and service account, the 31-day guard checked against the provider's time, and an alert on a missed run.
 
 ## 3. Migration and recovery
