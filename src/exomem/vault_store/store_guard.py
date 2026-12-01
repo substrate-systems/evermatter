@@ -102,8 +102,7 @@ PROTECTED = frozenset(name for name, entry in REGISTRY.items() if isinstance(ent
 #: The protected tables whose reads outside a governed view are refused, not only recorded.
 DENIED: frozenset[str] = frozenset()
 
-# FTS5 documents these suffixes for the shadow tables of one of its virtual tables. They are fixed by SQLite's own
-# specification and not a vocabulary of ours.
+# nosemgrep: ep-word-set -- SQLite's FTS5 documentation fixes these shadow-table suffixes; no vocabulary of ours.
 _FTS5_SHADOW_SUFFIXES = ("data", "idx", "content", "docsize", "config")
 
 
