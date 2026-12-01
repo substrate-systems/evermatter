@@ -10,9 +10,8 @@
 ### Requirement: A promotion reverts in one call on the user's request
 
 Every `recent_promotions` entry SHALL revert through one call keyed by its ref on a tool that is already destructive.
-Its item context SHALL name that call and serve a `revert_fingerprint`, computed at read time.
+Its item context SHALL name that call and serve a `revert_fingerprint`, computed at read time and separate from the entry's review fingerprint.
 Every revert SHALL require that `revert_fingerprint`; a stale value SHALL refuse the call and change nothing.
-A revert SHALL run only on the user's request, which is its confirmation, and history and logs SHALL keep both the promotion and its revert.
 
 #### Scenario: A revert needs the current revert fingerprint
 
@@ -29,6 +28,15 @@ A revert SHALL run only on the user's request, which is its confirmation, and hi
 
 - **WHEN** the promoted edge is removed by an ordinary edit of the page rather than the revert call
 - **THEN** the entry settles because the edge is absent
+
+### Requirement: A revert runs only on the user's request
+
+A revert SHALL run only on the user's request, which is its confirmation, and history and logs SHALL keep both the promotion and its revert.
+
+#### Scenario: A revert keeps the promotion in history
+
+- **WHEN** the user asks to undo a promoted relation and the agent runs its revert
+- **THEN** the registry history holds both the addition and the revert
 
 ### Requirement: An edge or entity reverts through one curation call
 
