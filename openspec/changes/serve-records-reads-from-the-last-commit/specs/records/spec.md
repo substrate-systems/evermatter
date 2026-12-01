@@ -2,7 +2,7 @@
 
 ### Requirement: A Store Read Never Waits For The Store Thread
 
-A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit, whether the store thread is busy or idle. It MUST NOT queue on the store thread, nor wait for derivation that only an occupied store thread can do. Routing SHALL decide by the read classification, never by a list of command names, actions or arguments.
+A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit, whether the store thread is busy or idle. It MUST NOT queue on the store thread, nor wait for derivation that only an occupied store thread can do. Whether it takes the snapshot route SHALL depend on the read classification alone, never on a list of command names, actions or arguments.
 
 #### Scenario: A maintenance job holds the store thread
 
@@ -63,17 +63,23 @@ A snapshot read SHALL keep a writer that refuses every write bound for the whole
 
 ### Requirement: A Store Read Refuses With Its Own Codes
 
-A store read SHALL answer `COLLECTION_STORE_BUSY` only when a lease handoff outlasts its deadline. A release that changed twice SHALL answer `QUERY_RELEASE_CHANGED`. A full reader gate or a locked release read SHALL answer `QUERY_BUSY` with a retry hint. A spent allowance SHALL answer `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. A store that is not open SHALL answer its unavailable refusal with the reason. Each refusal SHALL name what the caller does next.
+A store read SHALL answer `COLLECTION_STORE_BUSY` only when a move of the lease outlasts its deadline; a step that keeps the lease, such as an export flush, MUST NOT cause it. A release that changed twice SHALL answer `QUERY_RELEASE_CHANGED`, a full reader gate or a locked release read `QUERY_BUSY` with a retry hint, and a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each SHALL name the next step.
 
 #### Scenario: Authority changes twice during a read
 
 - **WHEN** the writer authority changes after a read decided, and again after its fresh snapshot
 - **THEN** the read answers `QUERY_RELEASE_CHANGED`, not `COLLECTION_STORE_BUSY`
 
-#### Scenario: A lease handoff outlasts the deadline
+#### Scenario: An export flush waits behind a held store thread
 
-- **WHEN** a lease handoff to another process is still running at the read's deadline
-- **THEN** the read answers `COLLECTION_STORE_BUSY` with a message that names the handoff
+- **WHEN** an export flush waits for the store thread while a job holds it
+- **AND** a caller queries a collection
+- **THEN** the query answers from the last commit without waiting for the flush
+
+#### Scenario: A move of the lease outlasts the deadline
+
+- **WHEN** an idle release or a shutdown is still running at the read's deadline
+- **THEN** the read answers `COLLECTION_STORE_BUSY` with a message that names the move of the lease
 
 ### Requirement: Snapshot Reads Pass One Bounded Reader Gate
 
@@ -110,7 +116,7 @@ Each store read SHALL hold exactly one slot of one gate per store, and every rea
 #### Scenario: The store thread copies the WAL
 
 - **WHEN** the store thread starts its truncating WAL copy while snapshots are open
-- **THEN** new snapshots wait at most one read lifetime
+- **THEN** new snapshots wait at most one read lifetime plus the copy
 - **AND** the copy resets the WAL once the open snapshots end
 
 ### Requirement: A Store Read Names The Caller's Unsettled Writes

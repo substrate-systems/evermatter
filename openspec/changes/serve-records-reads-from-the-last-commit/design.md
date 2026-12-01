@@ -81,14 +81,15 @@ Direction 3 is the only one in which "never refused because the store is held" h
 
 The Records mode of `_read_beside` becomes the route for every store read:
 
-1. Wait out a store handoff up to the read's acceptance deadline (`_await_admission`), as today.
-2. Take a slot of the reader gate (D6), then open the snapshot: a query snapshot for a read that uses the query engine, else a pooled reader in one transaction.
+1. Wait out a move of the lease up to the read's acceptance deadline (D15). A step that keeps the lease does not hold the read.
+2. Take a slot of the reader gate (D6). Check writer admission under the manager lock (`runtime._admit(token, reads=True)`), then open the snapshot on a reader that does not belong to the writer handle: a query snapshot for a read that uses the query engine, else one reader of the same kind in one transaction, with the protection class that `ReaderPool` would give it. The read takes no checkout borrow.
 3. Bind the snapshot writer for the whole read through `preview_store`, with the policy snapshot and the ownership read scope.
-4. Release the writer checkout, so that a sourced append can take the writer while the read runs.
-5. Run the body that the store thread runs today, within the read lifetime (D6).
-6. Release under D4.
+4. Run the body that the store thread runs today, within the read lifetime (D6).
+5. Release under D4.
 
-Inventory, `describe`, `inspect`, title lookup, Planning reads, curation preview, status and work items, episode coverage and the plan-progress review take this route too, and release the checkout before the body. They do not use the generic mode of `_read_beside`, which keeps the checkout for the whole body. The generic mode stays for its present short callers: import status, title resolution, page decisions and background reads.
+Because the reader does not belong to the writer handle and the read holds no checkout, nothing that retires or flushes the writer has to wait for the read, and nothing it does invalidates the read (inferred: task 2.3 confirms that a pooled reader closes with a retired writer, and that the protection class carries over).
+
+Inventory, `describe`, `inspect`, title lookup, Planning reads, curation preview, status and work items, episode coverage and the plan-progress review take this route too. They do not use the generic mode of `_read_beside`, which keeps the checkout for the whole body. The generic mode stays for its present short callers: import status, title resolution, page decisions and background reads.
 
 ### D3. The snapshot writer decides as the live writer
 
@@ -125,6 +126,8 @@ A restricted read rechecks the fingerprint that its decision used, not the owner
 | Typed-v1 storage, typed queries, saved views, aggregates, timelines, named rows, agent history | The gate excludes them. | Run the same body on the snapshot. |
 | Derived collections | Their rows live in the derived file. | Read it with its progress record (`SnapshotHandle.derived_progress`). A member that lags reports its progress and is never shown as current. |
 | Filter rechecks (`filter_withheld_entries` in `governance/egress.py`) | They call `StoreServer.call`. | Use `read_beside`, as `preview._request` does. |
+| Title resolution while the store is not open (`titled_arguments`, its `unserved` branch) | It calls `StoreServer.call(read_only=True)`, which the store thread answers once open. | Wait for admission within the acceptance deadline, then read beside, or answer the store's unavailable refusal. |
+| Attention-queue findings (`edit_back.attention_findings`) | It calls `StoreServer.call` without `read_only`, so the S4 check would miss it. | Mark it read-only, then use `read_beside`. A store that cannot answer stays "unknown", as today. |
 | No admitted writer | The store thread's checkout takes the lease again. | Wait for admission within the acceptance deadline. When the store thread is idle and the lease was released, ask it for an empty admission unit, which it takes at once. The read body never queues. |
 | No free query reader | The queue serialises the read. | D6. |
 
@@ -139,7 +142,7 @@ Each exit records its reason as a fixed label in the read's span. The labels are
 - A read waits for a slot in FIFO order within its acceptance deadline, and holds nothing else while it waits.
 - One client holds at most half of the store-read slots, and at least one, as `call_record_request` limits acquisition workers per client.
 - A read with no slot at its deadline answers `QUERY_BUSY` with a retry hint. The store thread is never the fallback. The drill counts `QUERY_BUSY` separately for store reads and for reserve users.
-- **Read lifetime.** A Records or Planning query keeps the Records deadline, whose wall bound is `WALL_BACKSTOP_MS`. Every other store read runs under a read lifetime of the same length by default. A read class may declare a longer lifetime in code, with a one-line reason, up to its request budget. A read past its lifetime returns its existing partial or continuation form where it has one, else `QUERY_TIMEOUT`.
+- **Read lifetime.** A Records or Planning query keeps the Records deadline, whose wall bound is `WALL_BACKSTOP_MS`. Every other store read runs under a read lifetime of the same length by default. A read class may declare a longer lifetime, with a one-line reason, up to its request budget. It declares it as a field of its read operation where the dispatcher already reads its classification: on the `Command`, beside `read_only`, or on the operation spec of its selector registry (as `governance_operations.OPERATION_SPECS` declares `is_read_only`). Never in a list of command names. A read past its lifetime returns its existing partial or continuation form where it has one, else `QUERY_TIMEOUT`.
 
 ### D7. WAL bound
 
@@ -149,17 +152,17 @@ An open snapshot keeps the WAL from resetting, and only the store thread copies 
 - In that turn `_checkpoint` closes the gate to new snapshots, waits until the open snapshots end or the default read lifetime passes, runs the copy, and reopens the gate in a `finally`.
 - A reader with a declared longer lifetime makes that attempt leave frames, as today. The next due turn tries again.
 - While a unit or a request holds the store thread, the gate stays open.
-- Cost: a new read can wait up to one read lifetime at a due retry, and the store thread can wait as long before its next request. Both are bounded, and the drill reports both.
+- Cost: the gate stays closed through the copy, so a new read can wait up to one read lifetime plus the copy, whose length the WAL limit bounds. The store thread can wait up to one read lifetime before its next request. Both are bounded, and the drill reports both.
 
 ### D8. What a read can still answer instead of rows
 
-Each answer has its own code, is retryable or a stated status, and none depends on how long the store thread is occupied. The snapshot route's own refusals stop using `connection.busy`:
+Each answer has its own code and is retryable or a stated status. The snapshot route's own refusals stop using `connection.busy`. Two answers below can last while the store thread is occupied, because only that thread derives rows: `QUERY_REBUILDING` and `DERIVED_BEHIND`. Neither is a busy refusal. Each states what is missing and never presents a partial answer as whole. Every other answer is independent of store-thread occupancy.
 
 - `QUERY_RELEASE_CHANGED`: writer authority, the policy, the Access fingerprint or the contributors changed twice during one read (D4). This replaces the `COLLECTION_STORE_BUSY` of `_read_beside` and of the release path in `invoke_command`.
 - `QUERY_BUSY` with a retry hint: no slot of the reader gate frees within the deadline (D6), a read needs another reader, or SQLite reports a lock on a release read (`refuse_locked_release`).
 - `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`: the Records allowance ran out, including a policy or Access check that could not finish within its read allowance.
 - The store's unavailable refusal with its reason, such as `COLLECTION_STORE_UNAVAILABLE`: the store is not open, or a takeover is still pending at the deadline.
-- `COLLECTION_STORE_BUSY` that names a store handoff: a lease handoff outlasts the deadline. A handoff moves the lease between processes. It is not a write or a job. This is the only read refusal that keeps this code.
+- `COLLECTION_STORE_BUSY` that names a lease move: an idle release or a shutdown outlasts the deadline (D15). A step that keeps the lease, such as an export flush or a publication step, never causes it. This is the only read refusal that keeps this code.
 - `QUERY_REBUILDING` with progress: a derived collection's rows rebuild from its import log, so no complete committed rows exist to serve.
 - The existing `DERIVED_BEHIND` refusal of a lookup that would answer that nothing matches while acknowledged saves are not derived yet (`rows_behind`). It never gives a false absence (D10).
 
@@ -193,11 +196,11 @@ This reuses a settled contract and adds one sentence to it, so it adds no questi
 
 ### D11. The row-visit allowance binds every read
 
-`_queued_record_visits`, `authorized_rows`, `remaining_record_visits` and `charge_queued_record_visits` apply the Records row-visit allowance only when `current_queued_checkpoint()` is set. They apply it whenever a Records deadline is current, on either route. A read that spends it answers `QUERY_COST_LIMIT`.
+`_queued_record_visits`, `authorized_rows`, `remaining_record_visits` and `charge_queued_record_visits` apply the Records row-visit allowance only when `current_queued_checkpoint()` is set. They apply it whenever a Records deadline is current, on either route. A read that spends it answers `QUERY_COST_LIMIT`. This is a new answer for an idle-store read: a read that visits more than the allowance finishes on the store thread today and answers `QUERY_COST_LIMIT` after this change. The drill and the release notes report it.
 
-### D12. A sourced append waits briefly for snapshot borrowers
+### D12. Snapshot reads never block a sourced append
 
-`source_metadata_writer` refuses `COLLECTION_STORE_BUSY` while any checkout is borrowed (`_store_borrowers`). The snapshot route borrows the checkout only while it opens a snapshot (step 2 of D2). Its release pin (D4) raises `_store_release_pins`, which `source_metadata_writer` does not check, so the pin never blocks a sourced append. The sourced append waits on `_store_condition` for borrowers to leave, up to the snapshot-open allowance. It refuses as today only after that wait. The drill counts these refusals.
+`source_metadata_writer` refuses `COLLECTION_STORE_BUSY` while any checkout is borrowed (`_store_borrowers`). A snapshot read takes no checkout borrow (step 2 of D2), and its release pin (D4) raises `_store_release_pins`, which `source_metadata_writer` does not check. So no snapshot read can cause that refusal. Its other causes stay as they are. The drill's bar: the arm with readers has no more sourced-append refusals than the arm without readers.
 
 ### D13. Reuse and maintenance cost
 
@@ -218,12 +221,27 @@ Nothing in the collection store refuses an index that it does not know (checked 
 
 An earlier release that writes `held_candidates` keeps the index current, because SQLite maintains it. A later schema step that wants the index adopts the same name with `IF NOT EXISTS`. Task 2.2 proves the rollback.
 
+### D15. A step that keeps the lease does not hold snapshot reads
+
+Today three things set `_store_handoff` in `writer_lease.py`:
+
+- a move of the lease: the idle release (`_release_collection_store` with `release=True`) and the shutdown (`close`);
+- the export flush (`flush_for_export`, which calls `_release_collection_store` with `release=False`). It keeps the lease;
+- a coalesced publication step (`_store_publication_window`). It keeps the lease and starts only at an idle instant.
+
+While the flag is set, `_collection_store_checkout` refuses every new borrower, and `await_store_admission` makes a read wait. The export flush then waits up to its deadline (30 s) for the store thread's own borrow. So behind a held store thread, every read would wait out its deadline and answer `COLLECTION_STORE_BUSY`.
+
+- The manager records a move of the lease apart from a step that keeps it. `_store_handoff` stays set for both, so writes behave as today.
+- A snapshot read waits and refuses only on a move of the lease. It passes a step that keeps the lease: it holds no checkout borrow and reads on a reader that does not belong to the writer handle (D2), and neither the lease nor writer authority moves under it. `current_query_writer` already treats a publication this way.
+- A step that keeps the lease does not wait for snapshot reads or their release pins. A move of the lease still drains both, so writer authority holds at every release.
+- A move of the lease starts only when the store is idle or the service stops (inferred: task 2.9 confirms that the idle release never starts while a request or a unit runs). So a held store thread never makes a read answer `COLLECTION_STORE_BUSY`.
+
 ## Migration
 
 The stages ship in order. Each stage changes release decisions, so each stage gets two independent reviews.
 
 - **S0, instrument and proof.** Record the route and the exit reason of every store read. Give the snapshot route's refusals their own codes (D8). Write the acceptance test, failing on main. Build the owner cases of the differential test. Add the contended and idle cells to the drill, and record the "before".
-- **S1, the owner.** Route every store read by its read classification. Move held candidates with their index, inventory, `describe`, `inspect`, title lookup, Planning reads, the curation reads, episode coverage, the plan-progress review and the owner's exits inside the query. Add the reader gate, the read lifetime, the checkpoint window, the derivation-wait rule, the row-visit allowance on every route, the sourced-append wait and the unsettled block. Handle a lease released while idle. An exit class that has not moved still queues and records its reason.
+- **S1, the owner.** Route every store read by its read classification. Move held candidates with their index, inventory, `describe`, `inspect`, title lookup, Planning reads, the curation reads, episode coverage, the plan-progress review and the owner's exits inside the query. Add the reader gate, the read lifetime, the checkpoint window, the derivation-wait rule, the row-visit allowance on every route, snapshot reads outside the checkout borrowers, the split between a move of the lease and a step that keeps it, the moves of title resolution and the attention findings, and the unsettled block. Handle a lease released while idle. An exit class that has not moved still queues and records its reason.
 - **S2, restricted principals.** Add the restricted differential cases, then move the release policy, Access exclusions, source access that is not unrestricted, delegated sessions and lifecycle markers.
 - **S3, the other shapes.** Move typed storage and queries, saved views, aggregates, timelines, named rows, history, derived collections and the filter rechecks.
 - **S4, close the queue to reads.** `StoreServer.call` refuses a read-only body. Delete the fallback to the queue and the differential test. Keep the behaviour tests of each class.
@@ -246,7 +264,8 @@ The stages ship in order. Each stage changes release decisions, so each stage ge
 - **Acceptance, the highest-level check.** One service test on a disposable store-mode vault. A request holds the store thread, as a long job does, until the test releases it. The mutation timeout is short, so that the queue route would refuse within the test. While the store thread is held:
   1. the owner's `query_records` on a collection with a held candidate returns the rows it returns on an idle store;
   2. a caller whose Access rules withhold some rows gets the rows, counts and withheld marks that it gets on an idle store, and its disclosure receipt commits;
-  3. neither read is refused, and the holding request is still running when both return.
+  3. neither read is refused, and the holding request is still running when both return;
+  4. an export flush started while the store thread is held makes neither read wait or refuse, and the flush finishes after the hold ends.
   It replaces `test_a_contended_records_query_leaves_held_candidates_on_the_store_route`, which asserts today's refusal.
 - **Differential test**, per exit class while the queue route exists (D3), then behaviour tests.
 - **Allowance.** A restricted read whose release differs by row, on a collection of 100,000 rows, ends within the Records deadline with its page or `QUERY_COST_LIMIT` (D11).
