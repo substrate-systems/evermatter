@@ -554,10 +554,10 @@ class CollectionWriter:
             prefix = f"exomem://{declared.item_type}/{manifest.collection_id}/"
             if manifest.view_mode == summary.SUMMARY:
                 return frozenset(
-                    key for key in keys
-                    if (found := governance.subjects(self.connection, manifest.collection_id,
-                                                     self._operation.logical_vault_id, identity=prefix + key))
-                    and self._operation.decision(found[0]).level >= 6
+                    subject.basis.identity.removeprefix(prefix)
+                    for subject in governance.iter_subjects(self.connection, manifest.collection_id,
+                                                            self._operation.logical_vault_id, item_keys=keys)
+                    if self._operation.decision(subject).level >= 6
                 )
             wanted = {prefix + key for key in keys}
             readable = {subject.basis.identity for subject in self._operation.catalog(manifest.collection_id)[1:]

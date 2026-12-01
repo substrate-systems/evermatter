@@ -1479,16 +1479,16 @@ def routing_targets(
     A read bound to a store rebuilds the claims from the canonical rows, so an inspection never trails
     the projection. `projected` reads the maintained projection there instead, for the advisory route
     of a save: its deltas keep each collection's row, where a rebuild rereads every collection on every
-    save. With no projection the route stays quiet.
+    save. A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
     """
     from . import structured_collections as collections_module
     from .collection_store import ownership
 
     root = Path(vault_root)
-    state = (
-        {"claims": _recompute_claims(root)} if bound_writer(root) is not None and not projected
-        else payload or _load_shared(root)
-    )
+    bound = bound_writer(root) is not None
+    state = None if bound and not projected else payload or _load_shared(root)
+    if bound and not isinstance((state or {}).get("claims"), Mapping):
+        state = {"claims": _recompute_claims(root)}
     rows = (state or {}).get("claims")
     if not isinstance(rows, Mapping):
         return []

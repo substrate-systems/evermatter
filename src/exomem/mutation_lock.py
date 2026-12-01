@@ -349,24 +349,35 @@ def absorbing_busy() -> Iterator[None]:
         _ABSORBING_BUSY.reset(token)
 
 
-# True while optional work runs that a held boundary may cost but never delay: every hold in the
-# window is one try, and a busy boundary raises `_Contended` with no wait and no refusal.
-_NEVER_WAITING: ContextVar[bool] = ContextVar("exomem_never_waiting", default=False)
+#: The wait that a reply's optional guidance may spend on held boundaries, all its holds together.
+#: Ordinary contention is another save's hold of the same reserved state, which lasts milliseconds, so
+#: one second covers a pile of them. A scan or a stuck holder keeps a boundary for seconds: its cost is
+#: the advice, which a queued recovery job delivers later, and never a reply that waits out
+#: `EXOMEM_MUTATION_TIMEOUT` (tens of seconds on a service) once per hold.
+OPTIONAL_WAIT_SECONDS = 1.0
+
+_WAIT_DEADLINE: ContextVar[float | None] = ContextVar("exomem_optional_wait_deadline", default=None)
+
+
+def optional_wait_deadline() -> float:
+    """The `time.monotonic()` deadline for one reply's optional guidance, started now."""
+    return time.monotonic() + OPTIONAL_WAIT_SECONDS
 
 
 @contextmanager
-def never_waiting() -> Iterator[None]:
-    """Run optional work whose holds each try once instead of waiting for a held boundary.
+def waiting_until(deadline: float) -> Iterator[None]:
+    """Run optional work whose holds share one deadline instead of each waiting out the full timeout.
 
-    A reply's optional guidance would otherwise wait out `EXOMEM_MUTATION_TIMEOUT` per hold, then
-    log a refusal that no client saw. The work that meets a busy boundary raises `_Contended`, which
-    its own optional-failure handling absorbs.
+    A hold that the deadline cuts short, or that starts after it, raises `_Contended`: no refusal is
+    logged, as no client sees one, and the work's own optional-failure handling absorbs it. A hold that
+    the boundary grants at once is unaffected. An enclosing window keeps its nearer deadline.
     """
-    token = _NEVER_WAITING.set(True)
+    outer = _WAIT_DEADLINE.get()
+    token = _WAIT_DEADLINE.set(deadline if outer is None else min(deadline, outer))
     try:
         yield
     finally:
-        _NEVER_WAITING.reset(token)
+        _WAIT_DEADLINE.reset(token)
 
 
 #: Called once after THIS thread acquires a vault mutation boundary at depth
@@ -2724,9 +2735,9 @@ class VaultMutationCoordinator:
         timeout = self.timeout_seconds if timeout_seconds is None else timeout_seconds
         if timeout < 0:
             raise ValueError("mutation lock timeout must be non-negative")
-        if _NEVER_WAITING.get():
-            timeout, probe = 0.0, True
         wait_start = time.monotonic()
+        if (ceiling := _WAIT_DEADLINE.get()) is not None:
+            timeout, probe = min(timeout, max(0.0, ceiling - wait_start)), True
         # Clear any prior hold's timing so a mutation that fails BEFORE
         # acquiring can never journal a previous mutation's wait/hold values.
         _forget_timing(self)

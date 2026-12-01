@@ -1,20 +1,24 @@
 import json
 import threading
 import time
+from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from exomem import (
     entity_types,
     epistemic_graph,
+    mutation_lock,
     mutation_terminal,
     vocabulary_projection,
     vocabulary_recovery,
     vocabulary_review,
     writer_lease,
 )
-from exomem.governance.principal import library_scope
+from exomem.governance.principal import library_scope, owner_principal, request_scope
 from exomem.vocabulary_state import VocabularyState
 
 
@@ -366,37 +370,104 @@ def test_one_notice_is_projected_on_compact_and_replay(tmp_path):
     assert str(tmp_path) not in json.dumps(compact)
 
 
-def test_a_held_reserved_state_boundary_never_delays_the_reply(tmp_path, monkeypatch):
-    """The advice is optional. A scan holding the review state costs the advice, not the reply's wait."""
+@contextmanager
+def a_holder_of_the_review_state(manager, root):
+    """Hold the review state's reserved boundary, as a scan or a slow save does, until the caller releases it."""
+    holding, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with manager.reserved_identity_guard(root, domains={"review-state"}, exclusive=True):
+            holding.set()
+            release.wait(timeout=60)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert holding.wait(timeout=10)
+        yield release
+    finally:
+        release.set()
+        holder.join(timeout=30)
+
+
+def test_a_long_hold_of_the_review_state_costs_the_advice_and_not_the_replys_wait(tmp_path, monkeypatch, caplog):
+    """The advice is optional: a scan that keeps the boundary skips it and logs no refusal."""
     from test_vocabulary_projection import fixture_graph
 
     from exomem import vocabulary_delivery
 
     path, _ = fixture_graph(tmp_path)
     manager = writer_lease.active_manager()
-    # What the service sets to tens of seconds: the wait a held boundary used to cost this reply.
-    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 4.0)
-    holding, release = threading.Event(), threading.Event()
-
-    def scan() -> None:
-        with manager.reserved_identity_guard(tmp_path, domains={"review-state"}, exclusive=True):
-            holding.set()
-            release.wait(timeout=30)
-
-    holder = threading.Thread(target=scan)
-    holder.start()
-    try:
-        assert holding.wait(timeout=10)
-        with library_scope():
-            started = time.monotonic()
-            result = vocabulary_delivery.after_commit(tmp_path, terminal(path))
-            waited = time.monotonic() - started
-    finally:
-        release.set()
-        holder.join(timeout=30)
-    assert waited < 1.0
+    # The wait for a held boundary is 40 times the advice's allowance: waiting it out cannot pass for a skip.
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 12.0)
+    monkeypatch.setattr(mutation_lock, "OPTIONAL_WAIT_SECONDS", 0.3)
+    with a_holder_of_the_review_state(manager, tmp_path), library_scope():
+        started = time.monotonic()
+        result = vocabulary_delivery.after_commit(tmp_path, terminal(path))
+        waited = time.monotonic() - started
+    assert waited < 6.0
     assert result["state"] == "committed" and result["leaf_result"] == {"path": path}
+    assert result["vocabulary_sync"]["state"] == "unavailable"
     assert "vocabulary_advisory" not in result
+    assert not [record for record in caplog.records if record.getMessage() == "mutation_lock_refused"]
+
+
+def test_a_reply_without_its_advice_has_its_recovery_row(tmp_path, monkeypatch):
+    """Whatever step after the queueing fails, `review_memory` has the page to recover."""
+    from test_vocabulary_projection import fixture_graph
+
+    from exomem import vocabulary_delivery
+
+    path, _ = fixture_graph(tmp_path)
+
+    def contended(*_args, **_kwargs):
+        raise mutation_lock._Contended()
+
+    monkeypatch.setattr(vocabulary_delivery, "_project", contended)
+    with library_scope():
+        result = vocabulary_delivery.after_commit(tmp_path, terminal(path))
+    assert result["vocabulary_sync"]["state"] == "unavailable"
+    assert [job.path for job in vocabulary_recovery.page(tmp_path, limit=4)] == [path]
+
+
+def test_saves_that_overlap_a_short_hold_of_the_review_state_both_keep_their_advice(tmp_path, monkeypatch):
+    """Another save's hold of the same boundary lasts a moment: the advice waits it out, it is not dropped."""
+    import uuid
+
+    from test_vocabulary_projection import fixture_graph, write
+
+    from exomem import epistemic_graph, vocabulary_delivery
+
+    first, _ = fixture_graph(tmp_path)
+    second = first.replace("first.md", "third.md")
+    text = (tmp_path / first).read_text()
+    own_id = next(line for line in text.splitlines() if line.startswith("exomem_id:"))
+    write(tmp_path, second, text.replace(own_id, f"exomem_id: {uuid.uuid4()}"))
+    with library_scope():
+        epistemic_graph.EpistemicGraphIndex(tmp_path).rebuild_all()
+    manager = writer_lease.active_manager()
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 30.0)
+    # Generous so that a loaded runner cannot turn the wait into a skip: the test is about what a wait keeps.
+    monkeypatch.setattr(mutation_lock, "OPTIONAL_WAIT_SECONDS", 30.0)
+    replies: dict[str, Any] = {}
+
+    def save(path: str) -> None:
+        with request_scope(replace(owner_principal(surface="library"), session_id=path)):
+            replies[path] = vocabulary_delivery.after_commit(tmp_path, terminal(path))
+
+    with a_holder_of_the_review_state(manager, tmp_path) as release:
+        saves = [threading.Thread(target=save, args=(path,)) for path in (first, second)]
+        for thread in saves:
+            thread.start()
+        time.sleep(0.3)
+        release.set()
+        for thread in saves:
+            thread.join(timeout=60)
+    assert sorted(replies) == sorted([first, second])
+    for reply in replies.values():
+        assert reply["vocabulary_sync"]["state"] == "current"
+        assert reply["vocabulary_advisory"]["ref"].startswith("exomem://review/vocabulary/")
+    assert not vocabulary_recovery.page(tmp_path, limit=4)
 
 
 def test_cached_notice_obeys_current_disclosure(tmp_path, monkeypatch):

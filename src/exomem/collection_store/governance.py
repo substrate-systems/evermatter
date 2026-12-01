@@ -763,25 +763,25 @@ def _subject_batches(cursor, batch_size, record_visits):
 
 
 def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
-                  view_path=None, row_key=None, row_ids=None, held_ids=None, include_held=True, batch_size=128,
-                  query_order=False, retained=False, record_visits=None) -> Iterator[CanonicalSubject]:
-    """Stream canonical metadata; a row key or a set of row ids selects no manifest or held candidate.
+                  view_path=None, row_key=None, row_ids=None, item_keys=None, held_ids=None, include_held=True,
+                  batch_size=128, query_order=False, retained=False, record_visits=None) -> Iterator[CanonicalSubject]:
+    """Stream canonical metadata; a row key, a set of row ids or a set of item keys selects no manifest or held candidate.
 
-    ``row_ids`` selects the rows of a set from one statement, so a reader that decides many known rows
-    reads their subjects once instead of once a row.
+    ``row_ids`` and ``item_keys`` select the rows of a set from one statement, so a reader that decides
+    many known rows reads their subjects once instead of once a row.
     ``held_ids`` selects only the named held candidates.
     ``retained`` also yields a retracted row, which only a reader that judges that row's history or holds
     may ask for; every other caller sees the current rows of the ``items`` view.
     """
     if type(batch_size) is not int or not 1 <= batch_size <= 128:
         raise ValueError("canonical subject batches must contain 1 to 128 rows")
-    if sum(selector is not None for selector in (identity, view_path, row_key, row_ids, held_ids)) > 1:
+    if sum(selector is not None for selector in (identity, view_path, row_key, row_ids, item_keys, held_ids)) > 1:
         raise ValueError("canonical subject lookup must have one selector")
 
     contract = subject_factory(conn, cid, logical_vault_id)
     (path, source_path, layout, view_mode, manifest_meta, declared, make,
      metadata, version, content_hash) = contract
-    if identity in (None, path) and row_key is None and row_ids is None and held_ids is None:
+    if identity in (None, path) and row_key is None and row_ids is None and item_keys is None and held_ids is None:
         yield make(path, None, path, "collection", metadata, version, content_hash, "manifest")
     item_key = identity.rsplit("/", 1)[-1] if identity and identity.startswith(f"exomem://{declared.item_type}/{cid}/") else None
     held_key = identity.rsplit("/", 1)[-1] if identity and identity.startswith(f"exomem://collection-held/{cid}/") else None
@@ -796,6 +796,8 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         item_filter, item_args = " AND item_key=?", (row_key,)
     elif row_ids is not None:
         item_filter, item_args = " AND row_id IN (SELECT value FROM json_each(?))", (json.dumps(list(row_ids)),)
+    elif item_keys is not None:
+        item_filter, item_args = " AND item_key IN (SELECT value FROM json_each(?))", (json.dumps(list(item_keys)),)
     if held_ids is not None:
         held_filter, held_args = " AND held_id IN (SELECT value FROM json_each(?))", (json.dumps(held_ids),)
     else:
@@ -810,7 +812,7 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
             for batch in _subject_batches(cursor, batch_size, record_visits):
                 for row in batch:
                     yield _row_subject(cid, contract, row)
-    if not include_held or row_key is not None or row_ids is not None:
+    if not include_held or row_key is not None or row_ids is not None or item_keys is not None:
         return
     # Legacy summary corrections have no persisted floor; canonical source ownership supplies the same held basis.
     with closing(conn.execute(

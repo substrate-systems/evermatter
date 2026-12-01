@@ -153,21 +153,23 @@ def _tag_advisory(vault_root: Path, path: str) -> dict[str, Any] | None:
 @call_spans.timed("delivery.vocabulary_after_commit")
 def after_commit(vault_root: Path, result: Any) -> Any:
     """Preserve the canonical terminal even if any optional-guidance step fails."""
-    # The reply waits on this advice, so a held reserved-state boundary costs the advice, never the wait.
-    with mutation_lock.never_waiting():
-        guided = _after_commit(vault_root, result)
-        if guided is not result:
-            # Early exits (not a committed write, no page path, or an off envelope)
-            # carry no tag guidance either.
-            leaf = result.get("leaf_result")
-            path = deferred_index._safe_markdown_rel_path(leaf.get("path"))
+    # The reply waits on this advice, so every hold it takes shares one short deadline: a save that
+    # overlaps another still gets its advice, and a long hold costs the advice, never the reply's wait.
+    deadline = mutation_lock.optional_wait_deadline()
+    guided = _after_commit(vault_root, result, deadline)
+    if guided is not result:
+        # Early exits (not a committed write, no page path, or an off envelope)
+        # carry no tag guidance either.
+        leaf = result.get("leaf_result")
+        path = deferred_index._safe_markdown_rel_path(leaf.get("path"))
+        with mutation_lock.waiting_until(deadline):
             # A tag variant outranks a carrier: the carrier fills the slot only when the tag notice left it free.
             guided = _with_tag_advisory(guided, _tag_advisory(vault_root, path))
             guided = _with_carrier_advisory(vault_root, guided, path)
-        return guided
+    return guided
 
 
-def _after_commit(vault_root: Path, result: Any) -> Any:
+def _after_commit(vault_root: Path, result: Any, deadline: float) -> Any:
     if (
         not isinstance(result, Mapping)
         or result.get("_terminal") != mutation_terminal._TERMINAL_MARKER
@@ -185,7 +187,9 @@ def _after_commit(vault_root: Path, result: Any) -> Any:
     if path is None:
         return result
     try:
-        if vocabulary_projection.proven_empty_for_write(vault_root, path=path):
+        with mutation_lock.waiting_until(deadline):
+            proven_empty = vocabulary_projection.proven_empty_for_write(vault_root, path=path)
+        if proven_empty:
             try:
                 off = (
                     envelope.resolved()["classes"]["structural_suggestions"]["disposition"]
@@ -196,32 +200,43 @@ def _after_commit(vault_root: Path, result: Any) -> Any:
             else:
                 return result if off else {**result, "vocabulary_sync": _sync("current")}
         key = _hash([result.get("request_id"), result.get("receipt_id"), path])
-        vocabulary_recovery.enqueue(vault_root, key, path)
+        # Outside the advice's deadline, so every later step that fails still leaves this row to recover from.
+        # Its own allowance of the same size: ordinary contention never costs the row, which is the only way
+        # the page's advice is ever delivered after a skip. It takes the identity gate a long hold keeps,
+        # so a hold that outlasts the allowance skips the row, and the reply still answers within it.
+        with mutation_lock.waiting_until(mutation_lock.optional_wait_deadline()):
+            vocabulary_recovery.enqueue(vault_root, key, path)
         job = vocabulary_recovery.Job(key, path, 0, None)
-        if not vocabulary_recovery.claim(vault_root, job):
-            return {**result, "vocabulary_sync": _sync("warming", "source_discovery_pending")}
-        # Capture a recovery locator before optional policy/projection reads.
-        # An off envelope still emits no unsolicited guidance; explicit review
-        # can later inspect the committed page under its current permissions.
-        if envelope.resolved()["classes"]["structural_suggestions"]["disposition"] == "off":
-            return result
-        projected = _project(vault_root, path)
-        guidance: dict[str, Any] = {"vocabulary_sync": projected["sync"]}
-        if projected["sync"]["state"] in {"warming", "current"}:
-            notice = (
-                vocabulary_notifications.take_advisory(vault_root, projected["items"])
-                if projected["sync"]["state"] == "current" else None
-            )
-            if notice:
-                guidance.update(vocabulary_advisory=notice, _vocabulary_vault=str(vault_root))
-
-            vocabulary_recovery.complete(
-                vault_root, job, continuation=projected["continuation"]
-            )
-        return {**result, **guidance}
+        with mutation_lock.waiting_until(deadline):
+            return _deliver(vault_root, result, job, path)
     except Exception as exc:  # noqa: BLE001 - optional guidance cannot change a committed outcome
         _log_unavailable("guidance", exc)
         return {**result, "vocabulary_sync": _sync("unavailable", "guidance_unavailable")}
+
+
+def _deliver(vault_root: Path, result: Mapping[str, Any], job: vocabulary_recovery.Job, path: str) -> Any:
+    """Project one queued page and reserve its notice. Raises when a step is unavailable; the job stays queued."""
+    if not vocabulary_recovery.claim(vault_root, job):
+        return {**result, "vocabulary_sync": _sync("warming", "source_discovery_pending")}
+    # Capture a recovery locator before optional policy/projection reads.
+    # An off envelope still emits no unsolicited guidance; explicit review
+    # can later inspect the committed page under its current permissions.
+    if envelope.resolved()["classes"]["structural_suggestions"]["disposition"] == "off":
+        return result
+    projected = _project(vault_root, path)
+    guidance: dict[str, Any] = {"vocabulary_sync": projected["sync"]}
+    if projected["sync"]["state"] in {"warming", "current"}:
+        notice = (
+            vocabulary_notifications.take_advisory(vault_root, projected["items"])
+            if projected["sync"]["state"] == "current" else None
+        )
+        if notice:
+            guidance.update(vocabulary_advisory=notice, _vocabulary_vault=str(vault_root))
+
+        vocabulary_recovery.complete(
+            vault_root, job, continuation=projected["continuation"]
+        )
+    return {**result, **guidance}
 
 
 def recover(vault_root: Path, *, limit: int = 4) -> dict[str, Any]:

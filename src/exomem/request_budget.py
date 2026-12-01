@@ -416,8 +416,9 @@ def window(seconds: float) -> Iterator[RequestBudget]:
 
     For a step that a write must finish before it can commit, such as a relationship proof. Under
     `bound_to` a call deadline that the earlier stages already spent leaves such a step nothing, so
-    it refuses at once and discards the preparation before it. The call's own deadline still decides
-    whether the commit may start (`commit_may_start`); this step bounds only its own wait.
+    it refuses at once and discards the preparation before it. For a save that the write intake can
+    queue, the call's own deadline still decides whether the commit may start (`commit_may_start`);
+    this step bounds only its own wait.
     """
     parent = current() or RequestBudget(seconds=budget_seconds())
     now = time.monotonic()
