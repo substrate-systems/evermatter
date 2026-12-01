@@ -66,6 +66,7 @@ from .. import (
     writer_lease,
 )
 from .. import structured_collections as collections
+from ..cli_ops import OpError
 from ..governance import background_principal
 from ..governance import principal as principal_module
 from ..query_engine import reference_report, scalars
@@ -3889,8 +3890,9 @@ def _after_error(root: Path, writer, job_id: str, sequence: int, error: Exceptio
             # The session store answered, so its backoff restarts from the first delay (design D2).
             writer.handle.import_retry.pop(job_id, None)
         return
+    # A coded store refusal keeps its code; `basis_moved` raises one as an OpError.
     if not isinstance(code, str) or not isinstance(
-        error, (collections.CollectionError, connection.CollectionStoreError)
+        error, (collections.CollectionError, connection.CollectionStoreError, OpError)
     ):
         code = "IMPORT_BATCH_FAILED"
     checkpoint = job.checkpoint

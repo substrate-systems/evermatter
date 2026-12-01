@@ -2593,7 +2593,9 @@ class CollectionWriter:
             native = edit_back.dependency_inputs(self.root, [{"path": path, "kind": "item"}], limit=1,
                                                  byte_limit=record_formats._MAX_ITEM_BYTES)
             if not native.complete or len(native.values) != 1 or native.values[0].raw != raw:
-                raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "detached source changed during observation")
+                # Deferred like the errors below, so a refusal the resume checks first still takes precedence.
+                return record_inputs.DetachedResume(
+                    path=path, error=connection.basis_moved("detached source changed during observation"))
             return record_inputs.DetachedResume(path, raw, guard, native)
         except (collections.CollectionError, connection.CollectionStoreError, vault.PathGuardError, OSError) as error:
             return record_inputs.DetachedResume(path=path, error=error)
@@ -2608,7 +2610,7 @@ class CollectionWriter:
         native = edit_back.dependency_inputs(self.root, [{"path": path, "kind": "item"}], limit=1,
                                              byte_limit=record_formats._MAX_ITEM_BYTES)
         if native != observed.native:
-            raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "detached source changed after observation")
+            raise connection.basis_moved("detached source changed after observation")
         self._recheck_guard(guard)
         if raw != resumed["held_bytes"]:
             self._hold_detached(manifest, path, raw, edit_back.UNBOUND)
@@ -3087,9 +3089,10 @@ class CollectionWriter:
             current_hash = self._container(row)
             records._expect_hash(expected_container_hash, current_hash, "container")
             prepared = self._bulk_inputs
-            if (prepared is None or prepared.request_hash != digest or prepared.before_hash != current_hash
-                    or prepared.manifest.manifest_version != manifest.manifest_version):
-                raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "bulk candidate basis changed")
+            if prepared is None or prepared.request_hash != digest:
+                raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "bulk request identity changed")
+            if prepared.before_hash != current_hash or prepared.manifest.manifest_version != manifest.manifest_version:
+                raise connection.basis_moved("bulk candidate basis changed")
             is_log = manifest.storage.strategy == "markdown-log"
             plans, source_inputs = prepared.plans, prepared.source_inputs
             source_guards, result = prepared.source_guards, prepared.result
