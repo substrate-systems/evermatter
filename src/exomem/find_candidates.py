@@ -210,7 +210,8 @@ class RankedCandidates:
     ) -> None:
         self._rank = rank
         self._ceiling = ceiling
-        self._depth = min(depth, ceiling)
+        # At least one, so the doubling grows: an adopted config may set the depth to zero.
+        self._depth = min(max(depth, 1), ceiling)
         self._rows = rows
         self.fused = rank(self._depth)
 
@@ -1034,13 +1035,18 @@ def collect_candidates(
             lead = vector_ranking[0]
             rows.ensure((lead,))
 
+            lanes_read = False
+
             def lane_view(path: str) -> RankingInputs | None:
-                if path != lead:
-                    # Past the dense lead the guard walks the fused lanes: one read for all of them.
+                nonlocal lanes_read
+                if path != lead and not lanes_read:
+                    # Past the dense lead the guard walks the fused lanes: one read for all of
+                    # them, once, so each later page is a lookup and the walk stays linear.
                     rows.ensure(
                         candidate for lane in (vector_ranking, bm25_ranking, keyword_ranking)
                         for candidate in lane
                     )
+                    lanes_read = True
                 return rows.get(path)
             guard_view = lane_view
         with _span(timings, "lexical_guard"):
