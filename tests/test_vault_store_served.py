@@ -531,6 +531,44 @@ def test_a_search_that_outwaits_its_bound_says_the_rows_lag_and_a_lookup_refuses
     assert read.page_exists(stored, archived)
 
 
+def test_a_read_beside_a_unit_on_the_store_thread_answers_at_once_and_says_the_rows_lag(
+    stored, service, monkeypatch
+):
+    """Only the store thread derives, at the start of a turn, so a reader that waited for rows while it ran a unit
+    would wait for nothing: its search says the rows lag, and a lookup that finds nothing refuses retryably."""
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 10.0)  # a wait that began would outlast the assertion
+    archived = f"{NOTES}/Archive/Alpha.md"
+    server = runtime._SERVERS[stored.resolve()]
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        release.wait(30)
+
+    with monkeypatch.context() as stalled:
+        stalled.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        saved = call(stored, "remember", **QUOKKA, response_detail="full")["diagnostics"]["leaf_result"]
+        call(stored, "manage_memory_file", operation="move", old_path=ALPHA, new_path=archived)
+        unit = threading.Thread(target=lambda: server.call(occupy, wake_maintenance=False))
+        unit.start()
+        try:
+            assert entered.wait(5)
+            started = time.monotonic()
+            found = call(stored, "ask_memory", query="quokka population", explain=True)
+            with pytest.raises(Exception) as refused:  # noqa: PT011 - the dispatcher's error type varies
+                call(stored, "read_memory", path=ALPHA)
+            elapsed = time.monotonic() - started
+        finally:
+            release.set()
+            unit.join(10)
+    derived(stored)
+
+    assert elapsed < 5, "a read waited for rows that only the occupied store thread could derive"
+    assert saved["path"] not in [hit["path"] for hit in found["hits"]]
+    assert "not yet in the search" in found["notice"]
+    assert read.DERIVED_BEHIND in str(refused.value), refused.value
+
+
 @contextmanager
 def backlog_past_the_cap(root):
     """More pages wait to derive than one check reads, and the store thread derives none of them
