@@ -33,7 +33,7 @@ None.
 
 ## Impact
 
-- Code: `record_governance.py`, `collection_store/link_values.py` and `reference_index.py`, `working_set.py`, `working_set_index.py`, `context_catalogue.py`, `relation_registry.py`, `relation_census.py`, `duplicate_facts.py` and a new `link_health.py`, `benchmarks/recall_parity/`.
+- Code: `__main__.py` and `doctor.py` (the census command and check), `record_governance.py`, `collection_store/link_values.py` and `reference_index.py`, `working_set.py`, `working_set_index.py`, `context_catalogue.py`, `relation_registry.py`, `relation_census.py`, `duplicate_facts.py` and a new `link_health.py`, `benchmarks/recall_parity/`.
 - Stored data: none rewritten.
 - Tool surface: no new tool or argument. The relation census report gains a `links` section, the text of the Records link warning changes, and recall orders a lead's links differently.
 - Related changes: `link-records-and-plans-to-pages` (its citation index stays the row reader); `add-graph-traversal-queries` (its multi-hop recall part belongs to the programme's walk stage); `resolve-relation-fragment-targets` (`[[Target#Unit]]` targets resolve as today); `measure-real-note-connectivity` (the census covers its measurement; its relation-review work stays there).

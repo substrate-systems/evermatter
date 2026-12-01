@@ -12,7 +12,7 @@ Sources: "Effective context engineering for AI agents" (Anthropic, 2025-09-29), 
 
 **Goals**
 
-- A Records link value names its page whenever the page exists and the writer may see it, and never claims a page is missing when it was not checked.
+- A Records link value that gives a page's vault path names that page whenever it exists and the writer may see it, and no link value is called missing when it was not checked.
 - Recall serves the collection links that it drops today.
 - Link health and recall reach are measured, before and after, on the same data.
 
@@ -98,7 +98,7 @@ The scorer reports paired per-case differences with a bootstrap interval. An ind
 
 The load target is 20,000 pages, about 100,000 units and 120,000 edges, with a hub of 10,000 links. Each change below must stay within its budget:
 
-- **D1:** one file read for a path value; one indexed name lookup for a title. A write is never slower than today's capped walk.
+- **D1:** one file read for a path value, plus the duplicate-identity check: over the borrowed corpus, or over today's capped walk when the corpus cannot be borrowed. A write is never slower than today's capped walk.
 - **D3:** a lead's link list keeps its cap of five, so ranking a collection link higher adds no read. The geometric mean of the per-query recall latency ratios may rise by at most 20% (D3 gate).
 - **D4:** part of the census report, which has no recall latency budget; the audit's census call skips it. It streams graph rows one page at a time, and the optional duplicate-fact scan probes the store in bounded batches of keys.
 

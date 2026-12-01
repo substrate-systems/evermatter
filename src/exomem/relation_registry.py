@@ -48,7 +48,8 @@ AUTHORED_ORIGINS = frozenset({"semantic_relation", "markdown_relation"})
 #: The origins whose edge a person typed into note text or a Records link field: a relation line, a
 #: body link, a frontmatter field. Any other non-structural origin is derived by the system.
 WRITTEN_ORIGINS = AUTHORED_ORIGINS | {"wikilink", "frontmatter", COLLECTION_LINK_ORIGIN}
-#: The origins of the `derived_from` edge the indexer mints from a unit or block to its own page: structure, never a relation.
+#: The origins of the `derived_from` edge that the indexer mints from a unit or block to its own
+#: page: structure, never a relation.
 STRUCTURAL_ORIGINS = ("semantic_unit", "semantic_block")
 _KIND_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 #: The closed relation-behaviour set. Each member is something code does with an edge, and

@@ -1,6 +1,6 @@
 ## ADDED Requirements
 
-### Requirement: A Records link value names its page whenever the writer can see it
+### Requirement: A Records link value names its page by its path whenever the writer can see it
 
 A Records or Planning `link` value that names an existing page by vault path SHALL resolve through the path and the page's own identity, without a vault index. The duplicate-identity check SHALL run over the borrowed corpus, or over a cold walk that reads the whole vault; only when the walk stops at its cap SHALL the page's own identity be accepted without it.
 
