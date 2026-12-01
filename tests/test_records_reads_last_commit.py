@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 import pytest
 from test_collection_store_s1_gate import _until
@@ -285,53 +285,48 @@ def test_a_read_that_reruns_beside_the_store_spends_one_row_visit_allowance(serv
     assert spent.value.code == "QUERY_COST_LIMIT"
 
 
-@contextmanager
-def readers_holding_slots(server, service, clients):
-    """One owner read per client, each open on its snapshot and holding its gate slot until the block ends."""
+def a_client(name):
+    """An owner principal bound to one client, and the key that the store counts its reads under."""
     from dataclasses import replace
 
+    from exomem.collection_store import reader_gate
     from exomem.governance.principal import ClientBinding
 
-    opened, release = threading.Semaphore(0), threading.Event()
-    store_ids = server._store_ids
-    hold = threading.local()
+    who = replace(OWNER, client_binding=ClientBinding("mcp-local", name))
+    with request_scope(who):
+        return who, reader_gate.request_client()
 
-    def hold_open(snapshot):
-        if getattr(hold, "waits", False):
-            opened.release()
-            assert release.wait(30)
-        return store_ids(snapshot)
 
-    def read_as(client):
-        hold.waits = True
-        who = replace(OWNER, client_binding=ClientBinding("mcp-local", client))
-        with request_scope(who):
-            return call(service.root, "record_memory", **QUERY)
+def read_as(root, who):
+    with request_scope(who):
+        return call(root, "record_memory", **QUERY)
 
-    server._store_ids = hold_open
-    with ThreadPoolExecutor(max_workers=len(clients)) as pool:
-        futures = [pool.submit(read_as, client) for client in clients]
-        try:
-            for _ in clients:
-                assert opened.acquire(timeout=10), "a read did not open its snapshot"
-            yield futures
-        finally:
-            release.set()
-            for future in futures:
-                future.result(timeout=15)
-            server._store_ids = store_ids
+
+@contextmanager
+def store_read_slots_held(root, keys):
+    """Hold one store-read slot per client key, as a read in flight does, until the block ends."""
+    from exomem.collection_store import connection, reader_gate
+
+    gate = reader_gate.gate_for(connection.store_path(root))
+    with ExitStack() as held:
+        for key in keys:
+            slot = gate.take_store_read(client=key, until=time.monotonic() + 5)
+            assert slot is not None, "the gate had no free slot to hold"
+            held.enter_context(slot)
+        yield gate
 
 
 def test_a_read_with_no_free_slot_waits_then_answers_query_busy_and_never_queues(service, monkeypatch):
     """Two clients fill the store-read slots: a third owner read waits within its deadline, then is told to retry."""
-    root, server = service.root, runtime._server(service.root)
+    root = service.root
+    third, _ = a_client("client-c")
     monkeypatch.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
     token = call_spans.MCP_CALL_TOKEN.set("reads-gate-busy")
     try:
-        with readers_holding_slots(server, service, ["client-a", "client-b"]):
+        with store_read_slots_held(root, [a_client("client-a")[1], a_client("client-b")[1]]):
             started = time.monotonic()
             with pytest.raises(OpError) as refused:
-                call(root, "record_memory", **QUERY)
+                read_as(root, third)
             waited = time.monotonic() - started
     finally:
         spans = call_spans.pop_call_spans("reads-gate-busy")
@@ -345,26 +340,14 @@ def test_a_read_with_no_free_slot_waits_then_answers_query_busy_and_never_queues
 
 def test_one_client_that_fans_out_cannot_take_the_slot_another_client_needs(service):
     """A client holds at most half the slots: its second read waits while another client's read answers."""
-    from dataclasses import replace
-
-    from exomem.governance.principal import ClientBinding
-
-    root, server = service.root, runtime._server(service.root)
-    second = threading.Event()
-
-    def read_as(client):
-        with request_scope(replace(OWNER, client_binding=ClientBinding("mcp-local", client))):
-            return call(root, "record_memory", **QUERY)
-
-    with readers_holding_slots(server, service, ["client-a"]):
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            fanned = pool.submit(lambda: (second.set(), read_as("client-a"))[1])
-            assert second.wait(5)
-            time.sleep(0.3)
-            assert not fanned.done(), "a second slot went to the client that already holds its share"
-            assert read_as("client-b")["rows"], "another client's read is answered from the free slot"
-        # Leaving the block frees the first read and its slot, and the waiting read takes it.
-    assert fanned.result(timeout=15)["rows"]
+    root = service.root
+    (client_a, key_a), (client_b, _) = a_client("client-a"), a_client("client-b")
+    with ThreadPoolExecutor(max_workers=1) as pool, store_read_slots_held(root, [key_a]):
+        fanned = pool.submit(read_as, root, client_a)
+        time.sleep(0.3)
+        assert not fanned.done(), "a second slot went to the client that already holds its share"
+        assert read_as(root, client_b)["rows"], "another client's read is answered from the free slot"
+    assert fanned.result(timeout=15)["rows"], "the fanned-out read takes the slot its client's first read freed"
 
 
 def test_store_reads_that_fill_their_slots_leave_a_reader_for_recall(service):
@@ -372,42 +355,38 @@ def test_store_reads_that_fill_their_slots_leave_a_reader_for_recall(service):
     from exomem.collection_store import connection
     from exomem.query_engine import runtime as query_runtime
 
-    root, server = service.root, runtime._server(service.root)
-    with readers_holding_slots(server, service, ["client-a", "client-b"]):
-        with query_runtime.read_session(root, connection.store_path(root)) as recall:
+    root, store = service.root, connection.store_path(service.root)
+    with store_read_slots_held(root, [a_client("client-a")[1], a_client("client-b")[1]]):
+        with query_runtime.read_session(root, store) as recall:
             assert recall is not None, "recall took the reserve slot"
             with pytest.raises(query_runtime.QueryError) as full, query_runtime.query_snapshot(
-                    connection.store_path(root), limits=query_runtime.QueryLimits()):
+                    store, limits=query_runtime.QueryLimits()):
                 pass
             assert full.value.code == "QUERY_BUSY", "the reserve is one reader, and it is taken"
 
 
-def test_a_reader_opened_inside_a_store_read_reuses_its_slot_when_the_gate_is_full(service):
+def test_a_reader_opened_inside_a_store_read_reuses_its_slot_when_the_gate_is_full(service, monkeypatch):
     """A full gate cannot deadlock: nested opens are charged to the outer read's slot, never a second one."""
     from exomem.collection_store import connection, reader_gate
     from exomem.query_engine import runtime as query_runtime
 
     root, server = service.root, runtime._server(service.root)
-    store = connection.store_path(root)
-    inside = []
+    store, inside = connection.store_path(root), []
     store_ids = server._store_ids
 
     def open_nested(snapshot):
         slot = reader_gate.current()
-        if slot is not None and slot.store_read:
-            # The other client holds the second slot, and this thread takes the reserve: the gate is full.
-            with reader_gate.gate_for(store).take_reserve() as _reserve:
-                assert reader_gate.gate_for(store).take_reserve() is None, "the gate is full"
-                with query_runtime.read_session(root, store):
-                    inside.append(reader_gate.current() is slot)
+        assert slot is not None and slot.store_read
+        # The other client holds the second slot, and this thread takes the reserve: the gate is full.
+        with reader_gate.gate_for(store).take_reserve() as _reserve:
+            assert reader_gate.gate_for(store).take_reserve() is None, "the gate is full"
+            with query_runtime.read_session(root, store):
+                inside.append(reader_gate.current() is slot)
         return store_ids(snapshot)
 
-    with readers_holding_slots(server, service, ["client-b"]):
-        server._store_ids = open_nested
-        try:
-            reply = call(root, "record_memory", **QUERY)
-        finally:
-            server._store_ids = store_ids
+    monkeypatch.setattr(server, "_store_ids", open_nested)
+    with store_read_slots_held(root, [a_client("client-b")[1]]):
+        reply = call(root, "record_memory", **QUERY)
     assert reply["rows"] and inside == [True]
 
 
@@ -424,6 +403,7 @@ def test_a_unit_that_holds_the_store_thread_past_the_wal_limit_does_not_close_th
 def test_the_due_copy_closes_the_gate_waits_out_open_snapshots_and_empties_the_wal(service, monkeypatch):
     """A read that arrives during the truncating copy waits for it, and every read answers."""
     from exomem.collection_store import connection, reader_gate
+    from exomem.query_engine import runtime as query_runtime
 
     monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 4)
     monkeypatch.setattr(runtime, "WAL_RETRY_SECONDS", 0.05)
@@ -432,7 +412,8 @@ def test_the_due_copy_closes_the_gate_waits_out_open_snapshots_and_empties_the_w
     wal = store.with_name(store.name + "-wal")
     gate = reader_gate.gate_for(store)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with readers_holding_slots(server, service, ["client-a"]):
+        with query_runtime.query_snapshot(store, limits=query_runtime.QueryLimits()) as snapshot:
+            snapshot.connection.execute("SELECT count(*) FROM sqlite_master").fetchone()  # the snapshot is open
             for number in range(12):
                 call(root, "record_memory", action="append", collection=CID, item={"title": f"Row {number}"},
                      why="grow the WAL behind the open snapshot")
