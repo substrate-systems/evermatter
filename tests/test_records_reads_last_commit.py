@@ -285,14 +285,15 @@ def test_a_read_that_reruns_beside_the_store_spends_one_row_visit_allowance(serv
     assert spent.value.code == "QUERY_COST_LIMIT"
 
 
-def a_client(name):
-    """An owner principal bound to one client, and the key that the store counts its reads under."""
-    from dataclasses import replace
+def a_client(surface):
+    """An owner principal that reaches the store through one surface, and the key that the store counts it under.
 
+    The dispatcher keeps the issuer family of the surface and drops a client binding, so each surface is one client.
+    """
     from exomem.collection_store import reader_gate
-    from exomem.governance.principal import ClientBinding
+    from exomem.governance.principal import owner_principal
 
-    who = replace(OWNER, client_binding=ClientBinding("mcp-local", name))
+    who = owner_principal(surface=surface)
     with request_scope(who):
         return who, reader_gate.request_client()
 
@@ -319,11 +320,11 @@ def store_read_slots_held(root, keys):
 def test_a_read_with_no_free_slot_waits_then_answers_query_busy_and_never_queues(service, monkeypatch):
     """Two clients fill the store-read slots: a third owner read waits within its deadline, then is told to retry."""
     root = service.root
-    third, _ = a_client("client-c")
+    third, _ = a_client("rest")
     token = call_spans.MCP_CALL_TOKEN.set("reads-gate-busy")
     try:
         with monkeypatch.context() as short, store_read_slots_held(
-                root, [a_client("client-a")[1], a_client("client-b")[1]]):
+                root, [a_client("mcp")[1], a_client("cli")[1]]):
             short.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
             started = time.monotonic()
             with pytest.raises(OpError) as refused:
@@ -342,7 +343,7 @@ def test_a_read_with_no_free_slot_waits_then_answers_query_busy_and_never_queues
 def test_one_client_that_fans_out_cannot_take_the_slot_another_client_needs(service):
     """A client holds at most half the slots: its second read waits while another client's read answers."""
     root = service.root
-    (client_a, key_a), (client_b, _) = a_client("client-a"), a_client("client-b")
+    (client_a, key_a), (client_b, _) = a_client("mcp"), a_client("cli")
     with ThreadPoolExecutor(max_workers=1) as pool, store_read_slots_held(root, [key_a]):
         fanned = pool.submit(read_as, root, client_a)
         time.sleep(0.3)
@@ -357,7 +358,7 @@ def test_store_reads_that_fill_their_slots_leave_a_reader_for_recall(service):
     from exomem.query_engine import runtime as query_runtime
 
     root, store = service.root, connection.store_path(service.root)
-    with store_read_slots_held(root, [a_client("client-a")[1], a_client("client-b")[1]]):
+    with store_read_slots_held(root, [a_client("mcp")[1], a_client("cli")[1]]):
         with query_runtime.read_session(root, store) as recall:
             assert recall is not None, "recall took the reserve slot"
             with pytest.raises(query_runtime.QueryError) as full, query_runtime.query_snapshot(
@@ -386,7 +387,7 @@ def test_a_reader_opened_inside_a_store_read_reuses_its_slot_when_the_gate_is_fu
         return store_ids(snapshot)
 
     monkeypatch.setattr(server, "_store_ids", open_nested)
-    with store_read_slots_held(root, [a_client("client-b")[1]]):
+    with store_read_slots_held(root, [a_client("cli")[1]]):
         reply = call(root, "record_memory", **QUERY)
     assert reply["rows"] and inside == [True]
 
