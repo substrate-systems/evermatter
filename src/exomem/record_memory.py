@@ -818,7 +818,7 @@ def _timeline_contract() -> dict[str, Any]:
             "TIMELINE_WARMING": "the field's index is building: retry after details.retry_after_ms, or select "
                                 "fewer rows",
             "TIMELINE_INDEX_LIMIT": "the collection keeps its most field indexes, so only its owner starts "
-                                    "another: ask the owner, or select fewer rows",
+                                    "another: ask the owner",
             "TIMELINE_UNAVAILABLE": "the collection keeps no timeline",
         },
         "example": [

@@ -296,3 +296,21 @@ def test_a_restricted_link_timeline_in_store_mode_stops_at_the_records_budget(li
 
     assert [refused.code for refused in found] == ["QUERY_TIMEOUT"] * 2
     assert all("narrow from and to" in refused.details["remediation"] for refused in found)
+
+
+@pytest.mark.timeout(300)
+def test_a_budget_refusal_from_a_page_decision_names_what_to_change(linked_lamps, monkeypatch):
+    """Defect: the budget runs out inside a batch of page decisions, and the refusal leaves the read without the
+    remediation that every other timeline refusal names, so the agent cannot tell the user what to change."""
+    writer = linked_lamps
+
+    def spent(self, paths):
+        raise query_runtime.records_refusal(query_runtime.QueryError("QUERY_TIMEOUT", "budget spent"),
+                                            query_runtime.Deadline(1))
+
+    monkeypatch.setattr(store_governance.OperationAuthorization, "allows_files", spent)
+    for arguments in ({}, {"filters": [{"column": "manual", "op": "contains", "value": "Guide"}]}):
+        refused = pytest.raises(OpError, query, writer, who=_external(), timeline={"field": "manual"},
+                                **arguments).value
+        assert refused.code == "QUERY_TIMEOUT", arguments
+        assert refused.details["remediation"], arguments

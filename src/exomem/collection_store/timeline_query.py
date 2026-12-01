@@ -9,6 +9,7 @@ warming while the store builds the index. Both paths decide a value predicate as
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -258,7 +259,8 @@ _NARROW = ("This read checks access to every page its links name. Select fewer r
            "from and to.")
 #: Each cause, after the cause itself, of filters that read every row the caller may read (`_scanned`).
 _EVERY_ROW = ", so the filters read every row you may read to select rows. "
-_WITHOUT_FILTERS = "Ask without filters, and narrow the spans with the timeline's value, from and to."
+_WITHOUT_FILTERS = ("Ask without filters, and narrow the spans with the timeline's value, from and to, or ask the "
+                    "collection's owner, whose filters select rows without reading each one.")
 
 
 def _within(deadline, remediation: str = _NARROW) -> None:
@@ -267,6 +269,17 @@ def _within(deadline, remediation: str = _NARROW) -> None:
         refusal = runtime.records_refusal(expired, deadline)
         refusal.details["remediation"] = remediation
         raise refusal
+
+
+@contextlib.contextmanager
+def _remedied(remediation: str):
+    """Name `remediation` on a budget refusal that a page decision raised without one, as `_within` names it."""
+    try:
+        yield
+    except collections.CollectionError as refusal:
+        if "timeout_ms" in refusal.details and not refusal.details.get("remediation"):
+            refusal.details["remediation"] = remediation
+        raise
 
 
 class _Shown:
@@ -308,13 +321,7 @@ def _prime_links(shown: _Shown, pairs: list[tuple[int, str]]) -> None:
     values = list(found)
     for start in range(0, len(values), _SELECT_BATCH):
         _within(shown.deadline)
-        try:
-            shown.links.prime_links(values[start:start + _SELECT_BATCH])
-        except collections.CollectionError as refusal:
-            # The batch checks the budget too, and its refusal names no remediation of its own.
-            if "timeout_ms" in refusal.details and not refusal.details.get("remediation"):
-                refusal.details["remediation"] = _NARROW
-            raise
+        shown.links.prime_links(values[start:start + _SELECT_BATCH])
 
 
 def _runs(spans: list[tuple[int, timeline.Span]], shown: _Shown) -> dict[tuple[int, int, int], tuple[bool, timeline.Span]]:
@@ -467,13 +474,15 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
               for predicate in json.loads(legacy.normalize(columns_available=(), filters=filters).filters_json)]
     versions = dict(rows)
     kept = []
-    for offset in range(0, len(rows), _SELECT_BATCH):
-        # Reading a link value decides its page's access, so each batch spends the read's budget.
-        _within(deadline, remediation)
-        for item, values in _current(writer, manifest, [row for row, _ in rows[offset:offset + _SELECT_BATCH]],
-                                     snapshot, links):
-            if all(match(values, predicate, as_string=as_string) for predicate, as_string in checks):
-                kept.append((item["row_id"], versions[item["row_id"]]))
+    # Page decisions check the budget too, and their refusal names the cause that makes the filters read every row.
+    with _remedied(remediation):
+        for offset in range(0, len(rows), _SELECT_BATCH):
+            # Reading a link value decides its page's access, so each batch spends the read's budget.
+            _within(deadline, remediation)
+            for item, values in _current(writer, manifest, [row for row, _ in rows[offset:offset + _SELECT_BATCH]],
+                                         snapshot, links):
+                if all(match(values, predicate, as_string=as_string) for predicate, as_string in checks):
+                    kept.append((item["row_id"], versions[item["row_id"]]))
     return kept, False
 
 
@@ -549,7 +558,8 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
     # once for the read; the ownership binding is proved again when the read ends, as a flat query proves it.
     root = writer._operation.root
     with runtime.deadline_scope(deadline), state_paths.resolution_scope(), store_mode.read_mode_scope(root), \
-            store_read.request_snapshot(root), ownership.read_scope(root, finalize=True):
+            store_read.request_snapshot(root), ownership.read_scope(root, finalize=True), _remedied(_NARROW):
+        # A page decision's budget refusal names no remediation; every other refusal of the read names its own.
         return _read(writer, readable, request, deadline, filters=filters, columns=columns, descending=descending,
                      limit=limit, continuation=continuation)
 
