@@ -149,6 +149,26 @@ def test_a_stale_hook_names_this_machines_exact_refresh(tmp_path, health):
     )
 
 
+def test_a_proxy_in_the_environment_does_not_hide_a_loopback_service(tmp_path, health):
+    profile, hook_dir, _, _ = _install_profile(tmp_path, "work", health.port)
+
+    line = _run_hook(hook_dir, profile, "s1", HTTP_PROXY="http://127.0.0.1:9", http_proxy="http://127.0.0.1:9")
+
+    assert line.startswith("[Evermatter hooks out of date]")
+
+
+def test_an_activation_mode_this_hook_does_not_know_is_still_restated(tmp_path, health):
+    """A refresh that drops the mode would rewire the profile to another activation."""
+    profile, hook_dir, _, _ = _install_profile(tmp_path, "work", health.port)
+    stamp = hook_dir / hook_stamp.STAMP_NAME
+    data = json.loads(stamp.read_text(encoding="utf-8"))
+    for entry in data["profiles"].values():
+        entry["activation_mode"] = "a-future-mode"
+    stamp.write_text(json.dumps(data), encoding="utf-8")
+
+    assert f"--activation-mode a-future-mode --hook-home {profile}" in _run_hook(hook_dir, profile, "s1")
+
+
 def test_a_hook_that_matches_the_service_says_nothing(tmp_path, health):
     profile, hook_dir, _, _ = _install_profile(tmp_path, "work", health.port)
     health.version = install_info.installed_version()
@@ -230,11 +250,15 @@ def test_an_install_route_that_cannot_be_told_gets_the_refresh_and_the_install_d
     )
 
 
-def test_a_uv_tool_with_a_pinned_python_or_index_gets_no_command_that_would_drop_them(tmp_path):
+def test_a_uv_tool_with_receipt_settings_gets_no_command_that_would_drop_them(tmp_path):
     """`uv tool install --force` without them would move the tool to another interpreter or index."""
     prefix = Path(sys.prefix)
     receipt = prefix / "uv-receipt.toml"
-    for extra in ('python = "3.11"\n', '[tool.options]\nindex-url = "https://mirror.example/simple"\n'):
+    for extra in (
+        'python = "3.11"\n',
+        'constraints = [{ name = "numpy", specifier = "<2" }]\n',
+        '[tool.options]\nindex-url = "https://mirror.example/simple"\n',
+    ):
         receipt.write_text(
             '[tool]\nrequirements = [{ name = "exomem", specifier = "==0.1.0" }]\n' + extra, encoding="utf-8"
         )

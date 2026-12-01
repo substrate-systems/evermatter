@@ -34,6 +34,7 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterator, MutableMapping
 from pathlib import Path
@@ -64,7 +65,9 @@ def get(url: str, timeout: float, max_bytes: int) -> tuple[int, bytes]:
     # Bot filters in front of a service commonly refuse urllib's default user agent, so the request names its client.
     request = urllib.request.Request(url, headers={"User-Agent": "evermatter-hooks"})
     try:
-        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
+        # A loopback service goes direct, as an environment proxy cannot reach it; a remote one keeps that proxy.
+        handlers = [urllib.request.ProxyHandler({})] if urllib.parse.urlsplit(url).hostname in LOOPBACK_HOSTS else []
+        with urllib.request.build_opener(*handlers, _NoRedirect()).open(request, timeout=timeout) as response:
             return response.getcode(), response.read(max_bytes)
     except urllib.error.HTTPError as error:
         return error.code, b""

@@ -851,9 +851,9 @@ def _stale_steps(entry: dict, running: str) -> str:
         f" --hook-dir {_shell_quote(_stale_required(entry.get('hook_dir')))}"
         f" --settings {_shell_quote(_stale_required(entry.get('settings')))}"
     )
-    if entry.get("activation_mode") in {"mcp", "working-set"}:
+    if entry.get("activation_mode"):  # install-hook validates the mode; the refresh restates it as stamped
         refresh += (
-            f" --activation-mode {entry['activation_mode']}"
+            f" --activation-mode {_shell_quote(_stale_required(entry.get('activation_mode')))}"
             f" --hook-home {_shell_quote(_stale_required(entry.get('hook_home')))}"
         )
     if kind == "managed":
