@@ -13,8 +13,8 @@
 ## 3. Proof
 
 - [x] 3.1 Add one table-driven test over every typed write tool: a call missing everything gets one refusal naming every required field; a record key is refused with nothing queued while the store is busy, and a row id still queues.
-- [ ] 3.2 Replay the observed calls against a served instance and record the replies.
-- [ ] 3.3 Run the base-versus-changed replay cases on real models.
+- [x] 3.2 Replay the observed calls against a served instance and record the replies.
+- [x] 3.3 Run the base-versus-changed replay cases on real models.
 
 ## 4. Delivery
 
