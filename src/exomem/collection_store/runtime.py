@@ -2243,7 +2243,9 @@ class StoreServer:
         file. Work that reads no import progress, as title resolution reads titles alone, passes
         ``progress`` False and skips that file. A background reader passes ``queue`` False: where no
         admitted writer is open it is refused as busy instead, so it never runs on the store thread,
-        takes back a lease the store released or reads a takeover's writer that is not admitted.
+        takes back a lease the store released or reads a takeover's writer that is not admitted. A pass that
+        must answer on an idle service passes ``queue`` True (``read_slice``), which runs one short slice
+        through the admission unit above.
 
         An ordinary Records query uses its query session for the store snapshot too. ``row_list`` binds the read to
         the Records deadline, row-visit allowance and lifetime on either snapshot route; ``records_query`` also
