@@ -77,7 +77,7 @@ A store read SHALL answer `COLLECTION_STORE_BUSY` only when a lease handoff outl
 
 ### Requirement: Snapshot Reads Pass One Bounded Reader Gate
 
-One gate per store SHALL admit every snapshot that a store read opens, with slots and a reserve for internal readers set by the runtime resource policy. A store read MUST NOT take the reserve, and one client MUST NOT hold more than half of the store-read slots. A read SHALL wait for a slot within its acceptance deadline, then answer `QUERY_BUSY` with a retry hint. Every store read SHALL end within its read lifetime. The gate SHALL close only during the store thread's truncating WAL copy.
+Each store read SHALL hold exactly one slot of one gate per store, and every reader it opens, nested ones included, SHALL reuse it. The runtime resource policy SHALL set the slots and an internal-reader reserve. A store read MUST NOT take the reserve, nor one client over half the slots. A read SHALL wait for a slot within its acceptance deadline, then answer `QUERY_BUSY` with a retry hint. It SHALL end within its read lifetime. The gate SHALL close only during the truncating WAL copy.
 
 #### Scenario: One client fans out
 
@@ -89,6 +89,12 @@ One gate per store SHALL admit every snapshot that a store read opens, with slot
 - **WHEN** every store-read slot is in use
 - **AND** a recall needs a reader for its subject records
 - **THEN** the recall takes a reserve slot and is not refused `QUERY_BUSY`
+
+#### Scenario: Every slot holds a read that opens a nested read
+
+- **WHEN** every store-read slot holds a title lookup or a link projection that opens its own read session
+- **THEN** each nested read reuses its outer read's slot
+- **AND** every read answers without `QUERY_BUSY`
 
 #### Scenario: Every slot stays busy
 
@@ -109,14 +115,15 @@ One gate per store SHALL admit every snapshot that a store read opens, with slot
 
 ### Requirement: A Store Read Names The Caller's Unsettled Writes
 
-A Records or Planning read reply SHALL carry the caller's `unsettled_writes` block, as a recall reply does. Its count SHALL include the caller's saves that the write intake holds and the caller's writes that the store thread runs or has queued, including a save answered `MUTATION_ACKNOWLEDGEMENT_PENDING`. The block SHALL show only the caller's own writes, and a delegated session SHALL get none. The reply's diagnostics SHALL name the commit the read pinned.
+A Records or Planning read reply SHALL carry the caller's `unsettled_writes` block, as a recall reply does. It SHALL also name, in a sentence of their own, the caller's writes that the store thread runs or has queued, by title and idempotency key or request id, with how to get their outcome. It SHALL show only the caller's own writes, and a delegated session SHALL get none. Diagnostics SHALL name the pinned commit.
 
 #### Scenario: A save outlasts its acknowledgement
 
 - **WHEN** the owner's save answered `MUTATION_ACKNOWLEDGEMENT_PENDING` and still runs on the store thread
 - **AND** the owner queries the collection that the save writes
 - **THEN** the answer lists the committed rows
-- **AND** its `unsettled_writes` block counts that save
+- **AND** its `unsettled_writes` block names that save by its idempotency key as still being applied, not lost
+- **AND** it tells the owner to repeat the same call with that key to get the outcome
 
 #### Scenario: Another caller's save is pending
 

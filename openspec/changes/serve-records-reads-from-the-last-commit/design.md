@@ -32,7 +32,8 @@ Terms used in this change, each with one meaning:
 - **Snapshot writer:** a `SnapshotHandle` bound as the writer. It reads the pinned commit and refuses every write.
 - **Exit:** a condition under which the snapshot route hands a read to the queue route today.
 - **Exit class:** a group of exits that move to the snapshot route together (D5).
-- **Reader gate:** the one admission per store for every snapshot that a read opens (D6).
+- **Reader gate:** the one admission per store for every store read (D6).
+- **Slot:** one admission of the reader gate. A store read holds exactly one.
 - **Read lifetime:** the longest time one snapshot read may keep its snapshot open (D6).
 
 ## Goals / Non-Goals
@@ -113,7 +114,7 @@ A restricted read rechecks the fingerprint that its decision used, not the owner
 
 | Exit class | Why it needs the queue today | On the snapshot route |
 |---|---|---|
-| Held candidates | The release must decide the held rows too, by a census that the owner's uniform release proof does not cover. The census reads the vault's whole `held_candidates` table, which has no index that leads with the collection. | A store-schema step adds an index that leads with `collection_id`. The census then reads one collection's held rows, charged to the row-visit allowance (D11). The capped whole-table check in `records_snapshot_eligible` goes. |
+| Held candidates | The release must decide the held rows too, by a census that the owner's uniform release proof does not cover. The census reads the vault's whole `held_candidates` table, which has no index that leads with the collection. | The writer creates an index that leads with `collection_id` at open (D14). The census then reads one collection's held rows, charged to the row-visit allowance (D11). The capped whole-table check in `records_snapshot_eligible` goes. |
 | Inventory, `describe`, `inspect`, title lookup, Planning reads | Routing never tries the snapshot route. | D2. |
 | Curation preview, status and work items; episode coverage; the plan-progress review | `route_with_proof` sends them to the store, and the decorator queues every read that is not a Records query. | D2, each within the read lifetime (D6). |
 | Owner shapes inside the query: an unproved uniform release, a whole-collection adapter read, system fields | The owner fast path cannot name the release. | Take the ordinary release path on the snapshot, under the Records allowance. |
@@ -131,7 +132,8 @@ Each exit records its reason as a fixed label in the read's span. The labels are
 
 ### D6. One reader gate, a reserve and a read lifetime
 
-- One gate per store admits every snapshot that a store read opens, from `query_snapshot` or from `ReaderPool`. A store read holds one slot from step 2 of D2 to its release.
+- One gate per store admits every store read. The read holds exactly one slot from step 2 of D2 to its release, and every snapshot it opens, from `query_snapshot` or from `ReaderPool`, counts against that slot.
+- **Nested opens reuse the slot.** Some bodies open their own `read_session` inside the read: the query route's link projection (`query_engine/route.py`) and title lookup with its revalidation (`collection_store/title_lookup.py`). The slot lives in a context variable of the read. A nested open finds it and takes no second slot. It reuses the pinned query snapshot when its profile matches (`read_session(snapshot=...)`), and otherwise opens one reader charged to the same slot, inside the outer read's lifetime. A reserve user that runs inside a store read reuses the slot too. So an outer read never waits for a slot that only another outer read can free, and a full gate cannot deadlock.
 - The gate keeps a reserve for the short internal readers that share the query readers today: recall subject records, page citations, duplicate-fact advice, field admission, title lookup and reference reports. A store read never takes the reserve, so a burst of store reads cannot refuse a recall.
 - The slot count and the reserve come from the runtime resource policy (`runtime_resources.resolve_policy()`), as the number of sync workers does, within the cell memory bound. Each slot holds a WAL snapshot and up to the Records temporary allowance in memory. The defaults keep today's two query readers for store reads and add a reserve of one, until the drill shows waits past the budget.
 - A read waits for a slot in FIFO order within its acceptance deadline, and holds nothing else while it waits.
@@ -173,11 +175,13 @@ A snapshot read includes every save that committed before its snapshot. It canno
 The caller already has a contract for both: the `unsettled_writes` block (`write_intake.with_unsettled_writes`), scoped to the caller's own saves, with fixed wording and O(1) counts (`intake_receipt_counts`). Recall replies and owner save replies carry it today.
 
 - Records and Planning read replies carry the block too. A declared attribute of the command selects the replies that carry it, never a list of command names. The name check that gives `activate_context` the block today is old debt (C6), reported.
-- The block's count adds the caller's writes that the store thread runs or has queued. `_Call` records the caller's scope for a write, as it records `client` for a record request. The count walks the queue under its lock, which the number of request workers bounds.
+- The block adds the caller's writes that the store thread runs or has queued. `_Call` records the caller's scope, the request id, the idempotency key if any and the display title for a write, as it records `client` for a record request. The count walks the queue under its lock, which the number of request workers bounds.
+- **Their own sentence and remedy.** The block's present wording (`_unsettled_sentence`) sends the agent to `review_memory` in queued-write mode. That mode lists intake rows only, so it cannot see a save that still runs on the store thread, and an agent could conclude that the save is lost. Store-thread writes therefore get a sentence of their own. It names each by title and by its idempotency key, or its request id where it has no key. It says that the save is still being applied and is not lost. It tells the agent to repeat the same call with the same idempotency key to get the outcome, which never saves twice. For a save without a key, it tells the agent to read back what the save writes before sending it again. What a keyed repeat answers while the save still runs is inferred; task 6.1 confirms it and the sentence states it.
+- **Real-model proof.** Agents read this text on every Records and Planning reply that carries it. Before release, a real-model run with realistic and hostile inputs shows that an agent neither claims such a save is done nor resends an unkeyed save blindly, and that a reply without the block changes nothing.
 - A delegated session gets no block, as today. A count that the read cannot take shows the block's unknown state.
 - The reply's diagnostics name the commit that the read pinned.
 
-This reuses a settled contract, so it adds no question for the operator. A reader can contest it: the alternative is that a read waits for the caller's own pending save, which brings back a wait on the store thread.
+This reuses a settled contract and adds one sentence to it, so it adds no question for the operator. A reader can contest it: the alternative is that a read waits for the caller's own pending save, which brings back a wait on the store thread.
 
 ### D10. No wait for derivation that the store thread cannot do
 
@@ -193,13 +197,26 @@ This reuses a settled contract, so it adds no question for the operator. A reade
 
 ### D12. A sourced append waits briefly for snapshot borrowers
 
-`source_metadata_writer` refuses `COLLECTION_STORE_BUSY` while any checkout is borrowed (`_store_borrowers`). The snapshot route borrows the checkout only while it opens a snapshot (step 2 of D2) and pins its release (D4). The sourced append waits on `_store_condition` for borrowers to leave, up to the snapshot-open allowance plus one receipt commit. It refuses as today only after that wait. The drill counts these refusals.
+`source_metadata_writer` refuses `COLLECTION_STORE_BUSY` while any checkout is borrowed (`_store_borrowers`). The snapshot route borrows the checkout only while it opens a snapshot (step 2 of D2). Its release pin (D4) raises `_store_release_pins`, which `source_metadata_writer` does not check, so the pin never blocks a sourced append. The sourced append waits on `_store_condition` for borrowers to leave, up to the snapshot-open allowance. It refuses as today only after that wait. The drill counts these refusals.
 
 ### D13. Reuse and maintenance cost
 
 - **Reused:** the Records snapshot route of `read-records-during-store-contention`, `SnapshotHandle`, `preview_store`, `read_served`, the release pins, `_queued_held_subjects`, `preview._request`, the `unsettled_writes` block, the existing query refusal codes and the existing exit refusals. SQLite WAL snapshots do the isolation. No library or service does this governed release, so no external option applies.
-- **Custom work:** the routing rule, the move of each exit class, the reader gate with its reserve, client share and read lifetime, the checkpoint window, the derivation-wait rule, the refusal codes, the held-candidate index, the unsettled count of store-thread writes and the differential test.
+- **Custom work:** the routing rule, the move of each exit class, the reader gate with its reserve, slot reuse, client share and read lifetime, the checkpoint window, the derivation-wait rule, the refusal codes, the held-candidate index, the unsettled count of store-thread writes and the differential test.
 - **Maintenance:** during S1 to S3 two routes exist. After S4 the store thread has no read path, and every store read has one route. The cost that stays is the release recheck on every read and one gate to size.
+
+### D14. The held-candidate index needs no schema version
+
+`ensure_schema` already runs idempotent statements at every writer open, after its migrations (the trigger statements). The index joins them as `CREATE INDEX IF NOT EXISTS` on `held_candidates(collection_id, held_id)`. `SCHEMA_VERSION` does not change. An earlier release refuses a store only by its recorded version (`schema_version` with its ceiling, and the `COLLECTION_STORE_SCHEMA_NEWER` check of `ReaderPool`), so it keeps opening this store.
+
+Nothing in the collection store refuses an index that it does not know (checked on main):
+
+- `schema_version` reads `store_meta` and the `alembic_version` table, not the list of indexes.
+- The store snapshot copy (`collection_store/snapshot.py`) copies every index in `sqlite_master` by its SQL.
+- A store-mode rollback (`vault_store/rollback.py`) drops only the objects that `store_mode_objects` records.
+- No code drops an index of `held_candidates`, and none compares the schema with an expected list.
+
+An earlier release that writes `held_candidates` keeps the index current, because SQLite maintains it. A later schema step that wants the index adopts the same name with `IF NOT EXISTS`. Task 2.2 proves the rollback.
 
 ## Migration
 
@@ -221,8 +238,8 @@ The stages ship in order. Each stage changes release decisions, so each stage ge
 - Reads on request workers take interpreter time from the store thread, because both share one GIL: the drill compares save latency with and without readers, case by case.
 - The snapshot route costs more on an idle store, for example a coordinator sample at release where coordination is on: the idle cell compares p95 before and after. The fix is a cheaper route, not idle reads on the queue.
 - A read class does not fit its read lifetime: it gets a continuation, or declares a longer lifetime with its reason.
-- The held-candidate index: an earlier release may refuse to open a store at the new schema version. The task decides whether that makes the step one-way and adds an upgrade-barrier entry if so (`CONTRIBUTING.md`).
-- Rollback: apart from that schema step, the change touches code only. A release rollback restores the queue route.
+- A body opens a nested read while every slot is held: the slot reuse of D6, and a test with every slot held by such reads.
+- Rollback: the change adds one index without a schema version bump (D14) and otherwise touches code only. A release rollback opens the store and restores the queue route.
 
 ## Proof
 
@@ -249,7 +266,7 @@ The stages ship in order. Each stage changes release decisions, so each stage ge
 - **Readers add more save latency than the drill's interval allows at the designed load.** Lower the store-read slots, or run reads in a process pool.
 - **The idle snapshot route misses the Records bounds after it is made cheaper.** Idle reads then go to the store thread with a wait bounded by the read budget.
 - **The checkpoint window makes reads miss the Records bounds.** Shorten the read lifetime, or copy the WAL more often between units.
-- **The held-candidate index needs an upgrade barrier that the release automation cannot take soon.** Keep the census bounded by the allowance and record the cost as debt until the barrier lands.
+- **An earlier release refuses the store with the index after all.** The step becomes one-way and gets an upgrade-barrier entry (`CONTRIBUTING.md`), or the census stays bounded by the allowance as recorded debt until a barrier can ship.
 
 ## Open questions
 
