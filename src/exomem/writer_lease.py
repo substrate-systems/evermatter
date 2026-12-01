@@ -5632,6 +5632,10 @@ class LeaseManager:
         self._store_borrowers: dict[int, int] = {}
         self._store_release_pins = 0
         self._store_handoff = False
+        # Set only while the writer lease itself leaves this process (an idle release or a shutdown), after the
+        # borrowers, mutations, authority guards and release pins that it waits for have drained. An export
+        # flush or a publication step sets `_store_handoff` and keeps the lease, so it never sets this.
+        self._store_lease_moving = False
         # A coalesced replica publication holds the handoff; arrivals wait for it instead.
         self._store_publishing = False
         self._store_closed = False
@@ -5827,6 +5831,25 @@ class LeaseManager:
             while (self._store_handoff and not self._store_closed
                    and (remaining := deadline - time.monotonic()) > 0):
                 self._store_condition.wait(min(0.05, remaining))
+
+    def admit_snapshot_read(self, deadline: float) -> int | None:
+        """Admit a read that takes no checkout, and return the lease token it reads under.
+
+        Only a move of the lease holds it: a handoff that keeps the lease (an export flush, a publication step)
+        neither waits for the read nor holds it. The wait holds nothing and ends at ``deadline``, where a move
+        still running answers COLLECTION_STORE_BUSY naming it. A stopped or closed service answers the same.
+        """
+        from .collection_store import connection as store_connection
+
+        with request_budget.store_read_lock(self._lock):
+            while self._store_lease_moving and not (self._store_closed or self._stop.is_set()):
+                if (remaining := deadline - time.monotonic()) <= 0:
+                    break
+                self._store_condition.wait(min(0.05, remaining))
+            if self._store_closed or self._stop.is_set() or self._store_lease_moving:
+                raise store_connection.busy(
+                    "the store's writer lease is moving to another process; send the same read again shortly")
+            return self._fencing_token
 
     def _require_store_admitted(self) -> None:
         """With the lock held: raise COLLECTION_STORE_BUSY while a closure or handoff excludes this thread."""
@@ -8604,8 +8627,12 @@ class LeaseManager:
                 if (time.monotonic() >= deadline or (cancelled is not None and cancelled())):
                     return False
                 with self._store_condition:
-                    if (not self._store_borrowers and not self._store_release_pins and not self._active_mutations
-                            and not self._active_authority_guards):
+                    # A step that keeps the lease does not wait for the release pins of snapshot reads.
+                    if (not self._store_borrowers and not (release and self._store_release_pins)
+                            and not self._active_mutations and not self._active_authority_guards):
+                        # The same critical section as the pin count, so a read pins before the move or
+                        # finds it set. A held store thread keeps the flag clear: its borrow is waited on above.
+                        self._store_lease_moving = release
                         break
                     self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
                 self._renew_collection_store(token, due_only=True)
@@ -8634,7 +8661,7 @@ class LeaseManager:
                     return False
                 if self.config.enabled:
                     self.validate_fencing_token(token)
-                head = runtime.flush(token, deadline=deadline, cancelled=cancelled,
+                head = runtime.flush(token, deadline=deadline, cancelled=cancelled, keep_lease=not release,
                                      **({} if drain_views else {"drain_views": False}))
                 if not release:
                     return head
@@ -8664,6 +8691,7 @@ class LeaseManager:
         finally:
             with self._store_condition:
                 self._store_handoff = False
+                self._store_lease_moving = False
                 self._store_condition.notify_all()
 
     def _publish_collection_store(self, token, *, deadline):
@@ -9573,35 +9601,32 @@ def _collection_store_thread(func):
                     command.name, injected[0], kwargs, write=not (read_only or import_status)
                 )
                 server = routing.server
-                # Row lists carry a bounded proof of their contributors. Named bodies,
-                # aggregates, timelines and audit history use the ordinary store route.
-                records_query = (command.name == "record_memory" and kwargs.get("action") == "query"
-                                 and all(kwargs.get(key) is None
-                                         for key in ("view", "query", "item_key", "aggregate", "timeline"))
-                                 and not kwargs.get("include_agent_history"))
-                # The label that a read answered on the store thread's queue records as its reason (S1 removes the
-                # classes that this routing still keeps off the snapshot route).
-                queued_because = "not_a_snapshot_class"
-                if records_query and not (server is not None and server.has_competing_work()):
-                    records_query, queued_because = False, "idle_store"
-                if records_query:
-                    from .governance.authorization_request import (
-                        current_records_release,
-                        records_snapshot_principal,
-                    )
-                    from .governance.principal import effective_principal
+                # Every read that the store serves runs on one snapshot of its last commit, whether or not the
+                # store thread has work. A row list answers under the Records deadline and release proof. An
+                # argument whose shape has no such proof yet keeps the list on the queue, and the exit records
+                # why. Import status keeps its generic read, which borrows the checkout.
+                records_query = False
+                queued_because = None
+                if server is not None and read_only and not import_status:
+                    from .commands import row_list_route
 
-                    wire = current_records_release()
-                    records_query = records_snapshot_principal(effective_principal()) and (wire is None or wire.before[1])
-                    if not records_query:
-                        queued_because = "restricted_caller"
-                if server is not None and read_only and (import_status or records_query):
+                    records_query, held_by = row_list_route(command, kwargs)
+                    if held_by is not None:
+                        queued_because = "unserved_shape"
+                    elif records_query:
+                        from .governance.authorization_request import current_records_release
+
+                        wire = current_records_release()
+                        if wire is not None and not wire.before[1]:
+                            queued_because = "restricted_caller"
+                if server is not None and read_only and queued_because is None:
                     from .governance.egress import disclosure_retry_scope
 
-                    # These reads can answer from the last commit while a batch occupies the store thread.
+                    # The snapshot route of D2, but for import status: its short generic read borrows the checkout.
                     with disclosure_retry_scope(Path(injected[0])) if records_query else nullcontext():
                         return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
-                                                  collection=kwargs.get("collection"), records_query=records_query)
+                                                  collection=kwargs.get("collection"), records_query=records_query,
+                                                  borrow=import_status)
                 if server is not None:
                     if needs_acquisition_request(command.name, kwargs):
                         return server.call_record_request(

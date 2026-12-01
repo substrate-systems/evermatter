@@ -1758,7 +1758,8 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
         check = request_budget.store_read_checkpoint()
         if handoff_during_authority and check is not None and check.wait_for_store_read_slot:
             with service.manager._lock:
-                service.manager._store_handoff = True
+                # A move of the lease, not a flush that keeps it: only a move ends a read's authority.
+                service.manager._store_handoff = service.manager._store_lease_moving = True
 
     monkeypatch.setattr(service.manager.client, "status", status)
     monkeypatch.setattr(server.runtime, "_admit", admit_then_handoff)
@@ -1847,7 +1848,7 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
                 finally:
                     handoff_during_authority = False
                     with service.manager._lock:
-                        service.manager._store_handoff = False
+                        service.manager._store_handoff = service.manager._store_lease_moving = False
                 assert stale_authority.value.code == "COLLECTION_STORE_UNAVAILABLE"
                 assert len(recorded_releases) == 2
                 expired = query_runtime.Deadline.expired
@@ -2033,7 +2034,7 @@ def test_contended_records_keep_packing_within_one_query_allowance(service, monk
                 if persistent:
                     with pytest.raises(OpError) as busy:
                         call(root, "record_memory", **query)
-                    assert busy.value.code == "COLLECTION_STORE_BUSY"
+                    assert busy.value.code == "QUERY_BUSY"
                 else:
                     actual = call(root, "record_memory", **query)
                     assert actual["rows"] == expected["rows"] and actual["snapshot"] == expected["snapshot"]
@@ -2076,40 +2077,11 @@ def test_detached_records_rechecks_empty_policy_inside_the_body_snapshot(service
                 held.setattr(server, "permits_records_snapshot", change_after_routing)
                 with pytest.raises(OpError) as refused:
                     call(root, "record_memory", **query)
-            assert installed.is_set() and refused.value.code == "COLLECTION_STORE_BUSY"
+            assert installed.is_set() and refused.value.code == "QUERY_RELEASE_CHANGED"
         finally:
             release.set()
             holder.result(timeout=5)
     assert call(root, "record_memory", **query)["rows"][0]["title"] == "Canonical"
-
-
-def test_a_contended_records_query_leaves_held_candidates_on_the_store_route(service, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-
-    root, server = service.root, runtime._server(service.root)
-    with closing(sqlite3.connect(connection.store_path(root))) as database, database:
-        database.execute(
-            "INSERT INTO held_candidates (held_id, collection_id, kind, candidate_json) "
-            "VALUES ('test-held-row', ?, 'write-refusal', '{}')", (CID,),
-        )
-    entered, release = threading.Event(), threading.Event()
-
-    def occupy():
-        entered.set()
-        assert release.wait(5)
-
-    with ThreadPoolExecutor(max_workers=1) as worker:
-        busy = worker.submit(server.call, occupy, wake_maintenance=False)
-        try:
-            assert entered.wait(2)
-            with monkeypatch.context() as short:
-                short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
-                with pytest.raises(OpError) as refusal:
-                    call(root, "record_memory", action="query", collection=CID, columns=["title"], limit=1)
-            assert refusal.value.code == "COLLECTION_STORE_BUSY"
-        finally:
-            release.set()
-        busy.result(timeout=5)
 
 
 def test_a_records_query_returns_during_an_active_derivation_slice(service, monkeypatch):
@@ -2261,7 +2233,13 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
             elif cut == "receipt-free-access-change":
                 with pytest.raises(OpError) as busy:
                     call(root, "record_memory", **query)
-                assert busy.value.code == "COLLECTION_STORE_BUSY"
+                assert busy.value.code == "QUERY_RELEASE_CHANGED"
+                assert not receipts
+            elif cut == "no-detached-writer":
+                # A takeover that is still pending admits no reader: the read refuses and says why, never queues.
+                with pytest.raises(CollectionStoreError) as pending:
+                    call(root, "record_memory", **query)
+                assert pending.value.code == "COLLECTION_STORE_LEASE_REQUIRED"
                 assert not receipts
             else:
                 result = call(root, "record_memory", **query)
@@ -2426,7 +2404,7 @@ def test_a_held_records_query_returns_busy_when_policy_emptiness_cannot_be_prove
             else:
                 with pytest.raises(OpError) as refused:
                     call(root, "record_memory", **query)
-                assert refused.value.code == "COLLECTION_STORE_BUSY"
+                assert refused.value.code == "QUERY_TIMEOUT"
                 assert "release policy" in refused.value.as_public_dict()["message"]
                 assert not active.done()
         finally:
@@ -2464,7 +2442,7 @@ def test_a_held_records_query_refuses_oversized_access_before_loading_it(service
                 guarded.setattr(service.manager, "_mutation_timeout_seconds", 0.3)
                 with pytest.raises(OpError) as refused:
                     call(root, "record_memory", action="query", collection=CID, columns=["title"])
-            assert refused.value.code == "COLLECTION_STORE_BUSY"
+            assert refused.value.code == "QUERY_TIMEOUT"
             assert not active.done()
         finally:
             release.set()
@@ -2701,7 +2679,7 @@ def test_records_release_rechecks_a_contributor_rewritten_during_final_authority
         elif refresh == "authority_changed":
             with pytest.raises(OpError) as stopped:
                 reading.result(timeout=5)
-            assert stopped.value.code == "COLLECTION_STORE_BUSY" and refresh_timeouts == []
+            assert stopped.value.code == "QUERY_RELEASE_CHANGED" and refresh_timeouts == []
         else:
             with pytest.raises(OpError) as stopped:
                 reading.result(timeout=5)
@@ -2739,8 +2717,14 @@ def test_a_records_query_passes_taken_work_before_the_store_checkout(service, mo
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
-@pytest.mark.parametrize(("phase", "rollback_journal"), [("prepare", False), ("commit", False), ("commit", True)])
-def test_a_store_handoff_waits_only_during_records_receipt_commit(service, monkeypatch, phase, rollback_journal):
+@pytest.mark.parametrize(("moves_lease", "phase", "rollback_journal"), [
+    (False, "prepare", False), (False, "commit", False), (False, "commit", True),
+    (True, "prepare", False), (True, "commit", False),
+])
+def test_only_a_move_of_the_lease_holds_or_ends_a_records_release(
+        service, monkeypatch, moves_lease, phase, rollback_journal):
+    """An export flush keeps the lease: it neither waits for a read's release nor withholds its page. An idle
+    release waits for a receipt commit in flight, and a read that releases after the move withholds its page."""
     from concurrent.futures import ThreadPoolExecutor
 
     from exomem import sidecar_store
@@ -2790,21 +2774,18 @@ def test_a_store_handoff_waits_only_during_records_receipt_commit(service, monke
             free_store.set()
             active.result(timeout=2)
             handoff = worker.submit(manager._release_collection_store, token, deadline=time.monotonic() + 5,
-                                    release=False)
-            if phase == "prepare":
+                                    release=moves_lease is True)
+            if phase == "prepare" or (not moves_lease and not rollback_journal):
                 assert handoff.result(timeout=3)
             else:
+                # A receipt commit in flight holds the move, and a rollback-journal sidecar holds the flush.
                 _until(lambda: manager._store_handoff)
                 assert not handoff.done()
         finally:
             free_store.set()
             deliver.set()
-        if phase == "prepare":
-            with pytest.raises(OpError) as retired:
-                reading.result(timeout=5)
-            assert retired.value.code == "COLLECTION_STORE_BUSY"
-        else:
-            assert any(row["target_path"] == page for row in reading.result(timeout=5)["rows"])
+        # The read that the move overtook reads one fresh snapshot, which takes the lease again.
+        assert any(row["target_path"] == page for row in reading.result(timeout=5)["rows"])
         assert handoff.result(timeout=5)
 
 
@@ -2861,6 +2842,9 @@ def test_detached_records_refuses_when_final_receipt_proof_cannot_release(servic
         return grant
 
     with ThreadPoolExecutor(max_workers=1) as workers, monkeypatch.context() as trial:
+        # A retired lease cannot be taken again while the held store thread keeps its unit, so the read's
+        # fresh snapshot waits for admission up to the mutation timeout.
+        trial.setattr(manager, "_mutation_timeout_seconds", 2)
         trial.setattr(receipts, "_receipt_append_target", change_after_preparation)
         trial.setattr(receipts, "_crash_point", observe_append)
         trial.setattr(manager.client, "status", current_lease)
@@ -2869,7 +2853,10 @@ def test_detached_records_refuses_when_final_receipt_proof_cannot_release(servic
             assert entered.wait(2)
             with pytest.raises(OpError) as refused:
                 call(root, "record_memory", action="query", collection=CID, columns=["title", "target_path"])
-            assert refused.value.code in {"WRITER_FENCED", "COLLECTION_STORE_BUSY", "COLLECTION_STORE_UNAVAILABLE"}
+            assert refused.value.code in {
+                "WRITER_FENCED", "COLLECTION_STORE_BUSY", "COLLECTION_STORE_UNAVAILABLE", "QUERY_TIMEOUT",
+                "QUERY_RELEASE_CHANGED",
+            }
             assert changed
             assert not appended
         finally:
@@ -3020,17 +3007,12 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
             finally:
                 if change in {"lifecycle-marker", "lifecycle-after-proof"}:
                     marker.unlink(missing_ok=True)
-            assert held.value.code == "COLLECTION_STORE_BUSY"
+            # An Access file that stays unreadable cannot be verified by the fresh snapshot within its allowance.
+            assert held.value.code == ("QUERY_TIMEOUT" if change == "access-unreadable" else "QUERY_RELEASE_CHANGED")
         else:
-            try:
-                fresh = reading.result(timeout=5)
-            except (CollectionStoreError, OpError) as busy:
-                # The fresh snapshot can refuse if the writer starts publishing the update.
-                assert busy.code == "COLLECTION_STORE_BUSY"
-                assert appended == []
-                fresh = call(root, "record_memory", action="query", collection=CID, item_key=LATER)
-            else:
-                assert len(appended) == 1
+            # A publication step keeps the lease, so it never refuses the fresh snapshot.
+            fresh = reading.result(timeout=5)
+            assert len(appended) == 1
     if hide:
         assert appended == []
         if change == "withhold-off-page":
@@ -4566,8 +4548,9 @@ def test_a_cloud_read_only_cell_refuses_a_busy_planning_write_before_intake(serv
         write_intake.stop(root)
 
 
-def test_a_busy_plan_add_queues_when_authorisation_needs_to_scan_many_holds(service, monkeypatch):
-    """The busy check cannot spend work proportional to another collection's held candidates."""
+def test_a_busy_plan_add_reads_its_refusal_without_scanning_another_collections_held_candidates(service, monkeypatch):
+    """The busy check reads one collection's held rows through the collection index, so another collection's
+    10,000 held candidates cost it nothing: the save's certain refusal answers instead of the save queueing."""
     from exomem import write_intake
 
     root = service.root
@@ -4581,16 +4564,16 @@ def test_a_busy_plan_add_queues_when_authorisation_needs_to_scan_many_holds(serv
     command = next(c for c in commands.product_commands_for("mcp") if c.name == "plan_memory")
     try:
         with _store_thread_held_with_intake_on(service, monkeypatch), request_scope(OWNER):
-            receipt = writer_lease.invoke_command(
-                command, root, implicit_idempotency_scope="principal:session-b", action="add",
-                collection=RELEASE_PLAN_ID, why="size the release",
-                item={"title": "Ship it", "kind": "area", "effort": "medium"})
-            assert receipt["state"] == "queued"
-        ref = receipt["queued_write"]["ref"]
-        _until(lambda: write_intake.read(root, ref=ref)["queued_write"]["state"] == "failed")
-        assert write_intake.read(root, ref=ref)["queued_write"]["error"]["code"] == "SCHEMA_ENUM"
+            started = time.monotonic()
+            with pytest.raises(OpError) as refused:
+                writer_lease.invoke_command(
+                    command, root, implicit_idempotency_scope="principal:session-b", action="add",
+                    collection=RELEASE_PLAN_ID, why="size the release",
+                    item={"title": "Ship it", "kind": "area", "effort": "medium"})
+            assert time.monotonic() - started < 3
     finally:
         write_intake.stop(root)
+    assert refused.value.code == "SCHEMA_ENUM"
 
 
 @pytest.mark.parametrize("steps", [None, 16_000], ids=["records", "planning"])
@@ -4941,13 +4924,12 @@ def test_a_read_arriving_during_a_store_handoff_waits_for_it(service):
         assert titles(service.root, CID) == ["Canonical"]
 
 
-def test_a_read_during_a_store_handoff_that_outlasts_the_mutation_timeout_is_refused_as_busy(service, monkeypatch):
+def test_a_read_during_a_store_handoff_that_keeps_the_lease_is_not_held_by_it(service, monkeypatch):
+    """An export flush keeps the lease and waits for the store thread, so a read neither waits for it nor is refused."""
     monkeypatch.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
     with held_handoff(service):
         entry = time.monotonic()
-        with pytest.raises(OpError) as busy:
-            titles(service.root, CID)
-        assert busy.value.code == "COLLECTION_STORE_BUSY" and busy.value.as_public_dict()["committed"] is False
+        assert titles(service.root, CID) == ["Canonical"]
         assert time.monotonic() - entry < 1.5
 
 

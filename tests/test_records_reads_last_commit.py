@@ -14,11 +14,12 @@ from contextlib import contextmanager
 
 import pytest
 from test_collection_store_s1_gate import _until
-from test_collection_store_service import CID, call, runtime
+from test_collection_store_service import CID, OWNER, call, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 
 from exomem import call_spans
 from exomem.cli_ops import OpError
+from exomem.governance.principal import request_scope
 
 QUERY = dict(action="query", collection=CID, columns=["title"], limit=10)
 
@@ -62,16 +63,12 @@ def with_spans(work):
     return result, spans
 
 
-@pytest.mark.parametrize("exit_reason", ["held_candidates", "access_exclusions"])
-def test_a_read_that_leaves_the_snapshot_route_records_its_exit_reason(service, monkeypatch, exit_reason):
+def test_a_read_that_leaves_the_snapshot_route_records_its_exit_reason(service):
     """The route and the reason of every store read are in its spans, so a drill counts queued reads by reason."""
-    root, server = service.root, runtime._server(service.root)
-    if exit_reason == "held_candidates":
-        hold_a_candidate(root)
-    else:
-        from exomem import access
+    from exomem import access
 
-        access.access_config_path(root).write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
+    root, server = service.root, runtime._server(service.root)
+    access.access_config_path(root).write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
     with store_thread_held(server) as (_holder, release):
         threading.Timer(0.3, release.set).start()
         reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
@@ -80,7 +77,7 @@ def test_a_read_that_leaves_the_snapshot_route_records_its_exit_reason(service, 
     names = {span["name"].split("@", 1)[0]: span for span in spans}
     assert names["store.read_beside"]["fields"]["served"] == 0, "the read answered on the queue route"
     assert names["store.call"]["fields"]["read"] == 1
-    assert f"store.read_exit.{exit_reason}" in names
+    assert "store.read_exit.access_exclusions" in names
 
 
 def test_authority_that_changes_twice_during_a_read_answers_query_release_changed(service, monkeypatch):
@@ -96,21 +93,21 @@ def test_authority_that_changes_twice_during_a_read_answers_query_release_change
     assert refused.value.details["status"] == "retryable"
 
 
-def test_a_move_of_the_lease_that_outlasts_the_deadline_answers_busy_naming_the_handoff(service, monkeypatch):
+def test_a_move_of_the_lease_that_outlasts_the_deadline_answers_busy_naming_the_move(service, monkeypatch):
     root, manager = service.root, service.manager
     with monkeypatch.context() as moving:
         moving.setattr(manager, "_mutation_timeout_seconds", 0.25)
         with manager._store_condition:
-            manager._store_handoff = True
+            manager._store_handoff = manager._store_lease_moving = True
         try:
             with pytest.raises(OpError) as refused:
                 call(root, "record_memory", **QUERY)
         finally:
             with manager._store_condition:
-                manager._store_handoff = False
+                manager._store_handoff = manager._store_lease_moving = False
                 manager._store_condition.notify_all()
     assert refused.value.code == "COLLECTION_STORE_BUSY"
-    assert "handoff" in refused.value.message
+    assert "lease is moving" in refused.value.message
 
 
 def test_an_owner_read_answers_while_a_job_holds_the_store_thread_and_an_export_flush_waits(service, monkeypatch):
@@ -126,10 +123,92 @@ def test_an_owner_read_answers_while_a_job_holds_the_store_thread_and_an_export_
         flush.start()
         _until(lambda: service.manager._store_handoff)
         started = time.monotonic()
-        held = call(root, "record_memory", **QUERY)
+        held, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
         assert time.monotonic() - started < 3, "the read waited for the store thread or the flush"
+        names = {span["name"].split("@", 1)[0]: span for span in spans}
+        assert names["store.read_beside"]["fields"]["served"] == 1 and "store.call" not in names, (
+            "a held store thread and an idle one send the read down the same snapshot route")
         assert not holder.done() and flush.is_alive(), "the hold and the flush still run when the read returns"
     flush.join(20)
     assert flushed and flushed[0], "the export flush finishes after the hold ends"
     assert held["rows"] == idle["rows"]
     assert held["snapshot"] == idle["snapshot"]
+
+
+def test_a_read_after_an_idle_release_sends_the_store_thread_one_empty_admission_unit(service, monkeypatch):
+    root, manager, server = service.root, service.manager, runtime._server(service.root)
+    assert manager._release_collection_store(manager._fencing_token, deadline=time.monotonic() + 10, release=True)
+    assert manager._fencing_token is None, "the fixture must start from a released lease"
+    units = []
+    serve = server._serve
+    monkeypatch.setattr(server, "_serve", lambda request: (units.append(request), serve(request))[1])
+
+    reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
+
+    assert [row["title"] for row in reply["rows"]] == ["Canonical"]
+    assert len(units) == 1, "the store thread ran more than the admission unit"
+    names = {span["name"].split("@", 1)[0]: span for span in spans}
+    assert names["store.read_beside"]["fields"]["served"] == 1
+
+
+def test_a_reader_waits_for_derivation_only_while_the_store_thread_is_between_turns(service):
+    """Only the store thread derives, at the start of a turn, so a wait while it runs a unit cannot end early."""
+    root, server = service.root, runtime._server(service.root)
+    _until(lambda: runtime.drains(root))
+    with store_thread_held(server):
+        assert not runtime.drains(root)
+    _until(lambda: runtime.drains(root))
+
+
+def test_a_records_deadline_charges_row_visits_on_the_snapshot_route():
+    """The allowance binds every Records read, not only one queued for the store thread (design D11)."""
+    from exomem.query_engine import runtime as query_runtime
+
+    limit = query_runtime.PROFILES["records"]["max_row_visits"]
+    records, other = query_runtime.Deadline(1000), query_runtime.Deadline(1000)
+    records.records = True
+    with query_runtime.deadline_scope(other):
+        query_runtime.charge_queued_record_visits(limit + 1)  # a deadline that bounds no Records read charges nothing
+    with query_runtime.deadline_scope(records):
+        query_runtime.charge_queued_record_visits(limit)
+        with pytest.raises(query_runtime.RecordVisitLimit):
+            query_runtime.charge_queued_record_visits(1)
+
+
+def test_attention_findings_answer_while_the_store_thread_is_held(service, monkeypatch):
+    """The queue answered "unknown" once its wait ended; a held thread is not a store that cannot answer."""
+    from exomem.collection_store import edit_back
+
+    root, server = service.root, runtime._server(service.root)
+    with monkeypatch.context() as short, store_thread_held(server):
+        short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
+        assert edit_back.attention_findings(root) == ([], None)
+
+
+def test_a_save_by_title_refuses_while_the_store_is_not_open_and_the_store_thread_is_held(service, monkeypatch):
+    """A title that a store collection may carry never queues: with no open store it is refused at its deadline.
+
+    The fixture's file collection carries the same title, so only a save, which the open store may call ambiguous,
+    must wait for the store to say so.
+    """
+    root, server = service.root, runtime._server(service.root)
+    with store_thread_held(server), monkeypatch.context() as unopened:
+        # The hold ends after this block restores the runtime, so the store thread never tries to open a second one.
+        unopened.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
+        unopened.setattr(server, "runtime", None)
+        started = time.monotonic()
+        with pytest.raises(OpError) as refused, request_scope(OWNER):
+            runtime.titled_arguments("record_memory", root, {"action": "append", "collection": "Work"}, write=True)
+        assert time.monotonic() - started < 3
+    assert refused.value.code == "COLLECTION_STORE_UNAVAILABLE"
+
+
+def test_a_snapshot_of_another_store_than_the_routed_one_is_withheld(service, monkeypatch):
+    """A store replaced at the path during a read answers neither page: the read is not of the store it was routed to."""
+    root, server = service.root, runtime._server(service.root)
+    with monkeypatch.context() as replaced:
+        # The snapshot reports another store's id than the one the read was routed to.
+        replaced.setattr(server, "_store_ids", lambda _snapshot: ("another-store-id", "another-instance-id"))
+        with pytest.raises(OpError) as refused:
+            call(root, "record_memory", **QUERY)
+    assert refused.value.code == "QUERY_RELEASE_CHANGED"

@@ -96,6 +96,11 @@ class OperationEntry:
     #: The intake may accept this write before dispatch when an owner sends it with no explicit key.
     #: Coverage grows one proven replay-safe write at a time, so it stays opt-in.
     accepted_before_dispatch: bool = False
+    #: The read lists a collection's rows, so the service reads it beside the store thread under the Records deadline
+    #: and release proof. Every other store read runs on its own snapshot with the caller's own limits.
+    row_list: bool = False
+    #: Arguments that keep a row list on the store thread's queue while their shape has no release proof of its own.
+    queued_arguments: tuple[str, ...] = ()
 
     @property
     def kind(self) -> str:
@@ -106,6 +111,10 @@ class OperationEntry:
             raise ValueError(f"required fields outside the accepted fields: {self.action}")
         if self.effect == "read" and self.destructive:
             raise ValueError(f"a read operation cannot be destructive: {self.action}")
+        if self.row_list and self.effect != "read":
+            raise ValueError(f"only a read operation can list rows: {self.action}")
+        if self.queued_arguments and not self.row_list:
+            raise ValueError(f"queued arguments belong to a row list: {self.action}")
         paths = [constraint.path for constraint in self.constraints]
         if any(path[0] not in self.fields for path in paths):
             raise ValueError(f"constraint outside the accepted fields: {self.action}")
@@ -299,6 +308,16 @@ class CommandOperations:
                 return entry.queues_when_busy
         return False
 
+    def row_list_route(self, action: object, arguments: Mapping[str, object]) -> tuple[bool, str | None]:
+        """Whether `action` lists rows, and the argument that keeps that list on the store thread's queue."""
+        for entry in self.entries:
+            if entry.row_list and entry.matches(action, arguments):
+                # A flag left at False asks for nothing; any other value, an empty one too, asks for that shape.
+                held = next((name for name in entry.queued_arguments
+                             if arguments.get(name) is not None and arguments.get(name) is not False), None)
+                return True, held
+        return False, None
+
     def accepted_before_dispatch(self, action: object, arguments: Mapping[str, object]) -> bool:
         """Whether the intake may accept the selected write before dispatch; False when none matches."""
         for entry in self.entries:
@@ -360,6 +379,8 @@ def _entry(
     idempotent: bool = False,
     queues_when_busy: bool = True,
     accepted_before_dispatch: bool = False,
+    row_list: bool = False,
+    queued_arguments: tuple[str, ...] = (),
 ) -> OperationEntry:
     return OperationEntry(
         action=action,
@@ -374,6 +395,8 @@ def _entry(
         idempotent=idempotent,
         queues_when_busy=queues_when_busy,
         accepted_before_dispatch=accepted_before_dispatch,
+        row_list=row_list,
+        queued_arguments=queued_arguments,
     )
 
 
@@ -436,7 +459,11 @@ RECORDS = CommandOperations(
             ("collection", "manifest_path", "manifest_text", "scaffold"), ("manifest_text",),
             effect="read",
         ),
-        _entry("query", READ_RECORDS, _RECORD_QUERY_FIELDS, ("collection",), effect="read"),
+        _entry(
+            "query", READ_RECORDS, _RECORD_QUERY_FIELDS, ("collection",), effect="read", row_list=True,
+            # Named bodies, aggregates, timelines and audit history have no row-list release proof yet (S3).
+            queued_arguments=("view", "query", "item_key", "aggregate", "timeline", "include_agent_history"),
+        ),
         _entry("find_title", READ_RECORDS, ("title", "collection", "limit", "continuation"), ("title",), effect="read"),
         _entry(
             "history", READ_RECORDS, ("collection", *HISTORY_SELECTORS, "limit", "continuation"),

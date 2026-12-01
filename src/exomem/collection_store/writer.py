@@ -613,23 +613,18 @@ class CollectionWriter:
         This preview contract supports guard refresh and writer wire goldens.
         Production reader routing belongs to later slices.
         """
-        self._require_operation_context()
-        self.handle.release_cache.check()
-        self.connection.execute("BEGIN")
-        try:
-            with self._authorization(mutation=False):
-                result, selection = self._inspect_collection(collection, facade_profile=facade_profile)
-                operation = self._operation
-                from .field_admission import public_basis
+        # ``read_snapshot`` joins the transaction a snapshot read already opened, as every other read here does.
+        with self.read_snapshot():
+            result, selection = self._inspect_collection(collection, facade_profile=facade_profile)
+            operation = self._operation
+            from .field_admission import public_basis
 
-                _, manifest, _ = self._collection(collection, facade_profile=facade_profile or self._facade_profile)
-                field_basis = public_basis(operation, manifest)
-                if field_basis is not None:
-                    result["field_release_basis"] = field_basis
-                evidence = operation.inspection_evidence(result, self.handle, selection)
-                vault_id = operation.logical_vault_id
-        finally:
-            self.connection.execute("ROLLBACK")
+            _, manifest, _ = self._collection(collection, facade_profile=facade_profile or self._facade_profile)
+            field_basis = public_basis(operation, manifest)
+            if field_basis is not None:
+                result["field_release_basis"] = field_basis
+            evidence = operation.inspection_evidence(result, self.handle, selection)
+            vault_id = operation.logical_vault_id
         from ..governance import egress
 
         entries = ((subject.basis.identity, subject, subject.basis.payload_hash, decision)

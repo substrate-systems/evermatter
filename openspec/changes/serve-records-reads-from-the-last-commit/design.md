@@ -152,7 +152,7 @@ An open snapshot keeps the WAL from resetting, and only the store thread copies 
 - In that turn `_checkpoint` closes the gate to new snapshots, waits until the open snapshots end or the default read lifetime passes, runs the copy, and reopens the gate in a `finally`.
 - A reader with a declared longer lifetime makes that attempt leave frames, as today. The next due turn tries again.
 - While a unit or a request holds the store thread, the gate stays open.
-- Cost: the gate stays closed through the copy, so a new read can wait up to one read lifetime plus the copy, whose length the WAL limit bounds. The store thread can wait up to one read lifetime before its next request. Both are bounded, and the drill reports both.
+- Cost: the gate stays closed through the copy, so a new read can wait up to one read lifetime plus the copy. The copy is as long as the WAL is when the turn attempts it: `CHECKPOINT_WAL_PAGES` is the size at which a turn tries, not a cap, so the WAL also holds every commit since the last copy that an open snapshot or a unit kept from resetting it. The store thread can wait up to one read lifetime before its next request. The read lifetime bounds only the wait for open snapshots; the copy's own length has no bound but the WAL's size, and the drill reports both waits and the frames copied.
 
 ### D8. What a read can still answer instead of rows
 

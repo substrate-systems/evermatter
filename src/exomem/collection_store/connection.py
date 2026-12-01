@@ -542,12 +542,9 @@ def records_snapshot_exit(reader: sqlite3.Connection, cid: str) -> str | None:
         "SELECT 1 FROM collections WHERE collection_id=? AND view_mode='summary' AND derived=0 AND encoding != ?",
         (cid, TYPED_V1),
     ).fetchone()
-    if qualified is None:
-        return "collection_not_served"
-    # Legacy stores have no collection-leading held-candidate index. Bound the complete check.
-    cap = 256
-    holds = reader.execute("SELECT collection_id FROM held_candidates LIMIT ?", (cap + 1,)).fetchall()
-    return None if len(holds) <= cap and all(row[0] != cid for row in holds) else "held_candidates"
+    # Held candidates no longer decide the route: the release's census reads this collection's held rows through
+    # their index, within the read's row-visit allowance (`governance._queued_held_subjects`).
+    return "collection_not_served" if qualified is None else None
 
 
 def records_snapshot_eligible(reader: sqlite3.Connection, cid: str) -> bool:

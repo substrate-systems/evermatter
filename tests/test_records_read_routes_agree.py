@@ -4,6 +4,10 @@ OpenSpec serve-records-reads-from-the-last-commit, design D3. Each case runs one
 route and on the snapshot route at one commit and compares the normalised replies. `ROUTE` declares
 which route a case takes today and the exit that keeps it off the snapshot route; a stage that moves
 a shape flips its row, and a stage that forgets one fails here. Invented names only.
+
+No case exists yet for a curation preview, curation status and work items, episode coverage, or the owner's
+exits inside a query (`projected_links`, `link_index_borrow`, `uniform_release_unproved`, `whole_collection_read`):
+tasks 2.3 and 2.4 of the change still list them as open.
 """
 
 from __future__ import annotations
@@ -14,6 +18,8 @@ from dataclasses import dataclass
 import pytest
 from test_collection_store_service import CID, call, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
+from test_collection_store_summary import sqlite_text
+from test_collection_store_writer import manifest_path, manifest_text
 from test_records_reads_last_commit import hold_a_candidate, with_spans
 
 
@@ -28,19 +34,36 @@ class Shape:
     setup: object = None
 
 
+PLAN = "Release Plan"
+PLAN_ID = "77777777-7777-4777-8777-777777777777"
+
+
+def a_plan_with_an_item(root):
+    """A Planning collection with one committed outcome, made through the owner's own write."""
+    text = sqlite_text(manifest_text("planning").replace(CID, PLAN_ID).replace("title: Work", f"title: {PLAN}"))
+    call(root, "plan_memory", action="create", manifest_path=manifest_path("planning").replace("Work", "Release"),
+         manifest_text=text, why="plan the releases")
+    call(root, "plan_memory", action="add", collection=PLAN, why="plan it", item={
+        "title": "Ship the release", "kind": "outcome", "status": "active", "commitment": "committed",
+        "horizon": "week"})
+
+
 QUERY = dict(action="query", collection=CID, columns=["title"], limit=10)
 SHAPES = [
     Shape("filtered page", "record_memory",
           {**QUERY, "filters": [{"column": "title", "op": "eq", "value": "Canonical"}]}, exit=None),
-    Shape("held candidate", "record_memory", QUERY, exit="held_candidates", setup=hold_a_candidate),
+    Shape("held candidate", "record_memory", QUERY, exit=None, setup=hold_a_candidate),
     Shape("system fields inside the query", "record_memory",
           {**QUERY, "filters": [{"column": "item_version", "op": "gte", "value": 1}]}, exit="system_fields"),
-    Shape("inventory", "record_memory", {"action": "inspect"}, exit="not_a_snapshot_class"),
-    Shape("describe", "record_memory", {"action": "describe"}, exit="not_a_snapshot_class"),
-    Shape("inspect", "record_memory", {"action": "inspect", "collection": CID}, exit="not_a_snapshot_class"),
-    Shape("title lookup", "record_memory", {"action": "find_title", "title": "Canonical"},
-          exit="not_a_snapshot_class"),
-    Shape("plan-progress review", "review_memory", {"mode": "plan-progress"}, exit="not_a_snapshot_class"),
+    Shape("inventory", "record_memory", {"action": "inspect"}, exit=None),
+    Shape("describe", "record_memory", {"action": "describe"}, exit=None),
+    Shape("inspect", "record_memory", {"action": "inspect", "collection": CID}, exit=None),
+    Shape("title lookup", "record_memory", {"action": "find_title", "title": "Canonical"}, exit=None),
+    Shape("plan-progress review", "review_memory", {"mode": "plan-progress"}, exit=None),
+    Shape("Planning items", "plan_memory", {"action": "query", "collection": PLAN}, exit=None,
+          setup=a_plan_with_an_item),
+    Shape("Planning inspect", "plan_memory", {"action": "inspect", "collection": PLAN}, exit=None,
+          setup=a_plan_with_an_item),
 ]
 
 
@@ -68,8 +91,6 @@ def run(root, server, monkeypatch, shape, route):
         if route == "queue":
             forced.setattr(server, "read_beside", lambda work, *, initial=None, **_: server.call(
                 work, wake_maintenance=False, read_only=True, initial=initial))
-        else:
-            forced.setattr(server, "has_competing_work", lambda: True)
         reply, spans = with_spans(lambda: call(root, shape.tool, **shape.arguments))
     names = {span["name"].split("@", 1)[0]: span for span in spans}
     beside = names.get("store.read_beside")
