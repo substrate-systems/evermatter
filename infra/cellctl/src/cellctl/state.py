@@ -157,6 +157,9 @@ class CellRow:
     last_live_key_destroyed_at: datetime | None = None
     key_retention_sources: str | None = None
     keys_expire_at: datetime | None = None
+    backup_hidden_at: datetime | None = None
+    backup_absent_at: datetime | None = None
+    node_snapshots_cleared_at: datetime | None = None
     custody_observation: str | None = None
     relocation_target_storage_class: str | None = None
     relocation_old_volume_id: str | None = None

@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from keycustodian.deletion_grant import GRANTS_KEY
 
 from cellctl import reconcile
-from cellctl.deletion_relay import RELAY_RECHECK, RelayMemory, relay_grants
+from cellctl.deletion_relay import RELAY_RECHECK, BackupEvidence, RelayMemory, relay_grants
 from cellctl.manifests import namespace_name
 from cellctl.storage.fake_b2 import FakeB2
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
@@ -57,8 +57,8 @@ class Relay:
         self.stored = [_grant(CELL)] if stored is None else stored
         self.media_bucket = media_bucket
 
-    def run(self, now: datetime) -> None:
-        relay_grants(self.cluster, self.stored, now, self.memory, backup_listing=self.backups,
+    def run(self, now: datetime) -> dict[str, BackupEvidence]:
+        return relay_grants(self.cluster, self.stored, now, self.memory, backup_listing=self.backups,
                      media_listing=self.media_listing, media_bucket=self.media_bucket)
 
 
@@ -135,6 +135,73 @@ def test_a_stored_grant_that_no_executor_could_use_is_skipped_and_the_one_beside
     relay.run(PURGE_AFTER - timedelta(days=1))
 
     assert _relayed(relay.cluster) == [CELL]
+
+
+HIDDEN = PURGE_AFTER + timedelta(minutes=10)
+
+
+def _purged(listing: FakeB2, name: str, *, hidden_at: datetime | None, versions_left: bool = True) -> None:
+    """What the purge leaves of one file: a hide marker, newest first, and the version it hid until the provider
+    deletes it."""
+    listing.seed_object(f"cells/{CELL}/{name}", action="hide", uploaded_at=hidden_at)
+    if versions_left:
+        listing.seed_object(f"cells/{CELL}/{name}", action="upload", uploaded_at=IAT)
+
+
+@pytest.mark.parametrize("bucket", ["backups", "media"])
+def test_the_hide_is_evidence_only_once_neither_bucket_shows_a_current_file(bucket: str) -> None:
+    """Defect: one hidden file of a held or crashed purge, or a purge of the backups while the media bucket still
+    holds a current file, sets the hide time, so the key-expiry date counts from a purge that is not done."""
+    relay = Relay()
+    _purged(relay.backups, "restic/data/1", hidden_at=HIDDEN)
+    getattr(relay, bucket).seed_object(f"cells/{CELL}/restic/data/2", action="upload", uploaded_at=IAT)
+
+    assert relay.run(PURGE_AFTER)[CELL] == BackupEvidence(hidden_at=None, absent=False)
+
+    # The purge finishes: its last file is hidden a few seconds after the first, in the bucket under test.
+    relay.backups, relay.media = FakeB2(), FakeB2()
+    relay.media_listing = relay.media
+    _purged(relay.backups, "restic/data/1", hidden_at=HIDDEN)
+    _purged(getattr(relay, bucket), "restic/data/2", hidden_at=HIDDEN + timedelta(seconds=5))
+    newest_backup_hide = HIDDEN + timedelta(seconds=5) if bucket == "backups" else HIDDEN
+    assert relay.run(PURGE_AFTER + RELAY_RECHECK)[CELL] == BackupEvidence(hidden_at=newest_backup_hide, absent=False)
+
+
+def test_a_listing_that_finds_no_version_and_no_hide_is_absence_without_a_hide_time() -> None:
+    """Defect: a cell deleted before its first backup never gets absence recorded, or gets a hide time that
+    no listing showed."""
+    relay = Relay()
+
+    assert relay.run(PURGE_AFTER)[CELL] == BackupEvidence(hidden_at=None, absent=True)
+
+
+def test_a_hide_marker_with_no_time_is_not_a_hide_time_and_a_hidden_version_is_not_absence() -> None:
+    """Defect: a marker whose time the provider did not report is taken as the epoch or the listing time, so the
+    key-expiry date counts from a hide that nobody observed; or a version that the purge only hid reads as gone."""
+    relay = Relay()
+    _purged(relay.backups, "restic/data/1", hidden_at=None)
+    _purged(relay.backups, "restic/data/2", hidden_at=HIDDEN)
+
+    assert relay.run(PURGE_AFTER)[CELL] == BackupEvidence(hidden_at=None, absent=False)
+
+
+def test_the_provider_deleting_the_hidden_versions_turns_a_hide_into_absence_and_keeps_the_hide_time() -> None:
+    """Defect: absence is read from the hide markers' presence, so a cell whose versions are all deleted is
+    never recorded absent, and the owner status never reports its copies expired."""
+    relay = Relay()
+    _purged(relay.backups, "restic/data/1", hidden_at=HIDDEN, versions_left=False)
+
+    assert relay.run(PURGE_AFTER)[CELL] == BackupEvidence(hidden_at=HIDDEN, absent=True)
+
+
+def test_a_cell_with_a_failed_listing_in_either_bucket_has_no_evidence_even_when_the_other_looks_empty() -> None:
+    """Defect: a failed or missing listing reads as an empty bucket, so absence is recorded for a cell whose
+    backups the relay could not read."""
+    relay = Relay()
+    relay.run(PURGE_AFTER - timedelta(days=1))
+    relay.media.fail_listing_with = OSError("provider down")
+
+    assert relay.run(PURGE_AFTER) == {}
 
 
 async def _store_grant(cell_db: CellDatabase, cell_id: str, grant: str) -> None:

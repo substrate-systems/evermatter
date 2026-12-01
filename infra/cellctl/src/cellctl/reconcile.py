@@ -54,7 +54,7 @@ from .decide import (
     relocation_volume,
     storage_receipt,
 )
-from .deletion_relay import RelayMemory, relay_grants
+from .deletion_relay import BackupEvidence, RelayMemory, relay_grants
 from .errors import describe_error as _describe_error
 from .export_layout import (
     PACK,
@@ -84,6 +84,7 @@ from .exports import (
 )
 from .exports import HOLD as EXPORT_HOLD
 from .imports import StagedObjects
+from .key_expiry import key_expiry, retained_inventory
 from .manifests import (
     BACKUP_JOB_NAME,
     CANDIDATE_SINCE_ANNOTATION,
@@ -373,6 +374,8 @@ class LoopMemory:
     cleanup_seeded: bool = False
     # automate-cell-storage-deletion D1: what the grant relay learned from its listings.
     relay: RelayMemory = field(default_factory=RelayMemory)
+    # When the node-local datastore snapshots were last listed, whether or not the listing worked.
+    node_snapshots_listed_at: datetime | None = None
     # Task 2.8 and D10: each platform alert's state last delivered (absent:
     # nothing yet this process) and when a failed delivery may be tried again,
     # and the stale cells last logged.
@@ -542,6 +545,7 @@ class ClusterConfig:
     cell_data_staging_bucket: str = ""
     cell_data_endpoint: str = ""
     key_retention_sources: tuple[object, ...] = ()
+    key_retention_max_age: int | None = None
     access_record_enabled: bool = False
     catalogue_prewarm: BuildConfig | None = None
     restic_verification: VerificationConfig = VerificationConfig()
@@ -787,6 +791,7 @@ class ClusterGateway:
     def apply_media_edge_active_set(self, manifest: dict) -> None: ...  # pragma: no cover
     def read_cell_deletions(self) -> dict[str, str] | None: ...  # pragma: no cover
     def apply_cell_deletions(self, manifest: dict) -> None: ...  # pragma: no cover
+    def list_node_snapshots(self) -> list[datetime | None]: ...  # pragma: no cover
     def media_edge_evidence(self, url: str) -> EdgeEvidence: ...  # pragma: no cover
 
 
@@ -1141,36 +1146,6 @@ def _retained_volumes(row: CellRow) -> list[dict]:
             seen.add(identity)
         retained.append(record)
     return retained
-
-
-def _retention_expiry(sources: list, now: datetime) -> datetime | None:
-    """Only observed, bounded policy windows can establish a finite expiry."""
-    # These three kinds are the retention evidence protocol declared by the chart schema.
-    required = {"control_database", "cluster_datastore", "object_versions"}
-    kinds = set()
-    windows = []
-    try:
-        for source in sources:
-            if not isinstance(source, dict):
-                return None
-            name, observed_at, seconds = source.get("source"), source.get("observed_at"), source.get("retention_seconds")
-            kind = source.get("kind")
-            if not isinstance(kind, str):
-                return None
-            if not isinstance(name, str) or not name.strip() or not name.isprintable():
-                return None
-            if not isinstance(observed_at, str) or type(seconds) is not int or seconds < 0:
-                return None
-            observed = datetime.fromisoformat(observed_at)
-            if observed.tzinfo is None or observed.utcoffset() is None or observed > now:
-                return None
-            kinds.add(kind)
-            windows.append(seconds)
-        if not required <= kinds:
-            return None
-        return now + timedelta(seconds=max(windows))
-    except (OverflowError, TypeError, ValueError):
-        return None
 
 
 def _claim_class(cluster_config: ClusterConfig, observation: ClusterObservation, *, relocating: bool = False,
@@ -2347,8 +2322,11 @@ async def reconcile_once(
     await _media_physical_meter(cluster, cluster_config, rows, memory, media_listing, now)
     if cluster_config.deletion_grant_column:
         stored = await db.select_deletion_grants(connection)
-        await asyncio.to_thread(relay_grants, cluster, stored, now, memory.relay, backup_listing=backup_listing,
-                                media_listing=media_listing, media_bucket=cluster_config.media_edge is not None)
+        evidence = await asyncio.to_thread(
+            relay_grants, cluster, stored, now, memory.relay, backup_listing=backup_listing,
+            media_listing=media_listing, media_bucket=cluster_config.media_edge is not None)
+        await _record_backup_evidence(connection, evidence, now)
+    await _record_node_snapshots(connection, cluster, rows, memory, now)
 
     # D4: capacity is published at the end of every pass, whatever the rows
     # did, from Kubernetes CSINode/VolumeAttachment state -- never a Hetzner
@@ -2867,6 +2845,67 @@ def _in_transition(row: CellRow, observation: ClusterObservation, refusal_parked
     return row.is_dirty(refusal_parked=refusal_parked)
 
 
+async def _record_backup_evidence(connection: asyncpg.Connection, evidence: dict[str, BackupEvidence],
+                                  now: datetime) -> None:
+    """D2: what the relay's listings showed about each listed deleted cell's backups, and the forecast that
+    they complete. A cell that keeps a stored B2 key has its backups in the founder bucket, which these
+    listings do not read, so it records neither time and its date stays unknown. The row is read again
+    because the pass's own snapshot predates its updates."""
+
+    for cell_id, found in evidence.items():
+        row = await db.select_row(connection, cell_id)
+        if row is None or row.desired_state != "deleted" or row.b2_key_id:
+            continue
+        updates: dict[str, object] = {}
+        if found.hidden_at is not None and (row.backup_hidden_at is None or found.hidden_at > row.backup_hidden_at):
+            updates["backup_hidden_at"] = found.hidden_at
+        if found.absent and row.backup_absent_at is None:
+            updates["backup_absent_at"] = now
+        row = dataclass_replace(row, **updates)
+        inventory = _retained_inventory_of(row)
+        if row.last_live_key_destroyed_at is not None and inventory is not None:
+            expiry = key_expiry(inventory, last_live_key=row.last_live_key_destroyed_at, legacy_store=False,
+                                hidden_at=row.backup_hidden_at, absent_at=row.backup_absent_at)
+            # A date once recorded is never replaced by an unknown one.
+            if expiry is not None and expiry != row.keys_expire_at:
+                updates["keys_expire_at"] = expiry
+        await db.write_observed(connection, cell_id, updates)
+
+
+def _retained_inventory_of(row: CellRow) -> list | None:
+    try:
+        inventory = json.loads(row.key_retention_sources or "null")
+    except ValueError:
+        return None
+    return inventory if isinstance(inventory, list) else None
+
+
+# K3s rotates its local snapshots every few hours, so a shorter interval finds nothing new.
+NODE_SNAPSHOT_RECHECK = timedelta(hours=1)
+
+
+async def _record_node_snapshots(connection: asyncpg.Connection, cluster: ClusterGateway, rows: list[CellRow],
+                                 memory: LoopMemory, now: datetime) -> None:
+    """D2: a deleted cell's keys can still sit in a datastore snapshot that only a node holds, and no bucket
+    rule bounds it. The cell is cleared once no node-local snapshot record is older than its last live key. A
+    record with no creation time might be older, so it clears no cell. A failed listing records nothing."""
+
+    waiting = [row for row in rows if row.desired_state == "deleted" and row.last_live_key_destroyed_at is not None
+               and row.node_snapshots_cleared_at is None]
+    if not waiting or (memory.node_snapshots_listed_at is not None
+                       and now - memory.node_snapshots_listed_at < NODE_SNAPSHOT_RECHECK):
+        return
+    memory.node_snapshots_listed_at = now
+    try:
+        taken = await asyncio.to_thread(cluster.list_node_snapshots)
+    except Exception as error:  # noqa: BLE001 - nothing is recorded; the next interval lists again
+        logger.error("cellctl could not list the node-local datastore snapshots: %s", _describe_error(error))
+        return
+    for row in waiting:
+        if all(created is not None and created >= row.last_live_key_destroyed_at for created in taken):
+            await db.write_observed(connection, row.cell_id, {"node_snapshots_cleared_at": now})
+
+
 async def _write_observed(connection: asyncpg.Connection, row: CellRow, updates: dict[str, object], now: datetime) -> bool:
     """D4 amendment: observed_at is written with every observed change, and
     alone once the row's stored value is OBSERVED_AT_REFRESH old. Returns
@@ -3259,17 +3298,20 @@ async def _reconcile_row(
         observation = dataclass_replace(observation, media_revocation_pending=revocation_pending)
         # Namespace, volume and staging absence bound every live content copy before expiry starts. A
         # cell's backup files are ciphertext that cellctl does not prove absent: a new cell's sit under a lock
-        # nothing deletes, and the operator's clean-up empties an old cell's prefix. The object-version window
-        # in the retention sources already extends its `keys_expire_at` (D2).
+        # nothing deletes, and the operator's clean-up empties an old cell's prefix. The relay's listings of the prefix
+        # complete its `keys_expire_at` (D2).
         if (observation.namespace_absent_confirmed and observation.pv_absent_confirmed
                 and observation.staging_objects_absent_confirmed
                 and row.last_live_key_destroyed_at is None):
             prior = json.loads(row.custody_observation or "{}")
             if prior.get("volume") == "per-cell-key" and not _retained_volumes(row):
-                sources = list(cluster_config.key_retention_sources)
-                inventory = json.dumps(sources, sort_keys=True)
-                updates = {"last_live_key_destroyed_at": now, "key_retention_sources": inventory,
-                           "keys_expire_at": _retention_expiry(sources, now)}
+                inventory = retained_inventory(
+                    list(cluster_config.key_retention_sources), now, cluster_config.key_retention_max_age)
+                updates = {"last_live_key_destroyed_at": now,
+                           "key_retention_sources": json.dumps(inventory, sort_keys=True),
+                           "keys_expire_at": key_expiry(
+                               inventory, last_live_key=now, legacy_store=bool(row.b2_key_id),
+                               hidden_at=row.backup_hidden_at, absent_at=row.backup_absent_at)}
                 await db.write_observed(connection, row.cell_id, updates)
                 row = dataclass_replace(row, **updates)
 

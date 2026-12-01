@@ -41,6 +41,10 @@ OBSERVED_COLUMNS = (
     "last_live_key_destroyed_at",
     "key_retention_sources",
     "keys_expire_at",
+    # Substrate's key-expiry evidence migration: what cellctl's own listings observed after the deletion.
+    "backup_hidden_at",
+    "backup_absent_at",
+    "node_snapshots_cleared_at",
     "custody_observation",
     "relocation_target_storage_class",
     "relocation_old_volume_id",
@@ -184,6 +188,12 @@ async def select_all_rows(connection: asyncpg.Connection, *, media_keys: bool = 
             continue
         rows.append(row)
     return rows
+
+
+async def select_row(connection: asyncpg.Connection, cell_id: str) -> CellRow | None:
+    """One cell as the database holds it now, or None; a pass's own snapshot may be older."""
+    record = await connection.fetchrow(f"SELECT {_cell_columns(False)} FROM exomem_cloud_cells WHERE cell_id=$1", cell_id)
+    return None if record is None else _row_from_record(record)
 
 
 async def read_rollout(connection: asyncpg.Connection) -> RolloutRow:

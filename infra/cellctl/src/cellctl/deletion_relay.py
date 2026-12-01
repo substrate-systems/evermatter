@@ -8,19 +8,27 @@ verifying them: the cell ID, to list the cell's prefix, and `purge_after`, to ke
 A grant leaves the ConfigMap only after cellctl's list-only views of both buckets show no `upload` and no
 `start` entry under the cell's prefix. Until then an executor may still have work to do. A platform with
 no media bucket has no media view, and that view counts as empty.
+
+Each pass reads the whole listing of the cells it lists and returns what it shows about the backups' end
+(`BackupEvidence`). The purge's hide time and the first listing without a version are the evidence that the
+key-expiry date of a deleted cell counts from (make-cloud-cells-operator-resistant D2).
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import jwt
 from keycustodian.deletion_grant import DELETIONS_CONFIGMAP, GRANTS_KEY, MAX_GRANT_CHARS
-from keycustodian.storage.interface import cell_object_prefix, holds_stored_entry
+from keycustodian.storage.interface import (
+    HIDE_ACTION,
+    cell_object_prefix,
+    current_names,
+    holds_stored_entry,
+)
 
 from .db import CELL_ID_RE
 from .errors import describe_error
@@ -48,6 +56,34 @@ class RelayMemory:
     empty: set[str] = field(default_factory=set)
     remaining: set[str] = field(default_factory=set)
     next_listing: dict[str, datetime] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class BackupEvidence:
+    """What one listing of every view showed about a cell's backups. `hidden_at` is the newest hide marker of
+    the backup view, set only when neither view shows a current file, so a held or crashed purge sets none; it
+    is None too when a marker carries no time. `absent` means neither view shows an `upload` or a `start` entry."""
+
+    hidden_at: datetime | None
+    absent: bool
+
+
+@dataclass(frozen=True)
+class _Listing:
+    versions: list
+
+    @property
+    def holds_entry(self) -> bool:
+        return holds_stored_entry(self.versions)
+
+    @property
+    def has_current_file(self) -> bool:
+        return bool(current_names(self.versions))
+
+    @property
+    def newest_hide(self) -> datetime | None:
+        hides = [version.uploaded_at for version in self.versions if version.action == HIDE_ACTION]
+        return None if not hides or None in hides else max(hides)
 
 
 def relay_target(token: object) -> tuple[str, int] | None:
@@ -92,35 +128,53 @@ def _relayed(data: dict[str, str] | None) -> list[str]:
     return [token for token in tokens if isinstance(token, str)]
 
 
-def _holds_entries(cell_id: str, views: Iterable) -> bool | None:
-    """Whether a view shows an entry but a hide marker under the cell's prefix; None when a view is
-    missing or its listing failed and no other view showed an entry."""
+def _list_views(cell_id: str, views: list) -> list[_Listing | None]:
+    """The whole listing of each view under the cell's prefix; None for a view that is missing or whose
+    listing failed. The whole listing is read, because the hide time is the newest marker."""
 
-    unknown = False
+    listings: list[_Listing | None] = []
     for view in views:
         if view is None:
-            unknown = True
+            listings.append(None)
             continue
         try:
-            if holds_stored_entry(view.iter_object_versions(cell_object_prefix(cell_id))):
-                return True
+            listings.append(_Listing(list(view.iter_object_versions(cell_object_prefix(cell_id)))))
         except Exception as error:  # noqa: BLE001 - a failed listing proves nothing; the grant stays
             logger.warning("cellctl could not list cell %s for its deletion grant: %s", cell_id, describe_error(error))
-            unknown = True
-    return None if unknown else False
+            listings.append(None)
+    return listings
+
+
+def _holds_entries(listings: list[_Listing | None]) -> bool | None:
+    """Whether a view shows an entry but a hide marker; None when a view is missing or its listing failed and no
+    other view showed an entry."""
+
+    if any(listing is not None and listing.holds_entry for listing in listings):
+        return True
+    return None if None in listings else False
+
+
+def _evidence(listings: list[_Listing | None]) -> BackupEvidence | None:
+    """The backup view is first. None unless every view was listed: a partial listing shows no absence."""
+
+    if None in listings:
+        return None
+    hidden = None if any(listing.has_current_file for listing in listings) else listings[0].newest_hide
+    return BackupEvidence(hidden_at=hidden, absent=not any(listing.holds_entry for listing in listings))
 
 
 def relay_grants(cluster, stored: list[str], now: datetime, memory: RelayMemory, *,
-                 backup_listing, media_listing, media_bucket: bool) -> None:
+                 backup_listing, media_listing, media_bucket: bool) -> dict[str, BackupEvidence]:
     """One relay pass. `stored` holds the grants in the database, and `media_bucket` says whether the platform
     has a media bucket. The ConfigMap changes only on evidence: a cell is dropped only after a listing that
-    shows no entry, and it is added again only after a listing that shows one."""
+    shows no entry, and it is added again only after a listing that shows one. Returns the evidence of each
+    cell that this pass listed in every view."""
 
     try:
         current = cluster.read_cell_deletions()
     except Exception as error:  # noqa: BLE001 - the relay waits; the grants stay as they are
         logger.error("cellctl could not read %s: %s", DELETIONS_CONFIGMAP, describe_error(error))
-        return
+        return {}
     relayed = _relayed(current)
     grants: dict[str, tuple[str, int]] = {}
     # The database's grant comes last, so it replaces a relayed one for the same cell.
@@ -138,8 +192,12 @@ def relay_grants(cluster, stored: list[str], now: datetime, memory: RelayMemory,
                   and memory.next_listing.get(cell_id, _NEVER) <= now),
                  key=lambda cell_id: (memory.next_listing.get(cell_id, _NEVER), cell_id))
     views = [backup_listing, media_listing] if media_bucket else [backup_listing]
+    found: dict[str, BackupEvidence] = {}
     for cell_id in due[:RELAY_LISTINGS_PER_PASS]:
-        holds = _holds_entries(cell_id, views)
+        listings = _list_views(cell_id, views)
+        if (evidence := _evidence(listings)) is not None:
+            found[cell_id] = evidence
+        holds = _holds_entries(listings)
         if holds is False:
             memory.empty.add(cell_id)
             memory.remaining.discard(cell_id)
@@ -154,12 +212,13 @@ def relay_grants(cluster, stored: list[str], now: datetime, memory: RelayMemory,
                      or (cell_id in was_relayed and cell_id not in memory.empty))
     tokens = [grants[cell_id][0] for cell_id in members]
     if (current is None and not tokens) or (current is not None and current.get(GRANTS_KEY) == json.dumps(tokens)):
-        return
+        return found
     try:
         cluster.apply_cell_deletions(render_cell_deletions(tokens))
     except Exception as error:  # noqa: BLE001 - the next pass applies again
         logger.error("cellctl could not write %s: %s", DELETIONS_CONFIGMAP, describe_error(error))
-        return
+        return found
     added, dropped = sorted(set(members) - was_relayed), sorted(was_relayed - set(members))
     logger.info("cellctl: %s relays %d grant(s); added %s; dropped %s", DELETIONS_CONFIGMAP, len(tokens),
                 added or "none", dropped or "none")
+    return found

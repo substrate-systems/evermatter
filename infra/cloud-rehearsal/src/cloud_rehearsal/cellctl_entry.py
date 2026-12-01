@@ -61,7 +61,7 @@ class S3BackedFakeB2(FakeB2):
             # B2 lists in name order; S3 returns a page's versions and delete markers apart.
             for item, action in sorted(entries, key=lambda entry: entry[0]["Key"]):
                 yield ObjectVersion(key=item["Key"], version_id=item["VersionId"], size=item.get("Size"),
-                                    action=action)
+                                    action=action, uploaded_at=item.get("LastModified"))
 
 
 def main() -> None:
