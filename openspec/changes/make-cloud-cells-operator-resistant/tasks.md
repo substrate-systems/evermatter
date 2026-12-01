@@ -34,10 +34,7 @@ These tasks stay open until their named live evidence exists.
 
 ## 4. Access tiers and presence check
 
-- [ ] 4.1 Early check: list which platform workload images change through image-only patches. Choose the verifier (Sigstore policy-controller or Kyverno) that accepts only GitHub artifact attestations from this repository's release workflow on a release ref, per image family. Write the image-only admission rule for the deploy identity. Evidence: admission tests that
-  - permit an attested digest;
-  - deny an unattested pushed digest and another family's attestation;
-  - deny volume, command, service-account, RBAC, admission and Secret changes.
+- 4.1 (The early check of the deploy tier's image-only changes.) Moved on 2026-12-01 to task 4.1 of `require-attested-cloud-deploys`.
 - [ ] 4.2 Early check: find the FIDO2 path from the operator's workstation, including under WSL, for OpenSSH `-sk` keys that need a touch on every login. Evidence: a login that succeeds with a touch and fails without the authenticator, and a second login that needs a second touch.
 - [ ] 4.3 Move the everyday identity's kubeconfig to the operator's machine, and rewrite the routine procedures to use it with no node login. Evidence: every runbook step marked routine runs from the operator machine. A search of the runbooks finds no node login in a routine step.
   - [ ] 4.3.1 Issue the standing routine reader of the D6 amendment (2026-11-27):
@@ -55,19 +52,9 @@ These tasks stay open until their named live evidence exists.
   - the release publisher's run-scoped token;
   - service credentials inside the runtime (the CSI controller's provider token, the server's and the agents' K3s tokens, cellctl's wrapping keys).
 
-  Check that SOPS accepts a FIDO2 age plugin identity. Move the operator and recovery credentials into presence-gated custody, and remove every admin credential's plaintext from routine-agent environments and from secret stores that the routine or deploy identities can read. Evidence: the inventory, recorded in design D6; automation with routine credentials finds no plaintext copy; decrypting an operator credential fails without a touch; a release still publishes and the CSI driver still provisions.
-- [ ] 4.6 Protect the release ref:
-  - add a tag ruleset that restricts creation, updates and deletion of `v*` tags, with the release App as its only bypass actor, never GitHub Actions;
-  - remove the release workflow's fallback to the workflow token for tagging (`|| secrets.GITHUB_TOKEN`), which the ruleset makes useless;
-  - move the App's private key into a protected environment that admits only `main`;
-  - make the release workflow refuse a tag whose commit `main` does not contain, as a mistake guard;
-  - give the GitHub credentials that agents hold no repository administration permission.
-
-  Evidence:
-  - a workflow pushed on a branch cannot read the App key or create a `v*` tag;
-  - an agent credential cannot create, move or delete a `v*` tag, or change a ruleset or environment;
-  - a normal release from `main` still publishes and attests.
-- [ ] 4.7 (Moved from `automate-cloud-releases` task 5.1.) After tasks 4.1 and 4.6, decide the custody of the CI path: an ephemeral private-network peer and a revocable ServiceAccount token for the deploy identity. Then add the path, so that a release that changes `cellctl`'s build inputs and not the chart's rolls `cellctl` as an image-only change. Verify:
+  Check that SOPS accepts a FIDO2 age plugin identity. Move the operator and recovery credentials into presence-gated custody, and remove every admin credential's plaintext from routine-agent environments and from secret stores that the routine or deploy identities can read. Evidence: the inventory, recorded in design D6; automation with routine credentials finds no plaintext copy; decrypting an operator credential fails without a touch; a release still publishes and the CSI driver still provisions. The deploy tier's side of the D6 boundary is in `require-attested-cloud-deploys`.
+- 4.6 (Protect the release ref.) Moved on 2026-12-01 to task 4.6 of `require-attested-cloud-deploys`.
+- [ ] 4.7 (Moved from `automate-cloud-releases` task 5.1.) After tasks 4.1 and 4.6 of `require-attested-cloud-deploys`, decide the custody of the CI path: an ephemeral private-network peer and a revocable ServiceAccount token for the deploy identity. Then add the path, so that a release that changes `cellctl`'s build inputs and not the chart's rolls `cellctl` as an image-only change. Verify:
   - such a release rolls `cellctl` with no presence step, and records the platform Deployment, which catches a controller-only release that still waits for a person;
   - an unattested image and a change to anything but an image are denied, which catches a CI path that can change more than images.
 - [ ] 4.8 Narrow break-glass to one cell per opening (D6 amendment of 2026-11-22). Build the cell restart only after the operator answers the Open Question on it; if the operator declines it, first rewrite the requirement, the scenario 'Break-glass access ends within the hour' and the amendment's heading to the stated alternative:
@@ -103,7 +90,7 @@ These tasks stay open until their named live evidence exists.
 
 ## 6. Claims and copy
 
-- [ ] 6.1 Update the privacy copy (separate repository) and `docs/ARCHITECTURE.md` and `docs/deployment.md` for each property as it comes into force, with the per-mode disclosures. Evidence: the copy review in `cloud-operator-access` passes, and the copy test rejects a "cannot access" claim, a "complete record" claim and a claim whose mechanism is not yet in force.
+- [ ] 6.1 Update the privacy copy (separate repository) and `docs/ARCHITECTURE.md` and `docs/deployment.md` for each property as it comes into force, with the per-mode disclosures. Evidence: the copy review in `cloud-operator-access` passes, and the copy test rejects a "cannot access" claim, a "complete record" claim and a claim whose mechanism is not yet in force. The deploy-tier property is in `require-attested-cloud-deploys`.
 
 ## 7. Confidential-cell evidence (operator-rented host)
 

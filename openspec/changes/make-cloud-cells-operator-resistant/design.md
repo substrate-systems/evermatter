@@ -58,7 +58,7 @@ What each mechanism stops:
 | Tenant lock (D3) | Reading a locked, stopped or deleted cell; decrypting its backups or stored media offline, once earlier platform copies have expired; compelled disclosure of stored data | Root on the node while the cell is unlocked, through the decrypted mount, a memory read, or code that captures the key |
 | Access record (D4) | Erasing events after the record received them; an unnoticed shipper outage | Root on a node omitting, altering or forging events before they leave it while heartbeats continue; reads inside a session that the record shows only as a session |
 | Tenant access log (D5) | Access that the record received but the tenant never hears about | Events the record never received |
-| Access tiers and presence check (D6) | Adversary 1 reaching any content path or admin credential; a deploy of an image that the release workflow did not build from `main` | Adversary 1 merging code to `main` through a pull request and the required checks, then releasing it. That path is public and permanent, but on this repository no second person reviews it. Also adversary 2 |
+| Access tiers and presence check (D6) | Adversary 1 reaching any content path or admin credential; a deploy of an image that the release workflow did not build from a source that `main` contains | Adversary 1 merging code to `main` through a pull request and the required checks, then releasing it. That path is public and permanent, but on this repository no second person reviews it. Also adversary 2 |
 | Truthful claims (D7) | Users trusting a property that is not in force | — |
 
 **Core truth.** Without hardware memory encryption, whoever controls the node that runs an unlocked cell can read it. This change keeps automation and routine credentials away from that path. It makes the act need the operator's presence, records what passes through the cluster API and node logins, and ends stored platform copies of a locked cell's keys. Only a confidential cell (D8) removes the live path.
@@ -300,7 +300,7 @@ The unlock user interface lives in the control plane, in a separate repository. 
 
 ### D4. The access record retains what its sources submit
 
-A maintained log shipper, Vector or fluent-bit, chosen in task 2.1, ships these events off the server node within five minutes:
+Vector 0.60.0, a maintained log shipper, ships these events off the server node within five minutes. Task 2.1 chose it over Fluent Bit 5.1.4, whose S3-specific spool and retry behavior makes backlog and loss harder to observe. "Batch B source and sandbox plan" below states its configuration. The events are:
 - K3s audit events for exec, attach, port-forward, proxy and ephemeral containers;
 - Secret get, list and watch;
 - every create, update or delete of RBAC objects, admission policies and their bindings;
@@ -353,22 +353,7 @@ Entries appear within ten minutes of receipt. An entry shows time, identity tier
 
    What the token yields is the `exomem-operator-read` ClusterRole: no Secret, no connect subresource and no write. The D6 threat model already assumes that an agent holds the routine credentials.
 
-2. **Deploy.** A new identity can only change container images:
-   - of cells, through cellctl release attempts;
-   - of named platform workloads, through an image-only patch.
-
-   An admission rule compares the old and new objects and permits only image-field changes. A maintained verifier (Sigstore policy-controller or Kyverno, chosen in task 4.1) accepts an image only when it carries a GitHub artifact attestation. The attestation must be signed by this repository's release workflow on a release ref, for that workload's image family. The release workflow already produces these attestations for the Cloud and cellctl images. Registry write access alone cannot produce one, so a pushed image fails.
-
-   A **release ref** is a `v*` tag that only the release App can create, move or delete, on a commit that `main` contains. Today neither holds. Tags carry no rule, and the App's private key is a repository-level Actions secret that any workflow on any branch can read. A holder of repository write could therefore push a branch workflow that mints the App's token, tag an unreviewed commit, and dispatch the release workflow on that tag. The dispatched run executes the tagged commit's own workflow file and attests with the genuine release identity. Task 4.6 closes the path:
-   - a tag ruleset restricts creation, updates and deletion of `v*` tags, and admits only the release App as the bypass actor, never GitHub Actions, whose token every workflow holds. Restricting updates matters: otherwise a writer could move an old tag to its own commit;
-   - the App's private key moves into a protected environment whose deployment policy admits only `main`, so only workflows running on `main` can mint its token;
-   - the release workflow also refuses a tag whose commit `main` does not contain. That check guards against mistakes only, because an attacker's dispatched run would execute the attacker's workflow file.
-
-   `main` already accepts changes only through its required checks. Repository administration (rulesets, branch protection, environments, Actions secrets) is admin-tier, so the GitHub credentials that agents hold carry no administration permission.
-
-   The identity has no exec, attach, port-forward, proxy or ephemeral containers. It cannot read Secrets, or change RBAC, admission policy, volumes or Secrets. A full chart upgrade installs RBAC and admission policy, so no scoped identity can run it; it is an admin action.
-
-   *Amendment, 2026-11-10.* `automate-cloud-releases` D7 keeps the full chart upgrade an admin action, run with one reviewed command under the operator's presence. Its later phase gives this deploy identity a CI path for image-only platform changes, after tasks 4.1 and 4.6.
+2. **Deploy.** This item moved to `require-attested-cloud-deploys` on 2026-12-01, with its release-ref text and its amendment of 2026-11-10.
 3. **Admin.** Every credential that can yield one of the following is admin-tier:
    - node root;
    - cluster administration;
@@ -520,38 +505,7 @@ It reports the collection window and partial or failed state beside the entries.
 Do not collect free-text reasons or copy arbitrary annotations into a reason.
 Show the reason as unavailable when no content-free structured source supplies one; add no reason taxonomy or content classifier.
 
-**Deploy boundary.** Use Kyverno 1.19.2 for image verification and native Kubernetes admission for field confinement.
-Pin its tagged `policies.kyverno.io/v1beta1` API, run admission only, and disable digest mutation and background evaluation.
-Limit platform image patches initially to cellctl, whose signed producer exists in this repository.
-Keep the workload-to-family mapping in chart configuration, sourced from the existing release build plan.
-The gateway has a different producer; it does not inherit cellctl's release identity.
-Other workload changes remain admin actions until their producer contracts exist.
-
-Add the image-only CEL policy and scoped deploy identity; neither exists in the current chart.
-Keep the existing broad operator bearer admin-only.
-Give the control plane a separate deploy principal for the existing image-setting and rollout actions, with no generic admin route access.
-Image requests retain the configured-repository and exact-digest checks.
-The admission verifier checks the release workflow, issuer, release ref, source and exact digest for the required family.
-It applies to new cell StatefulSets and image-changing updates by cellctl, plus named platform image patches by the deploy identity.
-Unchanged-image reconciliation and ordinary Pod restarts do not fetch registry evidence.
-Private-registry access uses a read-only credential; a cache miss has no offline guarantee.
-Verifier failure holds a new image or fresh cell, rather than an existing cell's process restart.
-The operator pays a delayed deploy; this prevents unverified code from mounting tenant content.
-
-The existing release verifier binds the signed image index and checks BuildKit targets across every executable platform.
-Reuse that check; do not build another registry or signature verifier.
-Kyverno's supported metadata API cannot read the embedded BuildKit statement bodies.
-After the existing check succeeds, the publisher emits a standard signed in-toto family assertion for the same index digest.
-Derive the assertion from the existing build plan and verified result, not a second family list or a mutable image tag.
-Sequence this source change after the active publisher batch; it places no hold on that batch's ordinary release.
-
-Cover direct cellctl Jobs with a native admission policy whose parameter is the cell's StatefulSet in the request namespace.
-Require every Job container and init-container image to match that admitted cell image, without another registry lookup.
-The namespace selector must scope parameter resolution before match conditions.
-The current controller applies the StatefulSet before Jobs, including a rollback image before restore Jobs.
-Import, backup and export-verification Jobs remain in the cell namespace; export verification still receives no cell keys or volume.
-Admin scratch restore Jobs stay outside the deploy and cellctl identities.
-Do not create a name-based exception, trust an annotation, or use a desired database image as verification evidence.
+**Deploy boundary.** This text moved to `require-attested-cloud-deploys` on 2026-12-01, with D6 item 2 and tasks 4.1 and 4.6.
 
 **Delivery and proof.** Build one cohesive source batch across the runtime and control-plane repositories, disabled until its operational prerequisites hold.
 Use existing authentication, controller, scheduler, migration and UI components; add no parallel journal or release service.
@@ -566,6 +520,7 @@ After deletion, a fresh retained-log login must read the owner's retained log an
 Healthy delivery must meet five minutes to storage and ten minutes to the tenant log; outages show gaps and recover without blocking cells.
 Admission permits the correct signed family and denies unsigned, cross-family and non-image changes.
 With registry access blocked, existing Pod restarts and Jobs under the admitted cell image still proceed.
+The signed family assertion, and these two admission checks, belong to the deploy tier that `require-attested-cloud-deploys` holds. Its tasks 4.1 and 4.10 run the signed and denied cases, and its task 4.9 the Job cases; `tests/test_hosted_k3s_admission.py` already runs the case with registry access blocked.
 Use CI or a disposable VM for kernel audit behavior; do not modify the WSL host's audit or service configuration.
 Run the full relevant suites on CI, followed by one exact-content independent security review and outcome verification.
 The operator-run packet names the live preconditions, undo and per-mode claim checks before any activation.
@@ -584,6 +539,7 @@ Primary contracts checked on 2026-10-26:
 ### D7. Claims follow the mechanisms in force, per mode
 
 The privacy copy may claim a property only after the requirement that provides it runs in production for the cell in question.
+The claim about deploy credentials waits on the requirement "Deploys cannot reach tenant content", which `require-attested-cloud-deploys` holds.
 
 **Standard mode**, once D1, D4, D5 and D6 run:
 - routine and deploy credentials cannot reach your content, and nobody sees it by accident;
@@ -670,7 +626,7 @@ Task 7 checks the Scaleway row on a rented host. The other rows stay as read, wi
 |---|---|---|
 | Per-volume encryption | hcloud CSI LUKS with templated node-publish Secrets | None |
 | Migration to per-cell keys | The existing relocation path (backup, new volume, restore) | None |
-| Retained record | B2 Object Lock in compliance mode; Vector or fluent-bit | The heartbeat writer, a few lines of configuration |
+| Retained record | B2 Object Lock in compliance mode; Vector | The heartbeat writer, a few lines of configuration |
 | Presence check | OpenSSH `-sk` keys; a FIDO2 age plugin for escrowed admin credentials | None |
 | Image provenance | GitHub artifact attestations from the existing release workflow; Sigstore policy-controller or Kyverno | The admission policy |
 | Image-only deploys | ValidatingAdmissionPolicy with CEL | The rule itself |

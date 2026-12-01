@@ -18,7 +18,7 @@ Strict end-to-end encryption does not fit, because the product is server-side se
 - **A tenant access log.** Each tenant sees the operator access that the record received for their cell, and every gap in the record, served by the control plane even while the cell is locked.
 - **Three access tiers.**
   - Routine checks use a read-only identity from the operator's own machine, with no node login.
-  - Image rollouts use a deploy identity that can change only container images, and only to images that the release workflow attested from a release tag on `main`, which only the release App can create, move or delete.
+  - Image rollouts use a deploy identity that can change only container images. This tier moved to `require-attested-cloud-deploys` on 2026-12-01, with its requirement, its design and tasks 4.1 and 4.6.
   - Every operator and recovery credential with admin capability needs a physical touch on an authenticator that the operator holds: node shells, break-glass, structural platform changes, and the provider, datastore, snapshot, Terraform and escrow credentials. The release publisher's run-scoped token and the credentials that running services hold are exempt within stated boundaries.
 - **Truthful claims for each mode.** The privacy copy may claim only the properties in force for the cell's mode, and states each limit beside the claim.
 - **Confidential cells, parked.** The design records the direction for per-cell SEV-SNP cells, the trigger that starts that work, and an evidence task on rentable hardware.
@@ -34,7 +34,7 @@ Strict end-to-end encryption does not fit, because the product is server-side se
 - `cloud-operator-access`:
   - routine access is off-node;
   - every admin-tier credential, node shells and break-glass included, needs the operator's presence, and break-glass use goes to the access record;
-  - new requirements for the access record, the tenant access log and the deploy identity;
+  - new requirements for the access record and the tenant access log; the requirement for the deploy identity moved to `require-attested-cloud-deploys`;
   - the privacy-copy requirement gains per-mode claims and disclosures.
 
 ## Impact
@@ -42,7 +42,7 @@ Strict end-to-end encryption does not fit, because the product is server-side se
 - **cellctl:** cell root key minting, wrapping and expiry; per-cell volume Secrets; relocation for migration and lock conversion; the tenant-lock key channel and handover; the tenant access log derivation.
 - **Gateway:** the `CELL_LOCKED` answer from recorded cell state.
 - **Cell runtime:** the locked state; paused background work that reports `locked`; its half of the handover.
-- **Platform chart:** the per-cell StorageClass Secret template; the audit shipper; RBAC for the routine and deploy identities; the image-only admission rule and the release-attestation verifier.
+- **Platform chart:** the per-cell StorageClass Secret template; the audit shipper; RBAC for the routine identity. The deploy identity's RBAC, the image-only admission rule and the release-attestation verifier moved to `require-attested-cloud-deploys`.
 - **Ansible:** node SSH through FIDO2 `-sk` keys, node session events, and the audit policy.
 - **Terraform:** one B2 bucket with Object Lock in compliance mode.
 - **Admin credential custody:** presence-gated encryption of the provider, datastore, snapshot, Terraform, escrow and registry credentials.
