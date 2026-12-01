@@ -174,7 +174,7 @@ Once the per-cell key hierarchy, its content-scratch rule, the access record, th
 - reaching content needs the operator's physical presence;
 - access through the cluster API and node logins is recorded off the server, where received events cannot be erased, and is shown to the tenant;
 - the cell's data is encrypted under keys for that cell alone;
-- deleting the cell destroys those keys, and copies in platform backups expire by the date shown.
+- deleting the cell destroys the live copies of those keys, and by the date shown no platform copy of the cell's encrypted data remains and the backups that held its keys have expired.
 
 For a cell in tenant-locked mode, this becomes claimable from `lock_complete_at`: stored data and backups cannot be decrypted without the tenant's key.
 
