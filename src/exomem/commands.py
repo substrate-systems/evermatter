@@ -126,6 +126,7 @@ from . import ocr_facts as ocr_facts_module
 from . import overview as overview_module
 from . import page_ids as page_ids_module
 from . import page_names as page_names_module
+from . import picture_pointers as picture_pointers_module
 from . import plan_memory as plan_memory_module
 from . import plan_progress as plan_progress_module
 from . import procedure_approval_operation as procedure_approval_operation_module
@@ -3257,6 +3258,12 @@ def op_find(
         with find_module._span(timings, "release_gate"):
             release = egress_module.annotate_hits(vault_root, hits, limit=limit, purpose=purpose)
             hits = release.hits
+            # Per reader, on the released copies only, never on a cached candidate. Each pointer passes
+            # its own release check, so a refused picture drops alone and the hit keeps its content.
+            try:
+                picture_pointers_module.attach(vault_root, hits, purpose=purpose)
+            except Exception:  # noqa: BLE001 - optional enrichment soft-fails
+                log.warning("picture pointers unavailable", exc_info=True)
         # A stopped keyword scan shortens the result only when release kept fewer hits than the limit.
         find_module.settle_partial_coverage(partial_coverage, hits, limit=limit)
         if dimension_groups:
@@ -3611,6 +3618,7 @@ def _search_result_from_hit(hit: dict) -> SearchResult:
         media_type=hit.get("media_type"),
         media_file=hit.get("media_file"),
         capture_date_source=hit.get("capture_date_source"),
+        label=hit.get("label"),
         ref=hit.get("ref"),
         corrected_by=hit.get("corrected_by"),
     )
@@ -11506,6 +11514,9 @@ def _show_images(
     selected = [path] if path is not None else list(paths or [])
     try:
         result = image_view.show(vault_root, selected, max_side=max_side, region=region)
+    except artifact_recovery.RecoveryBusy as error:
+        # Parallel calls compete for the bounded original slots; one call with `paths` shows them in turn.
+        raise ValueError("ORIGINAL_BUSY: other pictures are being shown; show several in one call with `paths`, or retry shortly") from error
     except artifact_recovery.RecoveryUnavailable as error:
         # The custody refusal stays content-free: missing, changed and withheld look the same.
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error

@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from itertools import chain
 from operator import itemgetter
@@ -53,6 +53,9 @@ log = logging.getLogger(__name__)
 _TRANSCRIPT_LAYOUT_PREFIX = "transcript-layout:"
 _TRANSCRIPT_LAYOUT_VERSION = 1
 _FILE_MTIMES = "SELECT file_path, MAX(file_mtime) AS file_mtime FROM chunks GROUP BY file_path"
+#: Per picture page, the picture-terms version its chunks were cut with. No trigger deletes it: the
+#: upsert that replaces a page's chunks rewrites or drops it in the same transaction.
+_PICTURE_TERMS_PREFIX = "picture-terms:"
 
 
 def _remember_transcript_layout(conn: sqlite3.Connection, paths: AbstractSet[str]) -> None:
@@ -69,6 +72,20 @@ def _remember_transcript_layout(conn: sqlite3.Connection, paths: AbstractSet[str
         "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
         ((_TRANSCRIPT_LAYOUT_PREFIX + path, _TRANSCRIPT_LAYOUT_VERSION) for path in paths),
     )
+
+
+def _record_picture_terms(
+    conn: sqlite3.Connection, replaced: Iterable[tuple[str, bool]], versions: Mapping[str, int]
+) -> None:
+    """Record the picture-terms version of each replaced page that `versions` names and has chunks; drop the rest."""
+    kept, dropped = [], []
+    for path, has_chunks in replaced:
+        if has_chunks and path in versions:
+            kept.append((_PICTURE_TERMS_PREFIX + path, int(versions[path])))
+        else:
+            dropped.append((_PICTURE_TERMS_PREFIX + path,))
+    conn.executemany("DELETE FROM meta WHERE key = ?", dropped)
+    conn.executemany("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", kept)
 
 
 def ordered_chunk_digest(chunks: Iterable[str]) -> str:
@@ -129,6 +146,10 @@ _VECTOR_TABLES = ("chunks", "semantic_unit_vectors")
 #: the last audit row whose pages this sidecar has caught up with (see `vault_store.vectors`).
 STORE_CURSOR_REVISION = "store_revision_seen"
 STORE_CURSOR_SEQ = "store_audit_seq_seen"
+#: Beside the cursor: the picture-terms version that the cursor's picture stamps were cut with.
+STORE_PICTURE_TERMS = "store_picture_terms_seen"
+#: Joins a page's byte hash to the picture-terms version in a picture page's stamp (`stamp_basis`).
+_BASIS_SEPARATOR = "+picture-terms-"
 #: Paths per `IN (...)` read of the stamp table, under SQLite's bound-parameter limit.
 _STAMP_QUERY_PATHS = 500
 
@@ -143,6 +164,20 @@ class StoreStamp(NamedTuple):
     sha256: str
     revision: int
     owed: bool = False
+
+    @property
+    def bytes_hash(self) -> str:
+        """The hash of the store bytes alone, without a picture page's picture-terms version."""
+        return self.sha256.partition(_BASIS_SEPARATOR)[0]
+
+
+def stamp_basis(sha256: str, picture_terms: int | None) -> str:
+    """What a stamp records for rows computed from bytes hashing to `sha256`.
+
+    A picture page's chunks also carry its picture terms, so its stamp adds the version they were
+    cut with: rows cut with other terms then no longer prove the page.
+    """
+    return sha256 if picture_terms is None else f"{sha256}{_BASIS_SEPARATOR}{picture_terms}"
 
 
 class StoreRecord:
@@ -165,6 +200,13 @@ class StoreRecord:
         if STORE_CURSOR_REVISION in found and STORE_CURSOR_SEQ in found:
             return int(found[STORE_CURSOR_REVISION]), int(found[STORE_CURSOR_SEQ])
         return None
+
+    def picture_terms(self) -> int | None:
+        """The picture-terms version recorded beside the cursor; None when none is."""
+        if self._conn is None:
+            return None
+        row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (STORE_PICTURE_TERMS,)).fetchone()
+        return None if row is None or row[0] is None else int(row[0])
 
     def stamps(
         self, paths: Iterable[str] | None = None, *, with_owed: bool = False
@@ -767,6 +809,16 @@ def expected_parent_state(
     )
 
 
+def stored_picture_terms(conn: sqlite3.Connection, paths: list[str]) -> dict[str, int]:
+    """The picture-terms version recorded for each of `paths` that has one."""
+    rows = conn.execute(
+        "SELECT substr(key, ?), value FROM meta WHERE key IN "
+        "(SELECT ? || value FROM json_each(?))",
+        (len(_PICTURE_TERMS_PREFIX) + 1, _PICTURE_TERMS_PREFIX, json.dumps(paths, ensure_ascii=False)),
+    ).fetchall()
+    return {str(path): int(value) for path, value in rows if value is not None}
+
+
 def stored_parent_states(
     conn: sqlite3.Connection, paths: list[str] | None = None
 ) -> dict[str, tuple[frozenset[str], frozenset[str]]]:
@@ -874,7 +926,9 @@ def _clear_store_stamps(conn: sqlite3.Connection) -> None:
     """Forget every stamp and the cursor: the drain then compares every stored page again."""
     if _has_store_stamps(conn):
         conn.execute("DELETE FROM store_page_vectors")
-    conn.execute("DELETE FROM meta WHERE key IN (?, ?)", (STORE_CURSOR_REVISION, STORE_CURSOR_SEQ))
+    conn.execute(
+        "DELETE FROM meta WHERE key IN (?, ?, ?)", (STORE_CURSOR_REVISION, STORE_CURSOR_SEQ, STORE_PICTURE_TERMS)
+    )
 
 
 def indexed_parent_paths(conn: sqlite3.Connection) -> list[str]:
@@ -1524,12 +1578,14 @@ class EmbeddingIndex:
         validate: Callable[[], bool] | None = None,
         store_stamps: dict[str, StoreStamp] | None = None,
         transcript_layout: AbstractSet[str] = frozenset(),
+        picture_terms: Mapping[str, int] | None = None,
     ) -> tuple[int, int, int, int] | None:
         """Publish one bounded group of prepared parents, then release old caches.
 
         ``store_stamps`` names, per replaced parent, the store bytes its rows were computed from.
         They commit with the rows, after them, so a reader never meets rows and a stamp that
-        disagree.
+        disagree. ``picture_terms`` names, per replaced picture page, the picture-terms version
+        its chunks were cut with; every other replaced page's record is dropped.
         """
         unit_replacements = unit_replacements or []
         if not replacements and not unit_replacements:
@@ -1588,6 +1644,9 @@ class EmbeddingIndex:
                 _write_store_stamps(conn, store_stamps or {})
                 _remember_transcript_layout(
                     conn, {path for path, chunks, *_ in replacements if chunks and path in transcript_layout},
+                )
+                _record_picture_terms(
+                    conn, ((path, bool(chunks)) for path, chunks, *_ in replacements), picture_terms or {},
                 )
                 if validate is not None and not validate():
                     raise ValueError("embedding input drifted during publication")
@@ -1705,7 +1764,7 @@ class EmbeddingIndex:
             result = {path: ("unknown", None, space) for path in expected}
             failures = StoreRecord(conn).stamps(expected) if source_hashes is not None else {}
             for path, stamp in failures.items():
-                if stamp.owed and stamp.sha256 == source_hashes.get(path):
+                if stamp.owed and stamp.bytes_hash == source_hashes.get(path):
                     result[path] = ("failed", None, space)
             current = self._build_token(conn)
             start, upto = sidecar_store.read_logged_run(conn, CHUNK_PATH_LOG)
@@ -1907,6 +1966,9 @@ class EmbeddingIndex:
                     _delete_coverage(conn, [rel_path])
                     removed += 1
                     removed_paths.append(rel_path)
+                conn.executemany(
+                    "DELETE FROM meta WHERE key = ?", ((_PICTURE_TERMS_PREFIX + path,) for path in paths)
+                )
                 # After the row deletes, whose triggers owe the stamp: a purged page has no stamp.
                 if _has_store_stamps(conn):
                     conn.executemany(
@@ -2030,13 +2092,17 @@ class EmbeddingIndex:
         with self.store_record() as record:
             return record.row_paths()
 
-    def set_store_cursor(self, revision: int, seq: int) -> None:
+    def set_store_cursor(self, revision: int, seq: int, *, picture_terms: int | None = None) -> None:
+        """Move the cursor; `picture_terms`, when given, records the version its picture stamps were cut with."""
         conn = self._connect()
         try:
             with conn:
                 conn.executemany(
                     "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                    ((STORE_CURSOR_REVISION, revision), (STORE_CURSOR_SEQ, seq)),
+                    (
+                        (STORE_CURSOR_REVISION, revision), (STORE_CURSOR_SEQ, seq),
+                        *(((STORE_PICTURE_TERMS, picture_terms),) if picture_terms is not None else ()),
+                    ),
                 )
         finally:
             conn.close()
@@ -4148,21 +4214,42 @@ class EmbeddingIndex:
             conn.close()
         return {r[0]: r[1] for r in rows if isinstance(r[0], str) and r[1] is not None}
 
-    def incremental_file_states(self) -> dict[str, tuple[float, bool]]:
-        """Join layout receipts into the existing scan of indexed file clocks."""
+    def incremental_file_states(self) -> dict[str, tuple[float, bool, int | None]]:
+        """Join layout and picture-terms receipts into the existing scan of indexed file clocks."""
         if not self.path.exists():
             return {}
         conn = self._connect()
         try:
             return {
-                path: (mtime, value == _TRANSCRIPT_LAYOUT_VERSION)
-                for path, mtime, value in conn.execute(
-                    f"SELECT files.file_path, files.file_mtime, meta.value FROM ({_FILE_MTIMES}) AS files "
-                    "LEFT JOIN meta ON meta.key = ? || files.file_path",
-                    (_TRANSCRIPT_LAYOUT_PREFIX,),
+                path: (mtime, value == _TRANSCRIPT_LAYOUT_VERSION, terms)
+                for path, mtime, value, terms in conn.execute(
+                    "SELECT files.file_path, files.file_mtime, layout.value, terms.value "
+                    f"FROM ({_FILE_MTIMES}) AS files "
+                    "LEFT JOIN meta AS layout ON layout.key = ? || files.file_path "
+                    "LEFT JOIN meta AS terms ON terms.key = ? || files.file_path",
+                    (_TRANSCRIPT_LAYOUT_PREFIX, _PICTURE_TERMS_PREFIX),
                 )
                 if isinstance(path, str) and mtime is not None
             }
+        finally:
+            conn.close()
+
+    def stale_picture_terms(self, paths: Iterable[str], version: int) -> list[str]:
+        """Of `paths`, the pages that have chunks not recorded as cut with picture-terms `version`."""
+        wanted = list(dict.fromkeys(paths))
+        if not wanted or not self.path.exists():
+            return []
+        conn = self._connect()
+        try:
+            return [
+                str(path)
+                for (path,) in conn.execute(
+                    "SELECT wanted.value FROM json_each(?) AS wanted "
+                    "WHERE EXISTS (SELECT 1 FROM chunks WHERE file_path = wanted.value) "
+                    "AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ? || wanted.value AND value = ?)",
+                    (json.dumps(wanted), _PICTURE_TERMS_PREFIX, int(version)),
+                )
+            ]
         finally:
             conn.close()
 
@@ -4442,7 +4529,14 @@ class EmbeddingIndex:
                         total += len(rows)
                 rows.clear()
 
+            from . import picture_terms as picture_terms_module
+
+            # The rebuild cuts every picture with the current terms; publication records that as the
+            # incremental upsert does, or the next pass would embed every picture again.
+            picture_paths: list[str] = []
             for page, chunks, state in chain((first,), inputs):
+                if chunks and picture_terms_module.is_picture(page.frontmatter):
+                    picture_paths.append(page.rel_path)
                 for idx, text in enumerate(chunks):
                     pending_chunks.append((page.rel_path, idx, text, page.mtime))
                     if len(pending_chunks) >= limit:
@@ -4493,6 +4587,11 @@ class EmbeddingIndex:
                     "INSERT INTO meta(key, value) SELECT ? || parent_path, record "
                     "FROM embedding_build_coverage WHERE run_key = ?",
                     (COVERAGE_PREFIX, run_key),
+                )
+                conn.execute("DELETE FROM meta WHERE substr(key, 1, ?) = ?", (len(_PICTURE_TERMS_PREFIX), _PICTURE_TERMS_PREFIX))
+                _record_picture_terms(
+                    conn, ((path, True) for path in picture_paths),
+                    dict.fromkeys(picture_paths, picture_terms_module.PICTURE_TERMS_VERSION),
                 )
                 mirror = self._publication_vec(conn, producer)
                 if mirror is not None:
