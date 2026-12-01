@@ -21,12 +21,12 @@ An example shows why this matters. A meeting tool's summary lists one person's s
 
   The existing serving texts keep their guidance and gain one clause that applies only to skills. The hook shows the block's text for a skill it serves as a method item.
 - **Skills compose by links in their text.** A step links the skill it reuses with a wiki link that names the skill page by its path, such as `[[Skills/check-against-earlier-notes/SKILL]]`, and the scaffold teaches that form. The agent reads the linked skill fresh, so an edit to it reaches every skill that links it. Nothing is authored twice, and no linked text is copied into the parent.
-- **Status switches a skill off.** A skill whose status class is not `live` leaves the catalogue, the method-fit candidates and the task-context method items. A skill with no status, or one whose class cannot be read, stays live.
-- **Inspection reports broken skills to the owner.** It reports:
+- **Status switches a skill off.** A skill whose status class is not `live` leaves the catalogue, the task-context candidates, the method-fit candidates and the task-context method items. A skill with no status, or one whose class cannot be read, stays live.
+- **Inspection reports broken skills to the owner, and lists switched-off skills.** It reports:
   - a path link to a skill page that names no file;
   - two skills with the same name;
   - a `SKILL.md` without its `name` and `description`;
-  - the skills that the status filter hides.
+  - the skills that the status filter switches off, listed as information, not as a finding.
 
   A write that leaves a skill page without its fields says so on its receipt.
 
@@ -43,7 +43,7 @@ An example shows why this matters. A meeting tool's summary lists one person's s
 - **Load target:** the repository records no load target for Evermatter.
 - **What this change lets the owner see:**
   - The agent's own report of its steps, in the reply, on every client the server serves.
-  - Broken, duplicate, malformed and hidden skills, in inspection.
+  - Broken, duplicate and malformed skills, and the count of switched-off skills, in inspection.
   - Whether a step was done correctly, such as a suggestion kept apart from an assignment, is visible only to a judge. The bench measures it.
   - A skill that fits the task but is never opened: in this change only the bench detects it. The readout follow-up records catalogue servings, as served and never as relevant.
 - **What it does not cover:**
@@ -67,7 +67,7 @@ An example shows why this matters. A meeting tool's summary lists one person's s
    - An owner cannot remove or fix a shipped step at once; that waits for a release.
    - Two alternatives are set aside for now: shadowing a shipped skill by name, and seeding editable copies. Each would lose the automatic check against the tool surface, and the agent would still see the installed copy on a client that installs shipped skills itself.
 
-   The owner took this option tentatively. Task 1.2 revisits it once the development cases have run.
+   The owner took this option on 27 November and confirmed it on 30 November, after the development cases ran.
 2. **A note that a skill produces lists its steps only when the skill's own done check asks for it.** A step list in every note gets indexed and recalled as knowledge, and a Records row cannot hold one.
 
 ## Who makes sure a skill is followed

@@ -3,8 +3,9 @@
 ## 1. Prepare
 
 - [x] 1.1 Write the six development cases and the frozen decision cases outside the repository, with keys from source truth by a lane that does not build the change.
-  - Evidence: an independent lane wrote six development cases and eight decision cases with their keys outside the repository and froze the decision set by digest before any run. The session-close bench now scores pages read and linked skills opened from the call log, and shows the judge each reply with a call trace.
-- [ ] 1.2 After the development cases run, confirm with the owner that building on shipped skills still holds; if the owner moves to shadowing or seeded copies, revise D7 and its requirements before task 3.
+  - Evidence: an independent lane wrote six development cases and eight decision cases with their keys outside the repository and froze the decision set by digest before any run. The session-close bench now scores pages read and linked skills opened from the call log, and gives a separate reply judge every reply with a call trace and the case's reference, while the capture judge sees page changes alone.
+- [x] 1.2 After the development cases run, confirm with the owner that building on shipped skills still holds; if the owner moves to shadowing or seeded copies, revise D7 and its requirements before task 3.
+  - Evidence: on 30 November the owner confirmed that owner skills keep building on the shipped starter set; D7 stands.
 
 ## 2. Follow text
 
@@ -20,7 +21,7 @@
 ## 3. Status and findings
 
 - [x] 3.1 Leave out non-live skills on every serving path; keep unclassified skills live and leave collections unfiltered.
-  - Evidence: `vault_skills.switched_off` is the one test of a registry class other than `live`; the catalogue, the method-fit candidates, the task-context method items and `read_memory` of a switched-off page use it; `tests/test_skill_block.py` covers each path.
+  - Evidence: `vault_skills.switched_off` is the one test of a registry class other than `live`; the catalogue, the task-context candidates, the method-fit candidates, the task-context method items and `read_memory` of a switched-off page use it; `tests/test_skill_block.py` covers each path.
 - [x] 3.2 Add the owner findings to inspection and the receipt note to writes that leave a skill page without its fields.
   - Evidence: `src/exomem/skill_findings.py` runs as the owner-only `skill_findings` audit category; `semantic_writes.receipt_warnings` adds the receipt note; `tests/test_skill_findings.py` covers both.
 
