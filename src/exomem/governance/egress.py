@@ -8574,6 +8574,8 @@ def _release_level_for_path_only_snapshot(
         if place_by_bytes and _is_folder(vault_root, rel_path):
             # A folder holds no metadata that a semantic selector could match, so its path alone places it
             # (a Records collection's item folder, under a tag scope, would otherwise hide from its owner).
+            # Any folder is placed this way, not only the item folder (the collection's own check is no item
+            # read): Records reads no folder content, and the content checks above have already run.
             try:
                 scope_ids = membership_module.evaluate_path_selectors(vault_root, rel_path, policy)
             except membership_module.MembershipUnresolved:
