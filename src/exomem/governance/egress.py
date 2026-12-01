@@ -7214,7 +7214,7 @@ def _release_pending_write_refs(command, vault_root, result, arguments):
         from ..write_intake import NAMESPACE
 
         path = arguments.get("path")
-        if context_refs.parse_ref(path, NAMESPACE):
+        if context_refs.parse_ref(path, NAMESPACE) is not None:
             refs, direct = [path], True
     if refs is None:
         return result

@@ -133,8 +133,8 @@ def _target_fragment(
     page, separator, fragment = text.rpartition("#")
     if not separator or not fragment.strip():
         return ""
-    page = page.strip()
-    page = unquote(context_refs.parse_ref(page, context_refs.VAULT) or page)
+    encoded = context_refs.parse_ref(page.strip(), context_refs.VAULT)
+    page = unquote(page.strip() if encoded is None else encoded)
     if page and resolve_page is not None:
         if resolve_page(page) != path.removesuffix(".md"):
             return ""

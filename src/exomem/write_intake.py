@@ -4119,7 +4119,8 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
     A save that reached or may have reached its commit needs ``effect_checked``: the local owner
     confirms its effect was checked. The same save can then be sent again as a new save.
     """
-    intake_id = context_refs.parse_ref(intake_id, NAMESPACE) or intake_id
+    named = context_refs.parse_ref(intake_id, NAMESPACE)
+    intake_id = intake_id if named is None else named
     try:
         with _write(vault_root) as conn:
             row = conn.execute("SELECT state, error_code, commit_reached FROM intake WHERE id = ?",
