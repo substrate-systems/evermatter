@@ -88,7 +88,7 @@ KIND_MAPPING_EVIDENCE: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "entity": ("src/exomem/_scaffold/_Schema/references/page-types.md:567",),
         "entity:decision": (
             "src/exomem/_scaffold/_Schema/references/page-types.md:567",
-            "src/exomem/_scaffold/_Schema/references/page-types.md:624",
+            "src/exomem/_scaffold/_Schema/references/page-types.md:626",
         ),
         "sources_fallback": ("src/exomem/_scaffold/_Schema/references/page-types.md:117",),
     }
