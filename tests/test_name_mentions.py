@@ -153,3 +153,15 @@ def test_bare_web_addresses_are_inert_even_when_an_entity_has_the_name() -> None
 def test_an_obsidian_comment_is_never_read_and_an_unclosed_one_hides_the_rest() -> None:
     text = "Marin Holt %%Kestrel (sailing boat) in a hidden comment%% and `%%` then Signal %%Dana Reyes"
     assert _found(text) == [("Marin Holt", "Marin Holt"), ("Signal", "Signal")]
+
+
+def test_a_table_header_a_fence_inline_code_and_a_block_id_each_stay_out_of_prose() -> None:
+    text = "\n".join([
+        "| Signal | Marin Holt |", "| --- | --- |", "| Dana Reyes | cell |", "",
+        "```", "^Signal Kestrel (sailing boat)", "```", "",
+        "Harbour Supply Co met `a ^Signal` today. ^Signal", "",
+        "Zoë Åberg left. ^Marin",
+    ])
+    assert _found(text) == [
+        ("Dana Reyes", "Dana Reyes"), ("Harbour Supply Co", "Harbour Supply Co"), ("Zoë Åberg", "Zoë Åberg"),
+    ]

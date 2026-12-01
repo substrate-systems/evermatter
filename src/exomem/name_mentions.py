@@ -275,7 +275,8 @@ def prose_regions(text: str, *, excluded: Sequence[Span] = ()) -> ProseRegions:
     """
     from . import vault
 
-    markup = markdown_regions.markup_regions(text)
+    structure = markdown_regions.BlockStructure(text)  # One block parse for the table rows and the block IDs.
+    markup = markdown_regions.markup_regions(text, structure=structure)
     hidden = markup.wikilink_exclusions
     hidden_starts = [start for start, _end in hidden]
     links = []
@@ -283,7 +284,10 @@ def prose_regions(text: str, *, excluded: Sequence[Span] = ()) -> ProseRegions:
         at = bisect_right(hidden_starts, match.end() - 1) - 1
         if at < 0 or hidden[at][1] <= match.start():
             links.append(match)
-    markers = markdown_regions.obsidian_blocks(text).names if "^" in text else ()
+    markers = (
+        markdown_regions.obsidian_blocks(text, structure=structure, code=markup.code).names
+        if "^" in text else ()
+    )
     spans = [
         *excluded,
         *markup.prose_exclusions,

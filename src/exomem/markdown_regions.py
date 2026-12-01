@@ -19,13 +19,14 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from functools import partial
+from functools import cached_property, partial
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
 from markdown_it.parser_inline import ParserInline
 from markdown_it.rules_inline import autolink, backtick, html_inline, image, link
+from markdown_it.token import Token
 
 Span = tuple[int, int]
 
@@ -276,15 +277,33 @@ def code_spans(text: str) -> tuple[Span, ...]:
 class MarkupRegions:
     prose_exclusions: tuple[Span, ...]
     wikilink_exclusions: tuple[Span, ...]
+    #: What `code_spans(text)` returns, read from the same parse: a caller that needs both
+    #: pays for one parse.
+    code: tuple[Span, ...] = ()
 
 
-def markup_regions(text: str) -> MarkupRegions:
+class BlockStructure:
+    """The block-level parse of one text, made when a reader first asks for it.
+
+    Readers of one text (table header rows, Obsidian block IDs) share it, so the text is parsed
+    once. It holds block tokens only: no inline pass runs, and no reader here looks at one.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    @cached_property
+    def tokens(self) -> list[Token]:
+        return _BLOCK_PARSER.parse(self.text)
+
+
+def markup_regions(text: str, *, structure: BlockStructure | None = None) -> MarkupRegions:
     """Read the exact source regions that prose scanning and wikilink detection skip.
 
     Both skip code, links, images, raw HTML and comments. Prose also skips headings and
     table header rows, where an authored wikilink can still resolve, and Obsidian `%%`
     comments, which a reader never sees. Raises `MarkdownPositionError` when a parser
-    position cannot be bound to the original text.
+    position cannot be bound to the original text. `structure` is the same text's shared block parse.
     """
     if not text.strip():
         return MarkupRegions((), ())
@@ -297,11 +316,14 @@ def markup_regions(text: str) -> MarkupRegions:
         html.record(text, span)
     excluded = _merge([*code, *locations.inert, *locations.html_tags, *html.spans, *comments])
     hidden = _comments(text, code, "%%", "%%") if "%%" in text else ()
-    tables = table_header_spans(text)
-    return MarkupRegions(_merge([*excluded, *locations.headings, *hidden, *tables]), excluded)
+    tables = table_header_spans(text, structure)
+    return MarkupRegions(
+        _merge([*excluded, *locations.headings, *hidden, *tables]), excluded,
+        code if _may_have_code(text) else (),
+    )
 
 
-def table_header_spans(text: str) -> tuple[Span, ...]:
+def table_header_spans(text: str, structure: BlockStructure | None = None) -> tuple[Span, ...]:
     """The source line of each table's header row: its cells name columns, not what a column holds.
 
     The parser decides what a table is, so a pipe in prose, in code or in a fence is no table.
@@ -311,7 +333,7 @@ def table_header_spans(text: str) -> tuple[Span, ...]:
     starts, ends = line_bounds(text)
     return _merge([
         (starts[token.map[0]], ends[token.map[1] - 1])
-        for token in _TABLE_PARSER.parse(text)
+        for token in (structure if structure is not None else BlockStructure(text)).tokens
         if token.type == "thead_open" and token.map is not None
     ])
 
@@ -359,9 +381,8 @@ class LocalLink:
 # customised to locate code at exact offsets and is not reused, so these parses never
 # pay for that bookkeeping.
 _LINK_PARSER = MarkdownIt("commonmark")
-_BLOCK_PARSER = MarkdownIt("commonmark").enable("table")
-# Header rows are block structure, so the table reader skips the inline pass.
-_TABLE_PARSER = MarkdownIt("commonmark").enable("table").disable("inline")
+# Table header rows and Obsidian block IDs are block structure, so their reader skips the inline pass.
+_BLOCK_PARSER = MarkdownIt("commonmark").enable("table").disable("inline")
 # These fixed markdown-it token kinds own inline or following block IDs.
 _INLINE_ID_BLOCKS = frozenset(("paragraph_open", "heading_open"))  # nosemgrep: ep-word-set -- parser protocol.
 _FOLLOWING_ID_BLOCKS = frozenset(("table_open", "fence", "code_block"))  # nosemgrep: ep-word-set -- parser protocol.
@@ -416,15 +437,22 @@ def physical_block_name(preferred: str, choices: Iterable[str]) -> str | None:
     return names[0] if len(names) == 1 else None
 
 
-def obsidian_blocks(text: str, *, placements: bool = False) -> ObsidianBlocks:
-    """Read block IDs at CommonMark block boundaries, with exact marker offsets."""
+def obsidian_blocks(
+    text: str, *, placements: bool = False,
+    structure: BlockStructure | None = None, code: tuple[Span, ...] | None = None,
+) -> ObsidianBlocks:
+    """Read block IDs at CommonMark block boundaries, with exact marker offsets.
+
+    A caller that already parsed `text` passes its shared `structure` and `code` (`MarkupRegions.code`).
+    """
     starts, ends = line_bounds(text)
-    code = code_spans(text)
+    if code is None:
+        code = code_spans(text)
     names = []
     blocks: list[BlockPlacement] = []
     first_paragraph = None
     preceding: dict[int, tuple[str, int, int | None]] = {}
-    for token in _BLOCK_PARSER.parse(text):
+    for token in (structure if structure is not None else BlockStructure(text)).tokens:
         if token.map is None or not token.block or token.type == "inline":
             continue
         begin, stop = token.map
