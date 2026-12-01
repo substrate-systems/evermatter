@@ -3052,36 +3052,15 @@ class MediaJobStore:
         *,
         include_failed: bool = False,
         binary_path: Path | None = None,
+        media_type: str | None = None,
         allow_reconciliation_required: bool = False,
     ) -> int:
-        states = [BLOCKED]
-        if include_failed:
-            states.append(FAILED)
-        placeholders = ",".join("?" for _ in states)
-        target_clause = ""
-        params: list[object] = [*states]
-        if binary_path is not None:
-            target_clause = " AND binary_rel = ?"
-            params.append(self._relative(binary_path))
         conn = self._connect()
         try:
-            # Waiting and over-budget rows return by themselves, when memory, the
-            # cell's limit, the engine's budget, the job timeout or the engine switch
-            # changes; a retry would only repeat their verdict. A reprocess row is
-            # left to a new request, as `retryable_jobs` leaves it.
-            candidates = conn.execute(
-                f"SELECT id, state, last_error FROM jobs WHERE state IN ({placeholders})"
-                f"{target_clause} AND reprocess = 0 AND NOT (state = 'blocked' AND coalesce(blocked_reason, '') "
-                f"IN ({_SELF_RETURNING_SQL})) AND NOT EXISTS (SELECT 1 FROM media_job_results "
-                "WHERE media_job_results.job_id = jobs.id)",
-                params,
-            ).fetchall()
-            admitted = [
-                (int(row["id"]), str(row["state"]), row["last_error"])
-                for row in candidates
-                if allow_reconciliation_required
-                or _classify_batch_write_failure(row["last_error"]) is None
-            ]
+            admitted = self._retry_candidates(
+                conn, include_failed=include_failed, binary_path=binary_path, media_type=media_type,
+                allow_reconciliation_required=allow_reconciliation_required,
+            )
             if not admitted:
                 return 0
             now = time.time()
@@ -3101,6 +3080,56 @@ class MediaJobStore:
             return int(changed)
         finally:
             conn.close()
+
+    def can_retry(self, binary_path: Path, *, media_type: str, include_failed: bool = False) -> bool:
+        """Whether `retry` would reset this binary's row of that queue kind now: the one rule a caller plans by."""
+        conn = self._connect(readonly=True)
+        try:
+            return bool(self._retry_candidates(
+                conn, include_failed=include_failed, binary_path=binary_path, media_type=media_type,
+                allow_reconciliation_required=False,
+            ))
+        finally:
+            conn.close()
+
+    def _retry_candidates(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        include_failed: bool,
+        binary_path: Path | None,
+        media_type: str | None,
+        allow_reconciliation_required: bool,
+    ) -> list[tuple[int, str, str | None]]:
+        """The rows `retry` resets: its eligibility rule, kept in one place for the reset and for a plan."""
+        states = [BLOCKED]
+        if include_failed:
+            states.append(FAILED)
+        placeholders = ",".join("?" for _ in states)
+        target_clause = ""
+        params: list[object] = [*states]
+        if binary_path is not None:
+            target_clause = " AND binary_rel = ?"
+            params.append(self._relative(binary_path))
+        if media_type is not None:
+            target_clause += " AND media_type = ?"
+            params.append(media_type)
+        # Waiting and over-budget rows return by themselves, when memory, the
+        # cell's limit, the engine's budget, the job timeout or the engine switch
+        # changes; a retry would only repeat their verdict. A reprocess row is
+        # left to a new request, as `retryable_jobs` leaves it.
+        candidates = conn.execute(
+            f"SELECT id, state, last_error FROM jobs WHERE state IN ({placeholders})"
+            f"{target_clause} AND reprocess = 0 AND NOT (state = 'blocked' AND coalesce(blocked_reason, '') "
+            f"IN ({_SELF_RETURNING_SQL})) AND NOT EXISTS (SELECT 1 FROM media_job_results "
+            "WHERE media_job_results.job_id = jobs.id)",
+            params,
+        ).fetchall()
+        return [
+            (int(row["id"]), str(row["state"]), row["last_error"])
+            for row in candidates
+            if allow_reconciliation_required or _classify_batch_write_failure(row["last_error"]) is None
+        ]
 
     def runtime_blocked_jobs(self) -> list[MediaJob]:
         """The rows a start with a media runtime returns to pending, one `requeue_runtime_block` each."""

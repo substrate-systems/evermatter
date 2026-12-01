@@ -26,7 +26,7 @@ from exomem import (
     writer_lease,
 )
 from exomem.governance.principal import library_scope
-from exomem.vault import parse_frontmatter
+from exomem.vault import content_hash, parse_frontmatter
 from exomem.vault_store import read
 
 WORD = "zebrafish"
@@ -72,6 +72,7 @@ def test_a_markdown_original_stored_as_md_bin_is_searchable_after_the_repair_and
         preview = commands.op_maintain_memory(served, mode="markdown-originals")
 
         assert (preview["to_repair"], preview["recorded"]["pages"]) == (1, 0)
+        assert preview["to_repair_listed"] == [saved.path]
         assert read.owned_bytes(served, saved.path) == before
         assert media_jobs.MediaJobStore(served).get_by_binary(binary, media_type="text") is None
         assert not (state_paths.vault_state_dir(served) / markdown_original_repair.RECORD_FILE).exists()
@@ -85,7 +86,8 @@ def test_a_markdown_original_stored_as_md_bin_is_searchable_after_the_repair_and
     assert body_after == body_before
     recorded = [json.loads(line) for line in (state_paths.vault_state_dir(served) / markdown_original_repair.RECORD_FILE).read_text().splitlines()]
     assert [(line["kind"], line["path"]) for line in recorded] == [("before", saved.path), ("committed", saved.path)]
-    assert recorded[0]["text_before"] == before.decode()
+    assert (recorded[0]["media_type_before"], recorded[0]["extracted_by_before"]) == (None, None)
+    assert recorded[0]["page_sha256_before"] == content_hash(before.decode())  # the record names the page without keeping its text
     job = media_jobs.MediaJobStore(served).get_by_binary(binary, media_type="text")
     assert job is not None and job.state == media_jobs.PENDING
     assert binary.read_bytes() == ORIGINAL

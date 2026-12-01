@@ -7,6 +7,7 @@ with a page that declares no media type. The store-mode end to end case is in
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 from pathlib import Path
@@ -72,7 +73,10 @@ def _a_user_file(vault, page, original) -> None:
 
 
 def _already_extracted(vault, page, original) -> None:
-    _declare(page, media_type="text", extracted_by="text:utf-16")
+    """The page after the repair and the worker's drain: its text is in the page."""
+    _repair(vault, dry_run=False)
+    _drain(vault)
+    assert "extracted_by: text:utf-16" in page.read_text(encoding="utf-8")
 
 
 def _another_media_type(vault, page, original) -> None:
@@ -114,6 +118,7 @@ def test_the_repair_selects_only_a_page_that_a_markdown_original_left_unextracte
 ):
     """Catches a repair that declares a user's own binary as text, rewrites a page that holds its text or has
     a worker, writes a page whose original is gone or whose folder is read-only, or skips one that waits."""
+    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
     page, original = _legacy_capture(vault, source_schema, monkeypatch)
     arrange(vault, page, original)
     before = page.read_bytes()
@@ -128,6 +133,8 @@ def test_the_repair_selects_only_a_page_that_a_markdown_original_left_unextracte
     assert page.read_bytes() == before  # a preview writes nothing
     if expected.get("skipped"):
         assert len(report["skipped_listed"]) == 1 and report["skipped_listed"][0]["path"].endswith(".md.bin.md")
+    if expected.get("to_repair"):  # a preview shows the owner which pages it would repair, not only how many
+        assert [path.endswith(".md.bin.md") for path in report["to_repair_listed"]] == [True]
 
 
 def test_a_failed_extraction_is_reset_by_the_next_run_and_then_extracts(vault, source_schema, monkeypatch):
@@ -152,6 +159,43 @@ def test_a_failed_extraction_is_reset_by_the_next_run_and_then_extracts(vault, s
     assert _repair(vault)["recorded"]["extracted"] == 1
 
 
+def test_a_failed_job_that_the_store_does_not_reset_leaves_its_page_as_it_is(vault, source_schema, monkeypatch):
+    """Catches a write that moves a page from failed to pending while its job stays failed, because the store
+    refuses to reset a row that holds an explicit reprocess request."""
+    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    page, original = _legacy_capture(vault, source_schema, monkeypatch)
+    _repair(vault, dry_run=False)
+    monkeypatch.setattr(extract, "extract_text", lambda *_a, **_k: (_ for _ in ()).throw(ValueError("the reader crashed")))
+    _drain(vault)
+    store = media_jobs.MediaJobStore(vault)
+    with contextlib.closing(store._connect()) as conn, conn:  # noqa: SLF001 - the request a person's reprocess leaves on a row
+        conn.execute("UPDATE jobs SET reprocess = 1")
+    failed = page.read_bytes()
+
+    preview = _repair(vault)
+    written = _repair(vault, dry_run=False)
+
+    assert preview["to_repair"] == 0
+    assert list(preview["skipped"].values()) == [1] and preview["skipped_listed"][0]["path"].endswith(".md.bin.md")
+    assert written["updated"] == 0 and page.read_bytes() == failed
+    assert store.get_by_binary(original, media_type="text").state == media_jobs.FAILED
+
+
+def test_the_record_keeps_the_earlier_media_type_and_extraction_state_and_no_page_text(vault, source_schema, monkeypatch):
+    """Catches a record that copies the page, which erasing a captured Source would leave behind, or one that
+    loses the state a later undo needs."""
+    page, _original = _legacy_capture(vault, source_schema, monkeypatch)
+    _declare(page, media_type="text", extracted_by="failed:ValueError")  # no job row: the failure was recorded, the job lost
+    legacy_text = page.read_text(encoding="utf-8")
+    record = state_paths.vault_state_dir(vault) / markdown_original_repair.RECORD_FILE
+
+    _repair(vault, dry_run=False)
+
+    (line,) = [json.loads(text) for text in record.read_text().splitlines() if '"before"' in text]
+    assert (line["media_type_before"], line["extracted_by_before"]) == ("text", "failed:ValueError")
+    assert "Tank log" not in record.read_text() and legacy_text not in record.read_text()
+
+
 @pytest.mark.parametrize("crash", ["before the page is committed", "after the page is committed"])
 def test_a_run_that_stopped_inside_a_chunk_is_finished_by_the_next_without_a_second_record(
     vault, source_schema, monkeypatch, crash
@@ -159,7 +203,6 @@ def test_a_run_that_stopped_inside_a_chunk_is_finished_by_the_next_without_a_sec
     """Catches a rerun that records the repaired text as the page's earlier text, leaves the earlier run's line
     unmarked, or leaves the page without its job."""
     page, original = _legacy_capture(vault, source_schema, monkeypatch)
-    legacy_text = page.read_text(encoding="utf-8")
     commit = preserve.commit_media_sidecar_writes
 
     def stops(root, writes):
@@ -180,7 +223,8 @@ def test_a_run_that_stopped_inside_a_chunk_is_finished_by_the_next_without_a_sec
 
     lines = [json.loads(line) for line in record.read_text().splitlines()]
     assert [line["kind"] for line in lines] == ["before", "committed"]
-    assert lines[0]["text_before"] == legacy_text
+    assert (lines[0]["media_type_before"], lines[0]["extracted_by_before"]) == (None, None)  # the page declared neither
+    assert "Tank log" not in record.read_text()  # the record holds no page text
     assert (report["updated"], report["queued"]) == (1, 1)
     job = media_jobs.MediaJobStore(vault).get_by_binary(original, media_type="text")
     assert job is not None and job.state == media_jobs.PENDING

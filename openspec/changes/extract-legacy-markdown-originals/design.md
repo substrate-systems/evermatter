@@ -32,7 +32,7 @@ A candidate that the job may not write, because its tier is read-only or exclude
 
 ## Commit, queue and record
 
-For each chunk, the job first appends one record line per page with the page's earlier text, then commits the chunk in a short hold through the media pipeline's writer, as `capture-metadata` does, then marks those record lines committed and queues one text job per page. For a page whose job row failed, it resets that row for the page's binary, as the media job store's retry of failed rows does, instead of adding a row the store would merge into the failed one. A crash after the commit leaves a record line that is not marked committed; the next run reads the page's current state, marks the line, and queues or resets the job. A page whose queue step did not run stays repairable by the second clause above, so a rerun finishes it.
+For each chunk, the job first appends one record line per page with the page's identity, its hash and its earlier `media_type` and `extracted_by` (or that they were absent), then commits the chunk in a short hold through the media pipeline's writer, as `capture-metadata` does, then marks those record lines committed and queues one text job per page. For a page whose job row failed, it resets that row for the page's binary, as the media job store's retry of failed rows does, instead of adding a row the store would merge into the failed one. A crash after the commit leaves a record line that is not marked committed; the next run reads the page's current state, marks the line, and queues or resets the job. A page whose queue step did not run stays repairable by the second clause above, so a rerun finishes it.
 
 ## What a run reports
 

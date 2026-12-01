@@ -7,12 +7,13 @@ and `extracted_by: pending` to each page in place, through the writer that the m
 one text extraction job per page. The stored bytes, the stored name and the page path never change, so every
 link and path-keyed row stays valid.
 
-Before it writes a page the job appends the page's earlier text to `markdown-original-repair.jsonl` in the
-vault's state folder, and after the commit it appends a marker line. The file only grows: a page keeps the one
-line it was first recorded with, so a rerun never replaces the earlier text with a repaired one. A run
-that finds a line with no marker settles it from the page's current state. A page that declares text but is
-still pending with no live job, or whose job failed, is repaired again, so a rerun finishes what a crash or a
-failed extraction left.
+Before it writes a page the job appends the page's earlier `media_type` and `extracted_by` to
+`markdown-original-repair.jsonl` in the vault's state folder, and after the commit it appends a marker line.
+The record holds no page text, because it lies outside the erasure of a captured Source. The file only grows:
+a page keeps the one line it was first recorded with, so a rerun never replaces the earlier state with a
+repaired one. A run that finds a line with no marker settles it from the page's current state. A page that
+declares text but is still pending with no live job, or whose job failed, is repaired again, so a rerun
+finishes what a crash or a failed extraction left.
 """
 
 from __future__ import annotations
@@ -44,8 +45,9 @@ from .vault_store import read
 MODE = "markdown-originals"
 _OPERATION = "markdown_original_repair_chunk"
 RECORD_FILE = "markdown-original-repair.jsonl"
-#: Skipped pages that a preview lists by path. The report always carries each reason's exact count.
-LISTED_SKIPS = 200
+#: Pages that a preview lists by path, for the pages to repair and for the skipped pages each. The report
+#: always carries the exact counts.
+LISTED_PAGES = 200
 
 #: The stored name that captures gave a Markdown original before `.md.txt`. A closed historical naming rule:
 #: the capture path no longer writes it, and no registry or vault defines it.
@@ -56,6 +58,7 @@ TEXT_KIND = "text"
 
 ORIGINAL_NOT_AVAILABLE = "the original is not available on this server"
 UNREPAIRABLE_STATE = "the page declares a media type or extraction state that this repair does not change"
+JOB_NOT_RESETTABLE = "the failed extraction job is one that the media job store does not reset"
 
 #: What a page's `extracted_by` says about its text.
 EXTRACTED, PENDING, FAILED = "extracted", "pending", "failed"
@@ -63,6 +66,7 @@ EXTRACTED, PENDING, FAILED = "extracted", "pending", "failed"
 QUEUE, RESET = "queue", "reset"
 _BEFORE, _COMMITTED = "before", "committed"
 _PROGRESS_PAGES = 50
+_FIELD_LIMIT = 120
 
 
 @dataclass(frozen=True)
@@ -72,6 +76,9 @@ class _Evidence:
     exomem_id: str | None
     evidence_file: str
     original_sha256: str | None
+    #: The page's `media_type` and `extracted_by` before the repair; None when the page declares none.
+    media_type: str | None
+    extracted_by: str | None
 
 
 @dataclass
@@ -94,13 +101,14 @@ class _Plan:
     in_progress: int = 0
     skipped: dict[str, int] = field(default_factory=dict)
     listed: list[tuple[str, str]] = field(default_factory=list)
+    to_repair_listed: list[str] = field(default_factory=list)
     #: The recorded pages by their current `extracted_by`, and what each unsettled line's page looks like now.
     recorded: dict[str, int] = field(default_factory=dict)
     unsettled: dict[str, tuple[str, str | None]] = field(default_factory=dict)
 
     def skip(self, page: str, reason: str) -> None:
         self.skipped[reason] = self.skipped.get(reason, 0) + 1
-        if len(self.listed) < LISTED_SKIPS:
+        if len(self.listed) < LISTED_PAGES:
             self.listed.append((page, reason))
 
     def entries(self) -> list[tuple[str, str, str]]:
@@ -186,6 +194,7 @@ def repair(vault_root: Path, *, dry_run: bool = True, plan_id: str | None = None
         "dry_run": dry_run,
         "plan_id": fresh,
         "to_repair": len(plan.pages),
+        "to_repair_listed": plan.to_repair_listed,
         "already_extracted": plan.already_extracted,
         "in_progress": plan.in_progress,
         "skipped": dict(plan.skipped),
@@ -226,7 +235,7 @@ def _read_plan(root: Path, held: dict[str, _Held]) -> _Plan:
         except (UnicodeError, vault.FrontmatterError):
             continue
         if rel in held:
-            state = _extraction(fields)
+            state = _extraction(text, fields)
             plan.recorded[state or "not_repaired"] = plan.recorded.get(state or "not_repaired", 0) + 1
             if not held[rel].committed:
                 plan.unsettled[rel] = (vault.content_hash(text), fields.get("media_type"))
@@ -253,7 +262,8 @@ def _read_plan(root: Path, held: dict[str, _Held]) -> _Plan:
 def _plan_page(
     root: Path, plan: _Plan, rel: str, text: str, fields: dict[str, Any], original: str, jobs: media_jobs.MediaJobStore | None,
 ) -> None:
-    declared, state = fields.get("media_type"), _extraction(fields)
+    declared = fields.get("media_type")
+    state = _extraction(text, fields) if declared else None
     if declared and not (declared == TEXT_KIND and state in (PENDING, FAILED)):
         if declared == TEXT_KIND and state == EXTRACTED:
             plan.already_extracted += 1
@@ -265,6 +275,10 @@ def _plan_page(
     if job is not None and job.state != media_jobs.FAILED:
         plan.in_progress += 1
         return
+    # The write resets a failed row through `retry`, so the plan asks `retry`'s own rule before it promises the reset.
+    if job is not None and not jobs.can_retry(root / original, media_type=TEXT_KIND, include_failed=True):
+        plan.skip(rel, JOB_NOT_RESETTABLE)
+        return
     if not originals.available(root, root / original):
         plan.skip(rel, ORIGINAL_NOT_AVAILABLE)
         return
@@ -272,20 +286,28 @@ def _plan_page(
         plan.skip(rel, reason)
         return
     plan.pages.append((rel, root / rel, vault.content_hash(text)))
+    if len(plan.to_repair_listed) < LISTED_PAGES:
+        plan.to_repair_listed.append(rel)
     plan.actions[rel] = QUEUE if job is None else RESET
     plan.evidence[rel] = _Evidence(
         str(fields["exomem_id"]) if fields.get("exomem_id") else None, original, _original_sha256(fields),
+        _earlier_value(fields.get("media_type")), _earlier_value(fields.get("extracted_by")),
     )
 
 
-def _extraction(fields: dict[str, Any]) -> str | None:
-    """What the page's `extracted_by` says: extracted, pending or failed; None when it names no extraction."""
+def _extraction(text: str, fields: dict[str, Any]) -> str | None:
+    """What the page holds: extracted text, a pending or a failed extraction; None when it holds none of these."""
+    if media_processing.has_completed_transcript(text, media_type=TEXT_KIND):
+        return EXTRACTED
     engine = str(fields.get("extracted_by") or "").strip().lower()
     if engine == "pending":  # the sidecar schema's own closed state: the worker has not run
         return PENDING
-    if engine in media_processing._INCOMPLETE_ENGINES:  # noqa: SLF001 - the sidecar schema's own closed states
-        return None
-    return FAILED if engine.startswith("failed") else EXTRACTED
+    return FAILED if engine.startswith("failed") else None
+
+
+def _earlier_value(value: object) -> str | None:
+    """A field's value as the record keeps it: null when the page declares none, and cut short as a token never is."""
+    return None if value is None else str(value)[:_FIELD_LIMIT]
 
 
 def _original_sha256(fields: dict[str, Any]) -> str | None:
@@ -374,7 +396,8 @@ class _Apply:
             "kind": _BEFORE, "committed": False, "run_id": self.run_id, "path": rel,
             "exomem_id": evidence.exomem_id, "evidence_file": evidence.evidence_file,
             "original_sha256": evidence.original_sha256,
-            "page_sha256_before": vault.content_hash(self.before[rel]), "text_before": self.before[rel],
+            "page_sha256_before": vault.content_hash(self.before[rel]),
+            "media_type_before": evidence.media_type, "extracted_by_before": evidence.extracted_by,
         }
 
     def _queue(self, rel: str) -> None:
@@ -384,7 +407,7 @@ class _Apply:
         binary = self.root / self.plan.evidence[rel].evidence_file
         if action == RESET:
             # The store merges an enqueue into a failed row without leaving it failed's state, so the row is reset by binary.
-            if self.store.retry(include_failed=True, binary_path=binary):
+            if self.store.retry(include_failed=True, binary_path=binary, media_type=TEXT_KIND):
                 self.reset += 1
             else:
                 self.not_reset += 1
