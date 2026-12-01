@@ -1,26 +1,45 @@
 # Tasks
 
-## 1. Promoted entries are first class
+Tasks 1.x take over `add-note-type-registry` tasks 2.2-2.17 and `add-vocabulary-registries` tasks 4.2 and 4.3; task 2.x takes over `add-vocabulary-registries` task 5.1.
 
-- [ ] 1.1 Teach a vault entry from its `description` in bootstrap; keep `teach` pack-only. Check: a promoted relation appears in the next bootstrap's teaching lines.
-- [ ] 1.2 Add the entity-type traits that `link.py`, `claims.py` and `relation_census.py` need, and replace each key or family branch with a trait read. Check: a promoted child of `decision` behaves like `decision`; the semgrep C6 gate passes on the touched lines.
-- [ ] 1.3 Write the promotion record for keys that `source_taxonomy.py` registers on its own. Check: a self-registered source kind surfaces once in the next session and reverts in one call.
-- [ ] 1.4 Make a registry revert remove an unused key and deprecate a used key or one without a usage check, and say which. Check: a status on three pages is deprecated; a sensitivity class reverts without refusal.
+## 1. Promoted note types in the typed writer
 
-## 2. Kinds and labels
+- [ ] 1.1 Red first: promote `meeting-note` under `insight` with folder `Notes/Meetings`, create one through the typed writer, then restore it away with page bytes kept.
+- [ ] 1.2 Add promotion under a parent that supplies role, flags, partition and stem kinds; verify promotion, history and restore through `schema.save`.
+- [ ] 1.3 Move folders, partitions, stems, required fields, statuses, sections, claim sections and typed fields onto the registry for `note.py`, `create_file`, `indexes`, `adoption_proposals`, `cloud_plugins` and `commands`. Check: the existing suites pass unchanged.
+- [ ] 1.4 Give the notes index an entry and count for a new compiled folder. Check: a promoted type's pages appear in `Notes/index.md`.
+- [ ] 1.5 Replace the sink exemption of `entity` and `production-log`, the experiment-only lifecycle, the experiment-owned `outcome` rule and the singular `project` finding for `pattern` with declared attributes or typed fields. Check: each affected report and finding is unchanged.
+- [ ] 1.6 Derive the knowledge-pack primitives from the registry. Check: every shipped pack still loads.
+- [ ] 1.7 Move each single-key comparison on `entity`, `source`, `evidence` and `collection` to a role or attribute predicate, and unify type normalisation across every predicate site. Check: a mixed-case type gives the deliberate result at each site.
+- [ ] 1.8 Bind the claim store to the note-type registry's effective digest. Check: a save and a restore change claim scope at the next claim read, without a page write or rebuild.
+- [ ] 1.9 Align statuses with the note-type admission rule: a caller who cannot admit the status overlay classifies against the shipped pack. Check: the denied-caller indistinguishability tests.
+- [ ] 1.10 Turn 1.1 green and run the full suite.
 
-- [ ] 2.1 Read saved kind and label sections through the shared contract, and ship that reader one release before 2.2. Check: a registry with a saved kind section loads without an error on the reader release.
-- [ ] 2.2 Save kinds and labels as deltas through `schema.save`, remove the leg that refuses an added kind, and record promotions. Check: an added kind commits on an existing registry and parses its heading.
-- [ ] 2.3 Refuse a kind or alias that matches a reserved heading. Check: the alias `relations` is refused and names the heading.
+## 2. Entity-type behaviour as registry data
 
-## 3. Domain registers
+- [ ] 2.1 Add `claim_sections`, `optional_frontmatter` and `cue_nouns` to the entity-type pack and the closed trait `person`; replace the key and family comparisons in `link.py`, `claims.py`, `referent_resolution.py` and `relation_census.py`; move decision statuses to the lifecycle-status registry. Check: a promoted child of `decision` validates its decision status and keeps its conclusion under `## Decision`; a promoted type's cue noun resolves a referent; the semgrep C6 gate passes on touched lines.
+- [ ] 2.2 Add `path_label`, `requires_url`, `reserved_path` and `working_context` to source kinds as data, make semantic-category aliases the source of working-set categories, and move the category core into a pack. Check: source-kind and working-set suites pass unchanged.
 
-- [ ] 3.1 Add `topics` to the fields of the relation, entity-type, category, kind, status and note-type registries; validate topics against registered domains as a finding. Check: an unknown topic saves with a finding.
-- [ ] 3.2 Rank tied entries first in the relation menu, entity-type resolution and category offers when the page's topics resolve to the domain or a descendant. Keep `topics` out of the graph-bound relation hash. Check: the menu on a `dentistry` page lists a `health` relation first; retagging does not rebuild the graph.
-- [ ] 3.3 Add `register` to served profile entries within the profile budget. Check: the maps response for a `dentistry` turn carries the inherited keys.
-- [ ] 3.4 Add the `topics` filter to `schema.inspect`, and count tied entries when a domain is removed. Check: inspect lists inherited entries marked; a domain removal reports its tied entries.
+## 3. Kinds and labels
 
-## 4. Teaching and proof
+- [ ] 3.1 Read saved kind and label sections through the shared contract; ship this reader one release before 3.2. Check: a registry with a saved kind section loads without an error.
+- [ ] 3.2 Save kinds and labels as deltas through `schema.save`, remove the leg that refuses an added kind, and record promotions. Check: an added kind commits on an existing registry and parses its heading.
+- [ ] 3.3 Derive the reserved headings from the relation grammar and the note-type registry; refuse a kind or alias that matches one; make a deprecated kind capture no heading. Check: the alias `relations` is refused and names the heading; a reverted used kind leaves plain Markdown.
+- [ ] 3.4 Measure the re-parse after a kind save on a generated vault at the load target. If it runs longer than ten minutes, keep kind saves to the owner and record the measurement in this change.
 
-- [ ] 4.1 Teach agents, in the skill scaffold, to give a promoted entry `topics` when the evidence comes from one domain, and to promote rather than reuse a weak entry. Regenerate every generated copy. Check: the scaffold leak test and generated-copy checks pass.
-- [ ] 4.2 Prove on real models that an agent working on a domain page promotes a specialised relation with that domain's topic, and reuses an existing tied entry instead of promoting a duplicate.
+## 4. Records and revert
+
+- [ ] 4.1 Record self-registered source kinds, domains and document forms after their write commits, and make those writers skip a deprecated key. Check: a self-registered source kind surfaces once in the next session; a deprecated document form with no replacement is written as unregistered.
+- [ ] 4.2 Add a usage check to document forms, statuses, planning values, sync providers, capture-date name formats, page fields, source formats and sensitivity classes; name a status's replacement by class. Check: a used status reverts to its class's shipped status; an unused page field is removed.
+
+## 5. Teaching and domain registers
+
+- [ ] 5.1 Carry descriptions on bootstrap's list of new keys. Check: a promoted relation shows its description in the next session; the populated-vault bootstrap bounds hold.
+- [ ] 5.2 Add the `vocabulary-topics` registry with inspect, save, history, restore, promotion record and a domain filter; count ties when a domain is removed. Check: inheritance from a parent domain; an unknown topic saves with a finding; a tie leaves every other registry hash unchanged.
+- [ ] 5.3 Rank tied relations after tier and before usage in the relation menu, from the subject page's own domain fields and their ancestors. Check: the dentistry scenario.
+- [ ] 5.4 Add `domain_registers` to the maps response. Check: a domain with ties and no profile page has a register; a new tie reaches the next response.
+- [ ] 5.5 Teach agents in the skill scaffold to tie a promoted entry to its domain when the evidence comes from one domain. Regenerate every generated copy. Check: the scaffold leak test and generated-copy checks pass.
+
+## 6. Proof
+
+- [ ] 6.1 Prove on real models that an agent working on a domain page promotes a specialised relation and ties it to that domain, and reuses an existing tied relation instead of promoting a duplicate.

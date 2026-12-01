@@ -1,12 +1,12 @@
 ## ADDED Requirements
 
-### Requirement: A profile carries its domain's register
+### Requirement: Maps responses serve the registers of the touched domains
 
-Each served profile entry SHALL carry `register`: up to eight keys of the registry entries tied to its domain or the domain's ancestors, most used first, each with its registry name.
-The register SHALL count against the profile's own budget, and `omitted` SHALL report keys left out.
-A domain with no profile page SHALL serve no register in the maps response.
+Unless `EXOMEM_ACTIVATION_PROFILES=off`, each maps response SHALL carry `domain_registers`, with one register for each domain that profile selection touches, including a domain with no profile page.
+A register SHALL list up to eight keys tied to the domain or its ancestors, each with its registry name, and a `keys_omitted` count.
+The block SHALL read registry data only, and a change to `vocabulary-topics` SHALL reach the next maps response.
 
-#### Scenario: A profile names its specialised vocabulary
+#### Scenario: A turn about dentistry carries its specialised vocabulary
 
-- **WHEN** a turn touches `dentistry`, its profile fits the budget, and three relations and one entity type are tied to `health`
-- **THEN** the dentistry profile entry carries those four keys in `register`, each with its registry name
+- **WHEN** a turn touches `dentistry`, which has no profile page, and its parent `health` has three relations and one entity type tied to it
+- **THEN** `domain_registers` lists those four keys for `dentistry`, ordered by registry and then key, each with its registry name, and `keys_omitted` is 0

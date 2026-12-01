@@ -1,32 +1,26 @@
 ## ADDED Requirements
 
-### Requirement: A promoted entry is first class
+### Requirement: A promoted entry behaves like a shipped one
 
-A vault entry SHALL be read, ranked, validated, offered, taught and recalled through the same path as a shipped pack entry of the same registry.
-Only the fields that the registry schema marks as pack-only SHALL differ: `behaviours`, `generic`, `frontmatter_fields`, `teach` and the page-field pointer role.
-A vault entry SHALL inherit behaviours from its parent and SHALL NOT set them.
-Bootstrap SHALL teach a vault entry from its `description`.
-
-#### Scenario: A promoted relation is taught
-
-- **WHEN** an agent promotes the relation `mentors` with a description, and a later session calls bootstrap
-- **THEN** bootstrap teaches `mentors` from that description, as it teaches a pack relation from its `teach` line
+A vault entry SHALL be validated, offered, ranked and recalled through the same code as a shipped pack entry of the same registry.
+Only the fields that the registry schema marks as pack-only SHALL differ.
+A vault entry with a parent SHALL inherit the parent's data that this change moves into registries.
 
 #### Scenario: A promoted child type behaves like its parent
 
-- **WHEN** an agent promotes the entity type `design_decision` with parent `decision`
-- **THEN** every writer and reader that treats a `decision` page specially treats a `design_decision` page the same way
+- **WHEN** an agent promotes the entity type `design_decision` with parent `decision`, and creates a `design_decision` entity with a project and a decision status
+- **THEN** the page validates the decision status, names the project in its log entry and keeps its conclusion under `## Decision`, as a `decision` page does
 
-### Requirement: Entity-type behaviour follows declared traits
+### Requirement: Entity-type behaviour is registry data
 
-Code SHALL NOT branch on an entity-type key or family.
-Behaviour that differs by entity type SHALL read a trait that the entity-type schema declares.
-A child type SHALL inherit its parent's traits.
+Behaviour that differs by entity type SHALL read the entity-type registry's `claim_sections`, `optional_frontmatter`, `cue_nouns` and traits.
+Code SHALL NOT compare an entity-type key or family to a literal.
+`person` SHALL be a closed entity-type trait that code implements.
 
-#### Scenario: A trait reaches a promoted child
+#### Scenario: A cue noun of a promoted type resolves a referent
 
-- **WHEN** a vault promotes `research_question` with parent `question`, and `question` declares a trait
-- **THEN** a page of type `research_question` gets the behaviour that trait drives
+- **WHEN** a vault promotes the entity type `vessel` with the cue noun `ship`, and a note names "the ship Aurora"
+- **THEN** referent resolution proposes `Aurora` as a `vessel`
 
 ### Requirement: Semantic kinds and labels are promoted like other entries
 
@@ -37,80 +31,84 @@ A release SHALL read saved kind and label sections before any release writes the
 #### Scenario: An agent adds a kind to an existing registry
 
 - **WHEN** the vault's semantic-language registry file exists and an agent saves the new kind `protocol`
-- **THEN** the save commits, a page with `## Protocol` parses as a rich unit of kind `protocol`, and the owner's next session sees one promotion
+- **THEN** the save commits, a page with `## Protocol` parses as a rich unit of kind `protocol`, and the next session sees one promotion
 
 ### Requirement: A kind cannot take a reserved heading
 
-Validation SHALL refuse a kind or alias that would match a heading the product reserves, such as `Relations`, and SHALL name the heading.
+Validation SHALL refuse a kind or alias that matches a reserved heading, and SHALL name the heading.
+The reserved headings SHALL be the relation-section heading that the markdown-relations grammar declares and every section and claim section that the note-type registry declares.
+The product SHALL hold no separate list of reserved headings.
 
-#### Scenario: A kind cannot capture a reserved heading
+#### Scenario: A kind cannot capture the relations section
 
 - **WHEN** an agent saves a kind with the alias `relations`
-- **THEN** validation refuses it, names the reserved heading `Relations`, and the registry is unchanged
+- **THEN** validation refuses it, names the heading `Relations`, and the registry is unchanged
 
-### Requirement: Every registry addition is recorded as a promotion
+### Requirement: A deprecated kind captures no heading
 
-A key that a writer registers on its own SHALL write the same promotion record as a key added through `schema.save`.
-A bulk writer SHALL write one record per originating write.
+A heading that matches only a deprecated kind SHALL parse as plain Markdown.
 
-#### Scenario: A self-registered source kind surfaces once
+#### Scenario: Reverting a used kind releases its headings
 
-- **WHEN** a capture registers the new source kind `podcast` and the owner's next session calls bootstrap
-- **THEN** `recent_promotions` holds one entry for `podcast`, and it reverts in one call
+- **WHEN** the owner reverts the promoted kind `protocol`, which two pages use
+- **THEN** the kind is deprecated, both pages keep their bytes, and their `## Protocol` sections are plain Markdown at the next parse
 
-### Requirement: Every promotion reverts in one call on every registry
+### Requirement: A self-registering writer skips a deprecated key
 
-A registry promotion's revert SHALL remove the key when its usage reads zero.
-It SHALL deprecate the key when pages use it or when the registry has no usage check.
-The result SHALL say whether the key was removed or deprecated.
+A writer that registers keys on its own SHALL record each promotion after its write commits.
+When it meets a deprecated key, it SHALL select the key's replacement, or write the value as unregistered when the key has none.
 
-#### Scenario: A used status is deprecated, not removed
+#### Scenario: A deprecated document form is not reused
 
-- **WHEN** the owner reverts the promoted status `parked`, and three pages carry it
-- **THEN** the revert deprecates `parked`, the pages keep it, offers drop it, and the result says it was deprecated
+- **WHEN** a capture names a document form that the vault deprecated with no replacement
+- **THEN** the source carries the value as unregistered, a finding reports it, and the registry is unchanged
 
-#### Scenario: A registry without a usage check still reverts
+### Requirement: New vault entries are taught
 
-- **WHEN** the owner reverts a promoted sensitivity class
-- **THEN** the revert deprecates it in one call and does not refuse
+Bootstrap's list of recently added keys SHALL carry each key's description, cut to one line of at most 120 characters, for registries whose entries have a description.
+The list SHALL keep its per-registry bound, and the vocabulary section SHALL keep its byte bound.
+A vault entry SHALL NOT set `teach`.
 
-### Requirement: A registry entry may belong to domains
+#### Scenario: A promoted relation is taught in the next session
 
-A registry that lists `topics` among its fields SHALL let an entry carry `topics`: the registered domains it belongs to.
-An entry with no topics SHALL be global.
-A domain SHALL inherit the entries tied to its ancestor domains.
-`topics` SHALL be editable on an existing entry.
+- **WHEN** an agent promotes the relation `mentors` with a description, and another session calls bootstrap within 14 days
+- **THEN** the vocabulary section lists `mentors` as new, with its description
+
+### Requirement: Domain ties live in one registry
+
+The overlay-only registry `vocabulary-topics` SHALL tie entries of other registries to registered domains.
+Each entry SHALL name a registry, a key and its `topics`, and SHALL have inspect, save, history, restore and a promotion record.
+A tie SHALL NOT change the content hash of the tied registry.
 A topic that names no registered domain SHALL produce a finding and SHALL NOT refuse the save.
-Keys and aliases SHALL stay unique across the vault, whatever their topics.
-A tied entry SHALL stay valid on every page.
+
+#### Scenario: Retagging does not re-parse pages
+
+- **WHEN** an agent ties the kind `protocol` to `health`
+- **THEN** the semantic-language registry hash is unchanged and no page is re-parsed
+
+### Requirement: A tie is soft and inherited
+
+An entry with no tie SHALL be global.
+A domain SHALL inherit the ties of its ancestor domains.
+A tie SHALL NOT make the tied entry invalid on any page.
 
 #### Scenario: A domain inherits its parent's register
 
-- **WHEN** the relation `prescribes` carries `topics: [health]`, and the domain `dentistry` declares the parent `health`
-- **THEN** the register of `dentistry` includes `prescribes`, marked as inherited
+- **WHEN** the relation `prescribes` is tied to `health`, and the domain `dentistry` declares the parent `health`
+- **THEN** `schema.inspect` of `vocabulary-topics` for `dentistry` lists `prescribes`, marked as inherited
 
-#### Scenario: A tied entry stays valid outside its domain
+#### Scenario: A tied relation stays valid outside its domain
 
-- **WHEN** a page with no health topic writes a `prescribes` relation
-- **THEN** the write commits; the relation is not ranked first there
+- **WHEN** a page with no health domain writes a `prescribes` relation
+- **THEN** the write commits
 
-### Requirement: Writers rank a domain's entries first
+### Requirement: The relation menu ranks a domain's relations first
 
-When a page's topics resolve to a domain, the relation menu, entity-type resolution and category offers SHALL rank the entries tied to that domain or its ancestors before global entries of equal standing.
-Ranking SHALL read the in-memory registry snapshot and SHALL add no query per entry.
-Changing an entry's `topics` SHALL NOT change the relation-registry hash that the graph binds.
+The relation menu SHALL sort a relation tied to the subject page's domains, or their ancestors, after tier and before usage.
+The page's domains SHALL be its own `domain` and `topics` fields as written, with their ancestors.
+Ranking SHALL read in-memory registry snapshots and SHALL add no query.
 
-#### Scenario: A health page sees health relations first
+#### Scenario: A dentistry page sees health relations first
 
-- **WHEN** an agent writes a relation from a page whose topics resolve to `dentistry`
-- **THEN** the menu lists `prescribes` before global relations of equal standing
-
-### Requirement: Inspect returns a domain's register
-
-`schema.inspect` SHALL accept a `topics` filter and return the entries tied to that domain, with inherited entries marked.
-Removing a domain SHALL report how many registry entries are tied to it.
-
-#### Scenario: The owner inspects one domain's vocabulary
-
-- **WHEN** an agent calls `schema.inspect` with `topics: [dentistry]`
-- **THEN** the result lists the entries tied to `dentistry` and, marked as inherited, those tied to `health`
+- **WHEN** an agent writes a relation from a page with `domain: dentistry`, and `prescribes` and `treats` share a tier while `treats` has more usage and no tie
+- **THEN** the menu lists `prescribes` before `treats`
