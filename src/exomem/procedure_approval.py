@@ -543,7 +543,7 @@ def listed_refs(vault_root: Path) -> tuple[str, ...]:
 
 def page_ref(frontmatter: Mapping[str, object]) -> str | None:
     """The stable ref that a page's frontmatter names, or None when it names none."""
-    identifier = memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD))
+    identifier = memory_refs.read_identity(frontmatter).id
     return memory_refs.memory_ref(identifier) if identifier else None
 
 

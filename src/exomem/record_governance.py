@@ -1450,7 +1450,7 @@ class _LinkProjector:
                 display_title = vault.resolve_display_title(frontmatter, body, path)
                 title = display_title.lower() if display_title else None
                 if managed_split(relative) is not None:
-                    identity = memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD))
+                    identity = memory_refs.read_identity(frontmatter).id
             except (UnicodeDecodeError, vault.PathGuardError, vault.FrontmatterError):
                 complete = False
                 break

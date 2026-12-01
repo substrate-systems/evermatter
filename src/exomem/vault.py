@@ -9952,7 +9952,7 @@ def lineage_link_targets(vault_root: Path, target_rel_path: str) -> tuple[str, .
     if not has_block:
         front = {}
     claimed = page_lineage.iter_claims(
-        rel, front, memory_refs.normalize_id(front.get(memory_refs.ID_FIELD)),
+        rel, front, memory_refs.read_identity(front).id,
         relayout_record.load(root),
     )
     kept: list[str] = []
@@ -9962,9 +9962,7 @@ def lineage_link_targets(vault_root: Path, target_rel_path: str) -> tuple[str, .
             holder, _held_body, held_block = parse_frontmatter(
                 held.decode("utf-8", errors="replace")
             )
-            if held_block is not None and memory_refs.normalize_id(
-                holder.get(memory_refs.ID_FIELD)
-            ) is not None:
+            if held_block is not None and memory_refs.read_identity(holder).id is not None:
                 continue
         kept.append(prior)
     return tuple(kept)

@@ -2269,14 +2269,15 @@ def _manifest_from_frontmatter(
                 "example": "type: collection",
             },
         )
-    collection_id = memory_refs.normalize_id(frontmatter.get("exomem_id"))
+    held = memory_refs.read_identity(frontmatter)
+    collection_id = held.id
     if collection_id is None:
         raise CollectionError(
             "INVALID_COLLECTION_ID",
             "manifest requires a UUID exomem_id",
             {
                 "field": "exomem_id",
-                "received": frontmatter.get("exomem_id"),
+                "received": held.raw if held.present else None,
                 "expected": "UUID string",
                 "example": "exomem_id: 15dd81cd-9ae2-488c-bd9e-14771d86343e",
             },

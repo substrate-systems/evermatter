@@ -254,7 +254,7 @@ class StoredParentRecords:
                 self._current[path] = None
                 continue
             frontmatter = json.loads(meta.frontmatter_json or "{}")
-            identity = memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD))
+            identity = memory_refs.read_identity(frontmatter).id
             self._current[path] = (meta.sha256, memory_refs.memory_ref(identity) if identity else None)
 
     def validate(

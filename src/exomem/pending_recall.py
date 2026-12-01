@@ -398,7 +398,7 @@ def _page_memory_ref(page: ParsedPage) -> str | None:
     """The page's own stable reference, read from bytes already proven exact."""
     from . import memory_refs
 
-    identity = memory_refs.normalize_id(page.frontmatter.get(memory_refs.ID_FIELD))
+    identity = memory_refs.read_identity(page.frontmatter).id
     return None if identity is None else memory_refs.memory_ref(identity)
 
 

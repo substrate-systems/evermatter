@@ -145,7 +145,7 @@ def _live_references(
     """
     cited = fold_leaf.referencing_pages(
         vault_root,
-        {path: memory_refs.normalize_id(fields.get(memory_refs.ID_FIELD)) for path, fields in revisions},
+        {path: memory_refs.read_identity(fields).id for path, fields in revisions},
         own,
     )
     named = {path: pages[0] for path, pages in cited.items() if pages}

@@ -35,7 +35,7 @@ _MEMO_MAX = 4096
 _ASSIGNMENT_UNSET = object()
 #: The frontmatter fields `markdown_subject` reads, through `ParsedPage`
 #: and `find_corpus.all_projects`. A stored summary keeps these for membership.
-FRONTMATTER_INPUTS = ("type", "project", "projects", "tags", "classes", memory_refs.ID_FIELD)  # nosemgrep: ep-word-set -- the closed frontmatter fields this kernel reads
+FRONTMATTER_INPUTS = ("type", "project", "projects", "tags", "classes", *memory_refs.IDENTITY_KEYS)  # nosemgrep: ep-word-set -- the closed frontmatter fields this kernel reads
 _MEMO: OrderedDict[tuple[str, str, int, int, bool, str, frozenset[str] | None], frozenset[str]] = OrderedDict()
 _SNAPSHOT_MEMO: OrderedDict[tuple[str, str, str, str, frozenset[str] | None], frozenset[str]] = OrderedDict()
 _PATH_MEMO: OrderedDict[
@@ -296,7 +296,8 @@ class MarkdownSubject(MetadataSubject):
 def markdown_subject(page: ParsedPage) -> MarkdownSubject:
     """Normalize the page's selector inputs once, for scalar and stored-fact readers alike."""
     classes = page.frontmatter.get("classes") or []
-    identity = memory_refs.normalize_id(page.frontmatter.get(memory_refs.ID_FIELD))
+    held = memory_refs.read_identity(page.frontmatter)
+    identity = held.id
     return MarkdownSubject(
         path=page.rel_path,
         refs=(memory_refs.memory_ref(identity),) if identity is not None else (),
@@ -305,7 +306,7 @@ def markdown_subject(page: ParsedPage) -> MarkdownSubject:
         types=(page.page_type.lower(),) if page.page_type is not None else (),
         classes=tuple(str(value).lower() for value in classes) if isinstance(classes, list) else (),
         frontmatter_valid=page.frontmatter_valid,
-        identity_valid=memory_refs.ID_FIELD not in page.frontmatter or identity is not None,
+        identity_valid=not held.present or identity is not None,
     )
 
 

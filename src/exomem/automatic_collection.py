@@ -162,7 +162,7 @@ def _minimal_front(
     """The frontmatter of a minimal collection: the only structure an automatic create may declare."""
     return {
         "type": "collection",
-        "exomem_id": collection_id,
+        **dict((memory_refs.identity_entry(collection_id),)),
         "title": title,
         "semantic_profile": "records",
         "collection_version": collections.COLLECTION_VERSION,
@@ -182,7 +182,7 @@ def _minimal_front(
 #: The manifest keys, and the `item_schema` keys, that an automatic create may declare: read from the draft itself,
 #: so the allowlist and what `minimal_manifest` writes cannot drift apart.
 _DRAFT_SHAPE = _minimal_front("", "", "", (), {})
-_MANIFEST_KEYS = frozenset(_DRAFT_SHAPE)
+_MANIFEST_KEYS = frozenset(_DRAFT_SHAPE) | set(memory_refs.IDENTITY_KEYS)
 _ITEM_SCHEMA_KEYS = frozenset(_DRAFT_SHAPE["item_schema"])
 
 

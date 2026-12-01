@@ -68,7 +68,7 @@ class Coverage:
     ) -> Coverage:
         """The coverage of the live revision at `path`, whose Decided lines are `decided`, given the cited revisions `hits`."""
         held = {line for page in hits for line in decided_lines(page.body)}
-        memory_id = memory_refs.normalize_id(str(frontmatter.get("exomem_id") or ""))
+        memory_id = memory_refs.read_identity(frontmatter).id
         captured = frontmatter.get("captured")
         return cls(
             key=key,

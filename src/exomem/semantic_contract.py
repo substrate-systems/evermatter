@@ -48,7 +48,7 @@ from . import (
 from . import find as find_module
 from .cli_ops import OpError, relation_review_stable_id_remediation
 from .kbdir import managed_join, managed_split_parts
-from .memory_refs import ID_FIELD, normalize_id
+from .memory_refs import normalize_id, read_identity
 from .semantic_units import SemanticUnitDocument, SourceSpan
 from .structure_promotion import BREADTH_SLUG_SUFFIXES, BREADTH_TAGS
 from .vocabulary import instances
@@ -519,11 +519,7 @@ class StableIdentityCensus:
         """Derive stable UUID ownership from already-built page states."""
         entries: list[StableIdentityEntry] = []
         for state in states:
-            raw_identity = state.frontmatter.get(ID_FIELD)
-            identity: str | None = None
-            if raw_identity is not None:
-                identity = normalize_id(raw_identity)
-            entries.append(StableIdentityEntry(state.path, identity))
+            entries.append(StableIdentityEntry(state.path, read_identity(state.frontmatter).id))
         return cls(tuple(entries))
 
     def as_dict(self) -> dict[str, Any]:
@@ -1672,7 +1668,7 @@ def _parse_page_state(
     page_type_value = frontmatter.get("type")
     page_type = str(page_type_value) if page_type_value else None
     projects = _page_projects(frontmatter)
-    normalized_id = normalize_id(frontmatter.get(ID_FIELD))
+    normalized_id = read_identity(frontmatter).id
     registry = relation_registry or globals()["relation_registry"].core_registry()
     language = language_registry or semantic_language_registry.core_registry()
     from . import provenance
@@ -5101,8 +5097,7 @@ def _strict_page_identity(rel: str, source: str) -> str | None:
             error.code,
             f"could not safely inspect stable identity at {rel}",
         ) from error
-    raw_identity = frontmatter.get(ID_FIELD)
-    return None if raw_identity is None else normalize_id(raw_identity)
+    return read_identity(frontmatter).id
 
 
 def _build_identity_census(

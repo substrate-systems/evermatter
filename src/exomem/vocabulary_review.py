@@ -526,7 +526,7 @@ def context(
             "content_hash": page["content_hash"],
             "frontmatter": {
                 key: str(page["frontmatter"][key])[:256]
-                for key in ("type", "title", "exomem_id")
+                for key in ("type", "title", *memory_refs.IDENTITY_KEYS)
                 if key in page["frontmatter"]
             },
             "body": page["body"][:max_body_chars],

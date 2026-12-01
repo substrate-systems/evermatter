@@ -311,7 +311,7 @@ def record_page_write(
             state = corpus.pages.get(target)
             if state is None or not _is_entity(state.frontmatter):
                 continue
-            target_id = memory_refs.normalize_id(state.frontmatter.get(memory_refs.ID_FIELD))
+            target_id = memory_refs.read_identity(state.frontmatter).id
             if target_id is None:
                 continue
             subjects.append({

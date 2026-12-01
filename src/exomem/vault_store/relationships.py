@@ -565,7 +565,7 @@ def apply(
 
 def page_reference(frontmatter_json: str | None) -> str | None:
     fields = json.loads(frontmatter_json) if frontmatter_json else {}
-    identity = memory_refs.normalize_id(fields.get(memory_refs.ID_FIELD))
+    identity = memory_refs.read_identity(fields).id
     return memory_refs.memory_ref(identity) if identity is not None else None
 
 

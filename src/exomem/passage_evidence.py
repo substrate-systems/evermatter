@@ -477,7 +477,7 @@ def _verified_sources(
             _VERIFIED_SOURCES.forget(key)
             continue
         chunks = source_chunks(page, entries.get(path))
-        exomem_id = page.frontmatter.get("exomem_id")
+        exomem_id = memory_refs.read_identity(page.frontmatter).id
         identity = page.frontmatter.get("source_identity")
         identity_json = _identity_json(identity)
         source = sources[path] = _VerifiedSource(

@@ -998,9 +998,11 @@ _OTHER_MEMBERS = dreamer_store.EVIDENCE_CAP - 1
 
 def _member_entry(ctx: Context, rel_path: str, role: str, **extra: Any) -> dict[str, Any]:
     """One evidence entry: the page's ref and title through the parse cache."""
+    from . import memory_refs
+
     page = ctx.page(rel_path)
     frontmatter = page.frontmatter if page is not None else {}
-    exomem_id = frontmatter.get("exomem_id") if isinstance(frontmatter, dict) else None
+    exomem_id = memory_refs.read_identity(frontmatter).id
     return {
         "path": rel_path,
         "ref": _memory_or_path_ref(rel_path, exomem_id if isinstance(exomem_id, str) else None),
@@ -2651,7 +2653,7 @@ def _duplicate_page(ctx: Context, rel_path: str) -> tuple[Any, str] | None:
     from . import memory_refs
 
     page = ctx.page(rel_path)
-    identity = memory_refs.normalize_id(page.frontmatter.get(memory_refs.ID_FIELD)) if page is not None else None
+    identity = memory_refs.read_identity(page.frontmatter).id if page is not None else None
     return None if identity is None else (page, memory_refs.memory_ref(identity))
 
 

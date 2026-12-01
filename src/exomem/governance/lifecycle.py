@@ -223,12 +223,8 @@ def _memory_ref(raw: bytes, rel_path: str) -> str:
         except (UnicodeError, ValueError):
             frontmatter = {}
         if frontmatter:
-            candidate = frontmatter.get("exomem_id")
-            if isinstance(candidate, str):
-                try:
-                    return memory_refs.memory_ref(candidate)
-                except Exception:  # noqa: BLE001 - fallback is content identity
-                    pass
+            if (candidate := memory_refs.read_identity(frontmatter).id) is not None:
+                return memory_refs.memory_ref(candidate)
     return f"sha256:{hashlib.sha256(raw).hexdigest()}"
 
 

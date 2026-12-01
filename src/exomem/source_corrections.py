@@ -174,9 +174,9 @@ def _require_canonical_page(root: Path, path: str, source: str, *, scan: bool = 
     if path not in classified.canonical or classified.snapshots.get(path) != source.encode("utf-8"):
         raise SourceCorrectionUnavailable
     if scan:
-        identity = memory_refs.normalize_id(classified.parsed.get(path, {}).get(memory_refs.ID_FIELD))
+        identity = memory_refs.read_identity(classified.parsed.get(path, {})).id
         if identity is not None and sum(
-            memory_refs.normalize_id(classified.parsed.get(owner, {}).get(memory_refs.ID_FIELD)) == identity
+            memory_refs.read_identity(classified.parsed.get(owner, {})).id == identity
             for owner in classified.canonical
         ) != 1:
             raise SourceCorrectionUnavailable
@@ -186,7 +186,7 @@ def _canonical_reference_path(root: Path, reference: str) -> str:
     classified = source_capture.canonical_pages(root)
     identity = memory_refs.parse_memory_ref(reference)
     paths = [path for path in classified.canonical
-             if memory_refs.normalize_id(classified.parsed.get(path, {}).get(memory_refs.ID_FIELD)) == identity]
+             if memory_refs.read_identity(classified.parsed.get(path, {})).id == identity]
     if identity is None or len(paths) != 1:
         raise SourceCorrectionUnavailable
     return paths[0]
@@ -221,7 +221,7 @@ def _receipt(root: Path, reference: str) -> tuple[dict | None, vault.PathGuard]:
 
 def has_correction(root: Path, metadata: dict) -> bool:
     """Inspect only an already-admitted page's deterministic correction slot."""
-    identity = memory_refs.normalize_id(metadata.get(memory_refs.ID_FIELD))
+    identity = memory_refs.read_identity(metadata).id
     if identity is None:
         return False
     try:
@@ -388,7 +388,7 @@ def prepare_correction(root: Path, value: SourceCorrection) -> CorrectionPlan:
             raise SourceCorrectionUnavailable
         _require_canonical_page(root, path, text, scan=True)
         reference = memory_refs.ref_from_markdown(text)
-        if reference is None or metadata.get(memory_refs.ID_FIELD) != memory_refs.parse_memory_ref(reference):
+        if reference is None or memory_refs.read_identity(metadata).id != memory_refs.parse_memory_ref(reference):
             preview, apply = cli_ops.backfill_ids_route()
             raise ValueError(f"SOURCE_CORRECTION_ID_REQUIRED: preview {preview}, start it with {apply}, dry_run=false, the preview's plan_id and a why (the local CLI needs no plan_id), then read the Source again and retry")
         if vault.content_hash(text) != correction["expected_hash"]:

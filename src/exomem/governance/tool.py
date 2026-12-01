@@ -909,7 +909,7 @@ def _membership_manifest(
                 parsed = None
             if parsed is None:
                 continue
-            identity = memory_refs.normalize_id(parsed.frontmatter.get("exomem_id"))
+            identity = memory_refs.read_identity(parsed.frontmatter).id
             if identity in wanted_ids:
                 rows[parsed.rel_path] = _content_hash(candidate)
     for path, basis in field_bases.items():

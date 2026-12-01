@@ -1219,7 +1219,7 @@ def _find_adoption_receipt(
         if not isinstance(value, Mapping) or value.get("key_digest") != key_digest:
             continue
         receipt = _validate_receipt(value, page_path=page, vault_root=vault_root)
-        identity = memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD))
+        identity = memory_refs.read_identity(frontmatter).id
         source_ref = memory_refs.memory_ref(identity) if identity is not None else None
         matches.append(AdoptionReceiptSnapshot(receipt, page_guard, source_ref))
     if len(matches) > 1:

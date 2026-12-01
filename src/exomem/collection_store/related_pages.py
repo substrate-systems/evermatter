@@ -120,7 +120,7 @@ class RelatedPages:
 
     def _read(self, path: str) -> dict[str, str] | None:
         page = find_corpus.CACHE.get(self._root / path, self._root)
-        identity = memory_refs.normalize_id(page.frontmatter.get(memory_refs.ID_FIELD)) if page is not None else None
+        identity = memory_refs.read_identity(page.frontmatter).id if page is not None else None
         return None if identity is None else {"title": page.title, "ref": memory_refs.memory_ref(identity)}
 
 

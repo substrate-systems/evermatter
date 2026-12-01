@@ -3562,7 +3562,7 @@ def _refuse_withheld_page_seed(vault_root: Path, path: str) -> get_page_module.G
 
 def _snapshot_memory_ref(vault_root: Path, path: str, frontmatter: Mapping[str, Any]) -> str | None:
     """A canonical ref only when the index agrees with this exact snapshot."""
-    normalized = memory_refs_module.normalize_id(frontmatter.get("exomem_id"))
+    normalized = memory_refs_module.read_identity(frontmatter).id
     if normalized is None:
         return None
     expected = memory_refs_module.memory_ref(normalized)

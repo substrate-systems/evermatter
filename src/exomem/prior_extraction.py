@@ -163,7 +163,7 @@ def render(
     lines = [
         "---",
         *inherited,
-        f"exomem_id: {memory_refs.new_id()}",
+        ": ".join(memory_refs.identity_entry(memory_refs.new_id())),
         f"title: {yaml_scalar(title)}",
         f"captured: {date_iso}",
         f"status: {superseded}",

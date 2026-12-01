@@ -24,7 +24,7 @@ import yaml
 from . import access, activation, episode_capture, lifecycle_statuses, note_types
 from . import find as find_module
 from .kbdir import managed_root, managed_split_parts
-from .memory_refs import ID_FIELD, normalize_id
+from .memory_refs import IDENTITY_KEYS, normalize_id, read_identity
 from .vault import (
     _FM_PATTERN,
     PathGuardError,
@@ -418,13 +418,13 @@ def baseline_hash(raw: str, frontmatter: Mapping[str, Any] | None = None) -> str
     """
     match = _FM_PATTERN.match(raw)
     # The membership test only skips the parse for a page that has no id line to drop.
-    if match is not None and ID_FIELD in match.group(1):
+    if match is not None and any(key in match.group(1) for key in IDENTITY_KEYS):
         if frontmatter is None:
             frontmatter = parse_frontmatter(raw)[0]
         # A stamp writes a valid id; an empty or malformed value is the owner's, so it stays in
         # the hash, as the manifests that recorded such a page with its line included expect.
-        if normalize_id(frontmatter.get(ID_FIELD)) is not None:
-            block = episode_capture.rewrite_fields(match.group(1), {ID_FIELD: None})
+        if read_identity(frontmatter).id is not None:
+            block = episode_capture.rewrite_fields(match.group(1), dict.fromkeys(IDENTITY_KEYS))
             if block is not None:
                 raw = raw[: match.start(1)] + block + raw[match.end(1) :]
     return content_hash(raw)
@@ -501,7 +501,7 @@ def is_grandfathered(
             current_hash = baseline_hash(raw)
         if not id_supplied:
             frontmatter, _, _ = parse_frontmatter(raw)
-            normalized_id = normalize_id(frontmatter.get(ID_FIELD))
+            normalized_id = read_identity(frontmatter).id
 
     stable = stable_entry(loaded, normalized_id)
     if stable is not None:
@@ -699,7 +699,7 @@ def _eligible_candidates(vault_root: Path) -> list[ActivationCandidate]:
             ActivationCandidate(
                 rel_path=rel_path,
                 source_hash=baseline_hash(raw, frontmatter),
-                normalized_id=normalize_id(frontmatter.get(ID_FIELD)),
+                normalized_id=read_identity(frontmatter).id,
                 status=recorded_status(frontmatter.get("status")),
             )
         )

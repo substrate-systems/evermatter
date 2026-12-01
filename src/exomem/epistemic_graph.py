@@ -15026,7 +15026,7 @@ def _file_node(
             vault_root, page, selects=note_types.governed_endpoint, type_basis=type_basis
         ),
         activation_signal_version=activation._signal_version(page),
-        exomem_id=memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD)),
+        exomem_id=memory_refs.read_identity(frontmatter).id,
     )
 
 

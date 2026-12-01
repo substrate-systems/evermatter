@@ -343,7 +343,7 @@ def describe(
     which Sources belong in one note.
     """
     frontmatter: Mapping[str, Any] = page.frontmatter
-    identity = memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD))
+    identity = memory_refs.read_identity(frontmatter).id
     refs = (memory_refs.memory_ref(identity),) if identity is not None else ()
     out: dict[str, Any] = {
         "title": _clip(page.title, TITLE_CHARS),

@@ -617,7 +617,7 @@ def read(
             working_set_runtime.request_lookup_refresh(root, scan_start)
         canonical = current["path"]
         # The current read establishes the parent identity, never prior disclosure.
-        identity = memory_refs.normalize_id(current["frontmatter"].get(memory_refs.ID_FIELD))
+        identity = memory_refs.read_identity(current["frontmatter"]).id
         parent_ref = memory_refs.memory_ref(identity) if identity else context_refs.vault_ref(canonical)
         page, consumed, truncated = _scan(
             root, canonical, parent_ref, current["frontmatter"].get("episode"),

@@ -354,7 +354,7 @@ def _render_entity(
 ) -> str:
     lines = ["---"]
     lines.append("type: entity")
-    lines.append(f"exomem_id: {exomem_id}")
+    lines.append(": ".join(memory_refs.identity_entry(exomem_id)))
     lines.append(f"title: {yaml_scalar(name)}")
     lines.append(f"entity_type: {entity_type}")
     lines.append("status: active")
