@@ -165,9 +165,9 @@ VXLAN's 50 bytes.
    done
    ```
 
-Expected result: each run reports "Require flannel.1 and new pods at the
-configured MTU" as passed, and step 6 prints `1350` and `FLANNEL_MTU=1350` on
-every node. A pod that started before its node's run keeps the old MTU until it
+Expected result: each run reports "Require the flannel device and new pods at
+the configured MTU" as passed, and step 6 prints `1350` and `FLANNEL_MTU=1350`
+on every node. A pod that started before its node's run keeps the old MTU until it
 restarts, which matters only for traffic to a pod on another node. With the
 server as the only node, which is production until an agent token is
 selected, no pod traffic crosses nodes, so skip step 7.
