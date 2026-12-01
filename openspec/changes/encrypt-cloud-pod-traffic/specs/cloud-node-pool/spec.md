@@ -2,11 +2,7 @@
 
 ### Requirement: Pod traffic between nodes is encrypted
 
-The cluster SHALL carry all pod traffic between nodes through flannel's `wireguard-native` backend, so that every packet between two nodes is encrypted and authenticated by WireGuard, whatever the underlying private link. The cluster SHALL NOT accept flannel VXLAN between nodes, except after an operator rollback of the backend, which the security model SHALL then report. Flannel's WireGuard port SHALL differ from the port of any WireGuard private link on the same host. The pod MTU SHALL leave room for flannel's WireGuard overhead on the smallest link in use. K3s SHALL NOT be configured on a node where the WireGuard kernel module cannot load.
-
-The backend SHALL change only through a reviewed configuration change, run in an operator window, with a rehearsed rollback. While the cluster has one server and no agent, the switch SHALL happen before the first agent joins.
-
-Host-network traffic (the kubelet port, the API server and disk unlock) is outside this requirement. Descriptions SHALL say that it keeps its own TLS or Tang's protocol.
+The cluster SHALL carry all pod traffic between nodes through flannel's `wireguard-native` backend, so that WireGuard encrypts and authenticates every packet between nodes over any private link. The cluster SHALL NOT accept flannel VXLAN between nodes, except after an operator rollback, which the security model SHALL then report. Host-network traffic (kubelet, API server, disk unlock) is out of scope and keeps its own TLS or Tang's protocol.
 
 #### Scenario: A request crosses nodes
 
@@ -18,6 +14,10 @@ Host-network traffic (the kubelet port, the API server and disk unlock) is outsi
 - **WHEN** a VXLAN packet from another cluster node reaches a node on UDP 8472
 - **THEN** the node's firewall drops it
 
+### Requirement: Every node can carry flannel's WireGuard
+
+Flannel's WireGuard port SHALL differ from the port of any WireGuard private link on the same host. The pod MTU SHALL leave room for flannel's WireGuard overhead on the smallest link in use. K3s SHALL NOT be configured on a node where the WireGuard kernel module cannot load.
+
 #### Scenario: A host whose private link is WireGuard
 
 - **WHEN** a node joins over a WireGuard private link
@@ -27,6 +27,10 @@ Host-network traffic (the kubelet port, the API server and disk unlock) is outsi
 
 - **WHEN** the platform run reaches a node whose kernel cannot load the WireGuard module
 - **THEN** the run stops before it configures K3s on that node, and names the missing module
+
+### Requirement: The pod network backend changes only in a rehearsed window
+
+The backend SHALL change only through a reviewed configuration change, run in an operator window, with a rehearsed rollback. While the cluster has one server and no agent, the switch SHALL happen before the first agent joins.
 
 #### Scenario: Rollback
 

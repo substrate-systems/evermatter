@@ -46,7 +46,7 @@ COMPILED_DESTINATIONS = {
 }
 EXPECTED_NORMATIVE_IDENTITY = (
     12,
-    "sha256:de9bfeb8a2de231246fb6a793df874d113cf29ddd2ed7bbb2e6c123510bf46e9",
+    "sha256:64a50d0c7e553902cc2175ca2220406ec463b79090ab3f2e075b06d8ac2508f6",
 )
 PORTABLE_CORE_KEYS = [
     "action",
@@ -108,7 +108,7 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             "Parse valid compact observations anywhere outside fenced code blocks."
         ),
         "canonical_authoring": (
-            "Exomem writers use `-` under the canonical `## Observations` section."
+            "Evermatter writers use `-` under the canonical `## Observations` section."
         ),
         "parser_bullet_markers": ["-", "*", "+"],
         "canonical_bullet_marker": "-",
@@ -180,8 +180,9 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             "reserved or punctuation-bearing bracket labels outside category grammar",
         ],
         "relation_rule": (
-            "Compact units do not carry typed unit relations; use a canonical note-level "
-            "relation or the rich form."
+            "Compact units do not carry typed unit relations; a provenance link, such as "
+            "the Source it came from, is recorded on the page instead, and any "
+            "other relation uses a canonical note-level relation or the rich form."
         ),
     }
     rich = dict(contract["rich"])
@@ -227,7 +228,9 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             "N or shallower; deeper headings remain in its body."
         ),
         "relation_rule": (
-            "Typed unit relations require the rich form. A `#anchor` target addresses a unit."
+            "Typed unit relations require the rich form. A `#anchor` target addresses a unit. "
+            "Entity pages admit the same unit writers as compiled pages, and a same-page "
+            "`supersedes: [[#anchor]]` edge records a claim-level supersession."
         ),
     }
     assert contract["semantic_roles"] == {
@@ -439,7 +442,7 @@ def test_concise_and_expanded_renderers_are_byte_stable_and_complete() -> None:
         "`empty_rich_unit`",
         "`create_note`",
         "`supersede_note`",
-        "`add_observation/edit_note`",
+        "`add_observation/edit_note/manage_memory`",
         "Tier 2",
         "independent obligations",
     ):

@@ -6,7 +6,7 @@ Subcommands:
 - `setup --remote` — guided remote-connector onboarding (tunnel → .env + GitHub OAuth
   → `doctor --profile remote --probe` gate → connector URL) for claude.ai / iOS access
 - `init` — bootstrap a fresh Knowledge Base into a vault
-- `install-skill` — install the Exomem skill into Claude Code
+- `install-skill` — install the Evermatter skill into Claude Code
 - `personalize` — scan a vault and generate a starter `_access.yaml` (readonly/excluded siblings)
 - `install-hook` — wire the KB capture + retrieval hooks into Claude Code or Codex
 - `demo` — the packaged 30-second proof: doctor → find → get → audit against a
@@ -15,18 +15,20 @@ Subcommands:
 - `tui` — launch the interactive terminal UI over the same product commands
   (requires the optional `tui` extra; needs an interactive terminal)
 - `doctor` — read-only local install/setup preflight
-- `auth sessions|revoke` — operator-only durable MCP session administration
+- `auth sessions|revoke` — durable MCP session administration
 - `governance-schema status|plan-migration|stage-migration|commit-migration|restore-migration-backup|downmigrate` — offline schema control
-- `cell-init` — idempotent Exomem Cloud cell init-container entrypoint: vault
+- `cell-init` — idempotent Evermatter Cloud cell init-container entrypoint: vault
   init when absent, then offline state migration; no governance schema
   migration, no custody environment
-- `cell-export` — Exomem Cloud owner export Job: the canonical ZIP of a held
+- `cell-export` — Evermatter Cloud owner export Job: the canonical ZIP of a held
   cell, uploaded to controller-presigned parts; reports sizes and digests only
-- `cell-media-census` — Exomem Cloud backup Job: the cell's last census of its
+- `cell-media-census` — Evermatter Cloud backup Job: the cell's last census of its
   evicted originals from its drain record, or `unknown unknown` when it cannot say
-- `cell-media-manifest` — Exomem Cloud backup Job: the media manifest that each
+- `cell-media-storage` — Evermatter Cloud backup Job: the cell's last reading of its
+  vault and media storage figures from its storage record, or nothing when it cannot say
+- `cell-media-manifest` — Evermatter Cloud backup Job: the media manifest that each
   snapshot carries, or an unknown manifest when the census cannot say
-- `cell-media-collect` — Exomem Cloud backup Job: condemn the released media
+- `cell-media-collect` — Evermatter Cloud backup Job: condemn the released media
   names that no retained snapshot's manifest reaches
 - `status` — resource posture/residency diagnostics without loading models
 - `warm` — pre-download/load the search models (bge, reranker, CLIP) so the first
@@ -54,7 +56,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from . import semantic_authoring
+from . import env_compat, semantic_authoring
 from .kbdir import managed_join, managed_root_rel
 
 
@@ -109,13 +111,22 @@ def _is_cli_only_invocation(raw: list[str]) -> bool:
 # runtime: each bounds itself in seconds on one CPU.
 # nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
 _LEAN_COMMANDS: frozenset[str] = frozenset(
-    {"cell-media-census", "cell-media-manifest", "cell-media-collect"}
+    {"cell-media-census", "cell-media-storage", "cell-media-manifest", "cell-media-collect"}
 )
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except env_compat.SettingsConflict as conflict:
+        print(f"evermatter: not run. {conflict}", file=sys.stderr)
+        return 2
+
+
+def _main(argv: list[str] | None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw[:1] and raw[0] in _LEAN_COMMANDS:
+        env_compat.refuse_process_conflicts()
         return _run_command(raw[0], raw[1:])
     from .runtime_resources import bootstrap, preload_local_dotenv_policy
 
@@ -123,9 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     bootstrap()
     # Named commands and identification/help keep their completion wait. A
     # serving route skips it only when its managed lifecycle already joined.
-    serving = (not raw or raw[0].startswith("-")) and not any(
-        item in {"--version", "--help", "-h"} for item in raw
-    )
+    serving = (not raw or raw[0].startswith("-")) and not env_compat.asks_only_to_identify(raw)
     try:
         return _run_cli(argv)
     finally:
@@ -138,8 +147,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         if not drained:
             print(
-                "exomem: a graph rebuild did not finish before exit; the change is "
-                "committed and `exomem reconcile` will bring the graph up to date",
+                "evermatter: a graph rebuild did not finish before exit; the change is "
+                "committed and `evermatter reconcile` will bring the graph up to date",
                 file=sys.stderr,
             )
 
@@ -153,6 +162,8 @@ def _run_cli(argv: list[str] | None = None) -> int:
         from .install_info import print_version
 
         return print_version(as_json="--json" in raw)
+    if not env_compat.asks_only_to_identify(raw):  # help acts on no setting
+        env_compat.refuse_process_conflicts()
     if raw and raw[0] == "find":
         # `find` was the original friendly retrieval command.  Keep existing
         # scripts useful while the current product language calls it `ask`.
@@ -195,8 +206,8 @@ def _unsupported_platform_refusal(raw: list[str]) -> str | None:
         return None
     command = raw[0] if raw else "exomem"
     return (
-        f"exomem: {command} cannot run here. {support.reason}. "
-        "Run `exomem doctor` for the full report."
+        f"evermatter: {command} cannot run here. {support.reason}. "
+        "Run `evermatter doctor` for the full report."
     )
 
 
@@ -237,6 +248,7 @@ class _DotenvConflict(Exception):
 def _dotenv_conflict_message(command: str, conflict: _DotenvConflict) -> str:
     return (
         f"{command}: not run. The working-directory .env sets {', '.join(conflict.keys)} "
+        f"(under that name or an alias: {', '.join(p + '*' for p in env_compat.ALIAS_PREFIXES)}) "
         "to a different value than this process's environment, so it is unclear which "
         "deployment to act on. Unset those variables, remove them from the .env, or run "
         "from a directory without that .env."
@@ -255,11 +267,17 @@ def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> None:
 
     The `.env` still wins over exported values. A command that writes
     credentials or sessions passes `refuse_conflicts`: when the `.env` would
-    replace an exported value with a different one, it stops instead of
-    acting on a store the operator did not name. Other commands warn.
+    replace an exported value with a different one, or either source sets an
+    `EVERMATTER_X` and `EXOMEM_X` to different values, it stops instead of
+    acting on a store the operator did not name. Other commands warn, except
+    that a placement setting in conflict always stops the command. The
+    comparison uses the `.env`'s names renamed to `EXOMEM_*`, so an
+    `EVERMATTER_X` line conflicts with an exported `EXOMEM_X`.
     """
     from . import cloud_cell
 
+    if refuse_conflicts:
+        env_compat.refuse_process_conflicts(every_setting=True)
     if cloud_cell.cloud_mode_enabled():
         return
     from .dotenv_guard import working_directory_dotenv
@@ -267,13 +285,13 @@ def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> None:
     dotenv_path = working_directory_dotenv()
     if dotenv_path is None:
         return
-    from dotenv import dotenv_values, load_dotenv
-
+    settings, conflicts = env_compat.dotenv_settings(dotenv_path)
+    env_compat.settle_conflicts(
+        conflicts, source="the working-directory .env", refuse_all=refuse_conflicts
+    )
     # Names only: the values may be secrets.
     replaced = sorted(
-        key
-        for key, value in dotenv_values(dotenv_path).items()
-        if value is not None and key in os.environ and os.environ[key] != value
+        key for key, value in settings.items() if key in os.environ and os.environ[key] != value
     )
     if replaced and refuse_conflicts:
         raise _DotenvConflict(replaced)
@@ -282,7 +300,7 @@ def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> None:
             f"warning: the working-directory .env replaces exported {', '.join(replaced)}",
             file=sys.stderr,
         )
-    load_dotenv(dotenv_path=dotenv_path, override=True)
+    env_compat.apply_settings(settings, override=True)
 
 
 def _build_auth_session_authority():
@@ -449,8 +467,8 @@ def _issue_local_main(args: argparse.Namespace) -> int:
 
 def _auth_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem auth",
-        description="Inspect and revoke durable MCP sessions (operator-only).",
+        prog="evermatter auth",
+        description="Inspect and revoke durable MCP sessions.",
     )
     subcommands = parser.add_subparsers(dest="command", required=True)
     sessions = subcommands.add_parser("sessions", help="list non-secret session metadata")
@@ -585,7 +603,7 @@ def _attach_main(argv: list[str], *, transport=None) -> int:
     import mimetypes
 
     parser = argparse.ArgumentParser(
-        prog="exomem attach",
+        prog="evermatter attach",
         description=(
             "Upload a file to the managed service's local listener with a local "
             "client token, or use --handoff-file from an MCP session, and print the returned handle."
@@ -600,6 +618,11 @@ def _attach_main(argv: list[str], *, transport=None) -> int:
         "--raw-protection",
         action="store_true",
         help="with --scope/--category: keep the original owner-only until a whole-artifact release",
+    )
+    parser.add_argument(
+        "--diarize",
+        action=argparse.BooleanOptionalAction,
+        help="with --scope/--category: request or skip speaker labels for this recording",
     )
     parser.add_argument(
         "--archive",
@@ -633,9 +656,9 @@ def _attach_main(argv: list[str], *, transport=None) -> int:
     )
     args = parser.parse_args(argv)
     if args.handoff_file:
-        if (args.scope or args.category or args.description or args.raw_protection
+        if (args.scope or args.category or args.description or args.raw_protection or args.diarize is not None
                 or args.archive or args.resumable or args.token_file or args.port):
-            parser.error("--handoff-file accepts only a held file, --root, --filename and its bound --lane")
+            parser.error("--handoff-file accepts a file, --root, --filename and its bound --lane")
         return _attach_handoff(args, transport=transport)
     if args.root:
         parser.error("--root requires --handoff-file")
@@ -660,6 +683,8 @@ def _attach_main(argv: list[str], *, transport=None) -> int:
         parser.error("--lane applies only without --scope/--category; a direct preserve is Evidence")
     if hold and args.raw_protection:
         parser.error("--raw-protection needs --scope/--category; a held file takes it when redeemed")
+    if hold and args.diarize is not None:
+        parser.error("--diarize and --no-diarize need --scope/--category; a held file takes the choice when redeemed")
     if hold and (args.archive or args.resumable):
         parser.error("--archive and --resumable need --scope/--category")
     fields = {
@@ -676,6 +701,8 @@ def _attach_main(argv: list[str], *, transport=None) -> int:
         }.items()
         if value
     }
+    if args.diarize is not None:
+        fields["diarize"] = "true" if args.diarize else "false"
 
     import httpx
 
@@ -741,7 +768,7 @@ def _attach_handoff(args, *, transport=None) -> int:
 
     import httpx
 
-    from . import held_fs, held_uploads, upload_handoff, upload_tokens
+    from . import held_fs, held_uploads, upload_handoff, upload_sessions, upload_tokens
     from .source_capture import validate_sha256
 
     try:
@@ -758,16 +785,33 @@ def _attach_handoff(args, *, transport=None) -> int:
         if not isinstance(descriptor, dict) or not fields <= set(descriptor):
             raise ValueError("expected an upload handoff descriptor")
         token = descriptor["token"]
+        resumable = upload_handoff.parse_ticket(token, resumable=True) is not None
+        expected_hold = not resumable
         if (upload_handoff.parse_handoff_token(token) is None
-                or descriptor["hold"] is not True or descriptor["committed"] is not False
+                or descriptor["hold"] is not expected_hold or descriptor["committed"] is not False
                 or descriptor["handoff_status"] != "handoff_prepared"
                 or descriptor["lane"] not in upload_tokens.UPLOAD_LANES
                 or type(descriptor["ttl_seconds"]) is not int
                 or not 0 < descriptor["ttl_seconds"] <= upload_tokens.DEFAULT_TTL
                 or type(descriptor["max_bytes"]) is not int
-                or not 0 < descriptor["max_bytes"] <= upload_handoff.MAX_BYTES):
+                or descriptor["max_bytes"] <= 0
+                or (not resumable and descriptor["max_bytes"] > upload_handoff.MAX_BYTES)):
             raise ValueError("invalid upload handoff descriptor")
         endpoint = upload_handoff.upload_endpoint(descriptor["upload_url"])
+        base = endpoint.removesuffix("/upload")
+        if resumable:
+            transfer = descriptor["resumable"]
+            size = descriptor["size_bytes"]
+            if (descriptor["lane"] != "source" or type(size) is not int or size != descriptor["max_bytes"]
+                    or transfer["create_url"] != base + upload_sessions.SESSIONS_PATH
+                    or transfer["protocol"] != f"tus {upload_sessions.TUS_VERSION}"
+                    or transfer["resend_header"] != upload_sessions.SECRET_HEADER
+                    or not isinstance(transfer["metadata"], list)
+                    or sorted(transfer["metadata"]) != sorted(upload_sessions.required_metadata("source"))
+                    or type(transfer["max_part_bytes"]) is not int
+                    or not 0 < transfer["max_part_bytes"] <= upload_sessions.MAX_PATCH_BYTES
+                    or type(transfer["max_bytes"]) is not int or size > transfer["max_bytes"]):
+                raise ValueError("invalid resumable Source descriptor")
         expected = validate_sha256(descriptor["expected_sha256"])
         if args.lane is not None and args.lane != descriptor["lane"]:
             raise ValueError("--lane must match the handoff")
@@ -778,10 +822,32 @@ def _attach_handoff(args, *, transport=None) -> int:
         root = root.absolute()
         source = source if source.is_absolute() else root / source
         relative = source.relative_to(root)
+        name = args.filename or relative.name
         with held_fs.acquire(root).require() as filesystem:
             with filesystem.parent(relative.parent.as_posix()).require() as parent:
                 with filesystem.file(parent, relative.name).require() as handle:
                     version = handle.version()
+                    if resumable:
+                        if version.size != size or not isinstance(handle.descriptor, int):
+                            raise ValueError("file does not match the declared size")
+                        with os.fdopen(os.dup(handle.descriptor), "rb") as stream:
+                            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                            if digest != expected or handle.version() != version:
+                                raise ValueError("file does not match the declared SHA-256")
+                            try:
+                                with httpx.Client(
+                                    transport=transport, trust_env=False, follow_redirects=False,
+                                    timeout=httpx.Timeout(30.0, read=300.0, write=300.0),
+                                ) as client:
+                                    return _send_upload_session(
+                                        client, base, token, stream, name, {}, digest, size,
+                                        max_part_bytes=transfer["max_part_bytes"], delegated=True,
+                                        current=lambda: handle.version() == version,
+                                    )
+                            except httpx.HTTPError:
+                                print("attach: upload acknowledgement unavailable; use the same handoff to resume",
+                                      file=sys.stderr)
+                                return 1
                     data = filesystem.read(handle, max_bytes=descriptor["max_bytes"]).require()
                     if version != handle.version():
                         raise ValueError("file changed while reading")
@@ -792,7 +858,6 @@ def _attach_handoff(args, *, transport=None) -> int:
         print("attach: invalid handoff or file; use a regular file within --root with the expected SHA-256", file=sys.stderr)
         return 2
 
-    name = args.filename or relative.name
     try:
         with httpx.Client(
             transport=transport, trust_env=False, follow_redirects=False,
@@ -812,70 +877,132 @@ def _attach_handoff(args, *, transport=None) -> int:
         payload = None
     if response.status_code not in (200, 201) or not isinstance(payload, dict):
         return _attach_refused(response, payload)
-    if (payload.get("state") != "held" or payload.get("lane") != descriptor["lane"]
+    # A ticket that names its destination saves on arrival and returns the stored receipt instead of a held handle.
+    saved = isinstance(descriptor.get("saves_to"), dict)
+    if saved and payload.get("state") == "held" and isinstance(payload.get("save"), dict):
+        # The bytes arrived but the save was refused: the held handle stays redeemable, so hand it over.
+        print(json.dumps(payload, ensure_ascii=False))
+        print(f"attach: the file is held but not saved ({payload['save'].get('code')}); "
+              "pass the printed `file` to save_evidence within the hour", file=sys.stderr)
+        return 1
+    if (payload.get("lane") != descriptor["lane"]
             or payload.get("hash_algorithm") != "sha256" or payload.get("hash") != digest
             or type(payload.get("size")) is not int or payload["size"] != len(data)
-            or not isinstance(payload.get("file"), dict)
-            or not held_uploads.is_held_reference(payload["file"].get("download_url"))):
+            or (saved and (payload.get("state") not in ("stored", "already_stored")
+                           or not isinstance(payload.get("stored_path"), str)))
+            or (not saved and (payload.get("state") != "held"
+                               or not isinstance(payload.get("file"), dict)
+                               or not held_uploads.is_held_reference(payload["file"].get("download_url"))))):
         print("attach: the upload receipt does not match the file bytes", file=sys.stderr)
         return 1
     print(json.dumps(payload, ensure_ascii=False))
     return 0
 
 
-def _attach_refused(response, payload: object) -> int:
+def _attach_refused(response, payload: object, *, retained_source: bool = False) -> int:
+    if retained_source and response.status_code in (404, 410):
+        print("attach: the session is unavailable and the Source outcome is unknown. "
+              "Check Source custody before starting another upload", file=sys.stderr)
+        return 1
     code = payload.get("code") or payload.get("error") if isinstance(payload, dict) else None
+    next_step = ". Request a new handoff before trying again" if (
+        isinstance(payload, dict) and payload.get("handoff_spent") is True
+    ) else ""
     print(
-        f"attach: upload refused (HTTP {response.status_code}{f', {code}' if code else ''})",
+        f"attach: upload refused (HTTP {response.status_code}{f', {code}' if code else ''}){next_step}",
         file=sys.stderr,
     )
     return 1
 
 
-def _attach_resumable(client, base: str, token: str, source: Path, name: str, fields: dict) -> int:
-    """Send `source` through an upload session, continuing one an earlier run left open.
+def _matches_source_receipt(receipt: object, sha256: str, size: int) -> bool:
+    from pathlib import PurePosixPath
 
-    The session's URL and secret are kept in a 0600 file under the user's state
-    directory, keyed by the file's SHA-256 and its destination, until the
-    service reports the session settled.
-    """
+    from .memory_refs import canonical_memory_ref
+
+    if (not isinstance(receipt, dict) or receipt.get("hash_algorithm") != "sha256"
+            or receipt.get("hash") != sha256 or type(receipt.get("size")) is not int or receipt["size"] != size):
+        return False
+    try:
+        canonical_memory_ref(receipt.get("ref"))
+        page, artifact = receipt.get("path"), receipt.get("artifact_path")
+        if not isinstance(page, str) or not isinstance(artifact, str) or page == artifact:
+            return False
+        paths = (PurePosixPath(page), PurePosixPath(artifact))
+        if any(path.is_absolute() or len(path.parts) < 2 or ".." in path.parts or "\\" in path.as_posix()
+               for path in paths):
+            return False
+        return paths[0].parent == paths[1].parent and paths[0].suffix == ".md"
+    except ValueError:
+        return False
+
+
+def _attach_resumable(client, base: str, token: str, source: Path, name: str, fields: dict) -> int:
+    """Send an ordinary local upload through the same session client."""
+    import hashlib
+
+    with source.open("rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
+        return _send_upload_session(client, base, token, handle, name, fields, sha256, size)
+
+
+def _send_upload_session(
+    client, base: str, token: str, handle, name: str, fields: dict, sha256: str, size: int,
+    *, max_part_bytes: int | None = None, delegated: bool = False, current=None,
+) -> int:
+    """Send a file in bounded parts. The saved session can reconcile the last acknowledged offset."""
     import base64
     import hashlib
 
     import httpx
 
-    from . import upload_sessions
+    from . import private_state, upload_sessions
     from .state_paths import state_store_root
 
-    # Half the bytes one part may carry, so a part never meets the service's cap.
-    part_bytes = upload_sessions.MAX_PATCH_BYTES // 2
+    part_bytes = max(1, (max_part_bytes or upload_sessions.MAX_PATCH_BYTES) // 2)
 
-    digest = hashlib.sha256()
-    with source.open("rb") as handle:
-        while chunk := handle.read(1024 * 1024):
-            digest.update(chunk)
-    sha256 = digest.hexdigest()
-    size = source.stat().st_size
     # nosemgrep: ep-word-set -- the session metadata keys that `/upload/sessions` defines.
     destination = {key: fields[key] for key in ("scope", "category", "description",
-                                                "raw_protection", "archive") if key in fields}
+                                                "raw_protection", "archive", "diarize") if key in fields}
     key = hashlib.sha256(json.dumps(
-        {"sha256": sha256, "target": base, "filename": name, **destination}, sort_keys=True
+        {"sha256": sha256, "target": base, "filename": name, **destination,
+         **({"handoff": hashlib.sha256(token.encode()).hexdigest()} if delegated else {})}, sort_keys=True
     ).encode()).hexdigest()
     records = state_store_root() / "attach-sessions"
     record_path = records / f"{key}.json"
-    tus = {"Authorization": f"Bearer {token}", "Tus-Resumable": "1.0.0"}
+    tus = {"Tus-Resumable": upload_sessions.TUS_VERSION}
+    authorize = {"Authorization": f"Bearer {token}"}
+    if not delegated:
+        tus.update(authorize)
+    prefix = upload_sessions.SESSIONS_PATH + "/"
+
+    def checked_location(path: str, secret: str) -> str:
+        session_id = path.removeprefix(prefix)
+        if (not path.startswith(prefix) or not upload_sessions.valid_session_id(session_id)
+                or upload_sessions.delegated_source(session_id) != delegated
+                or not upload_sessions.valid_session_secret(secret)):
+            raise ValueError("the service returned an invalid upload session")
+        return base + path
 
     session = None
     offset = 0
     try:
         session = json.loads(record_path.read_text(encoding="utf-8"))
-        url, secret = str(session["url"]), str(session["secret"])
+        saved_url, secret = str(session["url"]), str(session["secret"])
+        if not saved_url.startswith(base + prefix):
+            raise ValueError("the saved upload belongs to another endpoint")
+        url = checked_location(saved_url.removeprefix(base), secret)
     except (OSError, ValueError, KeyError, TypeError):
         session = None
     if session is not None:
         held = client.head(url, headers={**tus, "Exomem-Upload-Secret": secret})
-        if held.status_code in (404, 410):
+        if delegated and held.status_code == 410:
+            # HEAD also returns 410 for a retained failed record. GET can still give its exact failure.
+            offset = size
+        elif held.status_code in (404, 410):
+            if delegated:
+                return _attach_refused(held, None, retained_source=True)
             record_path.unlink(missing_ok=True)
             session = None
         elif held.status_code != 200:
@@ -887,108 +1014,140 @@ def _attach_resumable(client, base: str, token: str, source: Path, name: str, fi
                 return 1
     if session is None:
         metadata = {"filename": name, "sha256": sha256, **destination}
-        created = client.post(
-            f"{base}/upload/sessions",
-            headers={
-                **tus,
-                "Upload-Length": str(size),
-                "Upload-Metadata": ",".join(
-                    f"{field} {base64.b64encode(str(value).encode()).decode()}"
-                    for field, value in metadata.items()
-                ),
-            },
-        )
+        try:
+            created = client.post(
+                base + upload_sessions.SESSIONS_PATH,
+                headers={
+                    **tus, **authorize,
+                    "Upload-Length": str(size),
+                    "Upload-Metadata": ",".join(
+                        f"{field} {base64.b64encode(str(value).encode()).decode()}"
+                        for field, value in metadata.items()
+                    ),
+                },
+            )
+        except httpx.HTTPError:
+            if not delegated:
+                raise
+            print("attach: no session creation acknowledgement; request a new handoff", file=sys.stderr)
+            return 1
         if created.status_code != 201:
             try:
                 payload = created.json()
             except ValueError:
                 payload = None
             return _attach_refused(created, payload)
-        url, secret = base + created.headers["location"], created.headers["exomem-upload-secret"]
+        secret = created.headers.get(upload_sessions.SECRET_HEADER, "")
+        try:
+            url = checked_location(created.headers.get("location", ""), secret)
+        except ValueError:
+            print("attach: the service returned an invalid upload session"
+                  + (". Request a new handoff before trying again" if delegated else ""), file=sys.stderr)
+            return 1
         records.mkdir(mode=0o700, parents=True, exist_ok=True)
-        descriptor = os.open(record_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as sink:
-            json.dump({"url": url, "secret": secret}, sink)
-    headers = {**tus, "Exomem-Upload-Secret": secret}
+        private_state.write_record(records, key, {"url": url, "secret": secret}, temp_suffix=".tmp", durable=True)
+        private_state.sync_directory(records)
+    headers = {**tus, upload_sessions.SECRET_HEADER: secret}
     stalls = 0
-    with source.open("rb") as handle:
-        while offset < size:
-            handle.seek(offset)
-            chunk = handle.read(part_bytes)
-            try:
-                sent = client.patch(
-                    url,
-                    headers={
-                        **headers,
-                        "Upload-Offset": str(offset),
-                        "Content-Type": "application/offset+octet-stream",
-                    },
-                    content=chunk,
-                )
-            except httpx.HTTPError:
-                sent = None
-            if sent is not None and sent.status_code == 204:
-                advanced = upload_sessions.header_count(sent.headers.get("upload-offset", ""))
-                if advanced is None or not offset < advanced <= offset + len(chunk):
-                    print("attach: the service returned an invalid upload offset; run the same command again to reconcile",
-                          file=sys.stderr)
-                    return 1
-                offset, stalls = advanced, 0
-                continue
-            # HTTP timeout/conflict/size refusals and server errors can follow accepted bytes.
-            if sent is not None and not (sent.status_code in (408, 409, 413) or 500 <= sent.status_code < 600):
-                return _attach_refused(sent, None)
-            held = client.head(url, headers=headers)
-            if held.status_code != 200:
-                return _attach_refused(held, None)
-            advanced = upload_sessions.header_count(held.headers.get("upload-offset", ""))
-            if advanced is None or not offset <= advanced <= offset + len(chunk):
-                print("attach: the service returned an invalid upload offset; retained session is unchanged", file=sys.stderr)
+    while offset < size:
+        handle.seek(offset)
+        chunk = handle.read(min(part_bytes, size - offset))
+        if not chunk or current is not None and not current():
+            print("attach: the file changed during upload", file=sys.stderr)
+            return 1
+        try:
+            sent = client.patch(
+                url,
+                headers={
+                    **headers,
+                    "Upload-Offset": str(offset),
+                    "Content-Type": "application/offset+octet-stream",
+                },
+                content=chunk,
+            )
+        except httpx.HTTPError:
+            sent = None
+        if sent is not None and sent.status_code == 204:
+            advanced = upload_sessions.header_count(sent.headers.get("upload-offset", ""))
+            if advanced is None or not offset < advanced <= offset + len(chunk):
+                print("attach: the service returned an invalid upload offset; run the same command again to reconcile",
+                      file=sys.stderr)
                 return 1
-            stalls = stalls + 1 if advanced == offset else 0
-            if stalls >= 3:
-                print("attach: the upload made no progress; run the same command again to resume", file=sys.stderr)
-                return 1
-            offset = advanced
-            # Smaller requests reduce repeated timeout exposure without discarding accepted bytes.
-            part_bytes = max(1, part_bytes // 2)
-    while True:
+            offset, stalls = advanced, 0
+            continue
+        # HTTP timeout/conflict/size refusals and server errors can follow accepted bytes.
+        if sent is not None and not (sent.status_code in (408, 409, 413) or 500 <= sent.status_code < 600):
+            return _attach_refused(sent, None, retained_source=delegated)
+        held = client.head(url, headers=headers)
+        if delegated and held.status_code == 410:
+            offset = size
+            break
+        if held.status_code != 200:
+            return _attach_refused(held, None, retained_source=delegated)
+        advanced = upload_sessions.header_count(held.headers.get("upload-offset", ""))
+        if advanced is None or not offset <= advanced <= offset + len(chunk):
+            print("attach: the service returned an invalid upload offset; retained session is unchanged", file=sys.stderr)
+            return 1
+        stalls = stalls + 1 if advanced == offset else 0
+        if stalls >= 3:
+            print("attach: the upload made no progress; run the same command again to resume", file=sys.stderr)
+            return 1
+        offset = advanced
+        # Smaller requests reduce repeated timeout exposure without discarding accepted bytes.
+        part_bytes = max(1, part_bytes // 2)
+    deadline = time.monotonic() + 120
+    while not delegated or time.monotonic() < deadline:
         state = client.get(url, headers=headers)
         try:
             payload = state.json()
         except ValueError:
             payload = None
         if state.status_code != 200 or not isinstance(payload, dict):
-            return _attach_refused(state, payload)
+            return _attach_refused(state, payload, retained_source=delegated)
         if payload.get("state") == upload_sessions.COMMITTED:
-            record_path.unlink(missing_ok=True)
-            print(json.dumps(payload.get("receipt"), ensure_ascii=False))
+            receipt = payload.get("receipt")
+            if delegated and not _matches_source_receipt(receipt, sha256, size):
+                print("attach: the Source receipt does not match the file bytes", file=sys.stderr)
+                return 1
+            if not delegated:
+                record_path.unlink(missing_ok=True)
+            # The same command can recover a delegated receipt if stdout closes after commit.
+            print(json.dumps(receipt, ensure_ascii=False))
             return 0
         if payload.get("state") == upload_sessions.FAILED:
             record_path.unlink(missing_ok=True)
             print(f"attach: the upload failed ({payload.get('code')})", file=sys.stderr)
             return 1
         if payload.get("state") == upload_sessions.RETRYABLE:
+            if delegated and payload.get("code") == upload_sessions.SOURCE_RECEIPT_PENDING:
+                time.sleep(0.25)
+                continue
+            if payload.get("code") == "SOURCE_OUTCOME_UNKNOWN":
+                print("attach: the Source outcome is unknown. Run the same command again to check its receipt",
+                      file=sys.stderr)
+                return 1
             # The service holds every byte; the session record stays so the next run retries the commit.
             print(f"attach: the upload is held but not preserved yet ({payload.get('code')}); "
                   "run the same command again to retry", file=sys.stderr)
             return 1
         time.sleep(0.25)
+    print("attach: Source publication is pending; run the same command again to check its receipt", file=sys.stderr)
+    return 1
 
 
 def _serve_main(argv: list[str]) -> int:
     # Static protocol examples keep help independent of optional product imports.
     parser = argparse.ArgumentParser(
-        prog="exomem",
+        prog="evermatter",
         description="Serve the MCP server by default, or run product commands directly.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Discover the operating contract and available product commands:\n"
-            "  exomem bootstrap --profile compact --json\n\n"
+            "  evermatter bootstrap --profile compact --json\n\n"
             "Inspect the bootstrap arguments:\n"
-            "  exomem bootstrap --help\n\n"
+            "  evermatter bootstrap --help\n\n"
             "Inspect any product command's arguments:\n"
-            "  exomem <command> --help"
+            "  evermatter <command> --help"
         ),
     )
     parser.add_argument(
@@ -1018,7 +1177,7 @@ def _serve_main(argv: list[str]) -> int:
     except KeyboardInterrupt:
         return 130
     except Exception as e:  # noqa: BLE001 — top-level CLI guard: report and exit non-zero
-        print(f"exomem failed: {e}", file=sys.stderr)
+        print(f"evermatter failed: {e}", file=sys.stderr)
         return 1
     return 0
 
@@ -1029,13 +1188,13 @@ def _studio_main(argv: list[str]) -> int:
     from urllib.parse import urlsplit, urlunsplit
 
     parser = argparse.ArgumentParser(
-        prog="exomem studio",
+        prog="evermatter studio",
         description="Show the packaged Epistemic Review Studio entry URL.",
     )
     parser.add_argument(
         "--url",
         default=os.environ.get("EXOMEM_BASE_URL", "http://127.0.0.1:8765"),
-        help="Exomem service base URL (default: $EXOMEM_BASE_URL or http://127.0.0.1:8765)",
+        help="Evermatter service base URL (default: $EXOMEM_BASE_URL or http://127.0.0.1:8765)",
     )
     parser.add_argument(
         "--open",
@@ -1077,7 +1236,7 @@ def _tui_main(argv: list[str]) -> int:
     fails in milliseconds with one actionable line, never a traceback.
     """
     parser = argparse.ArgumentParser(
-        prog="exomem tui",
+        prog="evermatter tui",
         description=(
             "Launch the interactive terminal UI: capture, ask, review, adopt, "
             "packs, status, and settings over the same product commands as the "
@@ -1101,14 +1260,14 @@ def _tui_main(argv: list[str]) -> int:
 
     if not _tui_stdio_is_tty():
         print(
-            "exomem tui needs an interactive terminal (stdin/stdout is not a TTY).",
+            "evermatter tui needs an interactive terminal (stdin/stdout is not a TTY).",
             file=sys.stderr,
         )
         return 2
     if not _module_available("textual"):
         print(
-            "exomem tui needs the optional TUI stack: run `uv sync --extra tui` "
-            "(source checkout) or `pip install 'exomem[tui]'`, then retry.",
+            "evermatter tui needs the optional TUI stack: run `uv sync --extra tui` "
+            "(source checkout) or `pip install 'evermatter[tui]'`, then retry.",
             file=sys.stderr,
         )
         return 1
@@ -1123,7 +1282,7 @@ def _backfill_media_main(argv: list[str]) -> int:
     import logging
 
     parser = argparse.ArgumentParser(
-        prog="exomem backfill-media",
+        prog="evermatter backfill-media",
         description="Make pre-existing Evidence binaries searchable: write a sidecar if "
         "missing, extract text (OCR/ASR/PDF), and CLIP-embed images. Idempotent; CPU or GPU.",
     )
@@ -1146,9 +1305,8 @@ def _backfill_media_main(argv: list[str]) -> int:
     parser.add_argument(
         "--rediarize",
         action="store_true",
-        help="re-extract audio/video transcribed before diarization (extracted_by without "
-        "'+diarized') so they gain speaker turns + a speakers: frontmatter list. Requires "
-        "EXOMEM_DIARIZE set in this shell (the CLI does not read .env).",
+        help="add speaker labels to existing unlabeled recordings. An explicit recording choice "
+        "takes precedence over EXOMEM_DIARIZE in this shell.",
     )
     parser.add_argument(
         "--retime",
@@ -1157,8 +1315,7 @@ def _backfill_media_main(argv: list[str]) -> int:
         "without '+timed') so they gain per-segment [m:ss] lines — the substrate for "
         "semantic segments. Requires EXOMEM_SEMANTIC_SEGMENTS set in this shell (the CLI "
         "does not read .env). One re-extraction serves --retime and --rediarize together. "
-        "Already-diarized recordings are SKIPPED unless EXOMEM_DIARIZE is also set, so "
-        "re-timing never drops their speaker labels.",
+        "Re-timing a labeled recording requires an enabled speaker-label choice so it keeps its labels.",
     )
     args = parser.parse_args(argv)
     if not args.vault:
@@ -1190,7 +1347,7 @@ def _index_main(argv: list[str]) -> int:
     import logging
 
     parser = argparse.ArgumentParser(
-        prog="exomem index",
+        prog="evermatter index",
         description="Build/refresh the semantic (bge) vector index INCREMENTALLY: "
         "skip files already up to date, embed new/changed ones in batches, prune "
         "rows for files that are gone. Idempotent; unlike a full audit_fix rebuild "
@@ -1316,7 +1473,7 @@ def _index_main(argv: list[str]) -> int:
 
 
 def _prominence_main(argv: list[str]) -> int:
-    """`exomem prominence [off|light|balanced|maximal]` — how much Exomem speaks up.
+    """`exomem prominence [off|light|balanced|maximal]` — how much Evermatter speaks up.
 
     Orthogonal to `exomem mode`, which governs machine footprint. Shares the same
     config file so one write can never drop the other's setting. Torch-free, so it
@@ -1325,12 +1482,12 @@ def _prominence_main(argv: list[str]) -> int:
     from . import prominence as prom_mod
 
     parser = argparse.ArgumentParser(
-        prog="exomem prominence",
-        description="Show or set how much Exomem participates in a conversation: "
+        prog="evermatter prominence",
+        description="Show or set how much Evermatter participates in a conversation: "
         "off (explicit invocation only) | light (recall when asked, capture on "
         "request) | balanced (recall on topic match, capture durable conclusions) | "
         "maximal (recall before every substantive turn, capture every stepping "
-        "stone, and say so). Persisted to the same config file as `exomem mode`, "
+        "stone, and say so). Persisted to the same config file as `evermatter mode`, "
         "read by BOTH the server and the CLI.",
     )
     parser.add_argument(
@@ -1353,8 +1510,13 @@ def _prominence_main(argv: list[str]) -> int:
         if args.json:
             print(json.dumps(policy))
         elif args.hook_env:
+            # Each tunable is exported once, under its EVERMATTER_ name, and its other
+            # spellings are unset, so an earlier export cannot outrank or contradict it.
             for key, value in prom_mod.hook_env().items():
-                print(f"unset {key}" if value == "" else f"export {key}={value}")
+                exported = env_compat.emitted_name(key) if value != "" else None
+                print("unset " + " ".join(n for n in env_compat.names_for(key) if n != exported))
+                if exported is not None:
+                    print(f"export {exported}={value}")
         else:
             contract = policy["contract"]
             print(f"prominence: {policy['level']}  (source: {policy['source']})")
@@ -1374,8 +1536,8 @@ def _prominence_main(argv: list[str]) -> int:
     canonical = prom_mod.normalize(args.level)
     print(f"Prominence set to '{canonical}'  ({path})")
     print(f"  {prom_mod.CONTRACTS[canonical].summary}")
-    print("A running exomem server serves it to new sessions via bootstrap().")
-    print("Reinstall hooks (exomem install-hook) to apply the matching nudge cadence.")
+    print("A running Evermatter server serves it to new sessions via bootstrap().")
+    print("Reinstall hooks (evermatter install-hook) to apply the matching nudge cadence.")
     return 0
 
 
@@ -1396,7 +1558,7 @@ def _mode_main(argv: list[str]) -> int:
     from . import mode as mode_mod
 
     parser = argparse.ArgumentParser(
-        prog="exomem mode",
+        prog="evermatter mode",
         description="Show or set the compute mode: quiet (CPU, low footprint) | normal "
         "(default, CPU steady-state) | performance (use the GPU; aliases gpu/turbo). "
         "Low-resource aliases resource-saver/low-resource map to quiet. Persisted to "
@@ -1470,8 +1632,8 @@ def _mode_main(argv: list[str]) -> int:
         )
         return 1
     print(f"Compute mode set to '{persisted}'  ({path})")
-    print("A running exomem server applies it live within ~10s (or restart to apply now).")
-    print("CLI ops (exomem index / warm) use it on their next run.")
+    print("A running Evermatter server applies it live within ~10s (or restart to apply now).")
+    print("CLI ops (evermatter index / warm) use it on their next run.")
     return 0
 
 
@@ -1484,7 +1646,7 @@ def _dreamer_main(argv: list[str]) -> int:
     from . import dreamer
 
     parser = argparse.ArgumentParser(
-        prog="exomem dreamer",
+        prog="evermatter dreamer",
         description="Show or set the dreamer, the default-off background worker that "
         "proposes bounded upkeep. on | off | pause | resume write the `dreamer` key in "
         "the per-machine config file, which a running server's worker re-reads within one "
@@ -1532,18 +1694,18 @@ def _dreamer_main(argv: list[str]) -> int:
         # A running worker re-reads the setting; a server started with the
         # dreamer off starts one from its config poll.
         print(
-            "A running exomem server whose worker is running applies it within one poll "
+            "A running Evermatter server whose worker is running applies it within one poll "
             "(about 30s); a server started with the dreamer off starts its worker within "
             "one config poll (about 10s)."
         )
     else:
-        print("A running exomem server applies it within one poll (about 30s).")
+        print("A running Evermatter server applies it within one poll (about 30s).")
     return 0
 
 
 def _status_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem status",
+        prog="evermatter status",
         description="Report resource mode, residency, deferred work, and CUDA accounting.",
     )
     parser.add_argument(
@@ -1614,7 +1776,7 @@ def _install_info_main(argv: list[str]) -> int:
     reusing the word for install origin would be genuinely ambiguous.
     """
     parser = argparse.ArgumentParser(
-        prog="exomem install-info",
+        prog="evermatter install-info",
         description="Report install origin: version, source, revision, torch build, extras.",
     )
     parser.add_argument("--json", action="store_true", help="emit stable JSON")
@@ -1644,8 +1806,8 @@ def _install_info_main(argv: list[str]) -> int:
 
 def _doctor_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem doctor",
-        description="Read-only local setup preflight for exomem installs.",
+        prog="evermatter doctor",
+        description="Read-only local setup preflight for Evermatter installs.",
     )
     parser.add_argument(
         "--vault",
@@ -1699,18 +1861,18 @@ def _doctor_main(argv: list[str]) -> int:
             print(
                 "\nA capable idle GPU was detected. Normal mode still avoids "
                 "steady-state CUDA residency. For faster explicit indexing, run:\n"
-                "    exomem mode performance"
+                "    evermatter mode performance"
             )
         print(
-            "\nResource controls: exomem mode quiet | normal | performance; "
-            "inspect with exomem status --resources --json."
+            "\nResource controls: evermatter mode quiet | normal | performance; "
+            "inspect with evermatter status --resources --json."
         )
     return 0 if report.success else 1
 
 
 def _relations_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem relations",
+        prog="evermatter relations",
         description="Relation-quality tools over the published graph snapshot.",
     )
     sub = parser.add_subparsers(dest="action", required=True)
@@ -1870,7 +2032,7 @@ def _warm_main(argv: list[str]) -> int:
     import time
 
     parser = argparse.ArgumentParser(
-        prog="exomem warm",
+        prog="evermatter warm",
         description=(
             "Pre-download and load the search models (bge embedder, reranker, "
             "CLIP when enabled) into the local Hugging Face cache. Optional "
@@ -1942,7 +2104,7 @@ def _warm_main(argv: list[str]) -> int:
             failed = True
             print(f"  {label}: FAILED ({e})", file=sys.stderr)
 
-    print("exomem warm — downloading/loading search models (first run can take minutes)")
+    print("evermatter warm — downloading/loading search models (first run can take minutes)")
     _step(f"embedding model {embeddings.MODEL_NAME}", embeddings.get_model)
     _step(
         f"reranker {embeddings.RERANKER_NAME}",
@@ -1970,7 +2132,7 @@ def _warm_main(argv: list[str]) -> int:
             print(
                 "warm: the ML stack is not installed — this is a lean install. "
                 "Add it with `uv sync --extra embeddings` (source checkout) or "
-                "`pip install 'exomem[embeddings]'`, then re-run `exomem warm`.",
+                "`pip install 'evermatter[embeddings]'`, then re-run `evermatter warm`.",
                 file=sys.stderr,
             )
             return 1
@@ -2000,17 +2162,28 @@ def _speaker_vault(args) -> Path:
 
 def _enroll_speaker_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem enroll-speaker",
+        prog="evermatter enroll-speaker",
         description=(
-            "Enroll (or extend) a named voice profile from an audio sample for opt-in "
-            "diarization. The sample is embedded into a 192-dim ECAPA voiceprint and stored in "
-            "the per-machine profile store beside the embedding sidecar — desk-side admin, never "
-            "an MCP tool. Re-enrolling the same name running-averages the centroid over samples. "
-            "Example: exomem enroll-speaker --name Alice --self alice-sample.wav"
+            "Enroll (or extend) a named voice profile for opt-in diarization. The voiceprint is a "
+            "192-dim ECAPA embedding stored in the per-machine profile store beside the embedding "
+            "sidecar — desk-side admin, never an MCP tool. Re-enrolling the same name running-averages "
+            "the centroid over samples. From an audio sample: evermatter enroll-speaker --name Alice --self "
+            "alice-sample.wav. From a recording's Source: evermatter enroll-speaker --name Alice "
+            "--recording 'Knowledge Base/Evidence/Audio/talk.m4a' --label 'Speaker A' shows the "
+            "label's lines and asks before it reads the audio."
         ),
     )
-    parser.add_argument("audio", help="path to an audio sample of the speaker's voice")
+    parser.add_argument("audio", nargs="?", help="path to an audio sample of the speaker's voice")
     parser.add_argument("--name", required=True, help="speaker name to attach to matched clusters")
+    parser.add_argument("--recording", help="vault path of a recording whose Source page labels the speaker")
+    parser.add_argument("--label", help="the speaker label as the recording's page shows it (with --recording)")
+    parser.add_argument("--yes", action="store_true", help="confirm without asking, after the lines are shown")
+    parser.add_argument(
+        "--cloud", action="store_true",
+        help="the recording is in your Cloud: read the original through your signed-in Cloud download "
+             "and delete the copy afterwards. Needs --page-file.",
+    )
+    parser.add_argument("--page-file", type=Path, help="with --cloud: the Source page as saved from your Cloud")
     parser.add_argument(
         "--self",
         dest="is_self",
@@ -2028,21 +2201,33 @@ def _enroll_speaker_main(argv: list[str]) -> int:
         default=os.environ.get("EXOMEM_VAULT_PATH"),
         help=f"vault root containing '{managed_join('')}' (default: $EXOMEM_VAULT_PATH)",
     )
+    from .cloud_import_client import add_endpoint_arguments
+
+    add_endpoint_arguments(parser)
     args = parser.parse_args(argv)
+    if (args.audio is None) == (args.recording is None):
+        parser.error("give either an audio sample or --recording with --label")
+    if args.recording is not None and args.label is None:
+        parser.error("--recording needs --label")
+    if args.cloud and (args.recording is None or args.page_file is None):
+        parser.error("--cloud needs --recording and --page-file")
 
     from . import enroll_speaker as enroll_module
     from .voice_profiles import DEFAULT_THRESHOLD
 
+    threshold = args.threshold if args.threshold is not None else DEFAULT_THRESHOLD
     try:
-        rec = enroll_module.enroll_speaker(
-            args.audio,
-            args.name,
-            is_self=args.is_self,
-            threshold=args.threshold if args.threshold is not None else DEFAULT_THRESHOLD,
-            vault_root=_speaker_vault(args),
-        )
+        if args.recording is None:
+            rec = enroll_module.enroll_speaker(
+                args.audio, args.name, is_self=args.is_self, threshold=threshold, vault_root=_speaker_vault(args),
+            )
+        else:
+            rec = _enroll_from_recording(args, enroll_module, threshold)
+            if rec is None:
+                print("Not enrolled: nothing was confirmed, and no audio was read.")
+                return 1
     except (enroll_module.EnrollmentError, RuntimeError) as e:
-        print(f"exomem enroll-speaker: {e}", file=sys.stderr)
+        print(f"evermatter enroll-speaker: {getattr(e, 'code', 'ENROLLMENT_FAILED')}: {e}", file=sys.stderr)
         return 1
     print(
         f"Enrolled {args.name!r} ({rec['samples']} sample(s), "
@@ -2051,9 +2236,40 @@ def _enroll_speaker_main(argv: list[str]) -> int:
     return 0
 
 
+def _enroll_from_recording(args, enroll_module, threshold: float):
+    """The recording form of `enroll-speaker`: show the label's lines, confirm, then embed its spans."""
+    root = _speaker_vault(args)
+    if args.cloud:
+        from .cloud_import_client import CloudImportClientConfig
+
+        text, recorded = enroll_module.saved_page(args.page_file)
+        config = CloudImportClientConfig(args.mcp_url, args.api_base_url, args.oauth_client_id)
+        original = enroll_module.cloud_original(config, args.recording)
+    else:
+        text, recorded = enroll_module.local_page(root, args.recording)
+        original = enroll_module.local_original(root, args.recording)
+
+    def confirm(sample) -> bool:
+        print(f"{sample.label!r} speaks in {len(sample.spans)} span(s) of {args.recording}. Sample lines:")
+        for line in sample.lines:
+            print(f"  {line}")
+        if args.yes:
+            return True
+        try:
+            # nosemgrep: ep-word-set -- the answers of the prompt's own [y/N]: a closed set the prompt states, not a reading of free text.
+            return input(f"Keep this voice as {args.name!r}? [y/N] ").strip().lower() in {"y", "yes"}
+        except EOFError:
+            return False
+
+    return enroll_module.enroll_from_recording(
+        text, recorded, args.label, args.name,
+        original=original, confirm=confirm, is_self=args.is_self, threshold=threshold, vault_root=root,
+    )
+
+
 def _list_speakers_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem list-speakers",
+        prog="evermatter list-speakers",
         description="List the enrolled voice profiles used for named diarization.",
     )
     parser.add_argument(
@@ -2068,7 +2284,7 @@ def _list_speakers_main(argv: list[str]) -> int:
     try:
         profiles = enroll_module.list_speakers(_speaker_vault(args))
     except RuntimeError as e:
-        print(f"exomem list-speakers: {e}", file=sys.stderr)
+        print(f"evermatter list-speakers: {e}", file=sys.stderr)
         return 1
     if not profiles:
         print("No voice profiles enrolled.")
@@ -2081,7 +2297,7 @@ def _list_speakers_main(argv: list[str]) -> int:
 
 def _remove_speaker_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem remove-speaker",
+        prog="evermatter remove-speaker",
         description="Delete an enrolled voice profile; that voice then labels anonymously again.",
     )
     parser.add_argument("--name", required=True, help="profile name to remove")
@@ -2097,7 +2313,7 @@ def _remove_speaker_main(argv: list[str]) -> int:
     try:
         removed = enroll_module.remove_speaker(args.name, _speaker_vault(args))
     except RuntimeError as e:
-        print(f"exomem remove-speaker: {e}", file=sys.stderr)
+        print(f"evermatter remove-speaker: {e}", file=sys.stderr)
         return 1
     print(f"Removed {args.name!r}." if removed else f"No profile named {args.name!r}.")
     return 0
@@ -2105,7 +2321,7 @@ def _remove_speaker_main(argv: list[str]) -> int:
 
 def _trace_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem trace",
+        prog="evermatter trace",
         description=(
             "Join the server log, the call ledger, queries/writes/reads.jsonl, "
             "and mutations.jsonl for one request id into a single time-ordered "
@@ -2140,7 +2356,7 @@ def _logs_main(argv: list[str]) -> int:
     # `resolve_log_file` accepts.
     choices = obs_cli.file_aliases()
     parser = argparse.ArgumentParser(
-        prog="exomem logs",
+        prog="evermatter logs",
         description="Tail, grep, or verify the per-process JSONL log files.",
     )
     subcommands = parser.add_subparsers(dest="command", required=True)
@@ -2272,7 +2488,7 @@ def _lease_release_main(config, *, confirmed: bool, as_json: bool) -> int:  # no
     else:
         print(
             "release did not take effect (the lease changed hands concurrently); "
-            "rerun 'exomem lease status'."
+            "rerun 'evermatter lease status'."
         )
     return 0
 
@@ -2316,7 +2532,7 @@ def _lease_schema_admission_main(
 
 def _collections_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem collections",
+        prog="evermatter collections",
         description=(
             "Owner operations on this vault's collection store; "
             "file collections are never read or changed."
@@ -2509,7 +2725,7 @@ def _collections_main(argv: list[str]) -> int:
 
 def _store_mode_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem store-mode",
+        prog="evermatter store-mode",
         description=(
             "Owner operations that move this vault's pages, lexical rows and graph rows into the "
             "collection store and back. File mode is the default. The explicit migrate command "
@@ -2528,6 +2744,7 @@ def _store_mode_main(argv: list[str]) -> int:
     migrate_step.add_argument("--dry-run", action="store_true", help="run the read-only preflight; writes nothing")
     migrate_step.add_argument("--apply", action="store_true", help="migrate")
     migrate.add_argument("--why", help="reason recorded in the audit trail (required with --apply)")
+    migrate.add_argument("--aliases-from", type=Path, help="restore unit-aliases.jsonl from an earlier rollback export")
     rollback = subcommands.add_parser(
         "rollback",
         help="return this vault to file mode, exporting the audit trail first; run apply with the "
@@ -2541,6 +2758,9 @@ def _store_mode_main(argv: list[str]) -> int:
     rollback.add_argument(
         "--export-held", action="store_true",
         help="keep each unimported edit in the export, then restore the store's version of its file",
+    )
+    rollback.add_argument(
+        "--export-aliased", action="store_true", help="export alias links that cannot be rewritten",
     )
     release = subcommands.add_parser(
         "release",
@@ -2590,6 +2810,9 @@ def _store_mode_main(argv: list[str]) -> int:
     if args.command == "rollback" and applying and args.export_to is None:
         print("store-mode rollback: --apply needs --export-to", file=sys.stderr)
         return 2
+    if args.command == "migrate" and args.aliases_from is not None and not applying:
+        print("store-mode migrate: --aliases-from needs --apply", file=sys.stderr)
+        return 2
     if args.command == "release" and applying and not (args.claim or "").strip():
         print(
             "store-mode release: --apply needs --claim, the id that a refusal or --dry-run names",
@@ -2612,7 +2835,10 @@ def _store_mode_main(argv: list[str]) -> int:
             if args.command == "status":
                 result = store_mode.status(root)
             elif args.command == "migrate":
-                result = store_migrate.apply_route(root, why=args.why) if applying else store_migrate.dry_run(root)
+                result = (
+                    store_migrate.apply_route(root, why=args.why, aliases_from=args.aliases_from)
+                    if applying else store_migrate.dry_run(root)
+                )
             elif args.command == "release":
                 result = (
                     store_release.apply_route(root, claim=args.claim, why=args.why)
@@ -2623,7 +2849,8 @@ def _store_mode_main(argv: list[str]) -> int:
                 result = relayout.render(relayout.plan(root), full=args.full)
             elif applying:
                 result = store_rollback.apply_route(
-                    root, export_to=args.export_to, why=args.why, export_held=args.export_held
+                    root, export_to=args.export_to, why=args.why,
+                    export_held=args.export_held, export_aliased=args.export_aliased,
                 )
             else:
                 result = store_rollback.dry_run(root)
@@ -2649,9 +2876,52 @@ def _store_mode_main(argv: list[str]) -> int:
     return 0
 
 
+def _intake_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="evermatter intake",
+        description=(
+            "Owner inspection of saves the service queued because the vault was busy, and "
+            "dismissal of a failed one. The service applies queued saves by itself."
+        ),
+    )
+    parser.add_argument("--vault", help="vault root; defaults to the configured vault")
+    subcommands = parser.add_subparsers(dest="command", required=True)
+    list_parser = subcommands.add_parser("list", help="list queued, applying and failed saves")
+    list_parser.add_argument("--limit", type=int, default=50, help="most saves to list, at most 50")
+    list_parser.add_argument("--continuation", help="the continuation from the previous page")
+    show_parser = subcommands.add_parser("show", help="show one save, with its arguments")
+    show_parser.add_argument("ref", help="the save's exomem://queued-write/<id> ref or its id")
+    dismiss_parser = subcommands.add_parser("dismiss", help="remove one failed save")
+    dismiss_parser.add_argument("ref", help="the save's exomem://queued-write/<id> ref or its id")
+    dismiss_parser.add_argument(
+        "--effect-checked", action="store_true",
+        help="also remove a save that may have committed, after checking whether its effect landed",
+    )
+    args = parser.parse_args(argv)
+
+    from . import write_intake
+    from .cli_ops import OpError
+    from .vault import resolve_vault
+
+    root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
+    try:
+        if args.command == "list":
+            result = write_intake.read(root, limit=args.limit, continuation=args.continuation)
+        elif args.command == "show":
+            ref = args.ref if args.ref.startswith(write_intake.REF_PREFIX) else write_intake.ref_for(args.ref)
+            result = write_intake.read(root, ref=ref)
+        else:
+            result = write_intake.dismiss(root, args.ref, effect_checked=args.effect_checked)
+    except OpError as error:
+        print(json.dumps(error.as_public_dict(), indent=2, ensure_ascii=False), file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
+
 def _lease_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem lease",
+        prog="evermatter lease",
         description=(
             "Ops-only writer-lease inspection, schema admission, and manual release. "
             "Not an MCP or REST product command; 'steal'/'force-acquire' are deliberately "
@@ -2752,7 +3022,7 @@ def _governance_schema_status(vault: Path, *, now: int) -> dict[str, object]:
 
 def _governance_schema_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem governance-schema",
+        prog="evermatter governance-schema",
         description=(
             "Ops-only governance schema inspection, planning, and explicit rollback. "
             "This command is not exposed through MCP, REST, or Hosted agent surfaces."
@@ -3190,7 +3460,7 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     something they ask for rather than something they discover.
     """
     parser = argparse.ArgumentParser(
-        prog="exomem reclaim-schema",
+        prog="evermatter reclaim-schema",
         description=(
             f"Remove the superseded copy of the shipped schema from "
             f"{managed_join('_Schema/')} once it has been redeployed to .exomem/schema/."
@@ -3216,7 +3486,7 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     try:
         report = init_module.reclaim_legacy_shipped_schema(vault, apply=args.apply)
     except OpError as error:
-        print(f"exomem reclaim-schema: {error.message}\n{error.remediation}", file=sys.stderr)
+        print(f"evermatter reclaim-schema: {error.message}\n{error.remediation}", file=sys.stderr)
         return 1
 
     if not report["removed"] and not report["declined"]:
@@ -3247,9 +3517,9 @@ def _cell_init_failure_line(error_code: str, step: str) -> None:
 
 def _cell_init_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem cell-init",
+        prog="evermatter cell-init",
         description=(
-            "Idempotent Exomem Cloud cell init-container entrypoint: vault init "
+            "Idempotent Evermatter Cloud cell init-container entrypoint: vault init "
             "when absent, then offline state migration. No governance schema "
             "migration and no custody environment -- a cell runs standalone "
             "governance defaults, like a fresh desktop install."
@@ -3312,7 +3582,7 @@ def _cell_init_main(argv: list[str]) -> int:
 
 def _init_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem init",
+        prog="evermatter init",
         description=f"Bootstrap a fresh {managed_root_rel()} scaffold into a vault.",
     )
     parser.add_argument(
@@ -3335,10 +3605,10 @@ def _init_main(argv: list[str]) -> int:
     try:
         report = init_module.init_vault(Path(vault), force=args.force)
     except FileExistsError as e:
-        print(f"exomem init: {e}", file=sys.stderr)
+        print(f"evermatter init: {e}", file=sys.stderr)
         return 1
     except OpError as error:
-        print(f"exomem init: {error.message}\n{error.remediation}", file=sys.stderr)
+        print(f"evermatter init: {error.message}\n{error.remediation}", file=sys.stderr)
         return 1
     print(f"Initialized {managed_root_rel()} at {report['kb']}")
     print(f"  {len(report['created'])} files created + the typed folder tree.")
@@ -3350,22 +3620,22 @@ def _init_main(argv: list[str]) -> int:
     print("Next:")
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(
-        f"  2. Install the Exomem {managed_root_rel()} skill so Claude knows how to use it: "
+        f"  2. Install the Evermatter {managed_root_rel()} skill so Claude knows how to use it: "
         "python -m exomem install-skill"
     )
     print(f"  3. Adapt {managed_join('_Schema/project-keys.yaml')} to your own projects.")
     print(
-        "  4. For low-resource mode: exomem mode quiet; inspect with "
-        "exomem status --resources --json."
+        "  4. For low-resource mode: evermatter mode quiet; inspect with "
+        "evermatter status --resources --json."
     )
     return 0
 
 
 def _install_skill_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem install-skill",
+        prog="evermatter install-skill",
         description=(
-            "Install the Exomem skills into every agent client on this machine. "
+            "Install the Evermatter skills into every agent client on this machine. "
             "The MCP server is the hands; the skills are the brain that tells the agent "
             "when to capture and how to file — without them, the tools sit unused."
         ),
@@ -3378,7 +3648,7 @@ def _install_skill_main(argv: list[str]) -> int:
     )
     parser.add_argument(
         "--target",
-        help="Install into one explicit folder instead (default: ~/.claude/skills/exomem). "
+        help="Install into one explicit folder instead (default: ~/.claude/skills/evermatter). "
         "Overrides --client.",
     )
     parser.add_argument(
@@ -3397,22 +3667,32 @@ def _install_skill_main(argv: list[str]) -> int:
     from . import install_skill as install_module
 
     target = Path(args.target) if args.target else None
+
+    def moved(record: dict) -> None:
+        # Printed as each move happens, so a later failure still leaves it on the record.
+        print(
+            f"Moved the previous `{record['skill']}` skill from {record['from']} "
+            f"to {record['backup']}. Your edits are in that backup."
+        )
+
     try:
         if target is not None:
             reports = {
-                "claude": install_module.install_skill(target, force=args.force, link=args.link)
+                "claude": install_module.install_skill(
+                    target, force=args.force, link=args.link, on_moved=moved
+                )
             }
         else:
             reports = install_module.install_skills(
-                client=args.client, force=args.force, link=args.link
+                client=args.client, force=args.force, link=args.link, on_moved=moved
             )["clients"]
     except (FileExistsError, FileNotFoundError, ValueError) as e:
-        print(f"exomem install-skill: {e}", file=sys.stderr)
+        print(f"evermatter install-skill: {e}", file=sys.stderr)
         return 1
 
     for client, report in reports.items():
         print(
-            f"Installed the Exomem skills for {client} ({report['mode']}, {report['files']} files):"
+            f"Installed the Evermatter skills for {client} ({report['mode']}, {report['files']} files):"
         )
         print(f"  {report['target']}")
         if report.get("workflow_skills"):
@@ -3432,11 +3712,11 @@ def _install_skill_main(argv: list[str]) -> int:
 
 def _package_skills_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem package-skills",
+        prog="evermatter package-skills",
         description=(
             "Build one uploadable .zip per skill for clients that have no filesystem "
             "install path (claude.ai, ChatGPT). Claude Code and Codex should use "
-            "`exomem install-skill` instead."
+            "`evermatter install-skill` instead."
         ),
     )
     parser.add_argument(
@@ -3478,7 +3758,7 @@ def _package_skills_main(argv: list[str]) -> int:
             vault=vault,
         )
     except (FileNotFoundError, OSError, ValueError) as e:
-        print(f"exomem package-skills: {e}", file=sys.stderr)
+        print(f"evermatter package-skills: {e}", file=sys.stderr)
         return 1
 
     print(f"Wrote {report['count']} skill archives to {report['out_dir']}:")
@@ -3488,13 +3768,13 @@ def _package_skills_main(argv: list[str]) -> int:
     print("Upload these in the client's settings:")
     print("  claude.ai  -> Settings > Capabilities > Skills > upload")
     print("  ChatGPT    -> Settings > Skills > upload")
-    print("Claude Code and Codex do not need these - run `exomem install-skill`.")
+    print("Claude Code and Codex do not need these - run `evermatter install-skill`.")
     return 0
 
 
 def _install_hook_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem install-hook",
+        prog="evermatter install-hook",
         description=(
             "Wire the KB capture, retrieval, and local continuation hooks into "
             "Claude Code or Codex: a "
@@ -3559,7 +3839,7 @@ def _install_hook_main(argv: list[str]) -> int:
         action="store_true",
         help=(
             "Remove the entries and scripts this installed, and the learning "
-            "instruction `exomem setup` placed in the client's CLAUDE.md or "
+            "instruction `evermatter setup` placed in the client's CLAUDE.md or "
             "AGENTS.md, and nothing else; also edits any yadm alternate sources, "
             "which is what makes the removal survive the next alternate selection."
         ),
@@ -3632,7 +3912,7 @@ def _install_hook_main(argv: list[str]) -> int:
                 remove_scripts=not args.keep_scripts,
             )
         except (OSError, RuntimeError, ValueError) as e:
-            print(f"exomem install-hook --uninstall: {e}", file=sys.stderr)
+            print(f"evermatter install-hook --uninstall: {e}", file=sys.stderr)
             return 1
         if args.json:
             print(json.dumps(report))
@@ -3656,7 +3936,7 @@ def _install_hook_main(argv: list[str]) -> int:
                 hook_home=Path(args.hook_home) if args.hook_home else None,
             )
         except ValueError as e:
-            print(f"exomem install-hook --check: {e}", file=sys.stderr)
+            print(f"evermatter install-hook --check: {e}", file=sys.stderr)
             return 2
         if args.json:
             print(json.dumps(report))
@@ -3697,7 +3977,7 @@ def _install_hook_main(argv: list[str]) -> int:
             refresh_max_activation_chars=args.refresh_max_activation_chars,
         )
     except (FileNotFoundError, OSError, RuntimeError, ValueError) as e:
-        print(f"exomem install-hook: {e}", file=sys.stderr)
+        print(f"evermatter install-hook: {e}", file=sys.stderr)
         return 1
 
     if args.json:
@@ -3726,13 +4006,104 @@ def _install_hook_main(argv: list[str]) -> int:
 # --------------------------------------------------------------------------- #
 # Simple product actions (friendly CLI aliases over canonical registry commands)
 # --------------------------------------------------------------------------- #
+def _faces_main(argv: list[str]) -> int:
+    """`exomem faces on|off|status|set|name|delete ...`: `on` here; the rest through the registry command `manage_faces`."""
+    # nosemgrep: ep-word-set -- the help flags this CLI's parsers register.
+    if not argv or argv[0] in {"-h", "--help"}:
+        print(
+            "usage: evermatter faces {on,off,status,set,name,delete} ...\n\n"
+            "Search by person. `on` shows what it stores and asks you to confirm; `off` stops it and keeps what\n"
+            "is stored; `delete` erases every face, group and name; `status`, `set` and `name` take the options\n"
+            "of `evermatter manage_faces --help`."
+        )
+        return 0 if argv else 2
+    head, rest = argv[0], argv[1:]
+    if head == "on":
+        return _faces_on_main(rest)
+    # Every faces command takes `--vault` as `on` does; the registry commands read the vault from the environment.
+    vault_parser = argparse.ArgumentParser(add_help=False)
+    vault_parser.add_argument("--vault", default=None)
+    chosen, rest = vault_parser.parse_known_args(rest)
+    if chosen.vault:
+        os.environ["EXOMEM_VAULT_PATH"] = str(Path(chosen.vault).expanduser())
+    if head == "off":
+        return _core_op_main(["manage_faces", "--action", "set", "--state", "off", *rest])
+    return _core_op_main(["manage_faces", "--action", head, *rest])
+
+
+def _faces_on_main(argv: list[str]) -> int:
+    from . import face_operations, face_scan, face_search, face_store
+    from .cli_ops import OpError
+    from .vault import resolve_vault
+
+    parser = argparse.ArgumentParser(
+        prog="evermatter faces on",
+        description=(
+            "Turn on search by person for this account. Shows what it stores, asks you to type the "
+            "confirmation, then scans the existing pictures and video keyframes. Ctrl-C stops the scan; "
+            "the service resumes it at its next start."
+        ),
+    )
+    parser.add_argument("--vault", default=None, help="vault root (default: $EXOMEM_VAULT_PATH)")
+    args = parser.parse_args(argv)
+    root = Path(args.vault).expanduser() if args.vault else resolve_vault()
+    refusal = face_store.deployment_refusal()
+    if refusal is not None:
+        error = face_search.faces_unavailable(refusal)
+        print(f"Error [{error.code}]: {error.message} {error.remediation}", file=sys.stderr)
+        return 1
+    if face_store.enabled(root):
+        print("Faces are already on.")
+        return 0
+    print(face_operations.DISCLOSURE)
+    # No flag takes the confirmation: a one-line shell call by an agent would then turn faces on.
+    if not sys.stdin.isatty():
+        print(
+            "Error [CONFIRMATION_REQUIRED]: faces stay off, because no terminal can take the confirmation. "
+            "The owner runs `evermatter faces on` in a terminal and types the confirmation.",
+            file=sys.stderr,
+        )
+        return 2
+    typed = input(f'\nType "{face_operations.CONFIRMATION}" to turn faces on: ')
+    if typed.strip() != face_operations.CONFIRMATION:
+        print("Faces stay off: the confirmation did not match.", file=sys.stderr)
+        return 1
+    try:
+        started = face_operations.turn_on(root)
+    except OpError as error:
+        print(f"Error [{error.code}]: {error.message} {error.remediation}", file=sys.stderr)
+        return 1
+    print("Faces are on.")
+    if not started:
+        return 0
+    try:
+        while face_scan.backfill_running(root):
+            progress = face_scan.progress(root)
+            total = "unknown" if progress.total is None else progress.total
+            print(f"\rScanned {progress.processed} of {total} pictures.", end="", flush=True)
+            time.sleep(2)
+    except KeyboardInterrupt:
+        face_scan.stop_backfill(root, timeout=30)
+        print("\nThe scan stopped. The service resumes it at its next start.")
+        return 0
+    face_scan.stop_backfill(root, timeout=30)
+    setting = face_store.read_setting(root)
+    unavailable = face_store.unavailable_reason(setting)
+    if unavailable is not None:
+        print(f"\nFaces are on but cannot run here: {unavailable}. `evermatter faces status` shows it.")
+        return 1
+    progress = face_scan.progress(root)
+    print(f"\nScanned {progress.processed} pictures. New pictures are scanned as they arrive.")
+    return 0
+
+
 def _activate_main(argv: list[str]) -> int:
     from . import commands as commands_module
 
     activation = next(command for command in commands_module.PRODUCT_COMMANDS if command.name == "activate_context")
     trigger = next(parameter for parameter in activation.params if parameter.name == "trigger")
     parser = argparse.ArgumentParser(
-        prog="exomem activate",
+        prog="evermatter activate",
         description=(
             "Compile durable context for a raw turn. Thin alias over "
             "activate_context; pass the user's words verbatim, not a query."
@@ -3891,9 +4262,9 @@ def _simple_action_main(argv: list[str]) -> int:
 
 def _simple_ask_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem ask",
+        prog="evermatter ask",
         description=(
-            "Ask Exomem what it knows. Thin alias over ask_memory with compact recall defaults."
+            "Ask Evermatter what it knows. Thin alias over ask_memory with compact recall defaults."
         ),
     )
     parser.add_argument("query", help="question or search phrase")
@@ -3957,7 +4328,7 @@ def _simple_ask_main(argv: list[str]) -> int:
 
 def _simple_remember_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem remember",
+        prog="evermatter remember",
         description="Remember a durable conclusion. Thin alias over remember.",
     )
     parser.add_argument("content", help="compiled note body markdown")
@@ -4025,7 +4396,7 @@ def _simple_remember_main(argv: list[str]) -> int:
 
 def _simple_capture_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem capture",
+        prog="evermatter capture",
         description="Capture raw source or proof-bearing text. Thin alias over add/preserve.",
     )
     parser.add_argument("content", help="raw text to capture")
@@ -4135,7 +4506,7 @@ def _simple_review_main(argv: list[str]) -> int:
         action = argv[0]
         family = action in disposition_actions
         parser = argparse.ArgumentParser(
-            prog=f"exomem review {action}",
+            prog=f"evermatter review {action}",
             description=(
                 f"Set one signal family's disposition to `{action}`."
                 if family
@@ -4184,7 +4555,7 @@ def _simple_review_main(argv: list[str]) -> int:
         return _core_op_main(_with_json(core, args.json))
 
     parser = argparse.ArgumentParser(
-        prog="exomem review",
+        prog="evermatter review",
         description="Review the Epistemic Inbox or run the full vault audit.",
     )
     parser.add_argument(
@@ -4228,7 +4599,7 @@ def _simple_review_main(argv: list[str]) -> int:
 
 def _simple_connect_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem connect",
+        prog="evermatter connect",
         description="Suggest links or typed graph relations. Proposal-only by default.",
     )
     parser.add_argument("--path", help="existing page path")
@@ -4264,7 +4635,7 @@ def _simple_connect_main(argv: list[str]) -> int:
 
 def _simple_adopt_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem adopt",
+        prog="evermatter adopt",
         description="Adopt an existing vault safely. Thin alias over adopt_vault.",
     )
     parser.add_argument("path", nargs="?", help="vault subtree to scan")
@@ -4341,7 +4712,7 @@ def _run_offline_state_migration(
 
 def _simple_maintain_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="exomem maintain",
+        prog="evermatter maintain",
         description="Check vault health; write-capable fixes require explicit flags.",
     )
     parser.add_argument(
@@ -4811,7 +5182,9 @@ def _print_human(result, *, op: str | None = None) -> None:
             and operational.get("status") == "committed"
             and operational.get("mutated") is True
         ):
-            result = diagnostics
+            from .mutation_terminal import reply_leaf
+
+            result = dict(reply_leaf(diagnostics))
         elif "user_summary" in result:
             print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
             return
@@ -5186,9 +5559,9 @@ def _cell_export_main(argv: list[str]) -> int:
 
 
 def _media_replicas_main(argv: list[str]) -> int:
-    """The owner's commands for replica stores: declare a store's root, confirm a key export, page the replicas."""
+    """The owner's commands for replica stores and personal eviction."""
     parser = argparse.ArgumentParser(
-        prog="exomem media-replicas",
+        prog="evermatter media-replicas",
         description="Declare a replica store, confirm that you exported its key, list the replicas by original, or list "
                     "the replicas that a check found damaged.",
     )
@@ -5202,6 +5575,16 @@ def _media_replicas_main(argv: list[str]) -> int:
     confirm = actions.add_parser("confirm-key-export", parents=[common],
                                  help="record that you exported the key outside this machine")
     confirm.add_argument("--key-version", help="the key version; default is the vault's current one")
+    enable = actions.add_parser("enable-eviction", parents=[common], help="evict idle originals to a declared store")
+    enable.add_argument("store", help="the name of a declared filesystem store")
+    enable.add_argument("--free-bytes", required=True, type=int, help="vault bytes to keep free before eviction starts")
+    enable.add_argument("--margin-bytes", type=int, help="extra vault bytes to free in each pass")
+    enable.add_argument("--upload-floor-bytes", type=int, help="minimum free bytes to keep after an upload")
+    enable.add_argument("--minimum-idle-seconds", type=int, default=600)
+    enable.add_argument("--eviction-settle-seconds", type=int, default=600)
+    enable.add_argument("--max-temporary-bytes", type=int)
+    enable.add_argument("--max-hydrations", type=int)
+    actions.add_parser("disable-eviction", parents=[common], help="stop evicting and restore originals as space allows")
     listing = actions.add_parser("list", parents=[common], help="list originals with replicas, by path")
     listing.add_argument("--after", help="the path that the previous page ended on")
     listing.add_argument("--limit", type=int, default=100)
@@ -5213,7 +5596,7 @@ def _media_replicas_main(argv: list[str]) -> int:
     if not args.vault:
         print("media-replicas: set --vault or EXOMEM_VAULT_PATH", file=sys.stderr)
         return 2
-    from . import media_replicas, media_store, state_migration
+    from . import held_fs, media_replicas, media_store, personal_eviction, state_migration
     from .vault_store import cli_fence
 
     vault = Path(args.vault).expanduser()
@@ -5224,12 +5607,24 @@ def _media_replicas_main(argv: list[str]) -> int:
             print(f"declared store {args.store} at {media_store.declare_store(vault, args.store)}")
         elif args.action == "confirm-key-export":
             print(f"recorded the export of key version {media_replicas.confirm_key_export(vault, args.key_version)}")
+        elif args.action == "enable-eviction":
+            personal_eviction.enable(
+                vault, args.store, free_bytes=args.free_bytes, margin_bytes=args.margin_bytes,
+                upload_floor_bytes=args.upload_floor_bytes, minimum_idle_seconds=args.minimum_idle_seconds,
+                eviction_settle_seconds=args.eviction_settle_seconds, max_temporary_bytes=args.max_temporary_bytes,
+                max_hydrations=args.max_hydrations,
+            )
+            print(f"Eviction is enabled for {args.store}.")
+            print("Eviction removes plaintext from the vault and its current mirrors. "
+                  "Recover an evicted original from the store with its exported decryption key.")
+        elif args.action == "disable-eviction":
+            print(f"Eviction is disabled for {personal_eviction.disable(vault)}. Originals return as space allows.")
         elif args.action == "findings":
             cursor = None if args.after_path is None else (args.after_path, args.after_store)
             print(json.dumps(media_replicas.findings(vault, after=cursor, limit=args.limit), indent=2))
         else:
             print(json.dumps(media_replicas.page(vault, after=args.after, limit=args.limit), indent=2))
-    except (media_store.MediaStoreError, ValueError) as error:
+    except (held_fs.HeldFsError, media_store.MediaStoreError, ValueError) as error:
         print(f"Error [{getattr(error, 'code', 'INVALID')}]: {error}", file=sys.stderr)
         return 1
     return 0
@@ -5240,6 +5635,13 @@ def _cell_media_census_main(argv: list[str]) -> int:
     from .cell_media_census import main as census_main
 
     return census_main(argv)
+
+
+def _cell_media_storage_main(argv: list[str]) -> int:
+    # It reads one file, so it loads no CLI, server framework or native runtime.
+    from .cell_media_storage import main as storage_main
+
+    return storage_main(argv)
 
 
 def _cell_media_manifest_main(argv: list[str]) -> int:
@@ -5286,6 +5688,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "trace": _trace_main,
     "logs": _logs_main,
     "lease": _lease_main,
+    "intake": _intake_main,
     "governance-schema": _governance_schema_main,
     "relations": _relations_main,
     "collections": _collections_main,
@@ -5298,11 +5701,13 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "cell-init": _cell_init_main,
     "media-replicas": _media_replicas_main,
     "cell-media-census": _cell_media_census_main,
+    "cell-media-storage": _cell_media_storage_main,
     "cell-media-manifest": _cell_media_manifest_main,
     "cell-media-collect": _cell_media_collect_main,
     # A thin alias over the registry command, so there is exactly one leaf; the long form
     # `exomem activate_context` keeps working.
     "activate": _activate_main,
+    "faces": _faces_main,
 }
 
 # The table entries that never configured the one-shot CLI log file: the cloud client, the cell jobs and the
@@ -5315,6 +5720,7 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "cell-export",
         "cell-init",
         "cell-media-census",
+        "cell-media-storage",
         "cell-media-manifest",
         "cell-media-collect",
         "activate",

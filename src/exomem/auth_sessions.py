@@ -1,7 +1,7 @@
-"""Durable, Exomem-owned MCP session records.
+"""Durable, Evermatter-owned MCP session records.
 
 GitHub proves identity before this module is called.  Session validation is
-deliberately local to Exomem and never retains or revalidates an upstream token.
+deliberately local to Evermatter and never retains or revalidates an upstream token.
 """
 
 from __future__ import annotations
@@ -22,8 +22,10 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
@@ -33,6 +35,8 @@ else:  # pragma: no cover - branch selection is platform-specific
     import fcntl
 
 import httpx
+from anyio import CancelScope, CapacityLimiter, to_thread
+from anyio.lowlevel import RunVar
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -48,6 +52,73 @@ from .session_validation_cache import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _ValidationCacheWorker:
+    limiter: CapacityLimiter
+    pending: int = 0
+    epoch: int = 0
+    publication: asyncio.Task | None = None
+
+
+_VALIDATION_CACHE_WORKER = RunVar[_ValidationCacheWorker]("exomem_validation_cache_worker")
+_DEFER_CACHE = contextvars.ContextVar("exomem_defer_session_cache", default=False)
+
+
+@contextmanager
+def defer_validation_cache():
+    """Allow verified ingress to reply while optional outage evidence is published."""
+    token = _DEFER_CACHE.set(True)
+    try:
+        yield
+    finally:
+        _DEFER_CACHE.reset(token)
+
+
+def _validation_cache_worker() -> _ValidationCacheWorker:
+    worker = _VALIDATION_CACHE_WORKER.get(None)
+    if worker is None:
+        worker = _ValidationCacheWorker(CapacityLimiter(1))
+        _VALIDATION_CACHE_WORKER.set(worker)
+    return worker
+
+
+async def _validation_cache_io(
+    operation: Callable, /, *args, best_effort: bool = False, defer: bool = False, invalidate: bool = False, **kwargs,
+):
+    """Serialize replica-local work and never queue more than one optional publication."""
+    worker = _validation_cache_worker()
+    if best_effort and worker.pending:
+        return None  # A verified login can proceed without refreshing optional outage evidence.
+    if invalidate:
+        worker.epoch += 1
+    preceding = worker.publication
+    worker.pending += 1
+
+    async def run():
+        try:
+            # Cache reads and invalidations must follow an already accepted publication.
+            with CancelScope(shield=True):
+                if preceding is not None:
+                    await asyncio.shield(preceding)
+                return await to_thread.run_sync(partial(operation, *args, **kwargs), limiter=worker.limiter)
+        finally:
+            worker.pending -= 1
+
+    if not defer:
+        return await run()
+
+    async def publish():
+        try:
+            await run()
+        except Exception:  # noqa: BLE001 - optional cache evidence never changes a verified bearer
+            logger.warning("event=session_validation_cache_write_failed")
+        finally:
+            worker.publication = None
+
+    worker.publication = asyncio.create_task(publish(), context=contextvars.Context())
+    return None
 
 _TOKEN_VERSION = "exo_s1"
 _ACCESS_TOKEN_VERSION = "exo_a2"
@@ -697,7 +768,7 @@ class _LocalFileBackend:
 
 
 class SessionAuthority:
-    """Authoritative encrypted store for durable Exomem MCP sessions."""
+    """Authoritative encrypted store for durable Evermatter MCP sessions."""
 
     def __init__(
         self,
@@ -863,7 +934,7 @@ class SessionAuthority:
             collection=self.generations_collection,
         )
         if self._validation_cache is not None:
-            self._validation_cache.clear()
+            await _validation_cache_io(self._validation_cache.clear, invalidate=True)
         return replacement.generation
 
     @staticmethod
@@ -1253,12 +1324,14 @@ class SessionAuthority:
         for the same client. A session without an expiry has no family and is
         rechecked as ``validate_binding`` does.
         """
-        record = await self._bound_record(
-            session_id=session_id, generation=generation, client_id=client_id,
-        )
-        if record is None:
-            return None
-        return await self._validate_record_authoritatively(record, outlive_access_token=True)
+        raw = self._storage.raw
+        async with raw.connected_lookup() if isinstance(raw, RemoteOAuthStorage) else nullcontext():
+            record = await self._bound_record(
+                session_id=session_id, generation=generation, client_id=client_id,
+            )
+            if record is None:
+                return None
+            return await self._validate_record_authoritatively(record, outlive_access_token=True)
 
     async def _validate_record_authoritatively(
         self, record: SessionRecord, *, outlive_access_token: bool = False,
@@ -1274,7 +1347,10 @@ class SessionAuthority:
         if not self._identity_allowed(record.github_user_id):
             logger.info("event=session_rejected reason=identity_not_allowed")
             return None
-        if record.generation != await self.current_generation():
+        family_login = outlive_access_token and record.schema_version == _ACCESS_SCHEMA_VERSION
+        # The final family check reads the authoritative generation after both bound records.
+        # Bearer validation keeps its early check so a later outage cannot mask a revocation.
+        if not family_login and record.generation != await self.current_generation():
             logger.info("event=session_rejected reason=generation_mismatch")
             return None
         if record.schema_version == _ACCESS_SCHEMA_VERSION:
@@ -1291,9 +1367,18 @@ class SessionAuthority:
             if record.family_id is None:
                 logger.info("event=session_rejected reason=missing_refresh_family")
                 return None
-            family = await self._load_family(record.family_id)
+            try:
+                family = await self._load_family(record.family_id)
+            except SessionStoreUnavailable:
+                # A revoked generation is definitive even when its old family cannot be read.
+                if family_login and record.generation != await self.current_generation():
+                    return None
+                raise
             if family is None:
                 logger.info("event=session_rejected reason=refresh_family_absent")
+                return None
+            if family_login and family.generation != record.generation:
+                logger.info("event=session_rejected reason=refresh_family_generation_mismatch")
                 return None
             if not await self._family_is_active(family):
                 logger.info(
@@ -1343,9 +1428,11 @@ class SessionAuthority:
                 return False
         return codec.verify(bearer, record.token_digest)
 
-    async def validate(self, bearer: str) -> SessionRecord | None:
+    async def validate(self, bearer: str, *, defer_cache: bool = False) -> SessionRecord | None:
         if self._validation_cache is None:
             return await self._validate_authoritatively(bearer)
+        worker = _validation_cache_worker()
+        epoch = worker.epoch
         bearer_is_parseable = (
             self.codec.parse(bearer) is not None
             or self.access_codec.parse(bearer) is not None
@@ -1359,7 +1446,7 @@ class SessionAuthority:
             self._session_store_telemetry.remote_unavailable(stale_active=stale_active)
             if not stale_active:
                 raise
-            cached = self._validation_cache.get(bearer)
+            cached = await _validation_cache_io(self._validation_cache.get, bearer)
             if cached is None:
                 raise
             age = float(self.clock()) - cached.validated_at
@@ -1370,7 +1457,7 @@ class SessionAuthority:
             except ValueError:
                 raise error from None
             if not self._cached_record_is_eligible(bearer, record):
-                self._validation_cache.delete(bearer)
+                await _validation_cache_io(self._validation_cache.delete, bearer, invalidate=True)
                 raise error
             count = self._session_store_telemetry.stale_served()
             logger.warning("event=session_stale_served count=%d", count)
@@ -1379,13 +1466,17 @@ class SessionAuthority:
         if bearer_is_parseable:
             self._session_store_telemetry.remote_ok()
         if record is None:
-            self._validation_cache.delete(bearer)
-        else:
+            await _validation_cache_io(self._validation_cache.delete, bearer, invalidate=True)
+        elif worker.epoch == epoch:
             try:
-                self._validation_cache.upsert(
-                    bearer,
+                await _validation_cache_io(
+                    self._validation_cache.upsert_digest,
+                    self._validation_cache.token_digest(bearer),
                     record.to_dict(),
                     validated_at=float(self.clock()),
+                    best_effort=True,
+                    defer=defer_cache or _DEFER_CACHE.get(),
+                    wait=False,
                 )
             except (OSError, sqlite3.Error, ValueError):
                 logger.warning("event=session_validation_cache_write_failed")
@@ -1404,7 +1495,7 @@ class SessionAuthority:
             collection=self.sessions_collection,
         )
         if self._validation_cache is not None:
-            self._validation_cache.delete_session(record.session_id)
+            await _validation_cache_io(self._validation_cache.delete_session, record.session_id, invalidate=True)
         return tombstone
 
     async def _revoke_family(self, family_id: str, *, reason: str) -> bool:
@@ -1415,7 +1506,7 @@ class SessionAuthority:
             return False
         if family.status == "revoked":
             if self._validation_cache is not None:
-                self._validation_cache.delete_family(family_id)
+                await _validation_cache_io(self._validation_cache.delete_family, family_id, invalidate=True)
             return True
         tombstone = replace(
             family,
@@ -1429,7 +1520,7 @@ class SessionAuthority:
             collection=self.refresh_families_collection,
         )
         if self._validation_cache is not None:
-            self._validation_cache.delete_family(family_id)
+            await _validation_cache_io(self._validation_cache.delete_family, family_id, invalidate=True)
         return True
 
     async def revoke_bearer(self, bearer: str, *, reason: str) -> bool:
@@ -1440,19 +1531,19 @@ class SessionAuthority:
         if parsed_refresh is not None:
             revoked = await self._revoke_family(parsed_refresh.family_id, reason=reason)
             if self._validation_cache is not None:
-                self._validation_cache.delete_family(parsed_refresh.family_id)
+                await _validation_cache_io(self._validation_cache.delete_family, parsed_refresh.family_id, invalidate=True)
             return revoked
         record = await self._load_session_for_bearer(bearer)
         if record is None:
             if self._validation_cache is not None:
-                self._validation_cache.delete(bearer)
+                await _validation_cache_io(self._validation_cache.delete, bearer, invalidate=True)
             return False
         if record.family_id is not None:
             await self._revoke_family(record.family_id, reason=reason)
         if record.status != "revoked":
             await self._write_tombstone(record, reason=reason)
         if self._validation_cache is not None:
-            self._validation_cache.delete(bearer)
+            await _validation_cache_io(self._validation_cache.delete, bearer, invalidate=True)
         return True
 
     async def tombstone(self, session_id: str, *, reason: str) -> bool:
@@ -1471,7 +1562,7 @@ class SessionAuthority:
             )
         if record.status == "revoked":
             if self._validation_cache is not None:
-                self._validation_cache.delete_session(session_id)
+                await _validation_cache_io(self._validation_cache.delete_session, session_id, invalidate=True)
             return True
         if record.family_id is not None:
             await self._revoke_family(record.family_id, reason=reason)
@@ -1512,7 +1603,9 @@ def _request_verifier(origin: Any) -> tuple[SessionAuthority, str] | None:
     return verifier, token.token
 
 
-def _configured_authority(client: Any, origin: Any) -> SessionAuthority | None:
+def _configured_authority(
+    client: Any, origin: Any, *, authoritative_only: bool = False,
+) -> SessionAuthority | None:
     """The authority this deployment configures for a delegated origin, or None when it has none for it."""
     from . import local_ingress, server_auth
 
@@ -1522,7 +1615,7 @@ def _configured_authority(client: Any, origin: Any) -> SessionAuthority | None:
         base_url = os.environ.get("EXOMEM_BASE_URL", "").strip().rstrip("/")
         if not base_url or client.issuer != base_url:
             return None
-        authority = server_auth.build_session_authority(base_url=base_url)
+        authority = server_auth.build_session_authority(base_url=base_url, authoritative_only=authoritative_only)
     if client.issuer != authority.issuer or origin.audience != authority.audience:
         return None
     return authority
@@ -1553,14 +1646,14 @@ async def origin_session_active(who: Any) -> bool:
         verified = _request_verifier(origin)
         if verified is not None:
             authority, bearer = verified
-            record = await authority.validate(bearer)
+            record = await authority.validate(bearer, defer_cache=True)
             return (
                 record is not None
                 and client.issuer == authority.issuer
                 and (record.session_id, record.generation, record.audience, record.client_id)
                 == (origin.session_id, origin.generation, origin.audience, client.client_id)
             )
-        authority = _configured_authority(client, origin)
+        authority = _configured_authority(client, origin, authoritative_only=True)
         if authority is None:
             return False
         return await authority.validate_binding(
@@ -1590,7 +1683,7 @@ def origin_revalidates_in_background(who: Any) -> bool:
     return who.origin_session is not None and not cloud_cell.is_cloud_issuer_family(who.issuer_family)
 
 
-async def origin_login_state(who: Any) -> OriginLogin:
+async def origin_login_state(who: Any, *, require_owner: bool = False) -> OriginLogin:
     """Recheck the login behind a delegated origin for work that outlives its access token.
 
     The origin session's own access-token expiry does not end it; its refresh family
@@ -1600,22 +1693,46 @@ async def origin_login_state(who: Any) -> OriginLogin:
     A store or cipher read failure, or an unusable state directory, is ``UNREADABLE``.
     Any other failure, such as no authority configured for the issuer, is ``NOT_VALID``:
     the service then has nothing that could vouch for the login.
+
+    Personal owner delegation checks the current owner binding and reads the
+    configured session store without initializing the optional stale cache.
     """
     origin = who.origin_session
     if origin is None:
-        return OriginLogin.VALID
+        return OriginLogin.NOT_VALID if require_owner else OriginLogin.VALID
     client = who.client_binding
     if client is None:
         return OriginLogin.NOT_VALID
     from . import cloud_cell
 
     if cloud_cell.is_cloud_issuer_family(who.issuer_family):
+        if require_owner:
+            return OriginLogin.NOT_VALID
         from . import cloud_origin
 
         return OriginLogin.VALID if cloud_origin.matches(who) else OriginLogin.NOT_VALID
+
+    owner = None
+    if require_owner:
+        from . import local_ingress
+        from .governance import principal
+
+        if not who.resolved or who.audience_id != principal.OWNER_AUDIENCE:
+            return OriginLogin.NOT_VALID
+        if client.issuer == local_ingress.LOCAL_ISSUER:
+            if not who.local_owner or who.issuer_family != principal.LOCAL_INGRESS_ISSUER_FAMILY:
+                return OriginLogin.NOT_VALID
+        else:
+            owner = principal.remote_owner_binding()
+            if not who.remote_owner or owner is None or owner.issuer != client.issuer:
+                return OriginLogin.NOT_VALID
+
     try:
-        verified = _request_verifier(origin)
-        authority = verified[0] if verified is not None else _configured_authority(client, origin)
+        verified = None if require_owner else _request_verifier(origin)
+        authority = (
+            verified[0] if verified is not None
+            else _configured_authority(client, origin, authoritative_only=require_owner)
+        )
         if authority is None or client.issuer != authority.issuer or origin.audience != authority.audience:
             return OriginLogin.NOT_VALID
         record = await authority.revalidate_login(
@@ -1625,18 +1742,79 @@ async def origin_login_state(who: Any) -> OriginLogin:
         return OriginLogin.UNREADABLE
     except (RuntimeError, ValueError):
         return OriginLogin.NOT_VALID
-    return OriginLogin.VALID if record is not None else OriginLogin.NOT_VALID
+    if record is None or (owner is not None and record.github_user_id != owner.user_id):
+        return OriginLogin.NOT_VALID
+    return OriginLogin.VALID
 
 
-def origin_login_state_sync(who: Any) -> OriginLogin:
+def origin_login_state_sync(who: Any, *, require_owner: bool = False) -> OriginLogin:
     """``origin_login_state`` for a synchronous caller, retaining request evidence."""
     if who.origin_session is None:
-        return OriginLogin.VALID
+        return OriginLogin.NOT_VALID if require_owner else OriginLogin.VALID
+    return _sync_login_check(origin_login_state(who, require_owner=require_owner))
+
+
+def _sync_login_check(check):
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(origin_login_state(who))
+        return asyncio.run(check)
     # Synchronous job ticks may run on an ASGI loop; retain its verified request context.
     context = contextvars.copy_context()
     with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(context.run, lambda: asyncio.run(origin_login_state(who))).result()
+        return pool.submit(context.run, asyncio.run, check).result()
+
+
+def _receipt_family(family: str | None) -> str | None:
+    return None if family is None else hashlib.sha256(family.encode()).hexdigest()
+
+
+def current_receipt_family(who: Any) -> str | None:
+    """Extract a login family only from the verifier that actually bound this request."""
+    origin, client = who.origin_session, who.client_binding
+    if origin is None or client is None:
+        return None
+    # Imported only for a bound login: local_ingress loads the MCP server stack, which the CLI must not pay for.
+    from . import local_ingress
+    from .governance.principal import _verified_access_token
+
+    verifier = _request_verifier(origin)
+    if verifier is None or verifier[0].issuer != client.issuer:
+        return None
+    grant = local_ingress.current_grant()
+    if grant is not None and grant.origin_session == origin:
+        return _receipt_family(grant.login_family) if grant.client_id == client.client_id else None
+    token = _verified_access_token()
+    if getattr(token, "client_id", None) != client.client_id:
+        return None
+    return _receipt_family(getattr(token, "_login_family", None))
+
+
+async def _legacy_receipt_family(recorded: Any) -> tuple[OriginLogin, str | None]:
+    origin, client = recorded.origin_session, recorded.client_binding
+    if origin is None or client is None:
+        return OriginLogin.NOT_VALID, None
+    try:
+        authority = _configured_authority(client, origin, authoritative_only=True)
+        if authority is None:
+            return OriginLogin.UNREADABLE, None
+        previous = await authority._bound_record(
+            session_id=origin.session_id, generation=origin.generation, client_id=client.client_id,
+        )
+    except (SessionStoreUnavailable, OSError, RuntimeError, ValueError):
+        return OriginLogin.UNREADABLE, None
+    if (
+        previous is not None
+        and previous.status == "active"
+        and previous.issuer == authority.issuer
+        and previous.audience == authority.audience
+        and authority._identity_allowed(previous.github_user_id)
+        and previous.schema_version == _ACCESS_SCHEMA_VERSION
+    ):
+        return OriginLogin.VALID, _receipt_family(previous.family_id)
+    return OriginLogin.NOT_VALID, None
+
+
+def legacy_receipt_family(recorded: Any) -> tuple[OriginLogin, str | None]:
+    """Resolve one historical access identity from the configured issuer."""
+    return _sync_login_check(_legacy_receipt_family(recorded))

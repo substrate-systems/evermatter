@@ -14,7 +14,7 @@ import secrets
 import sys
 import threading
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Set
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Generic, Literal, TypeVar
@@ -125,11 +125,21 @@ class Capabilities:
     stable_identity: bool
     same_device_rename: bool
     hard_link: bool
+    no_replace_rename: bool
     reason: str = ""
 
     @classmethod
     def disabled(cls, reason: str) -> Capabilities:
-        return cls(False, False, False, False, False, reason)
+        return cls(False, False, False, False, False, False, reason)
+
+
+Capability = Literal["relative_operations", "no_follow", "stable_identity", "same_device_rename",
+                     "hard_link", "no_replace_rename"]
+# Hard links have always been optional for the default vault and state-root acquisition.
+# nosemgrep: ep-word-set -- the fields of the held-filesystem capability contract above.
+_DEFAULT_REQUIREMENTS: frozenset[Capability] = frozenset({
+    "relative_operations", "no_follow", "stable_identity", "same_device_rename", "no_replace_rename",
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,6 +241,11 @@ class SagaRecord:
     identity: StableIdentity
 
 
+def stat_witness(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    """A file version's identity and change times, as held evidence compares them."""
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 class HeldDirectory:
     """A retained directory handle.  Instances are created by ``parent`` only."""
 
@@ -313,6 +328,9 @@ class HeldFilesystem:
         creator can split a folder by case or Unicode form. `scratch=True` marks
         a randomly named working folder that the caller removes again: it cannot
         collide, so it skips the parent listing that the check costs.
+
+        `access="flush"` lets the caller publish a child and flush this
+        directory, including the held root at `.`.
         """
         raise NotImplementedError
 
@@ -400,13 +418,20 @@ class HeldFilesystem:
         parent: HeldDirectory,
         *,
         name_filter: Callable[[str], bool] | None = None,
+        names: Iterable[str] | None = None,
     ) -> HeldResult[tuple[SagaRecord, ...]]:
         """Return stable children, omitting unsafe alias objects.
 
-        Filter names before acquiring identities when a caller supplies a filter.
+        Filter names before acquiring identities when a caller supplies a filter. ``names``
+        replaces the listing with those exact names: a caller that already holds a current
+        listing reads only the children it needs, and a name that is gone refuses the call.
         """
 
         raise NotImplementedError
+
+    def directory_version(self, parent: HeldDirectory) -> HeldResult[FileVersion]:
+        """The held directory's identity and change times, which move when its entries change."""
+        return HeldResult(error=HeldFsError("UNSUPPORTED", "held directory versions are unavailable"))
 
     def iter_names(self, parent: HeldDirectory) -> Iterator[str]:
         """Stream unsorted immediate names, including aliases for caller checking.
@@ -463,7 +488,7 @@ def platform_support() -> PlatformSupport:
         return PlatformSupport(True)
     return PlatformSupport(
         False,
-        f"exomem has no held-filesystem backend for {sys.platform!r}; "
+        f"Evermatter has no held-filesystem backend for {sys.platform!r}; "
         "Linux and Windows are the platforms it can serve today",
     )
 
@@ -497,10 +522,13 @@ def probe(root: Path) -> Capabilities:
         return capability
 
 
-def acquire(root: Path) -> HeldResult[HeldFilesystem]:
-    """Acquire a root anchor or return a content-free capability/IO refusal."""
+def acquire(root: Path, *, required: Set[Capability] = _DEFAULT_REQUIREMENTS) -> HeldResult[HeldFilesystem]:
+    """Acquire a root anchor with the requested capabilities, defaulting to vault and state-root requirements."""
     root = Path(root)
-    return _backend().acquire(root, capability=probe(root))
+    capability = probe(root)
+    if any(not getattr(capability, name) for name in required):
+        return HeldResult(error=HeldFsError("CAPABILITY_UNAVAILABLE", "required filesystem primitives are unavailable"))
+    return _backend().acquire(root, capability=capability)
 
 
 def flush_directory_path(path: Path) -> HeldResult[None]:
@@ -786,6 +814,7 @@ def publish_bytes(
     *,
     expected_identity: StableIdentity | None = None,
     expected_sha256: str | None = None,
+    rename_new: bool = False,
     validate_existing: Callable[[HeldFile], None] | None = None,
     prepare: Callable[[HeldFile], None] | None = None,
     custody: TemporaryCustody | None = None,
@@ -800,7 +829,8 @@ def publish_bytes(
     is removed.
 
     With no expected identity the publish is create-only and uses a no-replace
-    hard-link installation. With an expected identity, that exact destination
+    hard-link installation. ``rename_new`` uses a no-replace rename instead. With an expected
+    identity, that exact destination
     stays held while a native relative replacement installs the staged bytes.
     ``validate_existing`` checks that borrowed handle before and after staging;
     the callback must neither close nor mutate it.
@@ -898,9 +928,14 @@ def publish_bytes(
             if before_install is not None:
                 before_install()
             before = staged.version()
-            failure = _link_without_replace(filesystem, parent, staged, leaf, publication_error)
-            if failure is not None:
-                return failure
+            if rename_new:
+                moved = filesystem.rename(staged, parent, leaf, replace=False)
+                if not moved.ok:
+                    return publication_error(moved.error)
+            else:
+                failure = _link_without_replace(filesystem, parent, staged, leaf, publication_error)
+                if failure is not None:
+                    return failure
             installed = True
         else:
             if expected_sha256 is not None:

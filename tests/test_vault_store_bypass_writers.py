@@ -18,11 +18,12 @@ import test_vault_store_media as media_suite
 import test_vault_store_read_write as read_write
 import test_vault_store_write_path as write_path
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_reconcile import _LIFECYCLE_IDS, _install_lifecycle_slot
+from test_reconcile import _LIFECYCLE_IDS, _install_lifecycle_slot, _trash_exact_committed_page
 from test_vault_store_importer import StoreThread
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, vault  # noqa: F401
 from test_vault_store_write_path import (
     bm25_paths,
+    commits_since,
     edge_targets,
     planned,
     revision,
@@ -146,7 +147,7 @@ def test_delete_of_a_page_that_a_competing_commit_changed_refuses_and_leaves_no_
         delete_file.delete_file(served, path=GAMMA, confirm=True)
 
     assert refused.value.code == "STALE_DELETE"
-    assert revision(served) == start + 1, "only the competing commit may have committed"
+    assert commits_since(served, start) == 1, "only the competing commit may have committed"
     assert stored_bytes(served, GAMMA) == b"# Gamma, raced\n"
     assert tree(served) == before, "the refused commit must roll back the sidecar it published"
 
@@ -311,7 +312,7 @@ def test_delete_of_a_page_that_gains_a_link_after_the_check_refuses_and_commits_
     assert refused.value.code == "STALE_DELETE"
     assert "a page now links to it" in refused.value.reason
     assert DELTA not in refused.value.reason
-    assert revision(served) == start + 1, "only the competing commit may have committed"
+    assert commits_since(served, start) == 1, "only the competing commit may have committed"
     assert stored_bytes(served, GAMMA) == GAMMA_TEXT.encode()
     assert tree(served) == before, "the refused commit must roll back the sidecar it published"
 
@@ -430,6 +431,64 @@ def stored_stale_slot(root, writer):
     return page, reference, inspected.inspections
 
 
+def test_the_lifecycle_slot_listing_reads_the_store_and_not_the_review_files(served, writer):
+    """A slot that a commit stored and the projector has not written was left out of reconcile's
+    cleanup, and a slot file that nothing imported stood in the listing as a slot with no page."""
+    page_id = _LIFECYCLE_IDS["stale"]
+    _page, prepared_file, _, _ = _install_lifecycle_slot(
+        served, state="stale", page_id=page_id, path="Knowledge Base/Notes/Insights/late-owner.md"
+    )
+    reference = prepared_file.relative_to(served).as_posix()
+    files = {
+        path.relative_to(served).as_posix(): path.read_bytes()
+        for path in prepared_file.parent.iterdir()
+    }
+    assert relation_review.list_lifecycle_prepared_identities(served) == ()
+
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED,
+            "test",
+            puts=tuple(write.PagePut(rel, body) for rel, body in files.items()),
+        ),
+    )
+    for rel in files:
+        (served / rel).unlink()
+
+    assert relation_review.list_lifecycle_prepared_identities(served) == (page_id,)
+    posthoc = semantic_writes.evaluate_posthoc_batch(served, operation="reconcile")
+    inspected = relation_review.inspect_lifecycle_prepared_slots(served, corpus=posthoc.corpus)
+    assert [item.prepared.reference for item in inspected.inspections] == [reference]
+
+
+def test_a_slot_whose_page_was_trashed_stays_proven_while_the_trash_file_is_not_written(
+    served, writer
+):
+    """A trash proof that walks the disk misses a trashed page that the projector has not written,
+    so reconcile judges the slot stale and cleans a slot that a committed trash still proves."""
+    page_id = _LIFECYCLE_IDS["trashed_committed"]
+    original = "Knowledge Base/Notes/Insights/trashed-committed.md"
+    page, prepared, _, _ = _install_lifecycle_slot(
+        served, state="trashed_committed", page_id=page_id, path=original
+    )
+    trash, _sidecar = _trash_exact_committed_page(
+        served, page=page, original_path=original, page_id=page_id
+    )
+    importer.Importer(served, run=lambda work: work(writer)).sweep()
+    trash_rel = trash.relative_to(served).as_posix()
+    assert read.page_exists(served, trash_rel)
+    trash.unlink()  # the stored page's file, which the projector writes after the commit
+
+    posthoc = semantic_writes.evaluate_posthoc_batch(served, operation="reconcile")
+    inspected = relation_review.inspect_lifecycle_prepared_slots(served, corpus=posthoc.corpus)
+
+    assert [(item.state, item.cleanup_eligible) for item in inspected.inspections] == [
+        ("trashed_committed", False)
+    ]
+    assert inspected.inspections[0].trash_proof.trash_path == trash_rel
+
+
 def test_lifecycle_prepared_cleanup_deletes_a_stale_slot_from_the_store(served, writer):
     """A cleanup that unlinks the slot's file and leaves the stored slot for the next reconcile."""
     _page, reference, inspections = stored_stale_slot(served, writer)
@@ -438,7 +497,7 @@ def test_lifecycle_prepared_cleanup_deletes_a_stale_slot_from_the_store(served, 
     batch_result = relation_review.cleanup_stale_lifecycle_prepared_batch(served, inspections)
 
     assert (batch_result.cleaned, batch_result.blocked) == ((reference,), ())
-    assert revision(served) == start + 1
+    assert commits_since(served, start) == 1
     assert not read.page_exists(served, reference)
     report = projector.Projector(served, run=lambda work: work(writer)).run_pass()
     assert (report.held, report.deferred) == (0, {})
@@ -531,7 +590,7 @@ def test_retiring_a_stored_part_page_deletes_it_from_the_store(served):
     kept = extraction_parts.retire(served, (served / part,))
 
     assert kept == ()
-    assert revision(served) == start + 1
+    assert commits_since(served, start) == 1
     assert not read.page_exists(served, part)
     assert tree(served) == before, "the projector, not the retire, removes files"
 

@@ -111,15 +111,18 @@ preflight_sandbox() {
 
   echo "codex_task: preflight -- can this environment run one test?"
   local out
-  # The live Exomem service legitimately updates the machine-default state
+  # The live Evermatter service legitimately updates the machine-default state
   # root while this probe runs.  Point both the platform default and the
-  # explicit Exomem root into the lane so pytest's cross-process guard tests
+  # explicit Evermatter root into the lane so pytest's cross-process guard tests
   # the worker rather than observing unrelated service activity.
   local preflight_xdg="$wt/.task/preflight-xdg"
   local preflight_localappdata="$wt/.task/preflight-localappdata"
   local preflight_state="$wt/.task/preflight-state"
   local preflight_pytest="$wt/.task/preflight-pytest"
+  # The lane's shell may name the state root under another spelling; two names for one
+  # setting that differ are refused, so the probe drops them and forces the one name.
   if out=$(cd "$wt" && \
+    env -u EVERMATTER_STATE_ROOT -u KB_MCP_STATE_ROOT \
     XDG_STATE_HOME="$preflight_xdg" \
     LOCALAPPDATA="$preflight_localappdata" \
     EXOMEM_STATE_ROOT="$preflight_state" \

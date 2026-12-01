@@ -1,4 +1,4 @@
-# The source kinds Exomem ships: what a captured artifact IS. The set is a
+# The source kinds Evermatter ships: what a captured artifact IS. The set is a
 # useful default, never the permitted set; a vault adds kinds in
 # `_Schema/source-taxonomy.yaml` and new keys auto-register on first use.
 schema_version: 1
@@ -14,6 +14,10 @@ entries:
     description: pasted conversation transcripts
     aliases: [sessions, transcript, transcripts]
     attributes: {path_label: Sessions}
+  app-note:
+    label: App note
+    description: a note exported from a notes app
+    attributes: {path_label: App notes}
   book:
     label: Book
     description: book notes or excerpts

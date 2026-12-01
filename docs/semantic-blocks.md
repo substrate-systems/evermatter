@@ -2,13 +2,13 @@
 
 # Semantic blocks
 
-Semantic blocks are optional Markdown sections that make Exomem notes easier to
+Semantic blocks are optional Markdown sections that make Evermatter notes easier to
 parse without making them harder to read. They are normal headings plus optional
 metadata bullets. The body remains ordinary Markdown.
 
 This is not a separate DSL. The goal is governed cognition: claims, evidence,
 decisions, assumptions, risks, records, cases, and actions can be named,
-related, validated, and reused by Exomem tooling. Compact observations, rich
+related, validated, and reused by Evermatter tooling. Compact observations, rich
 units, category/kind governance, retrieval, and exact unit reads are documented
 in [first-class semantic language](semantic-language.md).
 
@@ -69,6 +69,14 @@ equivalent:
 
 Unknown headings remain normal Markdown and are not validation errors.
 
+## Replace a compact claim
+
+Use `edit_note(action="supersede_observation", ...)` to replace one compact claim. Omit `kind` to
+use the shipped replacement kind, or name a governed rich kind to choose another.
+
+When you assess or link a compact claim, provide a governed rich kind so it can hold the new
+metadata.
+
 ## Note relations
 
 Use a canonical `## Relations` section for directional note-to-note edges. Each
@@ -81,7 +89,7 @@ bullet has one governed lower-snake-case relation type and one wikilink:
 - relates_to [[Knowledge Base/Notes/Research/Project/Adjacent Finding]]
 ```
 
-These links remain visible and editable in Obsidian. Exomem indexes the declared
+These links remain visible and editable in Obsidian. Evermatter indexes the declared
 edge type instead of a redundant generic edge. Inline references elsewhere in
 the note remain generic `links_to` connections.
 

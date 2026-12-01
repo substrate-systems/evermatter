@@ -1,4 +1,4 @@
-"""Validating streaming unpacker for Exomem Cloud imports (design D6).
+"""Validating streaming unpacker for Evermatter Cloud imports (design D6).
 
 An import archive is the most sensitive object Cloud handles: someone's whole
 set of notes. This module turns a tar stream into a directory without ever
@@ -63,6 +63,7 @@ IMPORT_STAGING_UNAVAILABLE = "IMPORT_STAGING_UNAVAILABLE"
 DEFAULT_MAX_MEMBERS = 500_000
 DEFAULT_RESERVE_BYTES = 256 * 1024 * 1024
 RESERVE_BYTES_ENV = "EXOMEM_IMPORT_RESERVE_BYTES"
+MAX_MEMBERS_ENV = "EXOMEM_IMPORT_MAX_MEMBERS"
 #: What may follow the end-of-archive block when a caller stops reading there: tar pads to a whole record.
 END_WINDOW_BYTES = 2 * tarfile.RECORDSIZE
 
@@ -115,6 +116,12 @@ class UnpackResult:
     files: int
     directories: int
     bytes: int
+
+
+def max_members_from_env() -> int:
+    """The most members one import may stage, here and in the expansion of an app export: the operator's setting, else the default."""
+    raw = os.environ.get(MAX_MEMBERS_ENV, "").strip()
+    return int(raw) if raw.isascii() and raw.isdigit() else DEFAULT_MAX_MEMBERS
 
 
 def reserve_bytes_from_env() -> int:
@@ -304,6 +311,9 @@ def _unpack_into(
                 raise
             except Exception:  # noqa: BLE001 -- the message may quote archive content
                 raise ArchiveRefused(ARCHIVE_UNREADABLE, "format", members + 1) from None
+            # The stream never seeks back, so a TarInfo is dead once its member is read; `next()` would keep
+            # every one in `TarFile.members` for the whole archive.
+            archive.members.clear()
             if member is None:
                 break
             members += 1
@@ -559,7 +569,7 @@ def _set_mtime(path: Path, mtime: float) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="cloud_import",
-        description="Validate and unpack an Exomem Cloud import stream from stdin.",
+        description="Validate and unpack an Evermatter Cloud import stream from stdin.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     unpack = commands.add_parser("unpack", help="unpack a tar stream into a new staging dir")

@@ -184,7 +184,7 @@ def test_completed_triage_replays_original_receipt_after_advisory_fingerprint_ch
 
     monkeypatch.setattr(review_state, "last_surfaced_fingerprint", no_read)
     replay = writer_lease.invoke_command(triage, vault, idempotency_key="review-decision", **arguments)
-    assert replay == first
+    assert replay == {**first, "replayed": True}
     assert review_state.ReviewStateStore(vault).decision(review_id, changed) is None
 
 
@@ -199,7 +199,10 @@ def test_busy_refusal_keeps_holder_age_and_caller_wait_in_diagnostics(wait_field
         write=True, full=True, envelope=refusal,
     )
     message = reply["error"]["message"]
-    assert message == "Memory was busy with another write, so this was not saved. Retry the same call."
+    assert message == (
+        "Memory is busy with another change right now. Try again in about 5 seconds. "
+        "Nothing was saved."
+    )
     assert reply["error"]["diagnostics"] == {
         "holder_operation": "triage_memory", "holder_age_seconds": 120.1, "caller_wait_seconds": 4.3,
     }
@@ -213,7 +216,8 @@ def test_busy_refusal_omits_unknown_holder_diagnostics() -> None:
         write=True, full=False, envelope=refusal,
     )
     assert reply["error"]["message"] == (
-        "Memory was busy with another write, so this was not saved. Retry the same call."
+        "Memory is busy with another change right now. Try again in about 5 seconds. "
+        "Nothing was saved."
     )
     assert reply["error"]["diagnostics"] == {"caller_wait_seconds": 0.0}
 

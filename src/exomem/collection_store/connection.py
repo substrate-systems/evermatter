@@ -20,11 +20,13 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from .. import request_budget
 from . import schema
 
 if TYPE_CHECKING:
@@ -96,6 +98,13 @@ def busy(message: str):
                    details={"status": "retryable", "committed": False})
 
 
+def refuse_locked_release(error: BaseException) -> None:
+    """Give SQLite busy and locked results one retryable release refusal."""
+    primary = getattr(error, "sqlite_errorcode", 0) & 0xff
+    if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        raise busy("the collection store release read is busy") from None
+
+
 def store_path(vault_root: Path) -> Path:
     """The live store for one vault, under its external state root."""
     from .. import state_paths
@@ -144,7 +153,7 @@ def _apply_writer_pragmas(conn: sqlite3.Connection) -> None:
     if mode is None or str(mode[0]).lower() != "wal":
         raise CollectionStoreUnavailable(
             "wal_unavailable",
-            "WAL journaling did not take effect on the state root. Keep the Exomem "
+            "WAL journaling did not take effect on the state root. Keep the Evermatter "
             "state root on a local filesystem (not a network or synced share).",
         )
     conn.execute("PRAGMA synchronous=FULL")
@@ -167,25 +176,28 @@ def _writer_engine(database: str):
 
 
 @contextmanager
-def checked_sql(conn, check):
-    """Keep the caller's interruption when SQLite or a migration wraps its progress error."""
+def checked_sql(conn, check, *, on_steps=None):
+    """Keep the caller's interruption and optionally account for SQL work."""
     if check is None:
         yield
         return
     from sqlalchemy.exc import DBAPIError
 
     interrupted = None
+    interval = 1000
 
     def progress():
         nonlocal interrupted
         try:
+            if on_steps is not None:
+                on_steps(interval)
             check()
         except BaseException as error:  # noqa: BLE001 - SQLite otherwise discards the caller's interruption
             interrupted = error
             return 1
         return 0
 
-    conn.set_progress_handler(progress, 1000)
+    conn.set_progress_handler(progress, interval)
     try:
         check()
         yield
@@ -193,6 +205,10 @@ def checked_sql(conn, check):
         if interrupted is not None:
             raise interrupted from error
         raise
+    else:
+        # A passive proof must not claim certainty if a fallback caught SQLite's interruption.
+        if on_steps is not None and interrupted is not None:
+            raise interrupted
     finally:
         conn.set_progress_handler(None, 0)
 
@@ -338,22 +354,36 @@ class WriterConnection:
             )
 
     @contextmanager
-    def transaction(self, *, resolve_divergence: bool = False) -> Iterator[sqlite3.Connection]:
-        """One ``BEGIN IMMEDIATE`` transaction: commit on success, else roll back."""
+    def transaction(
+        self, *, resolve_divergence: bool = False, before_commit: Callable[[], None] | None = None,
+        collection_free: bool = False,
+    ) -> Iterator[sqlite3.Connection]:
+        """One ``BEGIN IMMEDIATE`` transaction: commit on success, else roll back.
+
+        ``collection_free`` declares that the body writes only the vault store's own tables, never a row
+        that a collection's release reads, so the release cache keeps what it holds across the commit
+        (``ReleaseCache.begin``).
+        """
         from sqlalchemy.exc import DBAPIError
 
         self.require_write_authority(allow_diverged=resolve_divergence)
+        from .. import write_intake
+
+        # The store's commit gate: a queued save's replay records that it reached its commit first.
+        write_intake.mark_replay_reached_commit()
         cache = self.release_cache
         cache.check()
         try:
             self.core.begin()
         except DBAPIError as error:
             raise error.orig from error
-        cache.begin()
+        cache.begin(collection_free=collection_free)
         self._owns_transaction = True
         try:
             yield self.connection
             cache.prepare()
+            if before_commit is not None:
+                before_commit()
             self.core.commit()
             cache.finish(True)
         except BaseException as error:
@@ -394,23 +424,30 @@ class WriterConnection:
         except DBAPIError as error:
             raise error.orig from error
 
-    def checkpoint(self) -> bool:
+    def checkpoint(self, *, passive: bool = False) -> bool:
         """Copy every WAL commit into the store file and empty the WAL (design §11).
 
         Closing the writer does this only as the last connection: another open reader,
         even an idle one, keeps the commits in the WAL beside a store file that lacks
         them. It never waits, so a release or shutdown keeps its deadline: a reader's
         open read transaction holds the copy back at once, and it returns False with
-        every commit still in the WAL.
+        every commit still in the WAL. ``passive`` copies the commits that no reader
+        still needs and keeps the WAL file, as SQLite's own autocheckpoint does.
         """
+        return self.checkpoint_frames(passive=passive)[0]
+
+    def checkpoint_frames(self, *, passive: bool = False) -> tuple[bool, int]:
+        """``checkpoint``, and the frames that it left in the WAL: a reader on an older snapshot holds them."""
         self.require_write_authority()
         conn = self.connection
         conn.execute("PRAGMA busy_timeout=0")
         try:
-            blocked, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            blocked, log, copied = conn.execute(
+                "PRAGMA wal_checkpoint(PASSIVE)" if passive else "PRAGMA wal_checkpoint(TRUNCATE)"
+            ).fetchone()
         finally:
             conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
-        return blocked == 0
+        return blocked == 0, max(0, log - copied)
 
     def close(self) -> None:
         if not self._closed:
@@ -440,6 +477,26 @@ class WriterConnection:
         self.close()
 
 
+class RecordsSnapshotIneligible(Exception):
+    """The detached reader cannot prove the release without ordinary store work."""
+
+
+def records_snapshot_eligible(reader: sqlite3.Connection, cid: str) -> bool:
+    """Check the prerequisites for a budgeted summary proof without visiting collection rows."""
+    from .typed_storage import TYPED_V1
+
+    qualified = reader.execute(
+        "SELECT 1 FROM collections WHERE collection_id=? AND view_mode='summary' AND derived=0 AND encoding != ?",
+        (cid, TYPED_V1),
+    ).fetchone()
+    if qualified is None:
+        return False
+    # Legacy stores have no collection-leading held-candidate index. Bound the complete check.
+    cap = 256
+    holds = reader.execute("SELECT collection_id FROM held_candidates LIMIT ?", (cap + 1,)).fetchall()
+    return len(holds) <= cap and all(row[0] != cid for row in holds)
+
+
 class SnapshotHandle:
     """A read-only stand-in for the writer handle: one pooled reader, on the thread that opened it.
 
@@ -450,13 +507,19 @@ class SnapshotHandle:
     """
 
     def __init__(self, path: Path, conn: sqlite3.Connection, live: WriterConnection, *,
-                 derived: bool = True) -> None:
+                 derived: bool = True, query_snapshot=None, release_query_reader=None) -> None:
         from types import MappingProxyType
 
         from . import derived_rows
 
         self.path = path
         self.connection = conn
+        self.query_snapshot = query_snapshot
+        self.query_deadline = None
+        self.release_query_reader = release_query_reader
+        self.verify_release_writer = None
+        self.pin_release = None
+        self.admit_release = None
         self._owner_thread = threading.get_ident()
         self._closed = False
         self._release_cache = None
@@ -485,11 +548,35 @@ class SnapshotHandle:
                 "COLLECTION_STORE_WRITER_THREAD", "only the thread that opened a snapshot may read through it"
             )
 
+    def refresh_for_release(self) -> None:
+        """End selection before the release filter checks contributors afresh."""
+        self.require_owner_thread()
+        if self.query_deadline is None:
+            from .ownership import unavailable
+
+            raise unavailable()
+        self.connection.rollback()
+        self._release_cache = None
+        self.query_deadline.limit_release_sql(self.connection)
+
+    def release_checkpoint(self):
+        return self.query_deadline.release_checkpoint() if self.query_deadline is not None else None
+
+    def expired_query_refusal(self):
+        """A fixed timeout carries only the query budget, with no rows or vault data."""
+        if self.query_deadline is None or (error := self.query_deadline.expired()) is None:
+            return None
+        from ..cli_ops import OpError
+        from ..query_engine.runtime import records_refusal
+
+        refusal = records_refusal(error, self.query_deadline)
+        return OpError(refusal.code, refusal.reason, details=refusal.details)
+
     def require_write_authority(self, *, allow_diverged: bool = False) -> None:
         raise CollectionStoreError("COLLECTION_STORE_SNAPSHOT_READ_ONLY", "a store snapshot cannot write")
 
     # The writer's two write entry points (``WriterConnection``), so a write refuses as designed.
-    def transaction(self, *, resolve_divergence: bool = False) -> None:
+    def transaction(self, *, resolve_divergence: bool = False, collection_free: bool = False) -> None:
         self.require_write_authority()
 
     def execute(self, statement, parameters=None) -> None:
@@ -569,10 +656,12 @@ def open_writer(
         raise
 
 
-def open_reader(path: Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) -> sqlite3.Connection:
-    """Open an existing store read-only at the current schema version."""
+def open_reader(
+    path: Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS, oldest: int | None = None,
+) -> sqlite3.Connection:
+    """Open an existing store read-only at schema ``oldest`` or later, by default the current schema version."""
     conn, found = _open_read_only(path, busy_timeout_ms)
-    if found < schema.SCHEMA_VERSION:
+    if found < (schema.SCHEMA_VERSION if oldest is None else oldest):
         conn.close()
         raise CollectionStoreError(
             "COLLECTION_STORE_SCHEMA_PENDING",
@@ -695,7 +784,7 @@ def recorded_schema(path: Path) -> int | None:
         return None
 
 
-def _open_read_only(path: Path, busy_timeout_ms: int) -> tuple[sqlite3.Connection, int]:
+def _open_read_only(path: Path, busy_timeout_ms: int, *, checkpoint=None) -> tuple[sqlite3.Connection, int]:
     """An existing store opened read-only at any schema up to the current one, with that schema."""
     if type(busy_timeout_ms) is not int or busy_timeout_ms < 0:
         raise ValueError("busy_timeout_ms must be a non-negative integer")
@@ -713,7 +802,8 @@ def _open_read_only(path: Path, busy_timeout_ms: int) -> tuple[sqlite3.Connectio
         conn.execute("PRAGMA query_only=ON")
         conn.execute("PRAGMA foreign_keys=ON")
         try:
-            found = schema.schema_version(conn, ceiling=schema.SCHEMA_VERSION)
+            with checked_sql(conn, checkpoint, on_steps=None if checkpoint is None else checkpoint.store_sql_progress):
+                found = schema.schema_version(conn, ceiling=schema.SCHEMA_VERSION)
         except schema.SchemaMetadataError as error:
             raise CollectionStoreError("COLLECTION_STORE_SCHEMA_INVALID", str(error)) from error
         except schema.SchemaVersionError as error:
@@ -722,6 +812,61 @@ def _open_read_only(path: Path, busy_timeout_ms: int) -> tuple[sqlite3.Connectio
         conn.close()
         raise
     return conn, found
+
+
+@contextmanager
+def _budgeted_reader(path, *, head: bool, oldest: int, checkpoint):
+    """An exclusive lend for a busy proof. A locked reader leaves the save to replay."""
+    checkpoint()
+    # A first reader can meet a brief lock as it opens: another connection rebuilding the WAL index, or
+    # the last one checkpointing as it closes. A Records read waits it out within its allowance.
+    allowance = max(0.0, min(BUSY_TIMEOUT_MS / 1000, checkpoint.remaining()))
+    wait_ms = int(allowance * 1000) if checkpoint.waits_for_store_locks else 0
+    conn, version = _open_read_only(path, wait_ms, checkpoint=checkpoint)
+    with closing(conn), checked_sql(conn, checkpoint, on_steps=checkpoint.store_sql_progress):
+        if wait_ms:
+            conn.execute("PRAGMA busy_timeout=0")
+        if version < oldest:
+            raise CollectionStoreError(
+                "COLLECTION_STORE_SCHEMA_PENDING", "the collection store has not been migrated by its writer yet")
+        if head:
+            conn.set_authorizer(_head_only)
+        yield conn
+
+
+_PINS_GUARD = threading.Lock()
+_PINS: dict[object, tuple[Path, float, str]] = {}
+
+
+@contextmanager
+def pinned_read(path: Path, holder: str) -> Iterator[None]:
+    """Record one open read snapshot of the store at ``path``, named ``holder``, for the block's length.
+
+    A reader on an older snapshot keeps the commits made after it in the WAL, and the store thread's
+    bound on the WAL (``runtime.StoreServer._checkpoint``) names the oldest such reader. ``holder``
+    is a fixed label such as a tool's name, never caller data.
+    """
+    key = object()
+    with _PINS_GUARD:
+        _PINS[key] = (Path(path), time.monotonic(), holder)
+    try:
+        yield
+    finally:
+        with _PINS_GUARD:
+            del _PINS[key]
+
+
+def oldest_pin(path: Path) -> tuple[float, str] | None:
+    """The age in seconds and the holder of the longest-open read snapshot of ``path`` in this process."""
+    target = Path(path).resolve()
+    with _PINS_GUARD:
+        pins = list(_PINS.values())
+    # A pin is recorded as its opener named the path, which costs no stat; only this rare look resolves it.
+    held = [(started, holder) for where, started, holder in pins if where == target or where.resolve() == target]
+    if not held:
+        return None
+    started, holder = min(held)
+    return time.monotonic() - started, holder
 
 
 def _file_identity(path: Path) -> tuple[int, int]:
@@ -733,7 +878,7 @@ def _recorded_version(conn: sqlite3.Connection) -> int:
     """The schema version a store records, read from ``store_meta`` alone so a head reader may ask.
 
     A lend checks this number only, where a fresh open also checks the alembic revision: a migration
-    changes both in one transaction, so only an edit from outside Exomem can set them apart.
+    changes both in one transaction, so only an edit from outside Evermatter can set them apart.
     """
     rows = conn.execute("SELECT value FROM store_meta WHERE key = ?", (schema.META_SCHEMA_VERSION,)).fetchall()
     try:
@@ -780,15 +925,19 @@ class ReaderPool:
         self._idle: dict[bool, list[_Idle]] = {True: [], False: []}
 
     @contextmanager
-    def lend(self, *, head: bool, current: bool) -> Iterator[sqlite3.Connection]:
-        """Lend a head or plain reader; ``current`` also refuses a store that awaits its writer's migration."""
+    def lend(self, *, head: bool, oldest: int = 0) -> Iterator[sqlite3.Connection]:
+        """Lend a head or plain reader that refuses a store whose recorded schema is below ``oldest``."""
+        if (checkpoint := request_budget.store_read_checkpoint()) is not None:
+            with _budgeted_reader(self.path, head=head, oldest=oldest, checkpoint=checkpoint) as conn:
+                yield conn
+            return
         conn, version, identity = self._take(head)
         healthy = False
         try:
             if version > schema.SCHEMA_VERSION:
                 raise CollectionStoreError(
                     "COLLECTION_STORE_SCHEMA_NEWER", str(schema.SchemaVersionError(version, schema.SCHEMA_VERSION)))
-            if current and version < schema.SCHEMA_VERSION:
+            if version < oldest:
                 raise CollectionStoreError(
                     "COLLECTION_STORE_SCHEMA_PENDING", "the collection store has not been migrated by its writer yet")
             yield conn
@@ -862,17 +1011,26 @@ def _quiet(conn: sqlite3.Connection) -> bool:
 
 def head_reader(path: Path, pool: ReaderPool | None = None):
     """A head reader for one ``with`` block: lent by ``pool`` when given, else freshly opened and closed."""
-    return closing(open_head_reader(path)) if pool is None else pool.lend(head=True, current=False)
+    if pool is None and (checkpoint := request_budget.store_read_checkpoint()) is not None:
+        return _budgeted_reader(path, head=True, oldest=0, checkpoint=checkpoint)
+    return closing(open_head_reader(path)) if pool is None else pool.lend(head=True)
 
 
 def ownership_reader(path: Path, pool: ReaderPool | None = None):
     """A plain reader at any supported schema (ownership declarations ride the unchanged metadata wire)."""
-    return closing(_open_read_only(path, BUSY_TIMEOUT_MS)[0]) if pool is None else pool.lend(head=False, current=False)
+    if pool is None and (checkpoint := request_budget.store_read_checkpoint()) is not None:
+        return _budgeted_reader(path, head=False, oldest=0, checkpoint=checkpoint)
+    return closing(_open_read_only(path, BUSY_TIMEOUT_MS)[0]) if pool is None else pool.lend(head=False)
 
 
-def store_reader(path: Path, pool: ReaderPool | None = None):
-    """A plain reader at the current schema, as ``open_reader`` opens it."""
-    return closing(open_reader(path)) if pool is None else pool.lend(head=False, current=True)
+def store_reader(path: Path, pool: ReaderPool | None = None, *, oldest: int | None = None):
+    """A plain reader at schema ``oldest`` or later, by default the current schema, as ``open_reader`` opens it."""
+    oldest = schema.SCHEMA_VERSION if oldest is None else oldest
+    if pool is None:
+        if (checkpoint := request_budget.store_read_checkpoint()) is not None:
+            return _budgeted_reader(path, head=False, oldest=oldest, checkpoint=checkpoint)
+        return closing(open_reader(path, oldest=oldest))
+    return pool.lend(head=False, oldest=oldest)
 
 
 def open_query_reader(path: Path, *, busy_timeout_ms: int = 200) -> sqlite3.Connection:

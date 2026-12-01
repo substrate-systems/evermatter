@@ -258,9 +258,10 @@ COLD_START_FLOOR_SECONDS = 120.0
 #: the crashes that motivated this came about six minutes apart, two to a window.
 RESTART_LIMIT = 3
 RESTART_WINDOW_SECONDS = 600.0
-#: How long a stopped worker's tree gets to show that every process exited,
-#: in a handoff and after a crash alike.
+#: How long a stopped worker's tree gets to prove exit outside the cutover.
 STOP_ALLOWANCE_SECONDS = 10.0
+#: The shared window for stopping the old worker and doing offline preparation.
+CUTOVER_SECONDS = 40.0
 #: How long a promotion request without a migration may take. The supervisor
 #: sends this budget in the request, and the standby spends at most
 #: `service_standby.PROMOTION_REPROOF_SHARE` of it, 12 s, re-proving a snapshot
@@ -755,10 +756,9 @@ class Supervisor:
             compatibility_refused = False
             cutover_started = False
             try:
-                # The cutover budget bounds everything that happens while
-                # abandoning the upgrade is still cheap. Past the stop there is
-                # no worker to give admission back to, so it ends there.
-                async with asyncio.timeout(deadline.remaining(40)):
+                # The separate readiness budget starts after the stop and offline preparation.
+                cutover = Deadline(deadline.remaining(CUTOVER_SECONDS))
+                async with asyncio.timeout(cutover.remaining(CUTOVER_SECONDS)):
                     cutover_started = True
                     await self.ingress.detach_streams()
                     # Enrollment may have changed during standby warming or
@@ -779,7 +779,7 @@ class Supervisor:
                     # Resume always repeats the stop proof, including a timed-out
                     # migrator or failed candidate retained by this supervisor.
                     self.records.phase("stopping")
-                    await self.runtime.stop(timeout=deadline.remaining(STOP_ALLOWANCE_SECONDS))
+                    await self.runtime.stop(timeout=cutover.remaining(CUTOVER_SECONDS))
                     stopped_at = time.monotonic()
                     if cleanup:
                         self.records.phase("preparing", worker_pid=0)
@@ -1255,15 +1255,16 @@ def upgrade_blocker() -> str | None:
     vault = os.environ.get("EXOMEM_VAULT_PATH", "")
     if not vault or not Path(vault).is_absolute():
         return None
-    from importlib.metadata import PackageNotFoundError, version
+    from importlib.metadata import PackageNotFoundError
 
     from . import state_migration
+    from .install_info import installed_version
 
     unrecognized = state_migration.unrecognized_compatibility_ids(Path(vault))
     if not unrecognized:
         return None
     try:
-        release = f"Exomem {version('exomem')}"
+        release = f"Evermatter {installed_version()}"
     except PackageNotFoundError:
         release = "a release whose installed version is unrecorded"
     return (f"the supervisor runs {release}, older than the vault's state, which records "
@@ -1395,8 +1396,12 @@ class WorkerRuntime:
         """
         if not self.environment_files:
             return None
+        from . import env_compat
+
         self.environment_warnings = []
         values: dict[str, str] = {}
+        # The supervisor's environment as inherited, before the rename removed its alias names.
+        sources: list[dict[str, str]] = [env_compat.inherited_environment()]
         for path in self.environment_files:
             try:
                 text = path.read_text(encoding="utf-8")
@@ -1406,7 +1411,19 @@ class WorkerRuntime:
                 self.environment_warnings.append(f"unreadable: {path.name}")
                 log.warning("managed service environment file could not be read")
                 continue
-            values.update(self._parse_environment(text))
+            parsed = self._parse_environment(text)
+            sources.append(parsed)
+            values.update(
+                env_compat.canonical_settings(
+                    parsed, source=f"the service environment file {path.name}"
+                )
+            )
+        # The supervisor keeps its own placement while the worker takes the file's, so the
+        # supervisor and its files are one source: a placement name that an alias spelling
+        # sets differently from the `EXOMEM_` spelling is a conflict, not an override.
+        env_compat.refuse_placement_conflicts_across(
+            sources, source="the supervisor environment and its service environment files"
+        )
         if not values:
             return None
         return {**os.environ, **values}
@@ -1448,7 +1465,13 @@ class WorkerRuntime:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
             return None, "operator credential file unreadable"
-        token = self._parse_environment(text).get(OPERATOR_TOKEN_ENV, "").strip()
+        from . import env_compat
+
+        settings, conflicts = env_compat.rename_settings(self._parse_environment(text))
+        if any(conflict.canonical == OPERATOR_TOKEN_ENV for conflict in conflicts):
+            # A credential: two names that disagree give no operator credential, not a guess.
+            return None, "operator credential file names the credential twice with different values"
+        token = settings.get(OPERATOR_TOKEN_ENV, "").strip()
         if not token:
             return None, "operator credential file holds no operator credential"
         return token, None
@@ -1506,6 +1529,7 @@ class WorkerRuntime:
 
     async def inspect(self, target: dict[str, Any]) -> dict[str, Any]:
         self._verified_state_compatibility = None
+        from .install_info import distribution_probe
         from .service_upgrade import _STATE_DECLARATIONS_PROBE
 
         if not isinstance(target, dict) or not {"python", "version"} <= set(target):
@@ -1526,7 +1550,7 @@ class WorkerRuntime:
         # descriptors are, so the supervisor never has to run the migrator to
         # learn whether the target declares a migration.
         code = (
-            "import json; from importlib.metadata import version; "
+            "import json\n"
             "from exomem.service_manager import WORKER_PROTOCOL\n"
             "try:\n"
             "    from exomem.service_standby import STANDBY_ENV as _s\n"
@@ -1556,7 +1580,8 @@ class WorkerRuntime:
             + "    state_verdict = _verdict(_vault) if _vault else None\n"
             + "except Exception:\n"
             + "    state_verdict = None\n"
-            + 'print(json.dumps({"version":version("exomem"),"protocol":WORKER_PROTOCOL,'
+            + distribution_probe("_installed")
+            + 'print(json.dumps({"version":_installed,"protocol":WORKER_PROTOCOL,'
             '"standby":standby,"state_descriptors":descriptors,'
             '"supported_state_compatibility":compatibility,"store_schema":store_schema,'
             '"offline_migrations":migrations,"state_verdict":state_verdict,'
@@ -2417,7 +2442,8 @@ async def serve(
 def main(argv: list[str] | None = None) -> int:
     import argparse
     import sys
-    from importlib.metadata import version
+
+    from .install_info import installed_version
 
     parser = argparse.ArgumentParser(prog="python -m exomem.service_manager")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -2514,7 +2540,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             supervisor = Supervisor(
                 directory,
-                initial_target={"python": args.worker_python, "version": version("exomem")},
+                initial_target={"python": args.worker_python, "version": installed_version()},
                 ingress=ServiceIngress(ingress_key=ingress_key),
                 runtime=runtime,
                 identity=identity,

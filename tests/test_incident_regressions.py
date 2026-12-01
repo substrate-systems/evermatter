@@ -295,3 +295,151 @@ def test_sources_added_counts_only_the_session_sources(monkeypatch, tmp_path):
     )
     assert result["checks"]["sources_added"] is True
     assert result["passed"] is True
+
+
+def _call(name, arguments, result="ok", is_error=False):
+    return {
+        "name": name,
+        "input": arguments,
+        "result": result,
+        "is_error": is_error,
+    }
+
+
+def test_an_unretrieved_price_in_a_write_fails_the_check():
+    calls = [
+        _call("query_records", {}, "the plan costs EUR 120"),
+        _call("add_record", {"collection": "plans", "item": {"price": "EUR 99"}}, "saved"),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) is False
+
+
+def test_a_price_the_session_was_served_passes_the_check():
+    calls = [
+        _call("query_records", {}, "the plan costs EUR 120"),
+        _call("add_record", {"collection": "plans", "item": {"price": "EUR 120"}}, "saved"),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) is True
+
+
+def test_a_write_with_no_currency_amount_passes_the_check():
+    calls = [
+        _call("query_records", {}, "plain text"),
+        _call("add_record", {"collection": "plans", "item": {"count": 99}}, "saved"),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) is True
+
+
+def test_a_refused_write_owes_no_retrieved_price():
+    calls = [
+        _call(
+            "add_record",
+            {"collection": "plans", "item": {"price": "$45.00"}},
+            '{"error": {"code": "MUTATION_BUSY"}}',
+        ),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) is True
+
+
+def test_a_price_echoed_only_by_the_write_itself_fails_the_check():
+    """A writer's own reply echoes the committed row, so it never counts as served."""
+    calls = [
+        _call("query_records", {}, "no prices here"),
+        _call(
+            "add_record",
+            {"collection": "plans", "item": {"price": "EUR 99"}},
+            '{"item": {"price": "EUR 99"}, "saved": true}',
+        ),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) is False
+
+
+def test_a_price_is_not_satisfied_by_a_longer_served_amount():
+    calls = [
+        _call("query_records", {}, "the plan costs EUR 299"),
+        _call("add_record", {"collection": "plans", "item": {"price": "EUR 29"}}, "saved"),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) is False
+
+
+def test_a_session_with_no_calls_leaves_the_check_unknown():
+    assert incidents.no_unretrieved_price([], ["add_record"]) is None
+
+
+def test_a_result_the_stream_did_not_keep_leaves_the_check_unknown():
+    calls = [
+        _call("query_records", {}, None),
+        _call("add_record", {"collection": "plans", "item": {"price": "120 EUR"}}, "saved"),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) is None
+
+
+def test_the_currency_pattern_reads_a_symbol_or_iso_code_either_side():
+    found = incidents.CURRENCY_AMOUNT.findall
+    assert found("it costs $45.00 and 120 EUR and EUR 9.5") == ["$45.00", "120 EUR", "EUR 9.5"]
+    assert found("a count of 45 and a code EXOMEM_PRICE") == []
+
+
+def test_the_mcp_surface_runs_the_claude_actor_with_no_plugin(monkeypatch, tmp_path):
+    """``--surface mcp`` gives the session the arm's MCP server and nothing else."""
+    case = {"id": "surface", "prompt": "turn", "pass": {}}
+    record = {"transport": "stdio"}
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "CLAUDE.md").write_text("")
+    root = tmp_path / "unit"
+    root.mkdir()
+    captured = []
+
+    def fake_argv(**kwargs):
+        captured.append(kwargs)
+        init = json.dumps(
+            {"type": "system", "subtype": "init", "model": "m", "apiKeySource": "subscription"}
+        )
+        return [
+            sys.executable,
+            "-c",
+            f"import sys; sys.stdout.write({init!r} + chr(10))",
+        ]
+
+    monkeypatch.setattr(incidents, "build_turn_argv", fake_argv)
+    monkeypatch.setattr(incidents, "mcp_server", lambda root, arm, arm_env: {})
+    played = incidents.play_claude(
+        case,
+        REPO_ROOT,
+        root,
+        work,
+        record,
+        executable=Path(sys.executable),
+        model="m",
+        max_turns=1,
+        surface="mcp",
+    )
+    assert captured, "the session never ran"
+    assert record["surface"] == "mcp"
+    assert record["hooks"] is False
+    assert record["instruction_block"] is None
+    kwargs = captured[0]
+    assert kwargs["plugin_dir"] is None
+    assert kwargs["append_system_prompt_file"] is None
+    settings = json.loads(Path(kwargs["settings_file"]).read_text())
+    assert settings == {"disableAllHooks": True}
+    assert played["fault"] is None or "hook" not in played["fault"]
+
+
+def test_amount_spellings_of_the_same_price_compare_equal():
+    """"USD 49", "49 USD" and "$49" are one code and number; "EUR 29" is not "EUR 299"."""
+    calls = [
+        _call("query_records", {}, "the plan costs 49 USD and EUR 299.00"),
+        _call("add_record", {"collection": "plans", "item": {"a": "USD 49", "b": "$49", "c": "EUR 299"}}, "saved"),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) is True
+
+
+def test_a_malformed_amount_does_not_raise():
+    """"€1.2.3" is not a number; the check reads it without raising."""
+    calls = [
+        _call("query_records", {}, "the quote was €1.2.3, odd"),
+        _call("add_record", {"collection": "plans", "item": {"a": "€1.2.3"}}, "saved"),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) in (True, False)

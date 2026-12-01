@@ -542,6 +542,11 @@ def _contains_any(hook: dict, markers: tuple[str, ...]) -> bool:
     return any(marker in haystack for marker in markers)
 
 
+# The checkpoint core requires --client. The plugin generator imports this so both
+# Claude command builders pass the same argument.
+CLAUDE_CONTINUATION_CLIENT_ARG = "--client claude"
+
+
 def _continuation_command(
     hook_dir: Path,
     client: str,
@@ -570,7 +575,7 @@ def _continuation_command(
         windows = _command_windows_for(_CONTINUATION_SCRIPT, hook_dir, client=client)
         return f"{command} --client codex", f"{windows} --client codex"
     command = _command_for(_CONTINUATION_WRAPPER, hook_dir, client=client)
-    return f"{command} --client claude", None
+    return f"{command} {CLAUDE_CONTINUATION_CLIENT_ARG}", None
 
 
 def _continuation_items(
@@ -1249,9 +1254,9 @@ def check_hooks(
                     f"config.{event}",
                     "pass" if configured and not legacy else "fail",
                     (
-                        f"{event} points at current Exomem hook"
+                        f"{event} points at current Evermatter hook"
                         if configured and not legacy
-                        else f"{event} does not point cleanly at current Exomem hook"
+                        else f"{event} does not point cleanly at current Evermatter hook"
                     ),
                     {"entries": entries},
                 )
@@ -1325,7 +1330,7 @@ def check_hooks(
                     (
                         "Codex SessionEnd must remain unsupported for pinned 0.144.3"
                         if configured
-                        else "Codex 0.144.3 has no Exomem SessionEnd registration"
+                        else "Codex 0.144.3 has no Evermatter SessionEnd registration"
                     ),
                 )
 
@@ -1437,7 +1442,7 @@ def check_hooks(
 
 def render_check_human(report: dict) -> str:
     lines = [
-        "exomem hook check",
+        "evermatter hook check",
         f"overall: {'PASS' if report.get('success') else 'FAIL'}",
     ]
     for client in report.get("clients", []):
@@ -1974,7 +1979,7 @@ def install_hook(
         if not (_HOOK_DIR_SRC / name).exists():
             raise FileNotFoundError(
                 f"bundled hook file missing at {_HOOK_DIR_SRC / name} — "
-                "is the exomem install intact?"
+                "is the Evermatter install intact?"
             )
     hook_dir = (
         Path(hook_dir).expanduser()
@@ -2763,11 +2768,11 @@ def render_uninstall_human(report: dict) -> str:
     count = report["removed_entries"]
     if report["config_changed"]:
         noun = "entry" if count == 1 else "entries"
-        lines.append(f"Removed {count} exomem hook {noun} from {report['settings']}.")
+        lines.append(f"Removed {count} evermatter hook {noun} from {report['settings']}.")
     elif report["settings_error"]:
         lines.append(f"Could not update {report['settings']}: {report['settings_error']}")
     else:
-        lines.append(f"No exomem hook entries were wired in {report['settings']}.")
+        lines.append(f"No evermatter hook entries were wired in {report['settings']}.")
     for row in report["alternates"]:
         if row["error"]:
             lines.append(f"  ! yadm alternate {row['path']}: {row['error']}")
@@ -2790,7 +2795,7 @@ def render_uninstall_human(report: dict) -> str:
         lines.append(f"  ! left {row['path']}: {row['error']}")
     instruction = report["instruction"]
     if instruction["changed"]:
-        lines.append(f"Removed the Exomem learning instruction from {instruction['path']}.")
+        lines.append(f"Removed the Evermatter learning instruction from {instruction['path']}.")
     elif instruction["error"]:
         lines.append(f"Could not update {instruction['path']}: {instruction['error']}")
     lines.append(f"Restart {label} to stop running the hooks it already loaded.")

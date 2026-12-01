@@ -7,25 +7,29 @@ Jobs share the media ledger; protection records outlive those jobs.
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import hashlib
 import json
 import logging
+import math
 import os
 import secrets
 import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from itertools import chain
+from functools import partial
+from itertools import chain, islice
 from pathlib import Path, PurePosixPath
 from queue import Empty, Queue
 from typing import TYPE_CHECKING, BinaryIO, Protocol, TypeVar, cast
@@ -51,6 +55,8 @@ from .media_jobs import (
 from .originals import OriginalSnapshot, StoredObject, original_state
 
 if TYPE_CHECKING:
+    from .media_protection import ProtectionPolicy
+    from .media_protection_budget import Transfer
     from .vault import PlannedWrite
 
 log = logging.getLogger(__name__)
@@ -218,9 +224,35 @@ def _declared_chunks(stream: BinaryIO, size: int, sha256: str):
         raise MediaStoreError("MEDIA_UPLOAD_MISMATCH", "the uploaded bytes differ from the declared size or digest")
 
 
+class StreamReader:
+    def __init__(self, chunks: Iterator[bytes]):
+        self._chunks = chunks
+        self._buffer = bytearray()
+
+    def read(self, size: int = -1) -> bytes:
+        while size < 0 or len(self._buffer) < size:
+            chunk = next(self._chunks, None)
+            if chunk is None:
+                break
+            self._buffer.extend(chunk)
+        count = len(self._buffer) if size < 0 else size
+        block = bytes(self._buffer[:count])
+        del self._buffer[:count]
+        return block
+
+
+_ReadValue = TypeVar("_ReadValue")
+
+
+async def before_deadline(deadline: float, read: Awaitable[_ReadValue]) -> _ReadValue:
+    async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+        return await read
+
+
 #: The adapter name of a local disk or a mounted NAS, and its earlier name, which stays accepted.
 FILESYSTEM_ADAPTER = "filesystem"
 FILESYSTEM_ADAPTER_ALIAS = "filesystem-test"
+B2_REPLICA_ADAPTER = "b2"
 #: The file in a filesystem store's root that names the store that the root is. Only `declare_store` writes it.
 STORE_MARKER = ".exomem-store"
 _MARKER_SCHEMA = 1
@@ -277,6 +309,10 @@ def read_store_id(root: Path) -> str | None:
     return found["id"] if found is not None and isinstance(found.get("id"), str) else None
 
 
+def _store_marker(name: str, store_id: str) -> bytes:
+    return json.dumps({"schema": _MARKER_SCHEMA, "store": name, "id": store_id}, separators=(",", ":")).encode("utf-8")
+
+
 def write_store_marker(root: Path, name: str) -> str:
     """Create the marker that names `root` as store `name`, with a new random id, and return the id; refuses to replace one.
 
@@ -286,12 +322,31 @@ def write_store_marker(root: Path, name: str) -> str:
     descriptor = os.open(root / STORE_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
                          | getattr(os, "O_BINARY", 0), 0o600)
     with os.fdopen(descriptor, "wb") as marker:
-        marker.write(json.dumps({"schema": _MARKER_SCHEMA, "store": name, "id": store_id},
-                                separators=(",", ":")).encode("utf-8"))
+        marker.write(_store_marker(name, store_id))
         marker.flush()
         os.fsync(marker.fileno())
     held_fs.flush_directory_path(root).require()
     return store_id
+
+
+def _hold_store_root(root: Path) -> held_fs.HeldFilesystem:
+    return held_fs.acquire(
+        root, required={"relative_operations", "no_follow", "stable_identity", "hard_link"},
+    ).require()
+
+
+@dataclass(frozen=True, slots=True)
+class _StoredVersionWitness:
+    store: FilesystemStore
+    root: held_fs.StableIdentity
+    capabilities: held_fs.Capabilities
+    name: str
+    version: str
+    file: held_fs.FileVersion
+    policy_identity: str | None = None
+
+    def __call__(self) -> None:
+        self.store.confirm_versions((self,))
 
 
 class FilesystemStore:
@@ -320,85 +375,179 @@ class FilesystemStore:
                                   "the store root is missing, or its marker does not name this store")
 
     @contextmanager
-    def _held(self):
+    def _held(self, *, policy_identity: str | None = None):
         """The root's held view, once the marker read through that same view names this store.
 
         An identity read by path before the view is taken leaves a gap: a volume that goes away in it leaves an empty
         mount point, which `head` would answer as absent and an upload would fill. Here the proof and the work share
         one handle, so a root that is not this store is unavailable, never absent.
         """
-        opened = held_fs.acquire(self.root)
-        if opened.error is not None:
-            raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the store root cannot be held") from opened.error
-        with opened.value as filesystem:
-            self._require_marker(_marker_in(filesystem))
+        try:
+            opened = _hold_store_root(self.root)
+        except held_fs.HeldFsError as error:
+            raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the store root cannot be held") from error
+        with opened as filesystem:
+            marker = _marker_in(filesystem)
+            self._require_marker(marker)
+            if policy_identity is not None and self._transfer_identity(filesystem, marker) != policy_identity:
+                raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the policy store identity changed")
             yield filesystem
+
+    @staticmethod
+    def _transfer_identity(filesystem: held_fs.HeldFilesystem, marker: dict[str, object] | None) -> str:
+        assert marker is not None  # The held store marker has already been checked.
+        store_id = marker.get("id")
+        root = filesystem.root_identity
+        return json.dumps((store_id if isinstance(store_id, str) else None, root.device, root.inode))
+
+    def policy_identity(self) -> str:
+        with self._held() as filesystem:
+            marker = _marker_in(filesystem)
+            self._require_marker(marker)
+            return self._transfer_identity(filesystem, marker)
 
     def _validate_locator(self, name: str, version: str) -> None:
         if not originals.is_sha256(name) or not version or Path(version).name != version or version in {".", ".."}:
             raise ValueError("invalid object locator")
 
     def upload(self, name: str, stream: BinaryIO, *, size: int, sha256: str) -> str:
-        version = uuid.uuid4().hex
+        return self._upload_exact(name, stream, size=size, sha256=sha256, version=uuid.uuid4().hex)
+
+    def _upload_exact(
+        self, name: str, stream: BinaryIO, *, size: int, sha256: str, version: str,
+        policy_identity: str | None = None, before_send: Callable[[], None] | None = None,
+    ) -> str:
         self._validate_locator(name, version)
         if not originals.is_sha256(sha256) or size < 0:
             raise ValueError("invalid upload declaration")
         if self.max_object_bytes is not None and size > self.max_object_bytes:
             raise ObjectTooLarge(size, self.max_object_bytes)
-        with self._held() as filesystem:
-            with filesystem.parent(name, create=True, access="mutate").require() as parent:
-                held_fs.publish_bytes(filesystem, parent, version,
-                                      held_fs.Chunks(lambda: _declared_chunks(stream, size, sha256))).require()
-                filesystem.flush_directory(parent).require()
+        def chunks():
+            if before_send is not None:
+                before_send()
+            yield from _declared_chunks(stream, size, sha256)
+
+        with (self._held(policy_identity=policy_identity) as filesystem,
+              filesystem.parent(".", access="flush").require() as root,
+              filesystem.parent(name, create=True, access="mutate").require() as parent):
+            held_fs.publish_bytes(filesystem, parent, version, held_fs.Chunks(chunks)).require()
+            filesystem.flush_directory(parent).require()
+            # The version belongs to the object directory, whose name belongs to the store root.
+            filesystem.flush_directory(root).require()
         return version
 
     @contextmanager
-    def open(self, name: str, version: str):
+    def _open_version(self, filesystem: held_fs.HeldFilesystem, name: str, version: str, *, durable: bool = False):
+        parent_result = filesystem.parent(name, access="flush" if durable else "read")
+        if parent_result.error is not None and parent_result.error.code == "MISSING":
+            raise ReplicaAbsent() from parent_result.error
+        with parent_result.require() as parent:
+            found = filesystem.file(parent, version)
+            if found.error is not None and found.error.code == "MISSING":
+                raise ReplicaAbsent() from found.error
+            with found.require() as file:
+                if durable:
+                    with filesystem.parent(".", access="flush").require() as root:
+                        filesystem.flush_directory(parent).require()
+                        filesystem.flush_directory(root).require()
+                yield file
+
+    @contextmanager
+    def _held_version(self, name: str, version: str, *, durable: bool = False, policy_identity: str | None = None):
         self._validate_locator(name, version)
-        with self._held() as filesystem:
-            parent_result = filesystem.parent(name)
-            if parent_result.error is not None and parent_result.error.code == "MISSING":
-                raise ReplicaAbsent() from parent_result.error
-            with parent_result.require() as parent:
-                found = filesystem.file(parent, version)
-                if found.error is not None and found.error.code == "MISSING":
-                    raise ReplicaAbsent() from found.error
-                with found.require() as file:
-                    with os.fdopen(os.dup(file.descriptor), "rb") as stream:
-                        yield stream
+        with (self._held(policy_identity=policy_identity) as filesystem,
+              self._open_version(filesystem, name, version, durable=durable) as file):
+            yield filesystem, file
+
+    @contextmanager
+    def open(self, name: str, version: str):
+        with self._held_version(name, version) as (_, file):
+            with os.fdopen(os.dup(file.descriptor), "rb") as stream:
+                yield stream
+
+    def _head_held(
+        self, file: held_fs.HeldFile, before: held_fs.FileVersion, name: str, version: str, *,
+        expected_size: int | None, deadline: float | None = None, scheduled: ScheduledRead | None = None,
+    ) -> ObjectHead:
+        if expected_size is not None and before.size != expected_size:
+            raise ReplicaMismatch("size_mismatch")
+        with os.fdopen(os.dup(file.descriptor), "rb", buffering=0) as stream:
+            try:
+                if scheduled is None:
+                    proof = _digest(stream, deadline=deadline, limit=before.size)
+                else:
+                    proof = scheduled.hash(stream, (self.root, name, version, before), deadline)
+            except ReplicaCheckPending as error:
+                if file.version() != before:
+                    raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the held replica changed during the read") from error
+                raise
+            except reserved_paths.ReservedPathLeafError as error:
+                raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the replica check exceeded its deadline") from error
+        if file.version() != before:
+            raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the held replica changed during the read")
+        return proof
 
     def head(self, name: str, version: str, *, expected_size: int | None = None,
              deadline: float | None = None, scheduled: ScheduledRead | None = None) -> ObjectHead | None:
         if scheduled is not None:
             scheduled.bytes_read = 0
-        self._validate_locator(name, version)
-        with self._held() as filesystem:
-            parent_result = filesystem.parent(name)
-            if parent_result.error is not None and parent_result.error.code == "MISSING":
-                return None
-            with parent_result.require() as parent:
-                found = filesystem.file(parent, version)
-                if found.error is not None and found.error.code == "MISSING":
-                    return None
-                with found.require() as file:
-                    before = file.version()
-                    if expected_size is not None and before.size != expected_size:
-                        raise ReplicaMismatch("size_mismatch")
-                    with os.fdopen(os.dup(file.descriptor), "rb", buffering=0) as stream:
-                        try:
-                            if scheduled is None:
-                                proof = _digest(stream, deadline=deadline, limit=before.size)
-                            else:
-                                proof = scheduled.hash(stream, (self.root, name, version, before), deadline)
-                        except ReplicaCheckPending as error:
-                            if file.version() != before:
-                                raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the held replica changed during the read") from error
-                            raise
-                        except reserved_paths.ReservedPathLeafError as error:
-                            raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the replica check exceeded its deadline") from error
-                    if file.version() != before:
-                        raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the held replica changed during the read")
-                    return proof
+        try:
+            with self._held_version(name, version) as (_, file):
+                return self._head_held(file, file.version(), name, version, expected_size=expected_size,
+                                       deadline=deadline, scheduled=scheduled)
+        except ReplicaAbsent:
+            return None
+
+    @contextmanager
+    def hold_verified(
+        self, reference: StoredObject, *, policy_identity: str | None = None,
+    ) -> Iterator[_StoredVersionWitness]:
+        """Keep the checked version open and yield its immutable identity."""
+        name, version = reference.object, reference.version
+        with (self._held_version(name, version, durable=True, policy_identity=policy_identity) as (filesystem, file),
+              filesystem.parent(".").require() as root):
+            before = file.version()
+            proof = self._head_held(file, before, name, version, expected_size=reference.ciphertext_size)
+            if proof.condemned:
+                raise ReplicaMismatch("condemned")
+            if proof.size != reference.ciphertext_size:
+                raise ReplicaMismatch("size_mismatch")
+            if proof.sha256 != reference.ciphertext_sha256:
+                raise ReplicaMismatch("digest_mismatch")
+
+            yield _StoredVersionWitness(self, root.identity, filesystem.capabilities, name, version, before, policy_identity)
+
+    def confirm_versions(self, witnesses: Sequence[_StoredVersionWitness]) -> None:
+        """Confirm the named route and version metadata without reading ciphertext."""
+        if not witnesses:
+            return
+        # A retained root can still reach a lazily unmounted or renamed filesystem.
+        # Check the configured name as well, through a separate native root and its own files.
+        # The initial check proved the capabilities. A read-only reopen must not probe writes on a replacement root.
+        try:
+            backend = held_fs._backend()
+            capabilities = witnesses[0].capabilities
+            opened = backend.acquire(self.root, capability=capabilities)
+            with opened.require() as filesystem, filesystem.parent(".").require() as root:
+                if any(witness.store is not self or not held_fs._same_file_identity(witness.root, root.identity)
+                       for witness in witnesses):
+                    raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the checked store moved")
+                marker = _marker_in(filesystem)
+                self._require_marker(marker)
+                policy_identities = {w.policy_identity for w in witnesses if w.policy_identity is not None}
+                if policy_identities and policy_identities != {self._transfer_identity(filesystem, marker)}:
+                    raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the policy store identity changed")
+                for witness in witnesses:
+                    with self._open_version(filesystem, witness.name, witness.version) as file:
+                        if file.version() != witness.file:
+                            raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the checked version moved")
+                # A volume can leave its configured name during the file metadata reads.
+                with backend.acquire(self.root, capability=capabilities).require() as named:
+                    if (not held_fs._same_file_identity(root.identity, named.root_identity)
+                            or _marker_in(named) != marker):
+                        raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the checked store moved")
+        except (ReplicaAbsent, held_fs.HeldFsError, OSError) as error:
+            raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the checked version is no longer reachable") from error
 
 
 def _settings(vault: Path) -> dict[str, object]:
@@ -416,6 +565,10 @@ def _adapter(connection: dict[str, object], name: str) -> Store:
             from .media_edge_store import EdgeStore
 
             return EdgeStore.from_configuration(connection)
+        if adapter == B2_REPLICA_ADAPTER:
+            from .media_b2_store import B2ReplicaStore
+
+            return B2ReplicaStore.from_configuration(connection)
         root = connection.get("root")
         if adapter not in (FILESYSTEM_ADAPTER, FILESYSTEM_ADAPTER_ALIAS) or not isinstance(root, str):
             raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the media store adapter is unavailable")
@@ -431,7 +584,10 @@ def _adapter(connection: dict[str, object], name: str) -> Store:
 
 def store_for(vault: Path, name: str | None = None) -> Store:
     """The store that serves eviction, or the declared store `name`; a declared store with an incomplete descriptor is unavailable."""
-    config = _settings(vault)
+    return _configured_store(vault, _settings(vault), name)
+
+
+def _configured_store(vault: Path, config: dict[str, object], name: str | None = None) -> Store:
     entry = originals.store_entry(config, name)
     if entry is None:
         raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "no media store of that name is configured")
@@ -458,8 +614,14 @@ def connection_refusal(entry: originals.StoreEntry) -> str | None:
     so a declared further store of that adapter would silently be the store that serves eviction again: a replica in
     the same place, counted as a second failure domain.
     """
-    if not entry.serves_eviction and entry.connection.get("adapter") == "media-edge":
+    adapter = entry.connection.get("adapter")
+    if not entry.serves_eviction and adapter == "media-edge":
         return "a media-edge store has no connection of its own: only the store that serves eviction uses the edge"
+    if adapter == B2_REPLICA_ADAPTER:
+        if entry.serves_eviction:
+            return "a B2 store can only hold replicas"
+        if entry.head_recomputes is not False or entry.retrieval_class != originals.IMMEDIATE:
+            return "a B2 replica store requires immediate retrieval and a metadata-only HEAD"
     return None
 
 
@@ -500,31 +662,62 @@ def declare_store(vault: Path, name: str) -> Path:
         raise MediaStoreError("MEDIA_STORE_DECLARATION_REFUSED",
                               "the store's root must be an existing absolute directory: mount or create it first")
     folder = Path(root)
-    if os.stat(folder).st_dev == os.stat(Path(vault)).st_dev:
-        raise MediaStoreError("MEDIA_STORE_DECLARATION_REFUSED",
-                              "the store's root is on the vault's own device, so it would not survive that device's loss")
-    from . import media_replicas
-
-    declared = read_store_marker(folder)
-    if declared is not None and declared != name:
-        raise MediaStoreError("MEDIA_STORE_DECLARATION_REFUSED", "the store's root already names another store")
-    recorded = media_replicas.declared_store_id(vault, name)
-    if declared == name:
-        # The same store again: its marker's id is recorded (also after a lost ledger), unless another id is on record.
-        found = read_store_id(folder)
-        if recorded is not None and found != recorded:
-            raise MediaStoreError("MEDIA_STORE_DECLARATION_REFUSED",
-                                  "the store's root carries a marker other than the one recorded for this store; if this is "
-                                  "a new disk on purpose, remove its marker file and declare the store again")
-        if found is not None and found != recorded:
-            media_replicas.record_store_id(vault, name, found)
-        return folder
     try:
-        store_id = write_store_marker(folder, name)
-    except FileExistsError:
-        raise MediaStoreError("MEDIA_STORE_DECLARATION_REFUSED", "the store's root holds a marker that cannot be read") from None
-    media_replicas.record_store_id(vault, name, store_id)
+        with _hold_store_root(folder) as filesystem:
+            _declare_held_store(vault, name, config, folder, filesystem)
+    except (held_fs.HeldFsError, OSError) as error:
+        raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the store root cannot be verified") from error
     return folder
+
+
+def _declare_held_store(
+    vault: Path, name: str, config: dict[str, object], folder: Path, filesystem: held_fs.HeldFilesystem,
+) -> None:
+    from . import freshness, media_bindings, media_replicas, writer_lease
+
+    _require_distinct_device(vault, filesystem)
+    marker = _marker_in(filesystem)
+    recorded = media_replicas.declared_store_id(vault, name)
+    if marker is not None and marker["store"] != name:
+        raise MediaStoreError("MEDIA_STORE_DECLARATION_REFUSED", "the store's root already names another store")
+    if recorded is not None and (marker is None or marker.get("id") != recorded):
+        raise MediaStoreError("MEDIA_STORE_DECLARATION_REFUSED",
+                              "restore the original marker or choose a different store name")
+
+    before = writer_lease.read_commit_generation(vault)
+    checkpoint = media_bindings.source_checkpoint(vault)
+    # A rebuilt ledger can forget the id. The durable sidecars still own the name.
+    if before is None or (marker is None and media_bindings.store_is_bound(vault, name)):
+        raise MediaStoreError("MEDIA_STORE_DECLARATION_REFUSED",
+                              "originals still use this store name or its bindings cannot be verified")
+    with _guard(vault, "media_store_declare"):
+        if (writer_lease.read_commit_generation(vault) != before or freshness.external_pending(vault)
+                or media_bindings.source_checkpoint(vault) != checkpoint or _settings(vault) != config
+                or media_replicas.declared_store_id(vault, name) != recorded or _marker_in(filesystem) != marker):
+            raise MediaStoreError(STORE_BUSY_CODE, "the vault or store changed while declaring it; retry")
+        with filesystem.parent(".", access="flush").require() as parent:
+            if marker is None:
+                store_id = uuid.uuid4().hex
+                data = _store_marker(name, store_id)
+                held_fs.publish_bytes(filesystem, parent, STORE_MARKER, data).require()
+                marker = _marker_in(filesystem)
+                if marker is None or marker.get("id") != store_id:
+                    raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the declared marker could not be confirmed")
+            filesystem.flush_directory(parent).require()
+        with held_fs._backend().acquire(folder, capability=filesystem.capabilities).require() as named:
+            if (reserved_paths._identity_key(named.root_identity) != reserved_paths._identity_key(filesystem.root_identity)
+                    or _marker_in(named) != marker):
+                raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the named store changed during declaration")
+        store_id = marker.get("id")
+        if isinstance(store_id, str) and store_id != recorded:
+            media_replicas.record_store_id(vault, name, store_id)
+
+
+def _require_distinct_device(vault: Path, filesystem: held_fs.HeldFilesystem) -> None:
+    with held_fs.acquire(vault).require() as vault_filesystem:
+        if filesystem.root_identity.device == vault_filesystem.root_identity.device:
+            raise MediaStoreError("MEDIA_STORE_DECLARATION_REFUSED",
+                                  "the store's root is on the vault's own device, so it would not survive that device's loss")
 
 
 @contextmanager
@@ -596,40 +789,24 @@ def _recorded_identity(vault: Path, path: Path, snapshot: OriginalSnapshot) -> s
         conn.close()
 
 
-# SQLite's smallest default limit on bound parameters is 999; a chunk stays below it.
-_LEDGER_PATHS_PER_QUERY = 500
-
-
 def recorded_versions(
     vault: Path, wanted: list[tuple[originals.BinaryBinding, StoredObject]],
 ) -> list[bool]:
     """For each binding in `wanted`, whether the ledger records that exact version at its path.
 
-    The media store writes that row itself when it offloads, reads or evicts the original there, and
-    no note writes one, so a row is the store's own evidence that the version belongs at the path.
-    Reads without creating state or a store client, a few paths per query; raises `sqlite3.Error`
-    when the ledger cannot be read.
+    Only the media store records these receipts. It can retain a filing receipt when its cache row moves to a
+    shared physical key. Reads without creating state or a store client. Raises `sqlite3.Error` if unreadable.
     """
+    from . import media_bindings
+
     store = MediaJobStore(Path(vault).resolve(), create=False)
     if not wanted or not store.path.exists():
         return [False] * len(wanted)
-    keys = [store._relative(store.vault_root / binary.path) for binary, _reference in wanted]
-    paths = sorted(set(keys))
-    rows: dict[str, tuple[str, str]] = {}
+    exact = [(store._relative(store.vault_root / binary.path), _reference_key(reference), binary.sha256)
+             for binary, reference in wanted]
     with closing(store._connect(readonly=True)) as conn:
-        if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'media_cache' AND type = 'table'").fetchone() is None:
-            return [False] * len(wanted)
-        for start in range(0, len(paths), _LEDGER_PATHS_PER_QUERY):
-            chunk = paths[start:start + _LEDGER_PATHS_PER_QUERY]
-            rows.update(
-                (row["binary_rel"], (row["reference"], row["sha256"]))
-                for row in conn.execute(
-                    f"SELECT binary_rel, reference, sha256 FROM media_cache WHERE binary_rel IN ({', '.join('?' * len(chunk))})",
-                    chunk,
-                )
-            )
-    return [rows.get(key) == (_reference_key(reference), binary.sha256)
-            for key, (binary, reference) in zip(keys, wanted, strict=True)]
+        conn.execute("BEGIN")
+        return media_bindings.recorded_cache_versions(conn, exact)
 
 
 def cache_matches(vault: Path, path: Path, *, snapshot: OriginalSnapshot | None = None) -> bool:
@@ -639,14 +816,14 @@ def cache_matches(vault: Path, path: Path, *, snapshot: OriginalSnapshot | None 
     return recorded is not None and recorded == _identity(vault, path)
 
 
-def cached_sha256(vault: Path, path: Path, version: held_fs.FileVersion) -> str | None:
+def cached_sha256(vault: Path, path: Path, version: held_fs.FileVersion, *, strict_custody: bool = False) -> str | None:
     """The verified SHA-256 of a file at this exact version when the cache identity records it, else None.
 
     A caller that holds the file passes the version taken from its handle, so a match
     reads no byte (D3). None means the file has no record or no longer matches it.
     """
     vault = Path(vault).resolve()
-    selected = original_state(vault, path)
+    selected = _read_state(vault, path, strict_custody=True) if strict_custody else original_state(vault, path)
     try:
         recorded = _recorded_identity(vault, vault / path, selected)
     except sqlite3.Error:
@@ -676,19 +853,21 @@ def recover_cache(vault: Path, path: Path, snapshot: OriginalSnapshot) -> bool:
 
 
 def _record_cache(conn, store: MediaJobStore, snapshot: OriginalSnapshot, source: reserved_paths.GenericBinarySource) -> None:
-    assert snapshot.reference is not None
+    assert snapshot.reference is not None and snapshot.binary_sha256 is not None
     source.require_current()
     from . import media_bindings
 
     key = media_bindings.snapshot_key(store.vault_root, snapshot)
+    relative, reference = store._relative(snapshot.path), _reference_key(snapshot.reference)
+    if key != relative:
+        media_bindings.record_cache_witness(conn, relative, reference, snapshot.binary_sha256)
     # `last_read` is the legacy record time; only `owner_read` decides idleness (D3, M4).
     conn.execute(
         "INSERT INTO media_cache(binary_rel, reference, sha256, identity, last_read, size, evicted) "
         "VALUES (?, ?, ?, ?, ?, ?, 0) "
         "ON CONFLICT(binary_rel) DO UPDATE SET reference=excluded.reference, sha256=excluded.sha256, "
         "identity=excluded.identity, last_read=excluded.last_read, size=excluded.size, evicted=0",
-        (key, _reference_key(snapshot.reference), snapshot.binary_sha256,
-         _source_identity(source), time.time(), snapshot.binary_size),
+        (key, reference, snapshot.binary_sha256, _source_identity(source), time.time(), snapshot.binary_size),
     )
     if snapshot.local_path is not None:
         media_bindings.coalesce_cache(conn, (key,))
@@ -769,8 +948,10 @@ def clear_dead_reservations(vault: Path) -> int:
 
 
 @contextmanager
-def _pin(vault: Path, path: Path, *, read: bool = False, object_key: str | None = None):
+def _pin(vault: Path, path: Path, *, read: bool = False, object_key: str | None = None, strict_custody: bool = False):
     """Keep an original on the volume; `read` marks an owner's playback, download or viewing (D3, M4)."""
+    from .cli_ops import OpError
+
     store = MediaJobStore(vault)
     relative = store._relative(path)
     token = uuid.uuid4().hex
@@ -788,9 +969,9 @@ def _pin(vault: Path, path: Path, *, read: bool = False, object_key: str | None 
     try:
         yield store, token
     finally:
-        conn = store._connect()
+        custody_error = sys.exception()
         try:
-            with conn:
+            with closing(store._connect()) as conn, conn:
                 if read:
                     conn.execute("UPDATE media_cache SET owner_read = MAX(COALESCE(owner_read, :read_at), :read_at) "
                                  "WHERE binary_rel = "
@@ -801,8 +982,20 @@ def _pin(vault: Path, path: Path, *, read: bool = False, object_key: str | None 
                                  {"token": token, "read_at": time.time()})
                 # A row that still names a temporary keeps it reserved until a clear removes the file.
                 conn.execute("DELETE FROM media_access WHERE token = ? AND temporary_name IS NULL", (token,))
-        finally:
-            conn.close()
+        except (sqlite3.Error, OpError) as cleanup_error:
+            from .lexstore import classify_sqlite_error
+
+            if not (isinstance(custody_error, reserved_paths.ReservedPathLeafError)
+                    or strict_custody and custody_error is not None):
+                raise
+            if isinstance(cleanup_error, sqlite3.Error):
+                busy = classify_sqlite_error(cleanup_error) == "transient"
+            else:
+                busy = cleanup_error.code == "MUTATION_BUSY" and cleanup_error.details.get("committed") is False
+            if not busy:
+                raise
+            # The retained pin still protects the source. A later worker can clear it after this process stops.
+            log.warning("pin cleanup deferred after a custody refusal")
 
 
 def _bind_pin(store: MediaJobStore, token: str, snapshot: OriginalSnapshot,
@@ -1040,7 +1233,9 @@ def enqueue_offload(vault: Path, path: Path) -> int:
     return _enqueue_offload(vault, path)
 
 
-def _enqueue_offload(vault: Path, path: Path, *, usage: media_allowance.ReferenceUsage | None = None) -> int:
+def _enqueue_offload(
+    vault: Path, path: Path, *, usage: media_allowance.ReferenceUsage | None = None, census: bool = True,
+) -> int:
     config = originals.configuration(vault)
     if config is None:
         return 0
@@ -1048,7 +1243,7 @@ def _enqueue_offload(vault: Path, path: Path, *, usage: media_allowance.Referenc
     if snapshot.state != "local" or snapshot.binary_sha256 is None or not snapshot.offloadable:
         return 0
     store = MediaJobStore(vault)
-    if _refused(store, snapshot, config, usage=usage) or _resident(vault, snapshot, config):
+    if _refused(store, snapshot, config, usage=usage, census=census) or _resident(vault, snapshot, config):
         return 0
     current = store.get_by_binary(snapshot.path, media_type=OFFLOAD_MEDIA_TYPE)
     if current is not None and current.do_offload:
@@ -1063,20 +1258,41 @@ def _enqueue_offload(vault: Path, path: Path, *, usage: media_allowance.Referenc
 
 
 def enqueue_offloads(vault: Path) -> int:
-    from . import media_bindings, original_pool
+    from . import foreground_priority, media_bindings, original_pool
+    from .vault_store import mode
     from .writer_lease import get_manager
 
     if originals.binding_for(vault) is None:
         return 0
-    if original_pool.enabled(vault):
+    if mode.store_mode_for_reads(vault):
+        # The store sweep rebuilds the projection, so the start scan waits for no rebuild (D4).
+        with suppress(*media_bindings.RACES):
+            media_bindings.follow_until(vault)
+    elif original_pool.enabled(vault):
         media_bindings.recover(vault)  # The census takes its own guard, so it runs before the scan's.
     with get_manager().consistency_guard(vault, operation="media_offload_scan", holder_kind="background"):
         placeholders = ",".join("?" for _code in media_allowance.ALLOWANCE_REFUSAL_CODES)
         rows, _coverage = _status_candidates(vault, "media_offload_refusals",
             f"SELECT binary_rel FROM media_offload_refusals WHERE code IN ({placeholders}) LIMIT ?",
             media_allowance.ALLOWANCE_REFUSAL_CODES)
-        usage = media_allowance.reference_usage(vault) if rows else None
-        return sum(_enqueue_offload(vault, path, usage=usage) for path in _offload_candidates(vault))
+        # With no allowance each refusal stays unknown whatever the census counts (`_refusal_code`).
+        config = originals.configuration(vault) or {}
+        allowance = media_allowance.configured(config.get("allowance_bytes"))
+        projected = media_bindings.counts_allowance(vault, config)
+    # The census and the candidate walk read the vault outside the boundary. Each enqueue re-reads its
+    # original under a brief hold. Offload admission checks the allowance again before publishing.
+    # With no census taken above, an allowance refusal recorded during the walk stays refused until the
+    # next scan, instead of taking a whole-vault census inside an enqueue's hold.
+    queued = 0
+    with foreground_priority.bulk():  # the progress floor keeps a busy foreground from parking every item
+        usage = None
+        if rows and allowance is not None:
+            usage = (_projected_census(vault, config) if projected
+                     else media_allowance.advisory_reference_usage(vault))
+        for path in foreground_priority.yielding(_offload_candidates(vault)):
+            with get_manager().consistency_guard(vault, operation="media_offload_scan", holder_kind="background"):
+                queued += _enqueue_offload(vault, path, usage=usage, census=usage is not None)
+    return queued
 
 
 def _offload_candidates(vault: Path) -> Iterator[Path]:
@@ -1125,6 +1341,28 @@ def _guard(vault: Path, operation: str):
     from .writer_lease import get_manager
 
     return get_manager().mutation_guard(vault, operation=operation, holder_kind="background")
+
+
+def _require_current_local_policy(vault: Path, config: dict[str, object], backend: Store) -> None:
+    if not _personal_install():
+        return
+    if originals.configuration(vault) != config:
+        raise MediaStoreError(STORE_BUSY_CODE, "the media store policy changed before publication")
+    if isinstance(backend, FilesystemStore):
+        from . import media_replicas
+
+        if media_replicas.declared_store_id(vault, backend.name) != backend.store_id:
+            raise MediaStoreError(STORE_BUSY_CODE, "the filesystem store declaration changed before publication")
+
+
+def _personal_install() -> bool:
+    from .cloud_cell import store_identity
+
+    return store_identity()["kind"] == "personal"
+
+
+def _personal_filesystem(backend: Store) -> bool:
+    return isinstance(backend, FilesystemStore) and _personal_install()
 
 
 def _publishing(vault: Path, operation: str, unit: Callable[[], None], *,
@@ -1265,6 +1503,8 @@ class RecordedCensus:
     used_bytes: int | None
     observed_at: str
     blockers: tuple[media_allowance.Blocker, ...] = ()
+    #: The binding projection is still counting the total (store mode, count-media-allowance-from-bindings D5).
+    counting: bool = False
 
     def older_than(self, seconds: float) -> bool:
         """Whether the census is older than `seconds`; a time that cannot be read counts as older."""
@@ -1278,17 +1518,33 @@ class RecordedCensus:
 def take_census(vault: Path) -> RecordedCensus:
     """Count the owner references now and record the result, as an offload batch does; for a status with a demand (D12)."""
     vault = Path(vault).resolve()
+    if (projected := _store_census(vault)) is not None:
+        return projected
     usage = media_allowance.reference_usage(vault)
     with suppress(*_LEDGER_UNREADABLE):  # The reading is still returned; only the record is lost.
         _record_census(MediaJobStore(vault), usage)
     return RecordedCensus(usage.used_bytes, usage.observed_at, usage.blockers)
 
 
+def _store_census(vault: Path) -> RecordedCensus | None:
+    """In store mode the census is the binding projection's total, read now and recorded nowhere (D1); else None."""
+    from . import media_bindings
+
+    config = originals.configuration(vault) or {}
+    if not media_bindings.counts_allowance(vault, config):
+        return None
+    usage = _projected_census(vault, config)
+    return RecordedCensus(usage.used_bytes, usage.observed_at, usage.blockers, usage.counting)
+
+
 def recorded_census(vault: Path) -> RecordedCensus | None:
     """The latest census that offload recorded, or None when it recorded none.
 
     Raises `MediaStoreError` when the ledger cannot be read. A ledger from before the record has no table: none.
+    In store mode it is the binding projection's total, which is always current.
     """
+    if (projected := _store_census(Path(vault).resolve())) is not None:
+        return projected
     ledger = MediaJobStore(Path(vault).resolve(), create=False)
     if not ledger.path.exists():
         return None
@@ -1358,6 +1614,150 @@ def _reuse_walk_inputs(
     return usage, candidates, damaged
 
 
+class ProjectionWait(MediaStoreError):
+    """Offload waits until the binding projection counts the owner total (count-media-allowance-from-bindings D5).
+
+    Its code is `STORE_BUSY_CODE`, so the worker returns the job without spending an attempt.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(STORE_BUSY_CODE, reason)
+
+
+def _stored(text: str) -> StoredObject | None:
+    try:
+        return originals.stored_reference(json.loads(text))
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def _projected_usage(head, store: str, key: tuple[str, str] | None = None, *,
+                     find: Callable[[str, int, str], list[tuple[Path, StoredObject]]] | None = None,
+                     ) -> media_allowance.ProjectedUsage:
+    """The `ProjectedUsage` of a total at the store's head (`media_bindings.head_total`)."""
+    from . import media_bindings
+
+    observed = datetime.now(UTC).isoformat()
+    if head.state != media_bindings.COUNTED:
+        blockers = tuple(media_allowance.Blocker(path, reason[:media_allowance.REASON_MAX_CHARS] or "unreadable")
+                         for path, reason in head.blockers)
+        return media_allowance.ProjectedUsage(
+            None, observed, store, blockers=blockers,
+            counting=head.state in (media_bindings.WAIT, media_bindings.BUSY))
+    figure = head.figure
+    figures: dict[tuple[str, str], tuple[str, int, StoredObject] | None] = {}
+    if key is not None:
+        counted = None if figure is None else _stored(figure.reference)
+        figures[key] = None if figure is None or counted is None else (figure.sha256, figure.size, counted)
+    return media_allowance.ProjectedUsage(head.used_bytes, observed, store, figures, find=find)
+
+
+def _projected_census(vault: Path, config: dict[str, object]) -> media_allowance.ProjectedUsage:
+    """The owner total at the store's head for a reader that reports it or decides what is queued (D1).
+
+    It follows nothing, holds no boundary and writes nothing. A projection that needs a rebuild or a follow past
+    the upload bound is still counting; a race or a read failure is unknown and names no note.
+    """
+    from . import media_bindings
+
+    store = str(config.get("store"))
+
+    def find(digest: str, size: int, key_version: str) -> list[tuple[Path, StoredObject]]:
+        try:
+            found = media_bindings.reuse_versions(vault, digest, size, key_version)
+        except media_bindings.RACES:
+            return []
+        return [(Path(rel), reference) for rel, text in found if (reference := _stored(text)) is not None]
+
+    try:
+        head = media_bindings.head_total(vault)
+    except media_bindings.RACES:
+        return media_allowance.ProjectedUsage(None, datetime.now(UTC).isoformat(), store)
+    return _projected_usage(head, store, find=find)
+
+
+def _store_usage(
+    vault: Path, config: dict[str, object], binary: originals.BinaryBinding, *, reference: StoredObject | None = None,
+    reuse: bool = False, follow: bool = True,
+) -> media_allowance.ProjectedUsage:
+    """Offload's owner total in store mode, at the store's head, with the figure of ``reference`` (D2, D5).
+
+    With ``follow`` it first follows the trail until the projection is within one read-only replay of the head,
+    up to the pre-hold limit. A hold passes False. It reads the stamped total and applies the suffix in memory.
+    A total that is not current raises `ProjectionWait`. A failed rebuild, unknown row or conflict gives an unknown
+    total with its notes.
+    """
+    from . import media_bindings
+
+    if follow:
+        _follow_before_hold(vault)
+    store = str(config["store"])
+    key = (reference.object, reference.version) if reference is not None and reference.store == store else None
+    group = (binary.sha256, binary.size, str(config["key_version"]))
+    try:
+        head = media_bindings.head_total(vault, version=key, reuse=group if reuse else None,
+                                         limit=media_bindings.REPLAY_ROWS)
+    except media_bindings.RACES as error:
+        raise ProjectionWait("the owner total changed while it was read") from error
+    if head.state in (media_bindings.WAIT, media_bindings.BUSY):
+        raise ProjectionWait(head.reason or "the owner total is being counted")
+    usage = _projected_usage(head, store, key)
+    if reuse and head.state == media_bindings.COUNTED:
+        usage.candidates[group] = [(Path(rel), found) for rel, text in head.reuse if (found := _stored(text)) is not None]
+    return usage
+
+
+def _follow_before_hold(vault: Path) -> None:
+    """Catch up the bounded audit window before taking an offload's own boundary (D2).
+
+    It follows to within one publication batch, so saves between this follow and the hold have the rest of the
+    hold's replay as headroom. A follow stuck on one row returns, because the total read then answers unknown with
+    the stuck file's name. Any other error of the follow, a `ValueError` included, returns the job as a wait.
+    """
+    from . import media_bindings
+
+    try:
+        followed = media_bindings.follow_until(vault, lag=media_bindings.HOLD_FOLLOW_ROWS,
+                                               rounds=media_bindings.FOLLOW_ROUNDS)
+    except (*media_bindings.RACES, ValueError) as error:
+        raise ProjectionWait("the store's audit trail could not be followed") from error
+    if followed.stalled:
+        return
+    if followed.lag is not None and followed.lag > media_bindings.REPLAY_ROWS:
+        raise ProjectionWait("the projection lags the store by more than one replay")
+
+
+def _offload_waited(vault: Path, job: MediaJob | None, reason: str | None, outcome: str) -> None:
+    """Log `media_offload_wait` and keep the job's first wait on its row, so that a restart keeps it (task 2.7).
+
+    A return ("returned") records the wait. Publication or refusal logs the whole wait and clears it, and does
+    nothing for a job that never waited. A ledger that cannot be read or written costs this log, never the offload.
+    """
+    from .log_events import log_event
+
+    if job is None or job.id is None:
+        return
+    now = time.time()
+    try:
+        with closing(MediaJobStore(vault)._connect()) as conn, conn:
+            row = conn.execute("SELECT offload_wait_since, offload_waits FROM jobs WHERE id = ?", (job.id,)).fetchone()
+            if row is None:
+                return
+            since, waits = row[0], int(row[1] or 0)
+            if outcome == "returned":
+                since, waits = (now if since is None else since), waits + 1
+                conn.execute("UPDATE jobs SET offload_wait_since = ?, offload_waits = ? WHERE id = ?",
+                             (since, waits, job.id))
+            elif since is None:
+                return
+            else:
+                conn.execute("UPDATE jobs SET offload_wait_since = NULL, offload_waits = 0 WHERE id = ?", (job.id,))
+    except _LEDGER_UNREADABLE:
+        return
+    log_event(log, logging.INFO, "media_offload_wait", fields={
+        "seconds": round(now - float(since), 3), "returns": waits, "reason": reason, "outcome": outcome})
+
+
 def _offload_admission(
     vault: Path, snapshot: OriginalSnapshot, *, reference: StoredObject | None = None,
     select_reuse: bool = True, usage: media_allowance.ReferenceUsage | None = None,
@@ -1367,12 +1767,20 @@ def _offload_admission(
     The reuse is the first live filing of a version of equal bytes that no finding recorded as damaged
     (`_reuse_candidates`). Offload confirms its candidates against the store itself (`_offload_member`).
     """
+    from . import media_bindings
     from .writer_lease import get_manager
 
     binary = _binding_of(vault, snapshot)
+    if usage is None and media_bindings.counts_allowance(vault, configured := originals.configuration(vault) or {}):
+        usage = _projected_census(vault, configured)  # store mode reads the projection outside the hold (D1)
     with get_manager().consistency_guard(vault, operation="media_offload_admission", holder_kind="background"):
         config = originals.configuration(vault) or {}
-        # A caller shares one census while its enclosing consistency guard holds, or as an `OffloadBatch`.
+        if usage is None and media_allowance.configured(config.get("allowance_bytes")) is None:
+            # No allowance admits no new version, whatever the census counts, so the reuse it would select
+            # serves no offload: a whole-vault census here would only hold the boundary.
+            return media_allowance.unset_decision(), None
+        # A caller shares one census while its enclosing consistency guard holds, as an `OffloadBatch`, or
+        # across the offload scan's per-item holds, where admission re-checks with its own census.
         if usage is None:
             usage = media_allowance.reference_usage(vault)
         reuse = None
@@ -1381,14 +1789,67 @@ def _offload_admission(
                 try:
                     reuse, reference = _live_filing(vault, binary, path, candidate_reference), candidate_reference
                 except _FILING_UNREADABLE:
+                    if isinstance(usage, media_allowance.ProjectedUsage):
+                        continue  # the projection's total does not rest on one filing: try the next (D1)
                     usage = media_allowance.ReferenceUsage(None, usage.observed_at)
                 break
         return media_allowance.admission(usage, binary, reference, config.get("allowance_bytes")), reuse
 
 
+@dataclass(frozen=True, slots=True)
+class UploadBusy:
+    """Upload admission found the projection too far behind the store to count now (D5): retry after a while.
+
+    `retry_after` is in whole seconds; `rows` is the audit suffix that the projection has not followed yet.
+    """
+
+    retry_after: int
+    rows: int
+
+
+#: The expected time to follow one round of audit rows, which sets an upload's retry hint (design, Cost).
+_ROUND_SECONDS = 0.5
+
+
+def _upload_busy(vault: Path, rows: int) -> UploadBusy:
+    """Wake the watcher's follow, and hint a retry once it should have followed ``rows`` audit rows (D5)."""
+    from . import file_watcher, media_bindings
+
+    interval = file_watcher.wake_binding_follow(vault)
+    if interval is None:
+        return UploadBusy(math.ceil(file_watcher.RECONCILE_INTERVAL_SECONDS), rows)
+    expected = rows / media_bindings.PUBLISH_ROWS * _ROUND_SECONDS
+    return UploadBusy(math.ceil(max(1.0, min(interval, expected))), rows)
+
+
+def _store_upload_decision(vault: Path, declared_bytes: int, allowance_bytes: object, *, before_body: bool
+                           ) -> media_allowance.AllowanceDecision | UploadBusy:
+    """Decide an upload on the owner total at the store's head, taking no boundary and writing nothing (D5)."""
+    from . import file_watcher, media_bindings
+
+    try:
+        head = media_bindings.head_total(vault)
+    except media_bindings.RACES as error:  # a race or a read failure admits the upload as unknown
+        log.warning("the upload allowance check admits an upload as unknown: %s", type(error).__name__)
+        return media_allowance.unset_decision()
+    if head.state == media_bindings.BUSY:
+        if before_body:
+            return _upload_busy(vault, head.rows)
+        # The body is already here, so busy would only make the client send it again; offload checks before
+        # publication instead.
+        file_watcher.wake_binding_follow(vault)
+        log.info("the upload allowance check admits an upload as unknown: %d audit rows are not followed yet",
+                 head.rows)
+        return media_allowance.unset_decision()
+    used = head.used_bytes if head.state == media_bindings.COUNTED else None
+    return media_allowance.decide(used, None if used is None else used + declared_bytes, allowance_bytes,
+                                  datetime.now(UTC).isoformat())
+
+
 def upload_refusal(
     vault: Path, declared_bytes: int, filename: str | None, lane: str, *, most_bytes: int | None = None,
-) -> str | None:
+    before_body: bool = False,
+) -> str | UploadBusy | None:
     """Why `MEDIA_ALLOWANCE_EXCEEDED` refuses an upload of `declared_bytes`, or None when it is admitted (D10, task 4.5).
 
     Only an upload that offload would store charges the allowance. Preserve keeps an Evidence note or dataset
@@ -1402,8 +1863,12 @@ def upload_refusal(
     that cannot be read admits the upload: its original stays local with retryable offload demand, and offload
     rechecks the allowance before publication. The declared size counts as a new version, because nothing
     shows a duplicate of a stored version before the bytes arrive.
+
+    In store mode the binding projection's total at the store's head decides, with no census and no boundary.
+    A projection too far behind to count now answers `UploadBusy`, which admits nothing, only for a check that
+    runs before the body arrives (`before_body`). After the body has arrived, it admits the upload as unknown (D5).
     """
-    from . import held_uploads, source_inspection
+    from . import held_uploads, media_bindings, source_inspection
 
     vault = Path(vault).resolve()
     try:
@@ -1420,14 +1885,20 @@ def upload_refusal(
         # A larger size never classifies back to offloadable, so the largest possible size decides for the range.
         if stays or (bounds is not None and bounds.classify(largest) != media_capacity.OFFLOADABLE):
             return None
-        # The record, not a census read now, keeps a whole-vault walk under the consistency guard off each
-        # upload: the per-item census cost that task 5.4.9 removed from offload.
-        recorded = recorded_census(vault)
-        if recorded is None:
-            return None
-        decision = _upload_decision(recorded, declared_bytes, config.get("allowance_bytes"))
-        if decision.code == media_allowance.MEDIA_ALLOWANCE_EXCEEDED:
-            decision = _upload_decision(take_census(vault), declared_bytes, config.get("allowance_bytes"))
+        if media_bindings.counts_allowance(vault, config):
+            decision = _store_upload_decision(
+                vault, declared_bytes, config.get("allowance_bytes"), before_body=before_body)
+            if isinstance(decision, UploadBusy):
+                return decision
+        else:
+            # The record, not a census read now, keeps a whole-vault walk under the consistency guard off each
+            # upload: the per-item census cost that task 5.4.9 removed from offload.
+            recorded = recorded_census(vault)
+            if recorded is None:
+                return None
+            decision = _upload_decision(recorded, declared_bytes, config.get("allowance_bytes"))
+            if decision.code == media_allowance.MEDIA_ALLOWANCE_EXCEEDED:
+                decision = _upload_decision(take_census(vault), declared_bytes, config.get("allowance_bytes"))
     except (OSError, ValueError, TypeError, MediaStoreError, held_fs.HeldFsError) as error:  # An unreadable policy, volume, ledger or pool marker.
         log.warning("the upload allowance check admits an upload as unknown: %s", type(error).__name__)
         return None
@@ -1545,13 +2016,14 @@ def _publish_reference(vault: Path, snapshot: OriginalSnapshot, reference: Store
 def _verified_head(store: Store, reference: StoredObject, *, deadline: float | None = None,
                    scheduled: ScheduledRead | None = None) -> ObjectHead | None:
     """The version's HEAD, None when it is definitively absent. A different ciphertext raises."""
+    from .media_b2_store import B2ReplicaStore
     from .media_edge_store import EdgeStore
 
     with _transport("head"):
         if isinstance(store, FilesystemStore):
             head = store.head(reference.object, reference.version, expected_size=reference.ciphertext_size,
                               deadline=deadline, scheduled=scheduled)
-        elif deadline is not None and isinstance(store, EdgeStore):
+        elif deadline is not None and isinstance(store, (EdgeStore, B2ReplicaStore)):
             head = store.head(reference.object, reference.version, deadline=deadline)
         else:
             head = store.head(reference.object, reference.version)
@@ -1799,13 +2271,17 @@ def _upload_name(store: MediaJobStore, snapshot: OriginalSnapshot, replica_store
 
 
 def _protect(store: MediaJobStore, snapshot: OriginalSnapshot, name: str, *, uploadable: bool,
-             replica_store: str = "") -> None:
+             replica_store: str = "", conn: sqlite3.Connection | None = None) -> None:
     # One record per object covers every retried attempt for this original.
     relative = store._relative(snapshot.path)
-    _durable(store, "INSERT INTO media_protections(token, binary_rel, object, created_at, uploadable, store) "
-                    "SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM media_protections "
-                    "WHERE binary_rel = ? AND object = ?)",
-             (uuid.uuid4().hex, relative, name, time.time(), int(uploadable), replica_store, relative, name))
+    statement = ("INSERT INTO media_protections(token, binary_rel, object, created_at, uploadable, store) "
+                 "SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM media_protections "
+                 "WHERE binary_rel = ? AND object = ?)")
+    parameters = (uuid.uuid4().hex, relative, name, time.time(), int(uploadable), replica_store, relative, name)
+    if conn is None:
+        _durable(store, statement, parameters)
+    else:
+        conn.execute(statement, parameters)
 
 
 def _seal(store: MediaJobStore, snapshot: OriginalSnapshot, name: str) -> None:
@@ -1841,7 +2317,7 @@ def _refuse(store: MediaJobStore, snapshot: OriginalSnapshot, refusal: MediaStor
 
 def _refused(
     store: MediaJobStore, snapshot: OriginalSnapshot, config: dict[str, object], *,
-    usage: media_allowance.ReferenceUsage | None = None, recheck_allowance: bool = True,
+    usage: media_allowance.ReferenceUsage | None = None, recheck_allowance: bool = True, census: bool = True,
 ) -> str | None:
     conn = store._connect(readonly=True)
     try:
@@ -1852,12 +2328,12 @@ def _refused(
         conn.close()
     if row is None or (not recheck_allowance and row["code"] in media_allowance.ALLOWANCE_REFUSAL_CODES):
         return None
-    return _refusal_code(store.vault_root, row, snapshot, config, usage=usage)
+    return _refusal_code(store.vault_root, row, snapshot, config, usage=usage, census=census)
 
 
 def _refusal_code(
     vault: Path, row, snapshot: OriginalSnapshot, config: dict[str, object], *,
-    usage: media_allowance.ReferenceUsage | None = None,
+    usage: media_allowance.ReferenceUsage | None = None, census: bool = True,
 ) -> str | None:
     if row["sha256"] != snapshot.binary_sha256:
         return None
@@ -1871,6 +2347,9 @@ def _refusal_code(
     if row["code"] in media_allowance.ALLOWANCE_REFUSAL_CODES:
         if snapshot.reference is not None:
             return None
+        if usage is None and not census and media_allowance.configured(config.get("allowance_bytes")) is not None:
+            return row["code"]  # the caller may not take a census: the refusal stands until one is taken
+        # With no allowance the admission below reads no census and the code is the current unknown one.
         decision, _reuse = _offload_admission(vault, snapshot, usage=usage)
         return decision.code
     return row["code"]
@@ -1923,11 +2402,20 @@ def offload_refusals(vault: Path, *, path: str | None = None) -> tuple[list[dict
     rows, coverage = _status_candidates(vault, "media_offload_refusals", query + " ORDER BY binary_rel LIMIT ?", parameters)
     if path is not None:
         coverage = {**coverage, "coverage": "exact-path"}
+    from . import media_bindings
+
     config = originals.configuration(vault) or {}
     result = []
+    allowance_rows = any(row["code"] in media_allowance.ALLOWANCE_REFUSAL_CODES for row in rows)
+    projected = media_bindings.counts_allowance(vault, config)
+    # In store mode the projection's total, read before the status's hold (D1).
+    usage: media_allowance.ReferenceUsage | media_allowance.ProjectedUsage | None = (
+        _projected_census(vault, config) if projected and allowance_rows else None)
     with get_manager().consistency_guard(vault, operation="media_refusal_status", holder_kind="background"):
-        usage = (media_allowance.reference_usage(vault)
-                 if any(row["code"] in media_allowance.ALLOWANCE_REFUSAL_CODES for row in rows) else None)
+        # With no allowance a refusal is unknown for that reason alone, so no census names notes behind it.
+        counted = media_allowance.configured(config.get("allowance_bytes")) is not None
+        if counted and allowance_rows and not projected:
+            usage = media_allowance.reference_usage(vault)
         for row in rows:
             try:
                 snapshot = original_state(vault, row["binary_rel"])
@@ -1941,6 +2429,8 @@ def offload_refusals(vault: Path, *, path: str | None = None) -> tuple[list[dict
                      "code": code, "ciphertext_size": row["ciphertext_size"]}
             if code in media_allowance.ALLOWANCE_REFUSAL_CODES and usage is not None:
                 entry.update(media_allowance.blocked_fields(usage.blockers))
+                if isinstance(usage, media_allowance.ProjectedUsage) and usage.counting:
+                    entry["counting"] = True  # the projection is still counting the owner total (D5)
             result.append(entry)
     return result, coverage
 
@@ -1975,8 +2465,16 @@ def _ciphertext_reserved(ledger: MediaJobStore, token: str, config: dict[str, ob
         _release(ledger, token)
 
 
+def _send_staged(backend: Store, name: str, ciphertext: BinaryIO, head: ObjectHead, *,
+                 transfer: Transfer | None = None, copied_from: StoredObject | None = None) -> str:
+    with _transport("upload"):
+        if transfer is not None:
+            return transfer.send(name, ciphertext, head, copied_from)
+        return backend.upload(name, ciphertext, size=head.size, sha256=head.sha256)
+
+
 def _upload_encrypted(ledger: MediaJobStore, token: str, config: dict[str, object], backend: Store, name: str,
-                      plaintext: BinaryIO, plaintext_size: int) -> tuple[ObjectHead, str]:
+                      plaintext: BinaryIO, plaintext_size: int, *, transfer: Transfer | None = None) -> tuple[ObjectHead, str]:
     """Encrypt `plaintext` to the vault's recipient and upload it as `name`; return the ciphertext's head and version."""
     with _ciphertext_reserved(ledger, token, config, media_capacity.age_ciphertext_size(plaintext_size)):
         with tempfile.TemporaryFile() as ciphertext:
@@ -1987,9 +2485,25 @@ def _upload_encrypted(ledger: MediaJobStore, token: str, config: dict[str, objec
             ciphertext.seek(0)
             head = _digest(ciphertext)
             ciphertext.seek(0)
-            with _transport("upload"):
-                version = backend.upload(name, ciphertext, size=head.size, sha256=head.sha256)
+            version = _send_staged(backend, name, ciphertext, head, transfer=transfer)
             return head, version
+
+
+def _confirm_publication(
+    held: ExitStack, backend: Store, reference: StoredObject,
+) -> _StoredVersionWitness | None:
+    if _personal_filesystem(backend):
+        failure, witness = _hold_checked_version(held, backend, reference, personal=True)
+        if failure is None:
+            return witness
+    elif _confirmed(backend, reference):
+        return None
+    raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the uploaded version is not confirmed")
+
+
+def _recheck_publication(vault: Path, witness: _StoredVersionWitness | None) -> None:
+    if witness is not None:
+        wait_store_read(vault, witness.store.name, witness, timeout=_PERSONAL_EVICTION_PROBE_SECONDS)
 
 
 def offload(vault: Path, path: Path, *, batch: OffloadBatch | None = None,
@@ -2005,23 +2519,43 @@ def offload(vault: Path, path: Path, *, batch: OffloadBatch | None = None,
         batch = OffloadBatch(vault, record_status=False)
     batch.begin()
     try:
-        return _offload_member(Path(vault).resolve(), path, batch, direct=direct, job=job)
+        published = _offload_member(Path(vault).resolve(), path, batch, direct=direct, job=job)
+    except ProjectionWait as wait:
+        batch.failed()
+        _offload_waited(vault, job, wait.reason, "returned")
+        raise
+    except MediaStoreError as error:
+        batch.failed()
+        if error.code in media_allowance.ALLOWANCE_REFUSAL_CODES:
+            _offload_waited(vault, job, None, "refused")
+        raise
     except BaseException:
         batch.failed()
         raise
+    _offload_waited(vault, job, None, "published" if published is not None else "refused")
+    return published
 
 
 def _offload_member(vault: Path, path: Path, batch: OffloadBatch, *,
                     direct: bool, job: MediaJob | None = None) -> StoredObject | None:
-    from . import media_replicas
+    from . import media_bindings, media_replicas
 
     config = _settings(vault)
     if config.get("enabled") is not True:
         raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "offload is disabled")
-    backend = store_for(vault)
+    backend = _configured_store(vault, config)
     ledger = MediaJobStore(vault)
-    def census() -> media_allowance.ReferenceUsage:
-        return batch.usage(ledger)
+    # In store mode the binding projection supplies the owner total for admission and each hold (D1, D2).
+    projected = media_bindings.counts_allowance(vault, config)
+
+    def census(reference: StoredObject | None = None, *, follow: bool = True, reuse: bool = False
+               ) -> media_allowance.ReferenceUsage | media_allowance.ProjectedUsage:
+        if media_bindings.counts_allowance(vault, config) != projected:
+            raise ProjectionWait("the vault's storage mode changed during offload")
+        if not projected:
+            return batch.usage(ledger)
+        return _store_usage(vault, config, _binding_of(vault, snapshot), reference=reference,
+                            reuse=reuse, follow=follow)
     with _pin(vault, path) as (_ledger, token), _offload_input(vault, path, ledger) as snapshot:
         if snapshot.binary_sha256 is None or snapshot.binary_size is None:
             raise MediaStoreError("MEDIA_ORIGINAL_UNVERIFIED", "the original has no exact sidecar binding")
@@ -2037,10 +2571,12 @@ def _offload_member(vault: Path, path: Path, batch: OffloadBatch, *,
             # one replacement across all its filings without charging the allowance for a second version.
             if media_replicas.has_quarantined(vault, (reference,)):
                 return None
-            if (failure := _head_failure(backend, reference)) is not None:
-                _quarantine_found(vault, [ledger._relative(path)], reference, failure)
-                return None
             with ExitStack() as stack:
+                personal = _personal_filesystem(backend)
+                failure, witness = _hold_checked_version(stack, backend, reference, personal=personal)
+                if failure is not None:
+                    _quarantine_found(vault, [ledger._relative(path)], reference, failure)
+                    return None
                 source = (stack.enter_context(_open_local_original(vault, ledger._relative(path), snapshot))
                           if snapshot.state == "cached" else None)
                 if source is not None:
@@ -2049,10 +2585,12 @@ def _offload_member(vault: Path, path: Path, batch: OffloadBatch, *,
                         raise MediaStoreError("MEDIA_ORIGINAL_UNVERIFIED", "the original differs from its binding")
 
                 def confirm() -> None:
+                    _require_current_local_policy(vault, config, backend)
                     if source is not None:
                         source.require_current()
                     if original_state(vault, path) != snapshot:
                         raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the binding changed")
+                    _recheck_publication(vault, witness)
                     _publish_reference(vault, snapshot, reference)
                     _finish_reference(ledger, original_state(vault, path), source)
 
@@ -2065,14 +2603,25 @@ def _offload_member(vault: Path, path: Path, batch: OffloadBatch, *,
             _refuse(ledger, snapshot, MediaStoreError(RESIDENT_CODE, "the original stays on the volume"),
                     media_capacity.age_ciphertext_size(snapshot.binary_size))
             return None
+        if media_allowance.configured(config.get("allowance_bytes")) is None:
+            # No allowance refuses a fresh copy and a reused version alike, so no census or reuse probe is read.
+            decision, _none = _offload_admission(vault, snapshot, select_reuse=False)
+            _require_allowance(ledger, snapshot, decision.code)
         # One bounded slice from the current census. A fresh copy still needs room under the allowance.
-        usage, candidates, damaged = _reuse_walk_inputs(vault, snapshot, census, str(config["key_version"]))
-        reuse = None
         binary = _binding_of(vault, snapshot)
+        if projected:
+            usage = census(reuse=True)
+            candidates, damaged = _reuse_candidates(vault, binary, usage, str(config["key_version"]))
+        else:
+            usage, candidates, damaged = _reuse_walk_inputs(vault, snapshot, census, str(config["key_version"]))
+        reuse = None
         for candidate_path, candidate in candidates:
             try:
                 live = _live_filing(vault, binary, candidate_path, candidate)
             except _FILING_UNREADABLE:
+                if projected:
+                    usage.skip_reuse(binary, candidate)  # the projection's total does not rest on one filing (D1)
+                    continue
                 usage = media_allowance.ReferenceUsage(None, usage.observed_at)  # the census no longer vouches for its filings
                 break
             failure = _head_failure(backend, candidate)
@@ -2086,15 +2635,20 @@ def _offload_member(vault: Path, path: Path, batch: OffloadBatch, *,
             if failure not in (_ABSENT, _CONDEMNED) or (failure == _ABSENT and live.state not in _BYTES_HERE):
                 _quarantine_found(vault, [ledger._relative(live.path)], candidate, failure)
             damaged.append(candidate)
+        if projected and reuse is not None:
+            usage = census(reuse.reference, follow=False)  # the figure of the reused version at the store's head
         decision, _none = _offload_admission(vault, snapshot, reference=reuse.reference if reuse is not None else None,
                                              select_reuse=False, usage=usage)
         _require_allowance(ledger, snapshot, decision.code)
         key_version = str(config["key_version"])
-        with _open_local_original(vault, path.relative_to(vault).as_posix(), snapshot) as source:
+        with (_open_local_original(vault, path.relative_to(vault).as_posix(), snapshot) as source,
+              ExitStack() as destination):
             _bind_pin(ledger, token, snapshot, source, job=job)
             if _digest(source.stream) != ObjectHead(snapshot.binary_size, snapshot.binary_sha256):
                 raise MediaStoreError("MEDIA_ORIGINAL_UNVERIFIED", "the original differs from its binding")
             source.stream.seek(0)
+            if projected:
+                _follow_before_hold(vault)
             with _guard(vault, "media_store_protect"):
                 source.require_current()
                 if original_state(vault, path) != snapshot:
@@ -2104,7 +2658,7 @@ def _offload_member(vault: Path, path: Path, batch: OffloadBatch, *,
                     reuse = None
                 decision, _candidate = _offload_admission(
                     vault, snapshot, reference=reuse.reference if reuse is not None else None, select_reuse=False,
-                    usage=census(),
+                    usage=census(reuse.reference if reuse is not None else None, follow=False),
                 )
                 _require_allowance(ledger, snapshot, decision.code)
                 name = reuse.reference.object if reuse is not None else _upload_name(ledger, snapshot)
@@ -2122,23 +2676,24 @@ def _offload_member(vault: Path, path: Path, batch: OffloadBatch, *,
                     return None
                 reference = StoredObject(1, str(config["store"]), key_version, name, version, head.size,
                                          head.sha256)
-            if not _confirmed(backend, reference):
-                # A condemned answer here means that a late attempt superseded this one; the retry uploads again.
-                raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the uploaded version is not confirmed")
+            witness = _confirm_publication(destination, backend, reference)
             def publish() -> None:
                 source.require_current()
                 if original_state(vault, path) != snapshot:
                     raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the binding changed")
-                if direct:
+                if direct and not projected:
                     # A file restored outside the runtime can add a pointer without a ledger marker.
                     batch.end()
-                publishing_usage = census()
+                publishing_usage = census(reference, follow=False)
                 decision, _candidate = _offload_admission(
                     vault, snapshot, reference=reference, select_reuse=False, usage=publishing_usage,
                 )
                 _require_allowance(ledger, snapshot, decision.code)
-                # Charged before the write: a failed write leaves the batch over-counting, never under.
-                batch.charge(ledger, snapshot, reference, publishing_usage)
+                _require_current_local_policy(vault, config, backend)
+                if not projected:
+                    # Charged before the write: a failed write leaves the batch over-counting, never under.
+                    batch.charge(ledger, snapshot, reference, publishing_usage)
+                _recheck_publication(vault, witness)
                 _seal(ledger, snapshot, reference.object)
                 _publish_reference(vault, snapshot, reference)
                 _note_replica(vault, path, reference, None if reuse is not None else time.time())
@@ -2147,6 +2702,8 @@ def _offload_member(vault: Path, path: Path, batch: OffloadBatch, *,
                     media_replicas.note_repair(vault, ledger._relative(path), damaged)
                 _finish_reference(ledger, original_state(vault, path), source)
 
+            if projected:
+                _follow_before_hold(vault)
             _publishing(vault, "media_store_publish", publish, publishing=(reference,) if reuse is not None else ())
         return reference
 
@@ -2167,7 +2724,10 @@ def require_replica_store(vault: Path, name: str, *, serves_eviction: bool = Fal
 
     The store that serves eviction takes a replica only from `serves_eviction=True`: a copy again of its pointer.
     """
-    config = _settings(vault)
+    return _require_replica_entry(_settings(vault), name, serves_eviction=serves_eviction)
+
+
+def _require_replica_entry(config: dict[str, object], name: str, *, serves_eviction: bool) -> originals.StoreEntry:
     if config.get("enabled") is not True:
         raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the media store is disabled")
     entry = originals.store_entry(config, name)
@@ -2184,38 +2744,52 @@ def require_replica_store(vault: Path, name: str, *, serves_eviction: bool = Fal
     return entry
 
 
-def store_reachable(vault: Path, name: str) -> bool | None:
-    """Whether the store answers as itself now; None when its adapter has no cheap check (a remote store is not probed)."""
+def store_reachable(vault: Path, name: str, deadline: float | None = None) -> bool | None:
+    """Whether the store answers as itself now. None means the adapter has no cheap identity check."""
+    from .media_b2_store import B2ReplicaStore
+
     try:
         backend = store_for(vault, name)
+        if isinstance(backend, B2ReplicaStore):
+            backend.require_identity(deadline=deadline)
+        elif isinstance(backend, FilesystemStore):
+            backend.require_identity()
+        else:
+            return None
     except (MediaStoreError, ValueError):
-        return False
-    if not isinstance(backend, FilesystemStore):
-        return None
-    try:
-        backend.require_identity()
-    except MediaStoreError:
         return False
     return True
 
 
 def _copy_backend(
-    vault: Path, name: str, *, serves_eviction: bool = False,
+    vault: Path, name: str, *, serves_eviction: bool = False, policy_copy: bool = False,
 ) -> tuple[dict[str, object], originals.StoreEntry, Store]:
     """Validate destination setup and confirm identity before reading or protecting the source."""
+    from .media_b2_store import B2ReplicaStore
+
     try:
         config = _settings(vault)
-        entry = require_replica_store(vault, name, serves_eviction=serves_eviction)
-        backend = store_for(vault, name)
+        if policy_copy:
+            from .media_protection_budget import PolicyTransferUnsupported
+
+            target = originals.store_entry(config, name)
+            if (target is None or target.serves_eviction
+                    or target.connection.get("adapter") not in (FILESYSTEM_ADAPTER, FILESYSTEM_ADAPTER_ALIAS)):
+                raise PolicyTransferUnsupported()
+        entry = _require_replica_entry(config, name, serves_eviction=serves_eviction)
+        backend = _configured_store(vault, config, name)
     except MediaStoreError as error:
         if error.code != "MEDIA_STORE_UNAVAILABLE":
             raise
         raise CopyStoreUnavailable(error.reason) from error
-    if isinstance(backend, FilesystemStore):
+    if isinstance(backend, (FilesystemStore, B2ReplicaStore)):
         from . import media_replicas
 
+        until = time.monotonic() + STORE_PROBE_SECONDS
+        check = (partial(backend.require_identity, deadline=until) if isinstance(backend, B2ReplicaStore)
+                 else backend.require_identity)
         try:
-            wait_store_read(vault, name, backend.require_identity, timeout=STORE_PROBE_SECONDS)
+            wait_store_read(vault, name, check, timeout=STORE_PROBE_SECONDS)
         except StoreReadPending:
             raise
         except MediaStoreError as error:
@@ -2293,7 +2867,8 @@ def _copy_ciphertext(ledger: MediaJobStore, token: str, config: dict[str, object
             yield head, ciphertext
 
 
-def replicate(vault: Path, path: Path, store_name: str) -> StoredObject:
+def replicate(vault: Path, path: Path, store_name: str, *, policy: ProtectionPolicy | None = None,
+              expected_companion_hash: str | None = None) -> StoredObject:
     """Make a verified replica of one bound original in the replica store `store_name`, and list it in its binding.
 
     The replica is ciphertext. An original with bytes on the volume is hashed against its binding, then encrypted to
@@ -2301,12 +2876,31 @@ def replicate(vault: Path, path: Path, store_name: str) -> StoredObject:
     the way against its pointer. Either way the target store confirms the ciphertext's size and digest before the
     binding lists the replica. The sidecar write holds the vault boundary; hashing, encrypting and uploading do not.
     An existing replica in this store that still verifies is kept and nothing is written.
+    An opted-in policy copy rechecks its planned filing and reserves only at ciphertext transfer.
     """
+    from . import media_protection, media_protection_budget
+
+    if ((policy is None and expected_companion_hash is not None)
+            or (policy is not None and not originals.is_sha256(expected_companion_hash))):
+        raise ValueError("policy copies require a policy and an exact companion hash")
     vault = Path(vault).resolve()
-    config, _, backend = _copy_backend(vault, store_name)
+    config, _, backend = _copy_backend(vault, store_name, policy_copy=policy is not None)
+    policy_identity = None
+    if policy is not None:
+        if not isinstance(backend, FilesystemStore) or store_name not in policy.replica_stores:
+            raise media_protection_budget.PolicyTransferUnsupported()
+        try:
+            matches = media_protection.owner_policy(config) == policy
+        except media_protection.ProtectionPolicyError:
+            matches = False
+        if not matches:
+            raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the owner policy changed")
+        policy_identity = backend.policy_identity()
     ledger = MediaJobStore(vault)
     with _pin(vault, path) as (_ledger, token), ExitStack() as held:
         snapshot = original_state(vault, path)
+        if policy is not None and snapshot.sidecar_hash != expected_companion_hash:
+            raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the planned companion changed")
         if snapshot.binary_sha256 is None or snapshot.binary_size is None:
             raise MediaStoreError("MEDIA_ORIGINAL_UNVERIFIED", "the original has no exact sidecar binding")
         listed = next((replica for replica in snapshot.replicas if replica.store == store_name), None)
@@ -2326,29 +2920,56 @@ def replicate(vault: Path, path: Path, store_name: str) -> StoredObject:
             source.stream.seek(0)
         else:
             raise MediaStoreError("MEDIA_ORIGINAL_UNVERIFIED", "the original bytes are absent")
-        with _guard(vault, "media_store_replica_protect"):
+        def require_current() -> None:
+            if policy is not None:
+                try:
+                    matches = originals.configuration(vault) == config
+                except (OSError, ValueError, RecursionError):
+                    matches = False
+                if not matches:
+                    raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the owner policy or its store declaration changed")
             if source is not None:
                 source.require_current()
             if original_state(vault, path) != snapshot:
                 raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the binding changed")
-            name = _upload_name(ledger, snapshot, store_name)
-            _protect(ledger, snapshot, name, uploadable=True, replica_store=store_name)
+
+        transfer = None
+        recovered = None
+        if policy is not None:
+            assert isinstance(backend, FilesystemStore) and policy_identity is not None
+            transfer = media_protection_budget.Transfer(
+                ledger, token, backend, policy_identity, config, policy, snapshot, require_current,
+            )
+            recovered = transfer.replay(held)
+        with _guard(vault, "media_store_replica_protect"):
+            require_current()
+            if recovered is not None:
+                name = recovered[0].replica.object
+            else:
+                name = _upload_name(ledger, snapshot, store_name) if transfer is None else secrets.token_hex(32)
+            if transfer is None or recovered is not None:
+                _protect(ledger, snapshot, name, uploadable=transfer is None, replica_store=store_name)
         copied = None
-        if source is not None:
-            key_version = str(config["key_version"])
-            head, version = _upload_encrypted(ledger, token, config, backend, name, source.stream, snapshot.binary_size)
+        if recovered is not None:
+            attempt, witness = recovered
+            replica, copied = attempt.replica, attempt.copied_from
         else:
-            head, version, copied = _copy_from_replica(vault, ledger, token, config, backend, name, snapshot, store_name)
-            key_version = copied.key_version
-        replica = StoredObject(1, store_name, key_version, name, version, head.size, head.sha256)
-        if not _confirmed(backend, replica):
-            raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the uploaded version is not confirmed")
+            if source is not None:
+                key_version = str(config["key_version"])
+                head, version = _upload_encrypted(ledger, token, config, backend, name, source.stream,
+                                                  snapshot.binary_size, transfer=transfer)
+            else:
+                head, version, copied = _copy_from_replica(vault, ledger, token, config, backend, name, snapshot,
+                                                           store_name, transfer=transfer)
+                key_version = copied.key_version
+            replica = StoredObject(1, store_name, key_version, name, version, head.size, head.sha256)
+            witness = (transfer.confirm(replica, held) if transfer is not None
+                       else _confirm_publication(held, backend, replica))
 
         def publish() -> None:
-            if source is not None:
-                source.require_current()
-            if original_state(vault, path) != snapshot:
-                raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the binding changed")
+            _require_current_local_policy(vault, config, backend)
+            require_current()
+            _recheck_publication(vault, witness)
             _seal(ledger, snapshot, name)
             _commit_reference(vault, prepare_replica(vault, snapshot, replica))
             _note_replica(vault, path, replica, time.time(), copied)
@@ -2380,7 +3001,8 @@ def _repoint_cache(vault: Path, ledger: MediaJobStore, snapshot: OriginalSnapsho
 
 
 def _copy_from_replica(vault: Path, ledger: MediaJobStore, token: str, config: dict[str, object], backend: Store,
-                       name: str, snapshot: OriginalSnapshot, target: str) -> tuple[ObjectHead, str, StoredObject]:
+                       name: str, snapshot: OriginalSnapshot, target: str, *,
+                       transfer: Transfer | None = None) -> tuple[ObjectHead, str, StoredObject]:
     """Copy the ciphertext of another entry of the binding into `backend`: the head, the version and the entry copied.
 
     Each entry that is not quarantined is tried in the binding's order, and only one in an `immediate` store: the
@@ -2421,8 +3043,7 @@ def _copy_from_replica(vault: Path, ledger: MediaJobStore, token: str, config: d
                     raise
                 outage = error
                 continue
-            with _transport("upload"):
-                version = backend.upload(name, ciphertext, size=head.size, sha256=head.sha256)
+            version = _send_staged(backend, name, ciphertext, head, transfer=transfer, copied_from=candidate)
             return head, version, candidate
     if outage is not None:
         raise outage
@@ -2536,14 +3157,15 @@ def recopy(vault: Path, path: Path, store_name: str) -> StoredObject | None:
                                                            store_name)
                 key_version = copied.key_version
             replica = StoredObject(1, store_name, key_version, name, version, head.size, head.sha256)
-        if not _confirmed(backend, replica):
-            raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the uploaded version is not confirmed")
+        witness = _confirm_publication(held, backend, replica)
 
         def publish() -> None:
+            _require_current_local_policy(vault, config, backend)
             if source is not None:
                 source.require_current()
             if sibling is not None and original_state(vault, sibling.path) != sibling:
                 raise MediaStoreError(STORE_BUSY_CODE, "the filing that holds the replacement changed")
+            _recheck_publication(vault, witness)
             _seal(ledger, snapshot, name)
             # The prepared edit re-reads the sidecar and refuses unless it is still the one that `snapshot` names.
             if entry.serves_eviction:
@@ -2576,6 +3198,7 @@ def _hydrate(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobStore, tok
     leaves a row that names its file, and nothing at the original's path.
     """
     from . import media_bindings, source_original_custody
+    from .cli_ops import OpError
 
     current = original_state(vault, snapshot.path)
     if replace(current, state=snapshot.state, local_path=snapshot.local_path) != snapshot:
@@ -2587,7 +3210,12 @@ def _hydrate(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobStore, tok
     # and so does a suffix-less original, whose pool-only companion the egress census could not tell from a note.
     key = media_bindings.object_key(vault, relative, snapshot.binary_sha256)
     if key != relative and originals.may_share_bytes(relative):
-        _hydrate_shared(vault, snapshot, ledger, token, key)
+        try:
+            _hydrate_shared(vault, snapshot, ledger, token, key)
+        except OpError as error:
+            if error.code != media_capacity.UPLOAD_SPACE_BUSY:
+                raise
+            raise MediaStoreError(STORE_BUSY_CODE, error.message) from error
         return
     temporary = held_fs.publish_temporary_name()
     custody = None
@@ -2595,6 +3223,10 @@ def _hydrate(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobStore, tok
         try:
             custody = source_original_custody.prepare(vault, snapshot, ledger, token)
             _hydrate_reserved(vault, snapshot, ledger, token, temporary, lifetime=lifetime, custody=custody)
+        except OpError as error:
+            if error.code != media_capacity.UPLOAD_SPACE_BUSY:
+                raise
+            raise MediaStoreError(STORE_BUSY_CODE, error.message) from error
         finally:
             if custody is not None:
                 gone = custody.finish(temporary)
@@ -2662,7 +3294,8 @@ def _hydrate_shared(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobSto
             return
         with closing(_decrypted_chunks(store_for(vault), snapshot.reference, str(config["identity_path"]))) as chunks:
             with original_pool.prepare(vault, snapshot.binary_sha256, snapshot.binary_size,
-                    held_fs.Chunks(lambda: chunks), temporary_name=temporary, on_created=record_created) as prepared:
+                    held_fs.Chunks(lambda: chunks), temporary_name=temporary, on_created=record_created,
+                    meter_allocation=media_capacity.managed_allocations(vault)) as prepared:
                 for _attempt in range(3):
                     try:
                         with _guard(vault, "media_store_hydrate"):
@@ -2719,7 +3352,12 @@ def _hydrate_reserved(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobS
         custody.bind(temporary, file)
     try:
         with os.fdopen(os.dup(file.descriptor), "wb") as sink:
-            plaintext = _decrypt_into(backend, snapshot.reference, str(config["identity_path"]), sink)
+            destination = sink
+            if media_capacity.managed_allocations(vault):
+                destination = media_capacity.MeteredSink(
+                    vault, sink, device=os.fstat(file.descriptor).st_dev, size=snapshot.binary_size,
+                )
+            plaintext = _decrypt_into(backend, snapshot.reference, str(config["identity_path"]), destination)
         os.fsync(file.descriptor)
         if plaintext != ObjectHead(snapshot.binary_size, snapshot.binary_sha256):
             raise MediaStoreError("MEDIA_ORIGINAL_UNVERIFIED", "the original failed authenticated verification")
@@ -2847,7 +3485,7 @@ def _decrypted_chunks(backend: Store, reference: StoredObject, identity: str, *,
         raise KeyRefused()
 
 
-def _decrypt_into(backend: Store, reference: StoredObject, identity: str, sink: BinaryIO, *,
+def _decrypt_into(backend: Store, reference: StoredObject, identity: str, sink: BinaryIO | media_capacity.MeteredSink, *,
                   prove: bool = False, deadline: float | None = None) -> ObjectHead:
     """Download and decrypt in one pass; local sink failures remain local errors. `prove` is `_decrypted_chunks`'s."""
     plaintext, size = hashlib.sha256(), 0
@@ -2930,12 +3568,17 @@ def evicted_members(vault: Path, binding: originals.StoreBinding) -> Iterator[tu
 
 def _stored_chunks(backend: Store, reference: StoredObject, *, deadline: float | None = None) -> Iterator[bytes]:
     # Only backend operations are transport failures; local staging writes keep their own errors.
+    from .media_b2_store import B2ReplicaStore
     from .media_edge_store import EdgeStore
 
     _require_transfer_time(deadline)
-    opened = (backend.open(reference.object, reference.version, deadline=deadline)
-              if deadline is not None and isinstance(backend, EdgeStore)
-              else backend.open(reference.object, reference.version))
+    if isinstance(backend, B2ReplicaStore):
+        opened = backend.open(reference.object, reference.version, expected_size=reference.ciphertext_size,
+                              deadline=deadline)
+    elif deadline is not None and isinstance(backend, EdgeStore):
+        opened = backend.open(reference.object, reference.version, deadline=deadline)
+    else:
+        opened = backend.open(reference.object, reference.version)
     with _transport("read"), opened as stream:
         remaining = reference.ciphertext_size
         while True:
@@ -3080,6 +3723,7 @@ def _open_local_original(vault: Path, relative: str, snapshot: OriginalSnapshot,
             yield source
         return
     from . import original_pool
+    from .vault import MALFORMED_FRONTMATTER_ERRORS
 
     assert snapshot.binary_sha256 is not None and snapshot.binary_size is not None
     bound = originals.BinaryBinding(relative, snapshot.binary_sha256, snapshot.binary_size)
@@ -3087,9 +3731,20 @@ def _open_local_original(vault: Path, relative: str, snapshot: OriginalSnapshot,
     def require_binding() -> None:
         # The bound path, digest and size name the bytes; the companion's other fields, such as the
         # extraction text that a pinned job writes, may change while the bytes are held.
-        current = originals.bound_companion(vault, relative)
+        try:
+            current = originals.bound_companion(vault, relative)
+        except MALFORMED_FRONTMATTER_ERRORS as error:
+            raise reserved_paths.ReservedPathLeafError("IDENTITY_CHANGED") from error
         if (current is None or vault / current[0] != snapshot.sidecar_path
                 or originals.binary_binding(current[1]) != bound):
+            raise reserved_paths.ReservedPathLeafError("IDENTITY_CHANGED")
+        # The pool supplies bytes only while the logical path has no resident entry.
+        try:
+            reserved_paths.inspect_generic_path(vault, relative)
+        except reserved_paths.ReservedPathLeafError as error:
+            if error.code != "MISSING":
+                raise
+        else:
             raise reserved_paths.ReservedPathLeafError("IDENTITY_CHANGED")
 
     try:
@@ -3100,7 +3755,10 @@ def _open_local_original(vault: Path, relative: str, snapshot: OriginalSnapshot,
                 source.require_current()
                 require_binding()
 
-            yield reserved_paths.GenericBinarySource(source.stream, source.version, require_current, source.current_version)
+            yield reserved_paths.GenericBinarySource(
+                source.stream, source.version, require_current, source.current_version,
+                partial(_open_local_original, vault, relative, snapshot, physical=physical, check_size=False),
+            )
             require_current()
     except held_fs.HeldFsError as error:
         raise reserved_paths.ReservedPathLeafError(error.code) from error
@@ -3114,17 +3772,23 @@ def pooled_head(vault: Path, relative: str, snapshot: OriginalSnapshot) -> Objec
     return head
 
 
-def _read_state(vault: Path, target: Path) -> OriginalSnapshot:
+def _read_state(vault: Path, target: str | Path, *, strict_custody: bool = False) -> OriginalSnapshot:
     """The state that a read acts on; a retirement that its witness no longer confirms refuses as unverified."""
+    from .vault import MALFORMED_FRONTMATTER_ERRORS
+
     try:
-        return original_state(vault, target)
+        return original_state(vault, target, strict_companion=strict_custody)
     except originals.RetirementUnconfirmed as error:
         raise MediaStoreError("MEDIA_ORIGINAL_UNVERIFIED", error.reason) from error
+    except MALFORMED_FRONTMATTER_ERRORS as error:
+        if not strict_custody:
+            raise
+        raise reserved_paths.ReservedPathLeafError("IDENTITY_CHANGED") from error
 
 
 @contextmanager
 def open_original(vault: Path, path: str | Path, *, physical: bool = False, read: bool = False,
-                  job: MediaJob | None = None, deadline: float | None = None):
+                  job: MediaJob | None = None, deadline: float | None = None, strict_custody: bool = False):
     """Pin before resolution; retain verified bytes through the caller's read.
 
     `read` marks an owner's playback or viewing; processing and imports record no read. A request passes its
@@ -3144,22 +3808,24 @@ def open_original(vault: Path, path: str | Path, *, physical: bool = False, read
             except reserved_paths.ReservedPathLeafError as error:
                 if error.code != "MISSING":
                     raise
-                snapshot = _read_state(vault, target)
+                snapshot = _read_state(vault, target, strict_custody=strict_custody)
                 if snapshot.local_path is None:
                     raise error
             else:
                 if job is not None:
+                    if strict_custody:
+                        _read_state(vault, target, strict_custody=True)
                     source.require_current()
                     # The claimed job proves the ledger exists, so this store skips the schema setup.
                     if not MediaJobStore(vault, create=False).bind_original(job, relative):
                         raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the job no longer owns these original bytes")
                 yield source
                 return
-    with _pin(vault, target, read=read) as (ledger, token):
-        snapshot = _read_state(vault, target)
+    with _pin(vault, target, read=read, strict_custody=strict_custody) as (ledger, token):
+        snapshot = _read_state(vault, target, strict_custody=strict_custody)
         if snapshot.state == "evicted":
             _hydrate(vault, snapshot, ledger, token)
-            snapshot = _read_state(vault, target)
+            snapshot = _read_state(vault, target, strict_custody=strict_custody)
         with ExitStack() as opened:
             try:
                 source = opened.enter_context(_open_local_original(vault, relative, snapshot, physical=physical))
@@ -3211,10 +3877,11 @@ def logical_view(vault: Path, path: str | Path, *, job: MediaJob | None = None):
 
 
 def hold_original(vault: Path, path: str, *, recorded_sha256: Callable[[held_fs.FileVersion], str | None],
-                  deadline: float | None = None):
+                  deadline: float | None = None, strict_exit: bool = False):
     """Retain a logical original for checked whole-file and range delivery, including pooled bytes."""
-    return reserved_paths._hold_binary_file(vault, path, open_original(vault, path, read=True, deadline=deadline),
-                                           recorded_sha256=recorded_sha256, deadline=deadline)
+    original = open_original(vault, path, read=True, deadline=deadline, strict_custody=strict_exit)
+    return reserved_paths._hold_binary_file(vault, path, original, recorded_sha256=recorded_sha256,
+                                           deadline=deadline, strict_exit=strict_exit)
 
 
 def read_original_bytes(vault: Path, path: str, *, max_bytes: int | None = None) -> reserved_paths.GenericFileSnapshot:
@@ -3324,130 +3991,285 @@ def _may_evict(config: dict[str, object]) -> bool:
     return config.get("eviction_enabled") is True and isinstance(config.get("enabled"), bool)
 
 
-def _evict_one(vault: Path, path: Path) -> str:
-    config = _settings(vault)
-    if not _may_evict(config):
+def _custody_wait(conn: sqlite3.Connection, config: dict[str, object], references: Sequence[StoredObject]) -> str | None:
+    from . import media_replicas
+
+    seconds = float(config.get("eviction_settle_seconds", 0))
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("eviction_settle_seconds must be finite and nonnegative")
+    return media_replicas.eviction_custody_wait(conn, references, settled_before=time.time() - seconds)
+
+
+def _before_eviction(ledger: MediaJobStore, config: dict[str, object], references: Sequence[StoredObject],
+                     *, personal: bool) -> str | None:
+    from . import media_replicas
+
+    if not personal:
+        return KEPT if media_replicas.has_quarantined(ledger.vault_root, references) else None
+    with closing(ledger._connect(readonly=True)) as conn, conn:
+        conn.execute("BEGIN")
+        if media_replicas.quarantined_in(conn, references):
+            return KEPT
+        return _custody_wait(conn, config, references)
+
+
+def _eviction_backend(vault: Path, config: dict[str, object], *, personal: bool) -> Store:
+    if not personal:
+        return store_for(vault)
+    backend = _configured_store(vault, config)
+    if not isinstance(backend, FilesystemStore):
+        raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "personal eviction requires a filesystem content check")
+    return backend
+
+
+def _hold_checked_version(
+    held: ExitStack, backend: Store, reference: StoredObject, *, personal: bool,
+) -> tuple[str | None, _StoredVersionWitness | None]:
+    if not personal:
+        return _head_failure(backend, reference), None
+    assert isinstance(backend, FilesystemStore)
+    try:
+        with _transport("check"):
+            return None, held.enter_context(backend.hold_verified(reference))
+    except ReplicaAbsent:
+        return _ABSENT, None
+    except ReplicaMismatch as mismatch:
+        return mismatch.failure, None
+
+
+def _eviction_store_wait(
+    vault: Path, conn: sqlite3.Connection, witnesses: Sequence[_StoredVersionWitness],
+) -> str | None:
+    """Bound the guarded wait for the final named-store metadata probe."""
+    if not witnesses:
+        return None
+    backend = witnesses[0].store
+    row = conn.execute("SELECT store_id FROM media_store_ids WHERE store = ?", (backend.name,)).fetchone()
+    if (row[0] if row is not None else None) != backend.store_id:
+        return UNAVAILABLE
+    try:
+        wait_store_read(vault, backend.name, lambda: backend.confirm_versions(witnesses),
+                        timeout=_PERSONAL_EVICTION_PROBE_SECONDS)
+    except StoreReadPending:
+        return BUSY
+    except MediaStoreError:
+        return UNAVAILABLE
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class _DailyEviction:
+    config: dict[str, object]
+    high_water: float
+    low_water: float
+
+    def has_room(self, vault: Path, *, pressure: bool = True) -> bool:
+        usage = shutil.disk_usage(vault)
+        used_limit = self.low_water if pressure else self.high_water
+        # Like upload admission, count only free blocks available to this caller.
+        return usage.free >= usage.total - usage.total * used_limit
+
+
+class _EvictionRefused(Exception):
+    def __init__(self, outcome: str) -> None:
+        self.outcome = outcome
+        super().__init__(outcome)
+
+
+def _personal_unlink_fence(
+    vault: Path, conn: sqlite3.Connection, config: dict[str, object],
+    witnesses: Sequence[_StoredVersionWitness], *, daily: _DailyEviction | None,
+) -> None:
+    if (waiting := _eviction_store_wait(vault, conn, witnesses)) is not None:
+        raise _EvictionRefused(waiting)
+    if originals.configuration(vault) != config:
+        raise _EvictionRefused(POLICY_CHANGED)
+    if daily is not None and daily.has_room(vault):
+        raise _EvictionRefused(BELOW_TARGET)
+
+
+def _evict_one(vault: Path, path: Path, *, daily: _DailyEviction | None = None) -> str:
+    from . import media_protection, media_replicas
+
+    if daily is not None:
+        if originals.configuration(vault) != daily.config:
+            return POLICY_CHANGED
+        if daily.has_room(vault):
+            return BELOW_TARGET
+    config = daily.config if daily is not None else _settings(vault)
+    if not _may_evict(config) or not media_protection.eviction_eligible(config):
         return KEPT
     ledger = MediaJobStore(vault)
     snapshot = _cached_original(vault, ledger, path)
     if isinstance(snapshot, str):
         return snapshot
+    personal = _personal_install()
     if snapshot.local_path is not None:
-        return _evict_shared(vault, snapshot, ledger, config)
+        return _evict_shared(vault, snapshot, ledger, config, personal=personal, daily=daily)
     bounds = media_capacity.bounds_for(config, vault)
     assert snapshot.binary_size is not None and snapshot.reference is not None
     if bounds is None or not bounds.hydration_fits(snapshot.binary_size):
         return KEPT  # An original that could not come back stays (D3).
     identity = _identity(vault, path)
-    from . import media_replicas
-
-    if media_replicas.has_quarantined(vault, (snapshot.reference,)):
-        return KEPT  # A pointer that a check or an earlier pass found damaged authorizes nothing; its new copy replaces it.
-    try:
-        failure = _head_failure(store_for(vault), snapshot.reference)
-    except MediaStoreError as error:
-        # An unavailable or unverified version cannot authorize removal; an outage also ends the pass.
-        return UNAVAILABLE if error.code == "MEDIA_STORE_UNAVAILABLE" else KEPT
-    if failure is not None:
-        _quarantine_found(vault, [ledger._relative(path)], snapshot.reference, failure)
-        return KEPT
-    with _guard(vault, "media_store_evict"):
-        conn = ledger._connect()
+    references = (snapshot.reference,)
+    if (waiting := _before_eviction(ledger, config, references, personal=personal)) is not None:
+        return waiting
+    with ExitStack() as held:
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            relative = ledger._relative(path)
-            _clear_dead_access(conn, ledger, conn.execute(
-                "SELECT * FROM media_access WHERE binary_rel = ?", (relative,)).fetchall())
-            if conn.execute("SELECT 1 FROM media_drain WHERE latched = 1 AND proof_version = 1").fetchone():
-                # A census found no evicted original and cellctl may now act on it, so nothing evicts again (D12).
-                # The policy read above may be stale, so the latch decides whatever it said; the next drain tick
-                # clears a latch that a served store still holds.
-                conn.rollback()
-                return KEPT
-            row = conn.execute("SELECT owner_read FROM media_cache WHERE binary_rel = ?", (relative,)).fetchone()
-            if (row is None
-                    or row["owner_read"] is not None and time.time() - row["owner_read"] < float(config["minimum_idle_seconds"])
-                    or conn.execute("SELECT 1 FROM media_access WHERE binary_rel = ?", (relative,)).fetchone()
-                    or conn.execute(_PINNING_JOB, (relative,)).fetchone()
-                    # A finding recorded while the store was asked: the write lock this transaction holds keeps a
-                    # later one out until the unlink is done, so this is the last word before the bytes go.
-                    or media_replicas.quarantined_in(conn, (snapshot.reference,))
-                    or original_state(vault, path) != snapshot or _identity(vault, path) != identity):
-                conn.rollback()
-                return KEPT
-            # Pin admission and enqueue use this same SQLite write exclusion.
-            # Retained parent/file handles prevent an exchanged ancestor redirect.
-            target = path.relative_to(vault)
-            with held_fs.acquire(vault).require() as filesystem:
-                with filesystem.parent(target.parent.as_posix(), access="mutate").require() as parent:
-                    with filesystem.file(parent, target.name, access="mutate").require() as file:
-                        if _identity(vault, path) != identity:
-                            conn.rollback()
-                            return KEPT
-                        filesystem.unlink(file).require()
-                        filesystem.flush_directory(parent).require()
-            conn.execute("UPDATE media_cache SET evicted = 1 WHERE binary_rel = ?", (relative,))
-            conn.commit()
-            return EVICTED
-        finally:
-            conn.close()
+            backend = _eviction_backend(vault, config, personal=personal)
+            failure, witness = _hold_checked_version(held, backend, snapshot.reference, personal=personal)
+        except MediaStoreError as error:
+            # An unavailable or unverified version cannot authorize removal; an outage also ends the pass.
+            return UNAVAILABLE if error.code == "MEDIA_STORE_UNAVAILABLE" else KEPT
+        if failure is not None:
+            _quarantine_found(vault, [ledger._relative(path)], snapshot.reference, failure)
+            return KEPT
+        with _guard(vault, "media_store_evict"):
+            conn = ledger._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                if personal and originals.configuration(vault) != config:
+                    return POLICY_CHANGED
+                relative = ledger._relative(path)
+                _clear_dead_access(conn, ledger, conn.execute(
+                    "SELECT * FROM media_access WHERE binary_rel = ?", (relative,)).fetchall())
+                if conn.execute("SELECT 1 FROM media_drain WHERE latched = 1 AND proof_version = 1").fetchone():
+                    # A census found no evicted original and cellctl may now act on it, so nothing evicts again (D12).
+                    # The policy read above may be stale, so the latch decides whatever it said; the next drain tick
+                    # clears a latch that a served store still holds.
+                    conn.rollback()
+                    return KEPT
+                row = conn.execute("SELECT owner_read FROM media_cache WHERE binary_rel = ?", (relative,)).fetchone()
+                if (row is None
+                        or row["owner_read"] is not None and time.time() - row["owner_read"] < float(config["minimum_idle_seconds"])
+                        or conn.execute("SELECT 1 FROM media_access WHERE binary_rel = ?", (relative,)).fetchone()
+                        or conn.execute(_PINNING_JOB, (relative,)).fetchone()
+                        # A finding recorded while the store was asked: the write lock this transaction holds keeps a
+                        # later one out until the unlink is done, so this is the last word before the bytes go.
+                        or media_replicas.quarantined_in(conn, (snapshot.reference,))
+                        or original_state(vault, path) != snapshot or _identity(vault, path) != identity):
+                    conn.rollback()
+                    return KEPT
+                if personal and (waiting := _custody_wait(conn, config, references)) is not None:
+                    return waiting
+                # Pin admission and enqueue use this same SQLite write exclusion.
+                # Retained parent/file handles prevent an exchanged ancestor redirect.
+                target = path.relative_to(vault)
+                with held_fs.acquire(vault).require() as filesystem:
+                    with filesystem.parent(target.parent.as_posix(), access="mutate").require() as parent:
+                        with filesystem.file(parent, target.name, access="mutate").require() as file:
+                            if _identity(vault, path) != identity:
+                                return KEPT
+                            if witness is not None:
+                                if _version_identity(file.version()) != identity:
+                                    return KEPT
+                                try:
+                                    _personal_unlink_fence(vault, conn, config, (witness,), daily=daily)
+                                except _EvictionRefused as error:
+                                    return error.outcome
+                                if _version_identity(file.version()) != identity or _identity(vault, path) != identity:
+                                    return KEPT
+                            if not media_protection.permits_unlink(vault, conn, relative, config=config):
+                                return KEPT
+                            filesystem.unlink(file).require()
+                            filesystem.flush_directory(parent).require()
+                conn.execute("UPDATE media_cache SET evicted = 1 WHERE binary_rel = ?", (relative,))
+                conn.commit()
+                return EVICTED
+            finally:
+                conn.close()
 
 
-def _evict_shared(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobStore, config: dict[str, object]) -> str:
+def _evict_shared(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobStore, config: dict[str, object], *,
+                  personal: bool, daily: _DailyEviction | None) -> str:
     """Confirm distinct own recovery versions outside the guard; unlink once under physical pin exclusion."""
-    from . import media_bindings, original_pool
+    from . import media_bindings, media_protection, original_pool
 
     assert snapshot.local_path is not None and snapshot.binary_sha256 is not None and snapshot.binary_size is not None
     key = snapshot.local_path.relative_to(vault).as_posix()
-    with closing(ledger._connect(readonly=True)) as conn:
-        facts = media_bindings.object_facts(conn, key)
+    binding_limit = _PERSONAL_EVICTION_MAX_BINDINGS if personal else None
+    try:
+        with closing(ledger._connect(readonly=True)) as conn:
+            facts = media_bindings.object_facts(conn, key, binding_limit=binding_limit)
+    except media_bindings.ObjectBindingProofLimit:
+        return EVICTION_PROOF_LIMIT
     bounds = media_capacity.bounds_for(config, vault)
     if (facts is None or facts.resident_only or not facts.recoverable or facts.pinned
             or bounds is None or not bounds.hydration_fits(facts.size)):
         return KEPT
+    if personal and len(facts.references) > _PERSONAL_EVICTION_MAX_VERSIONS:
+        return EVICTION_PROOF_LIMIT
     from . import media_replicas
 
-    if media_replicas.has_quarantined(vault, facts.references):
-        return KEPT  # See `_evict_one`: a damaged pointer authorizes nothing.
+    if (waiting := _before_eviction(ledger, config, facts.references, personal=personal)) is not None:
+        return waiting
     with original_pool.open_object(vault, facts.sha256, facts.size) as source:
         version = source.version
-    try:
-        backend = store_for(vault)
-        for reference, owner in zip(facts.references, facts.owners, strict=True):
-            if (failure := _head_failure(backend, reference)) is not None:
-                # Each filing names its own pointer, so the finding is recorded for the one that holds this version; the
-                # version's other filings follow it (`quarantine_all`). Nothing evicts, and the bytes here are the source
-                # of the copy again.
-                _quarantine_found(vault, [owner], reference, failure)
+    with ExitStack() as held:
+        witnesses = []
+        try:
+            backend = _eviction_backend(vault, config, personal=personal)
+            for reference, owner in zip(facts.references, facts.owners, strict=True):
+                failure, witness = _hold_checked_version(held, backend, reference, personal=personal)
+                if witness is not None:
+                    witnesses.append(witness)
+                if failure is not None:
+                    # Each filing names its own pointer, so the finding is recorded for the one that holds this version; the
+                    # version's other filings follow it (`quarantine_all`). Nothing evicts, and the bytes here are the source
+                    # of the copy again.
+                    _quarantine_found(vault, [owner], reference, failure)
+                    return KEPT
+        except MediaStoreError as error:
+            return UNAVAILABLE if error.code == "MEDIA_STORE_UNAVAILABLE" else KEPT
+        with _guard(vault, "media_store_evict_shared"), closing(ledger._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if personal and originals.configuration(vault) != config:
+                return POLICY_CHANGED
+            _clear_dead_access(conn, ledger, conn.execute(
+                "SELECT * FROM media_access WHERE object_key = ?", (key,)).fetchall())
+            try:
+                latest = media_bindings.object_facts(conn, key, binding_limit=binding_limit)
+            except media_bindings.ObjectBindingProofLimit:
+                return EVICTION_PROOF_LIMIT
+            if (latest is None or latest.checkpoint != facts.checkpoint or not media_bindings.current(vault, conn)
+                    or latest.sha256 != facts.sha256 or latest.size != facts.size or latest.references != facts.references
+                    or latest.resident_only or not latest.recoverable or latest.pinned
+                    or latest.owner_read is not None and time.time() - latest.owner_read < float(config["minimum_idle_seconds"])
+                    or media_replicas.quarantined_in(conn, latest.references)):  # see `_evict_one`
+                conn.rollback()
                 return KEPT
-    except MediaStoreError as error:
-        return UNAVAILABLE if error.code == "MEDIA_STORE_UNAVAILABLE" else KEPT
-    with _guard(vault, "media_store_evict_shared"), closing(ledger._connect()) as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        _clear_dead_access(conn, ledger, conn.execute(
-            "SELECT * FROM media_access WHERE object_key = ?", (key,)).fetchall())
-        latest = media_bindings.object_facts(conn, key)
-        if (latest is None or latest.checkpoint != facts.checkpoint or not media_bindings.current(vault, conn)
-                or latest.sha256 != facts.sha256 or latest.size != facts.size or latest.references != facts.references
-                or latest.resident_only or not latest.recoverable or latest.pinned
-                or latest.owner_read is not None and time.time() - latest.owner_read < float(config["minimum_idle_seconds"])
-                or media_replicas.quarantined_in(conn, latest.references)):  # see `_evict_one`
-            conn.rollback()
-            return KEPT
-        original_pool.evict_object(vault, facts.sha256, expected_version=version)
-        conn.execute("UPDATE media_cache SET evicted = 1 WHERE binary_rel = ?", (key,))
-        conn.commit()
-        return EVICTED
+            if personal and (waiting := _custody_wait(conn, config, latest.references)) is not None:
+                return waiting
+
+            def before_unlink() -> None:
+                if personal:
+                    _personal_unlink_fence(vault, conn, config, tuple(witnesses), daily=daily)
+                if not media_protection.permits_unlink(vault, conn, key, config=config):
+                    raise _EvictionRefused(KEPT)
+
+            try:
+                original_pool.evict_object(vault, facts.sha256, expected_version=version,
+                                           before_unlink=before_unlink)
+            except _EvictionRefused as error:
+                return error.outcome
+            conn.execute("UPDATE media_cache SET evicted = 1 WHERE binary_rel = ?", (key,))
+            conn.commit()
+            return EVICTED
 
 
 # A demand lapses 15 minutes after its series last renewed it (D3).
 DEMAND_LEASE_SECONDS = 15 * 60
+# The personal worker can continue after one physical object's proof exceeds its handle budget.
+EVICTION_PROOF_LIMIT = "binding_proof_limit"
+POLICY_CHANGED, BELOW_TARGET = "policy_changed", "below_target"
 # Each read takes at most this many candidates, so a pass never loads the whole cache at once.
 _EVICTION_BATCH = 64
 # Unread originals first, those with no pending job before those with one, each largest first;
 # then owner-read originals, largest first and longest idle on ties (D3, M4). The path makes the
 # order total, so a pass reads past the candidates it keeps by their count.
-def _cache_selection(vault: Path, conn, parameters: dict[str, object]) -> tuple[str, str, dict[str, object]]:
+def _cache_selection(
+    vault: Path, conn, parameters: dict[str, object], *, check_shared_bindings: bool = True,
+) -> tuple[str, str, dict[str, object]]:
     """Select physical candidates without treating unknown or resident shared bytes as reclaimable room."""
     from . import media_bindings, original_pool
 
@@ -3467,10 +4289,12 @@ def _cache_selection(vault: Path, conn, parameters: dict[str, object]) -> tuple[
         queued += (" OR EXISTS (SELECT 1 FROM media_bindings pb CROSS JOIN jobs ON jobs.binary_rel = pb.binary_rel "
                    "WHERE pb.object_key = media_cache.binary_rel AND jobs.state = 'pending')")
         lifetime = (f" AND (NOT ({pooled}) OR (:bindings_current AND "
-                    "EXISTS (SELECT 1 FROM media_bindings b WHERE b.object_key = media_cache.binary_rel) AND "
-                    "NOT EXISTS (SELECT 1 FROM media_bindings b WHERE b.object_key = media_cache.binary_rel "
-                    "AND (b.resident_only = 1 OR b.reference IS NULL OR b.sha256 != media_cache.sha256 "
-                    "OR b.size != media_cache.size))))")
+                    "EXISTS (SELECT 1 FROM media_bindings b WHERE b.object_key = media_cache.binary_rel)")
+        if check_shared_bindings:
+            lifetime += (" AND NOT EXISTS (SELECT 1 FROM media_bindings b WHERE b.object_key = media_cache.binary_rel "
+                         "AND (b.resident_only = 1 OR b.reference IS NULL OR b.sha256 != media_cache.sha256 "
+                         "OR b.size != media_cache.size))")
+        lifetime += "))"
         parameters = {**parameters, "pool_prefix": original_pool.pool_root(vault).relative_to(vault).as_posix() + "/",
                       "bindings_current": media_bindings.current(vault, conn)}
     eligible = ("FROM media_cache WHERE evicted = 0 AND size IS NOT NULL AND size <= :hydration "
@@ -3558,13 +4382,15 @@ def occupancy(vault: Path, bounds: media_capacity.Bounds, *, eviction_idle_secon
     `eviction_idle_seconds` is the policy's minimum idle age, or None when eviction is off: then no
     cached original is evictable, because a window can never reuse its room. A missing ledger holds nothing.
     """
+    from . import media_bindings
+
     vault = Path(vault).resolve()
     ledger = MediaJobStore(vault, create=False)
     if not ledger.path.exists():
         return Occupancy(0, 0, 0, 0)
     largest = bounds.largest_offloadable()
     try:
-        with closing(ledger._connect(readonly=True)) as conn:
+        with closing(ledger._connect(readonly=True)) as conn, media_bindings.ledger_snapshot(conn):
             evictable = 0
             if eviction_idle_seconds is not None:
                 eligible, _order, parameters = _cache_selection(vault, conn,
@@ -3739,8 +4565,9 @@ def _refresh_candidates(ledger: MediaJobStore) -> None:
 
 
 def _candidates(ledger: MediaJobStore, parameters: dict[str, object], offset: int) -> list[tuple[str, int]]:
-    conn = ledger._connect()
-    try:
+    from . import media_bindings
+
+    with closing(ledger._connect(readonly=True)) as conn, media_bindings.ledger_snapshot(conn):
         eligible, order, parameters = _cache_selection(ledger.vault_root, conn, parameters)
         # The physical row owns age and size; an indexed representative supplies the logical access path.
         rows = conn.execute("SELECT COALESCE((SELECT b.binary_rel FROM media_bindings b "
@@ -3748,8 +4575,27 @@ def _candidates(ledger: MediaJobStore, parameters: dict[str, object], offset: in
                             "AS logical_rel, size " + eligible + " " + order + " LIMIT :batch OFFSET :offset",
                             {**parameters, "batch": _EVICTION_BATCH, "offset": offset}).fetchall()
         return [(row["logical_rel"], int(row["size"])) for row in rows]
-    finally:
-        conn.close()
+
+
+def _personal_candidate_page(
+    ledger: MediaJobStore, parameters: dict[str, object], after: str,
+) -> list[sqlite3.Row]:
+    """Seek a fixed range before consulting eligibility or resolving a shared original."""
+    from . import media_bindings
+
+    with closing(ledger._connect(readonly=True)) as conn, media_bindings.ledger_snapshot(conn):
+        # The page checks for a current projection and one representative. The unlink proves every binding within its limit.
+        eligible, _, parameters = _cache_selection(ledger.vault_root, conn, parameters, check_shared_bindings=False)
+        return conn.execute(
+            "SELECT physical_rel, CASE WHEN EXISTS (SELECT 1 " + eligible
+            + " AND media_cache.binary_rel = page.physical_rel) THEN COALESCE("
+            "(SELECT b.binary_rel FROM media_bindings b WHERE b.object_key = page.physical_rel "
+            "ORDER BY b.binary_rel LIMIT 1), page.physical_rel) END AS logical_rel "
+            "FROM (SELECT binary_rel AS physical_rel FROM media_cache "
+            "WHERE binary_rel > :after ORDER BY binary_rel LIMIT :batch) page "
+            "ORDER BY physical_rel",
+            {**parameters, "after": after, "batch": _EVICTION_BATCH + 1},
+        ).fetchall()
 
 
 def _room_covers(vault: Path, ledger: MediaJobStore, parameters: dict[str, object], shortfall: int) -> bool:
@@ -3758,13 +4604,12 @@ def _room_covers(vault: Path, ledger: MediaJobStore, parameters: dict[str, objec
     The sum over the rows bounds the room from above, so a demand that it cannot cover
     reads no original.
     """
-    conn = ledger._connect()
-    try:
+    from . import media_bindings
+
+    with closing(ledger._connect(readonly=True)) as conn, media_bindings.ledger_snapshot(conn):
         eligible, _order, parameters = _cache_selection(vault, conn, parameters)
         if conn.execute("SELECT COALESCE(SUM(size), 0) " + eligible, parameters).fetchone()[0] < shortfall:
             return False
-    finally:
-        conn.close()
     room = remaining = 0
     while page := _candidates(ledger, parameters, remaining):
         for relative, size in page:
@@ -3778,24 +4623,176 @@ def _room_covers(vault: Path, ledger: MediaJobStore, parameters: dict[str, objec
     return False
 
 
+_PERSONAL_INVENTORY = "personal_eviction.inventory"
+_PERSONAL_WAIT = "personal_eviction.wait"
+_PERSONAL_CURSOR = "personal_eviction.cursor"
+_PERSONAL_EVICTION_MAX_VERSIONS = 16
+# One physical object's proof reads at most as many filings as a candidate page.
+_PERSONAL_EVICTION_MAX_BINDINGS = _EVICTION_BATCH
+# A late route probe neither runs nor hashes on the writer thread.
+_PERSONAL_EVICTION_PROBE_SECONDS = 0.05
+# A pass yields to the next job after this time or one page. An in-flight
+# custody check can take longer and must finish before the worker can yield.
+_PERSONAL_EVICTION_SECONDS = 1.0
+
+
+def _policy_digest(config: dict[str, object]) -> str:
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
+def _eviction_status_record(conn: sqlite3.Connection, key: str, config: dict[str, object]) -> dict[str, object] | None:
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return None
+    try:
+        record = json.loads(row[0])
+    except (TypeError, ValueError):
+        return None
+    return record if isinstance(record, dict) and record.get("policy") == _policy_digest(config) else None
+
+
+def _save_eviction_status(conn: sqlite3.Connection, key: str, config: dict[str, object], **fields: object) -> None:
+    conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                 (key, json.dumps({"policy": _policy_digest(config), **fields})))
+
+
+@dataclass
+class _PersonalEvictionProgress:
+    after: str = ""
+    pressure: bool = False
+    saw_wait: bool = False
+
+    def restart_scan(self) -> None:
+        self.after = ""
+        self.saw_wait = False
+
+
+def _personal_eviction_pass(
+    vault: Path, ledger: MediaJobStore, config: dict[str, object], parameters: dict[str, object], *,
+    high_water: float, low_water: float,
+) -> tuple[int, str | None]:
+    from . import media_replicas
+    from .cli_ops import OpError
+    from .writer_lease import get_manager
+
+    with closing(ledger._connect(readonly=True)) as conn:
+        recorded = _eviction_status_record(conn, _PERSONAL_CURSOR, config) or {}
+    recorded.pop("policy", None)
+    try:
+        progress = _PersonalEvictionProgress(**recorded)
+    except TypeError:
+        progress = _PersonalEvictionProgress()
+    starting = vars(progress).copy()
+    daily = _DailyEviction(config, high_water, low_water)
+    progress.pressure = not daily.has_room(vault, pressure=progress.pressure)
+    deadline = time.monotonic() + _PERSONAL_EVICTION_SECONDS
+    count = 0
+    waiting = None
+    try:
+        if not progress.pressure:
+            waiting = BELOW_TARGET
+            return 0, waiting
+        page = _personal_candidate_page(ledger, parameters, progress.after)
+        for index, row in enumerate(page[:_EVICTION_BATCH]):
+            if index and time.monotonic() >= deadline:
+                return count, waiting
+            if row["logical_rel"] is not None:
+                outcome = _evict_one(vault, vault / row["logical_rel"], daily=daily)
+                if outcome == POLICY_CHANGED:
+                    return count, None
+                if outcome == BELOW_TARGET:
+                    waiting = BELOW_TARGET
+                    return count, waiting
+                if outcome == UNAVAILABLE:
+                    waiting = "store_unavailable"
+                    return count, waiting
+                if outcome == BUSY:
+                    waiting = "store_busy"
+                    return count, waiting
+                if outcome == media_replicas.KEY_NOT_EXPORTED or (
+                    outcome in (media_replicas.SETTLING, EVICTION_PROOF_LIMIT) and waiting is None
+                ):
+                    waiting = outcome
+                    progress.saw_wait = True
+                count += outcome == EVICTED
+            progress.after = row["physical_rel"]
+        if daily.has_room(vault):
+            waiting = BELOW_TARGET
+            return count, waiting
+        if len(page) <= _EVICTION_BATCH:
+            if not progress.saw_wait:
+                waiting = "nothing_idle"
+            progress.restart_scan()
+        return count, waiting
+    finally:
+        # The owner commands use the same boundary. These local ledger rows do not advance the canonical generation.
+        # A busy boundary skips this status row until the next pass, so its refusal is absorbed, not reported.
+        from . import mutation_lock
+
+        with (suppress(*_LEDGER_UNREADABLE, ValueError, OpError), mutation_lock.absorbing_busy(),
+              get_manager().projection_guard(vault, operation="media_personal_eviction_status"),
+              closing(ledger._connect()) as conn, conn):
+            conn.execute("BEGIN IMMEDIATE")
+            if originals.configuration(vault) == config:
+                progress.pressure = progress.pressure and not daily.has_room(vault)
+                if starting != vars(progress):
+                    _save_eviction_status(conn, _PERSONAL_CURSOR, config, **vars(progress))
+                _save_eviction_status(conn, _PERSONAL_WAIT, config, reason=waiting,
+                                      observed_at=datetime.now(UTC).isoformat())
+
+
+def personal_eviction_status(conn: sqlite3.Connection, config: dict[str, object]) -> dict[str, object] | None:
+    """Read the last personal inventory and worker decision without opening any original."""
+    if not _personal_install():
+        return None
+    inventory = _eviction_status_record(conn, _PERSONAL_INVENTORY, config) or {}
+    wait = _eviction_status_record(conn, _PERSONAL_WAIT, config) or {}
+    return {"scope": "bound originals", "unit": "physical_objects", "bytes": "plaintext",
+            "local": inventory.get("local"), "evicted": inventory.get("evicted"),
+            "observed_at": inventory.get("observed_at"), "inventory_attempted_at": inventory.get("attempted_at"),
+            "inventory_state": inventory.get("last_attempt"), "waiting": wait.get("reason"),
+            "waiting_observed_at": wait.get("observed_at")}
+
+
+def _record_inventory_attempt(
+    conn: sqlite3.Connection, config: dict[str, object], *, attempted_at: str,
+    local: dict[str, int] | None = None, evicted: dict[str, int] | None = None,
+) -> None:
+    previous = _eviction_status_record(conn, _PERSONAL_INVENTORY, config) or {}
+    prior_attempt = previous.get("attempted_at")
+    if isinstance(prior_attempt, str) and prior_attempt > attempted_at:
+        return
+    complete = local is not None and evicted is not None
+    _save_eviction_status(conn, _PERSONAL_INVENTORY, config,
+                          observed_at=attempted_at if complete else previous.get("observed_at"),
+                          attempted_at=attempted_at, last_attempt="complete" if complete else "failed",
+                          local=local if complete else previous.get("local"),
+                          evicted=evicted if complete else previous.get("evicted"))
+
+
 def evict_to_target(vault: Path) -> int:
-    """Evict above the everyday target, or while a live demand can be met (D3, M3)."""
+    """Evict under daily pressure. Cloud cells also serve import series demands."""
     vault = Path(vault).resolve()
     config = originals.configuration(vault)
     if config is None or not _may_evict(config):
         return 0
+    count, _ = _eviction_pass(vault, config, personal=_personal_install())
+    return count
+
+
+def _eviction_pass(vault: Path, config: dict[str, object], *, personal: bool) -> tuple[int, str | None]:
     if config["enabled"] is False:
         # A retained store drains once its evicted originals fit, so a copy that fits stays (D12). Eviction stops
         # without the margin, which leaves the drain's band. An unknown figure evicts as a served cell does:
         # `evict` re-confirms the stored version first.
         try:
             if _retained_gap(vault, config, margin=False) == 0:
-                return 0
+                return 0, None
         except MediaStoreError:
             pass
     bounds = media_capacity.bounds_for(config, vault)
     if bounds is None:
-        return 0
+        return 0, None
     target = float(config["eviction_target"])
     margin = float(config["eviction_margin"])
     if not 0 < margin < target < 1:
@@ -3803,36 +4800,43 @@ def evict_to_target(vault: Path) -> int:
     usage = shutil.disk_usage(vault)
     everyday = usage.total * (target - margin) if usage.used > usage.total * target else None
     ledger = MediaJobStore(vault)
+    # `size <= :hydration` is the SQL form of `Bounds.hydration_fits`, which `evict` checks again.
+    parameters = {"hydration": bounds.hydration_bytes,
+                  "idle_before": time.time() - float(config["minimum_idle_seconds"])}
+    _refresh_candidates(ledger)
+    if personal:
+        return _personal_eviction_pass(
+            vault, ledger, config, parameters,
+            high_water=target, low_water=target - margin,
+        )
     demand = _live_demand(ledger)
 
     def needed(used: int) -> tuple[bool, bool]:
         return (everyday is not None and used > everyday,
                 demand is not None and demand[1] - used < demand[0])
 
-    # `size <= :hydration` is the SQL form of `Bounds.hydration_fits`, which `evict` checks again.
-    parameters = {"hydration": bounds.hydration_bytes,
-                  "idle_before": time.time() - float(config["minimum_idle_seconds"])}
-    _refresh_candidates(ledger)
     used = shutil.disk_usage(vault).used
     above_target, short = needed(used)
     if not above_target and short:
         assert demand is not None
         if not _room_covers(vault, ledger, parameters, demand[0] - (demand[1] - used)):
-            return 0  # A demand that the evictable originals cannot cover yet evicts nothing.
+            return 0, None  # A demand that the evictable originals cannot cover yet evicts nothing.
     count = kept = 0
     while any(needed(shutil.disk_usage(vault).used)) and (page := _candidates(ledger, parameters, kept)):
         for relative, _size in page:
             if not any(needed(shutil.disk_usage(vault).used)):
                 break
             outcome = _evict_one(vault, vault / relative)
-            if outcome in (UNAVAILABLE, BUSY):
+            if outcome == UNAVAILABLE:
+                return count, "store_unavailable"
+            if outcome == BUSY:
                 # Each later candidate would wait for the same store or boundary: the next pass
                 # asks again.
-                return count
+                return count, None
             # An evicted or pruned row leaves the candidates; a kept one stays, so the next page starts after it.
             count += outcome == EVICTED
-            kept += outcome == KEPT
-    return count
+            kept += outcome not in (EVICTED, PRUNED)
+    return count, None
 
 
 # -- the drain of a retained store (D12) --
@@ -3863,7 +4867,9 @@ class DrainRecord:
     attempted_at: str
     attempt_failed: bool  # The latest attempt could not count, so the figures above are from an earlier census.
     waiting: str | None
-    blocked_by: tuple[str, ...]  # The originals whose companion stopped the latest attempt, vault-relative.
+    # The originals whose companion stopped the latest attempt, or the companion pages that the binding
+    # projection could not read, vault-relative.
+    blocked_by: tuple[str, ...]
     unit: str = DRAIN_UNIT
 
 
@@ -3925,7 +4931,8 @@ def _pool_holds(vault: Path, binary: originals.BinaryBinding) -> bool:
     return original_pool.enabled(vault) and original_pool.locally_present(vault, binary.sha256, binary.size)
 
 
-def _physical_drain_census(vault: Path, conn: sqlite3.Connection) -> None:
+def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
+                           unrepresented: Iterator[originals.BinaryBinding] | None = None) -> None:
     """Stream unique objects into temporary ledger state; absence without own recovery is unknown."""
     from contextlib import nullcontext
 
@@ -3933,7 +4940,8 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection) -> None:
     from .vault_store import mode, read
 
     conn.execute("CREATE TEMP TABLE drain_census (object_key TEXT PRIMARY KEY, sha256 TEXT, size INTEGER, "
-                 "binary_rel TEXT, reference TEXT, present INTEGER NOT NULL DEFAULT 0)")
+                 "binary_rel TEXT, reference TEXT, present INTEGER NOT NULL DEFAULT 0, "
+                 "verify_local INTEGER NOT NULL DEFAULT 0)")
     if conn.execute("SELECT 1 FROM media_bindings GROUP BY object_key "
                     "HAVING MIN(sha256) != MAX(sha256) OR MIN(size) != MAX(size) LIMIT 1").fetchone():
         raise ValueError("one physical original has inconsistent bindings")
@@ -3942,8 +4950,28 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection) -> None:
         "SELECT object_key, MIN(sha256), MIN(size), "
         "COALESCE(MIN(CASE WHEN reference IS NOT NULL THEN binary_rel END), MIN(binary_rel)), MIN(reference) "
         "FROM media_bindings GROUP BY object_key")
-    conn.commit()
     blocked = []
+    if unrepresented is not None:
+        pooled = original_pool.enabled(vault)
+        while omitted := tuple(islice(unrepresented, 256)):
+            pool_rows = []
+            for binary in omitted:
+                if pooled and originals.may_pool(binary.path):
+                    key = original_pool.object_path(vault, binary.sha256).relative_to(vault).as_posix()
+                    pool_rows.append((key, binary.sha256, binary.size, binary.path))
+                elif len(blocked) < media_allowance.BLOCKERS_SHOWN and binary.path not in blocked:
+                    blocked.append(binary.path)
+            # The drain worker needs a filing at the original path to hydrate a missing object.
+            # For an omitted object, verify its local bytes before counting it on the volume.
+            conn.executemany(
+                "INSERT INTO drain_census(object_key, sha256, size, binary_rel, verify_local) VALUES (?, ?, ?, ?, 1) "
+                "ON CONFLICT(object_key) DO UPDATE SET verify_local = 1, size = "
+                "CASE WHEN drain_census.sha256 = excluded.sha256 AND drain_census.size = excluded.size "
+                "THEN drain_census.size END", pool_rows,
+            )
+        if conn.execute("SELECT 1 FROM drain_census WHERE size IS NULL LIMIT 1").fetchone():
+            raise ValueError("one physical original has inconsistent bindings")
+    conn.commit()
     with (read.snapshot(vault, join_request=False) if mode.store_mode_for_reads(vault) else nullcontext(None)) as view:
         cursor = conn.execute("SELECT * FROM drain_census ORDER BY object_key")
         while batch := cursor.fetchmany(256):
@@ -3952,7 +4980,9 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection) -> None:
             updates = []
             for row in batch:
                 key = row["object_key"]
-                if owned.get(key):
+                if row["verify_local"]:
+                    present = _verified_pool_bytes(vault, row["sha256"], row["size"])
+                elif owned.get(key):
                     present = key in stored
                 elif original_pool.is_canonical_member(key):
                     if key != original_pool.object_path(vault, row["sha256"]).relative_to(vault).as_posix():
@@ -3961,17 +4991,16 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection) -> None:
                 else:
                     present = _on_volume(vault, key)
                 updates.append((int(present), key))
-                if not present and row["reference"] is None:
+                if not present and row["reference"] is None and row["binary_rel"] not in blocked:
                     blocked.append(row["binary_rel"])
                     blocked.sort()
                     del blocked[media_allowance.BLOCKERS_SHOWN:]
             conn.executemany("UPDATE drain_census SET present = ? WHERE object_key = ?", updates)
     if blocked:
         raise _CompanionBlocks(sorted(blocked))
-    # Preserve old-ledger witnesses when no complete binding projection had acquired them.
-    for row in conn.execute("SELECT binary_rel FROM media_cache c WHERE NOT EXISTS "
-                            "(SELECT 1 FROM drain_census d WHERE d.object_key = c.binary_rel) ORDER BY binary_rel"):
-        relative = row[0]
+    for (relative,) in conn.execute("SELECT binary_rel FROM media_cache c WHERE NOT EXISTS "
+                                    "(SELECT 1 FROM drain_census d WHERE d.object_key = c.binary_rel) "
+                                    "ORDER BY binary_rel"):
         if original_pool.is_canonical_member(relative) or _on_volume(vault, relative):
             continue
         try:
@@ -3984,6 +5013,19 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection) -> None:
         raise _CompanionBlocks(blocked)
     conn.commit()
 
+
+def _verified_pool_bytes(vault: Path, digest: str, size: int) -> bool:
+    from . import original_pool
+
+    try:
+        with original_pool.open_object(vault, digest, size) as source:
+            head = _digest(source.stream, limit=size)
+            source.require_current()
+            return head == ObjectHead(size, digest)
+    except held_fs.HeldFsError as error:
+        if error.code == "MISSING":
+            return False
+        raise
 
 
 def _require_released(vault: Path, relative: str) -> None:
@@ -4004,8 +5046,8 @@ def _require_released(vault: Path, relative: str) -> None:
 class _CompanionBlocks(ValueError):
     """Bound originals without local bytes or proven release; paths stay off worker log messages."""
 
-    def __init__(self, blocked: list[str]) -> None:
-        super().__init__("an original has no local bytes or proven release")
+    def __init__(self, blocked: list[str], reason: str = "an original has no local bytes or proven release") -> None:
+        super().__init__(reason)
         self.blocked = blocked
 
 
@@ -4013,9 +5055,10 @@ class _CompanionBlocks(ValueError):
 
 
 
-def drain_census(vault: Path) -> tuple[int, int]:
+def drain_census(vault: Path, *, inventory_only: bool = False) -> tuple[int, int]:
     """Count physical objects off-volume; publish only an unchanged complete binding frontier."""
     from . import media_bindings
+    from .cli_ops import OpError
 
     vault = Path(vault).resolve()
     config, binding = originals.configuration(vault), originals.binding_for(vault)
@@ -4023,10 +5066,14 @@ def drain_census(vault: Path) -> tuple[int, int]:
         raise MediaStoreError("MEDIA_CENSUS_UNKNOWN", "the vault has no media store")
     ledger = MediaJobStore(vault)
     now = datetime.now(UTC)
+    personal = _personal_install()
     try:
-        if not media_bindings.rebuild(vault):
-            blocked = []
-            with closing(ledger._connect(readonly=True)) as conn:
+        with closing(ledger._connect()) as conn:
+            drain = media_bindings.DrainSnapshot(conn)
+            if not media_bindings.rebuild(vault, drain=drain):
+                if drain.unresolved:
+                    raise _CompanionBlocks(list(drain.unresolved))
+                blocked = []
                 for row in conn.execute("SELECT c.binary_rel, b.binary_rel AS filing FROM media_cache c "
                                         "LEFT JOIN media_bindings b ON b.object_key = c.binary_rel ORDER BY c.binary_rel"):
                     relative = row["filing"] or row["binary_rel"]
@@ -4038,21 +5085,29 @@ def drain_census(vault: Path) -> tuple[int, int]:
                         blocked.append(relative)
                         if len(blocked) == media_allowance.BLOCKERS_SHOWN:
                             break
-            if blocked:
-                raise _CompanionBlocks(blocked)
-            raise ValueError("the canonical binding inventory could not complete")
-        with closing(ledger._connect()) as conn:
+                if blocked:
+                    raise _CompanionBlocks(blocked)
+                raise ValueError("the canonical binding inventory could not complete")
             with _guard(vault, "media_drain_census_start"):
                 before = media_bindings.checkpoint(conn)
+                if before != drain.checkpoint:
+                    raise ValueError("the canonical binding inventory changed before the drain")
                 if not media_bindings.current(vault, conn):
+                    if flagged := media_bindings.flagged_pages(conn, limit=media_allowance.BLOCKERS_SHOWN):
+                        raise _CompanionBlocks([path for path, _reason in flagged],
+                                               "a companion note cannot be read for the binding inventory")
                     raise ValueError("the canonical binding inventory is incomplete")
                 policy = media_bindings.policy_key(vault)
                 config = originals.configuration(vault)
                 if config is None:
                     raise ValueError("the media store policy disappeared")
-            _physical_drain_census(vault, conn)
+                data_version = conn.execute("PRAGMA data_version").fetchone()[0] if personal else None
+            _physical_drain_census(vault, conn, unrepresented=media_bindings.unrepresented_displaced(conn))
             count, size = conn.execute("SELECT COUNT(*), COALESCE(SUM(size), 0) "
                                        "FROM drain_census WHERE present = 0").fetchone()
+            if personal:
+                local_count, local_size = conn.execute("SELECT COUNT(*), COALESCE(SUM(size), 0) "
+                                                       "FROM drain_census WHERE present = 1").fetchone()
             with _guard(vault, "media_drain_census_publish"):
                 conn.execute("PRAGMA synchronous=FULL")
                 conn.execute("BEGIN IMMEDIATE")
@@ -4060,33 +5115,51 @@ def drain_census(vault: Path) -> tuple[int, int]:
                     if (media_bindings.checkpoint(conn) != before or not media_bindings.current(vault, conn)
                             or media_bindings.policy_key(vault) != policy):
                         raise ValueError("the canonical bindings changed during the census")
-                    conn.execute("UPDATE media_cache SET evicted = 0 WHERE evicted != 0")
-                    conn.execute(
-                        "INSERT INTO media_cache(binary_rel, reference, sha256, identity, last_read, size, evicted) "
-                        "SELECT object_key, reference, sha256, '', ?, size, 1 FROM drain_census WHERE present = 0 "
-                        "ON CONFLICT(binary_rel) DO UPDATE SET reference = excluded.reference, "
-                        "sha256 = excluded.sha256, size = excluded.size, evicted = 1", (time.time(),))
-                    conn.execute(
-                        "INSERT INTO media_drain(singleton, evicted, bytes, captured_at, latched, attempted_at, proof_version) "
-                        "VALUES (1, :count, :size, :at, :latched, :at, 1) ON CONFLICT(singleton) DO UPDATE SET "
-                        "evicted = :count, bytes = :size, captured_at = :at, latched = :latched, attempted_at = :at, "
-                        "attempt_failed = 0, blocked_by = NULL, proof_version = 1",
-                        {"count": count, "size": size, "at": now.isoformat(timespec="seconds"),
-                         "latched": int(count == 0 and config.get("enabled") is False)})
+                    if personal:
+                        if (conn.execute("PRAGMA data_version").fetchone()[0] != data_version
+                                or originals.configuration(vault) != config):
+                            raise ValueError("media custody changed during the inventory")
+                        _record_inventory_attempt(conn, config, attempted_at=now.isoformat(),
+                                                  local={"count": local_count, "bytes": local_size},
+                                                  evicted={"count": count, "bytes": size})
+                    if not inventory_only:
+                        media_bindings.preserve_drain_cache_witnesses(conn)
+                        conn.execute("UPDATE media_cache SET evicted = 0 WHERE evicted != 0")
+                        # Keep the binding census encoding here. A copied companion cannot mint a cache receipt.
+                        conn.execute(
+                            "INSERT INTO media_cache(binary_rel, reference, sha256, identity, last_read, size, evicted) "
+                            "SELECT object_key, reference, sha256, '', ?, size, 1 FROM drain_census WHERE present = 0 "
+                            "ON CONFLICT(binary_rel) DO UPDATE SET reference = excluded.reference, "
+                            "sha256 = excluded.sha256, size = excluded.size, evicted = 1", (time.time(),))
+                        conn.execute(
+                            "INSERT INTO media_drain(singleton, evicted, bytes, captured_at, latched, attempted_at, proof_version) "
+                            "VALUES (1, :count, :size, :at, :latched, :at, 1) ON CONFLICT(singleton) DO UPDATE SET "
+                            "evicted = :count, bytes = :size, captured_at = :at, latched = :latched, attempted_at = :at, "
+                            "attempt_failed = 0, blocked_by = NULL, proof_version = 1",
+                            {"count": count, "size": size, "at": now.isoformat(timespec="seconds"),
+                             "latched": int(count == 0 and config.get("enabled") is False)})
                     conn.commit()
                 except BaseException:
                     conn.rollback()
                     raise
     except (*media_allowance.UNREADABLE, sqlite3.Error) as error:
-        with suppress(*_LEDGER_UNREADABLE), closing(ledger._connect()) as conn, conn:
-            conn.execute("INSERT INTO media_drain(singleton, attempted_at, attempt_failed, blocked_by) VALUES (1, ?, 1, ?) "
-                         "ON CONFLICT(singleton) DO UPDATE SET attempted_at = excluded.attempted_at, attempt_failed = 1, "
-                         "blocked_by = excluded.blocked_by",
-                         (now.isoformat(timespec="seconds"),
-                          json.dumps(error.blocked) if isinstance(error, _CompanionBlocks) else None))
+        if personal and config is not None:
+            with suppress(*_LEDGER_UNREADABLE, ValueError, OpError), _guard(vault, "media_inventory_failure"):
+                if originals.configuration(vault) == config:
+                    with closing(ledger._connect()) as conn, conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        _record_inventory_attempt(conn, config, attempted_at=now.isoformat())
+        if not inventory_only:
+            with suppress(*_LEDGER_UNREADABLE), closing(ledger._connect()) as conn, conn:
+                conn.execute("INSERT INTO media_drain(singleton, attempted_at, attempt_failed, blocked_by) VALUES (1, ?, 1, ?) "
+                             "ON CONFLICT(singleton) DO UPDATE SET attempted_at = excluded.attempted_at, attempt_failed = 1, "
+                             "blocked_by = excluded.blocked_by",
+                             (now.isoformat(timespec="seconds"),
+                              json.dumps(error.blocked) if isinstance(error, _CompanionBlocks) else None))
         raise MediaStoreError("MEDIA_CENSUS_UNKNOWN", f"the companions or the ledger cannot be read ({type(error).__name__})") from error
     # A committed latch precedes its externally consumed three-token record.
-    media_drain_record.write(vault, count, size, now)
+    if not inventory_only:
+        media_drain_record.write(vault, count, size, now)
     return count, size
 
 
@@ -4146,7 +5219,10 @@ def drain_step(vault: Path, claimable: Callable[[], object | None] | None = None
 def _drain_pass(vault: Path, claimable: Callable[[], object | None] | None) -> tuple[int, str | None]:
     """One pass of `drain_step`: the number hydrated, and what the pass yielded to, if anything."""
     config = originals.configuration(vault)
-    if config is None or config.get("enabled") is not False or config.get("eviction_enabled") is not True:
+    if config is None or config.get("enabled") is not False:
+        return 0, None
+    personal_drain = originals.uses_local_configuration() and config.get("eviction_enabled") is False
+    if not personal_drain and config.get("eviction_enabled") is not True:
         return 0, None
     threshold, bounds = media_capacity.growth_threshold(config), media_capacity.bounds_for(config, vault)
     try:
@@ -4156,7 +5232,7 @@ def _drain_pass(vault: Path, claimable: Callable[[], object | None] | None) -> t
     record = drain_record(vault)
     if threshold is None or bounds is None or (record is not None and record.latched):
         return 0, None
-    if retained_shortfall(vault, config):
+    if not personal_drain and retained_shortfall(vault, config):
         return 0, None  # Inside the margin band neither this nor eviction moves a byte.
     ledger = MediaJobStore(vault)
     claimable = claimable or ledger.next_pending
@@ -4216,7 +5292,11 @@ def drain_tick(vault: Path, claimable: Callable[[], object | None] | None = None
     vault = Path(vault).resolve()
     clear_served_drain(vault)
     config = originals.configuration(vault)
-    if config is None or config.get("enabled") is not False:
+    if config is None:
+        return
+    if config.get("enabled") is not False:
+        if originals.uses_local_configuration() and _may_evict(config) and _personal_inventory_due(vault, config):
+            drain_census(vault, inventory_only=True)
         return
     try:
         drain_step(vault, claimable)
@@ -4224,3 +5304,15 @@ def drain_tick(vault: Path, claimable: Callable[[], object | None] | None = None
         log.warning("media drain: hydration step skipped", exc_info=True)
     if _census_due(vault):
         drain_census(vault)
+
+
+def _personal_inventory_due(vault: Path, config: dict[str, object]) -> bool:
+    try:
+        with closing(MediaJobStore(vault, create=False)._connect(readonly=True)) as conn:
+            record = _eviction_status_record(conn, _PERSONAL_INVENTORY, config)
+        if record is not None:
+            attempted = record.get("attempted_at") or record["observed_at"]
+            return (datetime.now(UTC) - datetime.fromisoformat(attempted)).total_seconds() >= CENSUS_INTERVAL_SECONDS
+    except (*_LEDGER_UNREADABLE, KeyError, TypeError, ValueError):
+        pass
+    return True

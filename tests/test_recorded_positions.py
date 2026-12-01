@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,11 +16,15 @@ from test_working_set_withheld_twins import _withhold
 from exomem import (
     activation_conventions,
     commands,
+    context_task,
+    epistemic_graph,
     lexstore,
     positions,
+    request_budget,
     semantic_language_registry,
     served_context,
     working_set,
+    working_set_index,
 )
 from exomem._hooks import exomem_retrieve_nudge as hook
 from exomem.governance import egress, principal
@@ -102,6 +107,92 @@ def test_a_page_the_caller_may_not_see_contributes_nothing(vault: Path, monkeypa
     assert guest["positions"]["items"] == []
     assert hidden.removesuffix(".md") not in str(guest["positions"])
     assert "studio-equipment-log" not in str(guest["positions"])
+
+
+def test_a_save_published_during_the_request_leaves_its_positions_and_leads_as_the_request_read_them(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another save published to the catalogue while the request ran; every exact lane then read the catalogue past
+    the request's checkpoint, answered stale, and the person's recorded positions vanished from recall. Its later
+    selections then read the save as catalogue lag, revoked retrieval readiness and scheduled a repair the current
+    catalogue did not need."""
+    import threading
+
+    from exomem import freshness, readiness, working_set_runtime
+
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    # The save runs on the request's clock. On a loaded runner the request outran the 6 s activation budget, and
+    # the block read partial for the deadline, not for the save. The request-path tests cover budget expiry.
+    monkeypatch.setattr(request_budget, "ACTIVATION_DOOR_BUDGET_SECONDS", 120)
+    position = "I prefer a slow candle before the glaze firing ramps this week"
+    lead = _page(
+        vault, "glaze-firing-schedule",
+        body=f"Glaze firing schedule for the kiln this week.\n\n- [preference] {position} (2026-03-04) ^pos-l\n",
+    )
+    later = _page(vault, "shelf-inventory", body=FILLER)
+    warm_managed_cell(vault)
+    _built(vault).close()
+    working_set_runtime.reset_caches_for_tests()
+    store = lexstore.get_store(vault)
+    requested = lexstore.checkpoint_state(store.published_recall_checkpoint("kb"))
+    discover = working_set.task_candidates
+    published: list[object] = []
+    discovered: list[str] = []
+    # What the request did after the save landed. The save's own thread finishes before `published` is set.
+    after_save: list[str] = []
+    revoke = readiness.mark_unready
+
+    def recorded_revoke(name: str, *args, **kwargs):
+        if published:
+            after_save.append(f"revoked {name}")
+        return revoke(name, *args, **kwargs)
+
+    def recorded_repair(*_args, **_kwargs) -> None:
+        # The catalogue publishes only by the save below, never by a repair.
+        if published:
+            after_save.append("scheduled a catalogue repair")
+
+    monkeypatch.setattr(readiness, "mark_unready", recorded_revoke)
+    monkeypatch.setattr(lexstore, "_schedule_runtime_catalog_repair", recorded_repair)
+
+    def save_elsewhere() -> None:
+        (vault / later).write_text(
+            "---\ntype: insight\nstatus: active\n---\n\n# shelf-inventory\n\n"
+            "The glaze firing schedule suits the kiln this week.\n\n"
+            "- [preference] I prefer a fast glaze firing schedule for the kiln this week (2026-03-05) ^pos-m\n",
+            encoding="utf-8",
+        )
+        freshness.on_files_changed(vault, changed=[vault / later])
+        # The save's own graph step, so the request's link lane reads a current graph.
+        epistemic_graph.upsert_after_write(vault, [vault / later])
+        # The bounded foreground delta of another request's read publishes the save.
+        store.catalog_readiness("kb", None)
+        published.append(lexstore.checkpoint_state(store.published_recall_checkpoint("kb")))
+
+    def save_then_discover(*args, **kwargs):
+        if not published:
+            writer = threading.Thread(target=save_elsewhere)
+            writer.start()
+            writer.join(30)
+        leads = discover(*args, **kwargs)
+        discovered.extend(found["source_ref"] for found in leads[0])
+        return leads
+
+    monkeypatch.setattr(working_set, "task_candidates", save_then_discover)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    assert len(published) == 1 and published[0] is not None and published[0] != requested
+    block = packet["positions"]
+    assert block["state"] == "ready", block
+    assert [item["ref"].rpartition("/")[2] for item in block["items"]] == ["glaze-firing-schedule.md#pos-l"]
+    assert not any(gap.get("reason") == "lane_failed" for gap in packet["task_context"].get("missing", ()))
+    # Discovery found the lead; the packet lists it in the turn slice, not again among the task candidates.
+    assert lead in discovered
+    assert later not in discovered
+    assert later not in {item["source_ref"] for item in packet["task_context"]["candidates"]}
+    assert "pos-m" not in str(block)
+    assert after_save == []
 
 
 def test_a_position_served_or_held_as_stance_is_not_repeated(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -266,6 +357,226 @@ def test_a_turn_without_leads_reports_an_empty_block_not_an_unavailable_one(
     assert record["positions"] == {"state": "empty", "refs": [], "overflow_refs": []}
 
 
+def _starve(monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    """The request deadline arrives at `stage` of task discovery, and at no other stage."""
+    real = working_set.budget_exhausted
+
+    def exhausted(name: str, **kwargs) -> bool:
+        if name == stage:
+            request_budget.current().note_skipped(name)
+            return True
+        return real(name, **kwargs)
+
+    monkeypatch.setattr(working_set, "budget_exhausted", exhausted)
+
+
+def test_a_turn_whose_task_discovery_ran_out_of_time_reports_the_block_unavailable_not_empty(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the installed service a recall spent its request budget before task discovery ran, so the block had no
+    pages to read and said `empty`: the agent read "no recorded position" where none had been looked for."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
+    _ready(vault)
+    _starve(monkeypatch, "working_set.task_context")
+
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=50))
+    try:
+        packet = _activate(vault, turn=TURN, max_chars=8000)
+    finally:
+        request_budget.reset_current(token)
+
+    assert packet["task_context"]["candidates"] == []
+    assert packet["positions"] == {"state": "unavailable", "items": [], "overflow_refs": [], "omitted": 0, "reason": "budget"}
+
+
+def test_a_turn_whose_task_discovery_stopped_early_reports_the_positions_it_read_as_partial(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deadline cut the leads' links, so the linked page that holds the position was never read; the block
+    said `empty`, as if the pages the turn reaches held no position."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
+    _ready(vault)
+    _starve(monkeypatch, "working_set.task_context_links")
+
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=50))
+    try:
+        packet = _activate(vault, turn=TURN, max_chars=8000)
+    finally:
+        request_budget.reset_current(token)
+
+    # Other leads were served, so the block read some pages: what it found is partial, not none.
+    assert packet["task_context"]["candidates"]
+    assert packet["positions"] == {"state": "partial", "items": [], "overflow_refs": [], "omitted": 0, "reason": "budget"}
+
+
+def test_a_turn_whose_link_lookup_failed_reports_the_positions_it_read_as_partial(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The connection graph was unavailable, so the linked page that holds the position was never read; the task
+    context said `lane_failed` and the block still read as complete."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
+    _ready(vault)
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("graph unavailable")
+
+    monkeypatch.setattr(working_set, "read_connections", unavailable)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    assert {"role": "task_context", "reason": "lane_failed"} in packet["task_context"]["missing"]
+    assert packet["positions"] == {"state": "partial", "items": [], "overflow_refs": [], "omitted": 0, "reason": "lane_failed"}
+
+
+def test_a_turn_whose_link_reasons_could_not_be_read_reports_the_positions_it_read_as_partial(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graph listed the link, but its reason could not be read, so the link and the linked page that holds the
+    position were dropped after discovery; the block still read as complete."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
+    _ready(vault)
+    read_connections = working_set.read_connections
+
+    def unreadable() -> str:
+        raise egress.ReaderViewUnavailable("reader view unavailable")
+
+    def with_unreadable_reasons(*args, **kwargs):
+        return {
+            seed: (tuple(replace(connection, build_why=unreadable) for connection in listed), omitted)
+            for seed, (listed, omitted) in read_connections(*args, **kwargs).items()
+        }
+
+    monkeypatch.setattr(working_set, "read_connections", with_unreadable_reasons)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    assert {"role": "task_context", "reason": "lane_failed"} in packet["task_context"]["missing"]
+    assert packet["positions"] == {"state": "partial", "items": [], "overflow_refs": [], "omitted": 0, "reason": "lane_failed"}
+
+
+def test_a_turn_whose_collection_routing_could_not_be_read_reports_its_positions_as_partial(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable manifest index read as "no collection to route to", so a lead only routing finds was missing
+    and the block read as complete."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
+    _ready(vault)
+
+    def unreadable(*args, **kwargs):
+        raise OSError("manifest index unreadable")
+
+    monkeypatch.setattr(working_set_index, "records_manifests", unreadable)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    assert {"role": "task_context", "reason": "lane_failed"} in packet["task_context"]["missing"]
+    assert packet["positions"]["state"] == "partial" and packet["positions"]["reason"] == "lane_failed"
+    # The lanes that still ran served the lead and its link, so the position they reach is served.
+    assert [item["ref"].rpartition("/")[2] for item in packet["positions"]["items"]] == ["studio-equipment-log.md#slow-cool"]
+
+
+def test_a_turn_whose_lead_could_not_be_projected_reports_its_positions_as_not_the_whole(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A discovered lead whose source could not be projected was dropped with its links, so the linked page that
+    holds the position was never read; the task context said `lane_failed` and the block read as complete."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    lead, _long_page = _lead_linking_to_a_long_page(
+        vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n",
+    )
+    _ready(vault)
+    project_source = context_task.project_source
+
+    def unprojectable_lead(root, source_ref, caller, **kwargs):
+        return None if source_ref == lead else project_source(root, source_ref, caller, **kwargs)
+
+    monkeypatch.setattr(context_task, "project_source", unprojectable_lead)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    assert {"role": "task_context", "reason": "lane_failed"} in packet["task_context"]["missing"]
+    # Other leads were served, so the block read some pages: what it found is partial, not none.
+    assert packet["positions"] == {"state": "partial", "items": [], "overflow_refs": [], "omitted": 0, "reason": "lane_failed"}
+
+
+def test_a_turn_whose_graph_snapshot_was_refused_after_the_availability_check_reports_partial(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graph reported itself available, then refused the snapshot the link lookup opened, and the lookup read
+    that as "no edges": the linked page that holds the position was never read and the block read as complete."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
+    _ready(vault)
+    # The availability check passed; every snapshot opened after it is refused.
+    monkeypatch.setattr(epistemic_graph.EpistemicGraphIndex, "available", lambda self: True)
+    monkeypatch.setattr(epistemic_graph.EpistemicGraphIndex, "_open_read_snapshot", lambda self, *args, **kwargs: None)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    assert {"role": "task_context", "reason": "lane_failed"} in packet["task_context"]["missing"]
+    assert packet["positions"] == {"state": "partial", "items": [], "overflow_refs": [], "omitted": 0, "reason": "lane_failed"}
+
+
+def test_a_turn_whose_graph_could_not_interpret_an_authoring_page_reports_partial(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graph dropped an edge whose authoring page's selected interpretation it could not read, and the lookup
+    read that as "no such link": the linked page that holds the position was never read and the block read as
+    complete."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
+    _ready(vault)
+
+    def uninterpretable(self, stored):
+        # As a missing summary or a parser-version mismatch does: the page is marked unavailable and its edge dropped.
+        self.parents.unavailable.add(str(stored.get("source_path") or "authoring-page.md"))
+        return None
+
+    monkeypatch.setattr(epistemic_graph.GraphView, "edge", uninterpretable)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    assert {"role": "task_context", "reason": "lane_failed"} in packet["task_context"]["missing"]
+    assert packet["positions"] == {"state": "partial", "items": [], "overflow_refs": [], "omitted": 0, "reason": "lane_failed"}
+
+
+def test_a_dense_reading_over_a_matrix_that_lags_a_visible_rewrite_reports_the_lane_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A managed matrix lagging a rewrite drops the rewritten page's rows and still said `ready`, so discovery read
+    as complete while the page the person had just rewritten went unread by meaning."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from exomem import embeddings, readiness
+
+    resident = SimpleNamespace(
+        matrix=np.eye(2, dtype=np.float32), metadata=[("fresh.md", 0), ("rewritten.md", 0)],
+        stale_paths=frozenset({"rewritten.md"}),
+    )
+    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: False)
+    monkeypatch.setattr(readiness, "should_defer", lambda _name: False)
+    monkeypatch.setattr(embeddings, "activation_fingerprint", lambda: "encoder")
+    monkeypatch.setattr(embeddings, "embed_activation_query_if_loaded", lambda _text: [1.0, 0.0])
+    monkeypatch.setattr(embeddings, "peek_embedding_index", lambda _root: SimpleNamespace(
+        identity=SimpleNamespace(fingerprint="encoder"), resident_matrix=lambda: resident,
+    ))
+
+    _hits, lagging = working_set._resident_vector_paths(tmp_path, "kiln schedule", {"fresh.md", "rewritten.md"}, 5)
+    _hits, unaffected = working_set._resident_vector_paths(tmp_path, "kiln schedule", {"fresh.md"}, 5)
+
+    assert lagging == "lane_failed"
+    # A stale page the caller may not see leaves the caller's reading whole.
+    assert unaffected == "ready"
+
+
 def test_a_position_on_a_superseded_page_is_not_served(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A page its author retired for a newer one was served as a ready position, presenting a withdrawn view as current."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
@@ -359,7 +670,7 @@ def test_a_caller_served_page_excerpts_gets_a_long_position_counted_not_named(va
     assert [item["text"] for item in guest["items"]] == [short_view]
     assert guest["overflow_refs"] == []
     assert guest["omitted"] == 1
-    assert hook._format_positions_block(guest).splitlines()[-1] == positions.overflow_line([], 1)
+    assert positions.overflow_line([], 1) in hook._format_positions_block(guest).splitlines()
 
 
 def test_several_short_positions_on_an_excerpted_page_share_its_excerpt_bound(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -407,7 +718,11 @@ def test_a_page_the_caller_may_read_no_text_of_lists_no_unit_line_or_ref(vault: 
     guest = _activate(vault, _external(), turn=TURN, max_chars=8000)
 
     assert reads
-    assert guest["positions"] == {"state": "empty", "items": [], "overflow_refs": [], "omitted": 0}
+    # The guest's task discovery does not run in this fixture, so the one page read is only part of the reach.
+    assert guest["task_context"]["state"] == "unavailable"
+    assert guest["positions"] == {
+        "state": "partial", "items": [], "overflow_refs": [], "omitted": 0, "reason": "task_context_unavailable",
+    }
 
 
 def test_a_policy_that_tightens_before_terminal_egress_does_not_serve_more_than_the_new_excerpt_bound(
@@ -639,3 +954,24 @@ def test_the_hook_renders_the_positions_before_the_map_and_the_task_leads() -> N
     leading = next(index for index, line in enumerate(lines) if line.startswith("- positions:"))
     assert leading < next(index for index, line in enumerate(lines) if line.startswith("- map:"))
     assert leading < next(index for index, line in enumerate(lines) if line.startswith("- task lead:"))
+
+
+def test_the_hook_says_when_the_positions_block_is_not_the_whole() -> None:
+    """The hook dropped an unavailable block and a partial one without items, so a hook-fed agent read a position the
+    service never read as none: the same text as a turn with no recorded position."""
+    unread = {"state": "unavailable", "reason": "budget", "items": [], "overflow_refs": [], "omitted": 0}
+    part = {
+        "state": "partial", "reason": "lane_failed", "about": positions.ABOUT, "overflow_refs": [], "omitted": 0,
+        "items": [{"ref": "exomem://vault/log.md#first", "text": "I prefer a slow cool below 600 degrees", "title": "Kiln log", "date": "2026-03-02"}],
+    }
+    none = {"state": "empty", "items": [], "overflow_refs": [], "omitted": 0}
+
+    assert hook._format_positions_block(unread) == (
+        "- positions unavailable (budget): a recorded position may exist that is not shown; search before you treat one as absent"
+    )
+    assert hook._format_positions_block(part).splitlines() == [
+        f"- positions: {positions.ABOUT}",
+        positions.item_line(part["items"][0]),
+        "- positions partial (lane_failed): a recorded position may exist that is not shown; search before you treat one as absent",
+    ]
+    assert hook._format_positions_block(none) == ""

@@ -26,7 +26,8 @@ from exomem.governance import principal as principal_module
 from exomem.governance.principal import OriginSessionBinding, RequestPrincipal
 from exomem.vocabulary.registry import PUBLIC_INSTANCE
 
-FAMILY_REF = "exomem://review/family/undeclared_referents"
+FAMILY = "undeclared_referents"
+FAMILY_REF = f"exomem://review/family/{FAMILY}"
 NO_RELATION = "No honest relation exists for this isolated fixture."
 EXTERNAL = RequestPrincipal(audience_id="external", surface="mcp", issuer_family="example-issuer")
 
@@ -188,8 +189,9 @@ def _switch_to_light_prominence(call) -> None:
 
 
 def _quiet_the_family(call) -> None:
-    quieted = call("triage_memory", {
-        "ref": FAMILY_REF, "action": "quiet", "why": "too_frequent: names are linked on purpose here.",
+    quieted = call("memory_settings", {
+        "change": {"notices": {FAMILY: "quiet"}},
+        "why": "too_frequent: names are linked on purpose here.",
     })
     assert "error" not in quieted, quieted
 

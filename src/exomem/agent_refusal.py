@@ -22,11 +22,14 @@ refused), `retry_call` (the whole of a different call) and `fate` (what happened
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Collection, Mapping
 from typing import Any
 
 from . import capabilities, mutation_lock
+
+_log = logging.getLogger(__name__)
 
 MAX_CANDIDATES = 5
 MAX_FIELDS = 3
@@ -39,6 +42,23 @@ _BUSY_CODE = "MUTATION_BUSY"
 _NOTHING_SAVED = "Nothing was saved."
 _SAVED = "The change was saved."
 _SAVE_UNKNOWN = "Whether it was saved is not known."
+_NOTHING_READ = "Nothing was read or changed."
+
+_PENDING_CODE = "MUTATION_ACKNOWLEDGEMENT_PENDING"
+
+#: The refusals the seam renders by code: many producers raise them, so the agent-facing message
+#: lives here and the producer's own text moves to diagnostics and the log. The second item is the
+#: `retry.after_s` the seam defaults to when the producer gave no wait.
+_COMPOSED_REFUSALS = {
+    "COLLECTION_STORE_BUSY": ("Records are busy with other work right now.", 5),
+    "MUTATION_BUSY": ("Memory is busy with another change right now.", 5),
+    "MUTATION_WARMING": ("Memory is still starting up.", 10),
+    _PENDING_CODE: ("The change was sent, but memory has not confirmed it yet.", None),
+    "INVALID_RECORD_AUDIT": (
+        "This collection's change history failed its integrity check, so it cannot be used until it is repaired.",
+        None,
+    ),
+}
 
 #: The two findings the contract raises for a page without a link or a current decision to stand alone.
 #: The same reviewed-none call resolves both, so both name it as the retry.
@@ -71,6 +91,11 @@ def ranked_with_link(options: Collection[Mapping[str, Any]], link: str) -> list[
     """
     keys = [str(option["key"]) for option in options if option["key"] != link]
     return [*keys[: MAX_CANDIDATES - 1], link]
+
+
+def ranked_without_link(options: Collection[Mapping[str, Any]], link: str) -> list[str]:
+    """The ranked option keys for an edge the plain link does not answer, never naming the link."""
+    return [str(option["key"]) for option in options if option["key"] != link][:MAX_CANDIDATES]
 
 
 def _candidates(refusal: Mapping[str, Any]) -> list[Any]:
@@ -118,9 +143,9 @@ def _blocking_finding(error: BaseException) -> Any | None:
 
 
 def _fate(refusal: Mapping[str, Any], *, write: bool) -> str | None:
-    """What happened to the data, for a refused write; None when the refusal states it itself."""
+    """What happened to the data; None when the refusal states it itself. A refused read changed nothing."""
     if not write:
-        return None
+        return _NOTHING_READ
     outcome = refusal.get("outcome")
     if isinstance(outcome, Mapping):
         # A batch refusal states its own outcome. Its message names a failed step, so say when the
@@ -137,7 +162,12 @@ def _fate(refusal: Mapping[str, Any], *, write: bool) -> str | None:
 
 def _after_seconds(refusal: Mapping[str, Any]) -> int | None:
     wait = refusal.get("retry_after_ms")
-    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait <= 0:
+    if (
+        isinstance(wait, bool)
+        or not isinstance(wait, (int, float))
+        or not math.isfinite(wait)
+        or wait <= 0
+    ):
         return None
     return max(1, math.ceil(wait / 1000))
 
@@ -308,16 +338,38 @@ def reply(
             patch = _relation_decision(parameters, called)
     fate = _sentence(refusal.get("fate")) or _fate(refusal, write=write)
     fix = _sentence(refusal.get("remediation"))
-    if code == _BUSY_CODE:
-        message, fate, fix = (
-            "Memory was busy with another write, so this was not saved. Retry the same call.", None, ""
-        )
+    producer_message = None
+    producer_remediation = None
+    wait_seconds = None
+    if code in _COMPOSED_REFUSALS:
+        producer_message = message
+        producer_remediation = fix or None
+        _log.info("refusal %s producer message: %s", code, refusal.get("message"))
+        message, default_after = _COMPOSED_REFUSALS[code]
+        fix = ""
+        if write:
+            fate = _sentence(refusal.get("fate")) or (
+                _SAVE_UNKNOWN if code == _PENDING_CODE else _fate(refusal, write=True)
+            )
+        else:
+            fate = _NOTHING_READ
+        if default_after is not None:
+            wait_seconds = _after_seconds(refusal) or default_after
     retry = (
         _retry_call(command, called, patch=patch, call=call)
         if patch is not None or call is not None
         else None
     )
-    after = _after_seconds(refusal)
+    if retry is None and call is not None and refusal.get("retry_same") is True:
+        # `retry_same` marks a producer retry that is the refused call itself: the retry machinery
+        # collapses an unchanged call to no retry because "nothing to change" cannot succeed, but
+        # this producer refreshed its own guard inside the refusal, so the same call does.
+        try:
+            tool, spelled = capabilities.active_spell_call(command, dict(call))
+            retry = {"tool": tool, "arguments": _without_nulls(spelled)}
+        except ValueError:
+            retry = None
+    after = _after_seconds(refusal) or wait_seconds
     if retry is None and (
         refusal.get("status") == "retryable" or refusal.get("retryable") is True or after is not None
     ):
@@ -325,15 +377,26 @@ def reply(
         # recall carries one without the `retryable` status. `retryable` is the query engine's
         # own flag for the same fact.
         retry = {"tool": _called_tool(command, called)}
-        if after is not None:
-            retry["after_s"] = after
+    if retry is not None and after is not None:
+        retry["after_s"] = after
+    retry_hint = f"Try again in about {retry['after_s']} seconds." if (
+        wait_seconds is not None and retry is not None and retry.get("after_s") is not None
+    ) else ""
     if retry is not None or fix.casefold() in message.casefold():
         # A structured retry is the fix; a remediation that the message already carries is not said twice.
         fix = ""
-    sentences = (message, _at_fault(message, refusal), fix, fate)
+    if fate and fate.rstrip(".").casefold() in message.casefold():
+        fate = None  # a message that already says what happened to the data is not said twice
+    sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
-    if code == _BUSY_CODE and (diagnostics := _busy_diagnostics(refusal)):
-        body["diagnostics"] = diagnostics
+    if code in _COMPOSED_REFUSALS:
+        diagnostics = _busy_diagnostics(refusal)
+        if producer_message:
+            diagnostics["producer_message"] = producer_message
+        if producer_remediation:
+            diagnostics["producer_remediation"] = producer_remediation
+        if diagnostics:
+            body["diagnostics"] = diagnostics
     if retry is not None:
         body["retry"] = retry
     if candidates := _candidates(refusal):

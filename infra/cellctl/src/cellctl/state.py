@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from .catalogue_build import BuildJob
@@ -67,6 +67,21 @@ class MediaCensus:
     evicted: int | None
     evicted_bytes: int | None
     captured_at: datetime
+
+
+@dataclass(frozen=True)
+class MediaStorage:
+    """add-cloud-media-store D10: a backup Job's copy of the cell's storage record (task 4.9).
+
+    A figure is None when the cell could not read it: unknown, never 0. `captured_at` is the cell's reading time, as
+    the cell wrote it into its record. `media_observed_at` is the time of the owner census behind the media figure,
+    which offload recorded and which can be much older than the reading; None where that figure is. For a record the
+    Job could not read, both figures are None and `captured_at` is the hold start."""
+
+    vault_bytes: int | None
+    media_used_bytes: int | None
+    captured_at: datetime
+    media_observed_at: datetime | None
 
 
 IDENTITY_CONFLICT = "IDENTITY_CONFLICT"
@@ -229,6 +244,19 @@ class PodPlacement:
 
 
 @dataclass(frozen=True)
+class ResticVerificationJob:
+    name: str
+    uid: str | None
+    statefulset_uid: str | None
+    invocation: str | None
+    active: bool
+    deleting: bool
+    outcome: Literal["success", "failed", "unknown"] | None = None
+    pod_uid: str | None = None
+    finished_at: datetime | None = None
+
+
+@dataclass(frozen=True)
 class ClusterObservation:
     """What cellctl can see for one cell's namespace this pass.
 
@@ -276,6 +304,7 @@ class ClusterObservation:
     pv_node_lost: bool = False
 
     statefulset_exists: bool = False
+    statefulset_uid: str | None = None
     statefulset_image: str | None = None
     statefulset_replicas: int | None = None
     statefulset_hold_kind: str | None = None
@@ -293,6 +322,7 @@ class ClusterObservation:
     # D3: an hourly backup's recorded outcome (its snapshot id, or "failed").
     # While set, the hold only removes its clone and snapshot.
     statefulset_backup_outcome: str | None = None
+    statefulset_restic_verification: str | None = None
     statefulset_backup_family_request: str | None = None
     backup_family_secret_referenced: bool | None = False
     # D4: a restore hold that relocates the cell off the volume with this id.
@@ -352,8 +382,11 @@ class ClusterObservation:
     # add-cloud-media-store D12: the evicted originals the finished backup Job
     # counted, and when it captured the volume. None when it reported none.
     backup_job_media_census: MediaCensus | None = None
+    # add-cloud-media-store D10: the cell's storage record as the finished backup Job copied it, the termination
+    # message's third line. None when the Job reported none that cellctl can read.
+    backup_job_media_storage: MediaStorage | None = None
     # collect-released-media D5: the result line of the finished backup Job's collector, the termination message's
-    # third line. None when the Job ran no collection or reported a line that cellctl cannot read.
+    # fourth line. None when the Job ran no collection or reported a line that cellctl cannot read.
     backup_job_media_collection: MediaCollection | None = None
     # D5: a failed backup Job's own value-free code (backup_source.py), or
     # None when it left none.

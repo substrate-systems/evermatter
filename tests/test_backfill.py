@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from test_media_processing import _handle_stat
 
-from exomem import backfill, embeddings, extract, preserve
+from exomem import backfill, embeddings, extract, preserve, speech_tracks
 
 REL = "Knowledge Base/Evidence/Old/photos/legacy.jpg"
 
@@ -175,6 +175,29 @@ def test_rediarize_reextracts_plain_asr_sidecar(vault, monkeypatch: pytest.Monke
     assert "[Fixture Speaker]: hello there" in body
 
 
+def test_rediarize_reads_a_recording_with_declared_tracks_by_those_tracks(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    _, sidecar = _drop_audio_with_plain_transcript(vault)
+    declared = [
+        {"name": "Host", "stream": 0, "channel": None, "single_voice": False},
+        {"name": "Guest", "stream": 1, "channel": None, "single_voice": False},
+    ]
+    page = preserve.set_speech_tracks_pin(sidecar.read_text("utf-8"), speech_tracks.declaration(declared))
+    sidecar.write_text(page, "utf-8")
+    asked = []
+
+    def diarized(*a, tracks=None, **k):
+        asked.append(tracks)
+        return _diarized_result()
+
+    monkeypatch.setattr(extract, "extract_text", diarized)
+    stats = backfill.backfill_media(vault, do_clip=False, rediarize=True, log_fn=_quiet)
+
+    assert asked == [declared]
+    assert stats.rediarized == 1
+    assert preserve.speech_tracks_pin(sidecar.read_text("utf-8")) == declared
+
+
 def test_rediarize_second_run_is_noop(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EXOMEM_DIARIZE", "1")
     _drop_audio_with_plain_transcript(vault)
@@ -222,6 +245,89 @@ def test_rediarize_guard_when_diarize_disabled(vault, monkeypatch: pytest.Monkey
     assert stats.rediarized == 0
     assert sidecar.read_text("utf-8") == before
     assert any("EXOMEM_DIARIZE" in m for m in messages)
+
+
+@pytest.mark.parametrize("queued", [False, True])
+def test_backfill_respects_a_skipped_speaker_choice(vault, monkeypatch, queued) -> None:
+    from exomem import media_jobs
+
+    binary = vault / "Knowledge Base/Evidence/Audio/recording.wav"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(b"RIFF")
+    sidecar, _ = preserve.ensure_media_sidecar(vault, binary)
+    if queued:
+        store = media_jobs.MediaJobStore(vault)
+        store.request_extraction(
+            media_jobs.MediaJob(binary_path=binary, sidecar_path=sidecar, media_type="audio", diarize=False),
+            None, None, reprocess=False,
+        )
+    else:
+        sidecar.write_text(preserve.set_diarize_pin(sidecar.read_text(), False))
+    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    choices = []
+
+    def transcribe(_, *, media_type, diarize, timestamps, **_options):
+        assert timestamps is True
+        choices.append(diarize)
+        return extract.ExtractResult(text="[0:00] recorded speech", engine="test+timed", media_type=media_type)
+
+    monkeypatch.setattr(extract, "extract_text", transcribe)
+    backfill.backfill_media(vault, do_clip=False, rediarize=True, log_fn=_quiet)
+
+    if queued:
+        assert choices == []
+        assert store.get_by_binary(binary).diarize is False
+    else:
+        assert choices == [False]
+        assert "speaker_verification: not-requested" in sidecar.read_text()
+
+
+def test_a_choice_queued_during_backfill_wins_at_publication(vault, monkeypatch) -> None:
+    from exomem import commands, media_jobs
+
+    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    binary = vault / "Knowledge Base/Evidence/Audio/recording.wav"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(b"RIFF")
+    sidecar, _ = preserve.ensure_media_sidecar(vault, binary)
+
+    def transcribe(_, *, media_type, **_options):
+        commands.op_process_media(vault, path=binary.relative_to(vault).as_posix(), diarize=False)
+        return extract.ExtractResult(text="[Speaker A]: speech", engine="test+diarized", media_type=media_type)
+
+    monkeypatch.setattr(extract, "extract_text", transcribe)
+    outcome = backfill.backfill_media(vault, do_clip=False, log_fn=_quiet)
+
+    request = media_jobs.MediaJobStore(vault).get_by_binary(binary)
+    assert request is not None and request.diarize is False
+    assert outcome.extracted == 0 and outcome.extract_failed == 0
+    assert "[Speaker A]: speech" not in sidecar.read_text()
+
+
+def test_speech_backfill_releases_writer_authority_before_indexing(vault, monkeypatch) -> None:
+    from exomem import mutation_lock
+
+    binary = vault / "Knowledge Base/Evidence/Audio/recording.wav"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(b"RIFF")
+    sidecar, _ = preserve.ensure_media_sidecar(vault, binary)
+    monkeypatch.setattr(
+        extract, "extract_text",
+        lambda _, **kwargs: extract.ExtractResult(text="[0:00] speech", engine="test+timed", media_type="audio"),
+    )
+    real_fanout = backfill.post_commit_batch_fanout
+    checked = []
+
+    def fanout(*args, **kwargs):
+        checked.append(not mutation_lock.current_thread_holds_boundary())
+        return real_fanout(*args, **kwargs)
+
+    monkeypatch.setattr(backfill, "post_commit_batch_fanout", fanout)
+    outcome = backfill.backfill_media(vault, do_clip=False, log_fn=_quiet)
+
+    assert checked == [True]
+    assert outcome.extracted == 1 and "[0:00] speech" in sidecar.read_text()
 
 
 def test_rediarize_soft_fail_leaves_sidecar_and_stops(vault, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -319,6 +425,24 @@ def test_retime_reextracts_flat_sidecar(vault, monkeypatch: pytest.MonkeyPatch) 
     body = sidecar.read_text("utf-8")
     assert "extracted_by: faster-whisper:large-v3+timed" in body
     assert "[0:05] hello there" in body
+
+
+def test_retime_leaves_the_transcript_a_queued_reprocess_will_archive(vault, monkeypatch) -> None:
+    from exomem import commands, media_jobs
+
+    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
+    binary, sidecar = _drop_audio_with_plain_transcript(vault)
+    sidecar.write_text(preserve.set_diarize_pin(sidecar.read_text(), False))
+    queued = commands.op_process_media(vault, path=binary.relative_to(vault).as_posix(), operation="reprocess")
+    before = sidecar.read_bytes()
+    monkeypatch.setattr(extract, "extract_text", _timed_result)
+
+    stats = backfill.backfill_media(vault, do_clip=False, retime=True, log_fn=_quiet)
+
+    assert stats.retimed == 0
+    assert sidecar.read_bytes() == before
+    job = media_jobs.MediaJobStore(vault).get(queued["job_id"])
+    assert job is not None and job.reprocess and job.diarize is None
 
 
 def test_retime_second_run_is_noop(vault, monkeypatch: pytest.MonkeyPatch) -> None:

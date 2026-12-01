@@ -41,8 +41,8 @@ class LexicalBasis:
 class Selection:
     """The profile pages the turn selected, strongest first, and the evidence that was read to select them.
 
-    `evidence` is `semantic` when the vector reading ran (the lexical reading ran as well), `lexical` when it did
-    not, because no turn vector existed or the recall matrix was not resident, and `none` when neither ran.
+    `evidence` is `semantic` when the vector reading scored any profile, `lexical` when only the keyword reading
+    ran, and `none` when neither ran.
     """
 
     pages: tuple[str, ...]
@@ -75,7 +75,7 @@ def select(
 
 
 def _semantic_scores(root: Path, pages: set[str], turn_vector: Any) -> dict[str, float] | None:
-    """The best chunk score of each page the vector reaches, or None when the reading did not run.
+    """The best chunk score of each page the vector reaches, or None when it scored no profile.
 
     It scores the profile pages' rows of the resident recall matrix against the turn vector the activation pass
     encoded, so its cost follows the profile pages, not the vault. It never encodes and never loads a matrix on
@@ -87,10 +87,8 @@ def _semantic_scores(root: Path, pages: set[str], turn_vector: Any) -> dict[str,
 
     from . import embeddings
 
-    scorer = embeddings.resident_page_scorer(root)
-    if scorer is None:
-        return None
     try:
+        # These two are cheap and start no load, so they run before the scorer reads the store or loads a matrix.
         index = embeddings.peek_embedding_index(root)
         fingerprint = embeddings.activation_fingerprint()
         # The turn vector is the activation encoder's: a sidecar that another encoder wrote holds another space.
@@ -100,7 +98,10 @@ def _semantic_scores(root: Path, pages: set[str], turn_vector: Any) -> dict[str,
         query = np.asarray(turn_vector, dtype=np.float32).reshape(-1)
         if not np.all(np.isfinite(query)) or float(np.linalg.norm(query)) == 0.0:
             return None
-        return scorer.best_scores(query, pages)
+        scorer = embeddings.resident_page_scorer(root)
+        if scorer is None:
+            return None
+        return scorer.best_scores(query, pages) or None
     except Exception:  # noqa: BLE001 - a failed vector reading leaves the lexical one standing, and the evidence says so
         log.debug("profile vector reading unavailable", exc_info=True)
         return None
@@ -115,11 +116,11 @@ def _lexical_scores(
     catch-up and walks nothing). A catalogue that is not ready at that checkpoint, or no checkpoint at all, is a
     reading that did not run, never a walk or a second corpus build.
     """
+    if basis is None:
+        return None
     words = working_set_runtime.content_words(turn)
     if not words:
         return {}
-    if basis is None:
-        return None
     try:
         result = lexstore.search_bm25_result(
             root, words, len(pages), scope="kb", freshness=basis.freshness, recall_checkpoint=basis.checkpoint,

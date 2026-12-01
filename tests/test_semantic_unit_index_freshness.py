@@ -73,7 +73,9 @@ def test_parent_validation_accepts_a_symlink_to_the_vault_root(tmp_path: Path) -
     state = semantic_index.build_parent_index_state(root, _REL)
     expected = hashlib.sha256(path.read_bytes()).hexdigest()
     assert semantic_index.current_parent_index_state(alias, _REL).parent_source_hash == expected
-    assert activation_manifest.build_census(alias).by_path[_REL].source_hash == expected
+    assert activation_manifest.build_census(alias).by_path[_REL].source_hash == (
+        activation_manifest.baseline_hash(path.read_text(encoding="utf-8"))
+    )
     assert deferred_write_advisory._observe_fingerprint(alias, _REL) == expected
 
     validated = semantic_index.validate_parent_record(
@@ -213,6 +215,90 @@ def test_rewriting_one_note_interprets_only_that_parent_and_ranks_as_a_fresh_sto
     assert (rebuilt, interpreted) == (1, 3)
     assert after_write == cold
     assert {parent for parent, _anchor, _score in cold} == parents
+
+
+def test_unit_statistics_after_seeded_parent_edits_equal_a_count_of_the_winning_units(tmp_path: Path) -> None:
+    """Each rebuild from the scope's base equals `CorpusStatistics.of` over the units it admits, bit for bit.
+
+    The parents share one page id, so a block anchor that two parents hold is one ref: the first occurrence in
+    (parent path, rowid) order wins, and an edit, delete or rename can move the winner to another parent's text.
+    """
+    import json
+    import random
+
+    from exomem import bm25
+
+    words = ["harbor", "tide", "gauge", "chain", "buoy", "reef", "pier", "swell"]
+    anchors = ["shared", "common", "spare"]
+    names = [f"parent-{index}" for index in range(6)]
+    chosen = random.Random(7)
+
+    def write(name: str) -> str:
+        lines = [
+            f"- [fact] {' '.join(chosen.choices(words, k=chosen.randint(1, 5)))} ^{anchor}"
+            for anchor in chosen.sample(anchors, chosen.randint(1, 3))
+        ]
+        path = tmp_path / "Knowledge Base/Notes" / f"{name}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"---\nexomem_id: {_PAGE_ID}\n---\n# Units\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+        return path.relative_to(tmp_path).as_posix()
+
+    def figures(statistics) -> tuple:
+        return (
+            statistics.pages,
+            statistics.average_length.hex(),
+            sorted(statistics.document_frequency.items()),
+            statistics.idf_floor.hex(),
+        )
+
+    def built_and_counted(parents: set[str]) -> tuple[tuple, tuple]:
+        store = lexstore.get_store(tmp_path)
+        connection = store._connect()
+        try:
+            connection.execute("BEGIN")
+            view = lexstore._SelectedUnits(tmp_path, connection, admitted=parents)
+            entry = store._admitted_unit_statistics(connection, "kb", parents, view)
+            corpus: dict[str, list[str]] = {}
+            for row, unit in view.served(connection.execute(
+                "SELECT u.unit_ref, u.parent_path, unit_fts.stemmed FROM semantic_units u "
+                "JOIN unit_fts ON unit_fts.rowid = u.rowid "
+                "WHERE u.in_kb = 1 AND u.parent_path IN (SELECT value FROM json_each(?)) "
+                "ORDER BY u.parent_path, u.rowid",
+                (json.dumps(sorted(parents)),),
+            )):
+                corpus.setdefault(str(unit.unit_ref), str(row[2]).split())
+            view.require_complete()
+            # A store with nothing retained merges every parent: the incremental merge must equal it.
+            scratch = lexstore.LexicalStore(tmp_path)
+            whole = scratch._admitted_unit_statistics(
+                connection, "kb", parents, lexstore._SelectedUnits(tmp_path, connection, admitted=parents)
+            )
+            assert dict(entry.representatives) == dict(whole.representatives)
+            assert dict(entry.occurrences) == dict(whole.occurrences)
+            assert figures(entry.statistics) == figures(whole.statistics)
+            return figures(entry.statistics), figures(bm25.CorpusStatistics.of(corpus))
+        finally:
+            connection.close()
+
+    parents = {write(name) for name in names[:4]}
+    lexstore.ensure_fresh(tmp_path)
+    built_and_counted(parents)
+    for step in range(16):
+        change = chosen.choice(["edit", "edit", "add", "delete", "rename"])
+        free = [name for name in names if f"Knowledge Base/Notes/{name}.md" not in parents]
+        if change in ("delete", "rename") and len(parents) > 1:
+            gone = chosen.choice(sorted(parents))
+            (tmp_path / gone).unlink()
+            parents.discard(gone)
+        if change in ("add", "rename") and free:
+            parents.add(write(chosen.choice(free)))
+        if change == "edit":
+            parents.add(write(Path(chosen.choice(sorted(parents))).stem))
+        find_module.clear_cache()
+        lexstore.ensure_fresh(tmp_path)
+        assert lexstore.get_store(tmp_path)._unit_bases["kb"].counted is not None
+        built, counted = built_and_counted(parents)
+        assert built == counted, (step, change)
 
 
 def test_a_narrower_admitted_set_between_writes_does_not_cost_the_full_set_its_parents(tmp_path: Path) -> None:
@@ -433,6 +519,18 @@ def test_index_sync_reuses_preflight_semantic_state_without_reparsing(
         if node["metadata"].get("record_type") == "semantic_unit"
     ]
     assert [node["text"] for node in graph_units] == ["preflight result"]
+
+
+def test_index_structure_can_use_a_corpus_page_after_its_source_changes(tmp_path: Path) -> None:
+    path = _write(tmp_path, "## Decision\n\nKeep the original snapshot.\n\n- [config] before ^before\n")
+    source = path.read_text(encoding="utf-8")
+    direct = semantic_contract.build_page_state(tmp_path, _REL, source)
+    expected = semantic_index.structural_metadata(semantic_index.from_semantic_page_state(direct))
+    cached = semantic_contract.build_corpus_context(tmp_path).pages[_REL]
+
+    _write(tmp_path, "- [config] after ^after\n")
+
+    assert semantic_index.structural_metadata(semantic_index.from_semantic_page_state(cached)) == expected
 
 
 def test_committed_parent_hash_rejects_old_lexical_and_graph_units_immediately(

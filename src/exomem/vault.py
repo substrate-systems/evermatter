@@ -30,7 +30,7 @@ import unicodedata
 import uuid
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -67,6 +67,9 @@ from .log_events import log_event
 
 if TYPE_CHECKING:
     from .graph_sync import GraphSyncCheckpoint
+    from .vault_store.relationships import Change as RelationshipChange
+    from .vault_store.unit_anchors import AnchorLanding
+    from .vault_store.write import Expect as StoreExpectation
 
 if os.name == "nt":  # pragma: no cover - imported only on Windows
     import msvcrt
@@ -150,7 +153,7 @@ APPEND_ONLY_KB_SUBPATHS: tuple[str, ...] = (
 )
 
 # Frontmatter keys the schema deliberately excludes (see _scaffold's
-# references/frontmatter.md), each with the remedy its refusal states: a claim carries no
+# references/page-types.md), each with the remedy its refusal states: a claim carries no
 # confidence score (trust is citations + link count, and a degree of belief is its own belief
 # unit), and knowledge does not expire on a schedule. Governed write paths refuse them so the
 # documented "no confidence floats / no retention decay" stance is actually enforced, not just
@@ -163,7 +166,7 @@ _EXCLUDED_FIELD_REMEDIES: Mapping[str, str] = {
         "belief\" in the skill's page-types reference)."
     ),
     "decay_at": (
-        "Exomem decays no material on a schedule; supersede or archive the page explicitly "
+        "Evermatter decays no material on a schedule; supersede or archive the page explicitly "
         "when it no longer holds."
     ),
     "expires_at": (
@@ -232,6 +235,11 @@ def excluded_frontmatter_reason(field: str) -> str | None:
     return f"`{field}` is a schema-excluded frontmatter field. {remedy} Omit this field."
 
 
+def canonical_outcome(value: str) -> str:
+    """The key that an accepted `outcome` spelling stores: trimmed and casefolded."""
+    return value.strip().casefold()
+
+
 def governed_frontmatter_reason(
     field: str,
     value: Any,
@@ -272,7 +280,7 @@ def governed_frontmatter_reason(
         else semantic_language_registry.core_registry()
     ).label_keys(semantic_labels.VERDICTS)
     # An outcome takes a key only; a unit verdict also takes a label.
-    if not isinstance(value, str) or value.strip().casefold() not in keys:
+    if not isinstance(value, str) or canonical_outcome(value) not in keys:
         return (
             f"`outcome:` must be exactly one of {', '.join(keys)}. "
             f"{semantic_units.NO_CONFIDENCE_RULE}"
@@ -917,7 +925,7 @@ def ensure_canonical_h1(content: str, title: str) -> str:
 
 def authored_title(frontmatter: Any, body: str) -> str | None:
     """The title that a page's own bytes give: frontmatter `title`, else the first H1, else None."""
-    title = frontmatter.get("title") if isinstance(frontmatter, dict) else None
+    title = frontmatter.get("title") if isinstance(frontmatter, Mapping) else None
     if title is not None and str(title).strip():
         return str(title).strip()
     h1 = _H1_PATTERN.search(body or "")
@@ -976,6 +984,8 @@ def unique_path(
     *,
     vault_root: Path | None = None,
     title_held: Callable[[str], bool] | None = None,
+    excluding: str | None = None,
+    folders: dict[Path, Callable[[str], bool]] | None = None,
 ) -> Path:
     """Return a path that doesn't exist yet, appending -2, -3, ... on collision.
 
@@ -999,24 +1009,45 @@ def unique_path(
     `title_held` says whether a stem is another live page's title. A page named by that stem
     would take over every bare link to the title, because a stem match beats a title match, so
     such a stem counts as taken even when no file has the name.
+
+    `excluding` names the vault path of a page being renamed: its own name in `directory` is
+    free for it, so a page that already holds its numbered name keeps it. `folders` memoises
+    each directory's taken names for a caller that names many pages over one unchanging vault.
     """
-    reserved: frozenset[str] = frozenset()
     if vault_root is not None:
-        from . import prior_claims
         from .governance import connector_boundary
 
         connector_boundary.require_create(
             vault_root, (directory / f"{stem}{suffix}").relative_to(vault_root).as_posix()
         )
+    name_taken = folders.get(directory) if folders is not None else None
+    if name_taken is None:
+        name_taken = _names_taken(directory, f"{stem}{suffix}", vault_root)
+        if folders is not None:
+            folders[directory] = name_taken
+    if excluding is not None and vault_root is not None:
+        own = PurePosixPath(excluding)
+        if own.parent.as_posix() == relative_posix(directory, vault_root):
+            own_key, taken_elsewhere = vault_name_key(own.name), name_taken
+            name_taken = lambda name: (  # noqa: E731
+                vault_name_key(name) != own_key and taken_elsewhere(name)
+            )
+    return directory / _first_free_name(stem, suffix, name_taken, title_held)
+
+
+def _names_taken(directory: Path, name: str, vault_root: Path | None) -> Callable[[str], bool]:
+    """Whether a file name in `directory` is taken, by the tests `unique_path` documents."""
+    reserved: frozenset[str] = frozenset()
+    if vault_root is not None:
+        from . import prior_claims
+
         reserved = prior_claims.reserved_names(
             vault_root, directory.relative_to(vault_root).as_posix()
         )
-        stored = _stored_folder_keys(vault_root, directory, f"{stem}{suffix}")
+        stored = _stored_folder_keys(vault_root, directory, name)
         if stored is not None:
             held = stored | reserved
-            return directory / _first_free_name(
-                stem, suffix, lambda name: vault_name_key(name) in held, title_held
-            )
+            return lambda candidate: vault_name_key(candidate) in held
     try:
         taken = {vault_name_key(entry.name) for entry in directory.iterdir()} | reserved
     except OSError:
@@ -1025,15 +1056,10 @@ def unique_path(
         # available without a listing, and it must still be applied rather than
         # assumed to pass, or an unlistable-but-populated directory would hand
         # back a path that already holds another note.
-        return directory / _first_free_name(
-            stem,
-            suffix,
-            lambda name: (directory / name).exists() or vault_name_key(name) in reserved,
-            title_held,
+        return lambda candidate: (
+            (directory / candidate).exists() or vault_name_key(candidate) in reserved
         )
-    return directory / _first_free_name(
-        stem, suffix, lambda name: vault_name_key(name) in taken, title_held
-    )
+    return lambda candidate: vault_name_key(candidate) in taken
 
 
 def numbered_stem(stem: str, number: int, suffix: str = ".md") -> str:
@@ -1551,6 +1577,15 @@ class PathGuardError(ValueError):
         ValueError.__init__(self, f"{self.code}: {self.reason}")
 
 
+class GuardedLeafMoved(PathGuardError):
+    """A fresh bounded read found its regular file replaced since the caller measured it.
+
+    A commit installs a new file with `os.replace`: the open sees a larger file, or the
+    file it opened has no link left. `_read_guarded_path` measures again and retries.
+    Every other unsafe leaf stays a plain `PathGuardError`.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class PathIdentity:
     relative_path: str
@@ -1982,6 +2017,14 @@ STAT_GENERATION_TRUSTED = os.name != "nt"
 GENERATION_RACY_WINDOW_NS = 2_000_000_000
 
 
+def generation_can_bind_bytes(info: os.stat_result, observed_at_ns: int) -> bool:
+    """Whether this source's generation can witness bytes across a replay."""
+    return (
+        STAT_GENERATION_TRUSTED
+        and observed_at_ns - max(info.st_mtime_ns, info.st_ctime_ns) > GENERATION_RACY_WINDOW_NS
+    )
+
+
 def _same_captured_identity(first: PathIdentity, second: PathIdentity) -> bool:
     return (
         first.device == second.device and first.inode == second.inode and first.mode == second.mode
@@ -2187,9 +2230,10 @@ def _verified_chunks(artifact: _WorkspaceArtifact) -> Iterator[bytes]:
     and nothing reaches the destination.
     """
     digest = hashlib.sha256()
-    for chunk in _descriptor_chunks(artifact.descriptor, artifact.identity):
-        digest.update(chunk)
-        yield chunk
+    with contextlib.closing(_descriptor_chunks(artifact.descriptor, artifact.identity)) as chunks:
+        for chunk in chunks:
+            digest.update(chunk)
+            yield chunk
     if digest.hexdigest() != artifact.content_hash:
         raise PathGuardError("PATH_GUARD_CONTENT", "batch stage content changed")
 
@@ -2301,6 +2345,15 @@ class _BatchPayloadCustody:
     finished: Callable[[], None] | None = None
 
 
+@dataclass(frozen=True)
+class _BatchFileWitness:
+    """A trusted owner's durable intent and proof at the native file commit boundaries."""
+
+    begin: Callable[[], None]
+    seal: Callable[[], None]
+    retire_rolled_back: Callable[[], None]
+
+
 @dataclass(slots=True)
 class _WorkspaceArtifact:
     workspace: _BatchWorkspace
@@ -2320,6 +2373,7 @@ class _WorkspaceArtifact:
     installation_witness: held_fs.InstallationWitness | None = None
     requires_installation_witness: bool = False
     custody: _ArtifactCustody | None = None
+    allocation_vault: Path | None = None
     #: Renamed in from an upload stage: installing it renames it again and copies nothing.
     adopted: bool = False
 
@@ -2903,7 +2957,7 @@ class _BatchWorkspace:
                 iterator.close()
 
     def create_artifact(
-        self, name: str, content: bytes, *, custody: _ArtifactCustody | None = None,
+        self, name: str, content: bytes, *, custody: _ArtifactCustody | None = None, allocation_vault: Path | None = None,
     ) -> _WorkspaceArtifact:
         self.recheck()
         if custody is not None:
@@ -2959,7 +3013,13 @@ class _BatchWorkspace:
             if custody is not None:
                 assert held_file is not None
                 custody.temporary.bind(name, held_file)
-            _write_all(descriptor, content)
+            from . import media_capacity
+
+            with (media_capacity.upload_room(allocation_vault, device=info.st_dev)
+                  if allocation_vault is not None else nullcontext()) as room:
+                if room is not None:
+                    room.require(len(content))
+                _write_all(descriptor, content)
             if _descriptor_hash(descriptor, identity) != digest:
                 raise PathGuardError("PATH_GUARD_CONTENT", "batch stage content changed")
             artifact.content_bound = True
@@ -2984,6 +3044,7 @@ class _BatchWorkspace:
         expected_size: int,
         expected_hash: str,
         custody: _ArtifactCustody | None = None,
+        allocation_vault: Path | None = None,
     ) -> _WorkspaceArtifact:
         """Copy a reviewed seekable stream into one held private stage."""
 
@@ -3066,6 +3127,9 @@ class _BatchWorkspace:
             written = 0
             os.lseek(descriptor, 0, os.SEEK_SET)
             os.ftruncate(descriptor, 0)
+            from . import media_capacity
+
+            meter = allocation_vault is not None and media_capacity.managed_allocations(allocation_vault)
             while True:
                 chunk = stream.read(1024 * 1024)
                 if not chunk:
@@ -3080,7 +3144,11 @@ class _BatchWorkspace:
                         "PATH_GUARD_CONTENT", "binary batch size changed"
                     )
                 digest.update(chunk)
-                _append_all(descriptor, chunk)
+                with (media_capacity.upload_room(allocation_vault, device=info.st_dev)
+                      if meter and allocation_vault is not None else nullcontext()) as room:
+                    if room is not None:
+                        room.require(len(chunk), offset=written - len(chunk), upload_size=expected_size)
+                    _append_all(descriptor, chunk)
             if written != expected_size or digest.hexdigest() != expected_hash:
                 raise PathGuardError(
                     "PATH_GUARD_CONTENT", "binary batch content changed"
@@ -3315,8 +3383,6 @@ class _BatchWorkspace:
                 return self.install_adopted_artifact(
                     artifact, final, relative.as_posix(), inverse_recheck=inverse_recheck
                 )
-            # Copied a chunk at a time on each publish attempt: an artifact may be gigabytes.
-            content = held_fs.Chunks(functools.partial(_verified_chunks, artifact))
             acquired = held_fs.acquire(root)
             if not acquired.ok:
                 raise PathGuardError(
@@ -3427,19 +3493,31 @@ class _BatchWorkspace:
                         )
                         if inverse_recheck is not None:
                             inverse_recheck()
-                        published = held_fs.publish_bytes(
-                            filesystem,
-                            parent,
-                            relative.name,
-                            content,
-                            expected_identity=expected_stable,
-                            expected_sha256=expected_content_hash,
-                            prepare=prepare_published,
-                            custody=attempt_custody.temporary if attempt_custody is not None else None,
-                            before_install=before_install if attempt_custody is not None or inverse_recheck is not None else None,
-                            after_install=after_install if attempt_custody is not None else None,
-                            after_retire=attempt_custody.retired if attempt_custody is not None else None,
-                        )
+                        # Close the allocation iterator even if native publication rejects the temporary.
+                        with ExitStack() as copied:
+                            chunks = copied.enter_context(contextlib.closing(_verified_chunks(artifact)))
+                            if artifact.allocation_vault is not None:
+                                from . import media_capacity
+
+                                if media_capacity.managed_allocations(artifact.allocation_vault):
+                                    device = os.fstat(parent.descriptor).st_dev
+                                    chunks = copied.enter_context(contextlib.closing(media_capacity.metered_chunks(
+                                        artifact.allocation_vault, device, chunks,
+                                        upload_size=os.fstat(artifact.descriptor).st_size,
+                                    )))
+                            published = held_fs.publish_bytes(
+                                filesystem,
+                                parent,
+                                relative.name,
+                                held_fs.Chunks(lambda: chunks),
+                                expected_identity=expected_stable,
+                                expected_sha256=expected_content_hash,
+                                prepare=prepare_published,
+                                custody=attempt_custody.temporary if attempt_custody is not None else None,
+                                before_install=before_install if attempt_custody is not None or inverse_recheck is not None else None,
+                                after_install=after_install if attempt_custody is not None else None,
+                                after_retire=attempt_custody.retired if attempt_custody is not None else None,
+                            )
                         if (
                             not published.ok
                             and published.error is not None
@@ -4364,7 +4442,7 @@ def read_disk_bytes_without_pinning(path: Path) -> bytes:
 
 
 def _is_registered_internal_state_artifact(relative: str) -> bool:
-    """Whether one full vault-relative entry is private Exomem state."""
+    """Whether one full vault-relative entry is private Evermatter state."""
     return _classified_reserved(relative, managed_root_rel(), id(reserved_paths._REGISTRY))
 
 
@@ -4609,6 +4687,7 @@ def _bounded_directory_entries(
     include_internal_state: bool = False,
 ) -> tuple[PathIdentity, ...]:
     """Capture a bounded descriptor-relative directory census."""
+    request_budget.checkpoint()
     try:
         descriptor = _open_directory_path(path)
     except OSError as error:
@@ -4624,6 +4703,7 @@ def _bounded_directory_entries(
         residue_names: list[str] = []
         ordinary_names: list[str] = []
         for entry in iterator:
+            request_budget.checkpoint()
             name = entry.name
             entry_relative = f"{relative}/{name}" if relative else name
             if admission is not None and not admission(entry_relative):
@@ -4643,6 +4723,7 @@ def _bounded_directory_entries(
         iterator = None
 
         for name in sorted(residue_names):
+            request_budget.checkpoint()
             if admission is not None and not admission(f"{relative}/{name}"):
                 raise PathGuardError("PATH_GUARD_CHANGED", "guarded directory admission changed")
             _classify_batch_residue(path, descriptor, name)
@@ -4651,6 +4732,7 @@ def _bounded_directory_entries(
 
         entries: list[PathIdentity] = []
         for name in sorted(ordinary_names):
+            request_budget.checkpoint()
             if admission is not None and not admission(f"{relative}/{name}"):
                 raise PathGuardError("PATH_GUARD_CHANGED", "guarded directory admission changed")
             try:
@@ -4687,7 +4769,34 @@ def _bounded_directory_entries(
     return tuple(sorted(entries, key=lambda item: item.relative_path.encode("utf-8")))
 
 
+class _CensusAllowance:
+    """A batch's fixed set of allowed census changes, with each directory's allowed names found once.
+
+    Staging fixes the set before the first flip, so a guarded directory's allowed names are the
+    same at every flip. Recomputing them for every census guard at every flip made a batch's hold
+    grow with its writes squared times its guards. The census itself is still re-read at each flip.
+    """
+
+    __slots__ = ("_changes", "_names")
+
+    def __init__(self, changes: Iterable[Path]) -> None:
+        self._changes = tuple(changes)
+        self._names: dict[str, frozenset[str]] = {}
+
+    def __iter__(self) -> Iterator[Path]:
+        return iter(self._changes)
+
+    def names(self, directory: Path) -> frozenset[str]:
+        key = os.path.abspath(directory)
+        found = self._names.get(key)
+        if found is None:
+            found = self._names[key] = _allowed_census_names(directory, self._changes)
+        return found
+
+
 def _allowed_census_names(directory: Path, allowed_changes: Iterable[Path]) -> frozenset[str]:
+    if isinstance(allowed_changes, _CensusAllowance):
+        return allowed_changes.names(directory)
     directory_path = Path(os.path.abspath(directory))
     names: set[str] = set()
     for change in allowed_changes:
@@ -4718,6 +4827,27 @@ class DirectoryCensusGuard:
     admission: Callable[[str], bool] | None = None
     # Destructive undo must bind retained internal history; ordinary scans still omit it.
     include_internal_state: bool = False
+    # None for a census of the disk. A folder that the store owns has no disk census: this says
+    # whether the store held a page below it when it was read, and the guard binds nothing on disk.
+    stored_held: bool | None = None
+
+    @classmethod
+    def of_stored(cls, target: str, *, held: bool, max_entries: int) -> DirectoryCensusGuard:
+        """The census of a folder that the store owns, read in the caller's own store snapshot.
+
+        The store thread serializes writers and the commit binds each exact page that the caller
+        names, so the guard rechecks nothing on disk, where the projection trails the store.
+        """
+        return cls(
+            "/".join(_safe_guard_target(target)), (), (), None, (), max_entries, stored_held=held
+        )
+
+    @property
+    def exists(self) -> bool:
+        """Whether the folder exists: on disk, or below a stored page."""
+        if self.stored_held is not None:
+            return self.stored_held
+        return self.directory_identity is not None
 
     @classmethod
     def capture(
@@ -4791,6 +4921,8 @@ class DirectoryCensusGuard:
 
     def recheck_identity(self, vault_root: Path) -> None:
         """Re-prove retained directories without admission or child enumeration."""
+        if self.stored_held is not None:
+            return
         root = Path(vault_root)
         for expected in self.ancestors:
             path = root if expected.relative_path == "." else root / expected.relative_path
@@ -4825,6 +4957,8 @@ class DirectoryCensusGuard:
         *,
         allowed_changes: Iterable[Path] = (),
     ) -> None:
+        if self.stored_held is not None:
+            return
         root = Path(vault_root)
         self.recheck_identity(root)
         if self.directory_identity is None:
@@ -4906,14 +5040,29 @@ def _over_limit_reason(size: int, limit: int) -> str:
     return f"is {size} bytes, over the {limit}-byte read limit"
 
 
-def _refuse_unbounded_leaf(target: str, reason: str) -> PathGuardError:
+def _refuse_unbounded_leaf(target: str, reason: str, *, moved: bool = False) -> PathGuardError:
     """The refusal for a guarded leaf that is not a bounded regular file.
 
     The error text names the failed condition and not the path: this read also covers pages
     that are withheld from a restricted caller, so the path would name one. The server log has it.
+    `moved` marks a regular file that a concurrent replace made larger or unlinked.
     """
+    if moved:
+        log.debug("guarded read saw a replaced file: %s %s", target, reason)
+        return GuardedLeafMoved("PATH_GUARD_UNSAFE", f"guarded content {reason}")
     log.warning("guarded read refused: %s %s", target, reason)
     return PathGuardError("PATH_GUARD_UNSAFE", f"guarded content {reason}")
+
+
+def _replaced_during_read(info: os.stat_result, limit: int) -> bool:
+    """Whether a leaf fails the bounded-regular-file conditions only as a replaced file does.
+
+    A replace either unlinks the file the read opened (no link left) or puts a larger file in
+    its place; a larger file must pass every other condition at its own size.
+    """
+    if stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
+        return True
+    return info.st_size > limit and _unbounded_leaf_reason(info, info.st_size) is None
 
 
 def _read_bounded_guarded_snapshot(
@@ -4957,7 +5106,7 @@ def _read_bounded_guarded_snapshot(
         before = os.fstat(leaf)
         unbounded = _unbounded_leaf_reason(before, limit)
         if unbounded is not None:
-            raise _refuse_unbounded_leaf(target, unbounded)
+            raise _refuse_unbounded_leaf(target, unbounded, moved=_replaced_during_read(before, limit))
         chunks: list[bytes] = []
         remaining = limit + 1
         while remaining:
@@ -5073,7 +5222,10 @@ def _read_bounded_windows_snapshot(
             else _unbounded_leaf_reason(before, limit)
         )
         if unbounded is not None:
-            raise _refuse_unbounded_leaf(target, unbounded)
+            raise _refuse_unbounded_leaf(
+                target, unbounded,
+                moved=not _is_reparse(before) and _replaced_during_read(before, limit),
+            )
         leaf = _open_windows_path_descriptor(
             leaf_path,
             desired_access=0x80000000,
@@ -5173,13 +5325,11 @@ def _read_stored_guarded(root: Path, target: str, limit: int) -> tuple[bytes, Pa
     _require_read_limit(limit)
     rel = "/".join(_safe_guard_target(target))
     try:
-        page = read.owned_page(root, rel)
+        page = read.owned_page(root, rel, max_bytes=limit)
     except FileNotFoundError as error:
         raise PathGuardError("PATH_GUARD_IO", "guarded content could not be opened") from error
     if page is None:
         return None
-    if page.meta.size > limit:
-        raise _refuse_unbounded_leaf(target, _over_limit_reason(page.meta.size, limit))
     return page.body, _store_guard(rel, page.meta.sha256)
 
 
@@ -5235,7 +5385,7 @@ def read_bounded_guarded_bytes_with_generation(
         or not _same_identity(identity, after)
         or stat_generation(after) != generation
         or before.st_size != len(data)
-        or started - max(before.st_mtime_ns, before.st_ctime_ns) <= GENERATION_RACY_WINDOW_NS
+        or not generation_can_bind_bytes(before, started)
     ):
         return data, guard, None
     bound = PathGuard(target, guard.ancestors, guard.missing_parents, identity, "generation", None)
@@ -5260,6 +5410,25 @@ def read_guarded_text_for_cache(vault_root: Path, path: Path) -> tuple[str, Path
     data, content, generation = _read_guarded_path(vault_root, path, with_generation=True)
     guard = content if content.leaf_policy == "store" else generation
     return data.decode("utf-8"), guard
+
+
+#: Reads of one file that a concurrent commit may replace between its measurement and its open.
+#: A bound, not a tuning value: a file that keeps moving is refused rather than chased.
+MOVED_READ_ATTEMPTS = 3
+#: Guard codes that a read's own fresh snapshot and self-recheck raise when the file moved
+#: under them; closed protocol codes of this module.
+_FRESH_READ_RACE_CODES = frozenset({PATH_GUARD_CHANGED, PATH_GUARD_CONTENT})
+
+
+def moved_during_read(error: BaseException) -> bool:
+    """Whether a fresh guarded read failed because a concurrent commit replaced its file.
+
+    A reader that measured the file itself may measure again and retry, up to
+    `MOVED_READ_ATTEMPTS`; each attempt rechecks the root, the folders and the file.
+    """
+    return isinstance(error, GuardedLeafMoved) or (
+        isinstance(error, PathGuardError) and error.code in _FRESH_READ_RACE_CODES
+    )
 
 
 def _read_guarded_path(
@@ -5289,18 +5458,30 @@ def _read_guarded_path(
         _require_read_limit(stored.meta.size)
         guard = _store_guard("/".join(_safe_guard_target(target)), stored.meta.sha256)
         return stored.body, guard, None
-    try:
-        limit = absolute.lstat().st_size
-    except FileNotFoundError:
-        raise
-    except OSError as error:
-        raise PathGuardError(
-            "PATH_GUARD_IO", "guarded content could not be opened"
-        ) from error
-    if with_generation:
-        return read_bounded_guarded_bytes_with_generation(root, target, limit=limit)
-    data, guard = read_bounded_guarded_bytes(root, target, limit=limit)
-    return data, guard, None
+    for attempt in range(MOVED_READ_ATTEMPTS):
+        try:
+            limit = absolute.lstat().st_size
+        except FileNotFoundError:
+            raise
+        except OSError as error:
+            raise PathGuardError(
+                "PATH_GUARD_IO", "guarded content could not be opened"
+            ) from error
+        try:
+            if with_generation:
+                return read_bounded_guarded_bytes_with_generation(root, target, limit=limit)
+            data, guard = read_bounded_guarded_bytes(root, target, limit=limit)
+            return data, guard, None
+        except PathGuardError as error:
+            # A commit replaced the file during this fresh read (a pre-boundary plan reading an
+            # index or log beside another write's commit): measure it again. Each attempt
+            # rechecks the root, the folders and the file from scratch, so unsafe files stay refused.
+            if not moved_during_read(error):
+                raise
+            if attempt + 1 == MOVED_READ_ATTEMPTS:
+                log.warning("guarded read refused a file still moving after %d reads: %s", MOVED_READ_ATTEMPTS, target)
+                raise
+    raise AssertionError("unreachable")  # pragma: no cover - the loop returns or raises
 
 
 @dataclass
@@ -5327,6 +5508,7 @@ class PlannedWrite:
     guard: PathGuard | None = None
     expected_hash: str | None = None
     ensure_directories: tuple[Path, ...] = ()
+    media_allocation: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -5923,6 +6105,8 @@ def sibling_name_variants(parent: Path, name: str) -> list[str]:
 def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
     """One warning per folder on the way to `directory` that already has a variant sibling.
 
+    A variant shares the folder's `vault_name_key`, or is a folder that shares its `folder_lookalike_key`.
+
     An old split never blocks a write; it is named so the owner can merge it.
     """
     try:
@@ -5933,13 +6117,23 @@ def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
 
     warnings: list[str] = []
     current = Path(vault_root)
-    for part in relative.parts:
-        variants = sibling_name_variants(current, part)
-        if variants and (current / part).is_dir():
-            audit_call = active_call_text("maintain_memory", {"mode": "audit", "categories": ["path_variants"]})
+    for index, part in enumerate(relative.parts):
+        try:
+            with os.scandir(current) as entries:
+                listed = {entry.name: entry.is_dir() for entry in entries}
+        except OSError:
+            listed = {}
+        separated = separator_rule_applies("/".join(relative.parts[:index]))
+        variants = sorted(
+            set(held_fs.name_variants(listed, part))
+            | {name for name in folder_variants(listed, part) if separated and listed[name]}
+        )
+        # A folding volume may answer for a spelling it does not list.
+        if variants and (listed[part] if part in listed else (current / part).is_dir()):
+            preview_call = active_call_text("maintain_memory", {"mode": "path-variants"})
             warnings.append(
                 f"folder '{part}' also exists as {', '.join(repr(v) for v in variants)}; "
-                f"run {audit_call} to see the split"
+                f"preview a merge with {preview_call}"
             )
         current = current / part
     return warnings
@@ -6221,6 +6415,10 @@ def batch_atomic_write(
     _publish_originals: Callable[[], None] | None = None,
     _retained_original: PathGuard | None = None,
     _payload_custody: _BatchPayloadCustody | None = None,
+    _file_commit_witness: _BatchFileWitness | None = None,
+    _relationship_change: RelationshipChange | None = None,
+    _store_expectations: Mapping[str, StoreExpectation] | None = None,
+    _anchor_landings: tuple[AnchorLanding, ...] = (),
 ) -> list[Path] | DeferredGraphCompletion:
     """Commit one batch while serializing all in-process vault writers.
 
@@ -6243,22 +6441,36 @@ def batch_atomic_write(
         from .vault_store import availability
         from .vault_store import batch as store_batch
 
+        # The native writer below reads the batch again when the store hands it back.
+        writes = list(writes)
         writer = availability.page_writer(Path(vault_root))
         if writer is not None:
             if _payload_custody is not None:
                 # A file-owner contract cannot silently lose its custody in another persistence owner.
                 raise ValueError("file payload custody requires its native writer")
-            return store_batch.commit_batch(
-                writer, writes, vault_root=Path(vault_root), required_guards=required_guards,
-                completion_guards=completion_guards, index_reports=index_reports,
-                post_commit_fanout=post_commit_fanout, commit_point=commit_point,
-                defer_graph_completion=defer_graph_completion,
-                vocabulary_auxiliaries=_vocabulary_auxiliaries,
-                validate_prepared_bindings=_validate_prepared_bindings, prepare=_prepare,
-                publish_originals=_publish_originals, retained_original=_retained_original,
-            )
+            try:
+                return store_batch.commit_batch(
+                    writer, writes, vault_root=Path(vault_root), required_guards=required_guards,
+                    completion_guards=completion_guards, index_reports=index_reports,
+                    post_commit_fanout=post_commit_fanout, commit_point=commit_point,
+                    defer_graph_completion=defer_graph_completion,
+                    vocabulary_auxiliaries=_vocabulary_auxiliaries,
+                    validate_prepared_bindings=_validate_prepared_bindings, prepare=_prepare,
+                    publish_originals=_publish_originals, retained_original=_retained_original,
+                    file_commit_witness=_file_commit_witness,
+                    relationship_change=_relationship_change,
+                    lifecycle=store_batch.Lifecycle(expect=_store_expectations) if _store_expectations else None,
+                    anchor_landings=_anchor_landings,
+                )
+            except store_batch.NoStoreChange:
+                # Only files that the store does not hold (a curation run's JSON): file-mode's.
+                pass
     if _retained_original is not None:
         raise ValueError("retained import original requires its canonical store writer")
+    if _relationship_change is not None:
+        raise ValueError("stored relationships require the canonical store writer")
+    if _store_expectations or _anchor_landings:
+        raise ValueError("unit identity changes require the canonical store writer")
     with _BATCH_COMMIT_LOCK, ExitStack() as custody_stack:
         if defer_graph_completion and (post_commit_fanout or vault_root is None):
             raise ValueError(
@@ -6323,6 +6535,7 @@ def batch_atomic_write(
                     _publish_originals, curation_witness.publication_hook(curation_witness_state)
                 ),
                 _payload_custody=_payload_custody,
+                _file_commit_witness=_file_commit_witness,
             )
         except BaseException:
             working_set_heat.abandon_commit(heat_commit)
@@ -6374,6 +6587,7 @@ def _stage_binary_artifact(
     *,
     adoptable: bool,
     custody: _ArtifactCustody | None = None,
+    allocation_vault: Path | None = None,
 ) -> _WorkspaceArtifact:
     """Adopt a staged upload into the workspace by rename, or copy the stream when the stage cannot be adopted."""
     if content.staged is not None:
@@ -6394,6 +6608,7 @@ def _stage_binary_artifact(
         content.stream,
         expected_size=content.size,
         expected_hash=content.sha256,
+        allocation_vault=content.staged.vault_root if content.staged is not None else allocation_vault,
         **({"custody": custody} if custody is not None else {}),
     )
 
@@ -6417,6 +6632,7 @@ def _batch_atomic_write_locked(
     _graph_epoch: bool = True,
     _before_commit_point: Callable[[], None] | None = None,
     _payload_custody: _BatchPayloadCustody | None = None,
+    _file_commit_witness: _BatchFileWitness | None = None,
 ) -> list[Path] | DeferredGraphCompletion:
     """Stage writes in private workspaces, then replace destinations in order.
 
@@ -6677,9 +6893,11 @@ def _batch_atomic_write_locked(
             rollback_ancestry.append((ancestry_root, ancestry_guard))
             custody = _payload_custody.stage(write, workspace, False) if _payload_custody is not None else None
             custody_options = {"custody": custody} if custody is not None else {}
+            allocation_vault = vault_root if write.media_allocation else None
             if isinstance(write.content, str):
                 artifact = workspace.create_artifact(
-                    f"stage-{index}.tmp", write.content.encode("utf-8"), **custody_options,
+                    f"stage-{index}.tmp", write.content.encode("utf-8"),
+                    allocation_vault=allocation_vault, **custody_options,
                 )
             elif isinstance(write.content, PreparedBinaryContent):
                 if not write.create_only or write.expected_hash != MISSING_CONTENT_HASH:
@@ -6689,12 +6907,13 @@ def _batch_atomic_write_locked(
                     )
                 artifact = _stage_binary_artifact(
                     workspace, f"stage-{index}.tmp", write.content, adoptable=_payload_custody is None,
-                    **custody_options,
+                    allocation_vault=allocation_vault, **custody_options,
                 )
             else:  # pragma: no cover - the public union is closed
                 raise PathGuardError(
                     "PATH_GUARD_INVALID", "batch content type is unsupported"
                 )
+            artifact.allocation_vault = allocation_vault
             staged.append((write.path, workspace, artifact))
         for write, (final, _workspace, _artifact) in zip(writes, staged, strict=True):
             if not os.path.lexists(final):
@@ -6863,14 +7082,16 @@ def _batch_atomic_write_locked(
         _remove_empty_created_dirs(created_dirs)
         raise
 
-    allowed_census_changes = (
-        *(write.path for write in writes),
-        *(directory for write in writes for directory in write.ensure_directories),
-        *(
-            created.path if isinstance(created, _CreatedDirectory) else created
-            for created in created_dirs
-        ),
-        *(item.path for item in workspace_by_parent.values()),
+    allowed_census_changes = _CensusAllowance(
+        (
+            *(write.path for write in writes),
+            *(directory for write in writes for directory in write.ensure_directories),
+            *(
+                created.path if isinstance(created, _CreatedDirectory) else created
+                for created in created_dirs
+            ),
+            *(item.path for item in workspace_by_parent.values()),
+        )
     )
     replaced: list[Path] = []
     final_guards: dict[Path, _BatchArtifactGuard] = {}
@@ -6880,6 +7101,7 @@ def _batch_atomic_write_locked(
     # diff about whitespace hides that.
     canonical_started_monotonic = _fast_ack_monotonic()
     additive_guard = None
+    file_commit_sealed = False
     try:
         from . import vocabulary_auxiliaries, vocabulary_gate
         from .writer_lease import (
@@ -6971,9 +7193,12 @@ def _batch_atomic_write_locked(
                     (write.path.relative_to(vault_root).as_posix() for write in caller_writes
                      if write.path.is_relative_to(vault_root)),
                 )
-            if index == 0 and _before_first_install is not None:
-                # The owner's own durable write, never in `replaced`: a rollback does not revert it.
-                _before_first_install()
+            if index == 0:
+                if _file_commit_witness is not None:
+                    _file_commit_witness.begin()
+                if _before_first_install is not None:
+                    # The owner's own durable write, never in `replaced`: a rollback does not revert it.
+                    _before_first_install()
             replacement_intents: tuple[Any, ...] = ()
             if publication_intents_enabled:
                 from . import file_watcher
@@ -7040,6 +7265,10 @@ def _batch_atomic_write_locked(
             _before_commit_point()
         if additive_guard is not None:
             additive_guard.commit()
+        if _file_commit_witness is not None:
+            # A provisional file receipt can precede the final validation and the authority commit.
+            _file_commit_witness.seal()
+            file_commit_sealed = True
         log_active_mutation_phase("canonical_files_committed", affected_count=len(replaced))
         # Opens the span the writer lease closes when the mutation row reaches
         # `canonically_committed`. On the 0.83.1 deploy that stretch was the
@@ -7058,10 +7287,10 @@ def _batch_atomic_write_locked(
             with call_spans.span("commit_tail.mutation_committed"):
                 mark_active_mutation_committed()
     except Exception as commit_error:
-        if additive_guard is not None and additive_guard.committed:
-            # Authority and canonical bytes are already committed together.
+        if file_commit_sealed or (additive_guard is not None and additive_guard.committed):
+            # A seal or a spent authority proves the canonical bytes already committed.
             # A later diagnostic failure must recover that outcome, never
-            # roll the bytes back while leaving an exact approval spent.
+            # roll the bytes back while leaving committed proof.
             mark_active_mutation_committed()
             raise
         rollback_errors: list[BaseException] = []
@@ -7171,6 +7400,8 @@ def _batch_atomic_write_locked(
 
             file_watcher.abort_publication_intents(publication_intents)
         _remove_empty_created_dirs(created_dirs)
+        if _file_commit_witness is not None:
+            _file_commit_witness.retire_rolled_back()
         raise
     except BaseException:
         if publication_intents:
@@ -7412,9 +7643,8 @@ def _validate_batch_write_access(
             try:
                 rel = target.resolve().relative_to(vault_resolved).as_posix()
             except (ValueError, OSError) as error:
-                raise ValueError(
-                    f"WRITE_REFUSED: {target} resolves outside the vault root"
-                ) from error
+                # No host path: callers copy this text into replies an agent reads.
+                raise ValueError("WRITE_REFUSED: target is unavailable") from error
             if target == write.path:
                 if roles.get(rel) == "compiled-history":
                     from . import compiled_history
@@ -7547,7 +7777,7 @@ def _respelled_against_disk(root: Path, relative: str) -> str | None:
     return "/".join(spelled)
 
 
-def canonical_vault_rel(vault_root: Path, rel: str) -> str:
+def canonical_vault_rel(vault_root: Path, rel: str, *, resolved_root: Path | None = None) -> str:
     """Return `rel` re-spelled with the real on-disk casing under `vault_root`.
 
     On a case-insensitive filesystem (Windows NTFS, macOS APFS by default) a
@@ -7573,6 +7803,9 @@ def canonical_vault_rel(vault_root: Path, rel: str) -> str:
     path that escapes the root) returns `rel` unchanged — exactly today's
     behavior. On a case-sensitive filesystem this is an identity transform for
     existing paths.
+
+    A batch caller may supply the resolved form of this same root. Each
+    candidate still goes through the same path and casing checks.
     """
     try:
         root = Path(vault_root)
@@ -7580,7 +7813,9 @@ def canonical_vault_rel(vault_root: Path, rel: str) -> str:
 
         if read.serves(root, rel):
             return resolve_under_vault(root, rel)[1]
-        canonical = (root / rel).resolve().relative_to(root.resolve()).as_posix()
+        candidate = (root / rel).resolve()
+        base = root.resolve() if resolved_root is None else resolved_root
+        canonical = candidate.relative_to(base).as_posix()
     except (OSError, ValueError, VaultPathError):
         return rel
     if not canonical or canonical == ".":
@@ -7603,28 +7838,90 @@ def canonical_vault_rel(vault_root: Path, rel: str) -> str:
     return canonical
 
 
-def respell_new_path(vault_root: Path, rel: str, *, replacing: str | None = None) -> str:
+def folder_lookalike_key(name: str) -> str:
+    """The identity key of a folder name for writes and merges: `vault_name_key` without its separators.
+
+    The key drops every Unicode space separator, dash and connector (such as `_`), so `Garden Tools`,
+    `garden-tools` and `garden_tools` share it. A leading run of connectors stays, because a leading
+    underscore marks a system folder (`_Schema`) and `Schema` is another name. Letters, digits and
+    every other character stay, so `C++` and `C` differ. A separator between two digits stays as one
+    `-`, so `Week 1-2` and `Week 12` differ. Keys apply to folders: a file name keeps
+    `vault_name_key`, because `a-b.md` and `ab.md` can be different pages.
+    """
+    key = vault_name_key(name)
+    leading = next((i for i, char in enumerate(key) if unicodedata.category(char) != "Pc"), len(key))
+    kept = list(key[:leading])
+    separated = False
+    for char in key[leading:]:
+        # The categories are fixed by the Unicode standard (Zs spaces, Pd dashes, Pc connectors), not a word list of ours.
+        if not char.isalnum() and unicodedata.category(char) in ("Zs", "Pd", "Pc"):
+            separated = True
+            continue
+        if separated and kept and kept[-1].isdigit() and char.isdigit():
+            # A separator between two digits divides two numbers: `Week 1-2` is not `Week 12`.
+            kept.append("-")
+        separated = False
+        kept.append(char)
+    return "".join(kept)
+
+
+def separator_rule_applies(parent: str) -> bool:
+    """Whether sibling folders under the vault-relative folder `parent` join by `folder_lookalike_key`.
+
+    Not at the vault top or the managed root, where code reads folders by exact spelling, and not in
+    the Sources tree, whose kind and domain folders the source taxonomy names and a Source commits
+    to by their exact label.
+    """
+    from .source_taxonomy import SOURCES_ROOT
+
+    root = managed_root_rel()
+    sources = f"{root}/{SOURCES_ROOT}"
+    return parent not in {"", root} and parent != sources and not parent.startswith(f"{sources}/")
+
+
+def folder_variants(names: Iterable[str], name: str) -> list[str]:
+    """The names in `names` other than `name` that share its `folder_lookalike_key`, sorted.
+
+    A name whose key is empty (one made only of separators) has no look-alike.
+    """
+    key = folder_lookalike_key(name)
+    if not key:
+        return []
+    return sorted(other for other in names if other != name and folder_lookalike_key(other) == key)
+
+
+def respell_new_path(
+    vault_root: Path, rel: str, *, replacing: str | None = None, leaf_is_folder: bool = False
+) -> str:
     """The spelling under which a path that a writer is about to create joins the vault.
 
     A component that does not exist as spelled, but matches an existing sibling
     by `vault_name_key`, takes that sibling's spelling: `Notes/garden/x.md`
-    lands in an existing `Notes/Garden/`. An exact component always wins, and
-    the first component that matches nothing ends the walk, because the rest is
-    new. Only destinations come here. A recorded identity (a read, a delete, an
-    index key) keeps the host's spelling, so a split that already exists on a
+    lands in an existing `Notes/Garden/`. A folder on the way that already has
+    a variant sibling (a split) takes the split's canonical spelling
+    (`canonical_variant`), whichever spelling the caller named, unless the
+    destination is a file that already exists under the requested one. The first component
+    that matches nothing ends the walk, because the rest is new. Only
+    destinations come here. A recorded identity (a read, a delete, an index
+    key) keeps the host's spelling, so a split that already exists on a
     case-sensitive volume keeps two identities.
+
+    A folder that the walk would create, because more path follows it or the caller says the leaf
+    is a folder (`leaf_is_folder`), takes the spelling of an existing sibling folder with the same
+    `folder_lookalike_key` (`_steered_folder`). A file leaf keeps its spelling.
 
     `replacing` is the path that a move vacates. It is not a sibling to land
     on, so a move that changes only the case or Unicode form of a name still
-    renames it. Each component costs one `lstat`; a folder is listed only when
-    the component is missing. Fails open to `rel` when a component cannot be
-    read.
+    renames it. Each component costs one `lstat`, and each folder on the way
+    one listing; the destination's own folder is not listed when the leaf is an
+    existing file. Fails open to `rel` when a component cannot be read.
     """
     parts = [part for part in str(rel).replace("\\", "/").split("/") if part]
-    stored = _respell_in_store(Path(vault_root), parts, replacing)
+    stored = _respell_in_store(Path(vault_root), parts, replacing, leaf_is_folder)
     if stored is not None:
         return stored
-    current = Path(vault_root)
+    root = Path(vault_root)
+    current = root
     spelled: list[str] = []
     for index, part in enumerate(parts):
         try:
@@ -7634,20 +7931,120 @@ def respell_new_path(vault_root: Path, rel: str, *, replacing: str | None = None
         except OSError:
             return rel
         else:
+            rest = parts[index + 1 :]
+            # A leaf that is a file keeps its spelling, so its folder needs no listing.
+            if rest or not _existing_file(current / part):
+                part = _split_spelling(
+                    root, _listed(current), part, "/".join(spelled), replacing,
+                    exists=lambda name, base=current, rest=rest: _existing_file(base.joinpath(name, *rest)),
+                    entries=lambda name, base=current: _disk_entries(base / name),
+                )
             spelled.append(part)
             current = current / part
             continue
-        try:
-            names = os.listdir(current)
-        except OSError:
-            names = []
-        variant = _sibling_spelling(names, part, "/".join(spelled), replacing)
+        names = _listed(current)
+        prefix = "/".join(spelled)
+        variant = _sibling_spelling(names, part, prefix, replacing)
+        if variant is None and (index + 1 < len(parts) or leaf_is_folder):
+            variant = _steered_folder(
+                root, names, part, prefix, replacing, lambda name, base=current: _disk_entries(base / name)
+            )
         if variant is None:
             spelled.extend(parts[index:])
             break
         spelled.append(variant)
         current = current / variant
     return "/".join(spelled)
+
+
+def _listed(directory: Path) -> list[str]:
+    try:
+        return os.listdir(directory)
+    except OSError:
+        return []
+
+
+def _existing_file(path: Path) -> bool:
+    return os.path.lexists(path) and not path.is_dir()
+
+
+def _disk_entries(directory: Path) -> set[str] | None:
+    """The names in a folder, or None when it is not a folder."""
+    if not directory.is_dir() or directory.is_symlink():
+        return None
+    return set(_listed(directory))
+
+
+def canonical_variant(
+    vault_root: Path,
+    parent: str,
+    spellings: Iterable[str],
+    entries: Callable[[str], set[str] | None],
+) -> str | None:
+    """The spelling of a folder split under `parent` that writes and merges converge on.
+
+    None when no spelling is a folder. `entries` gives a spelling's folder entries, or None for a
+    spelling that is not a folder. The spelling in NFC wins first, because an export refuses any
+    other form. Next comes a spelling that the layout declares (`layout.declared_folders`) or that
+    the project registry names, because code reads those folders by their exact spelling. Then the
+    folder with the most entries, which a merge into it only grows, and last code-point order.
+
+    At the top of the vault or of the managed root, code reads folders that no registry declares
+    (such as the Evidence tree), so a split there with no declared spelling has no canonical one:
+    a count could send a whole tree into a spelling that code never reads.
+    """
+    counts = {name: len(found) for name in spellings if (found := entries(name)) is not None}
+    if not counts:
+        return None
+    declared, registered = _exact_spellings(vault_root)
+    if parent in {"", managed_root_rel()} and not any(
+        (f"{parent}/{name}" if parent else name) in declared for name in counts
+    ):
+        return None
+
+    def rank(name: str) -> tuple[bool, bool, int, str]:
+        path = f"{parent}/{name}" if parent else name
+        return (
+            unicodedata.normalize("NFC", name) != name,
+            path not in declared and name not in registered,
+            -counts[name],
+            name,
+        )
+
+    return min(counts, key=rank)
+
+
+def _split_spelling(
+    vault_root: Path,
+    names: Iterable[str],
+    part: str,
+    prefix: str,
+    replacing: str | None,
+    *,
+    exists: Callable[[str], bool],
+    entries: Callable[[str], set[str] | None],
+) -> str:
+    """The spelling an existing folder `part` on a destination's way takes.
+
+    Without a listed variant sibling (one with the same `vault_name_key` or `folder_lookalike_key`)
+    it is `part`. With one it is the split's canonical spelling,
+    unless the destination is a file that already exists under `part` (`exists`): a write to it
+    must not fork it into the other spelling. A destination folder that exists is steered, so a
+    caller that respells only a folder lands in the canonical one.
+    """
+    listed = set(names)
+    if part not in listed:
+        # A folding volume answered for a spelling it does not list: no split here.
+        return part
+    lookalikes = set(folder_variants(listed, part)) if separator_rule_applies(prefix) else set()
+    variants = [
+        name
+        for name in sorted(set(held_fs.name_variants(listed, part)) | lookalikes)
+        if (f"{prefix}/{name}" if prefix else name) != replacing
+    ]
+    if not variants or exists(part):
+        return part
+    return canonical_variant(vault_root, prefix, [part, *variants], entries) or part
 
 
 def _sibling_spelling(
@@ -7665,35 +8062,125 @@ def _sibling_spelling(
     return variants[0] if variants else None
 
 
-def _respell_in_store(vault_root: Path, parts: list[str], replacing: str | None) -> str | None:
+def _exact_spellings(vault_root: Path) -> tuple[frozenset[str], frozenset[str]]:
+    """The vault-relative folders the layout declares, and the folder names the project registry names.
+
+    Code reads these folders by their exact spelling, so a write keeps it and a split converges on it.
+    """
+    from . import layout, project_keys
+
+    registered = frozenset(project_keys.load_project_registry(vault_root).project_to_folder.values())
+    return layout.declared_folders(vault_root), registered
+
+
+def _steered_folder(
+    vault_root: Path,
+    names: Iterable[str],
+    part: str,
+    prefix: str,
+    replacing: str | None,
+    entries: Callable[[str], set[str] | None],
+) -> str | None:
+    """The spelling of the sibling folder that a folder `part`, which the walk would create, lands in.
+
+    The siblings are `names` under `prefix`. A target is an existing folder (`entries` is not None)
+    with the same `folder_lookalike_key`; the path that a move vacates is no target. One target gives
+    its spelling. Several give their canonical spelling (`canonical_variant`), so the write adds no
+    third spelling. None keeps the caller's spelling: no target, a parent where the rule does not apply
+    (`separator_rule_applies`), a folder the layout declares, or a project
+    folder the registry names in the research folder, the one place code reads it by exact spelling.
+    """
+    if not separator_rule_applies(prefix):
+        return None
+    targets = [
+        name
+        for name in folder_variants(names, part)
+        if (f"{prefix}/{name}") != replacing and entries(name) is not None
+    ]
+    if not targets:
+        return None
+    from . import project_keys
+
+    declared, registered = _exact_spellings(vault_root)
+    if f"{prefix}/{part}" in declared or (part in registered and prefix == project_keys.research_parent_rel()):
+        return None
+    return targets[0] if len(targets) == 1 else canonical_variant(vault_root, prefix, targets, entries)
+
+
+def _respell_in_store(
+    vault_root: Path, parts: list[str], replacing: str | None, leaf_is_folder: bool
+) -> str | None:
     """``respell_new_path`` for a stored page, reading folders from the store and the disk.
 
-    It returns None for a path that the store does not serve. A stored page may have no file yet,
+    It returns None for a path that the store does not serve: a page that it owns, or with
+    `leaf_is_folder` a folder whose pages it owns. A stored page may have no file yet,
     so a folder that only the store knows would read as new. A folder that holds no page (one with
     only binaries) is not in the store, so the disk adds its names.
     """
-    from .vault_store import read
+    from .vault_store import mode, ownership, read
 
-    if not read.serves(vault_root, "/".join(parts)):
+    rel = "/".join(parts)
+    served = (
+        ownership.owns_folder(rel) and mode.store_mode_for_reads(vault_root)
+        if leaf_is_folder and parts
+        else read.serves(vault_root, rel)
+    )
+    if not served:
         return None
     spelled: list[str] = []
     with read.snapshot(vault_root) as view:
+
+        def names_in(prefix: str) -> set[str]:
+            names = {child.name for child in view.children(prefix)}
+            names.update(_listed(vault_root / prefix if prefix else vault_root))
+            return names
+
         for index, part in enumerate(parts):
             prefix = "/".join(spelled)
-            names = {child.name for child in view.children(prefix)}
-            try:
-                names.update(os.listdir(vault_root / prefix if prefix else vault_root))
-            except OSError:
-                pass  # a folder that only the store knows has no directory yet
+            names = names_in(prefix)
             if part in names:
+                rest = parts[index + 1 :]
+                part = _split_spelling(
+                    vault_root, names, part, prefix, replacing,
+                    exists=lambda name, prefix=prefix, rest=rest: _stored_or_on_disk(
+                        vault_root, view, "/".join(filter(None, (prefix, name, *rest)))
+                    ),
+                    entries=lambda name, prefix=prefix: folder_entries(
+                        vault_root, view, f"{prefix}/{name}" if prefix else name
+                    ),
+                )
                 spelled.append(part)
                 continue
             variant = _sibling_spelling(names, part, prefix, replacing)
+            if variant is None and (index + 1 < len(parts) or leaf_is_folder):
+                variant = _steered_folder(
+                    vault_root, names, part, prefix, replacing,
+                    lambda name, prefix=prefix: folder_entries(
+                        vault_root, view, f"{prefix}/{name}" if prefix else name
+                    ),
+                )
             if variant is None:
                 spelled.extend(parts[index:])
                 break
             spelled.append(variant)
     return "/".join(spelled)
+
+
+def folder_entries(vault_root: Path, view: Any, rel: str) -> set[str] | None:
+    """The names in folder `rel`, from the store view (or None in file mode) and the disk.
+
+    None when neither holds a folder there.
+    """
+    stored = {child.name for child in view.children(rel)} if view is not None else set()
+    on_disk = _disk_entries(vault_root / rel)
+    if on_disk is None and not stored:
+        return None
+    return stored | (on_disk or set())
+
+
+def _stored_or_on_disk(vault_root: Path, view: Any, rel: str) -> bool:
+    """Whether `rel` is a page the store holds or a file on disk."""
+    return bool(view.held_pages((rel,))) or _existing_file(vault_root / rel)
 
 
 # Probing the filesystem costs a couple of syscalls; the answer is a property
@@ -7847,6 +8334,16 @@ def admit_write_target(vault_root: Path, lexical: str, resolved: Path | None = N
         raise VaultPathError(code="WRITE_REFUSED", reason="target is unavailable") from None
 
 
+def _path_exists(path: Path) -> bool:
+    """Whether ``path`` exists; a name too long for the filesystem names nothing, as Python 3.14 and later answer."""
+    try:
+        return path.exists()
+    except OSError as error:
+        if error.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+
+
 def resolve_under_vault(
     vault_root: Path,
     path: str,
@@ -7951,7 +8448,7 @@ def resolve_under_vault(
             raise VaultPathError(
                 code="INVALID_PATH",
                 reason=(
-                    f"path is outside Knowledge Base/: {raw!r} — exomem only "
+                    f"path is outside Knowledge Base/: {raw!r} — Evermatter only "
                     "writes governed content under Knowledge Base/"
                 ),
             ) from None
@@ -7966,18 +8463,18 @@ def resolve_under_vault(
             is_dir = not is_file and view.holds_below(key)
         exists = is_file or is_dir
     if must_exist and (
-        not (exists if stored else candidate.exists())
+        not (exists if stored else _path_exists(candidate))
         or (refuse_withheld and _write_target_withheld(vault_root, resolved, vault_resolved))
     ):
         raise VaultPathError(code="NOT_FOUND", reason=missing_path_reason(rel))
-    if must_be_file and (exists if stored else candidate.exists()) and not (
+    if must_be_file and (exists if stored else _path_exists(candidate)) and not (
         is_file if stored else candidate.is_file()
     ):
         raise VaultPathError(
             code="NOT_A_FILE",
             reason=f"path is not a regular file: {rel}",
         )
-    if must_be_dir and (exists if stored else candidate.exists()) and not (
+    if must_be_dir and (exists if stored else _path_exists(candidate)) and not (
         is_dir if stored else candidate.is_dir()
     ):
         raise VaultPathError(
@@ -8476,6 +8973,10 @@ class InboundLink:
         }
 
 
+class InboundCandidatesExceeded(Exception):
+    """The current inbound index holds more candidates than the caller can process."""
+
+
 # ---------------- inbound-link index ----------------
 # One full-vault read pass builds normalized-target -> entry buckets plus a
 # basename count map; `find_inbound_wikilinks` becomes a lookup with output
@@ -8895,22 +9396,30 @@ def _catch_up_inbound(
     return False
 
 
-def inbound_rebuild_needed(vault_root: Path) -> bool:
+def inbound_rebuild_needed(vault_root: Path, *, check_patch_chain: bool = False) -> bool:
     """Whether only an owner build can restore this vault's index.
 
-    True when nothing is resident, or the resident data has no proven checkpoint.
-    Data that is resident under a checkpoint merely behind the registry is
-    completed by the patch the watcher is about to run, so a rebuild would repeat
-    work the patch does for the cost of the change.
+    A managed preview checks without waiting for the index lock. A reseed or
+    expired history needs a build even when a prior checkpoint is resident.
     """
     if _store_inbound_mode(vault_root):
         return False  # a commit writes the store's rows: nothing builds them
-    with _INBOUND_INDEX_LOCK:
-        cached = _INBOUND_INDEX.get(str(vault_root.resolve()))
-    return cached is None or cached[1].checkpoint is None
+    root = str(vault_root.resolve())
+    if not _INBOUND_INDEX_LOCK.acquire(blocking=not check_patch_chain):
+        return False
+    try:
+        cached = _INBOUND_INDEX.get(root)
+        checkpoint = cached[1].checkpoint if cached is not None else None
+    finally:
+        _INBOUND_INDEX_LOCK.release()
+    return checkpoint is None or (
+        check_patch_chain and not freshness.consumer_delta_available(vault_root, "vault", checkpoint)
+    )
 
 
-def prime_inbound_index(vault_root: Path, *, eager: bool = False) -> bool:
+def prime_inbound_index(
+    vault_root: Path, *, eager: bool = False, defer_to_patch: bool = False,
+) -> bool:
     """Rebuild requested link metadata on the existing background owner.
 
     At most one pass builds a vault's index at a time: a caller that finds
@@ -8930,6 +9439,8 @@ def prime_inbound_index(vault_root: Path, *, eager: bool = False) -> bool:
     if not state.building.acquire(blocking=False):
         return False
     try:
+        if defer_to_patch and not inbound_rebuild_needed(vault_root, check_patch_chain=True):
+            return False
         data = _inbound_index(vault_root, require_current=True)
     finally:
         state.building.release()
@@ -9079,16 +9590,32 @@ def _inbound_target_forms(target_rel_path: str) -> tuple[str, str, str, str]:
     return target, full, managed_relative(full), target.rsplit("/", 1)[-1]
 
 
-def _snapshot_inbound(data: _InboundIndexData, target_rel_path: str) -> _InboundIndexData:
+def _inbound_candidate_keys(
+    full: str, stripped: str, basename: str, *, basename_unique: bool,
+) -> tuple[str, ...]:
+    keys = (full,) if stripped == full else (full, stripped)
+    if basename_unique and basename not in keys:
+        return (*keys, basename)
+    return keys
+
+
+def _snapshot_inbound(
+    data: _InboundIndexData, target_rel_path: str, *,
+    candidate_keys: tuple[str, ...] | None = None, include_stems: bool = True,
+) -> _InboundIndexData:
     """Copy only this target's evidence. The caller holds `_INBOUND_INDEX_LOCK`.
 
     Visibility checks and ordering then run on the copy, outside the lock.
     """
     _target, full, stripped, basename = _inbound_target_forms(target_rel_path)
+    keys = (full, stripped, basename) if candidate_keys is None else candidate_keys
     return _InboundIndexData(
-        buckets={key: list(data.buckets.get(key, ())) for key in (full, stripped, basename)},
+        buckets={key: list(data.buckets.get(key, ())) for key in keys},
         stem_counts={basename: data.stem_counts.get(basename, 0)},
-        sources={rel: data.sources[rel] for rel in data.stem_paths.get(basename, ())},
+        sources=(
+            {rel: data.sources[rel] for rel in data.stem_paths.get(basename, ())}
+            if include_stems else {}
+        ),
     )
 
 
@@ -9169,10 +9696,13 @@ def store_inbound_wikilinks(
     """`find_inbound_wikilinks` for each target, from the inbound rows that ``conn`` sees.
 
     Two keyed reads per chunk of targets: the link rows of the targets' three forms, and the pages
-    that share their basenames. The selection rule is the file index's own. The links come in
+    that share their basenames. The selection rule is the file index's own. A page whose rows trail
+    its stored bytes gives its links from those bytes (``_underived_inbound``). The links come in
     path order, then scan order, which is deterministic across runs. A store that an older build
     set up raises ``VAULT_STORE_DERIVED_BEHIND`` until its pass has derived every page's rows: a
-    partial or empty answer would say that fewer pages, or none, link to the page.
+    partial or empty answer would say that fewer pages, or none, link to the page. So does more than
+    ``UNDERIVED_CAP`` pages whose rows wait: any of them could add a link, and the check reads them
+    all, so it refuses before it reads one.
     """
     from .vault_store import read as store_read
 
@@ -9180,24 +9710,33 @@ def store_inbound_wikilinks(
     if not wanted:
         return {}
     store_read.require_link_rows(conn)
+    underived = _underived_inbound(conn)
     forms = {target: _inbound_target_forms(target) for target in wanted}
     keys = list(dict.fromkeys(key for form in forms.values() for key in form[1:]))
     stems = list(dict.fromkeys(form[3] for form in forms.values()))
     rows: list[tuple] = []
     for start in range(0, len(keys), store_read.KEYS_PER_QUERY):
         chunk = keys[start : start + store_read.KEYS_PER_QUERY]
-        rows.extend(conn.execute(
+        rows.extend(row for row in conn.execute(
             "SELECT source_path, seq, line, context, raw_target, bucket_key FROM inbound_links "
             f"WHERE bucket_key IN ({', '.join('?' * len(chunk))})",
             chunk,
-        ))
+        ) if row[0] not in underived)
     sources: dict[str, str] = {}
     for start in range(0, len(stems), store_read.KEYS_PER_QUERY):
         chunk = stems[start : start + store_read.KEYS_PER_QUERY]
         sources.update((path, "") for path, in conn.execute(
             f"SELECT path FROM inbound_sources WHERE stem IN ({', '.join('?' * len(chunk))})",
             chunk,
-        ))
+        ) if path not in underived)
+    wanted_keys, wanted_stems = set(keys), set(stems)
+    for path, given in underived.items():
+        if given is None:
+            continue
+        stem, links = given
+        rows.extend((path, seq, *link) for seq, link in enumerate(links) if link[3] in wanted_keys)
+        if stem in wanted_stems:
+            sources[path] = ""
     buckets: dict[str, list[_InboundEntry]] = {}
     for order, (path, _seq, line, context, raw, key) in enumerate(
         sorted(rows, key=lambda row: (row[0], row[1]))
@@ -9239,18 +9778,54 @@ def store_inbound_wikilinks(
 
 
 def store_inbound_sources(conn, rels: Iterable[str]) -> frozenset[str]:
-    """The paths among ``rels`` that the store holds inbound rows for, read in a few keyed queries."""
+    """The paths among ``rels`` that the store holds inbound rows for, read in a few keyed queries.
+
+    A page whose rows trail its stored bytes counts as its bytes give (``_underived_inbound``).
+    """
     from .vault_store import read as store_read
 
     wanted = list(dict.fromkeys(rels))
+    # Only the pending state of ``wanted`` decides the answer, so the read is keyed to ``wanted``.
+    underived = _underived_inbound(conn, wanted)
     found: set[str] = set()
     for start in range(0, len(wanted), store_read.KEYS_PER_QUERY):
         chunk = wanted[start : start + store_read.KEYS_PER_QUERY]
         found.update(path for path, in conn.execute(
             f"SELECT path FROM inbound_sources WHERE path IN ({', '.join('?' * len(chunk))})",
             chunk,
-        ))
+        ) if path not in underived)
+    found.update(path for path, given in underived.items() if given is not None)
     return frozenset(found)
+
+
+def _underived_inbound(
+    conn, paths: Iterable[str] | None = None
+) -> dict[str, tuple[str, tuple[tuple[int, str, str, str], ...]] | None]:
+    """The rows that each page whose derivation trails its stored bytes will hold, from those bytes.
+
+    A failed or waiting derivation leaves a page's inbound rows describing bytes that the store no
+    longer holds, so every read of the rows takes these in their place: ``inbound_rows`` of the
+    bytes, or None for a page that gives no rows (the store holds none there, the walk does not
+    reach it, or its bytes are not UTF-8), as the drain writes them once it succeeds. No link guard
+    or link rewrite then trusts a row that its page no longer gives. With ``paths`` the read covers
+    those pages alone; without, it covers every pending page, which any of them could change a link
+    for, and ``derivation.underived_parsed`` refuses it when the backlog passes ``UNDERIVED_CAP``.
+    """
+    from .vault_store import derivation
+    from .vault_store import read as store_read
+
+    def rows(rel: str, raw: bytes) -> tuple[str, tuple[tuple[int, str, str, str], ...]] | None:
+        try:
+            if not store_read.walk_member(rel):
+                return None
+            stem, links = inbound_rows(rel, raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            return None
+        return stem, tuple(links)  # every check that reads this page shares the result
+
+    # A failed page stays pending for as long as it fails: each page is parsed once while its bytes
+    # stay the same, not on every check (``derivation.underived_parsed``).
+    return derivation.underived_parsed(conn, paths, "inbound", rows)
 
 
 def _store_inbound(
@@ -9270,9 +9845,13 @@ def store_pages_named(vault_root: Path, stem: str) -> list[str] | None:
         from .vault_store import read as store_read
 
         store_read.require_link_rows(conn)
-        return [path for path, in conn.execute(
-            "SELECT path FROM inbound_sources WHERE stem = ? ORDER BY path", (stem,)
-        )]
+        underived = _underived_inbound(conn)
+        return sorted({
+            *(path for path, in conn.execute(
+                "SELECT path FROM inbound_sources WHERE stem = ?", (stem,)
+            ) if path not in underived),
+            *(path for path, given in underived.items() if given is not None and given[0] == stem),
+        })
 
     return _at_store_snapshot(vault_root, named)
 
@@ -9486,6 +10065,8 @@ def cached_inbound_wikilinks(
     target_rel_path: str,
     *,
     visible: Callable[[str], bool] | None = None,
+    read_hashes: Mapping[str, str | None] | None = None,
+    candidate_limit: int | None = None,
 ) -> list[InboundLink] | None:
     """Borrow complete current evidence without a walk, build or cache wait.
 
@@ -9493,12 +10074,20 @@ def cached_inbound_wikilinks(
     registry only by pages that reader may not see is complete for it, so a
     write to such a page does not turn the answer into `None`.
 
+    A file-mode planner can require the cache to have seen the same guarded bytes.
+
     A store-mode vault's rows are current at the request's snapshot, so the
     answer is the complete read, never `None`.
+
+    A candidate limit applies to file-mode reads with a current index. The
+    bound covers possible candidates before the caller's view reads them.
     """
-    stored = _store_inbound(vault_root, (target_rel_path,), visible)
-    if stored is not None:
-        return stored[target_rel_path]
+    if candidate_limit is None:
+        stored = _store_inbound(vault_root, (target_rel_path,), visible)
+        if stored is not None:
+            return stored[target_rel_path]
+    elif _store_inbound_mode(vault_root):
+        return None
     from .governance import egress
     from .published_admission import admission_of
 
@@ -9508,8 +10097,24 @@ def cached_inbound_wikilinks(
         return None
     # Owner registration makes this signal stable even while evidence is contended.
     state.demanded.set()
-    instance = freshness.consumer_checkpoint_instance()
-    generation = freshness.generation(vault_root, "vault")
+
+    def registry_state(*, pending: bool = False) -> tuple[str, int | None, int | None] | None:
+        if read_hashes is not None or candidate_limit is not None:
+            sample = freshness.preview_reference_generation(vault_root)
+            if sample is None:
+                return None
+            instance, generation, _, epoch = sample
+            return instance, generation, epoch
+        return (
+            freshness.consumer_checkpoint_instance(),
+            freshness.generation(vault_root, "vault"),
+            freshness.external_pending_epoch(vault_root) if pending else None,
+        )
+
+    before = registry_state()
+    if before is None:
+        return None
+    instance, generation, _ = before
     if not _INBOUND_INDEX_LOCK.acquire(blocking=False):
         return None
     try:
@@ -9520,12 +10125,27 @@ def cached_inbound_wikilinks(
         if generation is None or checkpoint is None:
             return None
         if (
-            visible is None
+            (visible is None or read_hashes is not None or candidate_limit is not None)
             and (checkpoint.instance_id, checkpoint.generation) != (instance, generation)
         ):
             return None
         cache_generation = state.generation
-        snapshot = _snapshot_inbound(cached[1], target_rel_path)
+        data = cached[1]
+        candidate_keys = None
+        exceeded = False
+        if candidate_limit is not None:
+            _target, full, stripped, basename = _inbound_target_forms(target_rel_path)
+            stems = data.stem_counts.get(basename, 0)
+            candidate_keys = _inbound_candidate_keys(
+                full, stripped, basename, basename_unique=stems == 1 or (visible is not None and stems > 1),
+            )
+            checks = sum(len(data.buckets.get(key, ())) for key in candidate_keys)
+            if visible is not None and stems > 1:
+                checks += stems
+            exceeded = checks > max(0, candidate_limit)
+        snapshot = None if exceeded else _snapshot_inbound(
+            data, target_rel_path, candidate_keys=candidate_keys, include_stems=visible is not None,
+        )
     finally:
         _INBOUND_INDEX_LOCK.release()
 
@@ -9539,11 +10159,7 @@ def cached_inbound_wikilinks(
             return False
         target, pending_epoch = checked
         # Instance and generation identify this exact endpoint without rehashing the registry map.
-        return (
-            freshness.consumer_checkpoint_instance() == target.instance_id
-            and freshness.generation(vault_root, "vault") == target.generation
-            and freshness.external_pending_epoch(vault_root) == pending_epoch
-        )
+        return registry_state(pending=True) == (target.instance_id, target.generation, pending_epoch)
 
     def withheld_before(paths: frozenset[str], reader: egress.ReaderView) -> frozenset[str]:
         if not _INBOUND_INDEX_LOCK.acquire(blocking=False):
@@ -9568,16 +10184,17 @@ def cached_inbound_wikilinks(
             current_admission = admission_of(reader)
             if reader is None or current_admission is None or current_admission.identity() != authority:
                 return False
-        pending_epoch = freshness.external_pending_epoch(vault_root)
+        live = registry_state(pending=True)
+        if live is None:
+            return False
+        _, _, pending_epoch = live
         target = checkpoint
         if (
             (checkpoint.instance_id, checkpoint.generation) == (instance, generation)
-            and freshness.consumer_checkpoint_instance() == instance
-            and freshness.generation(vault_root, "vault") == generation
-            and not freshness.external_pending(vault_root)
+            and live == (instance, generation, None)
         ):
             held = frozenset()
-        elif visible is None:
+        elif visible is None or read_hashes is not None or candidate_limit is not None:
             return False
         else:
             try:
@@ -9603,7 +10220,7 @@ def cached_inbound_wikilinks(
 
     if not current():
         return None
-    result = _select_inbound_wikilinks(snapshot, target_rel_path, reading)
+    result = _select_inbound_wikilinks(snapshot, target_rel_path, reading) if snapshot is not None else None
     if not current() or not _INBOUND_INDEX_LOCK.acquire(blocking=False):
         return None
     try:
@@ -9611,10 +10228,15 @@ def cached_inbound_wikilinks(
             state.generation != cache_generation
             or _INBOUND_INDEX.get(root) is not cached
             or not registry_current()
+            or (read_hashes is not None and any(
+                sha is None or cached[1].sources.get(path) != sha for path, sha in read_hashes.items()
+            ))
         ):
             return None
     finally:
         _INBOUND_INDEX_LOCK.release()
+    if exceeded:
+        raise InboundCandidatesExceeded()
     return result
 
 
@@ -9640,18 +10262,10 @@ def _select_inbound_wikilinks(
         stem_count += 1
     basename_unique = stem_count == 1
 
-    candidates: list[_InboundEntry] = []
-    candidates.extend(data.buckets.get(target_full, ()))
-    if target_stripped != target_full:
-        candidates.extend(data.buckets.get(target_stripped, ()))
-    # The basename bucket only contributes when it isn't already one of the
-    # path-form buckets (e.g. a KB-root file where stripped == basename).
-    if (
-        basename_unique
-        and "/" not in target_basename
-        and target_basename not in (target_full, target_stripped)
-    ):
-        candidates.extend(data.buckets.get(target_basename, ()))
+    keys = _inbound_candidate_keys(
+        target_full, target_stripped, target_basename, basename_unique=basename_unique,
+    )
+    candidates = [entry for key in keys for entry in data.buckets.get(key, ())]
 
     self_keys = (target_full, target_stripped)
     return [
@@ -9681,6 +10295,11 @@ class UnresolvedWikilinkError(WikilinkError):
 
 class AmbiguousWikilinkError(WikilinkError):
     """A bare-name wikilink matches more than one file."""
+
+    def __init__(self, message: str, candidates: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        #: The paths it matched, as the resolver's `visible` filter let them through.
+        self.candidates = candidates
 
 
 def _discard_from_bucket(mapping: dict[str, tuple[str, ...]], key: str, value: str) -> None:
@@ -9721,7 +10340,75 @@ class WikilinkCandidate:
 
 def _wikilink_path_key(path: str) -> str:
     """Keep the legacy canonical key separate from the indexed physical path."""
-    return path.removesuffix(".md")
+    return wikilink_keys(path, None)[0]
+
+
+def wikilink_keys(path: str, title: str | None) -> tuple[str, str, str | None]:
+    """One physical page's resolver keys, shared by the full resolver and indexed projection."""
+    path_key = path.removesuffix(".md")
+    return path_key, path_key.rsplit("/", 1)[-1], _keyed_title(title)[0]
+
+
+@dataclass(frozen=True, slots=True)
+class WikilinkMatches:
+    """Admitted physical witnesses; exhaustion proves zero/one, two witnesses prove ambiguity."""
+
+    candidates: tuple[WikilinkCandidate, ...]
+    complete: bool
+
+
+@dataclass(frozen=True, slots=True)
+class WikilinkResolution:
+    """A pure selector's outcome, including the next lookup needed by an incomplete selection."""
+
+    status: Literal["resolved", "ambiguous", "missing", "incomplete"]
+    canonical: str = ""
+    matches: WikilinkMatches | None = None
+    axis: str = ""
+    key: str = ""
+
+    @property
+    def candidate(self) -> WikilinkCandidate | None:
+        return self.matches.candidates[0] if self.status == "resolved" and self.matches else None
+
+    @property
+    def diagnostics(self) -> dict[str, Any]:
+        witnesses = self.matches.candidates if self.matches else ()
+        count = "match_count" if self.matches is not None and self.matches.complete else "match_count_lower_bound"
+        return {"status": self.status, count: len(witnesses), "witnesses": [item.path for item in witnesses]}
+
+
+def wikilink_lookup_stages(target: str) -> list[tuple[str, str]]:
+    """The `(axis, key)` lookups that resolve `target`, in precedence order; none for a blank one."""
+    cleaned = wikilink_page_key(split_wikilink_target(target)[0])
+    if not cleaned:
+        return []
+    stages = [("path", cleaned), ("path", managed_join(cleaned))]
+    if "/" not in cleaned:
+        stages.extend((("stem", cleaned), ("title", title_key(cleaned))))
+    return stages
+
+
+def select_wikilink(
+    target: str, lookup: Callable[[str, str], WikilinkMatches | None],
+) -> WikilinkResolution:
+    """Apply normalizer precedence to prepared proofs without I/O or legacy fallbacks."""
+    anchor = split_wikilink_target(target)[1]
+    stages = wikilink_lookup_stages(target)
+    if not stages:
+        return WikilinkResolution("missing")
+    for axis, key in stages:
+        matches = lookup(axis, key)
+        if matches is None:
+            return WikilinkResolution("incomplete", axis=axis, key=key)
+        if len(matches.candidates) >= 2:
+            return WikilinkResolution("ambiguous", matches=matches, axis=axis, key=key)
+        if not matches.complete:
+            return WikilinkResolution("incomplete", matches=matches, axis=axis, key=key)
+        if matches.candidates:
+            return WikilinkResolution("resolved", _wikilink_path_key(matches.candidates[0].path) + anchor,
+                                      matches, axis, key)
+    return WikilinkResolution("missing")
 
 
 def wikilink_candidates(
@@ -9940,7 +10627,7 @@ class WikilinkResolver:
         )
         self.full_paths.add(no_ext)
         self.kb_stripped.add(managed_relative(no_ext))
-        _insert_into_bucket(self.stems, no_ext.rsplit("/", 1)[-1], no_ext)
+        _insert_into_bucket(self.stems, wikilink_keys(rel_path, None)[1], no_ext)
         if title_lower:
             _insert_into_bucket(self.titles, title_lower, no_ext)
 
@@ -10102,7 +10789,7 @@ def split_wikilink_target(target: str) -> tuple[str, str]:
 def obsidian_uses_kb_root(vault_root: Path) -> bool:
     """Whether Obsidian opens the managed KB directory as its vault root.
 
-    Exomem's API paths stay vault-rooted (``Knowledge Base/...``). Markdown
+    Evermatter's API paths stay vault-rooted (``Knowledge Base/...``). Markdown
     targets must instead be relative to the directory containing ``.obsidian``
     or Obsidian interprets the KB prefix as a nested folder.
     """
@@ -10411,11 +11098,6 @@ def _normalize_wikilink(
         resolver = resolver_factory() if resolver_factory is not None else WikilinkResolver(vault_root)
     contains = targeted_namespace_contains if targeted else resolver.full_paths.__contains__
 
-    def _matches(keys: Iterable[str], *, title_key: str | None = None) -> list[WikilinkCandidate]:
-        return wikilink_candidates(
-            resolver.candidates_by_key, keys, title_key=title_key, visible=visible
-        )
-
     def _selected(
         matches: list[WikilinkCandidate], kind: str,
     ) -> tuple[str, str | None, WikilinkCandidate | None]:
@@ -10425,14 +11107,17 @@ def _normalize_wikilink(
         paths = [candidate.path for candidate in matches]
         if strict:
             raise AmbiguousWikilinkError(
-                f"wikilink {target!r} matches {len(matches)} files by {kind}: {paths}"
+                f"wikilink {target!r} matches {len(matches)} files by {kind}: {paths}",
+                tuple(paths),
             )
         return cleaned + anchor, (
             f"wikilink {target!r} matches {len(matches)} files "
             f"by {kind}; left unchanged. Files: {paths}"
         ), None
 
-    # Full paths take precedence over Knowledge-Base-relative paths.
+    # Full paths take precedence over Knowledge-Base-relative paths. A path that a page left
+    # and a visible live page claims names the claimant, so that check runs before the live
+    # path, stem and title selection below.
     for key in (cleaned, managed_join(cleaned)):
         if contains(key):
             # The resolver's kept claims answer the common case, a path that no page left,
@@ -10445,9 +11130,29 @@ def _normalize_wikilink(
                     return _selected(claimed, "prior path")
             if targeted:
                 return key + anchor, None, None
-            matches = _matches((key,))
-            if matches:
-                return _selected(matches, "path")
+            # A live page at this key wins over a squatted later key, as it does for
+            # main's per-key order; select_wikilink then resolves this key's path axis.
+            if wikilink_candidates(resolver.candidates_by_key, (key,), visible=visible):
+                break
+
+    if not targeted:
+        def prepared(axis: str, key: str) -> WikilinkMatches:
+            if axis == "path":
+                keys = (key,) if contains(key) else ()
+            elif axis == "stem":
+                keys = resolver.stems.get(key, ())
+            else:
+                keys = resolver.titles.get(key, ())
+            return WikilinkMatches(tuple(wikilink_candidates(
+                resolver.candidates_by_key, keys,
+                title_key=key if axis == "title" else None, visible=visible,
+            )), True)
+
+        selected = select_wikilink(target, prepared)
+        if selected.status == "resolved":
+            return selected.canonical, None, selected.candidate
+        if selected.status == "ambiguous":
+            return _selected(list(selected.matches.candidates), selected.axis)
 
     # A path that a moved page left names that page while exactly one visible live page claims it.
     if "/" in cleaned:
@@ -11326,6 +12031,44 @@ def latest_operation_id(vault_root: Path, path: str) -> str | None:
         if newest is not None:
             return newest[1]
     return None
+
+
+def operation_log_lines(
+    vault_root: Path, prefix: str, *, rotated_since: float | None = None, max_archives: int | None = None
+) -> tuple[list[str], bool]:
+    """Every line that starts with `prefix` in the live log and its rotated archives, and whether that is all of them.
+
+    Archives are read newest first by modification time. With `rotated_since` (a Unix time) an archive last
+    written before it is skipped without losing a line: rotation writes an archive after every entry it holds,
+    so it holds nothing newer than that time. With `max_archives` the read stops after that many, and the second
+    value is False when older archives went unread. A store-held archive has no file time and counts as newest.
+    A log that is absent holds no line; one that cannot be read raises, so a count never reads part as the whole.
+    """
+    live, *archives = _operation_log_paths(vault_root)
+
+    def rotated_at(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return float("inf")
+
+    chosen: list[Path] = []
+    complete = True
+    for at, path in sorted(((rotated_at(path), path) for path in archives), key=lambda pair: pair[0], reverse=True):
+        if rotated_since is not None and at < rotated_since:
+            break
+        if max_archives is not None and len(chosen) >= max_archives:
+            complete = False
+            break
+        chosen.append(path)
+    lines: list[str] = []
+    for log_path in (live, *chosen):
+        try:
+            text, _guard = read_guarded_text(vault_root, log_path)
+        except FileNotFoundError:
+            continue
+        lines.extend(line for line in text.splitlines() if line.startswith(prefix))
+    return lines, complete
 
 
 def plan_log_writes_many(

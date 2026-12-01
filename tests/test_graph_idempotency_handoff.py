@@ -201,7 +201,7 @@ def test_exact_receipt_recovers_same_process_canonical_persistence_failure(
         ),
     )
 
-    assert recovered == {"canonical": "resumed"}
+    assert recovered == {"canonical": "resumed", "replayed": True}
     assert calls == 1
 
 
@@ -677,8 +677,9 @@ def test_post_fanout_cleanup_failure_finishes_graph_before_exact_failure_replay(
     assert calls == 1
 
 
+@pytest.mark.parametrize("rebuild_fails", [False, True])
 def test_cleanup_receipt_before_canonical_cas_never_recovers_as_success(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rebuild_fails: bool,
 ) -> None:
     """The signed receipt retains failure classification across the SQLite cut."""
     import sqlite3
@@ -725,10 +726,21 @@ def test_cleanup_receipt_before_canonical_cas_never_recovers_as_success(
     with pytest.raises(OpError) as first:
         manager.invoke(command, (vault,), {}, idempotency_key="cleanup-cas")
     assert first.value.code == "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN"
+    rebuilds = []
+
+    def fail_rebuild(_graph):
+        rebuilds.append(True)
+        raise RuntimeError("fixture graph unavailable during recovery")
+
+    if rebuild_fails:
+        from exomem.epistemic_graph import EpistemicGraphIndex
+
+        monkeypatch.setattr(EpistemicGraphIndex, "rebuild_all", fail_rebuild)
     with pytest.raises(OpError) as replay:
         manager.invoke(command, (vault,), {}, idempotency_key="cleanup-cas")
     assert replay.value.code == "MUTATION_OUTCOME_UNKNOWN"
     assert calls == 1
+    assert rebuilds == ([True] if rebuild_fails else [])
     receipt_dir = graph_sync.graph_commit_receipt_path(vault, "0" * 24).parent
     receipts = list(receipt_dir.glob("*.json"))
     assert len(receipts) == 1
@@ -1066,7 +1078,7 @@ def test_legacy_graph_pending_migrates_only_with_an_exact_coherent_checkpoint(
             if key != "_graph_sync_checkpoint"
         },
         legacy_graph_pending_proof=_legacy_graph_pending_proof(vault),
-    ) == {"canonical": "committed", "graph_sync": "completed"}
+    ) == {"canonical": "committed", "graph_sync": "completed", "replayed": True}
 
 
 @pytest.mark.parametrize(

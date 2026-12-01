@@ -12,7 +12,9 @@ import hashlib
 import json
 import multiprocessing
 import os
+import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 from contextlib import closing
@@ -33,9 +35,12 @@ from test_managed_collections_migration import OPERATOR_SECRET, coordinator_url 
 
 from exomem import __main__ as cli
 from exomem import (
+    deferred_index,
     epistemic_graph,
     find,
+    freshness,
     graph_sync,
+    index_sync,
     lexstore,
     memory_refs,
     records,
@@ -43,10 +48,22 @@ from exomem import (
     state_paths,
     writer_lease,
 )
+from exomem import vault as pages
 from exomem.collection_store import capability, connection, custody, replica, schema
 from exomem.collection_store.writer import CollectionWriter
+from exomem.governance import page_admission
 from exomem.governance.principal import library_scope
-from exomem.vault_store import migrate, mode, ownership, write
+from exomem.vault_store import (
+    derivation,
+    migrate,
+    mode,
+    ownership,
+    projector,
+    relationship_files,
+    relationships,
+    verify,
+    write,
+)
 
 ALPHA = "Knowledge Base/Notes/Alpha.md"
 BETA = "Knowledge Base/Notes/Beta.md"
@@ -202,7 +219,7 @@ def test_a_migration_stores_every_file_and_the_rows_equal_the_sidecars_and_no_va
             ("migrate", "drill")
         ]
         with sidecar(lexstore.lexical_path(vault)) as lexical:
-            for table in ("pages", "fts", "semantic_units", "unit_fts"):
+            for table in ("pages", "fts", "title_fts", "wikilink_keys", "semantic_units", "unit_row_keys", "unit_fts"):
                 assert table_rows(store, table) == table_rows(lexical, table)
             assert table_rows(lexical, "pages"), (
                 "the lexical catalogue must hold pages for this check to mean anything"
@@ -233,6 +250,34 @@ def test_a_migration_stores_every_file_and_the_rows_equal_the_sidecars_and_no_va
         )
 
 
+def test_a_migration_reads_the_files_once_for_link_and_admission_rows_and_stores_that_derivation(
+    vault, capsys, monkeypatch, tmp_path
+):
+    """A migration that derives the inbound-link and admission rows from the files a second time, which costs a second
+    walk of the vault and can store rows from files that moved between the two reads."""
+    reads = []
+    for owner, name in ((pages, "derive_inbound_rows"), (page_admission, "derive_files")):
+        original = getattr(owner, name)
+
+        def counted(*args, _original=original, _name=name, **kwargs):
+            reads.append(_name)
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, counted)
+
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+
+    assert sorted(reads) == ["derive_files", "derive_inbound_rows"]
+    expected = tmp_path / "expected.sqlite"
+    verify.derive_expected(vault, expected)
+    with closing(sqlite3.connect(expected)) as derived, closing(
+        connection.open_reader(connection.store_path(vault))
+    ) as store:
+        for table in ("inbound_links", "inbound_sources", "page_admission"):
+            assert table_rows(store, table) == table_rows(derived, table)
+            assert table_rows(store, table), f"{table} must hold rows for this check to mean anything"
+
+
 def test_a_sidecar_row_that_no_longer_matches_its_file_refuses_the_migration_and_names_the_page(
     vault, capsys
 ):
@@ -250,6 +295,60 @@ def test_a_sidecar_row_that_no_longer_matches_its_file_refuses_the_migration_and
         state_migration.VAULT_STORE_COMPATIBILITY_ID
         not in state_migration.recorded_descriptor_ids(vault)
     )
+
+
+def test_graph_parity_uses_the_derived_schema_when_a_sidecar_has_extra_columns(tmp_path):
+    expected = tmp_path / "expected.sqlite"
+    with closing(sqlite3.connect(expected)) as derived, derived:
+        derived.execute("CREATE TABLE graph_edges (edge_key TEXT PRIMARY KEY, target TEXT)")
+        derived.execute("INSERT INTO graph_edges VALUES ('edge-a','unit-a')")
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as sidecar:
+        sidecar.execute(
+            "CREATE TABLE graph_edges (edge_key TEXT PRIMARY KEY, target TEXT, future_column TEXT)"
+        )
+        sidecar.execute("INSERT INTO graph_edges VALUES ('edge-a','unit-a','future value')")
+        assert not verify.compare_tables(sidecar, expected).differences
+        sidecar.execute("UPDATE graph_edges SET target = 'unit-b'")
+        assert verify.compare_tables(sidecar, expected).differences == (
+            verify.Difference("graph_edges", 2, ("edge-a",)),
+        )
+
+
+def test_a_graph_sidecar_edge_to_a_page_that_left_the_catalogue_is_replaced_by_the_files_rows_and_reported(
+    vault, capsys, tmp_path
+):
+    """A migration that refuses, or copies a stale edge, because the graph sidecar kept what a vanished page's linker authored."""
+    (vault / BETA).unlink()
+    # The catalogue and the references follow the files. The graph sidecar drops the vanished page's own
+    # rows and keeps Alpha's edge toward it, as when the path that removed a target missed its linkers.
+    lexstore.search_bm25(vault, "lighthouse", 3, scope="kb", repair=True)
+    memory_refs.ReferenceIndex(vault).rebuild_all()
+    with closing(epistemic_graph.EpistemicGraphIndex(vault)._connect()) as graph, graph:
+        epistemic_graph.drop_page_graph_rows(graph, BETA)
+    with sidecar(epistemic_graph.sidecar_path(vault)) as graph:
+        kept = graph.execute(
+            "SELECT edge_key FROM graph_edges WHERE source_path = ? AND dst_page_key = ?",
+            (ALPHA, f"file:{BETA}"),
+        ).fetchall()
+    assert kept, "the sidecar must hold the stale edge for this check to mean anything"
+
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+
+    applied = printed(capsys)
+    assert applied["status"] == "migrated"
+    stale = applied["graph_sidecar"]
+    assert stale["differing_rows"] >= len(kept)
+    assert stale["tables"]["graph_edges"]["keys"]
+    expected = tmp_path / "expected.sqlite"
+    verify.derive_expected(vault, expected)
+    with closing(sqlite3.connect(expected)) as derived, closing(
+        connection.open_reader(connection.store_path(vault))
+    ) as store:
+        for table in ("graph_nodes", "graph_edges", "graph_parent_refs", "graph_dependencies"):
+            assert table_rows(store, table) == table_rows(derived, table)
+        assert not store.execute(
+            "SELECT 1 FROM graph_edges WHERE dst_page_key = ?", (f"file:{BETA}",)
+        ).fetchall()
 
 
 def test_an_identity_row_that_differs_from_its_page_refuses_the_migration_and_names_the_table(
@@ -354,6 +453,18 @@ def test_a_rollback_returns_every_find_and_graph_answer_that_the_vault_gave_befo
 ):
     """A rollback that loses a page or leaves an index that answers differently than before store mode, or a vault
     that cannot enter store mode again afterwards."""
+    target = vault / BETA
+    target.write_bytes(target.read_bytes() + b"\n- [rule] Check the tide. ^tide\n")
+    source = vault / ALPHA
+    source.write_bytes(source.read_bytes() + b"\n![[Beta#^tide]]\n")
+    build_indexes(vault)
+    with sidecar(epistemic_graph.sidecar_path(vault)) as graph:
+        file_links = table_rows(graph, "graph_unit_links")
+    assert len(file_links) == 1
+
+    def check_stored_links():
+        with closing(connection.open_reader(connection.store_path(vault))) as store:
+            assert table_rows(store, "graph_unit_links") == file_links
 
     def answers():
         with library_scope():
@@ -371,6 +482,7 @@ def test_a_rollback_returns_every_find_and_graph_answer_that_the_vault_gave_befo
         "the graph answer must carry the link for this drill to mean anything"
     )
     assert migrate_apply(vault) == 0
+    check_stored_links()
     with monkeypatch.context() as windows:
         windows.setattr(capability, "sys", SimpleNamespace(platform="win32"))
         assert answers() == before
@@ -388,7 +500,7 @@ def test_a_rollback_returns_every_find_and_graph_answer_that_the_vault_gave_befo
         json.loads(line) for line in (tmp_path / "export/audit.jsonl").read_text().splitlines()
     ]
     assert [entry["operation"] for entry in audit] == ["migrate"]
-    assert not store_objects(vault) & {"pages", "fts", "graph_nodes", "graph_edges"}
+    assert not store_objects(vault) & {"pages", "fts", "graph_nodes", "graph_edges", "graph_unit_links"}
     with closing(connection.open_reader(connection.store_path(vault))) as store:
         assert store.execute("SELECT mode FROM store_mode").fetchone() == ("file",)
         assert store.execute("SELECT COUNT(*) FROM store_pages").fetchone() == (0,)
@@ -401,6 +513,374 @@ def test_a_rollback_returns_every_find_and_graph_answer_that_the_vault_gave_befo
     # A vault that returned to file mode migrates again, and the store keeps its history across both.
     assert migrate_apply(vault) == 0
     assert mode.store_mode_active(vault)
+    check_stored_links()
+
+
+def test_a_migration_strips_projected_relationship_text_before_indexing(vault):
+    source = (vault / ALPHA).read_bytes()
+    (vault / ALPHA).write_bytes(relationship_files.splice_block(
+        source, ["### Stored relationships", "luminous decorative trident"],
+    ))
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    with closing(connection.open_reader(connection.store_path(vault))) as store:
+        assert store.execute("SELECT body FROM store_pages WHERE path=?", (ALPHA,)).fetchone() == (source,)
+        assert b"luminous decorative trident" not in str(store.execute(
+            "SELECT * FROM pages WHERE path=?", (ALPHA,),
+        ).fetchone()).encode()
+
+
+def test_fresh_migration_refuses_a_marker_free_projection_with_a_portable_relationship(vault, capsys):
+    from test_vault_store_readers import EXTERNAL, restrict_external
+
+    from exomem import commands
+    from exomem.governance.principal import request_scope
+
+    source = b"# Alpha\n\n- [rule] Check the tide. ^tide\n"
+    target = b"# Beta\n\n- [rule] Light the lamp. ^lamp\n"
+    locator = f"{BETA}#lamp"
+    damaged = source + (
+        "\n### Stored relationships\n- Outgoing supports for tide: 1\n"
+        f"- tide · supports to {locator}\n"
+    ).encode()
+    path = vault / ALPHA
+    path.write_bytes(damaged)
+    (vault / BETA).write_bytes(target)
+    page_target = "Knowledge Base/Notes/Desk.md"
+    desk = vault / page_target
+    desk_body = b"# Desk\n\nA page-only target.\n"
+    desk.write_bytes(desk_body)
+    alpha = relationships.UnitIdentity("tide-id", ALPHA, "tide")
+    beta = relationships.UnitIdentity("lamp-id", BETA, "lamp")
+    edge = relationships.Relationship("edge-id", alpha.id, "supports", beta.id)
+    page_edge = relationships.Relationship("page-edge", alpha.id, "supports", target_page_path=page_target)
+    artifact = vault / relationship_files.path_for(ALPHA)
+    portable = b"".join(relationship_files.lines(
+        ALPHA, 1, (alpha,), (
+            relationships.BoundRelationship(edge, alpha, beta),
+            relationships.BoundRelationship(page_edge, alpha, None),
+        ),
+        canonical_sha256=hashlib.sha256(source).hexdigest(),
+    ))
+    artifact.write_bytes(portable)
+    build_indexes(vault)
+
+    assert migrate_apply(vault) == 1
+    refusal = capsys.readouterr().err
+    assert "RELATIONS_BLOCK_DAMAGED" in refusal
+    assert ALPHA in refusal and "restore the exact page" in refusal
+    assert not mode.store_mode_active(vault)
+    assert path.read_bytes() == damaged
+    assert artifact.read_bytes() == portable
+
+    authored = source + b"\n- Notes \xc2\xb7 refer to section two\n"
+    path.write_bytes(authored)
+    bare_incoming = desk_body + f"\n{ALPHA}#tide\n".encode()
+    desk.write_bytes(bare_incoming)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 1
+    refusal = capsys.readouterr().err
+    assert page_target in refusal and "Use inline code" in refusal
+    assert not mode.store_mode_active(vault)
+    assert desk.read_bytes() == bare_incoming
+    assert not (vault / relationship_files.path_for(page_target)).exists()
+
+    desk.write_bytes(desk_body)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    restrict_external(vault, 'paths: ["Notes/Beta.md"]')
+    with request_scope(EXTERNAL):
+        with pytest.raises(ValueError, match="NOT_FOUND"):
+            commands.op_read_memory(vault, path=BETA)
+        released = commands.op_read_memory(vault, path=ALPHA)
+    assert released["body"].encode() == authored
+    assert locator not in released["body"]
+
+
+def test_a_rollback_and_remigration_preserve_relationship_ids_and_an_unresolved_target(
+    vault, tmp_path, capsys, monkeypatch, coordinator_url,  # noqa: F811
+):
+    source = (vault / ALPHA).read_bytes() + f"\n- [rule] Check the tide. ^tide\n\n{BETA}#lamp\n".encode()
+    target = (vault / BETA).read_bytes() + b"\n- [rule] Light the lamp. ^lamp\n"
+    page_target = "Knowledge Base/Notes/Desk.md"
+    page_body = f"# Desk\n\nThe daily log goes here.\n\n{ALPHA}#tide\n".encode()
+    replaced_target = "Knowledge Base/Notes/Spare Desk.md"
+    old_id = "04e56772-21a9-44ff-b0df-0a51ed0e166b"
+    new_id = "e8f840b6-3cf8-44cf-ab95-12d05683a194"
+    replaced_body = f"---\nexomem_id: {new_id}\n---\n# Spare Desk\n\n{ALPHA}#tide\n".encode()
+    reference = "Reference/Manual.md"
+    reference_body = b"# Manual\n\n- [rule] Verify the reading. ^reading\n"
+    (vault / ALPHA).write_bytes(source)
+    (vault / BETA).write_bytes(target)
+    (vault / page_target).write_bytes(page_body)
+    (vault / replaced_target).write_bytes(replaced_body.replace(new_id.encode(), old_id.encode()))
+    (vault / reference).parent.mkdir()
+    (vault / reference).write_bytes(reference_body)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Connect two observations.",
+            relationship_change=relationships.Change(
+                actor="owner",
+                identities=(
+                    relationships.UnitIdentity("tide-id", ALPHA, "tide"),
+                    relationships.UnitIdentity("lamp-id", BETA, "lamp"),
+                    relationships.UnitIdentity("reference-id", reference, "reading"),
+                ),
+                added=(
+                    relationships.Relationship("link-id", "tide-id", "supports", "lamp-id"),
+                    relationships.Relationship(
+                        "orphan-page-link", "tide-id", "supports",
+                        target_page_path=replaced_target, target_page_ref=f"exomem://memory/{old_id}",
+                    ),
+                    relationships.Relationship("page-link", "tide-id", "supports", target_page_path=page_target),
+                    relationships.Relationship("reference-link", "tide-id", "supports", "reference-id"),
+                ),
+            ),
+        ))
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Replace the desk page with a different identity.",
+            puts=(write.PagePut(replaced_target, replaced_body),),
+        ))
+    if previous := os.environ.get("EXOMEM_TEST_PREVIOUS_SCHEMA_PYTHON"):
+        _previous_release_refuses_relationships(previous, vault, tmp_path)
+    export = tmp_path / "export-relations"
+    assert rollback_apply(vault, export) == 0, capsys.readouterr().err
+    assert (vault / ALPHA).read_bytes() == source
+    assert (vault / BETA).read_bytes() == target
+    assert (vault / page_target).read_bytes() == page_body
+    assert (vault / replaced_target).read_bytes() == replaced_body
+    assert (vault / reference).read_bytes() == reference_body
+    assert not (vault / relationship_files.path_for(reference)).exists()
+    assert json.loads((export / "reference-unit-ids.jsonl").read_text()) == {
+        "id": "reference-id", "parent_path": reference, "anchor": "reading", "parent_ref": None,
+    }
+    artifact = relationship_files.path_for(ALPHA)
+    with (vault / artifact).open("rb") as encoded:
+        recovered = relationship_files.parse(encoded)
+    assert {edge.id for edge in recovered.relationships} == {
+        "link-id", "orphan-page-link", "page-link", "reference-link",
+    }
+    assert recovered.canonical_sha256 == hashlib.sha256(source).hexdigest()
+    assert (export / "relationships" / artifact).read_bytes() == (vault / artifact).read_bytes()
+    page_artifact = relationship_files.path_for(page_target)
+    with (vault / page_artifact).open("rb") as encoded:
+        received_page = relationship_files.parse(encoded)
+    assert received_page.source == page_target
+    assert received_page.canonical_sha256 == hashlib.sha256(page_body).hexdigest()
+    assert received_page.units == () and received_page.relationships == ()
+    assert (export / "relationships" / page_artifact).read_bytes() == (vault / page_artifact).read_bytes()
+    with (vault / relationship_files.path_for(replaced_target)).open("rb") as encoded:
+        assert relationship_files.parse(encoded).canonical_sha256 == hashlib.sha256(replaced_body).hexdigest()
+    history = [json.loads(line) for line in (export / "relationship-history.jsonl").read_bytes().splitlines()]
+    assert [(row["relationship_id"], row["action"]) for row in history] == [
+        ("link-id", "add"), ("orphan-page-link", "add"), ("page-link", "add"), ("reference-link", "add"),
+    ]
+    fresh = tmp_path / "restored" / "vault"
+    shutil.copytree(vault, fresh, ignore=shutil.ignore_patterns("_Collections"))
+    (fresh / BETA).write_bytes(target.replace(b" ^lamp", b""))
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(fresh.parent / "state"))
+    for name, value in _lease_environment(fresh.parent, coordinator_url).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "restored-store-mode")
+    with pytest.MonkeyPatch.context() as shell:
+        shell.setenv(OPERATOR, OPERATOR_SECRET)
+        assert cli._collections_main(["migrate", "--vault", str(fresh), "--apply"]) == 0, capsys.readouterr().err
+    build_indexes(fresh)
+    restored_relations = fresh / artifact
+    valid = restored_relations.read_bytes()
+    unregistered = valid.replace(b'"supports"', b'"unregistered-example-relation"')
+    assert valid != unregistered
+    restored_relations.write_bytes(unregistered)
+    assert migrate_apply(fresh) == 1
+    refusal = capsys.readouterr().err
+    assert "INVALID_RELATIONS_FILE" in refusal
+    assert artifact in refusal and "unregistered-example-relation" in refusal
+    assert not mode.store_mode_active(fresh)
+    assert restored_relations.read_bytes() == unregistered
+    restored_relations.write_bytes(valid)
+    edited = page_body + b"\nCheck the notebook tomorrow.\n"
+    edited_page = fresh / page_target
+    edited_page.write_bytes(edited)
+    build_indexes(fresh)
+    assert migrate_apply(fresh) == 1
+    refusal = capsys.readouterr().err
+    assert "RELATIONS_BLOCK_DAMAGED" in refusal and page_target in refusal
+    assert "restore the exact page" in refusal and "reapply the edit" in refusal
+    assert "If no verified copy exists, use inline code" in refusal
+    assert not mode.store_mode_active(fresh)
+    assert edited_page.read_bytes() == edited
+    assert (fresh / ALPHA).read_bytes() == source
+    assert restored_relations.read_bytes() == valid
+    edited_page.write_bytes(page_body)
+    build_indexes(fresh)
+    orphan_path = "Knowledge Base/Notes/Absent Source.md"
+    orphan = relationships.UnitIdentity("orphan-id", orphan_path, "lost")
+    orphan_edge = relationships.Relationship("lost-link", orphan.id, "unknown-private-type", "lamp-id")
+    lamp = next(unit for unit in recovered.target_units if unit.id == "lamp-id")
+    orphan_file = fresh / relationship_files.path_for(orphan_path)
+    orphan_file.write_bytes(b"".join(relationship_files.lines(
+        orphan_path, recovered.revision, (orphan,),
+        (relationships.BoundRelationship(orphan_edge, orphan, lamp),),
+    )))
+    assert migrate_apply(fresh) == 0, capsys.readouterr().err
+    with connection.open_writer(connection.store_path(fresh), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(fresh, handle)
+        derivation.drain(fresh, writer)
+        assert not projector.Projector(fresh, run=lambda work: work(writer)).run_pass().deferred
+    projected = (fresh / page_target).read_bytes()
+    assert b"Incoming supports for page: 1" in projected
+    assert relationship_files.strip_block(projected) == page_body
+    assert (fresh / replaced_target).read_bytes() == replaced_body
+    with closing(connection.open_reader(connection.store_path(fresh))) as store:
+        assert store.execute(
+            "SELECT id,source_unit_id,target_unit_id FROM store_relationships ORDER BY id",
+        ).fetchall() == [
+            ("link-id", "tide-id", "lamp-id"),
+            ("lost-link", "orphan-id", "lamp-id"),
+            ("orphan-page-link", "tide-id", None),
+            ("page-link", "tide-id", None),
+            ("reference-link", "tide-id", "reference-id"),
+        ]
+        assert store.execute(
+            "SELECT parent_path,anchor FROM store_unit_ids WHERE id='lamp-id'",
+        ).fetchone() == (BETA, "lamp")
+    from exomem import audit
+
+    with library_scope():
+        report = audit.audit(fresh, categories=[audit.RELATIONSHIP_ORPHAN])
+    assert {(entry.path, entry.meta.get("anchor")) for entry in report.findings} == {
+        (BETA, "lamp"), (orphan_path, "lost"), (replaced_target, None),
+    }
+
+
+def _previous_release_refuses_relationships(previous, vault, tmp_path):
+    env = os.environ | {OPERATOR: OPERATOR_SECRET}
+    launch = subprocess.run(
+        [previous, "-I", "-c", "from pathlib import Path\nimport sys\n"
+         "from exomem import state_migration\n"
+         "root = Path(sys.argv[1])\n"
+         "assert sys.argv[2] in state_migration.unrecognized_compatibility_ids(root)\n"
+         "state_migration.require_vault_state_ready(root)", str(vault), schema.compatibility_ids()[-1]],
+        env=env, capture_output=True, text=True, timeout=30, check=False,
+    )
+    # This predecessor refuses an unknown optional format while validating the manifest.
+    assert launch.returncode and "StateMigrationManifestError" in launch.stderr, launch.stderr
+    refused = tmp_path / "older-rollback"
+    rollback = subprocess.run(
+        [previous, "-I", "-m", "exomem", "store-mode", "rollback", "--apply", "--export-to", str(refused),
+         "--why", "compatibility drill", "--vault", str(vault)],
+        env=env, capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert rollback.returncode and "STATE_MIGRATION_MANIFEST_INVALID" in rollback.stderr, rollback.stderr
+    assert not refused.exists() and mode.store_mode_active(vault)
+
+
+def test_rollback_rewrites_writable_alias_links_and_remigration_restores_identity(vault, tmp_path, capsys):
+    from exomem import audit, context_refs
+    from exomem.vault_store import alias_portability, unit_anchors
+
+    destination = "Knowledge Base/Notes/Compass.md"
+    protected = "Knowledge Base/Notes/Guide.md"
+    captured = "Knowledge Base/Sources/Log.md"
+    authored = b"# Receipt\n\n![[Beta#^old|route rule]]\n"
+    writable = authored + b"\n[[Compass#^previous|older name]]\n"
+    (vault / ALPHA).write_bytes(writable)
+    (vault / captured).parent.mkdir(parents=True, exist_ok=True)
+    (vault / captured).write_bytes(authored)
+    (vault / protected).write_bytes(authored)
+    (vault / BETA).write_bytes(b"# Beta\n\n- [rule] Keep the compass dry. ^old\n")
+    (vault / destination).write_bytes(b"# Compass\n\nTools and supplies.\n")
+    (vault / "Knowledge Base/_access.yaml").write_text("readonly:\n  - Notes/Guide.md\n")
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    old = relationships.UnitIdentity("portable-compass", BETA, "old")
+    current = relationships.UnitIdentity(old.id, destination, "current")
+    reference = context_refs.vault_ref(BETA) + "#old"
+    previous_name = context_refs.vault_ref(destination) + "#previous"
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Give the compass rule an identity.",
+            relationship_change=relationships.Change(actor="owner", identities=(old,)),
+        ))
+        revisions = dict(writer.connection.execute("SELECT path, revision FROM store_pages"))
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Move the compass rule.", puts=(
+                write.PagePut(BETA, b"# Beta\n\nNavigation.\n"),
+                write.PagePut(destination, b"# Compass\n\n- [rule] Keep the compass dry. ^current\n"),
+            ), expect={path: write.Expect(revision=revisions[path]) for path in (BETA, destination)},
+            anchor_landings=(
+                unit_anchors.AnchorLanding(reference, current, require_projected=False, previous=old),
+                unit_anchors.AnchorLanding(previous_name, current, require_projected=False),
+            ),
+        ))
+        write.commit(writer, write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR, "Import the reused block name.",
+            puts=(write.PagePut(BETA, b"# Beta\n\n- [rule] Check before loading. ^old\n"),),
+        ))
+    assert rollback_apply(vault, tmp_path / "refused-aliases") == 1
+    assert "VAULT_STORE_ALIASED_REFERRERS" in capsys.readouterr().err
+    assert mode.store_mode_active(vault) and (vault / ALPHA).read_bytes() == writable
+
+    exported = tmp_path / "alias-export"
+    assert rollback_apply(vault, exported, "--export-aliased") == 0, capsys.readouterr().err
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["aliased_pages_rewritten"] == 1
+    assert receipt["export"]["unrewritten_unit_aliases"] == 2
+    assert b"Compass#^current|route rule" in (vault / ALPHA).read_bytes()
+    assert b"Compass#^current|older name" in (vault / ALPHA).read_bytes()
+    assert (vault / protected).read_bytes() == authored
+    assert (vault / captured).read_bytes() == authored
+    records = (exported / alias_portability.UNREWRITTEN_NAME).read_text().splitlines()
+    assert {json.loads(line)["path"] for line in records} == {protected, captured}
+    aliases = exported / alias_portability.EXPORT_NAME
+    assert store_mode(vault, "migrate", "--apply", "--why", "Restore the exported aliases.",
+                      "--aliases-from", str(aliases)) == 0, capsys.readouterr().err
+    assert unit_anchors.lookup(vault, reference) == current
+    assert epistemic_graph.EpistemicGraphIndex(vault).unit_links(protected).links[0][1].target_path == destination
+    [review] = audit._unit_referrer_findings(vault, owner=True)
+    assert set(review.paths) == {protected, captured}
+    assert review.meta["referrer_kind"] == "alias-conflict"
+
+
+def test_rollback_rewrites_a_plain_alias_link_when_the_matching_embed_needs_repair(vault, tmp_path, capsys):
+    from exomem import context_refs
+    from exomem.vault_store import alias_portability, unit_anchors
+
+    destination = "Knowledge Base/Notes/Compass.md"
+    authored = b"# Alpha\n\nSee [[Beta#^old]].\n\n![[Beta#^old]]\n"
+    (vault / ALPHA).write_bytes(authored)
+    (vault / BETA).write_bytes(b"# Beta\n\n- [rule] Keep the compass dry. ^old\n")
+    (vault / destination).write_bytes(b"# Compass\n\nTools and supplies.\n")
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    capsys.readouterr()
+    identity = relationships.UnitIdentity("portable-compass", destination, "compass-rule")
+    reference = context_refs.vault_ref(BETA) + "#old"
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault, handle)
+        revisions = dict(writer.connection.execute("SELECT path, revision FROM store_pages"))
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Move the compass rule to its own page.", puts=(
+                write.PagePut(BETA, b"# Beta\n\nNavigation.\n"),
+                write.PagePut(destination, b"# Compass\n\n## Claim\n- id: compass-rule\n- category: rule\n\n"
+                              b"Keep the compass dry. ^dry\n\nStore it with navigation tools. ^tools\n"),
+            ), expect={path: write.Expect(revision=revisions[path]) for path in (BETA, destination)},
+            anchor_landings=(unit_anchors.AnchorLanding(reference, identity, require_projected=False),),
+        ))
+
+    exported = tmp_path / "alias-export"
+    assert rollback_apply(vault, exported, "--export-aliased") == 0, capsys.readouterr().err
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["aliased_pages_rewritten"] == 1
+    assert (vault / ALPHA).read_bytes() == authored.replace(
+        b"See [[Beta#^old]]", b"See [[Knowledge Base/Notes/Compass#^compass-rule]]",
+    )
+    [remaining] = (exported / alias_portability.UNREWRITTEN_NAME).read_text().splitlines()
+    assert json.loads(remaining) == {"path": ALPHA, "target": "Beta#^old", "reason": "no writable block name"}
 
 
 def test_a_rollback_export_names_the_page_that_a_moved_page_came_from(vault, tmp_path):
@@ -444,6 +924,406 @@ def test_a_person_edit_made_after_the_migration_blocks_the_rollback_until_it_is_
     assert not mode.store_mode_active(vault)
 
 
+def test_rollback_exports_an_unrecorded_relations_file_and_refuses_a_later_save(
+    vault, capsys, tmp_path, monkeypatch,
+):
+    from exomem.vault_store import projection
+
+    assert migrate_apply(vault) == 0
+    queue_change(vault, relationship_change=relationships.Change(
+        actor="owner",
+        identities=(relationships.UnitIdentity("canonical-id", ALPHA, "tide"),),
+        added=(relationships.Relationship("canonical-edge", "canonical-id", "supports", target_page_path=BETA),),
+    ))
+    queue_change(vault, deletes=(write.PageDelete(ALPHA),))
+    artifact = relationship_files.path_for(ALPHA)
+    file = vault / artifact
+    outside = b"".join(relationship_files.lines(
+        ALPHA, 1, (relationships.UnitIdentity("outside-id", ALPHA, "tide"),), (),
+    ))
+    file.write_bytes(outside)
+    with closing(connection.open_reader(connection.store_path(vault))) as reader:
+        assert reader.execute("SELECT 1 FROM store_manifest WHERE path = ?", (artifact,)).fetchone() is None
+    capsys.readouterr()
+    assert store_mode(vault, "rollback", "--dry-run", operator=False) == 0
+    assert printed(capsys)["needs_export_held"]
+    assert file.read_bytes() == outside
+
+    refused = tmp_path / "refused"
+    assert rollback_apply(vault, refused) == 1
+    assert "VAULT_STORE_HELD_ITEMS" in capsys.readouterr().err
+    assert mode.store_mode_active(vault) and not refused.exists()
+    assert file.read_bytes() == outside
+
+    racing = tmp_path / "racing"
+    later = outside.replace(b"outside-id", b"later-id")
+    original_write = projection.write_file
+
+    def save_after_the_export(target_root, rel, body, *, durable):
+        result = original_write(target_root, rel, body, durable=durable)
+        if target_root == racing / "relationships" and rel == artifact:
+            summary = json.loads((racing / "export.json").read_bytes())
+            assert artifact in summary["held_edits"]
+            file.write_bytes(later)
+        return result
+
+    with monkeypatch.context() as editor:
+        editor.setattr(projection, "write_file", save_after_the_export)
+        assert rollback_apply(vault, racing, "--export-held") == 1
+    assert "VAULT_STORE_RELATIONS_CHANGED" in capsys.readouterr().err
+    assert mode.store_mode_active(vault)
+    assert file.read_bytes() == later
+    assert (racing / "held" / artifact).read_bytes() == outside
+
+    accepted = tmp_path / "accepted"
+    assert rollback_apply(vault, accepted, "--export-held") == 0, capsys.readouterr().err
+    assert (accepted / "held" / artifact).read_bytes() == later
+    custody_path = json.loads((accepted / "export.json").read_bytes())["relations_custody"][artifact]
+    assert (vault / custody_path).read_bytes() == later
+    with file.open("rb") as encoded:
+        restored = relationship_files.parse(encoded)
+    assert [unit.id for unit in restored.units] == ["canonical-id"]
+    assert [edge.id for edge in restored.relationships] == ["canonical-edge"]
+    assert not mode.store_mode_active(vault)
+
+
+@pytest.mark.parametrize("observe", [False, True], ids=["disk-only", "importer-held"])
+def test_rollback_exports_unadmitted_relations_without_restoring_them(
+    vault, capsys, tmp_path, monkeypatch, coordinator_url, observe,  # noqa: F811
+):
+    from exomem.vault_store import importer
+
+    source_path = ALPHA
+    if not observe:
+        folders = [f"depth-{level}-{'x' * 38}" for level in range(6)]
+        source_path = "/".join(("Knowledge Base", *folders, "Deep.md"))
+        page = vault / source_path
+        page.parent.mkdir(parents=True)
+        page.write_bytes(b"# Deep\n\n- [rule] Check the tide. ^tide\n")
+        build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    artifact = relationship_files.path_for(source_path)
+    source = relationships.UnitIdentity("outside-id", source_path, "tide")
+    edge = relationships.Relationship("outside-edge", source.id, "supports", target_page_path=BETA)
+    outside = b"".join(relationship_files.lines(
+        source_path, 1, (source,), (relationships.BoundRelationship(edge, source, None),),
+    ))
+    file = vault / artifact
+    file.write_bytes(outside)
+    if observe:
+        with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+            writer = CollectionWriter(vault, handle)
+            report = importer.Importer(vault, run=lambda work: work(writer)).import_paths([artifact])
+        assert report.held == [artifact]
+    on_disk = outside.replace(b"outside-edge", b"later-edge") if observe else outside
+    file.write_bytes(on_disk)
+    capsys.readouterr()
+    assert store_mode(vault, "rollback", "--dry-run", operator=False) == 0
+    dry_run = printed(capsys)
+    assert dry_run["needs_export_held"] and artifact in dry_run["edited_on_disk"]["first"]
+
+    refused = tmp_path / "refused"
+    assert rollback_apply(vault, refused) == 1
+    assert "VAULT_STORE_HELD_ITEMS" in capsys.readouterr().err
+    assert mode.store_mode_active(vault) and not refused.exists()
+    assert file.read_bytes() == on_disk
+
+    if observe and os.name == "posix":
+        from exomem import _held_fs_posix
+
+        racing = tmp_path / "racing"
+        latest = outside.replace(b"outside-edge", b"racing-edge")
+        rename = _held_fs_posix._rename_noreplace
+
+        def save_during_custody(old, new, *, src_dir_fd, dst_dir_fd):
+            if old == file.name and new.endswith(".held"):
+                edited = file.with_name("editor-save")
+                edited.write_bytes(latest)
+                os.replace(edited, file)
+            return rename(old, new, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+        with monkeypatch.context() as editor:
+            editor.setattr(_held_fs_posix, "_rename_noreplace", save_during_custody)
+            assert rollback_apply(vault, racing, "--export-held") == 1
+        (journal,) = (racing / "relation-projections").glob("*.json")
+        custody_path = json.loads(journal.read_bytes())["custody"]
+        error = capsys.readouterr().err
+        assert "VAULT_STORE_RELATIONS_CHANGED" in error and custody_path in error
+        assert mode.store_mode_active(vault)
+        assert (racing / "held" / artifact).read_bytes() == outside
+        assert (racing / "on-disk" / artifact).read_bytes() == on_disk
+        assert (vault / custody_path).read_bytes() == latest
+        file.write_bytes(on_disk)
+
+    exported = tmp_path / "export"
+    assert rollback_apply(vault, exported, "--export-held") == 0, capsys.readouterr().err
+    assert (exported / "held" / artifact).read_bytes() == outside
+    if observe:
+        assert (exported / "on-disk" / artifact).read_bytes() == on_disk
+    custody_path = json.loads((exported / "export.json").read_bytes())["relations_custody"][artifact]
+    assert (vault / custody_path).read_bytes() == on_disk
+    assert (vault / custody_path).parent == file.parent
+    assert not file.exists()
+
+    fresh = tmp_path / "restored" / "vault"
+    shutil.copytree(vault, fresh, ignore=shutil.ignore_patterns("_Collections"))
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(fresh.parent / "state"))
+    for name, value in _lease_environment(fresh.parent, coordinator_url).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "restored-store-mode")
+    with pytest.MonkeyPatch.context() as shell:
+        shell.setenv(OPERATOR, OPERATOR_SECRET)
+        assert cli._collections_main(["migrate", "--vault", str(fresh), "--apply"]) == 0, capsys.readouterr().err
+    build_indexes(fresh)
+    assert migrate_apply(fresh) == 0, capsys.readouterr().err
+    with closing(connection.open_reader(connection.store_path(fresh))) as reader:
+        assert table_rows(reader, "store_unit_ids") == []
+        assert table_rows(reader, "store_relationships") == []
+        assert reader.execute("SELECT 1 FROM store_manifest WHERE path = ?", (custody_path,)).fetchone() is None
+
+
+@pytest.mark.parametrize("fault", ["interrupted-install", pytest.param(
+    "late-save", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX rename syscall race"),
+)])
+def test_rollback_drains_queued_relationships_with_recoverable_custody(vault, capsys, tmp_path, monkeypatch, fault):
+    source = (vault / ALPHA).read_bytes() + b"\n- [rule] Check the tide. ^tide\n"
+    (vault / ALPHA).write_bytes(source)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    queue_change(vault, relationship_change=relationships.Change(
+        actor="owner",
+        identities=(relationships.UnitIdentity("canonical-id", ALPHA, "tide"),),
+        added=(relationships.Relationship("canonical-edge", "canonical-id", "supports", target_page_path=BETA),),
+    ))
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault, handle)
+        assert not projector.Projector(vault, run=lambda work: work(writer)).run_pass().deferred
+    artifact = relationship_files.path_for(ALPHA)
+    file = vault / artifact
+    old = file.read_bytes()
+    new_body = source + b"\nCollect another reading.\n"
+    queue_writes(vault, (ALPHA, new_body))
+    capsys.readouterr()
+
+    interrupted = tmp_path / "interrupted"
+    late = old.replace(b"canonical-edge", b"late-edge")
+    with monkeypatch.context() as injection:
+        if fault == "interrupted-install":
+            rename = projector._rename
+
+            def block_install(filesystem, old_path, new_path, expected, check):
+                if old_path.endswith(".stage.held") and new_path == artifact:
+                    raise projector.Deferred("the staged rename was interrupted")
+                return rename(filesystem, old_path, new_path, expected, check)
+
+            injection.setattr(projector, "_rename", block_install)
+        else:
+            from exomem import _held_fs_posix
+
+            rename_noreplace = _held_fs_posix._rename_noreplace
+
+            def save_at_capture(old_name, new_name, *, src_dir_fd, dst_dir_fd):
+                if old_name == file.name and new_name.endswith(".prior.held"):
+                    edited = file.with_name("editor-save")
+                    edited.write_bytes(late)
+                    os.replace(edited, file)
+                return rename_noreplace(old_name, new_name, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+            injection.setattr(_held_fs_posix, "_rename_noreplace", save_at_capture)
+        assert rollback_apply(vault, interrupted) == 1
+
+    (journal,) = (interrupted / "relation-projections").glob("*.json")
+    receipt = json.loads(journal.read_bytes())
+    assert receipt["path"] == artifact
+    prior = vault / receipt["custody"]
+    staged = vault / receipt["stage"]
+    error = capsys.readouterr().err
+    assert "VAULT_STORE_RELATIONS_CHANGED" in error and receipt["custody"] in error
+    assert mode.store_mode_active(vault) and not file.exists()
+    staged_bytes = staged.read_bytes()
+    assert hashlib.sha256(staged_bytes).hexdigest() == receipt["intended_sha256"]
+    assert prior.read_bytes() == (old if fault == "interrupted-install" else late)
+
+    complete = tmp_path / "complete"
+    if fault == "late-save":
+        assert rollback_apply(vault, complete) == 1
+        assert "VAULT_STORE_HELD_ITEMS" in capsys.readouterr().err
+        assert mode.store_mode_active(vault) and prior.read_bytes() == late and not file.exists()
+    else:
+        assert rollback_apply(vault, complete) == 0, capsys.readouterr().err
+        assert not mode.store_mode_active(vault)
+        assert prior.read_bytes() == old and not staged.exists()
+        assert (complete / "relation-projections" / journal.name).read_bytes() == journal.read_bytes()
+        assert (vault / ALPHA).read_bytes() == new_body
+        final_export = json.loads((complete / "export.json").read_bytes())
+        assert (vault / final_export["relations_custody"][artifact]).read_bytes() == staged_bytes
+        with file.open("rb") as encoded:
+            recovered = relationship_files.parse(encoded)
+        assert recovered.canonical_sha256 == hashlib.sha256(new_body).hexdigest()
+        assert [edge.id for edge in recovered.relationships] == ["canonical-edge"]
+
+
+@pytest.mark.parametrize("recreated", [False, True], ids=["clean-resume", "editor-recreated"])
+def test_rollback_retries_an_interrupted_final_export(vault, capsys, tmp_path, monkeypatch, recreated):
+    assert migrate_apply(vault) == 0
+    queue_change(vault, relationship_change=relationships.Change(
+        actor="owner",
+        identities=(relationships.UnitIdentity("canonical-id", ALPHA, "tide"),),
+        added=(relationships.Relationship("canonical-edge", "canonical-id", "supports", target_page_path=BETA),),
+    ))
+    queue_writes(vault, (GAMMA, b"# Gamma\n\nAn unrelated note.\n"))
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault, handle)
+        assert not projector.Projector(vault, run=lambda work: work(writer)).run_pass().deferred
+        assert table_rows(handle.connection, "store_projection_queue") == []
+        assert table_rows(handle.connection, "store_held") == []
+
+    alpha = relationship_files.path_for(ALPHA)
+    beta = relationship_files.path_for(BETA)
+    first = (vault / alpha).read_bytes()
+    previous = (vault / beta).read_bytes()
+    outside = previous.replace(b'"revision":', b'"revision": ')
+    assert outside != previous
+    capsys.readouterr()
+    interrupted = tmp_path / "interrupted-final"
+    rename = projector._rename
+
+    def interrupt_second_install(filesystem, old, new, expected, check):
+        if old.endswith(".stage.held") and new == beta:
+            if recreated:
+                (vault / beta).write_bytes(outside)
+            else:
+                raise projector.Deferred("the final replacement was interrupted")
+        return rename(filesystem, old, new, expected, check)
+
+    with monkeypatch.context() as injection:
+        injection.setattr(projector, "_rename", interrupt_second_install)
+        assert rollback_apply(vault, interrupted) == 1
+    entries = [json.loads(entry.read_bytes()) for entry in (interrupted / "relation-projections").glob("*.json")]
+    receipts = {receipt["path"]: receipt for receipt in entries}
+    assert set(receipts) == {alpha, beta} and all(receipt["phase"] == "export" for receipt in entries)
+    prior = vault / receipts[beta]["custody"]
+    staged = vault / receipts[beta]["stage"]
+    intended_beta = staged.read_bytes()
+    error = capsys.readouterr().err
+    assert "VAULT_STORE_RELATIONS_CHANGED" in error and receipts[beta]["custody"] in error
+    assert mode.store_mode_active(vault)
+    assert prior.read_bytes() == previous
+    assert (vault / receipts[alpha]["custody"]).read_bytes() == first
+
+    assert store_mode(vault, "rollback", "--dry-run", operator=False) == 0
+    assert printed(capsys)["needs_export_held"] is recreated
+    complete = tmp_path / "complete-final"
+    first_installed = (vault / alpha).read_bytes()
+    assert first_installed != first
+    if recreated:
+        assert rollback_apply(vault, tmp_path / "needs-consent") == 1
+        assert "VAULT_STORE_HELD_ITEMS" in capsys.readouterr().err
+        assert mode.store_mode_active(vault) and (vault / beta).read_bytes() == outside
+        assert rollback_apply(vault, complete, "--export-held") == 0, capsys.readouterr().err
+        newer = json.loads((complete / "export.json").read_bytes())["relations_custody"][beta]
+        assert (vault / newer).read_bytes() == outside
+        assert (complete / "held" / beta).read_bytes() == outside
+    else:
+        assert not (vault / beta).exists()
+        assert rollback_apply(vault, complete) == 0, capsys.readouterr().err
+    assert not mode.store_mode_active(vault)
+    assert (vault / alpha).read_bytes() == first_installed
+    assert (vault / beta).read_bytes() == intended_beta
+    assert prior.read_bytes() == previous and not staged.exists()
+
+
+def test_rollback_retries_after_installing_a_canonical_orphan_sidecar(vault, capsys, tmp_path, monkeypatch):
+    from exomem.vault_store import projection
+
+    assert migrate_apply(vault) == 0
+    queue_change(vault, relationship_change=relationships.Change(
+        actor="owner",
+        identities=(relationships.UnitIdentity("canonical-id", ALPHA, "tide"),),
+        added=(relationships.Relationship("canonical-edge", "canonical-id", "supports", target_page_path=BETA),),
+    ))
+    queue_change(vault, deletes=(write.PageDelete(ALPHA),))
+    alpha = relationship_files.path_for(ALPHA)
+    beta = relationship_files.path_for(BETA)
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault, handle)
+        assert not projector.Projector(vault, run=lambda work: work(writer)).run_pass().deferred
+        assert table_rows(handle.connection, "store_projection_queue") == []
+        assert table_rows(handle.connection, "store_held") == []
+        assert not (vault / ALPHA).exists() and not (vault / alpha).exists()
+        assert handle.connection.execute("SELECT 1 FROM store_manifest WHERE path = ?", (alpha,)).fetchone() is None
+
+    interrupted = tmp_path / "interrupted-orphan"
+    write_file = projection.write_file
+
+    def interrupt_later_sidecar(root, rel, body, *, durable):
+        if root == interrupted / "relationships" and rel == beta:
+            assert (vault / alpha).read_bytes() == (interrupted / "relationships" / alpha).read_bytes()
+            raise OSError("the next sidecar was interrupted")
+        return write_file(root, rel, body, durable=durable)
+
+    with monkeypatch.context() as injection:
+        injection.setattr(projection, "write_file", interrupt_later_sidecar)
+        assert rollback_apply(vault, interrupted) == 1
+    assert mode.store_mode_active(vault)
+    installed = (vault / alpha).read_bytes()
+
+    assert store_mode(vault, "rollback", "--dry-run", operator=False) == 0
+    assert printed(capsys)["needs_export_held"] is False
+    complete = tmp_path / "complete-orphan"
+    assert rollback_apply(vault, complete) == 0, capsys.readouterr().err
+    assert not mode.store_mode_active(vault)
+    assert (vault / alpha).read_bytes() == installed == (complete / "relationships" / alpha).read_bytes()
+
+
+def test_rollback_refuses_a_sidecar_recreated_while_finishing_export(vault, capsys, tmp_path, monkeypatch):
+    assert migrate_apply(vault) == 0
+    queue_change(vault, relationship_change=relationships.Change(
+        actor="owner",
+        identities=(relationships.UnitIdentity("canonical-id", ALPHA, "tide"),),
+        added=(relationships.Relationship("canonical-edge", "canonical-id", "supports", target_page_path=BETA),),
+    ))
+    queue_writes(vault, (GAMMA, b"# Gamma\n\n- [rule] Make a record. ^reading\n"))
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault, handle)
+        assert not projector.Projector(vault, run=lambda work: work(writer)).run_pass().deferred
+
+    unexpected = relationship_files.path_for(GAMMA)
+    file = vault / unexpected
+    source = relationships.UnitIdentity("outside-id", GAMMA, "reading")
+    edge = relationships.Relationship("outside-edge", source.id, "supports", target_page_path=BETA)
+    outside = b"".join(relationship_files.lines(
+        GAMMA, 1, (source,), (relationships.BoundRelationship(edge, source, None),),
+    ))
+    file.write_bytes(outside)
+    late = outside.replace(b"outside-edge", b"later-edge")
+    capsys.readouterr()
+
+    export = tmp_path / "race-final-census"
+    summary = export / "export.json"
+    stream_sha256 = projector._stream_sha256
+    recreated = False
+
+    def recreate_during_final_hash(handle):
+        nonlocal recreated
+        if not recreated and summary.exists() and unexpected in json.loads(summary.read_bytes())["relations_custody"]:
+            assert not file.exists()
+            file.write_bytes(late)
+            recreated = True
+        return stream_sha256(handle)
+
+    with monkeypatch.context() as editor:
+        editor.setattr(projector, "_stream_sha256", recreate_during_final_hash)
+        assert rollback_apply(vault, export, "--export-held") == 1
+    assert recreated
+    error = capsys.readouterr().err
+    assert "VAULT_STORE_RELATIONS_CHANGED" in error and unexpected in error
+    assert mode.store_mode_active(vault) and file.read_bytes() == late
+    assert (export / "held" / unexpected).read_bytes() == outside
+    caught = json.loads((export / "export.json").read_bytes())["relations_custody"][unexpected]
+    assert (vault / caught).read_bytes() == outside
+
+
 GAMMA = "Knowledge Base/Notes/Gamma.md"
 
 
@@ -474,7 +1354,7 @@ def test_a_rollback_projects_what_is_queued_and_its_dry_run_changes_nothing(
     vault, capsys, tmp_path
 ):
     """A rollback that refuses while projections are queued, which no offline step drains, or a
-    dry run that calls Exomem's own earlier bytes a person's edit, or that writes a file."""
+    dry run that calls Evermatter's own earlier bytes a person's edit, or that writes a file."""
     assert migrate_apply(vault) == 0
     alpha, gamma = b"# Alpha\n\nThe store's newer Alpha.\n", b"# Gamma\n\nA new page.\n"
     queue_writes(vault, (ALPHA, alpha), (GAMMA, gamma))
@@ -784,3 +1664,172 @@ def test_a_migration_and_a_rollback_each_remove_the_staging_directory_that_a_kil
         (leftover / "staged.sqlite").write_bytes(b"half a database")
         assert command() == 0
         assert not leftover.exists()
+
+
+def _leave_graph_repair_queued(root):
+    """A cold-started service that saved a page and stopped before its startup proof cleared.
+
+    The service queues the page's graph repair instead of publishing it, so the sidecar stays behind
+    the files with the work owed. The service's gate dies with its process; the offline owner holds none.
+    """
+    epistemic_graph.require_startup_source_proof(root)
+    page = (
+        "---\ntitle: Gamma\ntype: note\nexomem_id: 01JGAMMA00000000000000000A\n---\n# Gamma\n\n"
+        "A new page that links [[Alpha]].\n"
+    )
+    pages.batch_atomic_write([pages.PlannedWrite(root / GAMMA, page)], vault_root=root)
+    epistemic_graph._admit_startup_source(root)  # the registry has no public release
+    assert deferred_index.graph_queue_pending(root), "the save must leave graph repair queued"
+    # `migrate` runs in a fresh process: no live recall projection and no resolver cache from the
+    # rebuild that built this fixture. Drop them, or the catch-up borrows this process's warm state.
+    freshness.invalidate(root)
+    find.evict_resolver_caches(root)
+
+
+def test_a_migration_catches_up_graph_work_that_a_stopped_service_left_queued(vault, capsys):
+    """A migration that refuses on parity because the service stopped before it published a saved page's graph rows."""
+    _leave_graph_repair_queued(vault)
+    queued = deferred_index.graph_queue_age(vault)[0]
+    capsys.readouterr()
+
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+
+    applied = printed(capsys)
+    assert applied["status"] == "migrated"
+    assert applied["graph_catch_up"]["receipts"] == queued
+    assert applied["graph_catch_up"]["left"] == 0
+    assert not deferred_index.graph_queue_pending(vault)
+    with closing(connection.open_reader(connection.store_path(vault))) as store:
+        assert store.execute(
+            "SELECT count(*) FROM graph_nodes WHERE node_key = ?", (f"file:{GAMMA}",)
+        ).fetchone() == (1,)
+
+
+def test_a_migration_dry_run_reports_queued_graph_work_and_leaves_it_queued(vault, capsys):
+    """A dry run that stays silent about work that the apply will catch up, or that drains it itself."""
+    _leave_graph_repair_queued(vault)
+    queued = deferred_index.graph_queue_age(vault)[0]
+    capsys.readouterr()
+
+    assert store_mode(vault, "migrate", "--dry-run", operator=False) == 0
+
+    report = printed(capsys)
+    assert report["status"] == "dry-run"
+    assert report["queued_graph_work"]["receipts"] == queued
+    assert report["queued_graph_work"]["oldest_age_seconds"] >= 0
+    assert "drains this queue" in report["queued_graph_work"]["apply"]
+    assert deferred_index.graph_queue_age(vault)[0] == queued
+
+
+@pytest.mark.parametrize(
+    "drain", ["clears nothing", "raises", "outlasts the ceiling", "cannot start"]
+)
+def test_queued_graph_work_that_cannot_drain_still_migrates_and_says_where_it_stopped(
+    vault, capsys, monkeypatch, drain
+):
+    """A migration that refuses, or reports a traceback, when its graph catch-up cannot converge."""
+    _leave_graph_repair_queued(vault)
+    if drain == "clears nothing":
+        monkeypatch.setattr(index_sync, "drain_graph_work", lambda *args, **keywords: 0)
+    elif drain == "raises":
+
+        def failing(*args, **keywords):
+            raise RuntimeError("the graph sidecar is busy")
+
+        monkeypatch.setattr(index_sync, "drain_graph_work", failing)
+    elif drain == "cannot start":
+
+        def no_projection(*args, **keywords):
+            raise RuntimeError("the recall projection cannot be published")
+
+        monkeypatch.setattr(
+            epistemic_graph.EpistemicGraphIndex, "publish_recall_projection", no_projection
+        )
+    else:
+        monkeypatch.setattr(migrate, "CATCH_UP_SECONDS", 0)
+    capsys.readouterr()
+
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+
+    applied = printed(capsys)
+    assert applied["status"] == "migrated"
+    assert applied["graph_catch_up"]["left"] > 0
+    assert applied["graph_catch_up"]["stopped"] != "the queue drained"
+    assert mode.store_mode_active(vault)
+
+
+def test_a_store_migrated_before_the_change_journal_gets_it_at_its_next_derivation(vault, tmp_path):
+    """A store that an older build migrated has no change journal, and until it has one every recall after
+    a write reads the whole catalogue again. Its next derivation must create the journal with no owner pass,
+    journal that derivation's own page, and record the journal so that a rollback leaves none of it behind.
+    """
+    journal = "SELECT name FROM sqlite_master WHERE name LIKE 'catalogue\\_change%' ESCAPE '\\'"
+    assert migrate_apply(vault) == 0
+    path = connection.store_path(vault)
+    with connection.open_writer(path, lease_check=lambda: True) as handle:
+        with handle.transaction() as tx:
+            # What an older build left: no journal objects, and none in the rollback record.
+            names = {name: kind for name, kind in tx.execute(
+                "SELECT name, type FROM sqlite_master WHERE name LIKE 'catalogue\\_change%' ESCAPE '\\'"
+            )}
+            for name in [name for name, kind in names.items() if kind == "trigger"] + [
+                name for name, kind in names.items() if kind == "table"
+            ]:
+                tx.execute(f"DROP {names[name].upper()} {name}")
+            tx.execute("DELETE FROM store_mode_objects WHERE name LIKE 'catalogue\\_change%' ESCAPE '\\'")
+        assert len(names) > 2, "the migrated store must have held the journal for this check to mean anything"
+        assert mode.status(vault)["owner_schema"] == "current"
+
+        writer = CollectionWriter(vault, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "test", puts=(write.PagePut(ALPHA, b"# Alpha\n\nThe tide gauge reads high.\n"),),
+        ))
+        derivation.drain(vault.resolve(), writer)
+
+    assert mode.status(vault)["owner_schema"] == "current"
+    with closing(connection.open_reader(path)) as reader:
+        assert {name for (name,) in reader.execute(journal)} == set(names)
+        assert lexstore.change_journal_complete(reader)
+        assert (ALPHA,) in reader.execute("SELECT DISTINCT path FROM catalogue_changes").fetchall()
+        recorded = {name for (name,) in reader.execute(
+            "SELECT name FROM store_mode_objects WHERE name LIKE 'catalogue\\_change%' ESCAPE '\\'"
+        )}
+    assert recorded == set(names)
+
+    assert rollback_apply(vault, tmp_path / "export") == 0
+    with closing(connection.open_reader(path)) as reader:
+        assert reader.execute(journal).fetchall() == []
+
+
+def test_a_change_journal_that_cannot_be_created_leaves_the_derivation_going(vault, monkeypatch):
+    """A missing journal only makes recall read every row, but a drain that failed with it would leave every
+    later write underived. A creation that fails partway leaves no journal object and the page derived.
+    """
+    journal = "SELECT name FROM sqlite_master WHERE name LIKE 'catalogue\\_change%' ESCAPE '\\'"
+    assert migrate_apply(vault) == 0
+    path = connection.store_path(vault)
+    with connection.open_writer(path, lease_check=lambda: True) as handle:
+        with handle.transaction() as tx:
+            names = dict(tx.execute(journal.replace("SELECT name", "SELECT name, type")))
+            for name in [name for name, kind in names.items() if kind == "trigger"] + [
+                name for name, kind in names.items() if kind == "table"
+            ]:
+                tx.execute(f"DROP {names[name].upper()} {name}")
+            tx.execute("DELETE FROM store_mode_objects WHERE name LIKE 'catalogue\\_change%' ESCAPE '\\'")
+
+        def fails_partway(conn):
+            conn.execute(f"CREATE TABLE {lexstore.CHANGE_JOURNAL}(seq INTEGER PRIMARY KEY, path TEXT, stamp BLOB)")
+            raise sqlite3.OperationalError("database or disk is full")
+
+        monkeypatch.setattr(lexstore, "create_change_journal", fails_partway)
+        writer = CollectionWriter(vault, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "test", puts=(write.PagePut(ALPHA, b"# Alpha\n\nThe tide gauge reads high.\n"),),
+        ))
+        derivation.drain(vault.resolve(), writer)
+
+    assert mode.status(vault)["owner_schema"] == "current"
+    with closing(connection.open_reader(path)) as reader:
+        assert reader.execute(journal).fetchall() == []
+        # The drain derived the page: a failed batch would leave its intent queued for a retry.
+        assert reader.execute("SELECT count(*) FROM store_derivation_queue WHERE path = ?", (ALPHA,)).fetchone() == (0,)

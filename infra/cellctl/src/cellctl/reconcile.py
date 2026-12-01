@@ -47,6 +47,7 @@ from .decide import (
     claim_missing,
     decide,
     hourly_backup_due,
+    media_usage_updates,
     nightly_backup_due,
     planned_move_volume,
     relocation_volume,
@@ -91,12 +92,14 @@ from .manifests import (
     JOB_EGRESS_POLICY,
     RENDER_VERSION,
     RETENTION_ARGS,
+    SNAPSHOT_ID_RE,
     SNAPSHOT_NAME,
     STORAGE_CLASS,
     UPGRADE_WINDOW_ANNOTATION,
     UPGRADE_WINDOW_AT_ANNOTATION,
     CellManifestSpec,
     ResourceSettings,
+    backup_store,
     check_artifact_broker_url,
     check_grant_public_key,
     check_media_slot_url,
@@ -116,8 +119,10 @@ from .manifests import (
     render_export_verification_secret,
     render_import_job,
     render_prepare_job,
+    render_restic_verify_job,
     render_restore_job,
     render_volume_snapshot,
+    restic_verification_repository,
     snapshot_backup_name,
     upgrade_start_annotations,
 )
@@ -136,6 +141,13 @@ from .media_edge import (
     wrap_bundle,
 )
 from .media_meter import UNKNOWN, PhysicalFigure, meter_prefix, over_allowance
+from .restic_verification import (
+    VerificationConfig,
+    VerificationReceipt,
+    VerificationRuntime,
+    VerificationTarget,
+    sync_verifications,
+)
 from .rollout import (
     current_image,
     initial_image,
@@ -340,6 +352,7 @@ class LoopMemory:
     # A volume confirmed absent stays absent: its id is never reused.
     volumes_absent: set[str] = field(default_factory=set)
     refusals: dict[str, RefusalPark] = field(default_factory=dict)
+    restic_verification: VerificationRuntime = field(default_factory=VerificationRuntime)
     # add-cloud-media-store D6: the generation and digest of the active set the edge reported as
     # loaded and drained, exactly. A restart forgets it and asks the edge again; it is never assumed.
     media_edge_confirmed: tuple[int, str] | None = None
@@ -531,6 +544,7 @@ class ClusterConfig:
     key_retention_sources: tuple[object, ...] = ()
     access_record_enabled: bool = False
     catalogue_prewarm: BuildConfig | None = None
+    restic_verification: VerificationConfig = VerificationConfig()
     resources: ResourceSettings = ResourceSettings()
     model_env: dict[str, str] | None = None
     capacity: CapacityConfig = CapacityConfig()
@@ -569,11 +583,17 @@ class ClusterConfig:
     # erase-captured-source: identity system -> the cells whose owner enabled erasure for it.
     # A selection with no fleet default, because each cell's enablement is its owner's decision.
     source_erasure_cell_ids: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # add-face-search D9a: the cells where the operator enabled face search. No fleet default: a
+    # cell not named here refuses faces whatever its owner chooses.
+    faces_hosted_cell_ids: tuple[str, ...] = ()
     # add-cloud-media-store D4-D6: the media edge's settings; None leaves every cell as before.
     media_edge: MediaEdgeConfig | None = None
     # Whether the schema has the media key columns. run_loop observes it on each connect; it is
     # never configured.
     media_key_columns: bool = False
+    # Whether the schema has the media usage columns (task 4.9). run_loop observes it on each connect; without
+    # them a backup report leaves the cell's storage figures unpublished.
+    media_usage_columns: bool = False
     # automate-cell-storage-deletion D1: whether the schema has Substrate's `deletion_grant` column. run_loop
     # observes it on each connect; without it the relay leaves the grants' ConfigMap as it stands.
     deletion_grant_column: bool = False
@@ -656,6 +676,14 @@ class ClusterConfig:
                 or len(set(cell_ids)) != len(cell_ids)
             ):
                 raise ValueError("a Source erasure selection maps identity systems to unique base32 cell IDs")
+        faces = self.faces_hosted_cell_ids
+        if (
+            not isinstance(faces, tuple)
+            or len(faces) > 1024
+            or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in faces)
+            or len(set(faces)) != len(faces)
+        ):
+            raise ValueError("a face search selection is a list of unique base32 cell IDs")
 
     @property
     def reads_media_keys(self) -> bool:
@@ -701,6 +729,10 @@ class ClusterConfig:
         systems = sorted(system for system, ids in self.source_erasure_cell_ids.items() if cell_id in ids)
         return json.dumps({"enabled_systems": systems}, separators=(",", ":")) if systems else ""
 
+    def faces_hosted_for_cell(self, cell_id: str) -> bool:
+        """Whether the operator enabled face search for this cell."""
+        return cell_id in self.faces_hosted_cell_ids
+
 
 class ClusterGateway:
     """The subset of ClusterClient + storage that reconcile.py needs, kept
@@ -716,6 +748,11 @@ class ClusterGateway:
     def delete_family_secret(self, local: LocalStorage, *, cell_id: str, request: FamilyRequest) -> bool: ...  # pragma: no cover
     def observe_catalogue_builds(self) -> dict: ...  # pragma: no cover
     def delete_catalogue_build_job(self, namespace: str, name: str) -> None: ...  # pragma: no cover
+    def observe_restic_verifications(self) -> dict: ...  # pragma: no cover
+    def read_restic_verification_slot(self) -> tuple[str, str | None]: ...  # pragma: no cover
+    def patch_restic_verification_slot(self, version: str, reservation: str | None) -> str: ...  # pragma: no cover
+    def create_restic_verification_job(self, manifest: dict) -> str: ...  # pragma: no cover
+    def delete_restic_verification_job(self, namespace: str, name: str, *, uid: str) -> None: ...  # pragma: no cover
     def delete_job(self, namespace: str, name: str) -> None: ...  # pragma: no cover
     def observe_import_jobs(self, namespace: str, import_id: str): ...  # pragma: no cover
     def observe_export_job(self, namespace: str, export_id: str, *, step: str): ...  # pragma: no cover
@@ -743,7 +780,7 @@ class ClusterGateway:
     def read_cell_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]: ...  # pragma: no cover
     def read_cell_traffic_history(self, addresses: dict[str, str]) -> dict[str, bytes]: ...  # pragma: no cover
     def patch_statefulset_annotations(
-        self, namespace: str, annotations: dict[str, str | None]
+        self, namespace: str, annotations: dict[str, str | None], *, uid: str | None = None
     ) -> None: ...  # pragma: no cover
     # Only called when ClusterConfig.media_edge is set.
     def read_media_edge_active_set(self) -> dict[str, str] | None: ...  # pragma: no cover
@@ -1049,6 +1086,9 @@ def _compute_render_digest(
     if erasure:
         # Enabling erasure restarts only that cell; every other cell keeps its digest.
         material["source_erasure_policy"] = erasure
+    if cluster_config.faces_hosted_for_cell(row.cell_id):
+        # Enabling faces restarts only that cell; every other cell keeps its digest.
+        material["faces_hosted"] = "1"
     edge = cluster_config.media_edge
     media_mode = _media_mode(cluster_config, row)
     if edge is not None and media_credential_version is not None:
@@ -2257,6 +2297,7 @@ async def reconcile_once(
     packing_cells = await db.read_packing_export_cells(connection)
     export_slots = ExportSlots(config.export_concurrency_per_node, [
         _export_node(row, observations[row.cell_id]) for row in rows if row.cell_id in packing_cells])
+    managed_work: set[str] = set()
     for row in rows:
         try:
             fast |= await _reconcile_row(
@@ -2286,13 +2327,22 @@ async def reconcile_once(
                 backup_listing=backup_listing,
                 export_slots=export_slots,
                 fleet_observations=observations,
+                managed_work=managed_work,
             )
         except Exception as error:  # noqa: BLE001 - one bad row must not take the pass down
             if isinstance(error, _ROW_SESSION_ERRORS) or connection.is_closed():
                 raise
             logger.error("cellctl reconcile failed for cell %s: %s", row.cell_id, _describe_error(error))
+            managed_work.add(row.cell_id)
             fast = True
 
+    fast |= await _sync_restic_work(
+        cluster, cluster_config, rows, observations, now, runtime=memory.restic_verification,
+        conflicts=(backup_candidates | upgrade_candidates | relocation_candidates | packing_cells | pending_starts
+                   | managed_work
+                   | ({render_digest_candidate} if render_digest_candidate else set())),
+        allow_start=not fleet_unobserved,
+    )
     await _cleanup_alerts(cluster, cluster_config, memory, now)
     await _media_physical_meter(cluster, cluster_config, rows, memory, media_listing, now)
     if cluster_config.deletion_grant_column:
@@ -2990,6 +3040,7 @@ async def _reconcile_row(
     refusal_parked: bool,
     memory: LoopMemory,
     fleet_observations: dict[str, ClusterObservation],
+    managed_work: set[str],
     start_relocation: bool = False,
     storage_room: StorageRoom | None = None,
     media_active: ActiveSet | None = None,
@@ -3239,6 +3290,8 @@ async def _reconcile_row(
         crossing=crossing,
         canary=canary,
     )
+    if import_decision or export_decision or transfer_run or decision.apply_manifests:
+        managed_work.add(row.cell_id)
     # Only an apply that stops or replaces the serving pod needs the builder's claim released.
     replaces_serving = decision.apply_manifests and (
         decision.replicas == 0 or decision.image != observation.statefulset_image
@@ -3564,6 +3617,7 @@ async def _reconcile_row(
             grant_public_key=cluster_config.grant_public_key,
             media_engines=cluster_config.media_engines_for_cell(row.cell_id),
             source_erasure_policy=cluster_config.source_erasure_policy_for_cell(row.cell_id),
+            faces_hosted=cluster_config.faces_hosted_for_cell(row.cell_id),
             b2_key_id=key_id,
             b2_key_secret=key_secret,
             **secret_material,
@@ -3710,7 +3764,7 @@ async def _reconcile_row(
                     row.cell_id,
                     render_backup_job(
                         spec,
-                        **_backup_store(cluster_config, spec),
+                        **backup_store(cluster_config, stored_key=bool(spec.b2_key_id)),
                         **_backup_source(decision, spec),
                     ),
                     job_refused,
@@ -3721,7 +3775,7 @@ async def _reconcile_row(
                     row.cell_id,
                     render_restore_job(
                         spec,
-                        **_backup_store(cluster_config, spec),
+                        **backup_store(cluster_config, stored_key=bool(spec.b2_key_id)),
                         snapshot_id=decision.run_restore_job_snapshot,
                     ),
                     job_refused,
@@ -3769,6 +3823,25 @@ async def _reconcile_row(
     # Bounded writes: a column whose value is unchanged is not written again.
     row_updates = {column: value for column, value in row_updates.items() if getattr(row, column) != value}
     changed = await _write_observed(connection, row, row_updates, now)
+    if cluster_config.media_usage_columns and "last_backup_snapshot" in decision.row_updates:
+        # Every recorded backup also publishes the storage figures its Job copied from the cell. They are written
+        # apart from the observed columns: the row type does not carry them and nothing reads them back.
+        edge = cluster_config.media_edge
+        served = _media_mode(cluster_config, row) == MEDIA_SERVED
+        media_usage = media_usage_updates(
+            served=served, allowance_bytes=edge.store_policy.get("allowance_bytes") if served and edge else None,
+            report=observation.backup_job_media_storage, backup_at=decision.row_updates.get("last_backup_at"),
+            now=now, max_age=config.media_storage_max_age)
+        if media_usage:
+            try:
+                await db.write_observed(connection, row.cell_id, media_usage)
+            except asyncpg.PostgresConnectionError:
+                raise  # A lost session is reopened by the loop, as for every other write.
+            except asyncpg.PostgresError as error:
+                # The figures are advisory and the backup is already recorded: a refusal (a constraint that differs
+                # from the column contract, a missing grant) must not skip the rollout write below.
+                logger.warning("cellctl: cell %s: the media usage figures were not written: %s",
+                               row.cell_id, _describe_error(error))
     if decision.rollout_updates and not pause_first:
         await db.write_rollout(connection, decision.rollout_updates)
     return changed or decision.apply_manifests
@@ -3805,15 +3878,63 @@ def _staged_objects(cluster_config: ClusterConfig, secrets_config: SecretsConfig
     return StagedObjects(_staging_client(cluster_config, secrets_config), cluster_config.cell_data_staging_bucket)
 
 
-def _backup_store(cluster_config: ClusterConfig, spec: CellManifestSpec) -> dict[str, str]:
-    """The bucket and S3 endpoint a cell's backup and restore Jobs reach. An old cell keeps the
-    founder-account bucket its stored key was minted for; a new cell reads the custodian's key,
-    which only the locked cell-data bucket accepts (D9)."""
+async def _sync_restic_work(
+    cluster: ClusterGateway, config: ClusterConfig, rows: list[CellRow], observations: dict[str, ClusterObservation],
+    now: datetime, *, conflicts: set[str], allow_start: bool, runtime: VerificationRuntime,
+) -> bool:
+    settings = config.restic_verification
+    selected = frozenset(settings.cell_ids)
+    targets = {}
+    inputs = {}
+    for row in rows:
+        observation = observations[row.cell_id]
+        annotation = observation.statefulset_restic_verification
+        if row.cell_id not in selected and annotation is None:
+            continue
+        if observation.namespace_cell_label != row.cell_id or not observation.statefulset_uid:
+            continue
+        namespace = namespace_name(row.cell_id)
+        location = backup_store(config, stored_key=bool(row.b2_key_id and row.has_stored_object_store_key))
+        repository = restic_verification_repository(row.cell_id, **location)
+        eligible = bool(
+            row.cell_id in selected and row.cell_id not in conflicts and all(location.values())
+            and row.desired_state in ("running", "read_only") and row.observed_state == row.desired_state
+            and not row.is_dirty()
+            and row.last_backup_at is not None and SNAPSHOT_ID_RE.fullmatch(row.last_backup_snapshot or "")
+            and observation.pod_ready
+            and observation.statefulset_exists and observation.statefulset_replicas == 1
+            and observation.statefulset_image and observation.statefulset_image == row.observed_image
+            and _active_hold(row, observation) is None
+            and observation.statefulset_backup_family_request is None
+            and not observation.backup_job_running and not observation.restore_job_running
+            and not observation.snapshot_exists and not observation.clone_exists
+            and planned_move_volume(row, observation, config.storage) is None
+            and relocation_volume(row, observation, config.storage) is None
+        )
+        targets[namespace] = VerificationTarget(
+            repository, eligible, annotation, observation.statefulset_uid, observation.statefulset_image,
+        )
+        if eligible:
+            inputs[namespace] = row, observation, location
 
-    if spec.b2_key_id:
-        return {"bucket_name": cluster_config.object_storage_bucket,
-                "endpoint": cluster_config.object_storage_endpoint}
-    return {"bucket_name": cluster_config.cell_data_backup_bucket, "endpoint": cluster_config.cell_data_endpoint}
+    def start(namespace: str, receipt: VerificationReceipt) -> str:
+        row, observation, location = inputs[namespace]
+        resources, placement = config.workload_for_cell(row.cell_id)
+        # This Job refers to the same existing Secrets as backup. It does not resolve or render them.
+        spec = CellManifestSpec(
+            cell_id=row.cell_id, image=observation.statefulset_image, replicas=1,
+            read_only=row.desired_state == "read_only", bearer_current="", backup_password="",
+            b2_key_id=row.b2_key_id if row.has_stored_object_store_key else "", resources=resources, placement=placement,
+        )
+        return cluster.create_restic_verification_job(render_restic_verify_job(
+            spec, **location, attempt_id=receipt.attempt_id, part=receipt.part, total=receipt.total,
+            download_kib_per_second=settings.download_kib_per_second, deadline_seconds=receipt.deadline_seconds,
+            start_before=receipt.start_before, statefulset_uid=receipt.statefulset_uid,
+        ))
+
+    return await sync_verifications(
+        cluster, settings, targets=targets, now=now, allow_start=allow_start, start=start, runtime=runtime,
+    )
 
 
 async def _remove_export(
@@ -4032,6 +4153,14 @@ async def _observe_media_key_columns(connection: asyncpg.Connection, cluster_con
     return dataclass_replace(cluster_config, media_key_columns=present)
 
 
+async def _observe_media_usage_columns(connection: asyncpg.Connection, cluster_config: ClusterConfig) -> ClusterConfig:
+    present = await db.has_media_usage_columns(connection)
+    if not present:
+        logger.warning("cellctl: exomem_cloud_cells has no media usage columns: a backup report leaves a cell's "
+                       "vault and media storage figures unpublished until the Substrate migration and its grants apply")
+    return dataclass_replace(cluster_config, media_usage_columns=present)
+
+
 async def run_loop(
     dsn: str,
     cluster: ClusterGateway,
@@ -4083,6 +4212,7 @@ async def run_loop(
                     if gaps:
                         raise SchemaGap("cellctl refuses to start; the schema is missing: " + "; ".join(gaps))
                     cluster_config = await _observe_media_key_columns(connection, cluster_config)
+                    cluster_config = await _observe_media_usage_columns(connection, cluster_config)
                     cluster_config = dataclass_replace(
                         cluster_config, deletion_grant_column=await db.has_deletion_grant_column(connection))
                     backoff = RECONNECT_BACKOFF_INITIAL_SECONDS

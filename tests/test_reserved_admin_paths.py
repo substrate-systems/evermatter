@@ -257,6 +257,7 @@ _PATTERN_SAMPLES = (
     "..review-state.json.abc123_4.tmp",
     "..due-state-candidates.json.abc123_4.tmp",
     "..ownership-rotation.json.abc123_4.tmp",
+    "..app-update-notices.json.abc123_4.tmp",
     f".lexical.sqlite.rebuild-{_HEX32}.tmp-shm",
     ".lexical-staged-0123456789abcdef.sqlite-wal",
     f".lexical.sqlite-shm.quarantine-{_HEX32}",
@@ -271,6 +272,7 @@ _PATTERN_SAMPLES = (
     f".exomem-batch-{_HEX32}",
     f".exomem-held-probe-{_HEX32}-directory",
     f".exomem-collection-migration-{_HEX32}",
+    "Observation.md.evermatter-relations.jsonl",
 )
 
 
@@ -337,13 +339,16 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         deferred_index,
         due_state,
         epistemic_graph,
+        face_store,
         graph_sync,
         index_paths,
         lexstore,
         media_jobs,
+        media_previews,
         memory_refs,
         ownership_rotation,
         procedure_approval,
+        release_notes,
         review_state,
         served_context,
         source_custody,
@@ -356,6 +361,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
     from exomem.governance import policy as governance_policy
 
     expected = {
+        "app-update-notices",
         "authorization-projections",
         "batch-workspace",
         "brief-watermarks",
@@ -393,9 +399,14 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "lexical-store",
         "lexical-staged",
         "lexical-staged-lock",
+        "face-deletion",
+        "face-index",
+        "face-people",
         "maintenance-jobs-store",
         "media-jobs-store",
+        "media-previews",
         "ownership-review",
+        "write-intake-store",
         "procedure-approval-key",
         "procedure-approvals",
         "original-pool",
@@ -407,6 +418,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "source-import-intents",
         "source-imports",
         "served-context",
+        "store-relationships",
         "upload-stage",
         "voice-profile-store",
     }
@@ -442,7 +454,11 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         (collection_conversion.archive_folder(root, "c" * 32, 1) / "manifest.json", "collection-archive"),
         (media_jobs.job_store_path(root), "media-jobs-store"),
         (media_jobs.worker_lock_path(root), "media-jobs-store"),
+        (state_paths.vault_state_dir(root) / media_previews.STORE / "aa" / ("a" * 64 + ".json"), "media-previews"),
         (voice_profiles.voice_profiles_path(root), "voice-profile-store"),
+        (face_store.index_path(root), "face-index"),
+        (face_store.people_path(root), "face-people"),
+        (face_store.deletion_receipt_path(root), "face-deletion"),
         (procedure_approval.key_path(root), "procedure-approval-key"),
         (
             procedure_approval.entry_path(
@@ -457,6 +473,8 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
             "graph-receipts",
         ),
         (review_state.state_path(root), "review-state"),
+        (release_notes.state_path(root), "app-update-notices"),
+        (release_notes.lock_path(root), "app-update-notices"),
         (served_context.sidecar_path(root), "served-context"),
         (brief_watermarks.sidecar_path(root), "brief-watermarks"),
         (
@@ -3052,7 +3070,7 @@ def test_json_and_graph_private_owners_read_through_their_named_authority(
 ) -> None:
     from exomem import graph_sync, review_state, voice_profiles
 
-    observed: list[tuple[str, str, int]] = []
+    observed: list[tuple[str, str, int, float | None]] = []
 
     def observe(
         vault_root: Path,
@@ -3060,10 +3078,11 @@ def test_json_and_graph_private_owners_read_through_their_named_authority(
         descriptor_id: str,
         *,
         limit: int,
+        deadline: float | None = None,
     ) -> bytes:
         assert Path(vault_root) == tmp_path
         assert reserved_paths.owner_authorized(descriptor_id)
-        observed.append((descriptor_id, path.name, limit))
+        observed.append((descriptor_id, path.name, limit, deadline))
         if descriptor_id == "review-state":
             return b'{"records":{},"version":1}'
         if descriptor_id == "voice-profile-store":
@@ -3082,13 +3101,15 @@ def test_json_and_graph_private_owners_read_through_their_named_authority(
     assert voice_profiles.load_store(
         voice_profiles.voice_profiles_path(tmp_path), vault_root=tmp_path
     ) == {}
-    assert graph_sync.read_floor(tmp_path) is not None
+    deadline = 100.0
+    assert graph_sync.floor_state(tmp_path, deadline=deadline)[1] is not None
 
-    assert [(descriptor, name) for descriptor, name, _limit in observed] == [
+    assert [(descriptor, name) for descriptor, name, _limit, _deadline in observed] == [
         ("review-state", ".review-state.json"),
         ("voice-profile-store", ".voice_profiles.json"),
         ("graph-handoff", ".graph-sync-floor.json"),
     ]
+    assert observed[-1][2:] == (graph_sync._FLOOR_READ_LIMIT, deadline)
 
 
 def test_owner_byte_read_requires_exact_named_authority(tmp_path: Path) -> None:

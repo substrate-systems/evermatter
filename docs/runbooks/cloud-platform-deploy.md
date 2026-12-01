@@ -1,6 +1,6 @@
 <!-- authority:non-specification -->
 
-# Exomem Cloud platform deployment
+# Evermatter Cloud platform deployment
 
 This runbook converges the K3s fleet and upgrades the `exomem-platform` Helm
 release: cellctl, the Cloud gateway and ingress, storage, the scheduler and its
@@ -22,7 +22,8 @@ reviewer; only the value-free summary is review material.
 Prepare one private values file for the release. It must set:
 
 - `platformJobs.image` to the current Cloud cell image,
-  `ghcr.io/artexis10/exomem@sha256:<digest>`. The scheduler, its collector and
+  `ghcr.io/substrate-systems/evermatter@sha256:<digest>` (`ghcr.io/artexis10/exomem@sha256:<digest>`
+  for a release cut before the repository moved). The scheduler, its collector and
   alert evaluator run their mounted scripts on it.
 - the reviewed Cloud values: `cellctl`, `cellData`, `cloudGateway`, `cloudIngress`,
   `artifactBroker`, `edge`, `capacity` and `cells`.
@@ -68,7 +69,7 @@ with console access confirmed (2026-10-05).
   role run keeps admitting it once UFW is enabled.
 - An existing host with NetBird down admits 22/tcp only on `wt0`, so neither
   Terraform nor Ansible can reach it. From the Hetzner console first run
-  `ufw allow from <ip> to any port 22 proto tcp comment 'Exomem administrator SSH'`,
+  `ufw allow from <ip> to any port 22 proto tcp comment 'Evermatter administrator SSH'`,
   then open the same CIDR in Terraform. The managed comment lets the next
   Ansible run retire the rule.
 
@@ -250,7 +251,8 @@ uv run --frozen python infra/scripts/platform_upgrade.py "$TAG"
 
 Expected result: the command prints `recorded the platform Deployment for <tag>` and
 `dispatched cloud-deploy.yml on main`, and the next `cloud-deploy` run ends with
-`cloud-deploy: CANARY_ON_TARGET` or `cloud-deploy: CELL_IMAGE_CURRENT`.
+`cloud-deploy: CANARY_ON_TARGET` or `cloud-deploy: CELL_IMAGE_CURRENT`. While the rollout is paused, the run ends with
+`cloud-deploy: ROLLOUT_PAUSED <code>`; follow "Read and clear a paused rollout".
 
 ### Cross the backup key conversion
 
@@ -495,7 +497,7 @@ crossed so far, not only the entries that its own upgrade crossed.
 3. Otherwise, read the list from the newest successful platform Deployment:
 
    ```bash
-   PREVIOUS=$(for id in $(gh api "repos/Artexis10/exomem/deployments?environment=cloud-platform&per_page=20" --jq '.[].id'); do if [ "$(gh api "repos/Artexis10/exomem/deployments/$id/statuses?per_page=1" --jq '.[0].state')" = success ]; then gh api "repos/Artexis10/exomem/deployments/$id" --jq '.payload | if type == "string" then fromjson else . end | .barriers_crossed // [] | tojson'; break; fi; done)
+   PREVIOUS=$(for id in $(gh api "repos/substrate-systems/evermatter/deployments?environment=cloud-platform&per_page=20" --jq '.[].id'); do if [ "$(gh api "repos/substrate-systems/evermatter/deployments/$id/statuses?per_page=1" --jq '.[0].state')" = success ]; then gh api "repos/substrate-systems/evermatter/deployments/$id" --jq '.payload | if type == "string" then fromjson else . end | .barriers_crossed // [] | tojson'; break; fi; done)
    ```
 
 4. After you did each entry's runbook step, add the entries that this upgrade crossed. With none, use `'[]'`:
@@ -508,17 +510,18 @@ crossed so far, not only the entries that its own upgrade crossed.
 5. Create the Deployment and mark it successful:
 
    ```bash
-   id=$(jq -n --arg ref "$TAG" --argjson crossed "$CROSSED" '{ref: $ref, environment: "cloud-platform", auto_merge: false, required_contexts: [], payload: {barriers_crossed: $crossed}, description: "Platform upgrade"}' | gh api repos/Artexis10/exomem/deployments --input - --jq .id) && gh api "repos/Artexis10/exomem/deployments/$id/statuses" -f state=success --jq .state
+   id=$(jq -n --arg ref "$TAG" --argjson crossed "$CROSSED" '{ref: $ref, environment: "cloud-platform", auto_merge: false, required_contexts: [], payload: {barriers_crossed: $crossed}, description: "Platform upgrade"}' | gh api repos/substrate-systems/evermatter/deployments --input - --jq .id) && gh api "repos/substrate-systems/evermatter/deployments/$id/statuses" -f state=success --jq .state
    ```
 
 6. Start the workflow on `main`, so that it sets the release's cell image:
 
    ```bash
-   gh workflow run cloud-deploy.yml --ref main -R Artexis10/exomem
+   gh workflow run cloud-deploy.yml --ref main -R substrate-systems/evermatter
    ```
 
 Expected result: step 5 prints `success`, and the next `cloud-deploy` run ends with `cloud-deploy: CANARY_ON_TARGET`
-or `cloud-deploy: CELL_IMAGE_CURRENT`.
+or `cloud-deploy: CELL_IMAGE_CURRENT`. While the rollout is paused, the run ends with `cloud-deploy: ROLLOUT_PAUSED <code>`;
+follow "Read and clear a paused rollout".
 
 If the upgrade failed, record nothing: the newest successful Deployment keeps naming the release the platform runs.
 
@@ -527,7 +530,7 @@ If the upgrade failed, record nothing: the newest successful Deployment keeps na
 Each release that succeeds on its tag starts the `cloud-deploy` workflow
 (`.github/workflows/cloud-deploy.yml`). The workflow verifies the cell image's attestation and sets it as
 Substrate's `cell_image` with the deploy token. cellctl then rolls the canary at once, and every other cell in its
-own upgrade window. The workflow never clears a pause and never sends an older release. Its log prints codes only.
+own upgrade window. The workflow never clears a pause and never sends a release older than the fleet's. Its log prints codes only.
 
 ### Build a catalogue before the cell stops
 
@@ -579,43 +582,43 @@ Do these steps once, after Substrate has shipped the image history and you have 
 1. Create the `cloud-deploy` environment, with a branch policy:
 
    ```bash
-   echo '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' | gh api -X PUT repos/Artexis10/exomem/environments/cloud-deploy --input -
+   echo '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' | gh api -X PUT repos/substrate-systems/evermatter/environments/cloud-deploy --input -
    ```
 
 2. Admit only `main`:
 
    ```bash
-   gh api repos/Artexis10/exomem/environments/cloud-deploy/deployment-branch-policies -f name=main -f type=branch
+   gh api repos/substrate-systems/evermatter/environments/cloud-deploy/deployment-branch-policies -f name=main -f type=branch
    ```
 
 3. Add the deploy token. Paste it at the prompt:
 
    ```bash
-   gh secret set EXOMEM_DEPLOY_TOKEN --env cloud-deploy -R Artexis10/exomem
+   gh secret set EXOMEM_DEPLOY_TOKEN --env cloud-deploy -R substrate-systems/evermatter
    ```
 
 4. Add the alert receiver URL that carries the `cloud-deploy` capability. Paste it at the prompt:
 
    ```bash
-   gh secret set EXOMEM_CLOUD_DEPLOY_ALERT_URL --env cloud-deploy -R Artexis10/exomem
+   gh secret set EXOMEM_CLOUD_DEPLOY_ALERT_URL --env cloud-deploy -R substrate-systems/evermatter
    ```
 
 5. Set Substrate's public origin. Load it into `EXOMEM_SUBSTRATE_URL` first, as an `https://` URL:
 
    ```bash
-   gh variable set EXOMEM_SUBSTRATE_URL --env cloud-deploy --body "$EXOMEM_SUBSTRATE_URL" -R Artexis10/exomem
+   gh variable set EXOMEM_SUBSTRATE_URL --env cloud-deploy --body "$EXOMEM_SUBSTRATE_URL" -R substrate-systems/evermatter
    ```
 
 6. Optional: set the poll interval and timeout in seconds. The defaults are 30 and 3600.
 
    ```bash
-   gh variable set CLOUD_DEPLOY_POLL_INTERVAL_SECONDS --body 30 -R Artexis10/exomem && gh variable set CLOUD_DEPLOY_POLL_TIMEOUT_SECONDS --body 3600 -R Artexis10/exomem
+   gh variable set CLOUD_DEPLOY_POLL_INTERVAL_SECONDS --body 30 -R substrate-systems/evermatter && gh variable set CLOUD_DEPLOY_POLL_TIMEOUT_SECONDS --body 3600 -R substrate-systems/evermatter
    ```
 
 7. Check the branch policy:
 
    ```bash
-   gh api repos/Artexis10/exomem/environments/cloud-deploy/deployment-branch-policies --jq '.branch_policies[].name'
+   gh api repos/substrate-systems/evermatter/environments/cloud-deploy/deployment-branch-policies --jq '.branch_policies[].name'
    ```
 
 Expected result: step 7 prints only `main`.
@@ -691,16 +694,55 @@ Do not set `cell_image` back to a release before a one-way `cell` barrier that c
 refuses that move: it starts no attempt, keeps each cell on its image, and pauses the rollout with
 `UPGRADE_BACKWARD_CROSSING`. Fix forward with a new release instead, then clear the pause.
 
+### Never withdraw below a cell's state floor
+
+A cell's vault can record a format that older releases refuse, and no withdrawal clears it:
+
+- A cell created on v0.188.0 or later records shared original storage at its first start. No release before v0.188.0
+  starts it, and no cleanup removes the format.
+- A cell that cancelled a held upload on v0.184.0 or later records the held-upload cancellation format. No release
+  before v0.184.0 starts it.
+
+A withdrawal below a cell's floor fails that cell's attempt: the cell misses readiness, cellctl restores it from its
+restore point, and the rollout pauses. Fix forward with a new release instead. The offline cleanup of the
+cancellation format in [managed-service-upgrades.md](../managed-service-upgrades.md#a-supervisor-older-than-the-vaults-state)
+is for a stopped self-hosted server; this runbook has no Cloud procedure for it.
+
 ### Respond to a release or rollout alert
 
 | Alert | Meaning | Step |
 |---|---|---|
-| `cloud-release-platform-needed` | The release changes the chart or cellctl since the platform's release, or no platform Deployment exists | Upgrade the platform to the release ("Render and upgrade the release"), then "Record the platform Deployment". The next run resolves the alert |
-| `cloud-release-barrier` | A barrier entry at or below the release is not crossed. The workflow log names its ID | Do the entry's runbook step (`runbook` in `infra/contracts/upgrade-barriers-v1.json`), upgrade the platform, and record the Deployment with the ID in `CROSSED` |
+| `cloud-release-platform-needed` | The release changes the chart or cellctl since the platform's release, or no platform Deployment exists | Upgrade the platform to the release ("Render and upgrade the release"), then "Record the platform Deployment". The next run resolves the alert. The run may have rolled out the newest release that the platform carries instead (log `COVERED_RELEASE <tag>`); the fleet still lacks the newest release until the upgrade |
+| `cloud-release-barrier` | A barrier entry at or below the release is not crossed. The workflow log names its ID. The run may have rolled out the newest release below the barrier that the platform carries (log `COVERED_RELEASE <tag>`) | Do the entry's runbook step (`runbook` in `infra/contracts/upgrade-barriers-v1.json`), upgrade the platform, and record the Deployment with the ID in `CROSSED` |
+| `cloud-release-behind` | The fleet has run an older release for longer than `CLOUD_DEPLOY_RELEASE_BEHIND_HOURS` (default 48), counted from the oldest release that it lacks. The daily workflow log shows `RELEASE_BEHIND hours=<n>` | Resolve the alert that names the cause: `cloud-release-platform-needed`, `cloud-release-barrier` or `cloud-rollout-paused`. With none active, read the code that the newest `cloud-deploy` run prints. The next run resolves the alert. A run that prints `RELEASE_BEHIND_UNKNOWN` sends no transition: the rollout view had no fleet release, or the release list could not be read |
+| `cloud-cell-pinned` | A running or read-only cell has its own image, and it differs from the fleet's `cell_image`. The log shows `CELLS_PINNED <count>` | "Find the cells pinned off the fleet image", then clear each cell's own image. The next run resolves the alert |
+| `cloud-deploy-failing` | The newest `cloud-deploy` run ended on a failing code that has no alert of its own, such as `ATTESTATION_UNVERIFIED`, `CELL_IMAGE_NOT_PUBLISHED`, `GITHUB_API_FAILED`, `REGISTRY_LOOKUP_FAILED` or a `SUBSTRATE_` code. The run's log shows the code | Read the code in the newest `cloud-deploy` run's log and fix its cause. The next run resolves the alert |
 | `cloud-rollout-paused` | The rollout is paused, for any error code | "Read and clear a paused rollout". For `UPGRADE_FORWARD_ONLY`, "End a forward-only hold" |
 | `cloud-rollout-held` | A cell's upgrade or restore hold is older than `alerts.rollout_held_warn_seconds` | Find the cell in cellctl's log (`grep cloud-rollout-held`). Check its pod and its backup or restore Job with `kubectl -n exo-cell-<cell id> get pods,jobs` |
 | `cloud-rollout-stalled` | A cell has stayed behind its target for longer than `alerts.rollout_stalled_warn_seconds` | Find the cell in cellctl's log. A busy cell rolls only in the last `cellctl.upgradeWindow.forceMinutes` of its window: raise that value, or set `cellctl.upgradeWindow.enabled: false` for one platform upgrade |
 | `cloud-rollout-canary-waiting` | The canary has stayed behind its target for longer than `alerts.canary_wait_warn_seconds` | Check the canary's pod and readiness. A canary that is stopped or refused holds every tenant |
+
+### Find the cells pinned off the fleet image
+
+The rollout view counts these cells but does not name them.
+
+Load `EXOMEM_ADMIN_TOKEN`, `EXOMEM_SUBSTRATE_URL` and `EXOMEM_CELLCTL_DSN` into the shell for these steps only.
+
+1. Read the fleet's image from the rollout view:
+
+   ```bash
+   FLEET_IMAGE=$(curl --fail-with-body -sS -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" "$EXOMEM_SUBSTRATE_URL/api/exomem/admin/cloud-release/rollout" | jq -r .view.cell_image)
+   ```
+
+2. List each running or read-only cell whose own image is another:
+
+   ```bash
+   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT cell_id, desired_image FROM exomem_cloud_cells WHERE desired_state IN ('running','read_only') AND desired_image IS NOT NULL AND desired_image <> '$FLEET_IMAGE' ORDER BY cell_id"
+   ```
+
+3. For each cell, set `CELL_ID` and clear its own image with step 4 of "End a forward-only hold". A cell whose own image stays set keeps the alert active.
+
+Expected result: step 2 lists no rows, and `cloud-cell-pinned` resolves on the next `cloud-deploy` run.
 
 ### Rotate a key under upgrade windows
 

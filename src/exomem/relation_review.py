@@ -10,7 +10,7 @@ import os
 import re
 import stat
 import unicodedata
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
@@ -195,13 +195,30 @@ class ReviewFieldCheck:
     ignored: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, list[str]]:
-        found = {"missing": self.missing, "ignored": self.ignored}
+        found = {"missing": self.missing, "ignored": _named_for_the_caller(self.ignored)}
         return {name: list(fields) for name, fields in found.items() if fields}
 
 
+def _named_for_the_caller(ignored: tuple[str, ...]) -> tuple[str, ...]:
+    """The fields the caller sent: a typed tool sends the whole review as `unlinked_reason`, so a
+    preview names that and not the grouped fields the tool filled in."""
+    return ("unlinked_reason",) if ignored and semantic_contract.spells_unlinked_reason() else ignored
+
+
 def ignored_review_fields_warning(ignored: tuple[str, ...]) -> str:
-    """The one warning a commit returns when it drops the review fields of a page that needs none."""
+    """The one warning a commit returns when it drops the review fields of a page that needs none.
+
+    A typed tool takes the whole decision as `unlinked_reason`, so it names that and not the
+    grouped fields the caller never sent.
+    """
+    if semantic_contract.spells_unlinked_reason():
+        return "No link review applies to this page, so the unlinked reason was not recorded."
     return f"This page needs no relation review, so these fields were ignored: {', '.join(ignored)}."
+
+
+def review_field_warnings(ignored: tuple[str, ...]) -> list[str]:
+    """The warnings a commit owes for the review fields it dropped: none, or the one above."""
+    return [ignored_review_fields_warning(ignored)] if ignored else []
 
 
 def review_applies(disposition_kind: str) -> bool:
@@ -1092,6 +1109,10 @@ def _inspect_lifecycle_identity(
     identity = _canonical_id(page_identity, code="RELATION_REVIEW_INVALID_ID")
     root = Path(vault_root).absolute()
     relative = _lifecycle_reference(identity, "").removesuffix("/")
+    current = root / relative
+    stored = _stored_lifecycle_census(root, relative, admission)
+    if stored is not None:
+        return current, *stored
     try:
         census = vault.DirectoryCensusGuard.capture(
             root,
@@ -1109,16 +1130,40 @@ def _inspect_lifecycle_identity(
             "RELATION_REVIEW_DIRECTORY_UNSAFE",
             "review directory cannot be inspected",
         ) from error
-    current = root / relative
     if census.directory_identity is None:
         return current, (), census
     raw_names = tuple(Path(entry.relative_path).name for entry in census.entries)
+    names = _lifecycle_slot_names(
+        raw_names,
+        lambda index, name: _validate_lifecycle_entry(
+            current, census.entries[index], name, admission
+        ),
+    )
+    try:
+        census.recheck(root)
+    except vault.PathGuardError as error:
+        raise RelationReviewError(
+            "RELATION_REVIEW_SWAPPED", "review directory changed during access"
+        ) from error
+    return current, names, census
+
+
+def _lifecycle_slot_names(
+    raw_names: Sequence[str], validate: Callable[[int, str], None] | None = None
+) -> tuple[str, ...]:
+    """The names of one lifecycle directory's slot and decisions, without its atomic residue.
+
+    A name that is no slot or decision, or that differs from another only in letter case, is
+    refused, and so is a directory with more decisions or residue than the bounds allow.
+    ``validate`` checks each entry's file first, for a directory on disk.
+    """
     logical: set[str] = set()
     decisions = 0
     residue = 0
     names: list[str] = []
-    for entry, name in zip(census.entries, raw_names, strict=True):
-        _validate_lifecycle_entry(current, entry, name, admission)
+    for index, name in enumerate(raw_names):
+        if validate is not None:
+            validate(index, name)
         if _LIFECYCLE_ATOMIC_RESIDUE.fullmatch(name):
             residue += 1
             continue
@@ -1151,13 +1196,49 @@ def _inspect_lifecycle_identity(
             "lifecycle review history exceeds 256 decisions; clean it up through "
             "governed review tooling",
         )
-    try:
-        census.recheck(root)
-    except vault.PathGuardError as error:
-        raise RelationReviewError(
-            "RELATION_REVIEW_SWAPPED", "review directory changed during access"
-        ) from error
-    return current, tuple(names), census
+    return tuple(names)
+
+
+def _stored_slot_names(
+    view: Any, relative: str, admission: Callable[[str], bool] | None
+) -> tuple[tuple[str, ...], bool]:
+    """The slot names of the pages stored directly below one lifecycle directory, checked as its
+    files are, and whether it holds any page at all, residue included.
+
+    A stored page has no file to check; a folder below the directory is no slot.
+    """
+    raw_names: list[str] = []
+    for child in view.children(relative):
+        if child.is_dir:
+            raise RelationReviewError("RELATION_REVIEW_UNSAFE_FILE", "review artifact is unsafe")
+        _require_artifact_admission(admission, f"{relative}/{child.name}")
+        raw_names.append(child.name)
+        if len(raw_names) > _LIFECYCLE_MAX_DIRECTORY_ENTRIES:
+            raise RelationReviewError(
+                "RELATION_REVIEW_DIRECTORY_LIMIT",
+                "lifecycle directory exceeds its bounded entry limit",
+            )
+    return _lifecycle_slot_names(raw_names), bool(raw_names)
+
+
+def _stored_lifecycle_census(
+    root: Path, relative: str, admission: Callable[[str], bool] | None
+) -> tuple[tuple[str, ...], vault.DirectoryCensusGuard] | None:
+    """The slot names and the census of a lifecycle directory that a store-mode vault serves, read
+    from the store; None when the store does not serve it, and the caller reads the disk.
+
+    The review folder is store-owned, so its files only project the store and trail a commit: a slot
+    that a write just committed is listed at once, and one that was only deleted from the store is not.
+    """
+    from .vault_store import read
+
+    if not read.serves(root, f"{relative}/prepared.json"):
+        return None
+    with read.snapshot(root) as view:
+        names, held = _stored_slot_names(view, relative, admission)
+    return names, vault.DirectoryCensusGuard.of_stored(
+        relative, held=held, max_entries=_LIFECYCLE_MAX_DIRECTORY_ENTRIES
+    )
 
 
 def _parse_lifecycle_json(raw: bytes) -> dict[str, Any]:
@@ -1333,7 +1414,7 @@ def _load_lifecycle_decision_bound(
         )
     inspected = _inspect_lifecycle_identity(root, identity, admission=admission)
     _, names, census = inspected
-    if census.directory_identity is None:
+    if not census.exists:
         return None, None
     if name not in names:
         return None, None
@@ -1383,7 +1464,7 @@ def _load_lifecycle_prepared_bound(
         return _parse_lifecycle_prepared(raw, page_identity=identity), guard
     inspected = _inspect_lifecycle_identity(root, identity, admission=admission)
     _, names, census = inspected
-    if census.directory_identity is None:
+    if not census.exists:
         return None, None
     if "prepared.json" not in names:
         return None, None
@@ -1429,9 +1510,53 @@ class _LifecycleTrashSidecar:
     guard: vault.PathGuard
 
 
+def _stored_lifecycle_identities(root: Path) -> tuple[str, ...] | None:
+    """The identities whose lifecycle directory holds a slot, listed from the store of a store-mode
+    vault; None when the store does not serve the review folder, and the caller lists the disk.
+
+    A slot that the projector has not written yet is listed, and one that a commit deleted is not,
+    as the slot's own loader reads the store before the disk.
+    """
+    from itertools import islice
+
+    from .vault_store import read
+
+    folder = managed_join(f"{'/'.join(REVIEW_FOLDER)}/lifecycle")
+    if not read.serves(root, f"{folder}/prepared.json"):
+        return None
+    identities: list[str] = []
+    with read.snapshot(root) as view:
+        children = list(islice(view.children(folder), _LIFECYCLE_MAX_IDENTITIES + 1))
+        if len(children) > _LIFECYCLE_MAX_IDENTITIES:
+            raise RelationReviewError(
+                "RELATION_REVIEW_DIRECTORY_LIMIT",
+                "review directory exceeds its bounded entry limit",
+            )
+        for child in children:
+            try:
+                identity = _canonical_id(child.name, code="RELATION_REVIEW_INVALID_ID")
+            except RelationReviewError as error:
+                raise RelationReviewError(
+                    "RELATION_REVIEW_DIRECTORY_UNSAFE",
+                    "lifecycle identity directory is unsafe",
+                ) from error
+            if not child.is_dir:
+                raise RelationReviewError(
+                    "RELATION_REVIEW_DIRECTORY_UNSAFE",
+                    "lifecycle identity directory is unsafe",
+                )
+            names, _held = _stored_slot_names(view, f"{folder}/{identity}", None)
+            if "prepared.json" in names:
+                identities.append(identity)
+    return tuple(identities)
+
+
 def list_lifecycle_prepared_identities(vault_root: Path) -> tuple[str, ...]:
     """Enumerate bounded lifecycle UUID directories, then direct-load each slot."""
     root = Path(vault_root).absolute()
+    stored = _stored_lifecycle_identities(root)
+    if stored is not None:
+        return stored
     identities: list[str] = []
     with _open_review_directory(
         root,
@@ -1686,6 +1811,9 @@ def _capture_bounded_lifecycle_sidecar_guard(
 
 
 def _capture_lifecycle_trash_snapshot(root: Path) -> _LifecycleTrashSnapshot:
+    stored = _capture_stored_lifecycle_trash_snapshot(root)
+    if stored is not None:
+        return stored
     start = managed_join(trash_metadata.TRASH_SUBPATH)
     pending = [start]
     files: set[str] = set()
@@ -1747,6 +1875,101 @@ def _capture_lifecycle_trash_snapshot(root: Path) -> _LifecycleTrashSnapshot:
                     "LIFECYCLE_TRASH_UNSAFE",
                     "trash proof census contains an unsafe entry",
                 )
+    content_guards, sidecars = _read_trash_sidecars(root, files, directories, file_identities)
+    return _LifecycleTrashSnapshot(
+        frozenset(files),
+        frozenset(directories),
+        tuple(guards),
+        tuple(content_guards),
+        sidecars,
+    )
+
+
+def _capture_stored_lifecycle_trash_snapshot(root: Path) -> _LifecycleTrashSnapshot | None:
+    """The trash proof's census of a store-mode vault, read from the store; None when the store
+    does not serve the trash folder, and the caller walks the disk.
+
+    The store owns the trash folder, so a page that a trash just committed is there before the
+    projector writes its file, and the disk walk misses it: the slot of a page that was trashed
+    would then be judged stale and cleaned. The folders are the parents of the stored paths. A
+    sidecar is a binary, whose file is the truth for its bytes, so it is still read on disk, through
+    the same bounded read, and a recorded sidecar whose file is gone is a race (the file arrives
+    right after the commit). The guards bind the store, and the cleanup rechecks none of them.
+    """
+    from itertools import islice
+
+    from .vault_store import read
+
+    start = managed_join(trash_metadata.TRASH_SUBPATH)
+    if not read.serves(root, f"{start}/entry.md"):
+        return None
+    prefix = f"{start}/"
+    with read.snapshot(root) as view:
+        stored = [
+            meta.path
+            for meta in islice(view.pages(prefix), _LIFECYCLE_TRASH_MAX_FILES + 1)
+        ]
+        stored.extend(
+            meta.path
+            for meta in islice(view.binaries(prefix), _LIFECYCLE_TRASH_MAX_FILES + 1)
+        )
+    files = set(stored)
+    if len(files) > _LIFECYCLE_TRASH_MAX_FILES:
+        raise RelationReviewError(
+            "LIFECYCLE_TRASH_LIMIT",
+            "trash proof census exceeds its bounded file limit",
+        )
+    directories = {start}
+    for path in files:
+        parent = path.rpartition("/")[0]
+        while parent not in directories:
+            directories.add(parent)
+            parent = parent.rpartition("/")[0]
+    if len(directories) > _LIFECYCLE_TRASH_MAX_DIRECTORIES:
+        raise RelationReviewError(
+            "LIFECYCLE_TRASH_LIMIT",
+            "trash proof census exceeds its bounded directory limit",
+        )
+    identities: dict[str, vault.PathIdentity] = {}
+    for relative in sorted(files):
+        if not relative.endswith(".meta.json"):
+            continue
+        try:
+            info = (root / relative).lstat()
+        except OSError as error:
+            raise RelationReviewError(
+                "LIFECYCLE_TRASH_RACE",
+                "trash proof census changed during inspection",
+            ) from error
+        if stat.S_ISLNK(info.st_mode) or vault._is_reparse(info):
+            raise RelationReviewError(
+                "LIFECYCLE_TRASH_UNSAFE",
+                "trash proof census contains an unsafe entry",
+            )
+        identities[relative] = vault._identity(relative, info)
+    content_guards, sidecars = _read_trash_sidecars(root, files, directories, identities)
+    return _LifecycleTrashSnapshot(
+        frozenset(files),
+        frozenset(directories),
+        tuple(
+            vault.DirectoryCensusGuard.of_stored(
+                directory, held=True, max_entries=_LIFECYCLE_TRASH_MAX_DIRECTORY_ENTRIES
+            )
+            for directory in sorted(directories)
+        ),
+        tuple(content_guards),
+        sidecars,
+    )
+
+
+def _read_trash_sidecars(
+    root: Path,
+    files: set[str],
+    directories: set[str],
+    file_identities: Mapping[str, vault.PathIdentity],
+) -> tuple[list[vault.PathGuard], Mapping[str, tuple[_LifecycleTrashSidecar, ...]]]:
+    """The guards and the parsed content of every `.meta.json` sidecar of a trash census, each read
+    on disk within its bound; ``file_identities`` holds the identity of each of those files."""
     content_guards: list[vault.PathGuard] = []
     sidecars: dict[str, list[_LifecycleTrashSidecar]] = {}
     aggregate_sidecar_bytes = 0
@@ -1810,17 +2033,8 @@ def _capture_lifecycle_trash_snapshot(root: Path) -> _LifecycleTrashSnapshot:
                 guard,
             )
         )
-    return _LifecycleTrashSnapshot(
-        frozenset(files),
-        frozenset(directories),
-        tuple(guards),
-        tuple(content_guards),
-        MappingProxyType(
-            {
-                original: tuple(entries)
-                for original, entries in sorted(sidecars.items())
-            }
-        ),
+    return content_guards, MappingProxyType(
+        {original: tuple(entries) for original, entries in sorted(sidecars.items())}
     )
 
 
@@ -2370,7 +2584,7 @@ def _ensure_lifecycle_decision_capacity(
 ) -> None:
     inspected = _inspect_lifecycle_identity(root, page_identity, admission=admission)
     _, names, census = inspected
-    if census.directory_identity is None:
+    if not census.exists:
         return
     count = sum(name != "prepared.json" for name in names)
     if count >= _LIFECYCLE_MAX_DECISIONS:
@@ -3450,6 +3664,58 @@ StructuralImages = tuple[
 ]
 
 
+def _occupied_destination_refusal(
+    root: Path,
+    destination_path: Path,
+    normalized: str,
+    identity: str,
+    *,
+    artifact: RelationReviewRecord | None,
+) -> RelationReviewError | None:
+    """The refusal that `_attempt` gives a destination holding other bytes, before any corpus.
+
+    Only a destination whose text is exactly the draft can be this draft's own committed page, so
+    a file whose bytes differ is refused whatever the corpus holds. Which refusal applies depends
+    on one more fact: whether a page holds the draft identity. The identity census of the corpus
+    the server already holds answers that; when it is not current, this returns None and the
+    corpus decides.
+    """
+    try:
+        # Read as the corpus reads a page: the store's bytes when the store owns it, else the disk.
+        held = vault.read_bytes_without_pinning(destination_path, root)
+    except OSError:
+        return None
+    if held == normalized.encode("utf-8"):
+        return None
+    id_paths = semantic_contract.current_identity_paths(root, identity)
+    if id_paths is None:
+        return None
+    return _occupancy_refusal(
+        id_paths, artifact=artifact, destination_exists=True, exact_destination=False
+    )
+
+
+def _occupancy_refusal(
+    id_paths: tuple[str, ...],
+    *,
+    artifact: RelationReviewRecord | None,
+    destination_exists: bool,
+    exact_destination: bool,
+) -> RelationReviewError | None:
+    """Which draft refusal an occupied identity or destination gets; the one rule both checks apply."""
+    if exact_destination:
+        return None
+    if id_paths:
+        return RelationReviewError("DRAFT_ID_IN_USE", "draft identity is already in use")
+    if artifact is not None and destination_exists:
+        return RelationReviewError("DRAFT_ID_IN_USE", "draft identity is already reserved")
+    if destination_exists:
+        return RelationReviewError(
+            "DRAFT_DESTINATION_OCCUPIED", "draft destination is already occupied"
+        )
+    return None
+
+
 def _attempt(
     root: Path,
     *,
@@ -3489,7 +3755,7 @@ def _attempt(
             raise RelationReviewError(
                 "DRAFT_ID_IN_USE", "draft identity is already reserved"
             ) from error
-        if lifecycle_guard.directory_identity is not None:
+        if lifecycle_guard.exists:
             raise RelationReviewError(
                 "DRAFT_ID_IN_USE", "draft identity is already reserved"
             )
@@ -3538,12 +3804,6 @@ def _attempt(
         corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(
             root, registry, language
         )
-        before, before_census = semantic_contract.build_corpus_context_with_census(
-            root,
-            registry=corpus_registry,
-            language_registry=corpus_language,
-            status_basis=status_basis,
-        )
         candidate = semantic_contract.build_page_state(
             root,
             destination,
@@ -3559,6 +3819,19 @@ def _attempt(
     fingerprint = semantic_contract.review_content_fingerprint(identity, normalized)
     if candidate.review_fingerprint != fingerprint:
         raise RelationReviewError("INVALID_DRAFT_SOURCE", "draft fingerprint is inconsistent")
+    if reused is None:
+        if destination_exists:
+            occupied = _occupied_destination_refusal(
+                root, destination_path, normalized, identity, artifact=artifact
+            )
+            if occupied is not None:
+                raise occupied
+        before, before_census = semantic_contract.build_corpus_context_with_census(
+            root,
+            registry=corpus_registry,
+            language_registry=corpus_language,
+            status_basis=status_basis,
+        )
     id_paths = before.identity_census.paths_by_identity.get(identity, ())
     exact_destination = False
     if destination_exists and id_paths == (destination,):
@@ -3569,14 +3842,14 @@ def _attempt(
             and state.identity == identity
             and state.source_hash == vault.content_hash(normalized)
         )
-    if id_paths and not exact_destination:
-        raise RelationReviewError("DRAFT_ID_IN_USE", "draft identity is already in use")
-    if artifact is not None and destination_exists and not exact_destination:
-        raise RelationReviewError("DRAFT_ID_IN_USE", "draft identity is already reserved")
-    if destination_exists and not exact_destination:
-        raise RelationReviewError(
-            "DRAFT_DESTINATION_OCCUPIED", "draft destination is already occupied"
-        )
+    refusal = _occupancy_refusal(
+        id_paths,
+        artifact=artifact,
+        destination_exists=destination_exists,
+        exact_destination=exact_destination,
+    )
+    if refusal is not None:
+        raise refusal
     # `with_candidate` is a pure function of the two inputs a reuse carries, and of the two that the
     # structural evaluation judged: the same corpus object and an equal candidate.
     if reused is not None:
@@ -4216,6 +4489,7 @@ def prepare_commit_creation_draft(
     from .writer_lease import read_commit_generation
 
     entry_generation = read_commit_generation(root)
+    entry_identity = semantic_contract.entry_store_identity(root)
     try:
         relation_disposition = normalize_relation_disposition(relation_disposition)
         identity = _canonical_id(draft_id)
@@ -4319,6 +4593,7 @@ def prepare_commit_creation_draft(
                         if preliminary.before_corpus_census is not None
                         else semantic_contract.cached_corpus_census(root)
                     ),
+                    entry_store_identity=entry_identity,
                 )
                 if entry_generation is not None
                 else None
@@ -4376,6 +4651,7 @@ def commit_prepared_creation_draft(
     validation already ran when ``prepared`` was built.
     """
     root = Path(vault_root).absolute()
+    page_write_error = None
     try:
         relation_disposition = normalize_relation_disposition(relation_disposition)
         identity = prepared.identity
@@ -4540,6 +4816,9 @@ def commit_prepared_creation_draft(
                         )
                     finally:
                         semantic_index.reset_parent_states(state_token)
+            except vault.BatchWriteError as error:
+                page_write_error = error
+                raise
             except vault.CreateOnlyConflict as error:
                 if error.target == destination:
                     raise RelationReviewError(
@@ -4597,6 +4876,9 @@ def commit_prepared_creation_draft(
     except RelationReviewError:
         raise
     except Exception as error:
+        if page_write_error is not None and error is page_write_error and page_write_error.committed:
+            # A prerequisite batch can commit without saving the requested page.
+            raise
         raise _translate(error) from error
 
 

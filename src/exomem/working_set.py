@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from . import (
     activation_conventions,
     activation_result,
+    build_record,
     call_spans,
     chance_band,
     context_intents,
@@ -761,7 +762,8 @@ def build_packet(
         item: LaneItem, reason: str, *, exact_path: bool = False, source_ref: str | None = None,
     ) -> None:
         nonlocal used, promoted_used
-        if _material_capped(item):
+        # Source-bound qualifications add no candidate; pointer and prose caps still apply.
+        if source_ref is None and _material_capped(item):
             capped_material.setdefault(item.role, None)
             return
         if len(pointers) >= MAX_POINTERS:
@@ -778,7 +780,7 @@ def build_packet(
         pointers.append(pointer)
         if source_ref is not None:
             pointer_sources[id(pointer)] = source_ref
-        if item.role in material_roles:
+        if source_ref is None and item.role in material_roles:
             per_role[item.role] = per_role.get(item.role, 0) + 1
             represented.update(item.request_anchors)
         used += cost
@@ -794,7 +796,7 @@ def build_packet(
             return _charge("pointers", _pointer(item, "unit_too_long"))
         if not text:
             return _charge("pointers", _pointer(item, "budget"))
-        return _charge("units", _served_unit(item))
+        return _charge("units", _served_unit(item, restricted=visible is not None))
 
     def _defer(item: LaneItem, reason: str) -> None:
         if item.role in material_roles:
@@ -872,7 +874,7 @@ def build_packet(
             if len(text) > (MAX_UNIT_CHARS if standing else MAX_UNIT_HARD_CHARS):
                 _defer(item, "unit_too_long")
                 continue
-            unit = _served_unit(item)
+            unit = _served_unit(item, restricted=visible is not None)
             cost = _charge("units", unit)
             role_count = per_role.get(item.role, 0)
             # No class is exempt: a standing unit takes one of its role's slots.
@@ -968,7 +970,7 @@ def build_packet(
         "abstained": status != "resolved",
     }
     if packet["abstained"]:
-        packet["abstention"] = {"reason": status}
+        packet["abstention"] = _abstention(status)
     return working_set_conversation.InferredPacket(packet) if conversation_inferred else packet
 
 
@@ -1002,6 +1004,16 @@ def _listed_anchors(anchors: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
         if anchor.get("status") != "partial"
         or _LISTED_PARTIAL_KINDS.intersection(str(kind) for kind in anchor.get("evidence") or ())
     ]
+
+
+def _abstention(reason: str) -> dict[str, Any]:
+    """The abstention block; a warming one carries what this request's warming decision named."""
+    block: dict[str, Any] = {"reason": reason}
+    cause = build_record.warming_cause() if reason == activation_result.INDEX_WARMING else None
+    if cause is not None:
+        # Marked apart from `reason`: the agent repeats the reason, an operator reads these.
+        block["diagnostics"] = cause
+    return block
 
 
 def abstained_packet(
@@ -1060,7 +1072,7 @@ def abstained_packet(
         "budget": {"limit_chars": limit, "used_chars": used},
         "generation": dict(generation),
         "abstained": True,
-        "abstention": {"reason": reason},
+        "abstention": _abstention(reason),
     }
     if related:
         # Present only when the related-page listing found pages, so every other
@@ -1101,7 +1113,7 @@ def _budgeted_recent(
     return entries, used
 
 
-def _served_unit(item: LaneItem) -> dict[str, Any]:
+def _served_unit(item: LaneItem, *, restricted: bool = False) -> dict[str, Any]:
     """The `units` entry `item` is served as. A restricted reader's guard
     decides this same entry before any lane caps it (`_reader_admitted`)."""
     return {
@@ -1110,7 +1122,7 @@ def _served_unit(item: LaneItem) -> dict[str, Any]:
         "text": bounded_text(item.text),
         "lifecycle": item.lifecycle,
         "updated": item.updated,
-        "provenance": _provenance(item),
+        "provenance": _provenance(item, restricted=restricted),
     }
 
 
@@ -1129,7 +1141,7 @@ def _reader_admitted(
 
     if not items:
         return ()
-    kept = egress.in_reader_view(visible, [_served_unit(item) for item in items])
+    kept = egress.in_reader_view(visible, [_served_unit(item, restricted=visible is not None) for item in items])
     return tuple(item for item, keep in zip(items, kept, strict=True) if keep)
 
 
@@ -1178,7 +1190,7 @@ def _pointer(item: LaneItem, reason: str) -> dict[str, Any]:
     }
 
 
-def _provenance(item: LaneItem) -> dict[str, Any]:
+def _provenance(item: LaneItem, *, restricted: bool = False) -> dict[str, Any]:
     out = {"path": item.path, "level": item.level, "anchor": item.anchor}
     # A relation target and a page time are the compiler's own inputs: the
     # first can name a page the audience may not see, in a field the egress
@@ -1190,6 +1202,10 @@ def _provenance(item: LaneItem) -> dict[str, Any]:
             if value and key not in working_set_currency.INTERNAL_PROVENANCE
         }
     )
+    if restricted:
+        from .governance import egress
+
+        out = egress.project_holder_provenance(out, restricted=True)
     return out
 
 
@@ -1515,13 +1531,21 @@ def task_candidates(
     Returns the leads, the missing reasons and the catalogue entries a lead's links may name, for
     `attach_task_links` once the leads are projected. Each lane records a child span of
     `working_set.task_context`, so a slow recall names its stage.
+
+    The leads follow the lanes' fused ranking, the reciprocal-rank fusion `search_memory` uses at its
+    adopted ranking config, not the order the lanes ran in. The keyword and dense lanes read as deep as
+    search's own lanes do, and the method lane keeps the lead limit. So a page that two lanes rank well
+    outranks a page that one lane alone ranks first, and the keyword lane alone cannot fill every lead.
+    A collection the turn routes to stays first.
     """
     from . import (
         bm25,
         collection_claims,
         context_task,
         context_views,
+        find,
         find_types,
+        fusion,
         lexstore,
         record_governance,
     )
@@ -1593,6 +1617,12 @@ def task_candidates(
             found[path]["origins"].append(origin)
 
     method_queries: list[tuple[str, str]] = []
+    # Search's adopted config, so an operator's tuned fusion constant or depth moves both alike.
+    ranking = find._active_ranking()
+    depth = max(limit * ranking.candidate_multiplier, ranking.candidate_floor)
+    # Each lane's hits, best first, per origin; the leads come from their fusion.
+    rankings: list[list[str]] = []
+    routed: list[str] = []
     # Origin values name the two request input segments, not inferred intent.
     for origin, query in (("turn", turn), ("focus", focus)):
         if not query.strip():
@@ -1600,13 +1630,20 @@ def task_candidates(
         query_text = working_set_runtime.content_words(query)
         if index_token is not None:
             with find_types.timing_span(timings, "working_set.task_context_routing"):
-                targets = _routing_targets(
+                targets = _routing_targets_or_none(
                     vault_root, index_token[1], index_token=index_token,
                     visible=(lambda path: path in allowed and metadata_full(path)) if restricted else caller.visible,
                 )
-                route = collection_claims.route(working_set_index.terms_of(query), targets)
+                if targets is None:
+                    # A collection the turn routes to is a lead; an unread manifest index is a failed lane, not no route.
+                    missing.append({"role": "task_context", "reason": "lane_failed"})
+                route = collection_claims.route(working_set_index.terms_of(query), targets or ())
             if route is not None:
-                add(str(route["collection"]), origin)
+                path = str(route["collection"])
+                add(path, origin)
+                if path in found:
+                    found[path]["routed"] = True
+                    routed.append(path)
         if restricted:
             selected, _counted, _dropped = lexstore.select_query_units(
                 bm25.token_units(query_text, query=True), statistics.document_frequency,
@@ -1628,7 +1665,7 @@ def task_candidates(
             lexstore.stopping_at_budget(),
         ):
             result = lexstore.search_bm25_result(
-                vault_root, query_text, limit + 1, freshness=fresh, recall_checkpoint=checkpoint,
+                vault_root, query_text, depth + 1, freshness=fresh, recall_checkpoint=checkpoint,
                 allowed_paths=allowed, admitted_paths=allowed, allow_delta=False,
                 exclude_navigation=True, term_budget=working_set_runtime.material_term_budget(),
             )
@@ -1641,10 +1678,11 @@ def task_candidates(
             missing.append({"role": "task_context", "reason": "lane_failed"})
         else:
             hits = result.value or []
-            if len(hits) > limit:
+            if len(hits) > depth:
                 missing.append({"role": "task_context", "reason": "lane_truncated"})
-            for path, _score in hits[:limit]:
+            for path, _score in hits[:depth]:
                 add(path, origin)
+            rankings.append([path for path, _score in hits[:depth]])
         if budget_exhausted("working_set.task_context_vector"):
             missing.append({"role": "task_context", "reason": "budget"})
             break
@@ -1652,11 +1690,12 @@ def task_candidates(
         # material term with the turn. It reads only the resident recall matrix and an encoder already in
         # memory: it never loads a model or a matrix on this thread.
         with find_types.timing_span(timings, "working_set.task_context_vector"):
-            vector_paths, vector_state = _resident_vector_paths(vault_root, query, allowed, limit)
+            vector_paths, vector_state = _resident_vector_paths(vault_root, query, allowed, depth)
         if vector_state == "lane_failed":
             missing.append({"role": "task_context", "reason": "lane_failed"})
         for path in vector_paths:
             add(path, origin)
+        rankings.append(list(vector_paths))
         if categories:
             method_queries.append((origin, query_text))
     if restricted:
@@ -1695,12 +1734,18 @@ def task_candidates(
         else:
             for hit in (methods.value or [])[:limit]:
                 add(hit.parent_path, origin)
+            rankings.append([hit.parent_path for hit in (methods.value or [])[:limit]])
     if len(found) > limit:
         missing.append({"role": "task_context", "reason": "lane_truncated"})
     with find_types.timing_span(timings, "working_set.task_context_order"):
-        ordered = list(found.values()) if restricted else [
-            found[path] for path in _compiled_first(vault_root, list(found), visible=caller.visible)
-        ]
+        if restricted:
+            ordered = list(found.values())
+        else:
+            fused = [path for path, _score in fusion.reciprocal_rank_fusion(rankings, k=ranking.rrf_k)]
+            leading = list(dict.fromkeys(path for path in (*routed, *fused) if path in found))
+            ordered = [
+                found[path] for path in _compiled_first(vault_root, leading[:depth], visible=caller.visible)
+            ]
     ordered = ordered[:limit]
     # A restricted caller's leads list no links, so it gets no link targets.
     link_targets: Mapping[str, Any] = {} if restricted else by_path
@@ -1735,12 +1780,13 @@ def attach_task_links(
         return []
     if budget_exhausted("working_set.task_context_links"):
         return ["budget"]
+    unread: set[str] = set()
     try:
         with find_types.timing_span(timings, "working_set.task_context_links"):
             links = read_connections(
                 vault_root, [c["source_ref"] for c in candidates],
                 by_path=link_targets, visible=caller.visible, per_seed=TASK_LINKS_PER_CANDIDATE,
-                defer_why=True, purpose=caller.purpose,
+                defer_why=True, purpose=caller.purpose, unread=unread,
             )
     except Exception:  # noqa: BLE001 - an unavailable graph does not discard independent recall
         log.debug("task-context links unavailable", exc_info=True)
@@ -1762,7 +1808,8 @@ def attach_task_links(
             ]
         if omitted:
             candidate["links_omitted"] = omitted
-    return []
+    # The links read stand; a page the graph could not interpret may author one more, so the lane is not the whole.
+    return ["lane_failed"] if unread else []
 
 
 @dataclass(frozen=True, slots=True)
@@ -1996,8 +2043,12 @@ def read_connections(
     defer_why: bool = False,
     purpose: str | None = None,
     quote_prose: bool | None = None,
+    unread: set[str] | None = None,
 ) -> dict[str, tuple[list[Connection], int]] | None:
     """Each seed's ranked connections, `{seed: (served[:per_seed], omitted count)}`; None while the graph cannot answer.
+
+    `unread`, when given, receives the admitted pages whose selected interpretation the graph could not read for
+    this lookup: an edge such a page authors may be missing from the connections served.
 
     One batched read of the graph owner's neighbour API in BOTH directions, so the
     edge store stays its own. A connection lists the relation, the direction, the
@@ -2033,7 +2084,12 @@ def read_connections(
 
     # Per seed, one entry per target keeps its best-ranked edge.
     ranked: dict[str, dict[str, tuple[int, int, int, Connection]]] = {}
-    for position, neighbor in enumerate(index.neighbors_for(list(seeds), keep=visible)):
+    try:
+        neighbors = index.neighbors_for(list(seeds), keep=visible, refuse_unavailable=True, unread=unread)
+    except epistemic_graph.GraphSnapshotUnavailable:
+        # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
+        return None
+    for position, neighbor in enumerate(neighbors):
         target = str(neighbor.other_rel)
         if target == neighbor.seed_rel or target not in by_path:
             continue
@@ -2519,13 +2575,15 @@ def _units_lane(
         return baseline._replace(task_status="unavailable")
 
 
-def _task_query(anchors: Sequence[Any], analysis: Any) -> tuple[list[Any], frozenset[str]]:
-    """Reuse bounded material terms without counting resolved names as task terms."""
+def _task_query(
+    anchors: Sequence[Any], analysis: Any, *, retain_page_title: bool = False,
+) -> tuple[list[Any], frozenset[str]]:
+    """Reuse bounded material terms, retaining names only within their admitted page."""
     from . import bm25, working_set_runtime
 
     if analysis is None or getattr(analysis, "referential", False):
         return [], frozenset()
-    ignored = frozenset(working_set_runtime.content_stems(" ".join(
+    ignored = frozenset() if retain_page_title else frozenset(working_set_runtime.content_stems(" ".join(
         name for anchor in anchors
         for name in (anchor.title, *getattr(anchor, "exact_alias_phrases", ()))
     )))
@@ -2551,7 +2609,7 @@ def hits_in_view(hits: Sequence[Any], visible: Callable[[str], bool] | None) -> 
     if not hits or not _restricted(visible):
         return list(hits)
     kept = egress.in_reader_view(
-        visible, [_served_unit(item) for item in _unit_items(None, hits)]
+        visible, [_served_unit(item, restricted=True) for item in _unit_items(None, hits)]
     )
     return [hit for hit, keep in zip(hits, kept, strict=True) if keep]
 
@@ -2644,7 +2702,14 @@ def _material_lane(
 
     if not neighbourhood or analysis is None or getattr(analysis, "referential", False):
         return LaneResult(())
-    query_units, ignored = _task_query(anchors, analysis)
+    # Closed resolver evidence makes a named title relevant only within that page's own scope.
+    query_units, ignored = _task_query(anchors, analysis, retain_page_title=(
+        len(anchors) == 1
+        and anchors[0].kind == "page"
+        and anchors[0].status == "resolved"
+        and {"lexical_overlap", "retrieval"}.issubset(anchors[0].evidence)
+        and neighbourhood == {anchors[0].path}
+    ))
     if not query_units:
         return LaneResult(())
     snapshot = freshness_snapshot or find.FreshnessSnapshot(Path(vault_root))
@@ -2746,7 +2811,7 @@ def _material_lane(
         index for index in analysis.request_breaks
         if not any(start < index < end for _anchor, spans in named for start, end in spans)
     )})
-    requests: dict[tuple[str, frozenset[tuple[str, ...]]], tuple[frozenset[str], frozenset[str]]] = {}
+    requests: dict[tuple[str, frozenset[Any]], tuple[frozenset[str], frozenset[str]]] = {}
     for start, end in zip(breaks, breaks[1:], strict=False):
         associated = [anchor for anchor, spans in named
             if any(start <= left < right <= end for left, right in spans)]
@@ -2756,13 +2821,69 @@ def _material_lane(
         scope = (material_scopes or {}).get(anchor_ref, frozenset()) & neighbourhood
         local = set(working_set_runtime.content_stems(" ".join(analysis.tokens[start:end]))) - ignored
         retained = frozenset(
-            tuple(stem for stem in unit.stems if stem in local)
+            unit
             for unit in retained_query_units if local.intersection(unit.stems)
         )
         if scope and retained:
             requests[(anchor_ref, retained)] = (scope, frozenset(
-                stem for unit in retained for stem in unit
+                stem for unit in retained for stem in unit.stems if stem in local
             ))
+    title_witnesses: dict[str, set[Any]] = {}
+    title_items: list[LaneItem] = []
+    task_status = None
+    known = {item.ref for item in items}
+    subject_stems = _task_query(anchors, analysis)[1]
+    for request, (scope, _terms) in requests.items():
+        # Keep the original run: a bag of its bigrams would weaken strict-majority title contact.
+        title_units = [unit for unit in retained_query_units
+                       if unit in request[1] and not set(unit.stems) <= subject_stems]
+        if not title_units:
+            continue
+        contacts = store.title_contact_paths_result(
+            title_units, "kb", fresh, scope, visible=visible, status_basis=status_basis,
+            recall_checkpoint=checkpoint,
+        )
+        if not contacts.readiness.complete:
+            task_status = "budget" if contacts.readiness.status == lexstore.DEADLINE_STATUS else "unavailable"
+            if task_status == "budget":
+                break
+            continue
+        if len(contacts.value or ()) != 1:
+            continue
+        path = contacts.value[0]
+        def title_read(size: int, *, path: str = path) -> tuple[list[Any], bool]:
+            with lexstore.stopping_at_budget():
+                fallback = store.search_semantic_units_result(
+                    [], size, (), (), "kb", fresh,
+                    clauses=(structured_filters.IndexCandidateClause(None, None),),
+                    allowed_parent_paths={path}, excluded_categories_by_parent=excluded,
+                    recall_checkpoint=checkpoint, allow_delta=False,
+                )
+            if not fallback.readiness.complete:
+                raise lexstore.CatalogUnavailable(fallback.readiness)
+            return list(fallback.value or ()), False
+
+        try:
+            fallback_rows, title_truncated = _read_in_view(
+                title_read, in_view if restricted else list, UNIT_LANE_LIMIT, restricted=restricted,
+            )
+            truncated |= title_truncated
+            extra = hydrated(fallback_rows)
+            if admit is not None:
+                extra = [hit for hit in extra if admit(hit.parent_path, hit)]
+        except lexstore.CatalogUnavailable as error:
+            task_status = "budget" if error.readiness.status == lexstore.DEADLINE_STATUS else "unavailable"
+            if task_status == "budget":
+                break
+            continue
+        except RuntimeError:
+            task_status = "unavailable"
+            continue
+        for item in _unit_items(role, extra):
+            title_witnesses.setdefault(item.ref, set()).add(request)
+            if item.ref not in known:
+                known.add(item.ref)
+                title_items.append(item)
     content = [frozenset(bm25.tokenize(item.text)) for item in items] if requests else []
     for rank, (path, _score) in enumerate(pointers[:MAX_ITEMS_PER_ROLE]):
         if admit is not None and not admit(path, None):
@@ -2802,19 +2923,23 @@ def _material_lane(
         ))
         if requests:
             content.append(prose_stems)
+    items.extend(title_items)
+    content.extend(frozenset(bm25.tokenize(item.text)) for item in title_items)
     if not requests:
         return LaneResult(tuple(
             replace(item, relevance_order=rank)
             for rank, item in enumerate(items[:MAX_ITEMS_PER_ROLE])
         ), truncated or len(items) > MAX_ITEMS_PER_ROLE)
     coverage = [frozenset(
-        request for request, (scope, terms) in enumerate(requests.values())
-        if item.path in scope and terms.intersection(stems)
+        request for request, (key, (scope, terms)) in enumerate(requests.items())
+        if item.path in scope and (
+            terms.intersection(stems) or key in title_witnesses.get(item.ref, ())
+        )
     ) for item, stems in zip(items, content, strict=False)]
     request_refs = [anchor_ref for anchor_ref, _retained in requests]
     anchor_coverage = [frozenset(request_refs[request] for request in covered) for covered in coverage]
-    # Among equal coverage, compiled units keep their existing preference and
-    # corpus rank. Spare slots use that same order without reserving a pointer.
+    # Among equal coverage, existing body units and prose pointers precede title additions.
+    # Spare slots use that same order without reserving a pointer.
     remaining = list(range(len(items)))
     represented: set[int] = set()
     represented_anchors: set[str] = set()
@@ -2832,7 +2957,7 @@ def _material_lane(
         selected.append(replace(items[chosen], relevance_order=len(selected),
             request_anchors=anchor_coverage[chosen]))
     truncated |= bool(remaining)
-    return LaneResult(tuple(selected), truncated)
+    return LaneResult(tuple(selected), truncated, task_status=task_status)
 
 
 def _records_lane(
@@ -3898,13 +4023,15 @@ def _resident_vector_paths(
         # encoding the same turn again.
         working_set_runtime.remember_turn_vector(text, query)
         stale = resident.stale_paths or ()
-        # A lagging matrix still holds the old rows of a page rewritten since; those rows answer for nothing.
+        # A lagging matrix still holds the old rows of a page rewritten since; those rows answer for nothing. The hits
+        # stand, but a rewritten page the caller may see went unread by meaning, so the reading is not the whole.
+        state = "lane_failed" if any(path in allowed for path in stale) else "ready"
         rows = np.fromiter(
             (index for index, (path, _chunk) in enumerate(resident.metadata) if path in allowed and path not in stale),
             dtype=np.int64,
         )
         if rows.size == 0:
-            return [], "ready"
+            return [], state
         # Score the whole matrix, then mask: indexing first copies most of the matrix on every query (#951).
         similarities = (resident.matrix @ (query / norm))[rows]
         config = ranking_config.DEFAULT_RANKING
@@ -3915,12 +4042,12 @@ def _resident_vector_paths(
         )
         if not cleared:
             # No chunk clears the band, or too few admitted rows to calibrate one: the lane lists nothing.
-            return [], "ready"
+            return [], state
         best: dict[str, float] = {}
         for position in cleared:
             path = resident.metadata[int(rows[position])][0]
             best[path] = max(float(similarities[position]), best.get(path, float("-inf")))
-        return sorted(best, key=lambda page: (-best[page], page))[:limit], "ready"
+        return sorted(best, key=lambda page: (-best[page], page))[:limit], state
     except Exception:  # noqa: BLE001 - a failed dense reading leaves the keyword lanes standing
         log.debug("task-context dense reading unavailable", exc_info=True)
         return [], "lane_failed"
@@ -6150,7 +6277,19 @@ def _routing_targets(
     index_token: tuple[int, int, int] | None = None,
     visible: Callable[[str], bool] | None = None,
 ) -> tuple[Any, ...]:
-    """Records routing targets for `claims_match`, via the existing claims rule.
+    """Records routing targets for `claims_match`; none when the manifests cannot be read."""
+    targets = _routing_targets_or_none(vault_root, index_generation, index_token=index_token, visible=visible)
+    return () if targets is None else targets
+
+
+def _routing_targets_or_none(
+    vault_root: Path,
+    index_generation: int,
+    *,
+    index_token: tuple[int, int, int] | None = None,
+    visible: Callable[[str], bool] | None = None,
+) -> tuple[Any, ...] | None:
+    """Records routing targets for `claims_match`, via the existing claims rule; None when they cannot be read.
 
     Read from the manifests the index update published for this generation, so
     the request path enumerates no directory to build them. These claims are
@@ -6167,9 +6306,9 @@ def _routing_targets(
         manifests = working_set_index.records_manifests(
             vault_root, index_generation, token=index_token
         )
-    except Exception:  # noqa: BLE001 - no targets simply means no claims evidence
+    except Exception:  # noqa: BLE001 - a caller decides whether a failed read differs from no targets
         log.debug("activation: routing targets unavailable", exc_info=True)
-        return ()
+        return None
     targets: list[Any] = []
     for manifest in manifests:
         path = str(getattr(manifest, "path", ""))

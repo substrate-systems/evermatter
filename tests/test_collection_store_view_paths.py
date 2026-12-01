@@ -23,7 +23,7 @@ from test_governance_egress import (
     write_scope,
 )
 
-from exomem import reserved_paths
+from exomem import reserved_paths, semantic_contract
 from exomem import structured_collections as collections
 from exomem.cli_ops import OpError
 from exomem.collection_store import authority, ownership
@@ -151,7 +151,7 @@ def test_the_owner_file_tools_refuse_view_paths_from_canonical_ownership(vault):
 
 
 def test_restoring_a_folder_where_a_collection_lost_its_views_refuses_them(vault):
-    """The views went missing outside Exomem; the restore path holds none, but its children would."""
+    """The views went missing outside Evermatter; the restore path holds none, but its children would."""
     for name in ("Items/Open plan.md", "notes.md"):
         (vault.root / "Knowledge Base/Notes/Old" / name).parent.mkdir(parents=True, exist_ok=True)
         (vault.root / "Knowledge Base/Notes/Old" / name).write_text("Stale copy.\n")
@@ -555,6 +555,35 @@ def test_the_owner_aggregate_lists_no_entry_of_a_folder_outside_every_layer(vaul
 
     few, many = entries_listed(50), entries_listed(500)
     assert 0 < few == many
+
+
+def test_the_owners_save_stamp_decides_no_view(vault, monkeypatch):
+    """Defect: a store-mode save captured and checked its reuse stamp through the owner aggregate,
+    which decides every projected view, so each save walked every view four times, twice in the lock.
+    The stamp discloses nothing; the corpus build's release filter decides the views once."""
+    decided = []
+    decide = egress._decide_path
+
+    def counting(vault_root, rel_path, **options):
+        decided.append(rel_path)
+        return decide(vault_root, rel_path, **options)
+
+    monkeypatch.setattr(egress, "_decide_path", counting)
+    with preview_store(vault.root, vault.handle), request_scope(owner_principal()):
+        token = semantic_contract.corpus_validity_token(vault.root, corpus_census=(), status_dependencies=())
+        assert token is not None
+        assert semantic_contract.validity_stamp_current(vault.root, (token, 7), commit_generation=7)
+    assert decided == []
+
+
+def test_a_restricted_caller_gets_no_save_stamp(vault):
+    """A restricted caller's verdict is shaped by what it may see, so its commit always decides again."""
+    with preview_store(vault.root, vault.handle), request_scope(owner_principal()):
+        token = semantic_contract.corpus_validity_token(vault.root, corpus_census=(), status_dependencies=())
+    assert token is not None
+    with preview_store(vault.root, vault.handle), request_scope(_external()):
+        assert semantic_contract.corpus_validity_token(vault.root, corpus_census=(), status_dependencies=()) is None
+        assert not semantic_contract.validity_stamp_current(vault.root, (token, 7), commit_generation=7)
 
 
 def _a_folder(path):

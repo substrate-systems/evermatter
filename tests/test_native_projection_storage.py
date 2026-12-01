@@ -23,9 +23,9 @@ from exomem.collection_store.native_layout import Codec
 from exomem.collection_store.native_metadata import FieldMetadata
 from exomem.collection_store.native_operands import FileRole, scalar_operand
 from exomem.collection_store.native_projections import NativeProjectionPlan
-from exomem.collection_store.query_indexes import build_projection_plan
+from exomem.collection_store.query_indexes import build_projection_plan, folded_index
 from exomem.collection_store.typed_storage import TypedStorageError, canonical_json
-from exomem.query_engine.indexes import IndexKey, IndexSpec
+from exomem.query_engine.indexes import IndexDeclarationError, IndexKey, IndexSpec
 from exomem.structured_collections import FieldSpec
 
 CID = "00000000-0000-4000-8000-000000000001"
@@ -251,6 +251,57 @@ def test_revised_escaped_and_residual_paths_keep_large_integer_queries_exact(tmp
         assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 
+def test_a_folded_key_folds_plain_escaped_and_residual_titles_alike(tmp_path):
+    """Defect: a title stored beyond its text column (escaped, or in the residual JSON) is indexed unfolded,
+    so a lookup finds the namesakes stored one way and misses the rest."""
+    title = "The Glass Harbor"
+    variants = ["the  glass harbor ", "THE GLASS\tHARBOR", "The Glass Harbor"]
+    with closing(connection._connect(str(tmp_path / "native.sqlite"))) as conn:
+        conn.execute("CREATE TABLE item_rows(row_id INTEGER PRIMARY KEY) STRICT")
+        native_metadata.install(conn, canonical=False)
+        # `escaped` is declared as a number in the layout, so its text is stored as an escaped cell; `residual` is not in it.
+        layout = native_layout.build(CID, 7, {"plain": FieldSpec("string"), "escaped": FieldSpec("number")}, identity="uuid16")
+        fields = {name: {"type": "string"} for name in ("plain", "escaped", "residual")}
+        plan = build_projection_plan(CID, fields, tuple(folded_index(name) for name in fields), generation=13, payload_layout=layout)
+        for statement in plan.ddl:
+            conn.execute(statement)
+        conn.execute("BEGIN")
+        for ordinal, variant in enumerate(variants, 1):
+            conn.execute("INSERT INTO item_rows VALUES(?)", (ordinal,))
+            write(conn, plan, ordinal, {name: variant for name in fields})
+        conn.commit()
+        # The test must reach the escaped and residual representations, not only the text column.
+        cells = conn.execute(f"SELECT typeof(v{layout.fields.index('plain')}),typeof(v{layout.fields.index('escaped')}),r IS NOT NULL "
+                             f"FROM {plan.table_name} WHERE row_id=1").fetchone()
+        assert cells == ("text", "blob", 1)
+        for name in fields:
+            tag, key = plan.key_columns(name, "title-v1")
+            tag_value, band, folded = scalar_operand(title, "string", "title-v1")
+            assert conn.execute(f"SELECT row_id FROM {plan.read_relation('main')} WHERE {tag}=? AND {key}=? ORDER BY row_id",
+                                (tag_value, folded)).fetchall() == [(1,), (2,), (3,)], name
+        assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
+def test_a_folded_index_keeps_its_own_scalar_and_costs_no_declared_index():
+    """Defect: a folded key shares the exact key's scalar so an exact lookup reads the folded text, or it spends
+    one of the eight declared indexes so a collection with eight cannot gain its title lookup."""
+    layout = native_layout.build(CID, 7, {"title": FieldSpec("string")}, identity="uuid16")
+    fields = {"title": {"type": "string"}}
+    plan = build_projection_plan(CID, fields, (IndexSpec("by_title", (IndexKey("title"),)), folded_index("title")),
+                                 generation=13, payload_layout=layout)
+    assert [(scalar.field, scalar.fold) for scalar in plan.scalars] == [("title", None), ("title", "title-v1")]
+    assert plan.key_columns("title") != plan.key_columns("title", "title-v1")
+    with pytest.raises(IndexDeclarationError):  # a JSON-v1 projection has no native payload to fold, so it carries no folded key
+        build_projection_plan(CID, fields, (folded_index("title"),), generation=13)
+    eight = tuple(IndexSpec(f"by_{name}", (IndexKey(name),)) for name in "abcdefgh")
+    many = build_projection_plan(CID, {name: {"type": "string"} for name in "abcdefghi"},
+                                 (*eight, folded_index("i")), generation=13, payload_layout=layout)
+    assert len(many.indexes) == 9
+    with pytest.raises(IndexDeclarationError):
+        build_projection_plan(CID, {name: {"type": "string"} for name in "abcdefghi"},
+                              (*eight, IndexSpec("by_i", (IndexKey("i"),))), generation=13, payload_layout=layout)
+
+
 def test_admitted_temp_relation_retains_only_released_operands_and_identity(tmp_path):
     """Scoped admission cannot put withheld native payloads or values into its TEMP relation."""
     with closing(connection._connect(str(tmp_path / "reader.sqlite"))) as conn:
@@ -346,7 +397,7 @@ def test_dense_selected_budget_counts_unicode_escapes_and_full_temporal_spelling
         conn.commit()
         current = replace(layout, items="item_rows", current=plan.table_name)
         selected = dict.fromkeys(values, True)
-        columns, decode = native_rows.prepare_dense_selection(conn, current, selected, max_bytes=budget,
+        columns, decode, _ = native_rows.prepare_dense_selection(conn, current, selected, max_bytes=budget,
                                                               check=lambda: None, semantic_fields={"when"})
         row = conn.execute(f"SELECT {','.join(columns)} FROM item_rows i JOIN {plan.table_name} t ON t.row_id=i.row_id").fetchone()
         actual = decode(row)
@@ -354,7 +405,7 @@ def test_dense_selected_budget_counts_unicode_escapes_and_full_temporal_spelling
         assert actual["label"] == values["label"] and actual["other"] == values["other"]
         assert actual["when"].text_bytes == len(values["when"].encode())
         conn.execute(f"UPDATE {plan.table_name} SET values_bytes=?", (budget - 1,))
-        columns, decode = native_rows.prepare_dense_selection(conn, current, selected, max_bytes=budget - 1,
+        columns, decode, _ = native_rows.prepare_dense_selection(conn, current, selected, max_bytes=budget - 1,
                                                               check=lambda: None, semantic_fields={"when"})
         row = conn.execute(f"SELECT {','.join(columns)} FROM item_rows i JOIN {plan.table_name} t ON t.row_id=i.row_id").fetchone()
         with pytest.raises(TypedStorageError, match="budget"):
@@ -368,7 +419,7 @@ def test_dense_selected_budget_counts_unicode_escapes_and_full_temporal_spelling
         conn.execute(f"UPDATE {plan.table_name} SET v2=?,values_bytes=31", (frame,))
         conn.commit()
         for semantic in (frozenset(), {"when"}):
-            columns, decode = native_rows.prepare_dense_selection(conn, current, {"when": True}, max_bytes=256 * 1024,
+            columns, decode, _ = native_rows.prepare_dense_selection(conn, current, {"when": True}, max_bytes=256 * 1024,
                                                                   check=lambda: None, semantic_fields=semantic)
             row = conn.execute(f"SELECT {','.join(columns)} FROM item_rows i JOIN {plan.table_name} t ON t.row_id=i.row_id").fetchone()
             with pytest.raises(TypedStorageError, match="budget"):
@@ -410,7 +461,7 @@ def test_a_warm_dense_scan_returns_and_refuses_exactly_what_the_shared_decoders_
         stored = f"SELECT {','.join((*current.value_columns, 'r'))} FROM {plan.table_name} WHERE row_id=?"
 
         def scan():
-            columns, decode = native_rows.prepare_dense_selection(conn, current, dict.fromkeys(fields, True), max_bytes=4096,
+            columns, decode, _ = native_rows.prepare_dense_selection(conn, current, dict.fromkeys(fields, True), max_bytes=4096,
                                                                   check=lambda: None, semantic_fields={"when"})
             return decode, f"SELECT {','.join(columns)} FROM item_rows i JOIN {plan.table_name} t ON t.row_id=i.row_id WHERE i.row_id=?"
 

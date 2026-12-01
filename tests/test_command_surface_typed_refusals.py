@@ -237,3 +237,183 @@ def test_a_refusal_carries_diagnostics_when_the_commands_own_default_is_full() -
 
     assert by_default["diagnostics"]["error"]["code"] == "CLOUD_GATEWAY_REQUIRED"
     assert "diagnostics" not in by_cell_default
+
+
+def test_a_refused_write_whose_message_says_nothing_was_saved_does_not_say_it_twice() -> None:
+    """The refusal of a check that cannot yet answer says in its own words that nothing was saved
+    or changed, and a refused write adds that sentence by default: an agent read it twice."""
+    from exomem import command_surface
+    from exomem.vault_store import read
+
+    error = read.backlog_too_large()
+
+    refused = command_surface.agent_refusal_result(
+        error.as_public_dict(), error, "manage_memory_file", {}, (), write=True
+    )["error"]
+
+    assert refused["code"] == read.DERIVED_BEHIND
+    assert refused["message"].casefold().count("nothing was saved") == 1
+
+
+def _refused(code: str, command: str, *, write: bool, extra: dict | None = None) -> dict:
+    from exomem import command_surface
+
+    refusal = {"code": code, "message": "the producer said why in its own words", **(extra or {})}
+    return command_surface.agent_refusal_result(refusal, None, command, {}, (), write=write)["error"]
+
+
+def test_a_busy_store_read_says_nothing_was_read_or_changed() -> None:
+    refused = _refused("COLLECTION_STORE_BUSY", "query_records", write=False)
+
+    assert refused["message"] == (
+        "Records are busy with other work right now. Try again in about 5 seconds. "
+        "Nothing was read or changed."
+    )
+    assert "saved" not in refused["message"].casefold()
+    assert refused["retry"]["after_s"] == 5
+    assert refused["diagnostics"]["producer_message"].startswith("The producer said")
+
+
+def test_a_busy_store_write_says_nothing_was_saved() -> None:
+    refused = _refused("COLLECTION_STORE_BUSY", "add_record", write=True)
+
+    assert refused["message"] == (
+        "Records are busy with other work right now. Try again in about 5 seconds. "
+        "Nothing was saved."
+    )
+    assert refused["retry"]["after_s"] == 5
+
+
+def test_a_mutation_busy_refusal_uses_the_producers_wait() -> None:
+    refused = _refused("MUTATION_BUSY", "edit_note", write=True, extra={"retry_after_ms": 2500})
+
+    assert refused["message"] == (
+        "Memory is busy with another change right now. Try again in about 3 seconds. "
+        "Nothing was saved."
+    )
+    assert refused["retry"]["after_s"] == 3
+
+
+def test_a_retry_after_hint_that_is_not_finite_degrades_to_the_default() -> None:
+    refused = _refused("MUTATION_BUSY", "edit_note", write=True, extra={"retry_after_ms": float("nan")})
+
+    assert refused["message"] == (
+        "Memory is busy with another change right now. Try again in about 5 seconds. "
+        "Nothing was saved."
+    )
+    assert refused["retry"]["after_s"] == 5
+
+
+def test_a_warming_refusal_defaults_to_ten_seconds() -> None:
+    refused = _refused("MUTATION_WARMING", "recall_context", write=False)
+
+    assert refused["message"] == (
+        "Memory is still starting up. Try again in about 10 seconds. "
+        "Nothing was read or changed."
+    )
+    assert refused["retry"]["after_s"] == 10
+
+
+def test_a_pending_acknowledgement_says_the_save_is_unknown() -> None:
+    refused = _refused("MUTATION_ACKNOWLEDGEMENT_PENDING", "create_note", write=True)
+
+    assert refused["message"] == (
+        "The change was sent, but memory has not confirmed it yet. "
+        "Whether it was saved is not known."
+    )
+
+
+def test_composed_refusal_text_passes_the_identifier_gate() -> None:
+    from test_agent_text_plain import _all_tool_allowed, _check
+    from exomem import commands, public_surface
+
+    ctx = {
+        "surface": public_surface.public_surface(),
+        "registry": {c.name: c for c in commands.PRODUCT_COMMANDS},
+    }
+    allowed = _all_tool_allowed(ctx)
+    messages = {
+        f"{code}-{'write' if write else 'read'}": _refused(
+            code, "add_record" if write else "query_records", write=write
+        )["message"]
+        for code in (
+            "COLLECTION_STORE_BUSY", "MUTATION_BUSY",
+            "MUTATION_WARMING", "MUTATION_ACKNOWLEDGEMENT_PENDING",
+        )
+        for write in (False, True)
+    }
+
+    assert _check(messages, allowed, "refusal") == []
+
+
+def test_an_invalid_record_audit_refusal_names_the_repair(tmp_path: Path, monkeypatch) -> None:
+    """A forged audit head reaches the seam as INVALID_RECORD_AUDIT with the plain wording."""
+    from record_fixtures import setup_ledger_collection
+
+    vault, call = _serve(tmp_path, monkeypatch)
+    manifest = setup_ledger_collection(vault)
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace(
+            "type: collection",
+            "type: collection\nrecord_audit: {version: 1, head: 'not-an-audit-head'}",
+        ),
+        encoding="utf-8",
+    )
+
+    result = call("query_records", {"collection": "Knowledge Base/Records/Publications/_collection.md"})
+
+    error = result["error"]
+    assert error["code"] == "INVALID_RECORD_AUDIT"
+    assert error["message"] == (
+        "This collection's change history failed its integrity check, so it cannot be used "
+        "until it is repaired. Nothing was read or changed."
+    )
+    assert "retry" not in error
+    assert error["diagnostics"]["producer_message"].casefold() == "collection audit head is invalid."
+
+    from test_agent_text_plain import _all_tool_allowed, _check
+    from exomem import commands, public_surface
+
+    ctx = {
+        "surface": public_surface.public_surface(),
+        "registry": {c.name: c for c in commands.PRODUCT_COMMANDS},
+    }
+    assert _check({"invalid_record_audit": error["message"]}, _all_tool_allowed(ctx), "refusal") == []
+
+
+def test_a_plain_read_refusal_says_nothing_was_read_or_changed() -> None:
+    """The producer text stays, and the message ends with the read fate."""
+    refused = _refused("INVALID_FILTER_FIELD", "query_records", write=False)
+
+    assert "The producer said why in its own words." in refused["message"]
+    assert refused["message"].endswith("Nothing was read or changed.")
+
+
+def test_a_gateway_refusal_to_a_write_command_reports_the_write_fate() -> None:
+    from types import SimpleNamespace
+
+    from exomem import command_surface
+
+    def leaf(vault, **kwargs):  # noqa: ANN001, ANN003, ARG001
+        raise AssertionError("control_plane commands never reach the leaf")
+
+    command = SimpleNamespace(
+        name="cloud_write", leaf=leaf, read_only=False, executor="control_plane"
+    )
+    from exomem.governance import principal as principal_module
+
+    with principal_module.request_scope(
+        principal_module.RequestPrincipal(audience_id="owner", surface="mcp")
+    ):
+        result = command_surface.bind_vault(leaf, object(), command=command)()
+
+    assert result["error"]["message"].endswith("Nothing was saved.")
+
+
+def test_a_composed_refusal_keeps_the_producer_remediation_in_diagnostics() -> None:
+    refused = _refused(
+        "COLLECTION_STORE_BUSY", "query_records", write=False,
+        extra={"remediation": "retry the read when the lock clears"},
+    )
+
+    assert refused["diagnostics"]["producer_remediation"] == "Retry the read when the lock clears."

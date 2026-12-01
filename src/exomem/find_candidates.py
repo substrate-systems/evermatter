@@ -14,14 +14,14 @@ if TYPE_CHECKING:
     from .embedding_index import ChunkRef
 
 from . import find_policy, find_results, find_types
-from .find_types import FindTimings, GraphProvenance, ParsedPage, RankingPage
+from .find_types import FindTimings, GraphProvenance, ParsedPage, RankingInputs
 from .ranking_config import LANE_ORDER, RankingConfig
 
 log = logging.getLogger(__name__)
 _span = find_types.timing_span
 _mark_source = find_types.timing_mark_source
 
-PageOf = Callable[[str], ParsedPage | RankingPage | None]
+PageOf = Callable[[str], ParsedPage | RankingInputs | None]
 
 
 @dataclass(frozen=True)
@@ -77,7 +77,8 @@ def _prepare_clip_query(vault_root: Path, query: str) -> PreparedQuery:
             return PreparedQuery(index, non_applicable_reason="no_image_vectors")
         if readiness.should_defer("clip"):
             return PreparedQuery(index, deferred=True)
-        return PreparedQuery(index, vector=embeddings.embed_clip_text(query))
+        with embeddings.query_turn():
+            return PreparedQuery(index, vector=embeddings.embed_clip_text(query))
     except Exception as error:  # noqa: BLE001 - the image lane reports the retained failure.
         return PreparedQuery(error=error)
 
@@ -86,15 +87,16 @@ def prepare_query_inputs(
     vault_root: Path, query: str, *, unit: bool, page: bool, timings: Any = None,
 ) -> PreparedQueryInputs:
     """Run encoders before retaining catalogue rows; replay failures in their lanes."""
-    from . import embeddings, readiness, recall_migration, recall_space, runtime_resources
+    from . import embeddings, readiness, recall_migration, runtime_resources
 
     prepared = PreparedQueryInputs()
 
     def encode(index: Any) -> PreparedQuery:
         identity = getattr(index, "identity", None)
         try:
-            with _span(timings, "vector.embed"), recall_space.encoding_for(index):
-                vector = embeddings.embed_texts([query], is_query=True)[0]
+            # The query's own turn: it never queues behind a bulk batch or a model load on the shared slot.
+            with _span(timings, "vector.embed"):
+                vector = embeddings.encode_query(index, query)
             return PreparedQuery(index, identity, vector)
         except Exception as error:  # noqa: BLE001 - the existing lane classifies this failure.
             return PreparedQuery(index, identity, error=error)
@@ -181,7 +183,7 @@ class CandidateBundle:
     #: are the ones fusion used, so they no longer hold these pages.
     lexical_votes_withheld: dict[str, dict[str, int]] = field(default_factory=dict)
     frame_sources: dict[str, str] = field(default_factory=dict)
-    ranking_pages: dict[str, RankingPage | None] = field(default_factory=dict)
+    ranking_pages: dict[str, RankingInputs | None] = field(default_factory=dict)
     neutral_prefix: tuple[str, ...] = ()
 
 
@@ -344,6 +346,7 @@ def collect_candidates(
     lexical_repair: bool = True,
     eligible_paths: set[str] | None = None,
     filtered: bool = False,
+    media_restricted: bool = False,
     admitted_paths: set[str] | None = None,
     capture_trace: bool = False,
     query_vector_provider: Callable[[], Any] | None = None,
@@ -351,7 +354,7 @@ def collect_candidates(
     shadow: Callable[[list[str]], list[str]] | None = None,
     status_basis: Any = None,
     type_basis: Any = None,
-    ranking_metadata: Callable[[set[str]], Mapping[str, RankingPage | None]] | None = None,
+    ranking_metadata: Callable[[set[str]], Mapping[str, RankingInputs | None]] | None = None,
 ) -> CandidateBundle:
     """Collect vector/BM25/keyword/CLIP/graph/temporal lanes and fuse them.
 
@@ -461,8 +464,7 @@ def collect_candidates(
                             encoded_for, query_vec = query_vector_provider()
                         else:
                             encoded_for = getattr(idx, "identity", None)
-                            with recall_space.encoding_for(idx):
-                                query_vec = embeddings.embed_texts([query], is_query=True)[0]
+                            query_vec = embeddings.encode_query(idx, query)
                 recall_space.require_same_space(idx, encoded_for, query_vec)
                 sources = [idx]
                 if building is not None:
@@ -629,14 +631,22 @@ def collect_candidates(
                     clip_qvec,
                     k=candidate_k * 8,
                     allowed_paths=allowed_images,
-                    alpha=config.clip_semantic_alpha,
+                    # The caller restricted this search to pictures. The band guards mixed results
+                    # against a picture that matches only by chance; among pictures alone it only
+                    # withholds. An alpha of 0 has no chance level, so the index applies no band.
+                    alpha=0.0 if media_restricted else config.clip_semantic_alpha,
                     min_population=config.clip_semantic_min_population,
                 )
                 for img_rel, frame_ts, score in clip_search.hits:
                     if len(clip_ranking) >= candidate_k:
                         break
                     sidecar_rel = img_rel + ".md"
-                    if sidecar_rel not in clip_score_by_path and (vault_root / sidecar_rel).exists():
+                    # Inside a restriction every row comes from the indexed eligible pages, so their
+                    # sidecars exist; a stat per row would cost tens of ms at 20,000 pictures.
+                    if sidecar_rel not in clip_score_by_path and (
+                        (media_restricted and sidecar_rel in semantic_paths)
+                        or (vault_root / sidecar_rel).exists()
+                    ):
                         clip_ranking.append(sidecar_rel)
                         clip_score_by_path[sidecar_rel] = score
                         clip_frame_ts_by_path[sidecar_rel] = frame_ts
@@ -646,6 +656,7 @@ def collect_candidates(
                         "backend": type(clip_idx).__name__,
                         "model": embeddings.CLIP_MODEL_NAME,
                         "band": clip_search.band,
+                        "media_restricted": media_restricted,
                         "withheld_pages": clip_search.withheld_pages,
                         "metric": {
                             "name": "cosine_similarity",
@@ -820,7 +831,7 @@ def collect_candidates(
         if hint_result.readiness.complete:
             parent_hints = hint_result.value
 
-    ranking_pages: dict[str, RankingPage | None] = {}
+    ranking_pages: dict[str, RankingInputs | None] = {}
     ranking_of = page_of
     if ranking_metadata is not None:
         if admitted_raw_paths:
@@ -1177,6 +1188,11 @@ def collect_candidates(
     with _span(timings, "fusion"):
         intent_label = intent or find_policy.classify_intent(query)
         weights = config.intent_weights(intent_label)
+        if media_restricted:
+            weights = tuple(
+                config.clip_media_restricted_weight if lane == "clip" else weight
+                for lane, weight in zip(LANE_ORDER, weights, strict=True)
+            )
         if shadow is not None:
             graph_ranking = shadow(graph_ranking)
             temporal_ranking = shadow(temporal_ranking)

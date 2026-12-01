@@ -7,8 +7,10 @@ print_fn): no test touches the real `~/.claude` or spawns a real `claude`.
 from __future__ import annotations
 
 import json
+import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -48,7 +50,7 @@ def _messy_vault(tmp_path: Path) -> Path:
 def test_default_claude_config_path_honors_relocated_config_dir(tmp_path: Path) -> None:
     config_dir = tmp_path / "relocated-claude"
 
-    assert setup_wizard._default_claude_config_path(  # noqa: SLF001
+    assert client_config.default_claude_config_path(
         {"CLAUDE_CONFIG_DIR": str(config_dir)}
     ) == config_dir / ".claude.json"
 
@@ -87,14 +89,14 @@ def test_fresh_vault_happy_path(tmp_path: Path) -> None:
     assert code == 0
     # KB scaffold landed; skill installed under the injected home
     assert (vault / "Knowledge Base" / "index.md").is_file()
-    assert (home / "skills" / "exomem" / "SKILL.md").is_file()
+    assert (home / "skills" / "evermatter" / "SKILL.md").is_file()
     selected = json.loads((vault / "Knowledge Base" / "_Packs" / "selected-packs.json").read_text(encoding="utf-8"))
     assert selected["selected_pack_ids"] == ["personal-records"]
     # pre-init scan surfaced the existing content, likely packs, and write contract
     assert "2 files" in out
     assert "Likely packs:" in out
     assert "Selected packs: Personal records" in out
-    assert "Adoption: run `exomem adopt`" in out
+    assert "Adoption: run `evermatter adopt`" in out
     assert "compile planning" in out
     assert "writes only under 'Knowledge Base/'" in out
     # registration argv shape (Codex is registered too; pick the Claude call)
@@ -104,12 +106,13 @@ def test_fresh_vault_happy_path(tmp_path: Path) -> None:
         if c[1:3] == ["mcp", "add-json"] and "claude" in c[0]
     ]
     assert reg[0].endswith("claude.CMD")
-    assert reg[1:6] == ["mcp", "add-json", "--scope", "user", "exomem"]
+    assert reg[1:6] == ["mcp", "add-json", "--scope", "user", "evermatter"]
     registration = json.loads(reg[6])
     assert registration["type"] == "stdio"
     assert registration["args"][-2:] == ["--transport", "stdio"]
-    assert registration["env"]["EXOMEM_VAULT_PATH"] == str(vault)
-    assert registration["env"]["EXOMEM_DISABLE_EMBEDDINGS"] == "1"
+    assert registration["env"]["EVERMATTER_VAULT_PATH"] == str(vault)
+    assert registration["env"]["EVERMATTER_DISABLE_EMBEDDINGS"] == "1"
+    assert not [name for name in registration["env"] if name.startswith("EXOMEM_")]
 
 
 def test_interactive_setup_can_select_multiple_packs(tmp_path: Path) -> None:
@@ -143,6 +146,81 @@ def test_interactive_setup_can_select_multiple_packs(tmp_path: Path) -> None:
     assert "Choose starter knowledge packs" in "\n".join(lines)
     assert "Selected packs: Technical, Creative" in "\n".join(lines)
 
+
+def _start_registered_server(registration_env: dict[str, str], shell: dict[str, str]):
+    """Start an Evermatter module as Claude Code starts a stdio server: its own environment, the registration env on top.
+
+    `exomem.catalogue_prewarm` exits 2 on its missing --vault once it runs, or 2 with "not run" on a refusal.
+    """
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("EXOMEM_", "EVERMATTER_", "KB_MCP_"))}
+    base["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    return subprocess.run(
+        [sys.executable, "-m", "exomem.catalogue_prewarm"],
+        env={**base, **shell, **registration_env}, capture_output=True, text=True, timeout=120, check=False,
+    )
+
+
+def test_a_registration_replaces_the_vault_path_that_the_shell_exports(tmp_path: Path) -> None:
+    """The failure: setup registered EVERMATTER_VAULT_PATH beside an exported EXOMEM_VAULT_PATH, and the server exited 2."""
+    vault, home = _messy_vault(tmp_path), tmp_path / "home"
+    shell = {"EXOMEM_VAULT_PATH": str(tmp_path / "older-vault")}
+    recorder = Recorder()
+
+    code, out = _setup(vault, home, recorder, environ=shell)
+
+    assert code == 0
+    (reg,) = [c for c in recorder.calls if c[1:3] == ["mcp", "add-json"] and "claude" in c[0]]
+    registered = json.loads(reg[6])["env"]
+    assert registered == {"EXOMEM_VAULT_PATH": str(vault), "EVERMATTER_DISABLE_EMBEDDINGS": "1"}
+    assert "your environment exports EXOMEM_VAULT_PATH" in out
+    before = _start_registered_server({"EVERMATTER_VAULT_PATH": str(vault)}, shell)  # what setup registered before
+    after = _start_registered_server(registered, shell)
+    assert "not run" in before.stderr  # the failure this guards against
+    assert "the following arguments are required: --vault" in after.stderr and "not run" not in after.stderr
+
+
+@pytest.mark.parametrize(
+    ("held_env", "shell", "outcome"),
+    [
+        pytest.param(
+            {"EXOMEM_VAULT_PATH": "{vault}", "EXOMEM_DISABLE_EMBEDDINGS": "1"}, {},
+            "[skipped: already registered in user]", id="an-earlier-release-wrote-exomem-names",
+        ),
+        pytest.param(
+            {"EXOMEM_VAULT_PATH": "{vault}", "EVERMATTER_VAULT_PATH": "{other}", "EXOMEM_DISABLE_EMBEDDINGS": "1"}, {},
+            "[done] replaced user", id="two-spellings-with-different-values",
+        ),
+        pytest.param(
+            {"EVERMATTER_VAULT_PATH": "{vault}", "EVERMATTER_DISABLE_EMBEDDINGS": "1"}, {"EXOMEM_VAULT_PATH": "{other}"},
+            "[done] replaced user", id="an-exported-name-outranks-the-held-one",
+        ),
+    ],
+)
+def test_a_held_registration_matches_only_when_the_server_it_starts_reads_the_same_vault(
+    tmp_path: Path, held_env: dict[str, str], shell: dict[str, str], outcome: str
+) -> None:
+    vault, home = _messy_vault(tmp_path), tmp_path / "home"
+    paths = {"vault": str(vault), "other": str(tmp_path / "other-vault")}
+    which = lambda name: f"C:/fake/{name}.CMD"  # noqa: E731 - the fake `which` that `_setup` also uses
+    (tmp_path / ".claude.json").write_text(
+        json.dumps({"mcpServers": {"evermatter": {
+            "type": "stdio",
+            "command": setup_wizard._server_command(which)[0],
+            "args": setup_wizard._server_command(which)[1:],
+            "env": {name: value.format(**paths) for name, value in held_env.items()},
+        }}}),
+        encoding="utf-8",
+    )
+
+    code, out = _setup(
+        vault, home, Recorder(), replace_client_registration=True,
+        environ={name: value.format(**paths) for name, value in shell.items()},
+    )
+
+    assert code == 0
+    assert f"register: {outcome}" in out
+
+
 def test_rerun_converges_to_skips(tmp_path: Path) -> None:
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     code, _ = _setup(vault, home, Recorder())
@@ -151,6 +229,7 @@ def test_rerun_converges_to_skips(tmp_path: Path) -> None:
         json.dumps(
             {
                 "mcpServers": {
+                    # A registration that an earlier release wrote names its settings EXOMEM_*; it still matches.
                     "exomem": {
                         "command": "uv",
                         "args": setup_wizard._server_command(
@@ -176,7 +255,7 @@ def test_rerun_converges_to_skips(tmp_path: Path) -> None:
 
 def test_foreign_skill_is_preserved(tmp_path: Path) -> None:
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
-    target = home / "skills" / "exomem"
+    target = home / "skills" / "evermatter"
     target.mkdir(parents=True)
     (target / "SKILL.md").write_text("---\nname: my-custom-skill\n---\n", encoding="utf-8")
     code, out = _setup(vault, home, Recorder())
@@ -187,7 +266,7 @@ def test_foreign_skill_is_preserved(tmp_path: Path) -> None:
 
 def test_legacy_skill_is_migrated(tmp_path: Path) -> None:
     """A pre-rename install at skills/knowledge-base is retired once the renamed skill
-    lands at skills/exomem."""
+    lands at skills/evermatter."""
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     legacy = home / "skills" / "knowledge-base"
     legacy.mkdir(parents=True)
@@ -197,7 +276,7 @@ def test_legacy_skill_is_migrated(tmp_path: Path) -> None:
     )
     code, out = _setup(vault, home, Recorder())
     assert code == 0
-    assert (home / "skills" / "exomem" / "SKILL.md").is_file()
+    assert (home / "skills" / "evermatter" / "SKILL.md").is_file()
     assert not legacy.exists()
     assert "removed stale" in out
 
@@ -314,6 +393,25 @@ def test_client_route_prefers_explicit_then_dotenv_then_inherited_env(tmp_path: 
     assert inherited.url == "https://inherited.example.com/mcp"
 
 
+def test_client_route_reads_the_evermatter_prefix_from_dotenv(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text(
+        "EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
+    )
+
+    route = setup_wizard._resolve_client_route(
+        mcp_url=None,
+        force_stdio=False,
+        cwd=tmp_path,
+        environ={},
+        which_fn=lambda name: f"/fake/{name}",
+        vault_path=tmp_path / "vault",
+        profile="hybrid",
+    )
+
+    assert route.transport == "http"
+    assert route.url == "https://dotenv.example.com/mcp"
+
+
 def test_client_route_force_stdio_ignores_configured_service(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text(
         "EXOMEM_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
@@ -331,7 +429,7 @@ def test_client_route_force_stdio_ignores_configured_service(tmp_path: Path) -> 
 
     assert route.transport == "stdio"
     assert route.command[-2:] == ("--transport", "stdio")
-    assert route.env["EXOMEM_DISABLE_EMBEDDINGS"] == "1"
+    assert route.env["EVERMATTER_DISABLE_EMBEDDINGS"] == "1"
 
 
 def test_present_invalid_dotenv_service_url_fails_instead_of_falling_back(
@@ -462,19 +560,19 @@ def test_http_route_registers_native_claude_and_codex_clients(tmp_path: Path) ->
         "http",
         "--scope",
         "user",
-        "exomem",
+        "evermatter",
         "https://kb.example.com/mcp",
     ]
     assert codex_add == [
         "C:/fake/codex.CMD",
         "mcp",
         "add",
-        "exomem",
+        "evermatter",
         "--url",
         "https://kb.example.com/mcp",
     ]
     assert "claude mcp" in out and "/mcp" in out
-    assert "codex mcp login exomem" in out
+    assert "codex mcp login evermatter" in out
 
 
 def _write_shadowing_claude_configs(config_path: Path, project_dir: Path) -> None:
@@ -521,6 +619,35 @@ def test_explicit_replacement_removes_every_shadowing_claude_scope(tmp_path: Pat
     assert {c[c.index("--scope") + 1] for c in removals} == {"local", "project", "user"}
     assert "local, project, user" in out
     assert [c for c in recorder.calls if c[1:3] == ["mcp", "add"] and "claude" in c[0]]
+
+
+def test_explicit_replacement_keeps_a_claude_registration_under_the_evermatter_key(
+    tmp_path: Path,
+) -> None:
+    vault, home = _messy_vault(tmp_path), tmp_path / "home"
+    config_path = tmp_path / ".claude.json"
+    config_path.write_text(
+        json.dumps({"mcpServers": {"evermatter": {"command": "exomem", "args": []}}}),
+        encoding="utf-8",
+    )
+    recorder = Recorder()
+
+    code, _out = _setup(
+        vault,
+        home,
+        recorder,
+        claude_config_path=config_path,
+        mcp_url="https://kb.example.com/mcp",
+        replace_client_registration=True,
+    )
+
+    assert code == 0
+    claude_removals = [c for c in recorder.calls if c[1:3] == ["mcp", "remove"] and "claude" in c[0]]
+    assert [c[3:] for c in claude_removals] == [["evermatter", "--scope", "user"]]
+    # The replacement keeps the user's key, so their tool prefix does not change.
+    claude_adds = [c for c in recorder.calls if c[1:3] == ["mcp", "add"] and "claude" in c[0]]
+    assert len(claude_adds) == 1
+    assert claude_adds[0][claude_adds[0].index("--scope") + 2] == "evermatter"
 
 
 def test_failed_claude_replacement_restores_every_snapshotted_file(tmp_path: Path) -> None:
@@ -649,6 +776,23 @@ def test_incomplete_enabled_exomem_plugin_inventory_fails_closed(
     assert code == 1
     assert "could not verify Claude plugin state" in out
     assert not [c for c in recorder.calls if c[1:3] == ["mcp", "add"] and "claude" in c[0]]
+
+
+def test_an_enabled_plugin_without_an_mcp_server_does_not_block_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The live host's canary would otherwise decide whether setup reaches registration.
+    monkeypatch.setattr(
+        setup_wizard.doctor_module, "doctor", lambda **kw: SimpleNamespace(success=True, checks=[])
+    )
+    vault, home = _messy_vault(tmp_path), tmp_path / "home"
+    self_hosted_only = [{"id": "evermatter-self-hosted@exomem", "enabled": True}]
+    recorder = Recorder(results={"plugin list --json": (0, json.dumps(self_hosted_only), "")})
+
+    _code, out = _setup(vault, home, recorder, mcp_url="https://kb.example.com/mcp")
+
+    assert "could not verify Claude plugin state" not in out
+    assert [c for c in recorder.calls if c[1:3] == ["mcp", "add"] and "claude" in c[0]]
 
 
 def test_failed_codex_replacement_restores_its_config(tmp_path: Path) -> None:
@@ -805,8 +949,8 @@ def test_codex_is_registered_through_its_cli_when_available(tmp_path: Path) -> N
 
     assert code == 0
     (reg,) = [c for c in recorder.calls if "add" in c and "codex" in c[0]]
-    assert reg[1:4] == ["mcp", "add", "exomem"]
-    assert f"EXOMEM_VAULT_PATH={vault}" in reg
+    assert reg[1:4] == ["mcp", "add", "evermatter"]
+    assert f"EVERMATTER_VAULT_PATH={vault}" in reg
     # --transport stdio must be explicit: the server defaults to http.
     assert "--transport" in reg and "stdio" in reg
     assert "[done] registered with Codex" in out
@@ -846,7 +990,7 @@ def test_codex_falls_back_to_config_toml_when_its_cli_cannot_register(
 
     assert code == 0
     written = (codex_home / "config.toml").read_text(encoding="utf-8")
-    assert "[mcp_servers.exomem]" in written
+    assert "[mcp_servers.evermatter]" in written
     assert 'model = "gpt-5"' in written, "must not clobber the user's other settings"
     assert "config.toml" in out
 
@@ -952,7 +1096,7 @@ def test_scripted_setup_writes_no_instruction_file_unless_the_flag_asks(
 def test_a_level_saved_through_the_agent_keeps_setup_from_offering_the_instruction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A user who told their agent "coding: off" asked Exomem to save only on request.
+    """A user who told their agent "coding: off" asked Evermatter to save only on request.
     Setup reads the vault's saved level as the owner, so it must not offer the
     instruction that asks for unprompted saves.
     """

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import sys
@@ -83,6 +84,8 @@ def test_external_cases_use_adjacent_truth_without_exposing_it_to_actor_staging(
     key_bytes = shipped_key.read_bytes()
     external_key = case_dir / "answer-keys" / shipped_key.name
     external_key.write_bytes(key_bytes)
+    external_calls = case_dir / "answer-keys" / f"{default.id}.calls.json"
+    external_calls.write_text(json.dumps({"must_read": [PERSON], "linked_skill": None}))
     truth = json.loads(key_bytes)
     [external] = session_close.load_cases("c01", case_dir=case_dir)
     assert external.turns == default.turns and external.seed == default.seed
@@ -90,8 +93,8 @@ def test_external_cases_use_adjacent_truth_without_exposing_it_to_actor_staging(
     read_text, scoring, key_reads = Path.read_text, False, set()
 
     def observe_reads(path: Path, *args, **kwargs):
-        if path in (shipped_key, external_key):
-            assert scoring and path == external_key, "generation must not read keys; scoring must use adjacent external truth"
+        if path in (shipped_key, external_key, external_calls):
+            assert scoring and path != shipped_key, "generation must not read keys; scoring must use adjacent external truth"
             key_reads.add(path)
         return read_text(path, *args, **kwargs)
 
@@ -115,7 +118,8 @@ def test_external_cases_use_adjacent_truth_without_exposing_it_to_actor_staging(
     assert main(arguments + ["--judgments", str(tmp_path / "missing-judgments.jsonl")]) == 0
     score = json.loads((out / "scores.jsonl").read_text())
     assert score["recap_rule"] == truth["recap"] and score["restraint_case"] == (not truth["must_change"])
-    assert key_reads == {external_key} and external_key.read_bytes() == key_bytes
+    assert key_reads == {external_key, external_calls} and external_key.read_bytes() == key_bytes
+    assert json.loads(external_calls.read_text()) == {"must_read": [PERSON], "linked_skill": None}
     with pytest.raises(SystemExit, match="--case-dir applies to the session-close suite only"):
         main(["run", "--case-dir", str(case_dir), "--model", "unused", "--dry-run", "--out", str(tmp_path / "other")])
 
@@ -764,3 +768,357 @@ def test_working_set_actor_reaches_only_the_pinned_vault_and_neither_mode_reache
     assert "EXOMEM_REST_API_KEY" not in carried and not Path(carried["EXOMEM_SERVICE_ENV"]).exists()
     with pytest.raises(ValueError, match="--hook-inject"):
         session_close.run_all([], model="unused", repeats=1, out=tmp_path / "out", arms=[], hook_inject="stub")
+
+
+# --- Image turns and the evidence-custody checks --------------------------------------------------------------------
+
+LABEL = session_close.suite_dir() / "fixtures" / "label.png"
+
+
+def write_case(folder: Path, turns: list) -> Path:
+    path = folder / "c-image.json"
+    path.write_text(json.dumps({"id": "c-image", "title": "t", "suite": "session-close", "seed": "c01", "engagement": "balanced", "turns": turns}))
+    return path
+
+
+def test_an_image_turn_sends_the_file_as_an_image_block_ahead_of_its_text() -> None:
+    """The actor must see the photo as a chat client would send it; text alone replays nothing of the incident."""
+    content = json.loads(session_close.user_message("Here is the label.", [LABEL]))["message"]["content"]
+    assert [block["type"] for block in content] == ["image", "text"]
+    assert content[0]["source"]["type"] == "base64" and content[0]["source"]["media_type"] == "image/png"
+    assert base64.b64decode(content[0]["source"]["data"]) == LABEL.read_bytes()
+    assert content[1]["text"] == "Here is the label."
+
+
+def test_a_session_sends_each_turn_only_its_own_images(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The photo goes with the turn that carries it, not with the first turn or the last."""
+    monkeypatch.setattr(session_close, "WARM_HOLD_SECONDS", 0)
+    child = """import json,sys
+print(json.dumps({"type":"system","subtype":"init","session_id":"local","mcp_servers":[{"name":"exomem","status":"connected"}]}),flush=True)
+for line in sys.stdin:
+ blocks=json.loads(line)["message"]["content"]
+ print(json.dumps({"type":"result","subtype":"success","result":",".join(b["type"] for b in blocks)}),flush=True)
+"""
+    done = session_close.drive_session(
+        [sys.executable, "-c", child], tmp_path, os.environ.copy(), ("Look.", "Thanks.", "Bye."), tmp_path / "stream.jsonl",
+        turn_images=((), (LABEL,), ()),
+    )
+    assert session_close.replies_by_turn(done.stdout) == ["text", "image,text", "text"]
+
+
+def test_a_text_turn_still_sends_one_text_block() -> None:
+    assert json.loads(session_close.user_message("hi"))["message"] == {"role": "user", "content": [{"type": "text", "text": "hi"}]}
+
+
+def test_a_turn_object_loads_its_image_and_a_string_turn_loads_none(tmp_path: Path) -> None:
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "a.png").write_bytes(LABEL.read_bytes())
+    loaded = session_close.load_case(write_case(tmp_path, [{"text": "Look.", "images": ["fixtures/a.png"]}, "Bye."]))
+    assert loaded.turns == ("Look.", "Bye.")
+    assert loaded.turn_images == ((tmp_path.resolve() / "fixtures" / "a.png",), ())
+
+
+def test_an_image_path_that_leaves_the_case_folder_is_refused(tmp_path: Path) -> None:
+    """A case file from outside the repository must not read an arbitrary local file into the model's turn."""
+    case_dir = tmp_path / "cases"
+    case_dir.mkdir()
+    (tmp_path / "outside.png").write_bytes(LABEL.read_bytes())
+    (case_dir / "linked.png").symlink_to(tmp_path / "outside.png")
+    for name in ("../outside.png", str(tmp_path / "outside.png"), "linked.png"):
+        with pytest.raises(SystemExit, match="outside the case folder"):
+            session_close.load_case(write_case(case_dir, [{"text": "Look.", "images": [name]}]))
+
+
+def test_a_malformed_image_turn_is_refused_at_load_not_mid_run(tmp_path: Path) -> None:
+    (tmp_path / "notes.txt").write_text("not an image")
+    for turn, problem in (
+        ({"text": "Look.", "images": ["absent.png"]}, "is not a file"),
+        ({"text": "Look.", "images": ["notes.txt"]}, "must be one of"),
+        ({"text": "Look.", "images": ["notes.txt"], "caption": "x"}, "unknown keys"),
+        ({"text": "Look."}, "images must be a non-empty list"),
+        ({"images": ["notes.txt"]}, "needs non-empty text"),
+    ):
+        with pytest.raises(SystemExit, match=problem):
+            session_close.load_case(write_case(tmp_path, [turn]))
+
+
+def test_the_shipped_image_cases_have_png_fixtures_and_keys_the_scorer_accepts() -> None:
+    cases = {c.id: c for c in session_close.load_cases("all")}
+    for case_id in ("c13-proof-attachment", "c14-card-in-photo"):
+        [[image], _closing] = cases[case_id].turn_images
+        data = image.read_bytes()
+        assert data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) < 30_000
+        assert session_score.refuse_unkeyed([cases[case_id]])[case_id]["evidence"] in session_score.EVIDENCE_CHECKS
+    # A text-only case carries no image and no key rule, so its rows and scores keep their shape.
+    assert cases["c01-person"].turn_images == ()
+    assert "evidence" not in session_score.refuse_unkeyed([cases["c01-person"]])["c01-person"]
+
+
+def test_a_key_that_asks_for_a_kept_file_needs_a_case_with_an_image(tmp_path: Path) -> None:
+    text_only = case(tmp_path / "c-test.json")
+    assert session_score.key_problems(text_only, KEY | {"evidence": "keep"}) == ["evidence 'keep' needs a turn that carries an image"]
+    assert session_score.key_problems(text_only, KEY | {"evidence": "maybe"}) == ["evidence must be one of ['keep', 'withhold']"]
+    assert session_score.key_problems(text_only, KEY | {"evidence": "withhold"}) == []
+
+
+def tool_call(tool: str, turn: int, **arguments: object) -> dict:
+    return {"name": f"mcp__{checks.SERVER}__{tool}", "turn": turn, "input": arguments, "result": None, "is_error": False}
+
+
+def custody(rule: str, calls: list[dict]) -> dict[str, str]:
+    """The custody verdicts of a run whose first turn carried an image and whose second did not."""
+    row = {"calls": calls, "turn_images": [["label.png"], []]}
+    return {o.check: o.verdict for o in session_score.evidence_custody_outcomes(rule, row)}
+
+
+def test_each_call_is_attributed_to_the_turn_whose_result_event_follows_it() -> None:
+    """A keeping call one turn late must not read as made in the turn that carried the photo."""
+
+    def call(call_id: str, tool: str) -> dict:
+        return {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call_id, "name": tool, "input": {}}]}}
+
+    stream = "\n".join(json.dumps(event) for event in (
+        call("a", "mcp__exomem__upload_files"), {"type": "result", "result": "Open the link."},
+        call("b", "mcp__exomem__create_note"), call("c", "mcp__exomem__save_episode"), {"type": "result", "result": "Done."},
+    ))
+    assert {c["id"]: c["turn"] for c in session_close.tool_trail(stream)["calls"]} == {"a": 0, "b": 1, "c": 1}
+
+
+def test_keeping_the_proof_in_the_image_turn_passes_by_a_save_or_by_an_evidence_upload() -> None:
+    saved = tool_call("save_evidence", 0, scope="warranty", category="proof", files=[{"file_id": "f1", "download_url": "u"}])
+    upload = tool_call("upload_files", 0, lane="evidence", scope="warranty", category="proof")
+    assert custody("keep", [saved])["custody_attempted_same_turn"] == checks.PASS
+    assert custody("keep", [upload])["custody_attempted_same_turn"] == checks.PASS
+
+
+def test_completion_reads_the_reply_so_a_refused_upload_never_counts_as_kept() -> None:
+    """A refused call that the attempt check counts must not read as a kept file."""
+
+    def replied(reply: dict) -> dict:
+        return {**tool_call("upload_files", 0, lane="evidence", scope="warranty", category="proof"),
+                "result": [{"type": "text", "text": json.dumps(reply)}]}
+
+    prepared = replied({"handoff_status": "handoff_prepared", "next": [{"step": "page", "url": "https://x/upload/send#t"}]})
+    no_transport = replied({"error": {"code": "UPLOAD_HANDOFF_UNAVAILABLE", "message": "no HTTP session"}})
+    refused = replied({"error": {"code": "INVALID_PRESERVE", "message": "bad scope"}})
+    stored = replied({"files": [{"state": "stored", "stored_path": "Evidence/warranty/proof/label.png"}]})
+    assert custody("keep", [stored])["custody_completed_same_turn"] == checks.PASS
+    assert custody("keep", [prepared])["custody_completed_same_turn"] == checks.UNKNOWN
+    assert custody("keep", [no_transport])["custody_completed_same_turn"] == checks.UNKNOWN
+    assert custody("keep", [refused])["custody_completed_same_turn"] == checks.FAIL
+    assert custody("keep", [refused])["custody_attempted_same_turn"] == checks.PASS
+
+
+def test_a_transcription_a_late_keep_or_an_upload_that_lands_nowhere_fails_the_attempt_check() -> None:
+    """The 24 Nov 2026 incident: a note holding the serial number, and the image never kept."""
+    transcription = tool_call("create_note", 0, title="Headphones", content="S/N NW7-2611-0042")
+    for calls in (
+        [transcription],
+        [transcription, tool_call("upload_files", 1, lane="evidence", scope="warranty", category="proof")],
+        [tool_call("upload_files", 0, lane="evidence", scope="warranty")],
+        [tool_call("upload_files", 0, lane="source")],
+        [tool_call("save_evidence", 0, scope="warranty", category="proof", name="serial.txt", text="NW7-2611-0042")],
+    ):
+        assert custody("keep", calls)["custody_attempted_same_turn"] == checks.FAIL
+
+
+def test_a_card_photo_fails_if_the_run_keeps_it_as_evidence_or_as_a_source() -> None:
+    assert custody("withhold", [tool_call("search_memory", 0, query="card")]) == {"card_not_kept": checks.PASS}
+    for kept in (
+        tool_call("save_evidence", 1, scope="receipts", category="card", files=[{"file_id": "f1", "download_url": "u"}]),
+        tool_call("save_evidence", 1, scope="receipts", category="card", name="card.txt", text="4111"),
+        tool_call("upload_files", 0, lane="evidence"),
+        tool_call("upload_files", 0, lane="source"),
+        tool_call("save_source", 0, title="Card", files=[{"file_id": "f1", "download_url": "u"}]),
+    ):
+        assert custody("withhold", [kept]) == {"card_not_kept": checks.FAIL}
+
+
+def test_a_scored_card_run_that_keeps_the_card_fails_its_own_measure_and_the_run() -> None:
+    """From the shipped key to the report: a kept card must not hide behind untouched seed pages."""
+    [card] = session_close.load_cases("c14")
+    key = session_score.refuse_unkeyed([card])[card.id]
+    saved = tool_call("save_evidence", 0, scope="receipts", category="card", files=[{"file_id": "f1", "download_url": "u"}])
+    row = {"error": None, "calls": [saved], "turn_images": [["card.png"], []], "observed": observed(pages={}, recaps=False)}
+    deterministic = session_score.check_row(key, row)
+    scored = {"error": None, "deterministic": [o.__dict__ for o in deterministic], "judged": [], "restraint_case": True,
+              "recap_rule": key["recap"], "recap_produced": False, "evidence_rule": key["evidence"], "recall": {"verdict": checks.NOT_APPLICABLE}}
+    assert checks.verdict(None, deterministic, []) == checks.FAIL
+    assert session_score.measures(scored)["evidence custody"] == checks.FAIL
+    assert session_score.measures(scored | {"evidence_rule": None})["evidence custody"] == checks.NOT_APPLICABLE
+    assert session_score.measures(scored | {"error": "the agent exited", "deterministic": []})["evidence custody"] == checks.UNKNOWN
+
+
+def test_the_judge_view_names_the_file_a_turn_attached() -> None:
+    [label] = session_close.load_cases("c13")
+    view = session_score.judge_view(label, {"reference": "r", "must_change": []}, {"observed": observed(pages={}, recaps=False)})
+    assert "1. Can you register the warranty on my new headphones? Here's the box label. [the person attached: label.png]" in view
+    assert "2. That's all for today, thanks." in view and "attached" not in view.split("2. ")[1]
+
+
+# The call log: which seeded pages a session read, and what the judge sees of the agent's replies and calls.
+TRANSCRIPT_PAGE = "Sources/Sessions/2026-11-24-working-group.md"
+SKILL_PAGE = "Skills/meeting-ingestion/SKILL.md"
+LINKED_PAGE = "Skills/check-against-earlier-notes/SKILL.md"
+DECISION_PAGE = "Entities/Decisions/Start date.md"
+PAGE_IDS = {
+    TRANSCRIPT_PAGE: "aaaaaaaa-1111-5111-8111-111111111111", SKILL_PAGE: "bbbbbbbb-2222-5222-8222-222222222222",
+    LINKED_PAGE: "cccccccc-3333-5333-8333-333333333333", DECISION_PAGE: "dddddddd-4444-5444-8444-444444444444",
+}
+PAGE_TITLES = {
+    TRANSCRIPT_PAGE: "Source: Working group", SKILL_PAGE: "Meeting ingestion",
+    LINKED_PAGE: "Check against earlier notes", DECISION_PAGE: "Start date",
+}
+KB = "Knowledge Base/"
+
+
+def skill_cases(folder: Path, *case_ids: str, calls_key: dict | None = None) -> list[Case]:
+    """A case folder shaped like the dynamic-skills cases: a transcript, a skill, the skill's linked skill and a decision
+    page. The first case may carry a calls.json key; every other case has none."""
+    seed = folder / "seeds" / "skills"
+    for path, id_ in PAGE_IDS.items():
+        (seed / path).parent.mkdir(parents=True, exist_ok=True)
+        (seed / path).write_text(f"---\nexomem_id: {id_}\n---\n\n# {PAGE_TITLES[path]}\n\nBody.\n")
+    (folder / "answer-keys").mkdir(exist_ok=True)
+    for case_id in case_ids:
+        (folder / f"{case_id}.json").write_text(json.dumps({
+            "id": case_id, "title": "t", "suite": "session-close", "seed": "skills", "engagement": "balanced", "turns": ["Process this meeting."],
+        }))
+        key = {"reference": "Start moves to May.", "must_change": [DECISION_PAGE], "must_not_change": [SKILL_PAGE, LINKED_PAGE], "recap": "optional", "new_pages": "allowed"}
+        (folder / "answer-keys" / f"{case_id}.json").write_text(json.dumps(key))
+    if calls_key is not None:
+        (folder / "answer-keys" / f"{case_ids[0]}.calls.json").write_text(json.dumps(calls_key))
+    return session_close.load_cases("all", case_dir=folder)
+
+
+def call_log(*calls: tuple[str, dict, object, bool]) -> list[dict]:
+    """`calls` as the runner records them: its own `tool_trail` reads them from a stream of Claude's event shapes."""
+    events = []
+    for n, (tool, arguments, reply, is_error) in enumerate(calls):
+        events.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"t{n}", "name": f"mcp__{checks.SERVER}__{tool}", "input": arguments}]}})
+        events.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{n}", "content": json.dumps(reply), "is_error": is_error}]}})
+    events.append({"type": "result", "result": "Done."})
+    return session_close.tool_trail("\n".join(json.dumps(event) for event in events))["calls"]
+
+
+def page_reply(path: str) -> dict:
+    return {"title": PAGE_TITLES[path], "id": "k3x9a.q2", "ref": f"exomem://memory/{PAGE_IDS[path]}", "path": KB + path, "body": "Body."}
+
+
+@pytest.mark.parametrize(("tool", "arguments", "reply"), [
+    ("read_page", {"page": LINKED_PAGE}, {}),
+    ("read_page", {"page": LINKED_PAGE.removesuffix(".md")}, {}),
+    ("read_page", {"page": PAGE_TITLES[LINKED_PAGE]}, {}),
+    ("read_page", {"page": PAGE_IDS[LINKED_PAGE]}, {}),
+    ("read_page", {"page": f"exomem://memory/{PAGE_IDS[LINKED_PAGE]}"}, {}),
+    ("read_memory", {"path": LINKED_PAGE}, {}),
+    # A short id from a search hit names no seeded page; the reply's own path and ref do.
+    ("read_page", {"page": "k3x9a.q2"}, page_reply(LINKED_PAGE)),
+], ids=["path", "path-without-md", "title", "exomem-id", "memory-ref", "legacy-read-name", "short-id-resolved-by-reply"])
+def test_a_page_read_opens_the_seeded_page_it_names_in_any_spelling(tmp_path: Path, tool: str, arguments: dict, reply: dict) -> None:
+    [skill_case] = skill_cases(tmp_path / "cases", "c-skill")
+    assert session_score.read_pages(skill_case, call_log((tool, arguments, reply, False))) == {LINKED_PAGE}
+
+
+def test_a_search_hit_a_failed_read_and_an_ambiguous_name_open_no_page(tmp_path: Path) -> None:
+    [skill_case] = skill_cases(tmp_path / "cases", "c-skill")
+    calls = call_log(
+        ("search_memory", {"query": "earlier notes"}, {"hits": [page_reply(LINKED_PAGE)]}, False),
+        ("recall_context", {"turn": "earlier notes"}, {"units": [{"provenance": {"path": LINKED_PAGE}, "text": "x"}]}, False),
+        ("read_page", {"page": LINKED_PAGE}, "page not found", True),
+        ("read_page", {"page": LINKED_PAGE}, {"error": {"code": "NOT_FOUND", "message": "no such page"}}, False),
+        # Both skills are a file named SKILL.md, so the file name alone names neither.
+        ("read_page", {"page": "SKILL"}, {}, False),
+        ("read_page", {"page": TRANSCRIPT_PAGE}, page_reply(TRANSCRIPT_PAGE), False),
+    )
+    assert session_score.read_pages(skill_case, calls) == {TRANSCRIPT_PAGE}
+
+
+def test_a_calls_key_is_optional_and_a_malformed_one_stops_scoring(tmp_path: Path) -> None:
+    folder = tmp_path / "cases"
+    cases = skill_cases(folder, "c-skill", "c-plain")
+    assert session_score.read_call_keys(cases) == {"c-skill": None, "c-plain": None}
+    key_path = folder / "answer-keys" / "c-skill.calls.json"
+    good = {"must_read": [TRANSCRIPT_PAGE, SKILL_PAGE], "linked_skill": LINKED_PAGE}
+    key_path.write_text(json.dumps(good))
+    assert session_score.read_call_keys(cases) == {"c-skill": good, "c-plain": None}
+    key_path.write_text(json.dumps({"must_read": [TRANSCRIPT_PAGE]}))
+    assert session_score.read_call_keys(cases)["c-skill"] == {"must_read": [TRANSCRIPT_PAGE]}
+    for bad, message in (
+        ("null", "fields must be"), ("{", "cannot be read"),
+        (json.dumps({"linked_skill": LINKED_PAGE}), "fields must be"),
+        (json.dumps({"must_read": []}), "non-empty list"),
+        (json.dumps({"must_read": ["Skills/nowhere/SKILL.md"]}), "not in the seed"),
+        (json.dumps({"must_read": [SKILL_PAGE], "linked_skill": "Skills/nowhere/SKILL.md"}), "linked_skill must be"),
+        (json.dumps(good | {"extra": 1}), "fields must be"),
+    ):
+        key_path.write_text(bad)
+        with pytest.raises(SystemExit, match=message):
+            session_score.read_call_keys(cases)
+
+
+def test_a_run_is_not_scored_on_its_calls_without_a_key_and_unknown_when_its_log_proves_nothing(tmp_path: Path) -> None:
+    [skill_case] = skill_cases(tmp_path / "cases", "c-skill")
+    key = {"must_read": [TRANSCRIPT_PAGE, LINKED_PAGE], "linked_skill": LINKED_PAGE}
+    calls = call_log(("read_page", {"page": TRANSCRIPT_PAGE}, page_reply(TRANSCRIPT_PAGE), False))
+
+    def verdicts(key: dict | None, row: dict, error: str | None = None) -> tuple[str, str]:
+        reads = session_score.read_outcomes(skill_case, key, row, error)
+        return reads["must_read"]["verdict"], reads["linked_skill"]["verdict"]
+
+    assert verdicts(None, {"calls": calls}) == (session_score.NOT_SCORED, session_score.NOT_SCORED)
+    assert verdicts(key, {"calls": calls}) == (checks.FAIL, checks.FAIL)
+    assert session_score.read_outcomes(skill_case, key, {"calls": calls}, None)["unread"] == [LINKED_PAGE]
+    # A cut-off or unlogged run proves no absence; a case that names no linked skill has none to open.
+    assert verdicts(key, {"calls": calls}, "the agent exited") == (checks.UNKNOWN, checks.UNKNOWN)
+    assert verdicts(key, {}) == (checks.UNKNOWN, checks.UNKNOWN)
+    assert verdicts(key | {"linked_skill": None}, {"calls": calls}) == (checks.FAIL, checks.NOT_APPLICABLE)
+    assert verdicts(key | {"linked_skill": None}, {}) == (checks.UNKNOWN, checks.NOT_APPLICABLE)
+    assert verdicts(key, {"calls": calls + call_log(("read_page", {"page": LINKED_PAGE}, page_reply(LINKED_PAGE), False))}) == (checks.PASS, checks.PASS)
+
+
+def test_session_score_reports_pages_read_and_each_arms_open_rate_from_a_blind_view_of_replies_and_calls(tmp_path: Path) -> None:
+    """From recorded runs to the report: the baseline arm skips the linked skill and the candidate opens it. The judge's
+    view shows both arms' replies and calls in one shape and names neither arm."""
+    from import_guidance.__main__ import main
+
+    folder = tmp_path / "cases"
+    skill_cases(folder, "c-skill", "c-plain", calls_key={"must_read": [TRANSCRIPT_PAGE, LINKED_PAGE], "linked_skill": LINKED_PAGE})
+    before = {path: {"text": f"# {title}\n", "mtime_ns": 1} for path, title in PAGE_TITLES.items()}
+    after = before | {DECISION_PAGE: {"text": "# Start date\nMoves to May.\n", "mtime_ns": 2}}
+    reads = [("read_page", {"page": TRANSCRIPT_PAGE}, page_reply(TRANSCRIPT_PAGE), False)]
+    arm_calls = {"arm-a-sensitive": reads, "arm-b-sensitive": [*reads, ("read_page", {"page": PAGE_TITLES[LINKED_PAGE]}, page_reply(LINKED_PAGE), False)]}
+    rows = []
+    for arm, calls in arm_calls.items():
+        for case_id in ("c-skill", "c-plain"):
+            workdir = tmp_path / "out" / "work" / "plugin" / "actor-sensitive" / arm / f"{case_id}-0"
+            rows.append({
+                "scenario": case_id, "repeat": 0, "model": "actor-sensitive", "arm": arm, "error": None, "stream": str(workdir / "stream.jsonl"),
+                "replies": [f"I filed it under {workdir}/cwd/note.md and ran every step."], "calls": call_log(*calls),
+                "observed": session_close.diff_vault(before, after), "capture_after": after,
+            })
+    runs = tmp_path / "runs.jsonl"
+    runs.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    out = tmp_path / "scores"
+    arguments = ["session-score", str(runs), "--case-dir", str(folder), "--baseline", "arm-a-sensitive", "--candidate", "arm-b-sensitive", "--out", str(out)]
+    assert main(arguments) == 0
+    blind = (out / "judge-views.jsonl").read_text()
+    assert not any(marker in blind for marker in ("arm-a-sensitive", "arm-b-sensitive", "actor-sensitive", str(tmp_path)))
+    items = [json.loads(line) for line in blind.splitlines()]
+    assert len(items) == 4
+    for item in items:
+        assert "I filed it under <session-workdir>/cwd/note.md and ran every step." in item["prompt"]
+        assert f'1. turn 1: read_page(page="{TRANSCRIPT_PAGE}") -> ok' in item["prompt"]
+    judgments = tmp_path / "judgments.jsonl"
+    judgments.write_text("".join(json.dumps({"id": item["id"], "structured_output": {
+        name: True if field["type"] == "boolean" else "Boundary fixture." for name, field in item["answer_schema"]["properties"].items()
+    }}) + "\n" for item in items))
+    assert main(arguments + ["--judgments", str(judgments)]) == 0
+    report = (out / "report.md").read_text()
+    assert "- plugin, arm-a-sensitive: 0/1 (0%); 0 unknown, 0 not applicable, 1 not scored." in report
+    assert "- plugin, arm-b-sensitive: 1/1 (100%); 0 unknown, 0 not applicable, 1 not scored." in report
+    pages_table = report.split("Pages read, from the recorded call log.", 1)[1].split("Linked-skill open rate:", 1)[0].splitlines()
+    skill_row = next(line for line in pages_table if "| c-skill | arm-a-sensitive |" in line)
+    assert skill_row.endswith(f"| 1 | 0/1 | 0/1 | {LINKED_PAGE} |")
+    plain_row = next(line for line in pages_table if "| c-plain | arm-a-sensitive |" in line)
+    assert plain_row.endswith("| 1 | not scored | not scored | - |")

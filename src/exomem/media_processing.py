@@ -33,6 +33,8 @@ from . import (
     recall_policy,
     rename_journal,
     reserved_paths,
+    sensitivity_classes,
+    speech_tracks,
     temporal,
 )
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, LANGUAGE_MODE_SINGLE
@@ -133,15 +135,18 @@ class ReconcileResult:
     requeued: int = 0
     attached: bool = False  # the job row carries the request that reconcile_media was given
     document_container: dict | None = None
+    preview_intent_sha256: str | None = None
 
 
 @dataclass(frozen=True)
 class ExtractionRequest:
-    """The language or mode a caller declared, and whether it replaces a completed transcript."""
+    """A caller's extraction preferences and whether to replace a completed transcript."""
 
     language: str | None
     mode: str | None
     reprocess: bool
+    diarize: bool | None = None
+    tracks: tuple[speech_tracks.Track, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -361,6 +366,7 @@ def reconcile_media(
     defer_fanout_to_terminal: bool = False,
     request: ExtractionRequest | None = None,
     queue_guard: Callable[[], AbstractContextManager[object]] | None = None,
+    enqueue_preview: bool = True,
 ) -> ReconcileResult | None:
     """Converge one governed media artifact to a sidecar and durable job.
 
@@ -412,7 +418,7 @@ def reconcile_media(
                 return None
         for child in children:
             reconcile_media(vault, child, explicit=False, commit_guard=commit_guard,
-                            defer_fanout_to_terminal=defer_fanout_to_terminal)
+                            defer_fanout_to_terminal=defer_fanout_to_terminal, enqueue_preview=enqueue_preview)
         return ReconcileResult("asic-e", "pending", sidecar, None, document_container=metadata)
 
     media_type = classify_media(binary)
@@ -456,13 +462,17 @@ def reconcile_media(
             with media_store.open_original(vault, binary):
                 return reconcile_media(vault, binary, explicit=explicit,
                                        commit_guard=commit_guard, defer_fanout_to_terminal=defer_fanout_to_terminal,
-                                       request=request, queue_guard=queue_guard)
+                                       request=request, queue_guard=queue_guard, enqueue_preview=enqueue_preview)
         if (stored.state == "evicted"
                 or media_store.cache_matches(vault, binary, snapshot=stored)
                 or media_store.recover_cache(vault, binary, stored)):
+            from . import media_previews
+
             text = _read_sidecar_text(vault, stored.sidecar_path)
             if text is not None and has_completed_transcript(text, media_type=media_type):
                 _retire_completed_ocr(vault, binary, stored.sidecar_path, media_type)
+                if enqueue_preview:
+                    media_previews.enqueue(vault, binary, expected_sha256=stored.binary_sha256)
                 return ReconcileResult(media_type, "completed", stored.sidecar_path, None)
             store = media_jobs.MediaJobStore(vault)
             job = store.get_by_binary(binary)
@@ -472,6 +482,8 @@ def reconcile_media(
                     store, media_jobs.MediaJob(binary, stored.sidecar_path, media_type), request
                 )
                 job = store.get(job_id)
+            if enqueue_preview:
+                media_previews.enqueue(vault, binary, expected_sha256=stored.binary_sha256)
             return ReconcileResult(
                 media_type,
                 job.state if job else "pending",
@@ -528,6 +540,17 @@ def reconcile_media(
             original=original,
         )
     )
+    from . import media_previews
+
+    preview_intent_written = False
+    if pending is not None:
+        marked = media_previews.stamp_intent(pending, rel_binary, provenance.sha256, previous=original)
+        preview_intent_written = marked != pending
+        pending = marked
+    if repaired is not None:
+        marked = media_previews.stamp_intent(repaired, rel_binary, provenance.sha256, previous=original)
+        preview_intent_written = marked != repaired
+        repaired = marked
     writes_sidecar = repaired is not None or (pending is not None and original != pending)
     queue_only = queue_guard is not None and commit_guard is not None and not writes_sidecar
 
@@ -693,9 +716,7 @@ def reconcile_media(
             store = media_jobs.MediaJobStore(vault)
             durable_job = store.get_by_binary(binary)
             attached = False
-            requested_clip = media_type in {"image", "video"} and not os.environ.get(
-                "EXOMEM_DISABLE_CLIP"
-            )
+            requested_clip = wants_frame_vectors(media_type)
             # A switched-off engine gets no stage, so no job bound to fail; the
             # pending sidecar waits and reconciliation queues it once it is enabled.
             extraction_on = media_engines.stage_enabled(media_type)
@@ -760,8 +781,13 @@ def reconcile_media(
     if rerun_with_commit_hold:
         return reconcile_media(
             vault, binary, explicit=explicit, commit_guard=commit_guard,
-            defer_fanout_to_terminal=defer_fanout_to_terminal, request=request,
+            defer_fanout_to_terminal=defer_fanout_to_terminal, request=request, enqueue_preview=enqueue_preview,
         )
+    if result is not None:
+        if enqueue_preview:
+            media_previews.enqueue(vault, binary, expected_sha256=provenance.sha256)
+        elif preview_intent_written:
+            result = replace(result, preview_intent_sha256=provenance.sha256)
     if early:
         return result
 
@@ -785,17 +811,22 @@ def reconcile_all_media(
     Each artifact is independent: one unreadable or racing file is logged and
     does not prevent later candidates from converging.
     """
+    from . import media_previews
     from .vault_store.projector import BoundaryBusy
 
     if isinstance(limit, bool) or limit <= 0:
         raise ValueError("media reconciliation limit must be a positive integer")
     vault = Path(vault_root).resolve()
+    try:
+        media_previews.reconcile(vault)
+    except (OSError, ValueError) as error:
+        log.warning("preview reconciliation deferred (%s)", type(error).__name__)
     if originals.binding_for(vault) is not None:
         from . import media_store
 
         media_store.enqueue_offloads(vault)
     reconcile_one = reconcile_one or (
-        lambda binary: reconcile_media(vault, binary, explicit=False)
+        lambda binary: reconcile_media(vault, binary, explicit=False, enqueue_preview=False)
     )
     kb = managed_root(vault)
     if not kb.is_dir():
@@ -809,6 +840,7 @@ def reconcile_all_media(
     attempted = 0
     last_examined: Path | None = None
     held = False
+    preview_intents: dict[Path, tuple[Path, str]] | None = {} if media_engines.preview_generation_enabled() else None
     for binary in _iter_rotating_governed_media(
         vault,
         kb,
@@ -819,10 +851,17 @@ def reconcile_all_media(
         if examined >= limit:
             break
         examined += 1
-        if _needs_reconciliation(vault, binary, store):
+        if preview_intents is None:
+            needs_reconcile = _needs_reconciliation(vault, binary, store)
+        else:
+            needs_reconcile = _needs_reconciliation(vault, binary, store, preview_intents=preview_intents)
+        if needs_reconcile:
             attempted += 1
             try:
-                reconcile_one(binary)
+                result = reconcile_one(binary)
+                if (preview_intents is not None and isinstance(result, ReconcileResult)
+                        and result.preview_intent_sha256 is not None):
+                    preview_intents[binary] = result.sidecar_path, result.preview_intent_sha256
             except BoundaryBusy as busy:
                 # Ordinary contention in a store-mode vault: the cursor stops before this file.
                 if propagate_transient_errors:
@@ -847,6 +886,10 @@ def reconcile_all_media(
                 log.warning("media reconciliation failed for %s", binary, exc_info=True)
         if not held:
             last_examined = binary
+    if preview_intents:
+        store = media_previews.recover(
+            vault, store, [(binary, sidecar, digest) for binary, (sidecar, digest) in preview_intents.items()],
+        )
     if last_examined is not None and store is not None:
         store.set_discovery_cursor(last_examined)
     return attempted
@@ -959,6 +1002,8 @@ def _needs_reconciliation(
     vault: Path,
     binary: Path,
     store: media_jobs.MediaJobStore | None,
+    *,
+    preview_intents: dict[Path, tuple[Path, str]] | None = None,
 ) -> bool:
     try:
         sidecar = originals.original_state(vault, binary).sidecar_path
@@ -977,6 +1022,12 @@ def _needs_reconciliation(
     frontmatter, body, raw_frontmatter = parse_frontmatter(original)
     if raw_frontmatter is None:
         return True
+    if preview_intents is not None:
+        from . import media_previews
+
+        digest = media_previews.requested_digest(frontmatter, binary.relative_to(vault).as_posix())
+        if digest is not None:
+            preview_intents[binary] = sidecar, digest
     if _is_completed_sidecar_shape(vault, binary, frontmatter, body, media_type):
         return store is not None and store.has_pending_ocr(binary)
     if _is_pending_sidecar_shape(vault, binary, frontmatter, media_type):
@@ -1417,13 +1468,18 @@ def _enqueue(
     """
     if request is None:
         return store.enqueue(job), False
-    row_id = store.request_extraction(job, request.language, request.mode, reprocess=request.reprocess)
+    row_id = store.request_extraction(
+        replace(job, diarize=request.diarize, tracks=request.tracks),
+        request.language,
+        request.mode,
+        reprocess=request.reprocess,
+    )
     if row_id is None:
         raise MediaProcessingError(
             "MEDIA_BUSY", "the file is being processed now; ask again when that run ends"
         )
     if job.do_clip:  # the request row carries the extraction stage only
-        store.enqueue(replace(job, do_ocr=False))
+        store.enqueue(_frame_vector_job(job.binary_path, job.sidecar_path, job.media_type))
     return row_id, True
 
 
@@ -1461,10 +1517,12 @@ def reprocess_media(
     *,
     language: str | None = None,
     multilingual: bool = False,
+    diarize: bool | None = None,
+    tracks: tuple[speech_tracks.Track, ...] | None = None,
     commit_guard: Callable[[], AbstractContextManager[object]] | None = None,
     queue_guard: Callable[[], AbstractContextManager[object]] | None = None,
 ) -> ReconcileResult:
-    """Queue one explicit second extraction of a media file, optionally with a language or mode.
+    """Queue a second extraction of a media file with optional preferences.
 
     Only this call extracts over a completed transcript. The job keeps the old text
     on a page next to the sidecar when the new text is ready, and leaves the sidecar
@@ -1473,7 +1531,7 @@ def reprocess_media(
     """
     return _queue_extraction(
         vault_root, binary_path, language, multilingual, commit_guard, reprocess=True,
-        queue_guard=queue_guard,
+        queue_guard=queue_guard, diarize=diarize, tracks=tracks,
     )
 
 
@@ -1483,16 +1541,32 @@ def process_declared_media(
     *,
     language: str | None = None,
     multilingual: bool = False,
+    diarize: bool | None = None,
+    tracks: tuple[speech_tracks.Track, ...] | None = None,
     commit_guard: Callable[[], AbstractContextManager[object]] | None = None,
 ) -> ReconcileResult:
-    """Process a media file whose transcript is not complete yet, with the language or mode declared.
+    """Process a media file with declared extraction preferences before its transcript completes.
 
     A complete transcript is refused: it keeps its text until `reprocess_media` replaces it,
     and a declaration that was ignored would read as one that was applied.
     """
     return _queue_extraction(
-        vault_root, binary_path, language, multilingual, commit_guard, reprocess=False
+        vault_root, binary_path, language, multilingual, commit_guard, reprocess=False, diarize=diarize, tracks=tracks
     )
+
+
+def unapplied_tracks(
+    vault_root: Path, binary: Path, tracks: tuple[speech_tracks.Track, ...] | None
+) -> tuple[speech_tracks.Track, ...] | None:
+    """A request's declaration of tracks, or None when the recording's Source already records that declaration.
+
+    A repeat of the declaration then asks for nothing new, so it writes and queues nothing the first did not.
+    """
+    if tracks is None:
+        return None
+    content = _read_sidecar_text(Path(vault_root).resolve(), originals.sidecar_path(binary))
+    held = None if content is None else _preserve_module().declared_speech_tracks(content)
+    return None if held == tracks else tracks
 
 
 def _queue_extraction(
@@ -1503,6 +1577,8 @@ def _queue_extraction(
     commit_guard: Callable[[], AbstractContextManager[object]] | None,
     *,
     reprocess: bool,
+    diarize: bool | None = None,
+    tracks: tuple[speech_tracks.Track, ...] | None = None,
     queue_guard: Callable[[], AbstractContextManager[object]] | None = None,
 ) -> ReconcileResult:
     vault = Path(vault_root).resolve()
@@ -1512,10 +1588,15 @@ def _queue_extraction(
     binary = Path(os.path.abspath(binary))
     hint, mode = declared_language(language, multilingual)
     media_type = classify_media(binary)
-    if mode is not None and media_engines.engine_for(media_type) != media_engines.SPEECH:
-        raise MediaProcessingError(
-            "LANGUAGE_NOT_APPLICABLE", "a language or mode applies to speech media (audio and video) only"
-        )
+    if media_engines.engine_for(media_type) != media_engines.SPEECH:
+        if mode is not None:
+            raise MediaProcessingError(
+                "LANGUAGE_NOT_APPLICABLE", "a language or mode applies to speech media (audio and video) only"
+            )
+        if diarize is not None:
+            raise MediaProcessingError("DIARIZE_NOT_APPLICABLE", "speaker labels apply to audio and video only")
+        if tracks is not None:
+            raise MediaProcessingError("TRACKS_NOT_APPLICABLE", "a declaration of tracks applies to audio and video only")
     if media_type is not None and not media_engines.stage_enabled(media_type):
         raise MediaProcessingError(
             "MEDIA_ENGINE_DISABLED",
@@ -1524,7 +1605,7 @@ def _queue_extraction(
     unavailable = _runtime_unavailable(vault)
     if unavailable is not None:  # retry_media queues nothing in this state either
         raise MediaProcessingError("MEDIA_RUNTIME_UNAVAILABLE", f"{unavailable[0]}; {unavailable[1]}")
-    request = ExtractionRequest(hint, mode, reprocess)
+    request = ExtractionRequest(hint, mode, reprocess, diarize, tracks)
     result = reconcile_media(
         vault, binary, commit_guard=commit_guard, request=request, queue_guard=queue_guard
     )
@@ -1533,7 +1614,7 @@ def _queue_extraction(
     if not reprocess and result.state == "completed":
         raise MediaProcessingError(
             "TRANSCRIPT_COMPLETE",
-            "the transcript is already complete; reprocess replaces it with the declared language",
+            "the transcript is already complete; use reprocess to apply extraction preferences",
         )
     if result.attached:  # reconcile_media wrote the request into the job row as it queued the job
         return replace(result, requeued=1)
@@ -1544,7 +1625,8 @@ def _queue_extraction(
     with boundary:
         job_id = store.request_extraction(
             media_jobs.MediaJob(
-                binary_path=binary, sidecar_path=result.sidecar_path, media_type=result.media_type
+                binary_path=binary, sidecar_path=result.sidecar_path, media_type=result.media_type,
+                diarize=request.diarize, tracks=request.tracks,
             ),
             hint,
             mode,
@@ -1564,6 +1646,33 @@ def _queue_extraction(
         requeued=1,
         attached=True,
     )
+
+
+def wants_frame_vectors(media_type: str) -> bool:
+    """Whether a recording of this kind gets visual (frame-vector) indexing: a visual kind, unless the operator turned it off."""
+    from . import embeddings  # numpy loads with it, which a caller that never reads frames need not pay for
+
+    return media_type in media_types.VISUAL_KINDS and embeddings.clip_enabled()
+
+
+def _frame_vector_job(binary: Path, sidecar: Path, media_type: str) -> media_jobs.MediaJob:
+    """The job that indexes frame vectors alone: no extraction stage. The scan that the worker runs at its start queues this shape."""
+    return media_jobs.MediaJob(
+        binary_path=binary, sidecar_path=sidecar, media_type=media_type, do_ocr=False, do_clip=True
+    )
+
+
+def queue_frame_vectors(vault: Path, binary: Path, media_type: str) -> bool:
+    """Queue the frame-vector job alone for a visual original whose extraction is already complete.
+
+    A completed sidecar admits no job, and the worker queues frame vectors for a completed video only when it
+    starts. A video that arrives with its transcript (`kept_speech`) asks for them here instead.
+    True when a job is queued.
+    """
+    if not wants_frame_vectors(media_type):
+        return False
+    media_jobs.MediaJobStore(vault).enqueue(_frame_vector_job(binary, originals.sidecar_path(binary), media_type))
+    return True
 
 
 def _retire_completed_ocr(
@@ -1770,10 +1879,13 @@ def _render_pending_sidecar(
     preserved_notes: str | None = None
     adoption_receipt: Mapping[str, object] | None = None
     container_binding = None
+    sensitivity: list[str] = []
     if original is not None:
         frontmatter, body, raw_frontmatter = parse_frontmatter(original)
         existing_id = memory_refs.normalize_id(frontmatter.get("exomem_id"))
         container_binding = frontmatter.get("container_member")
+        # The capture's classes survive a re-render: only the classify operation changes them.
+        sensitivity = list(sensitivity_classes.classes_of(frontmatter))
         candidate_receipt = frontmatter.get("artifact_adoption")
         if isinstance(candidate_receipt, Mapping):
             adoption_receipt = candidate_receipt
@@ -1811,11 +1923,16 @@ def _render_pending_sidecar(
         governance_artifact_path=provenance.relative_path if container_binding else None,
         governance_artifact_sha256=provenance.sha256 if container_binding else None,
         governance_artifact_size=provenance.size if container_binding else None,
+        sensitivity=sensitivity,
     )
     if isinstance(container_binding, Mapping):
         rendered = document_containers.annotate(rendered, "container_member", container_binding)
     if existing_id is not None:
         rendered = preserve._set_frontmatter_field(rendered, "exomem_id", existing_id)
+    if original is not None:
+        rendered = preserve.set_diarize_pin(rendered, preserve.diarize_pin(original))
+        # The tracks are a declaration, not an extraction fact: new bytes keep them, as an upload does.
+        rendered = preserve.set_speech_tracks_pin(rendered, preserve.declared_speech_tracks(original))
     rendered = _set_fields(rendered, _pending_fields(provenance))
     if preserved_notes:
         rendered = (

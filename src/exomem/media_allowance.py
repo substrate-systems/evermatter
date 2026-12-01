@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import islice
@@ -30,7 +31,8 @@ REASON_MAX_CHARS = 160
 
 @dataclass(frozen=True, slots=True)
 class Blocker:
-    """One note that stopped the census: its vault-relative path and why it could not be read."""
+    """One cause that stopped the census and why: a note's or file's vault-relative path, or the media ledger when it
+    refused the projection's publication."""
 
     path: str
     reason: str
@@ -108,6 +110,11 @@ class ReferenceUsage:
         entries = (matches,) if isinstance(matches, tuple) else matches.items()
         return [(Path(path), self.versions[key][1]) for key, path in islice(entries, limit)]
 
+    def version(self, reference: originals.StoredObject) -> tuple[str, int, originals.StoredObject] | None:
+        """The digest, size and reference that the census counts for this version, or None when it counts none."""
+        found = None if self.versions is None else self.versions.get(_key(reference))
+        return None if found is None else (found[0].sha256, found[0].size, found[1])
+
     def skip_reuse(self, binary: originals.BinaryBinding, reference: originals.StoredObject) -> None:
         """Keep a failed version in the allowance while this census stops offering it for reuse."""
         group = (binary.sha256, binary.size, reference.key_version)
@@ -117,6 +124,53 @@ class ReferenceUsage:
                 del self._reuse[group]
         elif matches is not None:
             matches.pop(_key(reference), None)
+
+
+@dataclass(slots=True)
+class ProjectedUsage:
+    """The owner total that the binding projection gives in store mode (count-media-allowance-from-bindings D1).
+
+    It answers what `ReferenceUsage` answers for an admission: the bytes in use, the figure of a version, and the
+    reuse slice of an original's bytes. `figures` maps (object, version) in `store` to the digest, size and reference
+    that the projection counts, or None when it counts none. `candidates` holds reuse slices by (digest, size, key
+    version); `find` reads a slice that is not held. `counting` marks a total that the projection is still counting.
+    """
+
+    used: int | None
+    observed_at: str
+    store: str
+    figures: dict[tuple[str, str], tuple[str, int, originals.StoredObject] | None] = field(default_factory=dict)
+    candidates: dict[tuple[str, int, str], list[tuple[Path, originals.StoredObject]]] = field(default_factory=dict)
+    find: Callable[[str, int, str], list[tuple[Path, originals.StoredObject]]] | None = None
+    blockers: tuple[Blocker, ...] = ()
+    counting: bool = False
+
+    @property
+    def used_bytes(self) -> int | None:
+        return self.used
+
+    def version(self, reference: originals.StoredObject) -> tuple[str, int, originals.StoredObject] | None:
+        if reference.store != self.store:
+            return None  # the projection holds references in the selected store only, as the census counts
+        return self.figures.get((reference.object, reference.version))
+
+    def reuse_candidates(self, binary: originals.BinaryBinding, key_version: str, *, limit: int
+                         ) -> list[tuple[Path, originals.StoredObject]]:
+        if self.used is None:
+            return []
+        group = (binary.sha256, binary.size, key_version)
+        if group not in self.candidates:
+            self.candidates[group] = [] if self.find is None else self.find(*group)
+        found = self.candidates[group][:limit]
+        for _path, reference in found:
+            # A counted total has no conflict, so every row of a version found by these bytes holds these bytes.
+            self.figures.setdefault((reference.object, reference.version), (binary.sha256, binary.size, reference))
+        return found
+
+    def skip_reuse(self, binary: originals.BinaryBinding, reference: originals.StoredObject) -> None:
+        group = (binary.sha256, binary.size, reference.key_version)
+        if group in self.candidates:
+            self.candidates[group] = [item for item in self.candidates[group] if item[1] != reference]
 
 
 def _key(reference: originals.StoredObject) -> tuple[str, str, str]:
@@ -134,14 +188,16 @@ def _consistent(
 
 
 def projected_bytes(
-    usage: ReferenceUsage, binary: originals.BinaryBinding, reference: originals.StoredObject | None,
+    usage: ReferenceUsage | ProjectedUsage, binary: originals.BinaryBinding, reference: originals.StoredObject | None,
 ) -> int | None:
     """Count a proposed version once; None names a new version not uploaded yet."""
     used = usage.used_bytes
-    if used is None or usage.versions is None:
+    if used is None:
         return None
-    if reference is not None and (existing := usage.versions.get(_key(reference))) is not None:
-        _consistent(existing, (binary, reference))
+    if reference is not None and (existing := usage.version(reference)) is not None:
+        sha256, size, counted = existing
+        if sha256 != binary.sha256 or size != binary.size or counted != reference:
+            raise ValueError("one stored version has conflicting bindings")
         return used
     return used + binary.size
 
@@ -155,11 +211,24 @@ class AllowanceDecision:
     code: str | None
 
 
+def configured(allowance_bytes: object) -> int | None:
+    """The allowance that a store policy sets, or None when it sets none or no byte count."""
+    return allowance_bytes if type(allowance_bytes) is int and allowance_bytes >= 0 else None
+
+
+def unset_decision() -> AllowanceDecision:
+    """The decision under a policy that sets no allowance.
+
+    It is unknown whatever the owner census counts, so a caller with no census in hand reads none.
+    """
+    return decide(None, None, None, datetime.now(UTC).isoformat())
+
+
 def decide(
     used_bytes: int | None, projected: int | None, allowance_bytes: object, observed_at: str,
 ) -> AllowanceDecision:
     """Judge a projected total against the allowance; an unknown total or allowance is unknown, never 0."""
-    allowance = allowance_bytes if type(allowance_bytes) is int and allowance_bytes >= 0 else None
+    allowance = configured(allowance_bytes)
     code = None
     if allowance is None or projected is None:
         code = MEDIA_ALLOWANCE_UNKNOWN
@@ -169,7 +238,7 @@ def decide(
 
 
 def admission(
-    usage: ReferenceUsage, binary: originals.BinaryBinding,
+    usage: ReferenceUsage | ProjectedUsage, binary: originals.BinaryBinding,
     reference: originals.StoredObject | None, allowance_bytes: int | None,
 ) -> AllowanceDecision:
     """Admit one proposed plaintext version against the current reference union."""
@@ -180,13 +249,42 @@ def admission(
     return decide(usage.used_bytes, projected, allowance_bytes, usage.observed_at)
 
 
+class ReferenceUnknown(ValueError):
+    """A page whose stored reference the census cannot count: malformed, or naming a version it binds no original to."""
+
+
+def page_reference(
+    path: str, fields: dict[str, object], store: str, placements: trash_metadata.PlacementCensus,
+) -> tuple[originals.BinaryBinding, originals.StoredObject] | None:
+    """The census's rule for one page's parsed header: the version it counts in `store`, or None when it counts none.
+
+    The owner census and the binding projection (`media_bindings`) both take it, so each counts what the other does.
+    Raises `ReferenceUnknown` for a reference that cannot be counted, `originals.DisplacedReference` for a page
+    away from its original, which the media ledger must confirm, and any other `ValueError` that resolving the
+    page's placement raises.
+    """
+    if "stored_object" not in fields:
+        return None
+    reference = originals.stored_reference(fields["stored_object"])
+    if reference is None:
+        raise ReferenceUnknown("stored reference is malformed")
+    if reference.store != store:
+        return None
+    # A live page's `DisplacedReference` comes here, and so does a Trash page that sat away from its
+    # companion path before its deletion: the caller confirms both from the ledger.
+    binary = placements.resolve(path, fields)
+    if binary is None:
+        raise ReferenceUnknown("stored reference has no valid binary binding")
+    return binary, reference
+
+
 def bound_references(
     vault: Path, store: originals.StoreBinding, *, unreadable: Callable[[str, Exception], None] | None = None,
 ) -> Iterator[tuple[str, originals.BinaryBinding, originals.StoredObject, bool]]:
     """Every reference to `store` under the Knowledge Base: the companion's path, what it binds, and if displaced.
 
-    The caller holds the consistency guard around the whole iteration, and takes any read failure as an
-    unknown census: a failed read never ends the walk early and reads as complete. A caller that passes
+    A caller that needs current custody holds the consistency guard around the whole iteration.
+    Any read failure makes the census unknown. A caller that passes
     `unreadable` is told of each note that fails on its own: a header that the tree cannot read, decode or
     prepare within the note's own budget, or one that does not parse or bind. The walk then goes on to the next note, and that caller must treat
     the census as unknown once told. Without it, the first such note raises.
@@ -221,18 +319,7 @@ def bound_references(
                 if entry.markdown is None:
                     raise ValueError("companion header was not read")
                 fields = parse_frontmatter(entry.markdown.decode("utf-8"), custody=True)[0]
-                bound = None
-                if "stored_object" in fields:
-                    reference = originals.stored_reference(fields["stored_object"])
-                    if reference is None:
-                        raise ValueError("stored reference is malformed")
-                    if reference.store == store.store:
-                        # A live page's `DisplacedReference` comes here, and so does a Trash page that sat
-                        # away from its companion path before its deletion: the ledger confirms both below.
-                        binary = placements.resolve(path, fields)
-                        if binary is None:
-                            raise ValueError("stored reference has no valid binary binding")
-                        bound = binary, reference
+                bound = page_reference(path, fields, store.store, placements)
             except originals.DisplacedReference as error:
                 displaced.append((path, error))
                 continue
@@ -272,6 +359,15 @@ UNREADABLE = (
 
 def reference_usage(vault_root: Path) -> ReferenceUsage:
     """Read complete current custody; a failed read never becomes an empty total."""
+    return _reference_usage(vault_root, hold_boundary=True)
+
+
+def advisory_reference_usage(vault_root: Path) -> ReferenceUsage:
+    """Read an estimate for queueing candidates. Publication requires a separate guarded census."""
+    return _reference_usage(vault_root, hold_boundary=False)
+
+
+def _reference_usage(vault_root: Path, *, hold_boundary: bool) -> ReferenceUsage:
     from .writer_lease import get_manager
 
     vault = Path(vault_root).resolve()
@@ -288,7 +384,9 @@ def reference_usage(vault_root: Path) -> ReferenceUsage:
         store = originals.binding_for(vault)
         if store is None:
             raise ValueError("no selected media store")
-        with get_manager().consistency_guard(vault, operation="media_reference_usage", holder_kind="background"):
+        boundary = (get_manager().consistency_guard(vault, operation="media_reference_usage", holder_kind="background")
+                    if hold_boundary else nullcontext())
+        with boundary:
             for path, binary, reference, displaced in bound_references(vault, store, unreadable=blocked_by):
                 key = _key(reference)
                 if key in versions:

@@ -80,14 +80,14 @@ _FAMILY_STATES = frozenset({"pending", "published", "complete"})
 _ADOPT_CHOICES = ("vault", "external")
 _GOVERNANCE_VAULT_ADOPTION = "governance-store=vault"
 _REMEDIATION = (
-    "stop every process that can write this vault, then run `exomem maintain "
+    "stop every process that can write this vault, then run `evermatter maintain "
     "--migrate-state --offline --adopt-state external` to keep the external "
     "state root, or use `--adopt-state vault` to keep the in-vault copy"
 )
 
 
 class StatePlacementConflict(RuntimeError):
-    """State exists on two authorities and Exomem cannot choose for the user."""
+    """State exists on two authorities and Evermatter cannot choose for the user."""
 
     code = "STATE_PLACEMENT_CONFLICT"
 
@@ -103,7 +103,7 @@ class StatePlacementConflict(RuntimeError):
         super().__init__(
             "machine-local state exists both under the vault and in the "
             "external state root; neither copy is silently preferred or "
-            "deleted — run `exomem doctor` to see both locations, then "
+            "deleted — run `evermatter doctor` to see both locations, then "
             f"{_REMEDIATION}"
         )
 
@@ -118,7 +118,7 @@ class StateMigrationManifestError(RuntimeError):
         log.error("state migration manifest at %s is invalid: %s", path, detail)
         super().__init__(
             "the state migration manifest is unreadable or invalid; startup "
-            "refuses to guess — run `exomem doctor` for the local path"
+            "refuses to guess — run `evermatter doctor` for the local path"
         )
 
 
@@ -131,8 +131,8 @@ class StateMigrationOfflineRequired(RuntimeError):
         log.error("machine-local state requires offline migration: %s", detail)
         super().__init__(
             "STATE_MIGRATION_OFFLINE_REQUIRED: machine-local state is not ready; "
-            "stop every legacy writer and run `exomem maintain --migrate-state "
-            "--offline` before starting Exomem"
+            "stop every legacy writer and run `evermatter maintain --migrate-state "
+            "--offline` before starting Evermatter"
         )
 
 
@@ -1652,15 +1652,11 @@ def _valid_rollback_endpoint_path(instance_id: object, value: object) -> bool:
         return False
     prefix = managed_join(f"_Governance/events/{instance_id}/")
     leaf = value.removeprefix(prefix)
-    return (
-        value.startswith(prefix)
-        and len(leaf) == len("2026-08.jsonl")
-        and leaf[4:5] == "-"
-        and leaf[7:] == ".jsonl"
-        and leaf[:4].isdigit()
-        and leaf[5:7].isdigit()
-        and 1 <= int(leaf[5:7]) <= 12
-    )
+    if not value.startswith(prefix):
+        return False
+    from .governance import receipts
+
+    return receipts.is_receipt_evidence_name(leaf)
 
 
 def _normalized_member_name(value: object) -> str | None:

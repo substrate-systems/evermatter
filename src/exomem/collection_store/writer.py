@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import (
+    automatic_collection,
     call_spans,
     held_fs,
     item_keys,
@@ -28,6 +29,7 @@ from .. import (
     planning,
     record_formats,
     records,
+    sensitivity_classes,
     state_paths,
     sync_providers,
     vault,
@@ -51,6 +53,8 @@ from . import (
     governance,
     held_sources,
     index_migrations,
+    link_declarations,
+    link_values,
     log_view,
     multirow,
     record_inputs,
@@ -62,6 +66,8 @@ from . import (
     source_dependencies,
     summary,
     tables,
+    timeline,
+    timeline_index,
     tokens,
     typed_storage,
     types,
@@ -359,10 +365,10 @@ class CollectionWriter:
         return row, manifest, declared
 
     @staticmethod
-    def _rows_writable(manifest, action):
+    def _rows_writable(manifest, action, *, timeline_given=False):
         """The one gate on row mutations: a derived collection's rows change only through its imports."""
         if manifest.derived:
-            raise derived_rows.refused(action)
+            raise timeline.unavailable() if timeline_given else derived_rows.refused(action)
 
     def _collection_manifest(self, row):
         self._require_operation_context()
@@ -582,6 +588,12 @@ class CollectionWriter:
                 "SELECT 1 FROM items WHERE view_path=? LIMIT 1", (path, path, path),
             ).fetchone() is not None
 
+    def _link_inspection(self, visible: collections.CollectionManifest) -> dict[str, Any]:
+        """The ``links`` section of an inspection: only a collection that declares a link field has one."""
+        if not collections.declared_links(visible.schema):
+            return {}
+        return {"links": reference_report.check_links(self.root, self.handle.path, visible.collection_id)}
+
     def inspect_collection(self, collection, *, facade_profile: str | None = None) -> dict[str, Any]:
         """Report the dark writer's canonical state without publishing or repairing.
 
@@ -627,7 +639,7 @@ class CollectionWriter:
         history.verify(self.connection, manifest.collection_id, proofs=self.handle.release_cache.history)
         selection = self._operation.inspection_selection(manifest.collection_id, notices=True)
         field_plan = self._operation.field_plan(manifest)
-        if not field_plan.owner and (field_plan.whole_fields != set(manifest.schema.fields)):
+        if not field_plan.holds_every_field(manifest):
             rows, snapshot, _ = self._operation.authorized_rows(manifest.collection_id)
             diagnostics = []
             record_governance._inspection_templates(
@@ -644,6 +656,7 @@ class CollectionWriter:
                           if collections.declared_references(field_plan.manifest.schema) else [])
             return {"kind": "collection", "report_only": True,
                     "references": references,
+                    **self._link_inspection(field_plan.manifest),
                     "inbound": reference_index.inbound(
                         self._operation, self.connection, field_plan.manifest),
                     "contract": record_governance._inspection_contract(field_plan.manifest),
@@ -653,7 +666,8 @@ class CollectionWriter:
                                           for item in rows[:record_governance._MAX_ITEM_ENTRIES - 1])],
                     "diagnostics": diagnostics,
                     "audit": None, "saved_views": [], "lifecycle_guards": {},
-                    "coverage": {"committed": len(rows)}, "legacy": None}, selection
+                    "coverage": {"committed": len(rows)}, "legacy": None,
+                    **self._timeline_inspection(manifest, field_plan.manifest)}, selection
         allowed = selection.released
         basis = selection.inspection_basis
         release = self._operation.summary_release(manifest.collection_id)
@@ -775,6 +789,7 @@ class CollectionWriter:
         payload = {
             "kind": "collection", "report_only": True,
             "references": references,
+            **self._link_inspection(field_plan.manifest),
             "inbound": reference_index.inbound(
                 self._operation, self.connection, manifest),
             "contract": record_governance._inspection_contract(manifest),
@@ -824,8 +839,16 @@ class CollectionWriter:
                 "state": "blocked" if held else "unknown" if not observations["complete"] else "partial" if observations["unreflected"] else "complete",
             },
             "projection": {"pending_views": pending, "held_view_corrections": len(corrections)},
+            **self._timeline_inspection(manifest, field_plan.manifest),
         })
         return payload, selection
+
+    def _timeline_inspection(self, manifest, readable) -> dict[str, Any]:
+        """A Records collection's timeline indexes on the fields the caller reads, each ready or building."""
+        if manifest.semantic_profile != "records":
+            return {}
+        return {"timeline_indexes": timeline_index.listing(self.connection, manifest.collection_id,
+                                                           readable.schema.fields)}
 
     def _inspection_audit(self, row, *, complete):
         from . import history
@@ -985,6 +1008,7 @@ class CollectionWriter:
         requested: bool = False,
         _source_inputs: Sequence[version_sources.EffectInput] | None = None,
         _transition_id: str | None = None,
+        _timeline: list[dict[str, Any]] | None = None,
     ):
         """One chained txn; a ``control`` txn keeps the collection's generation and manifest.
 
@@ -1039,6 +1063,9 @@ class CollectionWriter:
             if not hasattr(self._publication, "source_bindings"):
                 self._publication.source_bindings = {}
             self._publication.source_bindings[txn_id] = _source_bindings
+        if _timeline is not None:
+            # The stated facts join the event material, so the hash chain covers them; the marker says so.
+            event["timeline"] = timeline.event_member(_timeline)
         event_hash = tokens.event_hash(event, version=event_version)
         return {
             "txn_id": txn_id,
@@ -1063,6 +1090,8 @@ class CollectionWriter:
             "store_head_hash": tokens.store_head_hash(previous, seq + 1, event_hash),
             "legacy_event_json": None,
             "event_version": event_version,
+            # A write without timeline facts leaves the marker out, so it inserts as every earlier release did.
+            **({"timeline_version": timeline.EVENT_VERSION} if _timeline is not None else {}),
         }
 
     def _insert_txn(self, txn: dict[str, Any], receipt: dict[str, Any]) -> None:
@@ -1118,6 +1147,9 @@ class CollectionWriter:
         manifest = self._collection_manifest(self._collection_row(txn["collection_id"]))[0]
         self._pending_basis(history.main_path(manifest), txn["collection_id"], "history", 0)
         self._execute(tables.INSERT_TXN, data)
+        # After the transaction row: the versions it wrote join `txns`, so the spans read them.
+        timeline_index.maintain(index_migrations.AccountedWriter(self.connection, self._execute), manifest,
+                                txn["txn_id"])
         if self._publication.deferred_create is None and warnable:
             self._publication.bind(receipt)
 
@@ -1501,18 +1533,15 @@ class CollectionWriter:
             projection = (None if item is None else self._publication.previous(item["view_path"]))
             if outside and (projection is None or projection["path"] != facts["old_path"]):
                 raise connection.CollectionStoreError("COLLECTION_STORE_PROJECTION_PENDING", "moved source basis changed")
-            stamp, identity = facts["stamp"], self._publication.identity
-            lineage = {entry["instance_id"] for entry in json.loads(self.connection.execute(
-                "SELECT value FROM store_meta WHERE key='lineage'").fetchone()[0])}
+            stamp, owned = facts["stamp"], edit_back.owned_stamp(self.connection)
             code = edit_back.MOVED if outside else edit_back.UNBOUND if item is None else edit_back.CONFLICT
-            current = bool(item is not None and projection is not None and stamp is not None
-                           and stamp["s"] == identity["store_id"] and stamp["i"] in lineage
+            current = bool(item is not None and projection is not None and stamp is not None and owned(stamp)
                            and stamp["v"] == item["row_version"] and stamp["h"] == item["payload_hash"][:12])
             legacy = None if projection is None or stamp is not None else legacy_originals.view_basis(
                 self.connection, projection)
             legacy_exact = legacy is not None and legacy[0] == facts["digest"]
             current = current or legacy_exact
-            if stamp is not None and (stamp["s"] != identity["store_id"] or stamp["i"] not in lineage):
+            if stamp is not None and not owned(stamp):
                 code = edit_back.FOREIGN
             elif item is not None and not current:
                 code = edit_back.CONFLICT if stamp and stamp["v"] < item["row_version"] else edit_back.INVALID
@@ -2162,8 +2191,8 @@ class CollectionWriter:
         return result
 
     def backfill_derived(self, collection, *, limit=128, projection=True, rollup=True,
-                         references=True) -> tuple[bool, bool]:
-        """Advance this collection's query projection, building rollups and reference index by one batch each, in one transaction.
+                         references=True, timeline=True) -> tuple[bool, bool]:
+        """Advance this collection's query projection, building rollups, reference index and one timeline index by one batch each, in one transaction.
 
         Internal maintenance under the writer lease and current authority, not a
         public route; the serving store thread drives it. A collection with no
@@ -2179,12 +2208,40 @@ class CollectionWriter:
             if projection:
                 index_migrations.begin_missing(accounted, manifest.collection_id, declared)
                 published = index_migrations.backfill_batch(accounted, manifest.collection_id, limit=limit)
+                # A build that just published or failed may leave a derived folded key unbuilt; a build still
+                # running makes this a no-op.
+                index_migrations.begin_folded(accounted, manifest.collection_id, declared)
             if rollup:
                 ready = rollups.backfill_batch(accounted, manifest.collection_id, limit=limit)
             if references:
                 reference_index.backfill(accounted, manifest, limit=limit)
+            if timeline:
+                timeline_index.backfill(accounted, manifest, limit=limit)
             self._precommit(manifest)
         return published, ready
+
+    def seed_timeline_indexes(self) -> None:
+        """Give each field that a timeline query asked to index a warming state row, which the derived pass builds."""
+        requested = timeline_index.take(self.handle.path)
+        if not requested:
+            return
+        with self._mutation():
+            accounted = index_migrations.AccountedWriter(self.connection, self._execute)
+            for collection_id, field in requested:
+                try:
+                    manifest = self._collection_manifest(self._collection_row(collection_id))[0]
+                except collections.CollectionError:
+                    continue  # the collection went away; nothing to build
+                timeline_index.seed(accounted, manifest, field)
+
+    def begin_folded_build(self, collection) -> bool:
+        """Start the targeted build of a derived folded key that the collection's ready plan lacks; True when one began."""
+        with self._mutation():
+            _, manifest, declared = self._collection(collection)
+            started = index_migrations.begin_folded(
+                index_migrations.AccountedWriter(self.connection, self._execute), manifest.collection_id, declared)
+            self._precommit(manifest)
+        return started
 
     def seed_references(self) -> None:
         """Seed warming state rows for declarations a store gained outside the create path."""
@@ -2249,7 +2306,7 @@ class CollectionWriter:
                 _json(data["item_schema"]),
                 _json(list(manifest.schema.natural_key)),
                 txn_id,
-                governance.manifest_metadata(text),
+                governance.manifest_metadata(text, vault_root=self.root),
             ),
         )
         rendered = views.manifest_view(
@@ -2267,24 +2324,34 @@ class CollectionWriter:
         why: str,
         scaffold: bool = True,
         request_id: str | None = None,
+        automatic: bool = False,
     ) -> dict[str, Any]:
-        return self._create_collection(manifest_path, manifest_text, why=why,
-                                       scaffold=scaffold, request_id=request_id)
+        return self._create_collection(manifest_path, manifest_text, why=why, scaffold=scaffold,
+                                       request_id=request_id, automatic=automatic)
+
+    @staticmethod
+    def create_arguments(manifest_text, why, scaffold, automatic=False):
+        """The arguments a create's request identity covers, one shape for the direct and the admitted create.
+
+        Only a flagged request carries the flag, so every earlier request keeps its recorded hash.
+        """
+        return {"manifest_text": manifest_text, "why": why, "scaffold": scaffold,
+                **({"automatic": True} if automatic else {})}
 
     def _create_collection(self, manifest_path, manifest_text, *, why, scaffold,
-                           request_id, admission=None):
+                           request_id, admission=None, automatic=False):
         records._validate_why(why)
         with self._mutation():
             identity, digest, replay = self._identity(
-                "create",
-                manifest_path,
-                {"manifest_text": manifest_text, "why": why, "scaffold": scaffold},
-                request_id,
+                "create", manifest_path, self.create_arguments(manifest_text, why, scaffold, automatic), request_id,
             )
             if admission is not None:
                 admission.check(identity, digest, replay)
             if replay is not None:
                 return replay
+            if automatic:
+                # Under the mutation lock, so two concurrent creates cannot both pass the count.
+                automatic_collection.require_daily_room(self.root, self.connection)
             manifest, manifest_text, declared = self._prepare_create(manifest_path, manifest_text, scaffold)
             try:
                 connector_boundary.require_create(self.root, manifest.path)
@@ -2326,9 +2393,7 @@ class CollectionWriter:
             )
             self._manifest(manifest, manifest_text, 1, txn["txn_id"])
             reference_index.revise(
-                index_migrations.AccountedWriter(self.connection, self._execute),
-                manifest.collection_id, dropped=(),
-                added=tuple(collections.declared_references(manifest.schema)), retargeted=())
+                index_migrations.AccountedWriter(self.connection, self._execute), None, manifest)
             if manifest.view_mode == summary.SUMMARY:
                 # An empty summary collection publishes its native payload/query pair here.
                 if typed_storage.migrate_batch(index_migrations.AccountedWriter(self.connection, self._execute),
@@ -2361,6 +2426,9 @@ class CollectionWriter:
                 outcome="committed",
                 audit_correlation=txn["transition_id"],
             )
+            if automatic:
+                # Stored with the receipt: the daily count and the inventory read it back from the create's transaction.
+                receipt = {**receipt, "automatic": True}
             # Stored with the receipt, so a replay and the served create report it too.
             receipt = records._with_warnings(receipt, [
                 f"{warning['code']}: {warning['message']}" for warning in records.ignored_recipe_warnings(manifest)])
@@ -2388,6 +2456,7 @@ class CollectionWriter:
         if declared.kind == "intended":
             planning.require_planning_profile(manifest)
         records._refuse_excluded_manifest_fields(manifest)
+        collections.require_valid_subject(manifest)
         record_formats.validate_storage_contract(manifest)
         if manifest.storage.strategy == "dataset":
             raise collections.CollectionError("READ_ONLY_COLLECTION", "datasets remain file-canonical")
@@ -2395,6 +2464,7 @@ class CollectionWriter:
             diagnostic = manifest.view_diagnostics[0]
             raise collections.CollectionError(diagnostic.code, diagnostic.reason)
         reference_declarations.require_targets(self._operation, manifest)
+        link_declarations.require_relations(self.root, manifest)
         return manifest, manifest_text, declared
 
     def validate_create(self, manifest_path, manifest_text, *, scaffold=True):
@@ -2404,6 +2474,16 @@ class CollectionWriter:
         """
         with self.read_snapshot(mutation=True):
             self._prepare_create(manifest_path, manifest_text, scaffold)
+
+    def automatic_collection_ids(self) -> frozenset[str]:
+        """The collections whose create transaction recorded the automatic flag (a legacy import has none), in one read."""
+        with self.read_snapshot():
+            rows = self.connection.execute(automatic_collection.AUTOMATIC_COLLECTION_IDS).fetchall()
+        return frozenset(row[0] for row in rows)
+
+    def created_automatically(self, collection_id: str) -> bool:
+        """Whether the collection's create transaction recorded the automatic flag."""
+        return collection_id in self.automatic_collection_ids()
 
     def _new_item_key_scheme(self, manifest) -> str:
         """The item key scheme a collection takes at creation; the store fixes it for the collection's life.
@@ -2436,6 +2516,8 @@ class CollectionWriter:
             if before is not None:
                 planning._require_same_area_side(before, values)
         values = records._validate_values(manifest, values, written=written)
+        if operation != "revise":
+            governance.require_registered(self.root, manifest.schema, values)
         if declared.validators and validate_graph:
             validators = [types.named_validator(name) for name in declared.validators]
             plans = None
@@ -2552,11 +2634,10 @@ class CollectionWriter:
                       manifest=manifest)
 
     def _hold(self, manifest, error, candidate, why, hold, resumed=None, key=None):
-        if (
-            not records._holding_enabled(manifest, hold)
-            or error.code not in records._CANDIDATE_CONTENT_CODES
-        ):
+        if error.code not in records._CANDIDATE_CONTENT_CODES:
             raise error
+        if not records._holding_enabled(manifest, hold):
+            raise records._DefiniteCandidateRejection(error.code, error.reason, error.details) from error
         if not records._held_directory_is_outside_source(manifest):
             return collections.CollectionError(
                 error.code,
@@ -2914,6 +2995,36 @@ class CollectionWriter:
                                        f"exomem://{types.type_for_manifest(manifest).item_type}/{manifest.collection_id}/{key}")
         return tokens.item_version(manifest.collection_id, key, version, payload)
 
+    def _appended_placements(self, values, revived, effective, stated):
+        """Each field an append sets is current; a revival names the fields that differ from the retracted
+        version, and refuses EFFECTIVE_BEFORE_CURRENT when a stated time would land before that field's latest
+        point."""
+        if revived is None:
+            return timeline.changed(values, None)
+        late = stated and timeline.late_fields(self.connection, [(revived["row_id"], values, effective)]).get(0)
+        if late:
+            raise timeline.before_current(late)
+        prior, _ = typed_storage.version_values(self.connection, revived["row_id"], revived["row_version"])
+        return timeline.changed(values, prior)
+
+    def _record_timeline(self, txn, writes):
+        """Store each written row's stated time and points against the version this transaction wrote."""
+        stated = {key: write.effective.text for key, write in writes.items() if write.stated}
+        points = [[key, point["field"], point["placement"], point["effective_at"], point["value_json"],
+                   point["corrects_txn"]] for key, write in writes.items() for point in write.points]
+        if stated:
+            self._execute(
+                "INSERT INTO version_effective(row_id,row_version,effective_at) "
+                "SELECT e.row_id,e.version_after,s.value FROM audit_effects e JOIN json_each(?) s "
+                "ON s.key=e.item_key WHERE e.txn_id=?", (_json(stated), txn["txn_id"]))
+        if points:
+            self._execute(
+                "INSERT INTO timeline_points(row_id,field_path,txn_id,row_version,placement,effective_at,value_json,"
+                "corrects_txn) SELECT e.row_id,json_extract(p.value,'$[1]'),e.txn_id,e.version_after,"
+                "json_extract(p.value,'$[2]'),json_extract(p.value,'$[3]'),json_extract(p.value,'$[4]'),"
+                "json_extract(p.value,'$[5]') FROM json_each(?) p JOIN audit_effects e "
+                "ON e.item_key=json_extract(p.value,'$[0]') AND e.txn_id=?", (_json(points), txn["txn_id"]))
+
     def _insert_rows(self, table, rows):
         """Insert a batch's rows of one table as multi-row statements, with the writer's change accounting."""
         multirow.insert_rows(self._execute, self.connection, table, rows)
@@ -2957,7 +3068,7 @@ class CollectionWriter:
 
     @source_dependencies.bulk_operation
     def bulk_upsert_records(self, collection, *, rows, why, expected_container_hash,
-                            source=None, on_reject="abort", request_id=None, _import=None):
+                            source=None, on_reject="abort", effective_at=None, request_id=None, _import=None):
         """Plan Records rows under one guard; commit one transition with N effects.
 
         ``_import`` is an import job's batch settlement (``importer``): its
@@ -2966,13 +3077,13 @@ class CollectionWriter:
         with the rows.
         """
         arguments = dict(rows=rows, why=why, expected_container_hash=expected_container_hash,
-                         source=source, on_reject=on_reject)
+                         source=source, on_reject=on_reject, **record_inputs.when_given(effective_at=effective_at))
         with self._mutation() as preparation:
             identity, digest, replay, row, manifest, _ = self._identified_collection(
                 "bulk_upsert", collection, arguments, request_id, facade_profile="records")
             if replay is not None:
                 return replay
-            self._rows_writable(manifest, "bulk_upsert")
+            self._rows_writable(manifest, "bulk_upsert", timeline_given=timeline.given(arguments))
             current_hash = self._container(row)
             records._expect_hash(expected_container_hash, current_hash, "container")
             prepared = self._bulk_inputs
@@ -2990,10 +3101,12 @@ class CollectionWriter:
                 return result
             if _renders_rows(manifest):
                 self._preflight_views(path for _, _, _, path, _, _ in plans)
+            writes = prepared.timeline
             txn = self._txn(row, manifest, "bulk_upsert", why, identity, digest,
                             effects=[{"key": key, "payload_hash": tokens.payload_hash(manifest.schema.version, key, values, body),
                                       "sources": [source]} for key, values, body, _, _, source in plans],
-                            _source_inputs=source_inputs)
+                            _source_inputs=source_inputs,
+                            _timeline=[write.member(key) for key, write in writes.items() if write.records_facts] or None)
             scope = self.handle.write_scope
             if manifest.view_mode == summary.SUMMARY and all(before is None for _, _, _, _, before, _ in plans):
                 self._write_new_items(manifest, plans, txn, scope=scope)
@@ -3001,6 +3114,7 @@ class CollectionWriter:
                 for ordinal, (key, values, body, path, before, source_rel) in enumerate(plans):
                     self._write_item(manifest, key, values, body, path, txn, before, None, [source_rel],
                                      ordinal=ordinal, queue_log=False, scope=scope)
+            self._record_timeline(txn, writes)
             if is_log:
                 self._pending_log(manifest, txn["generation_after"])
             elif manifest.view_mode == summary.SUMMARY:
@@ -3010,6 +3124,8 @@ class CollectionWriter:
             for outcome in outcomes:
                 if outcome["outcome"] in {"inserted", "updated"}:
                     outcome["transition_id"] = txn["transition_id"]
+                    block = writes[outcome["item_key"]].receipt(txn)
+                    outcome.update(effective_at=block["effective_at"], effective_basis=block["effective_basis"])
             self._precommit(manifest)
             for guard in source_guards.values():
                 self._recheck_guard(guard, publication=True)
@@ -3020,16 +3136,25 @@ class CollectionWriter:
                 _import(self, result)
         writer_lease.mark_active_mutation_committed()
         advisory = None
+        recurrence = None
         # Reuse placement within this synchronous batch; each carrier still reads live state.
         with state_paths.resolution_scope():
             for key, values, _, path, before, _ in plans:
                 advisory = records._due_state_carrier(
                     self.root, manifest, path=path or manifest.path, key=key, values=values,
                     previous=None if before is None or _revived(before) else json.loads(before["values_json"]))
+                recurrence = records._recurrence_carrier(
+                    self.root, manifest, path=path or manifest.path, key=key, values=values,
+                ) or recurrence
         result = {"due_state": advisory, **result} if advisory else result
-        return self._reference_check(result, manifest, [values for _, values, *_ in plans])
+        result = {**result, "recurrence": recurrence} if recurrence else result
+        result = self._reference_check(result, manifest, [values for _, values, *_ in plans])
+        created = [outcome["item_key"] for outcome in outcomes if outcome["outcome"] == "inserted"]
+        related = prepared.related.notes(created) if prepared.related is not None else {}
+        return link_values.with_notes(result, prepared.link_notes, related)
 
-    def _item_carriers(self, result, manifest, *, path, key, values, previous=None):
+    def _item_carriers(self, result, manifest, *, path, key, values, previous=None, link_notes=None,
+                       related_notes=None):
         """Refresh derived state only after a new item write has committed."""
         if result["outcome"] != "committed":
             return result
@@ -3040,7 +3165,14 @@ class CollectionWriter:
         sweep = records._capture_sweep_carrier(self.root, manifest, key=key)
         result = {"due_state": advisory, **result} if advisory else result
         result = {"capture_sweep": sweep, **result} if sweep else result
-        return self._reference_check(result, manifest, [values] if values is not None else [])
+        recurrence = records._recurrence_carrier(
+            self.root, manifest, path=path, key=key, values=values
+        )
+        result = {**result, "recurrence": recurrence} if recurrence else result
+        result = self._reference_check(result, manifest, [values] if values is not None else [])
+        if manifest.semantic_profile == "planning" and previous is not None and values is not None:
+            result = {**result, **planning.completion_advisory(self.root, manifest, previous, values)}
+        return link_values.with_notes(result, link_notes or {}, related_notes or {})
 
     def _reference_check(self, result, manifest, rows: list):
         """Report unresolved declared references of the committed rows; never fails the write."""
@@ -3068,6 +3200,7 @@ class CollectionWriter:
         hold=True,
         held=None,
         sources=(),
+        effective_at=None,
         request_id=None,
         _prepare=None,
         _validate_inputs=None,
@@ -3084,6 +3217,7 @@ class CollectionWriter:
             hold=hold,
             held=held,
             sources=list(sources),
+            **record_inputs.when_given(effective_at=effective_at),
         )
         with self._mutation(_prepare=_prepare) as preparation:
             if _validate_inputs is not None:
@@ -3096,7 +3230,7 @@ class CollectionWriter:
                 raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record request identity changed")
             if self._record_inputs is not None and self._record_inputs.recheck_in_leaf:
                 record_inputs.recheck_selected(self, self._record_inputs, row, manifest, declared)
-            self._rows_writable(manifest, "append")
+            self._rows_writable(manifest, "append", timeline_given=effective_at is not None)
             candidate = self._record_inputs or record_inputs.append(self, row, manifest, declared, arguments)
             values, body, resumed, key = candidate.values, candidate.body, candidate.resumed, candidate.key
             try:
@@ -3119,6 +3253,9 @@ class CollectionWriter:
                 self._twins(manifest.collection_id, key, _natural_key(manifest, values))
                 existing = self._item(manifest.collection_id, key)
                 revived = None if existing is not None else self._retracted(manifest.collection_id, key)
+                write = candidate.timeline
+                if existing is None:
+                    write.place(self._appended_placements(values, revived, write.effective, write.stated))
                 payload = tokens.payload_hash(manifest.schema.version, key, values, body)
                 delivery_guard = (
                     records._validate_artifact_delivery(self.root, manifest, values, delivery)
@@ -3185,10 +3322,12 @@ class CollectionWriter:
                         effects={"key": key, "payload_hash": payload, "sources": verified},
                         _source_inputs=[version_sources.effect_input(key, payload, body, revived,
                             explicit=resolved_sources, prepared=origin_inputs)],
+                        _timeline=[write.member(key)] if write.records_facts else None,
                     )
                     item_hash = self._write_item(
                         manifest, key, values, body, path, txn, revived, resumed, verified
                     )
+                    self._record_timeline(txn, {key: write})
                     after_container = self._advance(txn)
                     result = records._result(
                         operation="append",
@@ -3202,6 +3341,7 @@ class CollectionWriter:
                         payload_hash=payload,
                         outcome="committed",
                         audit_correlation=txn["transition_id"],
+                        timeline=write.receipt(txn),
                     )
                     self._precommit(manifest)
                     if delivery_guard:
@@ -3211,8 +3351,26 @@ class CollectionWriter:
                     self._insert_txn(txn, result)
         if isinstance(result, collections.CollectionError):
             raise result
-        return self._item_carriers(result, manifest, key=key, values=values,
-                                   path=result["affected_paths"][0] if manifest.view_mode == "items" else manifest.path)
+        return self._with_sensitivity(
+            self._item_carriers(result, manifest, key=key, values=values, link_notes=candidate.link_notes,
+                                related_notes=candidate.related_notes,
+                                path=result["affected_paths"][0] if manifest.view_mode == "items" else manifest.path),
+            manifest, key, values)
+
+    def _with_sensitivity(self, result, manifest, key, values):
+        """``result`` with the `sensitivity` its row carries, the way a page capture reports it.
+
+        Like the other carriers it is not part of the stored receipt, so a row with no class adds nothing and a
+        replay returns the receipt it stored. A canonical row has no page file whose path policy answers for it,
+        so the disclosure names no path and a policy in force reports the caller's ceiling as unknown.
+        """
+        row = self._item(manifest.collection_id, key)
+        if row is None:
+            return result
+        found = governance.classification(row["governance_json"], manifest.schema, values)
+        if not found.classes:
+            return result
+        return {**result, "sensitivity": sensitivity_classes.report(self.root, found, rel_path=None)}
 
     @source_dependencies.record_operation
     def update_record(
@@ -3231,6 +3389,8 @@ class CollectionWriter:
         hold=True,
         held=None,
         sources=(),
+        effective_at=None,
+        corrects=None,
         request_id=None,
         _prepare=None,
         _validate_inputs=None,
@@ -3250,6 +3410,7 @@ class CollectionWriter:
             hold=hold,
             held=held,
             sources=list(sources),
+            **record_inputs.when_given(effective_at=effective_at, corrects=corrects),
         )
         with self._mutation(_prepare=_prepare) as preparation:
             if _validate_inputs is not None:
@@ -3262,7 +3423,7 @@ class CollectionWriter:
                 raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record request identity changed")
             if self._record_inputs is not None and self._record_inputs.recheck_in_leaf:
                 record_inputs.recheck_selected(self, self._record_inputs, row, manifest, declared)
-            self._rows_writable(manifest, operation)
+            self._rows_writable(manifest, operation, timeline_given=timeline.given(arguments))
             candidate = self._record_inputs or record_inputs.update(self, row, manifest, declared, arguments)
             key, before, resumed = candidate.key, candidate.before, candidate.resumed
             changes, delete_fields, body = candidate.changes, candidate.delete_fields, candidate.supplied_body
@@ -3302,6 +3463,7 @@ class CollectionWriter:
                     _source_inputs=[version_sources.effect_input(key,
                         tokens.payload_hash(manifest.schema.version, key, final, final_body), final_body, before,
                         explicit=resolved_sources, prepared=origin_inputs)],
+                    _timeline=[candidate.timeline.member(key)] if candidate.timeline.records_facts else None,
                 )
                 item_hash = self._write_item(
                     manifest,
@@ -3314,6 +3476,7 @@ class CollectionWriter:
                     resumed,
                     verified,
                 )
+                self._record_timeline(txn, {key: candidate.timeline})
                 after_container = self._advance(txn)
                 result = records._result(
                     operation=operation,
@@ -3327,6 +3490,7 @@ class CollectionWriter:
                     payload_hash=None,
                     outcome="committed",
                     audit_correlation=txn["transition_id"],
+                    timeline=candidate.timeline.receipt(txn),
                 )
                 self._precommit(manifest)
                 for guard in source_guards:
@@ -3334,8 +3498,8 @@ class CollectionWriter:
                 self._insert_txn(txn, result)
         if isinstance(result, collections.CollectionError):
             raise result
-        return self._item_carriers(result, manifest, path=row_source(manifest, before),
-                                   key=key, values=final, previous=old_values)
+        return self._item_carriers(result, manifest, path=row_source(manifest, before), key=key, values=final,
+                                   previous=old_values, link_notes=candidate.link_notes)
 
     def retract_record(self, collection, *, item_key, expected_container_hash, expected_item_version, why,
                        request_id=None):
@@ -3448,6 +3612,7 @@ class CollectionWriter:
         proposed = collections.parse_manifest_bytes(
             self.root, current.path, manifest_text.encode()
         )
+        collections.require_valid_subject(proposed)
         if (
             proposed.collection_id,
             proposed.semantic_profile,
@@ -3507,6 +3672,7 @@ class CollectionWriter:
             raise collections.CollectionError(diagnostic.code, diagnostic.reason)
         record_formats.validate_storage_contract(proposed)
         reference_declarations.require_targets(self._operation, proposed, current)
+        link_declarations.require_relations(self.root, proposed, current)
         if declared.kind == "intended":
             planning.require_planning_profile(proposed)
         newly_required = records._newly_required(current, proposed)
@@ -3517,10 +3683,20 @@ class CollectionWriter:
         }
         for name in declared.validators:
             types.named_validator(name).validate(proposed, plans, write=None)
-        metadata = governance.manifest_metadata(manifest_text)
+        metadata = governance.manifest_metadata(manifest_text, vault_root=self.root)
         row_metadata = {key: governance.row_metadata(proposed.schema, values, metadata)
                         for key, values in plans.items()}
         return proposed, mode_change, plans, metadata, row_metadata
+
+    def manifest_text(self, collection):
+        """The collection's current manifest and the text the store holds for it: what an additive revision edits."""
+        with self.read_snapshot(mutation=True):
+            row, current, _declared = self._collection(collection)
+            (text,) = self.connection.execute(
+                "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
+                (row["collection_id"], row["manifest_version"]),
+            ).fetchone()
+            return current, text
 
     def validate_revision(self, collection, *, manifest_text):
         """Return current guards for a valid proposal without writer admission or side effects."""
@@ -3579,16 +3755,8 @@ class CollectionWriter:
                 raise summary.mode_change_refused(current.view_mode, proposed.view_mode)
             txn = self._txn(row, proposed, "revise", why, identity, digest)
             self._manifest(proposed, manifest_text, txn["manifest_version_after"], txn["txn_id"])
-            old_refs = {d.dotted: d for d in collections.declared_references(current.schema)}
-            new_refs = {d.dotted: d for d in collections.declared_references(proposed.schema)}
             reference_index.revise(
-                index_migrations.AccountedWriter(self.connection, self._execute),
-                current.collection_id,
-                dropped=tuple(sorted(set(old_refs) - set(new_refs))),
-                added=tuple(new_refs[name] for name in sorted(set(new_refs) - set(old_refs))),
-                retargeted=tuple(new_refs[name] for name in sorted(set(old_refs) & set(new_refs))
-                                 if new_refs[name].collection != old_refs[name].collection),
-            )
+                index_migrations.AccountedWriter(self.connection, self._execute), current, proposed)
             if mode_change:
                 self._execute("UPDATE collections SET view_mode=? WHERE collection_id=?",
                               (proposed.view_mode, current.collection_id))
@@ -3604,12 +3772,12 @@ class CollectionWriter:
             )
             self._execute("UPDATE item_rows SET governance_json=? WHERE collection_id=? AND item_key=?",
                 ((value, current.collection_id, key) for key, value in row_metadata.items()), many=True)
-            # A retracted row is not validated again; its history is judged on the revised projects. Only a change of
-            # projects touches them, and then in fixed-size batches by row id, so memory and statements stay bounded.
+            # A retracted row is not validated again; its history is judged on the revised projects and floor. Only a
+            # change of either touches them, and then in fixed-size batches by row id, so memory and statements stay bounded.
             before_metadata = self.connection.execute(
                 "SELECT governance_json FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
                 (current.collection_id, row["manifest_version"])).fetchone()[0]
-            if governance.projects_changed(before_metadata, metadata):
+            if governance.inherited_changed(before_metadata, metadata):
                 last = 0
                 while batch := self.connection.execute(
                         "SELECT row_id,governance_json FROM item_rows "
@@ -3727,16 +3895,8 @@ class CollectionWriter:
             manifest_text, proposed = conversion.summary_form(self.root, self._operation, current, declared, stored)
             txn = self._txn(row, proposed, "revise", why, identity, digest)
             self._manifest(proposed, manifest_text, txn["manifest_version_after"], txn["txn_id"])
-            old_refs = {d.dotted: d for d in collections.declared_references(current.schema)}
-            new_refs = {d.dotted: d for d in collections.declared_references(proposed.schema)}
             reference_index.revise(
-                index_migrations.AccountedWriter(self.connection, self._execute),
-                current.collection_id,
-                dropped=tuple(sorted(set(old_refs) - set(new_refs))),
-                added=tuple(new_refs[name] for name in sorted(set(new_refs) - set(old_refs))),
-                retargeted=tuple(new_refs[name] for name in sorted(set(old_refs) & set(new_refs))
-                                 if new_refs[name].collection != old_refs[name].collection),
-            )
+                index_migrations.AccountedWriter(self.connection, self._execute), current, proposed)
             self._execute("UPDATE collections SET view_mode=?, manifest_version=?, audit_reader_version=2 "
                           "WHERE collection_id=?", (summary.SUMMARY, txn["manifest_version_after"], cid))
             self._execute("DELETE FROM projection_state WHERE collection_id=? AND kind='item'", (cid,))

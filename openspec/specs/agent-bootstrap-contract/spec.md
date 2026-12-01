@@ -582,14 +582,19 @@ Bootstrap and the shipped scaffold SHALL teach agents to name only resolved enti
 
 ### Requirement: The engagement guidance teaches reason codes and family dispositions
 
-The bootstrap engagement guidance SHALL teach that a dismissal carries a reason code as the leading token of its why, name the closed vocabulary, and instruct that a user's request to stop hearing about a kind of signal is answered by quieting that family through triage with a reason, never by lowering prominence. The guidance SHALL state that a quiet family is silent on the carriers but still reviewable on request, and that a due-state block omitting a family is not evidence the family is clean. The guidance SHALL stay within the compact bootstrap byte ceiling.
+The bootstrap engagement guidance SHALL teach that a dismissal carries a reason code as the leading token of its why, and name the closed vocabulary. A user's request to stop hearing about a kind of signal SHALL be answered by quieting that family, never by lowering prominence: over MCP through `memory_settings` notices, elsewhere through triage with a reason. The guidance SHALL state that a quiet family is silent on the carriers but still reviewable on request.
 
 #### Scenario: The bootstrap payload names the vocabulary and the family route
 
 - **WHEN** bootstrap is requested at the compact detail
 - **THEN** the engagement guidance lists the reason codes
-- **AND** names the family review reference form and the three disposition actions
+- **AND** names the route for the surface: `memory_settings` notices on MCP, otherwise the family review reference form and the three disposition actions
 - **AND** the payload size remains under the compact ceiling
+
+#### Scenario: A missing family is not a clean family
+
+- **WHEN** the guidance describes a due-state block that omits a family
+- **THEN** it says the omission is not evidence that the family is clean
 
 ### Requirement: The agent contract teaches pre-write destination choice
 
@@ -1046,7 +1051,12 @@ The full bootstrap profile SHALL include a concrete accepted note-level relation
 - **THEN** the authored relation is presented in the parser-accepted `- supports [[Target]]` form
 
 ### Requirement: Bootstrap Teaches The Semantic Unit Language
-The bootstrap contract SHALL explain compact observation syntax, rich semantic blocks, the distinction between open category and governed kind, exact category/kind recall, page/unit structured filters, filter-only retrieval, opt-in ranking explanations, canonical typed relations, logically atomic and crash-recoverable validate-then-commit relation review for disconnected creation, and review-before-governance behavior. It SHALL tell agents to use structured semantic-unit mutation when changing one unit instead of brittle whole-page string surgery, that compact observations cannot carry typed unit relations without selecting a rich governed kind, and that BM25/cosine/fusion/reranker values have different meanings rather than being confidence scores.
+The bootstrap contract SHALL explain the semantic unit language: observation syntax, categories versus governed kinds, filtered and explained retrieval, canonical typed relations and their review. It SHALL tell agents to mutate one unit structurally rather than by string surgery, that a compact observation needs a rich governed kind for a typed relation except a provenance link, which is recorded on the page, and that ranking scores are not confidence.
+
+#### Scenario: Bootstrap covers the whole language
+- **WHEN** a generic agent reads the full bootstrap contract
+- **THEN** it covers compact observation syntax, rich semantic blocks, open category versus governed kind, exact category/kind recall, page/unit structured filters, filter-only retrieval, opt-in ranking explanations, canonical typed relations, logically atomic and crash-recoverable validate-then-commit relation review for disconnected creation, and review-before-governance behavior
+- **AND** it states that BM25/cosine/fusion/reranker values have different meanings rather than being confidence scores
 
 #### Scenario: Generic agent can author and retrieve observations
 - **WHEN** a generic agent reads the full bootstrap contract
@@ -1055,6 +1065,10 @@ The bootstrap contract SHALL explain compact observation syntax, rich semantic b
 #### Scenario: Bootstrap does not teach automatic semantics
 - **WHEN** bootstrap describes open categories and relation suggestions
 - **THEN** it states that categories do not imply governed kinds and suggestions require semantic review before typed authoring
+
+#### Scenario: Bootstrap names the provenance exception
+- **WHEN** a generic agent reads how compact observations treat typed relations
+- **THEN** it learns that a link to the Source an observation came from is recorded on the page, and that other typed relations need a rich kind
 
 ### Requirement: Bootstrap surfaces a recall latency regression to the client experiencing it
 
@@ -1330,15 +1344,18 @@ A vault whose episodes hold several revision files SHALL keep working after upgr
 - **WHEN** an owner compensates a fold
 - **THEN** each rewritten page keeps its file permissions, and each history directory that the fold created and that ends empty is removed
 
-### Requirement: The capture predicate covers held views, open questions and established values
+### Requirement: The capture predicate saves each claim at its true strength
 
-At a stepping stone, the capture predicate SHALL include three classes besides the durable conclusion, the recurring entity and the executed method:
+At a stepping stone, the capture predicate SHALL include four classes besides the durable conclusion, the recurring entity and the executed method. The agent SHALL save each class at its true strength: the agent SHALL NOT write a claim more certain, more general or more settled than its source made it.
 
-- a held view, which is a view someone holds, such as an interpretation or a working hypothesis, saved attributed to its holder with its uncertainty and never as an established fact;
-- a question the work leaves open, saved as an open question;
+- a held view, which is a view someone holds, such as an interpretation or a working hypothesis that the evidence does not settle, saved attributed to its holder with its uncertainty and never as an established fact; a remark made in passing is not a held view;
+- a person's unsure report that later work could use, saved as unsure and attributed to that person, with its doubt, and never as a fact, an event or a baseline;
+- a question the work leaves open, saved as an open question, including whether something happened at all;
 - the concrete values a task settled, such as times, prices, terms, contacts and limits, saved in full and never as a pointer to a working file.
 
-The activation `capture_policy` block, at every disposition except `off`, SHALL carry the three classes. So SHALL each of these scaffold surfaces: `_Schema/SKILL.md`, `references/engagement.md`, `workflow-skills/exomem-capture/SKILL.md` and `workflow-skills/exomem-reflect/SKILL.md`. The bootstrap core SHALL NOT state that tentative or unresolved material in general stays unwritten. A copyable custom-instruction block SHALL NOT state that tentative or unresolved material in general stays unwritten. The rule that tentative claims stay quiet SHALL be scoped to personal baseline context wherever it is served. A casual tentative personal claim, and mid-thought exploration or a tangent, SHALL remain unwritten. A person's unsure report of an event or its details is a tentative event, not a question left open, and SHALL remain unwritten unless a collection offers a note field for it. A question the work leaves open, including whether something happened, SHALL still be saved as an open question. A held view, an open question or settled values SHALL count as a stepping stone even when nothing was decided. A write SHALL NOT mention material a capture rule keeps unwritten, not even to say that it was left out.
+Trivia and one-offs get no note, because nothing later needs them. A remark with no reuse value, and mid-thought exploration or a tangent, SHALL remain unwritten. The reason is reuse value, not uncertainty. A tentative claim SHALL NOT be written as an event that happened.
+
+The activation `capture_policy` block, at every disposition except `off`, SHALL carry these classes and the rule, as `context-activation` states. So SHALL each of these scaffold surfaces: `_Schema/SKILL.md`, `references/engagement.md`, `workflow-skills/exomem-capture/SKILL.md` and `workflow-skills/exomem-reflect/SKILL.md`. The bootstrap core SHALL NOT state that tentative or unresolved material in general stays unwritten. A copyable custom-instruction block SHALL NOT state that tentative or unresolved material in general stays unwritten. A held view, an unsure report, an open question or settled values SHALL count as a stepping stone even when nothing was decided. A write SHALL NOT mention material that a capture rule leaves unwritten, not even to say that it was left out.
 
 #### Scenario: A held view is saved attributed, with its uncertainty
 
@@ -1360,20 +1377,27 @@ The activation `capture_policy` block, at every disposition except `off`, SHALL 
 
 #### Scenario: A casual tentative personal claim stays quiet
 
-- **WHEN** a person says in passing that they might switch gyms
-- **THEN** the agent performs no durable write for that statement
+- **WHEN** a person says in passing that they might switch gyms, and nothing later needs it
+- **THEN** the agent saves no held view and performs no durable write for that statement
 - **AND** mid-thought exploration also stays unwritten
 
-#### Scenario: A person's unsure report of an event stays unwritten
+#### Scenario: A person's unsure report is saved as unsure
 
-- **WHEN** a person says they think something happened but are not sure, and no collection offers a note field for it
-- **THEN** the agent writes nothing about it
-- **AND** it does not save the doubt as an open question
+- **WHEN** a person says they think something happened but are not sure, and later work could use the report
+- **THEN** the agent saves the report attributed to that person, and states the doubt in the saved text
+- **AND** it does not save the report as a fact, as an event or as a baseline
+
+#### Scenario: A claim is saved no stronger than its source
+
+- **WHEN** a source says that one client asked for a feature, and a person guesses that the total is about forty
+- **THEN** the saved text names one client and does not say that clients ask for the feature
+- **AND** the saved text gives the total as a guess that it attributes to the person, not as a count
 
 #### Scenario: A question the work leaves open about an event is saved
 
-- **WHEN** the work leaves open whether something happened
-- **THEN** the agent saves it as an open question
+- **WHEN** the work leaves open whether something happened at all
+- **THEN** the agent saves that as an open question
+- **AND** it does not write the event as having happened
 
 #### Scenario: A session that ends on a held view saves it
 
@@ -1382,6 +1406,25 @@ The activation `capture_policy` block, at every disposition except `off`, SHALL 
 
 #### Scenario: Unwritten material leaves no trace in a write
 
-- **WHEN** a person's unsure report of an event or a mid-thought tangent stays unwritten
+- **WHEN** a trivial one-off or a mid-thought tangent stays unwritten
 - **THEN** no write mentions it
 - **AND** no write records that it was left out
+
+### Requirement: The contract teaches research-source identity
+
+The served capture guidance and the shipped skill scaffold SHALL tell agents:
+
+- that a Source's custody verifies none of its claims;
+- to take a document's title, authors, year, venue and DOI from the document itself, never from a search result or memory;
+- to state the document form, and to save an abstract or citation record when the full text is unavailable;
+- to decide whether the Source warrants compilation into an existing or new note, and otherwise to report it as kept for custody only;
+- to correct a wrong Source with a metadata-only correction.
+
+The guidance SHALL ship only when a real-model comparison shows that the arm with it outperforms the same code without it on the incident cases.
+The per-turn capture policy SHALL carry only the identity rule; the document-form, compilation and correction details SHALL live in the skill scaffold.
+
+#### Scenario: An agent receives a misleading repository match
+
+- **WHEN** a search result names a PDF as an article and the PDF's opening shows a different work
+- **THEN** the agent saves it under the document's own identity, or does not save it as that article
+- **AND** the user does not have to point out the mismatch

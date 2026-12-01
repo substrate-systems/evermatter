@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import os
 import threading
 import time
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import yaml
+from _identity_pdf import make_pdf
 from test_media_processing import _handle_stat
 
 from exomem import (
@@ -26,6 +28,7 @@ from exomem import (
     graph_sync,
     image_codecs,
     index_sync,
+    media_brakes,
     media_jobs,
     media_processing,
     media_worker,
@@ -37,6 +40,7 @@ from exomem import (
 )
 from exomem import find as find_module
 from exomem import vault as vault_module
+from exomem.asr_facts import AsrFacts
 from exomem.vault import content_hash
 
 
@@ -2581,6 +2585,112 @@ def test_worker_persists_speaker_verification_metadata(
     assert f"[{label}]: hello" in body
 
 
+@pytest.mark.parametrize("requested", [False, True])
+def test_recovered_speech_request_keeps_its_diarization_choice(
+    vault: Path, requested: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved = _preserve_media_stub(vault, filename="speech.m4a")
+    binary = vault / saved.path
+    sidecar = vault / saved.sidecar_path
+    calls: list[bool] = []
+
+    def transcribe(_path, *, media_type, diarize, **_options):
+        calls.append(diarize)
+        return extract.ExtractResult(
+            text="[0:00] recorded speech", media_type=media_type, engine="test+timed",
+        )
+
+    monkeypatch.setattr(extract, "extract_text", transcribe)
+    request = media_processing.process_declared_media(vault, binary, diarize=requested)
+    original = media_jobs.MediaJobStore(vault).claim_next()
+    assert original is not None and original.id == request.job_id
+
+    reopened = media_jobs.MediaJobStore(vault)
+    assert reopened.recover_interrupted() == 1
+    recovered = reopened.claim_next()
+    assert recovered is not None and recovered.id == request.job_id
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+    worker._process(recovered)
+    worker._drain_parent_results()
+
+    assert calls == [requested]
+    published = _parsed_frontmatter(sidecar)
+    assert published["diarize_requested"] is requested
+    assert published["speaker_verification"] == ("unavailable" if requested else "not-requested")
+    assert b"[0:00] recorded speech" in sidecar.read_bytes()
+    assert binary.read_bytes() == b"FAKEBYTES"
+
+
+def test_the_tracks_an_owner_declared_on_a_sidecar_reach_the_engine_and_outlive_the_extraction(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = _preserve_media_stub(vault, filename="panel.wav")
+    sidecar = vault / saved.sidecar_path
+    declared = [{"name": "Host", "channel": 0, "single_voice": True}, {"name": "Guest", "channel": 1}]
+    # A unit fixture: no door writes `speech_tracks` yet, so the test sets the field with the private setter.
+    sidecar.write_text(
+        preserve._set_frontmatter_field(sidecar.read_text(encoding="utf-8"), "speech_tracks", json.dumps(declared)),
+        encoding="utf-8",
+    )
+    asked: list[object] = []
+
+    def transcribe(_path, *, media_type, tracks=None, **_options):
+        asked.append(tracks)
+        return extract.ExtractResult(
+            text="[0:00] [Host]: hello", media_type=media_type, engine="test+tracks+timed",
+            asr=AsrFacts(
+                language="en", tracks_policy="tracks-policy-test",
+                tracks_skipped="Ghost: the file has 1 audio streams; stream 3 does not exist",
+            ),
+        )
+
+    monkeypatch.setattr(extract, "extract_text", transcribe)
+
+    worker = media_worker.MediaWorker(vault, execution_mode="inline")
+    worker._process(media_worker._Job(binary_path=vault / saved.path, sidecar_path=sidecar, media_type="audio"))
+
+    published = _parsed_frontmatter(sidecar)
+    assert asked == [declared]
+    assert published["speech_tracks"] == declared, "a new extraction keeps what the owner declared"
+    assert published["asr_tracks_policy"] == "tracks-policy-test"
+    assert published["asr_tracks_skipped"] == "Ghost: the file has 1 audio streams; stream 3 does not exist"
+
+
+@pytest.mark.parametrize("awaiting_dependency", [False, True])
+def test_a_disabled_speech_engine_retains_the_accepted_choice(vault, monkeypatch, awaiting_dependency) -> None:
+    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "speech")
+    saved = _preserve_media_stub(vault, filename="recording.wav")
+    binary = vault / saved.path
+    media_processing.process_declared_media(vault, binary, diarize=False)
+    store = media_jobs.MediaJobStore(vault)
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+    if awaiting_dependency:
+        claimed = store.claim_next()
+        store.mark(
+            claimed, media_jobs.BLOCKED, "speech dependency unavailable",
+            blocked_reason=media_jobs.ENGINE_UNAVAILABLE, blocked_context="faster_whisper",
+        )
+    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "ocr")
+    monkeypatch.setattr(extract, "get_transcriber", lambda: pytest.fail("speech is disabled"))
+
+    if awaiting_dependency:
+        worker._converge_engines([store.get_by_binary(binary)])
+    else:
+        assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1) == 0
+        worker._drain_parent_results()
+
+    waiting = store.get_by_binary(binary)
+    expected_reason = media_jobs.ENGINE_UNAVAILABLE if awaiting_dependency else media_jobs.ENGINE_DISABLED
+    assert waiting.blocked_reason == expected_reason
+    assert waiting.diarize is False
+    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "speech")
+    monkeypatch.setattr(media_worker, "_module_findable", lambda _: True)
+    monkeypatch.setattr(media_worker.media_engines, "stage_available", lambda _: True)
+    worker._converge_engines([waiting])
+    assert store.claim_next().diarize is False
+
+
 def test_worker_does_not_downgrade_human_verified_speaker_state(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2847,6 +2957,45 @@ def test_worker_clip_embeds_image(vault, monkeypatch: pytest.MonkeyPatch) -> Non
         )
     )
     assert embeddings.ClipIndex(vault).has(res.path)
+
+
+def test_an_image_processed_with_faces_off_acquires_and_loads_no_face_model(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Faces off must not download or load a biometric model, nor create the face store."""
+    from exomem import embedding_backend, face_models, face_store, media_models
+
+    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    res = preserve.preserve_bytes(
+        vault, scope="Rental", category="photos", filename="picnic.jpg", data=b"\xff\xd8\xff", text="picnic"
+    )
+    monkeypatch.setattr(embeddings, "embed_image", lambda p: np.ones(embeddings.CLIP_DIM, dtype=np.float32))
+    acquired: list[str] = []
+
+    def refuse_acquisition(model_name, served):
+        acquired.append(model_name)
+        raise embedding_backend.ModelFilesUnavailable(f"{model_name}: not fetched in this test")
+
+    monkeypatch.setattr(embedding_backend, "ensure_artifact", refuse_acquisition)
+    loaded: list[bool] = []
+    monkeypatch.setattr(face_models, "load", lambda: loaded.append(True))
+
+    media_worker.MediaWorker(vault)._process(
+        media_worker._Job(
+            binary_path=vault / res.path,
+            sidecar_path=vault / res.sidecar_path,
+            media_type="image",
+            do_ocr=False,
+            do_clip=True,
+        )
+    )
+
+    assert embeddings.ClipIndex(vault).has(res.path)
+    face_models_named = {media_models.model_spec(kind)["model"] for kind in (face_models.DETECT, face_models.EMBED)}
+    assert not face_models_named & set(acquired)
+    assert loaded == []
+    assert not face_store.store_dir(vault).exists()
 
 
 def test_a_clip_job_queued_before_clip_was_disabled_skips_clip(vault, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3711,6 +3860,130 @@ def test_supervisor_backs_off_while_children_keep_dying_by_a_signal(vault, monke
     assert (crashes["signal"], crashes["count"], crashes["head_job"]) == ("SIGSEGV", len(launches), result.path)
 
 
+@pytest.mark.parametrize(
+    ("filename", "media_type", "ends_over_budget"),
+    [("lease.pdf", "pdf", True), ("clip.m4a", "audio", False)],
+    ids=["pdf-abort-is-a-memory-stop", "audio-abort-stays-a-crash"],
+)
+def test_a_pdf_child_aborted_under_its_data_limit_ends_the_job_over_budget(
+    vault, monkeypatch: pytest.MonkeyPatch, filename: str, media_type: str, ends_over_budget: bool
+) -> None:
+    # PDFium aborts the process when its own allocation fails; every other engine raises MemoryError.
+    # Read as a crash, a hostile PDF would restart a child for ever at the head of the queue.
+    _cloud_brakes(monkeypatch, {"anon": 1 << 30, "pressure": 0.0})
+    monkeypatch.setattr(media_worker, "_probe_writer_authority", lambda: None)
+    result = _preserve_media_stub(vault, filename=filename)
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+    worker.enqueue(binary_path=vault / result.path, sidecar_path=vault / result.sidecar_path, media_type=media_type)
+    now = [1000.0]
+    launches: list[float] = []
+
+    class _AbortedChild:
+        returncode = -6  # SIGABRT
+
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+        def poll(self):
+            return self.returncode
+
+    def launch():
+        launches.append(now[0])
+        worker._store.claim_next()  # the child had taken the job when it died
+        return _AbortedChild(2_147_483_000)  # every child reuses one pid, as a busy host does
+
+    monkeypatch.setattr(media_worker, "_clock", lambda: now[0])
+    monkeypatch.setattr(worker, "_launch_child", launch)
+
+    def poll(_timeout):
+        if worker._child is None:
+            now[0] += 5
+            if now[0] >= 1100.0:
+                worker._stop_event.set()
+        return False
+
+    monkeypatch.setattr(worker._wake, "wait", poll)
+    worker._supervise()
+
+    [row] = media_jobs.status(vault)["jobs"]
+    if ends_over_budget:
+        assert (row["state"], row["next_action"]) == (media_jobs.BLOCKED, media_jobs.OVER_BUDGET_ACTION)
+        assert len(launches) == media_brakes.settings().stop_limit
+    else:
+        assert media_jobs.status(vault)["child_crashes"]["signal"] == "SIGABRT"
+
+
+@pytest.mark.parametrize(
+    ("returncode", "death"),
+    [(-11, "with SIGSEGV"), (-40, "with signal 40"), (3, "with exit status 3"), (-15, None)],
+    ids=["native-fault", "unnamed-signal", "native-exit", "asked-to-stop"],
+)
+def test_a_file_that_keeps_killing_the_media_process_is_blocked_and_the_queue_moves_on(
+    vault, monkeypatch: pytest.MonkeyPatch, returncode: int, death: str | None
+) -> None:
+    # A file that kills the media process returned to the head of the queue after every death,
+    # so a new process started on it for ever and the files queued behind it never ran. A PDF:
+    # a stopped speech job already yields its place to fresh work, which would hide the loop.
+    # A process told to stop (`death` None) says nothing about its file: a service restart
+    # during a long file must not block it.
+    monkeypatch.setattr(media_worker, "_probe_writer_authority", lambda: None)
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+    deadly = _preserve_media_stub(vault, filename="kills-its-child.pdf")
+    for result in (deadly, _preserve_media_stub(vault, filename="queued-behind.pdf")):
+        worker.enqueue(binary_path=vault / result.path, sidecar_path=vault / result.sidecar_path, media_type="pdf")
+    now = [1000.0]
+    claims: list[str] = []
+
+    class _ExitedChild:
+        pid = 2_147_483_644
+
+        def __init__(self, returncode: int) -> None:
+            self.returncode = returncode
+
+        def poll(self):
+            return self.returncode
+
+    def launch():
+        job = worker._store.claim_next()
+        worker._store.set_worker(_ExitedChild.pid, 30.0)  # as the child records itself
+        if job is None:
+            return _ExitedChild(0)
+        claims.append(job.binary_path.name)
+        if job.binary_path.name == "queued-behind.pdf":
+            worker._store.complete(job)
+            return _ExitedChild(0)
+        # Dies with the job claimed and no cleanup run, as a native fault or `os._exit` ends it.
+        return _ExitedChild(returncode)
+
+    monkeypatch.setattr(media_worker, "_clock", lambda: now[0])
+    monkeypatch.setattr(worker, "_launch_child", launch)
+
+    def poll(_timeout):
+        if worker._child is None:
+            now[0] += 10
+            if "queued-behind.pdf" in claims or now[0] >= 3000.0:
+                worker._stop_event.set()
+        return False
+
+    monkeypatch.setattr(worker._wake, "wait", poll)
+    worker._supervise()
+
+    stop_limit = media_brakes.settings().stop_limit
+    if death is None:
+        assert len(claims) > stop_limit and set(claims) == {"kills-its-child.pdf"}
+        kept = worker._store.get_by_binary(vault / deadly.path, media_type="pdf")
+        assert kept is not None and kept.state == media_jobs.PENDING
+        return
+    assert claims == ["kills-its-child.pdf"] * stop_limit + ["queued-behind.pdf"]
+    [row] = media_jobs.status(vault)["jobs"]
+    assert (row["path"], row["state"], row["retryable"]) == (deadly.path, media_jobs.BLOCKED, True)
+    assert row["next_action"] == media_jobs.CHILD_CRASHED_ACTION
+    assert death in row["error"] and f"(release {media_worker.__version__})" in row["error"]
+    # The tenant sees the same verdict on the file's sidecar.
+    shown = _parsed_frontmatter(vault / deadly.sidecar_path)
+    assert (shown["processing_state"], shown["processing_retryable"]) == (media_jobs.BLOCKED, True)
+
+
 def test_child_blocks_ambiguous_sidecar_boundary_without_writing_it(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4353,7 +4626,7 @@ def test_transcript_index_refresh_failure_is_durable_and_retryable_without_asr(
     assert "transcript survives index failure" in sidecar.read_text(encoding="utf-8")
     status = deferred_index.full_status(vault)
     assert status["count"] == 1
-    assert status["next_action"] == f'exomem index --vault "{vault}" --scope vault'
+    assert status["next_action"] == f'evermatter index --vault "{vault}" --scope vault'
 
     monkeypatch.setattr(
         index_sync,
@@ -5581,7 +5854,7 @@ def test_supervisor_start_requeues_work_whose_engine_appeared(
     store.mark(
         claimed,
         media_jobs.BLOCKED,
-        "ExtractionUnavailable: pymupdf not installed",
+        "ExtractionUnavailable: pypdfium2 not installed",
         blocked_reason=media_jobs.ENGINE_UNAVAILABLE,
     )
     installed = {"pdf": False}
@@ -5832,7 +6105,7 @@ def test_supervisor_start_drops_work_whose_engine_is_switched_off(
     store.mark(
         claimed,
         media_jobs.BLOCKED,
-        "ExtractionUnavailable: pymupdf not installed",
+        "ExtractionUnavailable: pypdfium2 not installed",
         blocked_reason=media_jobs.ENGINE_UNAVAILABLE,
     )
 
@@ -5859,13 +6132,13 @@ def test_a_sidecar_blocked_by_the_previous_release_shows_pending_once_its_engine
     )
     claimed = store.claim_next()
     assert claimed is not None
-    store.mark(claimed, media_jobs.BLOCKED, "ExtractionUnavailable: pymupdf not installed")
+    store.mark(claimed, media_jobs.BLOCKED, "ExtractionUnavailable: pypdfium2 not installed")
     preserve.update_sidecar_processing_failure(
         vault,
         sidecar,
         state=media_jobs.BLOCKED,
         attempts=1,
-        error="ExtractionUnavailable: pymupdf not installed",
+        error="ExtractionUnavailable: pypdfium2 not installed",
         retryable=True,
         next_action="install the required media dependency, then retry",
     )
@@ -6127,16 +6400,20 @@ def test_memory_blocked_work_returns_soon_after_pressure_clears(vault, monkeypat
     assert returned, "the backed-off retry ignored that pressure had cleared"
 
 
-def test_a_scanned_pdf_waits_for_ocr_and_is_read_once_ocr_is_on(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    fitz = pytest.importorskip("fitz")
+def test_a_scanned_pdf_waits_for_ocr_and_is_read_once_ocr_is_on(
+    vault, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("pypdfium2")
     monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "documents")
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
     monkeypatch.setattr(media_worker, "_writer_authority_available", lambda: True)
-    document = fitz.open()
-    document.new_page()
     result = preserve.preserve_bytes(
-        vault, scope="Rental", category="documents", filename="scan.pdf", data=document.tobytes()
+        vault,
+        scope="Rental",
+        category="documents",
+        filename="scan.pdf",
+        data=make_pdf(tmp_path / "scan.pdf", [""]).read_bytes(),
     )
     sidecar = vault / result.sidecar_path
     store = media_jobs.MediaJobStore(vault)
@@ -6159,3 +6436,39 @@ def test_a_scanned_pdf_waits_for_ocr_and_is_read_once_ocr_is_on(vault, monkeypat
         assert _wait_until(lambda: store.next_pending() is not None)
     finally:
         worker.stop()
+
+
+def test_a_pdf_whose_scanned_page_cannot_be_rendered_fails_and_is_not_stored_without_the_page(
+    vault, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdfium = pytest.importorskip("pypdfium2")
+    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "documents,ocr")
+    monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(media_worker, "_writer_authority_available", lambda: True)
+    # A text page, then a scanned page: the render fails on the second, after the first was read.
+    result = preserve.preserve_bytes(
+        vault,
+        scope="Rental",
+        category="documents",
+        filename="lease.pdf",
+        data=make_pdf(tmp_path / "lease.pdf", ["The lease starts on the first of March.", ""]).read_bytes(),
+    )
+    sidecar = vault / result.sidecar_path
+
+    def refuse(_page, *_args, **_kwargs):
+        # The renderer's own errors cannot be told apart from a resource running out.
+        raise pdfium.PdfiumError("Failed to fill bitmap rectangle.")
+
+    monkeypatch.setattr(pdfium.PdfPage, "render", refuse)
+    media_jobs.MediaJobStore(vault).enqueue(
+        media_jobs.MediaJob(binary_path=vault / result.path, sidecar_path=sidecar, media_type="pdf")
+    )
+
+    media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05)
+    media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+
+    [job] = media_jobs.status(vault)["jobs"]
+    assert job["state"] == media_jobs.FAILED
+    assert "PdfiumError" in job["error"]
+    assert "The lease starts" not in sidecar.read_text(encoding="utf-8")

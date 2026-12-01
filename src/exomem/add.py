@@ -24,7 +24,7 @@ import stat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, TYPE_CHECKING, Any
 
 from . import (
     call_spans,
@@ -38,6 +38,7 @@ from . import (
     memory_refs,
     project_keys,
     schema,
+    sensitivity_classes,
     source_capture,
     source_corrections,
     source_imports,
@@ -50,6 +51,10 @@ from . import (
 )
 from .kbdir import managed_join, managed_relative
 from .source_coverage import CAPTURE_HEADING
+
+if TYPE_CHECKING:
+    from .deferred_index import DeferredReceipt
+    from .speech_tracks import Track
 from .vault import (
     MISSING_CONTENT_HASH,
     ContentHashMismatchError,
@@ -150,6 +155,8 @@ class AddResult:
     duplicate_check_unavailable: bool = False
     # An erasable Source's path names its content, so no call or write log keeps it. Never sent to callers.
     path_withheld: bool = False
+    # The classes the page records, their basis and the disclosure in force (`sensitivity_classes.report`).
+    sensitivity: dict[str, Any] | None = None
 
     def as_dict(self) -> dict:
         out = {"path": self.path, "ref": self.ref, "warnings": self.warnings}
@@ -179,6 +186,8 @@ class AddResult:
             out["same_url"] = self.same_url
         if self.duplicate_check_unavailable:
             out["duplicate_check_unavailable"] = True
+        if self.sensitivity is not None:
+            out["sensitivity"] = self.sensitivity
         # These are this producer's result fields; historical outcome facts stay independently readable.
         paths = tuple((key,) for key in out if key not in (
             "capture_outcome", "duplicate_check_unavailable", "same_url",
@@ -219,6 +228,9 @@ class SourceArtifact:
     #: The same bytes in a private upload stage (`upload_stage.StagedUpload`), already hashed before the
     #: boundary: `add` takes their identity from it, reads no byte to learn it, and installs the stage by rename.
     staged: Any | None = None
+    diarize: bool | None = None
+    #: A declaration of the recording's separate microphones, read by `speech_tracks.declaration`.
+    tracks: tuple[Track, ...] | None = None
 
 
 def source_artifact_name(filename: str) -> str:
@@ -330,6 +342,7 @@ def artifact_binary_write(
             content=PreparedBinaryContent(stream, size, digest, staged=staged),
             create_only=True,
             expected_hash=MISSING_CONTENT_HASH,
+            media_allocation=True,
         ),
         stream,
     )
@@ -364,7 +377,7 @@ def staged_pool_publication(stack: contextlib.ExitStack, vault_root: Path, strea
     winner under the canonical boundary. A `prepared` stage that the caller made before the
     boundary (`upload_stage.stage(pooled=True)`, which also owns its pin) is published as it is.
     """
-    from . import held_fs, original_pool
+    from . import held_fs, media_capacity, original_pool, reserved_paths
 
     def chunks():
         stream.seek(0)
@@ -372,11 +385,15 @@ def staged_pool_publication(stack: contextlib.ExitStack, vault_root: Path, strea
             yield chunk
 
     if prepared is None:
-        prepared = stack.enter_context(original_pool.prepare(vault_root, digest, size, held_fs.Chunks(chunks)))
+        prepared = stack.enter_context(original_pool.prepare(
+            vault_root, digest, size, held_fs.Chunks(chunks),
+            meter_allocation=media_capacity.managed_allocations(vault_root),
+        ))
 
     def publish() -> None:
         try:
-            prepared.publish()
+            with reserved_paths._subsystem_authority_scope(original_pool.OWNER):
+                prepared.publish()
         except original_pool.PublicationRace:
             raise PooledOriginalRaceLost(code="MUTATION_BUSY", missing=[],
                                          reason="an identical upload was stored at the same moment; retry") from None
@@ -522,6 +539,8 @@ def add(
     extra_frontmatter: Mapping[str, object] | None = None,
     supersede: Sequence[tuple[str, str]] = (),
     defer_fanout_to_terminal: bool = False,
+    custody_before_commit: bool = False,
+    corpus_advisories: bool = True,
     raw_protection: bool = False,
     source_identity: source_capture.SourceIdentity | None = None,
     capture_input_digest: str | None = None,
@@ -533,6 +552,7 @@ def add(
     identity_check: Mapping[str, object] | None = None,
     ingested_into: Sequence[str] = (),
     custody_only: bool | None = None,
+    sensitivity: Sequence[str] | None = None,
     _allocation: Mapping[str, str | None] | None = None,
     _prepare: Callable[[dict], None] | None = None,
     _validate_inputs: Callable[[], None] | None = None,
@@ -561,7 +581,11 @@ def add(
 
     `defer_fanout_to_terminal` is the episode recorder's opt-in: its caller
     keeps planning and canonical writes under the wide guard, while derived
-    refresh waits for the committed mutation's terminal.
+    refresh waits for the committed mutation's terminal. The upload doors add
+    `custody_before_commit`: the pages' full-refresh custody is recorded before
+    the install and retired when the deferred refresh completes. They also pass
+    `corpus_advisories=False`, because the upload receipt carries no advisories,
+    so the near-duplicate and contradiction pass would be paid for nothing.
 
     `reuse_payload` is the capture door's opt-in, and its caller holds the mutation guard across this
     call: a text capture without identity, correction, adoption or episode fields that repeats the text
@@ -618,13 +642,14 @@ def add(
                 projects=projects, today=today, artifact=SourceArtifact(original, "source.txt", "text/plain"),
                 adoption_seed=adoption_seed, extra_frontmatter=extra_frontmatter,
                 supersede=supersede, defer_fanout_to_terminal=defer_fanout_to_terminal,
+                custody_before_commit=custody_before_commit, corpus_advisories=corpus_advisories,
                 raw_protection=True,
                 source_identity=source_identity, capture_input_digest=capture_input_digest,
                 passages=passages,
                 expected_sha256=expected_sha256,
                 correction=correction_plan,
                 document_form=document_form, identity_check=identity_check, ingested_into=ingested_into,
-                custody_only=custody_only,
+                custody_only=custody_only, sensitivity=sensitivity,
                 _allocation=_allocation,
                 _prepare=prepare_raw if _prepare is not None else None,
                 _validate_inputs=_validate_inputs,
@@ -638,6 +663,22 @@ def add(
     if artifact is not None:
         safe_name = source_artifact_name(artifact.filename)
         artifact_suffix = source_artifact_suffix(artifact.filename)
+        if artifact.diarize is not None:
+            from . import media_engines, media_types
+
+            if media_engines.engine_for(media_types.media_type_for(safe_name)) != media_engines.SPEECH:
+                raise AddError(
+                    code="DIARIZE_NOT_APPLICABLE", missing=["diarize"],
+                    reason="speaker labels apply to audio and video only",
+                )
+        if artifact.tracks is not None:
+            from . import media_engines, media_types
+
+            if media_engines.engine_for(media_types.media_type_for(safe_name)) != media_engines.SPEECH:
+                raise AddError(
+                    code="TRACKS_NOT_APPLICABLE", missing=["tracks"],
+                    reason="a declaration of tracks applies to audio and video only",
+                )
         if artifact.staged is not None:
             # Hashed as it was staged, before the boundary: reading the file again here is what the stage removes.
             artifact_digest, artifact_size = artifact.staged.sha256, artifact.staged.size
@@ -655,6 +696,8 @@ def add(
     domain_binding, domain_resolution = prepared.domain_binding, prepared.domain_resolution
     episode_lines = prepared.episode_lines
     filename_slug, slug_warnings = prepared.filename_slug, prepared.slug_warnings
+    # Decided before anything is written or matched: an unknown class refuses the whole capture.
+    classification = _capture_classification(vault_root, sensitivity, kind, correction_plan)
 
     # Corpus-aware near-duplicate check (best-effort; warns, never blocks — the
     # 57% unprocessed-source backlog implies real dupes). Skipped when embeddings
@@ -663,7 +706,8 @@ def add(
     contradiction_candidates: list[corpus_aware.DupCandidate] = []
     # A recap revision near-duplicates the revision it supersedes by
     # construction, so the embedding pass could only ever report that.
-    if _prepare is None and _allocation is None and not os.environ.get("EXOMEM_DISABLE_EMBEDDINGS") and episode_lines is None:
+    if (corpus_advisories and _prepare is None and _allocation is None
+            and not os.environ.get("EXOMEM_DISABLE_EMBEDDINGS") and episode_lines is None):
         try:
             # One embedding pass: dups (vs other sources) + contradictions (vs
             # active compiled conclusions). Restricting contradiction candidates
@@ -722,7 +766,10 @@ def add(
             source_custody.require_publishable(vault_root, reference)
             if source_custody.available():
                 capture_attempts.record_observed(vault_root, reference)
-            return AddResult(path=path, ref=reference, warnings=identity_warnings, capture_outcome="reused")
+            return AddResult(
+                path=path, ref=reference, warnings=identity_warnings, capture_outcome="reused",
+                sensitivity=sensitivity_classes.stored_report(vault_root, path),
+            )
     # Identity decides an identity-bearing capture alone; an artifact, a correction, an adoption, an
     # episode revision and a protected capture each have a lane of their own.
     checks_duplicates = (
@@ -738,7 +785,8 @@ def add(
         )
         if lookup.hit is not None:
             return _reused_capture(
-                lookup.hit, title=title, kind=kind.key, url=url, tags=_clean_tags(tags), why_captured=why_captured,
+                vault_root, lookup.hit,
+                declared_sensitivity=classification.classes if sensitivity is not None else None, title=title, kind=kind.key, url=url, tags=_clean_tags(tags), why_captured=why_captured,
                 domain=domain_resolution.key if domain_resolution else None,
                 projects=list(dict.fromkeys(projects or ())),
             )
@@ -883,14 +931,26 @@ def add(
         identity_check=identity_check,
         ingested_into=ingested_into,
         custody_only=custody_only,
+        sensitivity=classification.classes,
     )
     supersede_writes = _supersede_writes(
         vault_root, supersede_targets, new_path=source_path, stamp_iso=stamp_iso
     )
+    if artifact is not None:
+        from .preserve import set_diarize_pin, set_speech_tracks_pin
+
+        source_md = set_speech_tracks_pin(set_diarize_pin(source_md, artifact.diarize), artifact.tracks)
     if raw_protection:
         source_md = raw_guard.protect(
             source_md, artifact_path=artifact_path.relative_to(vault_root).as_posix(),
             digest=artifact_digest,
+        )
+
+    if artifact_path is not None:
+        from . import media_previews
+
+        source_md = media_previews.stamp_intent(
+            source_md, artifact_path.relative_to(vault_root).as_posix(), artifact_digest,
         )
 
     rel_source_no_ext = source_path.relative_to(vault_root).with_suffix("").as_posix()
@@ -1059,6 +1119,7 @@ def add(
             writes[1:1] = [write for _role, write in derived]
         # Activated vocabulary classifies only the page; its originals and derived outputs bind to it.
         bound_receipts = []
+        file_commit_witness = None
         if import_capture is not None:
             assert artifact_path is not None and artifact_digest == import_capture.original_sha256
             receipt = import_capture.receipt(
@@ -1069,6 +1130,8 @@ def add(
             receipt_write = import_capture.planned_write(vault_root, receipt)
             if _import_resume is None:
                 import_capture.prepare(vault_root, receipt)
+            if isinstance(import_capture, source_imports.ResumableCapture):
+                file_commit_witness = import_capture.file_commit_witness(receipt)
             writes.append(receipt_write)
             bound_receipts.append((vocabulary_auxiliaries.SOURCE_IMPORT_RECEIPT, receipt_write))
             from . import reserved_paths
@@ -1111,16 +1174,21 @@ def add(
         if defer_fanout_to_terminal:
             publication_intents: list[object] = []
             created_paths = [write.path for write in writes if not os.path.lexists(write.path)]
+            custody = (
+                full_refresh_custody(vault_root, writes) if custody_before_commit and _prepare is None else None
+            )
             committed = batch_atomic_write(
                 writes,
                 vault_root=vault_root,
                 required_guards=required_guards,
                 post_commit_fanout=False,
+                _retained_original=retained_original,
                 _vocabulary_auxiliaries=bound_outputs,
                 publication_intents_out=publication_intents,
                 _validate_prepared_bindings=validate_bindings,
                 _prepare=prepare_final if _prepare is not None else None,
                 _publish_originals=publish_original,
+                _file_commit_witness=file_commit_witness,
                 **({"_payload_custody": payload_custody} if payload_custody is not None else {}),
             )
         else:
@@ -1130,6 +1198,7 @@ def add(
                                _prepare=prepare_final if _prepare is not None else None,
                                _publish_originals=publish_original,
                                _retained_original=retained_original,
+                               _file_commit_witness=file_commit_witness,
                                **({"_payload_custody": payload_custody} if payload_custody is not None else {}))
     except _NativePrepared:
         raise
@@ -1162,7 +1231,8 @@ def add(
     if defer_fanout_to_terminal:
         assert isinstance(committed, list)
         deferred_fanout(
-            vault_root, committed, created_paths=created_paths, publication_intents=publication_intents
+            vault_root, committed, created_paths=created_paths, publication_intents=publication_intents,
+            receipts=custody,
         )
 
     if custody_started:
@@ -1225,6 +1295,9 @@ def add(
         same_url=same_url,
         duplicate_check_unavailable=duplicate_unavailable,
         path_withheld=custody_started,
+        sensitivity=sensitivity_classes.report(
+            vault_root, classification, rel_path=None if custody_started else source_path.relative_to(vault_root).as_posix(),
+        ),
     )
 
 
@@ -1235,6 +1308,36 @@ def stored_why(page_text: str) -> str | None:
     lines = body.split(f"\n{CAPTURE_HEADING}\n", 1)[0].splitlines()[1:]
     quoted = [line[2:] for line in lines if line.startswith("> ")]
     return "\n".join(quoted) or None
+
+
+def _capture_classification(
+    vault_root: Path,
+    declared: Sequence[str] | None,
+    kind: source_taxonomy.Resolution,
+    correction: source_corrections.CorrectionPlan | None,
+) -> sensitivity_classes.Classification:
+    """The classes a Source capture records.
+
+    A new capture takes the caller's list, else its kind's default. A correction keeps the classes of the Source
+    it replaces: that page is append-only, so only the classify operation changes them, and a different
+    declaration refuses instead of rewriting them. The kept classes are reported as `declared`, which they were
+    when the predecessor was captured or classified.
+    """
+    if correction is None:
+        return sensitivity_classes.classify_capture(vault_root, declared, kind_default=kind.sensitivity)
+    kept = sensitivity_classes.classes_of(parse_frontmatter(correction.old_source)[0])
+    if declared is not None and set(sensitivity_classes.validated(vault_root, declared)) != set(kept):
+        from .set_frontmatter_field import owned_field_route
+
+        raise AddError(
+            code="APPEND_ONLY", missing=[sensitivity_classes.FIELD],
+            reason="a correction keeps the sensitivity of the Source it replaces"
+            + (f" ({', '.join(kept)})" if kept else " (none)") + ". "
+            + (owned_field_route(vault_root, sensitivity_classes.FIELD) or ""),
+        )
+    return sensitivity_classes.Classification(
+        kept, sensitivity_classes.BASIS_DECLARED if kept else sensitivity_classes.BASIS_NONE
+    )
 
 
 def correction_carry(old_source: str) -> dict[str, object]:
@@ -1257,8 +1360,8 @@ def correction_carry(old_source: str) -> dict[str, object]:
 
 
 def _reused_capture(
-    hit: duplicates.Duplicate, *, title: str, kind: str, url: str | None, tags: list[str],
-    why_captured: str | None, domain: str | None, projects: list[str],
+    vault_root: Path, hit: duplicates.Duplicate, *, declared_sensitivity: Sequence[str] | None, title: str, kind: str,
+    url: str | None, tags: list[str], why_captured: str | None, domain: str | None, projects: list[str],
 ) -> AddResult:
     """The result of a capture whose text `hit` already holds: nothing is written or merged.
 
@@ -1278,6 +1381,8 @@ def _reused_capture(
             ("why_captured", why, stored_why(hit.payload.text)),
             ("domain", domain, kept.get("domain")),
             ("projects", projects or None, kept.get("projects")),
+            ("sensitivity", None if declared_sensitivity is None else list(declared_sensitivity),
+             kept.get("sensitivity") or None),
         )
         # A field the caller omitted, or that equals the kept value, is not listed. Lists compare as sets.
         if provided is not None and (
@@ -1291,6 +1396,7 @@ def _reused_capture(
             "source_kind": kept.get("source_type"), "url": kept.get("url"),
         },
         fields_not_applied=differences,
+        sensitivity=sensitivity_classes.stored_report(vault_root, hit.path, kept),
     )
 
 
@@ -1527,17 +1633,23 @@ def deferred_fanout(
     *,
     created_paths: list[Path],
     publication_intents: list[object],
+    receipts: list[DeferredReceipt] | None = None,
 ) -> None:
     """Run the derived fanout of a batch committed with `post_commit_fanout=False`.
 
     The Source already committed, so nothing here fails the caller except an
     uncertain outcome the terminal must report. Shared by the Source writer and
     the episode recorder's in-place revision.
+
+    `receipts` is the full-refresh custody a caller recorded before its commit
+    (`full_refresh_custody`). The fanout then retires that exact custody when it
+    completes and reports its outcome to the enclosing `fanout_after_release`.
     """
     from . import deferred_index, file_watcher, writer_lease
     from . import vault as vault_module
 
     replaced = list(dict.fromkeys(committed))
+    pretaken = receipts
 
     def abort_intents() -> None:
         try:
@@ -1578,40 +1690,72 @@ def deferred_fanout(
                     if fanout_succeeded[0]
                     else index_sync.failed_upsert_report(vault_root, replaced)
                 )
+            if pretaken is not None:
+                if fanout_succeeded[0] and pretaken:
+                    try:
+                        # Exact revisions keep a newer receipt on the same page queued. A receipt that the
+                        # drain retired and a later failure re-created restarts at revision 1, so it can match.
+                        deferred_index.clear_full_receipts(vault_root, pretaken)
+                    except Exception as error:  # noqa: BLE001 - the drain retires custody left behind
+                        log.warning("full-refresh custody retirement failed: %s", type(error).__name__)
+                # A fan-out that reported nothing, as in store mode, is noted as unverified, never as complete.
+                writer_lease.note_released_fanout(reports, completed=fanout_succeeded[0])
             return reports
 
-        try:
-            # Keep this receipt after a successful inline drain too: a
-            # same-path ABA write may have replaced its queued revision.
-            # The background drain owns exact-revision retirement.
-            receipts = deferred_index.add_full_receipts(
-                vault_root,
-                [path.relative_to(vault_root).as_posix() for path in replaced],
-            )
-        except Exception as error:  # noqa: BLE001 - a committed Source cannot be retried safely
-            log.warning("episode durable derived demand failed after commit: %s", type(error).__name__)
-            run_fanout()
-            if not fanout_succeeded[0]:
-                raise writer_lease._PostCommitOutcomeUncertain() from None
-        else:
-            def run_terminal_fanout() -> list[object]:
-                from . import epistemic_graph
-
-                # This callback has a durable parent and a terminal that
-                # can report pending. A direct caller below must still
-                # converge, even though it also retained full receipts.
-                coordinator = writer_lease.active_manager()._mutation_coordinator_for(
-                    vault_root
-                )
-                with epistemic_graph.parent_receipted_graph_handoff(
+        if pretaken is None:
+            try:
+                # Keep this receipt after a successful inline drain too: a
+                # same-path ABA write may have replaced its queued revision.
+                # The background drain owns exact-revision retirement.
+                receipts = deferred_index.add_full_receipts(
                     vault_root,
-                    state_root=coordinator.state_root,
-                    receipts=tuple(receipts),
-                ):
-                    return run_fanout()
-
-            if not writer_lease.defer_until_terminal_persisted(run_terminal_fanout):
+                    [path.relative_to(vault_root).as_posix() for path in replaced],
+                )
+            except Exception as error:  # noqa: BLE001 - a committed Source cannot be retried safely
+                log.warning("episode durable derived demand failed after commit: %s", type(error).__name__)
                 run_fanout()
+                if not fanout_succeeded[0]:
+                    raise writer_lease._PostCommitOutcomeUncertain() from None
+                return
+
+        def run_terminal_fanout() -> list[object]:
+            from . import epistemic_graph
+
+            if not receipts:
+                # A store-mode commit derived its own rows and recorded no file-mode custody to hand off.
+                return run_fanout()
+            # This callback has a durable parent and a terminal that
+            # can report pending. A direct caller below must still
+            # converge, even though it also retained full receipts.
+            coordinator = writer_lease.active_manager()._mutation_coordinator_for(
+                vault_root
+            )
+            with epistemic_graph.parent_receipted_graph_handoff(
+                vault_root,
+                state_root=coordinator.state_root,
+                receipts=tuple(receipts),
+            ):
+                return run_fanout()
+
+        if not writer_lease.defer_until_terminal_persisted(run_terminal_fanout):
+            run_fanout()
+
+
+def full_refresh_custody(vault_root: Path, writes: Sequence[PlannedWrite]) -> list[DeferredReceipt]:
+    """Record durable full-refresh custody for a batch's Markdown pages before the batch installs them.
+
+    A stop between the install and the derived fanout leaves these receipts, so the next drain makes the
+    pages searchable. A store-mode commit derives its own rows, and a fast-ack session already carries the
+    batch's derived work, so neither records custody here.
+    """
+    from . import deferred_index, writer_lease
+    from .vault_store import mode as store_mode
+
+    if store_mode.store_mode_for_reads(vault_root) or writer_lease.active_derived_batch_custody(vault_root):
+        return []
+    return deferred_index.add_full_receipts(
+        vault_root, [write.path.relative_to(vault_root).as_posix() for write in writes]
+    )
 
 
 def _episode_frontmatter_lines(
@@ -1786,8 +1930,9 @@ def _render_source(
     identity_check: Mapping[str, object] | None = None,
     ingested_into: Sequence[str] = (),
     custody_only: bool | None = None,
+    sensitivity: Sequence[str] = (),
 ) -> str:
-    """Emit the source page markdown matching frontmatter.md's example shape.
+    """Emit the source page markdown matching the source page shape that page-types.md describes.
 
     When the source *is* an artifact, the page also points at the bytes and
     records their identity. The field names are the ones the media pipeline
@@ -1820,6 +1965,8 @@ def _render_source(
         lines.append(f"document_form: {document_form}")
     if custody_only:
         lines.append("custody_only: true")
+    if sensitivity:
+        lines.append(f"{sensitivity_classes.FIELD}: " + yaml_flow_list(sensitivity))
     if artifact_rel:
         # The stored file is what extraction reads, so its name decides the kind; the original's name
         # can differ (a Markdown original is stored under `.md.txt`; captures before it used `.md.bin`).

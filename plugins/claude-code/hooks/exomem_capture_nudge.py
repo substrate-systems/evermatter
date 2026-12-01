@@ -115,12 +115,15 @@ import shlex
 import sys
 import threading
 import time
+from collections.abc import MutableMapping
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
-# The server-name token that marks an Exomem tool; a host fixes it, a vault does not.
-_KB_SERVER = r"(?:exomem|knowledge[_-]?base)"
-# Every Exomem call that lands durable work: a typed write tool by its name, a door write as
+# The server-name token that marks an Evermatter tool; a host fixes it, a vault does not. A host
+# builds tool names from the server key or the connector name, and a connector carries the product's
+# name: Evermatter now, Exomem or Knowledge Base from before the renames.
+_KB_SERVER = r"(?:evermatter|exomem|knowledge[_-]?base)"
+# Every Evermatter call that lands durable work: a typed write tool by its name, a door write as
 # `manage_memory:<area>.<action>`. Stamped from `exomem.public_surface.write_selectors()`; the hook
 # cannot import the package, and `tests/test_single_purpose_guidance.py` fails when the two drift.
 # A read tool and a read door operation are absent, so discovery leaves the check armed.
@@ -139,12 +142,16 @@ _KB_WRITES = (
     "manage_memory:episodes.prepare",
     "manage_memory:episodes.resume",
     "manage_memory:files.append",
+    "manage_memory:files.classify",
     "manage_memory:files.create",
     "manage_memory:files.delete",
     "manage_memory:files.move",
     "manage_memory:files.reclassify",
     "manage_memory:files.recover",
     "manage_memory:files.revert_reclassification",
+    "manage_memory:observations.embed",
+    "manage_memory:observations.insert",
+    "manage_memory:observations.move",
     "manage_memory:plans.create",
     "manage_memory:plans.rebaseline",
     "manage_memory:plans.revise",
@@ -159,21 +166,22 @@ _KB_WRITES = (
     "save_evidence",
     "save_source",
     "supersede_note",
+    "upload_files",
 )
 #: The capture check, one short line on every fire. It names the rules that prevent known
 #: incidents and points at the installed skill or portable operating contract.
 #: A connected vault need not contain a readable copy of the shipped references.
 #: The hook is structural; it does not carry the doctrine.
 REMINDER_SHORT = (
-    "[Exomem capture check] Per live policy: no chat transcripts; supersede_note supersedes a "
+    "[Evermatter capture check] Per live policy: no chat transcripts; supersede_note supersedes a "
     "contradicted conclusion, and now advice the user says failed; intent->Planning, outcome->Records; "
     "no transient code/test/CI; nothing durable: stop. "
-    'Rules: Exomem skill or read_instructions.'
+    'Rules: Evermatter skill or read_instructions.'
 )
 
 #: The episode ask. `{key}` is the session's episode key.
 EPISODE_ASK = (
-    "[Exomem episode check] If live policy permits capture at a durable stop, "
+    "[Evermatter episode check] If live policy permits capture at a durable stop, "
     'save_episode once: episode="{key}", subject, summary, '
     "decided. Compile or dismiss every Decided item before citing it from updated "
     "compiled notes. Otherwise do nothing."
@@ -181,7 +189,7 @@ EPISODE_ASK = (
 #: The candidate-coverage ask (task 4.1), with its own prefix. `{key}` is the
 #: episode whose candidates the session prepared, `{next}` its ledger's next step.
 COVERAGE_ASK = (
-    "[Exomem episode coverage] Episode {key} is not covered through its current "
+    "[Evermatter episode coverage] Episode {key} is not covered through its current "
     "input; its ledger's next step is {next}. A committed note or a Saved marker "
     'does not cover it. Read inspect_memory operation="episodes.candidates" and continue: '
     'decide each candidate, resume the routed ones, or make the final pass '
@@ -206,11 +214,60 @@ _ENV_ALIASES = (
 )
 
 
-def _normalize_env_aliases() -> None:
-    """Map any legacy KB_* tunable onto its EXOMEM_* name (new wins if both set)."""
+# The settings that choose where data lives, which a hook never guesses between: the package's
+# placement settings (`exomem.env_compat.PLACEMENT_SETTINGS`) and the hook's own home.
+# nosemgrep: ep-word-set -- closed set that this code defines, not a customer's vocabulary
+_PLACEMENT_SETTINGS = frozenset({"VAULT_PATH", "STATE_ROOT", "HOSTED_STATE_ROOT", "HOOK_HOME"})
+
+
+def _is_placement(alias: str) -> bool:
+    """Whether the conflicting EVERMATTER_ name sets a placement setting, which skips the turn."""
+    return alias[len("EVERMATTER_") :] in _PLACEMENT_SETTINGS
+
+
+def _skips_turn(conflicts: list[str], *, home_decided: bool) -> bool:
+    """Whether a conflict skips the turn: a placement one does, unless a flag already decided the hook home."""
+    return any(
+        _is_placement(name) and not (home_decided and name == "EVERMATTER_HOOK_HOME")
+        for name in conflicts
+    )
+
+
+def _conflict_pairs(names: list[str]) -> str:
+    """The variables in conflict, each EVERMATTER_ name with its EXOMEM_ name; never their values."""
+    return "; ".join(f"{name} and EXOMEM_{name[len('EVERMATTER_'):]}" for name in names)
+
+
+def _rename_aliases(environ: MutableMapping[str, str]) -> list[str]:
+    """Rename each alias name in `environ` into its EXOMEM_ name and remove the alias names.
+
+    Copy of `exomem.env_compat.rename_settings` for a hook, which cannot import the
+    package; `tests/test_setting_names_in_step.py` keeps the copy in step. EVERMATTER_X then
+    KB_MCP_X fills EXOMEM_X only when it is unset. Returns the EVERMATTER_ names whose
+    value differs from a set EXOMEM_ name: a placement setting skips the turn, any other lets EXOMEM_X win.
+    """
+    conflicts: list[str] = []
+    for prefix in ("EVERMATTER_", "KB_MCP_"):  # the product's closed naming history
+        for name in [name for name in environ if name.startswith(prefix)]:
+            value = environ.pop(name)
+            canonical = "EXOMEM_" + name[len(prefix) :]
+            if canonical not in environ:
+                environ[canonical] = value
+            elif prefix == "EVERMATTER_" and environ[canonical] != value:
+                conflicts.append(name)
+    return conflicts
+
+
+def _normalize_env_aliases() -> list[str]:
+    """Rename EVERMATTER_* and KB_MCP_* names, and map any legacy KB_* tunable, onto EXOMEM_* (EXOMEM_* wins if set).
+
+    Returns the names in conflict (see `_rename_aliases`).
+    """
+    conflicts = _rename_aliases(os.environ)
     for new, old in _ENV_ALIASES:
         if new not in os.environ and old in os.environ:
             os.environ[new] = os.environ[old]
+    return conflicts
 
 
 def _env_int(name: str, default: int) -> int:
@@ -1186,7 +1243,7 @@ def _exomem_tool_seen(tools: list[dict]) -> bool:
     only ever used to answer "did the client restart yet".
     """
     return any(
-        re.search(r"exomem|knowledge[_-]?base", str(tool.get("name") or ""), re.I)
+        re.search(_KB_SERVER, str(tool.get("name") or ""), re.I)
         for tool in tools
     )
 
@@ -1274,9 +1331,20 @@ def _log(text: str, outcome: str = "fired") -> None:
         pass
 
 
+def _log_conflict(names: list[str], *, skipped: bool) -> None:
+    """One row naming both variables of each conflict (never their values), and whether the turn was skipped."""
+    try:
+        logp = _hook_home() / "exomem-capture-nudge.log"
+        outcome = "nudge skipped" if skipped else "nudge ran with the EXOMEM_ names"
+        row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {outcome} | settings conflict: {_conflict_pairs(names)}\n"
+        _state_core().write_nudge_file(logp, row.encode("utf-8"), append=True)
+    except Exception:  # noqa: BLE001 — logging must never break a stop hook
+        pass
+
+
 def _capture_reason(reason: str) -> str:
     if os.environ.get("EXOMEM_RETRIEVE_INJECT", "").strip().lower() == "mcp":
-        return "Skip if Exomem is not connected or cannot capture; read_instructions first if no contract.\n" + reason
+        return "If Evermatter is not connected or cannot capture, tell the user nothing is saved and to reconnect it in the app's MCP/connector settings. Run read_instructions first if no contract.\n" + reason
     return reason
 
 
@@ -1301,6 +1369,8 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv or [])
     except SystemExit:
         return 0
+    # Inherited names are renamed first, so a flag below wins over every name for its setting.
+    conflicts = _normalize_env_aliases()
     if args.hook_home_env is not None:
         args.hook_home = os.environ.get(args.hook_home_env)
         if not args.hook_home or not args.hook_home.strip():
@@ -1312,7 +1382,11 @@ def main(argv: list[str] | None = None) -> int:
     ):
         if value is not None:
             os.environ[name] = value
-    _normalize_env_aliases()
+    if conflicts:
+        placement = _skips_turn(conflicts, home_decided=args.hook_home is not None)
+        _log_conflict(conflicts, skipped=placement)
+        if placement:  # never guess where data lives: skip this turn's nudge
+            return 0
     if os.environ.get("EXOMEM_CAPTURE_NUDGE_DISABLE"):
         return 0
     level = _prominence()

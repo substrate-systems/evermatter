@@ -491,13 +491,43 @@ def _iter_frame_dirs(kb: Path):
                 stack.append(child)
 
 
+def _stored_frame_dirs(vault_root: Path, kb: Path) -> list[Path]:
+    """The `<file>.frames/` folders below `kb` that a store-mode vault holds a frame sidecar page or
+    a recorded frame JPEG in, whether or not the projector has written the page's file yet.
+
+    Empty in file mode. A frame folder is a leaf, so a stored path's parent is the one to test.
+    """
+    from . import scene_frames
+    from .vault import VAULT_SCAN_SKIP_DIRS
+    from .vault_store import mode
+    from .vault_store import read as store_read
+
+    if not mode.store_mode_for_reads(vault_root):
+        return []
+    prefix = f"{kb.relative_to(vault_root).as_posix()}/"
+    with store_read.snapshot(vault_root) as view:
+        folders = view.folders_named(prefix, scene_frames.FRAMES_DIR_SUFFIX)
+    return [
+        vault_root / folder
+        for folder in sorted(folders)
+        if not VAULT_SCAN_SKIP_DIRS.intersection(folder.split("/"))
+    ]
+
+
 def _dangling_frame_dirs(vault_root: Path) -> list[tuple[Path, Path]]:
-    """`[(frame_dir, video_path)]` for every frame dir whose parent video is gone."""
+    """`[(frame_dir, video_path)]` for every frame dir whose parent video is gone.
+
+    The walk of the disk finds a folder that holds a file; a store-mode vault adds the folders that
+    its store holds pages or JPEG records in, which have no file until the projector writes one.
+    """
     from . import scene_frames
 
     kb = kb_root(vault_root)
     out: list[tuple[Path, Path]] = []
-    for frame_dir in _iter_frame_dirs(kb):
+    walked = list(_iter_frame_dirs(kb))
+    seen = set(walked)
+    stored = [path for path in _stored_frame_dirs(vault_root, kb) if path not in seen]
+    for frame_dir in (*walked, *stored):
         video_path = frame_dir.with_name(
             frame_dir.name[: -len(scene_frames.FRAMES_DIR_SUFFIX)]
         )
@@ -726,10 +756,7 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     report.semantic_contract_omitted_counts = semantic["omitted_counts"]
     report.semantic_contract_truncation = semantic["truncation"]
     assert semantic_batch.corpus is not None
-    semantic_states = {
-        path: semantic_index.from_semantic_page_state(state)
-        for path, state in semantic_batch.corpus.pages.items()
-    }
+    corpus_pages = semantic_batch.corpus.pages
     from . import deferred_index, epistemic_graph, index_paths, lexstore
 
     maintenance_jobs.checkpoint("purging")
@@ -822,6 +849,15 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
         and epistemic_graph.sidecar_path(vault_root).exists()
         and not initial_graph_drift
     )
+    # An audit needs only occurrence keys. Read the retained source snapshot
+    # again only for the parents whose unit rows actually need repair.
+    semantic_states = (
+        {
+            path: semantic_index.from_semantic_page_state(state, restore_candidates=False)
+            for path, state in corpus_pages.items()
+        }
+        if include_unit_lexical or include_unit_vectors or include_unit_graph else {}
+    )
     unit_drift = semantic_index.audit_semantic_unit_sidecars(
         vault_root,
         semantic_states,
@@ -887,7 +923,10 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
                 index_sync.upsert_after_write(
                     vault_root,
                     [vault_root / path for path in kept],
-                    semantic_states={path: semantic_states[path] for path in kept},
+                    semantic_states={
+                        path: semantic_index.from_semantic_page_state(corpus_pages[path])
+                        for path in kept
+                    },
                 )
                 refreshed.extend(kept)
 

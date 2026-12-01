@@ -3746,3 +3746,104 @@ the approval rule of the governed pointer write.
 - **WHEN** a caller moves a note that a Source links by path without passing
   the preview digest
 - **THEN** the move refuses with `POINTER_PREVIEW_REQUIRED` and nothing changes
+
+### Requirement: A Source may state its document form
+
+`save_source` SHALL accept an optional `document_form` whose key resolves in the `document-forms` registry.
+The shipped pack SHALL hold `full-text`, `abstract`, `citation-record`, `excerpt` and `secondary-work`.
+A vault MAY add forms in its schema overlay, and a valid new key SHALL register in the same atomic write that captures the Source.
+The Source page SHALL record the resolved key as `document_form`.
+Code SHALL NOT branch on a document-form key.
+A Source without the field SHALL be presented as having no stated form.
+
+#### Scenario: An abstract is saved when the full text is unavailable
+
+- **WHEN** an agent saves a publisher's abstract page with `document_form: abstract`
+- **THEN** the Source records `document_form: abstract`
+
+#### Scenario: A vault adds a form
+
+- **WHEN** an agent saves a Source with a valid unregistered form key
+- **THEN** the key registers in the vault overlay in the same write
+
+### Requirement: An uncorrected identity conflict is an audit finding
+
+The audit SHALL report a `source_identity_conflict` finding for each Source whose recorded `identity_check.state` is `conflict` and that has no correction receipt.
+The finding's proposed fix SHALL be the metadata-only correction call for that Source.
+A Source with any other state, or without a recorded check, SHALL NOT be reported by this family.
+
+#### Scenario: An agent ignored a conflict
+
+- **WHEN** a Source records `identity_check.state: conflict` and nobody corrected it
+- **THEN** the audit reports `source_identity_conflict` with the correction call
+
+#### Scenario: The conflict was corrected
+
+- **WHEN** that Source has a correction receipt
+- **THEN** the family reports nothing for it
+
+### Requirement: A subject domain may declare a parent domain
+
+A domain registry entry MAY declare one `parent`, which SHALL be another registered domain key.
+Registry validation SHALL reject a parent that is not a registered domain, and a parent chain that returns to its own domain. It SHALL name the entry and the remedy.
+A parent SHALL change no stored page, no folder and no domain membership. It SHALL describe only which domain is broader.
+A vault overlay MAY set or change a parent on a shipped or vault domain.
+
+#### Scenario: A narrower domain names its parent
+
+- **WHEN** a vault overlay saves `games` with `parent: media`, and `media` is registered
+- **THEN** the save succeeds, and `games` resolves `media` as its parent
+
+#### Scenario: A cycle is refused
+
+- **WHEN** a vault overlay saves `media` with `parent: games` while `games` has `parent: media`
+- **THEN** the save is refused, and the refusal names both entries
+
+### Requirement: One plain settings tool
+
+The surface SHALL list `memory_settings`. With no arguments it SHALL return `user_summary`, each setting with its current value, a one-sentence meaning, its other choices and where it applies, and a `state` part in plain sentences that each name the call that acts on them. `change` SHALL set settings and `reset` SHALL restore defaults. A change SHALL reply with the show reply after the change. The settings SHALL be declared once, in one catalogue.
+
+#### Scenario: Show
+- **WHEN** an agent calls `memory_settings` with no arguments
+- **THEN** the reply leads with `user_summary` and lists involvement, notices, saving without asking, link suggestions and structure suggestions with their values and meanings
+- **AND** it carries no revision hash, receipt id or protocol text
+
+#### Scenario: Change
+- **WHEN** an agent calls `memory_settings` with `change` set to `{"involvement": "light"}`
+- **THEN** the involvement level is light for the applicable context, and the reply shows the new values
+
+#### Scenario: A notice change records why
+- **WHEN** an agent sets a notice family to quiet through `memory_settings`
+- **THEN** the disposition is recorded with reason `intentional` and the agent's why text, through the triage setter
+
+#### Scenario: Change and reset together
+- **WHEN** a call carries both `change` and `reset`
+- **THEN** it is refused, nothing is changed, and the message says to send them separately
+
+### Requirement: Settings changes need no copied guard
+
+A `memory_settings` change SHALL be checked against the values the server last showed in the same conversation. A stale change SHALL be refused with the current values and a `retry`, and nothing SHALL change. With no earlier show in the conversation, the change SHALL apply to current values and report what it replaced.
+
+#### Scenario: Stale change
+- **WHEN** the involvement level changed after this conversation's last show, and the agent then changes it
+- **THEN** the change is refused, the reply shows the current values, and `retry` repeats the call
+
+### Requirement: The state part reports what Evermatter is doing
+
+The `state` part SHALL report saves still queued or held, items waiting for review, uploads not yet saved, and whether memory is current, each from its existing producer. A part that cannot be read SHALL say so, and SHALL NOT report zero for something it could not count.
+
+#### Scenario: A queued save
+- **WHEN** a write was queued because the Records store was busy
+- **THEN** the state part says one save is waiting and names the call that checks it
+
+#### Scenario: An unreadable part
+- **WHEN** the review queue cannot be read
+- **THEN** the state part says that waiting review items could not be counted
+
+### Requirement: Scattered settings operations leave the doors
+
+`settings.inspect`, `settings.set`, `settings.clear`, `review.set_family` and `review.set_envelope` SHALL NOT be door operations. A call to one SHALL refuse with a `retry` that names `memory_settings` and its matching arguments. REST, the CLI and the hooks SHALL keep their grouped commands. Governance decisions SHALL NOT be settings.
+
+#### Scenario: An old operation name
+- **WHEN** an agent calls `manage_memory` with operation `settings.set`
+- **THEN** it is refused, nothing changes, and `retry` names `memory_settings` with `change`

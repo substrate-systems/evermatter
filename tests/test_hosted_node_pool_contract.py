@@ -1,4 +1,4 @@
-"""Contract for Exomem Cloud K3s agent nodes (openspec add-cloud-node-provisioning).
+"""Contract for Evermatter Cloud K3s agent nodes (openspec add-cloud-node-provisioning).
 
 Static checks over the Terraform root, the Ansible roles and playbooks, the
 inventory generator, the platform chart and the validation script. The
@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -1239,6 +1240,40 @@ def test_inter_node_firewall_names_peer_addresses_never_the_subnet() -> None:
     # 6443 is admitted only on the server.
     api_task = next(task for task in firewall.split("- name:") if 'port: "6443"' in task)
     assert "k3s_node_role == 'server'" in api_task
+
+
+def test_every_rule_that_admits_the_api_names_an_interface_or_a_source() -> None:
+    # UFW is the only filter on the private network, so a rule for 6443 that
+    # names neither an interface nor a source admits the API from everywhere.
+    def ufw_rules(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("community.general.ufw"), dict):
+                yield node["community.general.ufw"]
+            for value in node.values():
+                yield from ufw_rules(value)
+        elif isinstance(node, list):
+            for item in node:
+                yield from ufw_rules(item)
+
+    api_rules = [
+        rule
+        for path in sorted((K3S_ROLE / "tasks").glob("*.yml"))
+        for rule in ufw_rules(_yaml(path))
+        if str(rule.get("port")) == "6443"
+    ]
+    assert len(api_rules) >= 2, api_rules  # the inter-node rule and the NetBird rule
+    for rule in api_rules:
+        assert rule.get("interface") or rule.get("src"), rule
+
+
+def test_the_api_rule_uses_the_netbird_interface_that_the_base_role_admits_ssh_on() -> None:
+    # The bootstrap play runs the K3s role without the base role, so the K3s
+    # role keeps its own default; it must stay the vendored base role's value.
+    (collection,) = (ANSIBLE / "collections/artifacts").glob("substrate-infrastructure-*.tar.gz")
+    with tarfile.open(collection) as archive:
+        member = next(name for name in archive.getnames() if name.endswith("roles/base/defaults/main.yml"))
+        base = yaml.safe_load(archive.extractfile(member).read())
+    assert _yaml(K3S_ROLE / "defaults/main.yml")["k3s_api_netbird_interface"] == base["base_netbird_interface"]
 
 
 # --- Ansible: removal --------------------------------------------------------

@@ -2,12 +2,12 @@
 
 # Knowledge packs
 
-Knowledge packs are product-level guidance for Exomem. They let a fresh user pick
+Knowledge packs are product-level guidance for Evermatter. They let a fresh user pick
 useful starting domains, and they let agents route simple intentions into the
 right governed layer without asking the user to understand Sources, Evidence,
 Notes, Entities, or supersession first.
 
-Packs do not create a new storage engine. They compose Exomem's product commands
+Packs do not create a new storage engine. They compose Evermatter's product commands
 and governed canonical implementation leaves. They are advisory: selecting one
 does not activate a collection, create folders or templates, migrate content, or
 make a schema true behind the user's back.
@@ -21,7 +21,7 @@ make a schema true behind the user's back.
 - `business` - customers, meetings, commitments, contracts, invoices, risks, and decisions.
 - `personal-records` - everyday documents, purchases, travel, home, vehicles, admin records, and life logistics.
 
-`personal-records` is the default when Exomem cannot infer a more specific pack,
+`personal-records` is the default when Evermatter cannot infer a more specific pack,
 which makes it suitable for fresh or empty vaults.
 
 ## Schema
@@ -66,7 +66,7 @@ tool shape cannot spell.
 
 Unknown pack fields are rejected. Unknown workflow fields are also rejected. This
 is intentional: a deployment should not believe a pack field is active when this
-Exomem version ignores it.
+Evermatter version ignores it.
 
 ## Selection manifest
 
@@ -103,13 +103,13 @@ old notes, or compile material. Setup writes the manifest only after the
 
 ## Adoption and setup behavior
 
-Pack suggestions are deterministic. Exomem looks at structural signals from
+Pack suggestions are deterministic. Evermatter looks at structural signals from
 `overview`: folder paths and sample file names. It does not read every note body
 or ask a model to classify the vault.
 
 The safe loop is:
 
-1. Run `exomem setup` or `adopt_vault(mode="scan-only")`.
+1. Run `evermatter setup` or `adopt_vault(mode="scan-only")`.
 2. Review suggested packs or choose explicit packs for a fresh vault.
 3. Persist selected packs under `Knowledge Base/_Packs/`.
 4. Optionally save an adoption manifest under `Knowledge Base/_Adoption/`.
@@ -128,7 +128,7 @@ Packs do not bypass governance. They help agents choose product commands:
 | `review` | `list_review_items` |
 | `connect` | `inspect_memory` with the `connections` operations |
 | `adopt` | `adopt_vault(mode="scan-only")` before copy/compile modes |
-| `maintain` | `inspect_memory` with `maintenance.audit` for audit and dry-run; a remote `fix`, `backfill-ids` or `reconcile` write starts as a maintenance job from a dry run's `plan_id` and a `why`; the local CLI is `exomem maintain --fix` / `--reconcile` |
+| `maintain` | `inspect_memory` with `maintenance.audit` for audit and dry-run; a remote `fix`, `backfill-ids` or `reconcile` write starts as a maintenance job from a dry run's `plan_id` and a `why`; the local CLI is `evermatter maintain --fix` / `--reconcile` |
 | `record` observed state | `query_records`, `add_record` or `edit_record`; `records.create` on `manage_memory` |
 
 Agents should speak in product language. The user can say "save this warranty

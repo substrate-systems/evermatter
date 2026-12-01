@@ -8,6 +8,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, cast
+from urllib.parse import unquote
 
 from . import (
     capabilities,
@@ -21,10 +22,12 @@ from . import (
 from . import curation as curation_module
 from .kbdir import managed_join, managed_split
 from .operation_entries import OutcomeVerb
+from .speech_attach_schema import SPEECH_OPERATIONS
 
 log = logging.getLogger(__name__)
 
 ResponseDetail = Literal["compact", "full", "legacy"]
+COMMITTED_FAILURE_CODE = "BATCH_CLEANUP_INCOMPLETE"
 
 
 class _CanonicalRequestReplay(dict[str, Any]):
@@ -55,11 +58,22 @@ _RECORD_RECEIPT_FIELDS = (
     "payload_hash",
     "outcome",
     "audit_correlation",
+    # A Records append or update says when it took effect and where each changed field landed.
+    "timeline",
     "continuity",
     "acknowledged_gap_codes",
     "gap_fingerprint",
     "checkpoint_snapshot_hash",
     "minimum_reader_version",
+    # Only a receipt of an automatic collection creation, or of the append that created its collection,
+    # carries these: the owner reviews what the agent created. `added_fields` is the same review for a write
+    # that added fields to its collection.
+    "automatic",
+    "created_collection",
+    "added_fields",
+    # The write's own recurrence advisory (`due_state.recurrence_advisory`), which
+    # only a committed record mutation can carry.
+    "recurrence",
 )
 _RECORD_RECEIPT_MARKER = "exomem.records-mutation"
 _RECORD_RECEIPT_VERSION = 1
@@ -155,6 +169,13 @@ _MAX_DERIVED_DIAGNOSTICS = 9
 #: Each media operation and the outcome its result reports.
 # nosemgrep: ep-word-set -- the media tool's closed operations, each implemented by the media command.
 MEDIA_OUTCOMES = {"process": "processed", "retry": "retried", "reprocess": "reprocessed"}
+#: The speech-result fields of an attach or rename reply, which the agent reads as built.
+#: `speech_attach.reply` and `speaker_rename` bound each: the lists hold at most `MAX_NAMES` entries.
+_SPEECH_REPLY_FIELDS = (
+    "operation", "outcome", "media_type", "state", "sidecar_path", "extracted_by", "attached_digest",
+    "speakers", "speaker_verification", "names_not_carried", "prior_extraction", "speech_job", "renamed",
+    "next_action",
+)
 #: The media operations whose result reports how many jobs they requeued.
 MEDIA_REQUEUE_OPERATIONS = frozenset({"retry", "reprocess"})
 
@@ -487,7 +508,7 @@ def _adoption_control_projection(leaf: Mapping[str, Any]) -> dict[str, Any]:
     Without them the reply that must stop (`apply_stop`), that has a next page (`next_after`),
     that yielded the boundary to a waiting write (`stop_reason`) or that leaves staged files with
     the person (`finish.residual`) has the shape of ordinary progress. Each field is built by
-    `adoption_run` and is small: `stop_reason` is one token, `apply_stop` has five keys,
+    `adoption_run` and is small: `stop_reason` is one token, `apply_stop` has at most five keys,
     `next_actions` holds at most five entries of three strings, and `residual` counts files by a
     closed set of reasons. The inventory and the plan items are not copied. `residual` stays under
     `finish` because the next actions name it as `finish.residual`.
@@ -971,6 +992,18 @@ def _artifact_receipt_projection(result: Any) -> dict[str, Any]:
                     unverified.append("transcription")
                 else:
                     row["transcription"] = recorded
+            if "caption" in item:
+                # A caption is recorded, or not, exactly as a transcription is.
+                if (recorded := transcription(item["caption"])) is None:
+                    unverified.append("caption")
+                else:
+                    row["caption"] = recorded
+            if "cite" in item:
+                # The wikilink that text about the kept original carries to cite it.
+                if string(item["cite"], limit=2048):
+                    row["cite"] = item["cite"]
+                else:
+                    unverified.append("cite")
             if "adoption" in item:
                 if (receipt := adoption_receipt(item["adoption"], item)) is None:
                     unverified.append("adoption")
@@ -1144,6 +1177,7 @@ def _structure_suggestion_projection(leaf: Any) -> dict[str, Any] | None:
 
 
 def _structure_suggestion_kind_projection(value: Mapping[str, Any]) -> dict[str, Any] | None:
+    from .name_drift import KIND as name_drift_kind
     from .note_cohesion import KIND as note_cohesion_kind
     from .ownership_review import KIND as ownership_kind
 
@@ -1154,6 +1188,8 @@ def _structure_suggestion_kind_projection(value: Mapping[str, Any]) -> dict[str,
         return _note_cohesion_projection(value)
     if kind == ownership_kind:
         return _ownership_projection(value)
+    if kind == name_drift_kind:
+        return _rename_projection(value)
     return None
 
 
@@ -1248,6 +1284,35 @@ def _ownership_projection(value: Mapping[str, Any]) -> dict[str, Any] | None:
         "id": item_id({"ref": ref, "fingerprint": fingerprint}),
         "question": question,
     }
+
+
+#: Bounds of the rename suggestion's text fields: a file name is at most 255 bytes, and the call
+#: and the outcome sentence each hold one short statement.
+_MAX_RENAME_NAME_CHARS = 255
+_MAX_RENAME_TEXT_CHARS = 800
+
+
+def _rename_projection(value: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The rename a retitling write suggests: the outcome, the names and the spelled call."""
+    from .name_drift import KIND
+
+    fields = {
+        name: value.get(name)
+        for name in ("outcome", "ref", "current_name", "planned_name", "call")
+    }
+    limits = {
+        "outcome": _MAX_RENAME_TEXT_CHARS,
+        "call": _MAX_RENAME_TEXT_CHARS,
+        "ref": _MAX_RENAME_TEXT_CHARS,
+        "current_name": _MAX_RENAME_NAME_CHARS,
+        "planned_name": _MAX_RENAME_NAME_CHARS,
+    }
+    if any(
+        not isinstance(fields[name], str) or not 0 < len(fields[name]) <= limits[name]
+        for name in fields
+    ):
+        return None
+    return {"kind": KIND, **fields}
 
 
 def _records_routing_projection(leaf: Any) -> dict[str, Any] | None:
@@ -2143,16 +2208,70 @@ def with_fast_acknowledgement(
     return frozen
 
 
-def as_replay(terminal: Any) -> Any:
-    """Mark a stored terminal that answers a retry, so the reply says it is the earlier commit's.
+class LeafWarning(str):
+    """A warning that work run after the terminal adds to the leaf's own, such as the not-exact
+    warning of a governed transition that settles after its request derived its rows."""
+
+    __slots__ = ()
+
+
+def with_leaf_index_observed(
+    terminal: Mapping[str, Any], observations: Sequence[Any], warnings: Sequence[str] = ()
+) -> Mapping[str, Any]:
+    """The terminal whose leaf ``index`` names each component that it deferred as the later
+    ``observations`` (index reports) do over its paths, with ``warnings`` added to the leaf's own.
+
+    A leaf reports its index while it holds its boundary, before the work that its request runs
+    after the terminal; the reply also carries that work's observation (``derived_components``).
+    Each ``deferred`` component of the leaf's report, or of each report under its index (a move's),
+    takes the later observation, so that one reply says one thing.
+    """
+    from . import index_sync
+
+    leaf = terminal.get("leaf_result")
+    if not isinstance(leaf, Mapping):
+        return terminal
+    index = leaf.get("index")
+    current_leaf: dict[str, Any] = dict(leaf)
+    if observations and isinstance(index, Mapping):
+
+        def refreshed(value: Any) -> Any:
+            if isinstance(value, list):
+                return [refreshed(item) for item in value]
+            if isinstance(value, Mapping):
+                return index_sync.with_observed_components(value, observations)
+            return value
+
+        current_leaf["index"] = (
+            refreshed(index)
+            if "components" in index
+            else {key: refreshed(value) for key, value in index.items()}
+        )
+    if warnings:
+        current_leaf["warnings"] = [*(leaf.get("warnings") or ()), *map(str, warnings)]
+    if current_leaf == leaf:
+        return terminal
+    current_leaf = source_result_attribution.carry(leaf, current_leaf)
+    changed = {**terminal, "leaf_result": current_leaf}
+    if warnings:
+        count = terminal.get("warnings_count")
+        known = count if isinstance(count, int) and not isinstance(count, bool) else 0
+        changed["warnings_count"] = known + len(warnings)
+    return source_result_attribution.carry(terminal, changed)
+
+
+def as_replay(stored: Any) -> Any:
+    """Mark a stored reply that answers a retry, so the reply says it is the earlier call's.
 
     `mutated`, `request_id` and `receipt_id` stay those of the commit it replays: the egress
-    filter binds a unit write's parent on `mutated`, so a replay must not change it. Anything that
-    is not a terminal passes through.
+    filter binds a unit write's parent on `mutated`, so a replay must not change it. A leaf reply
+    that no commit wrapped (a paused preparation) carries the same marker. A value that is not a
+    mapping passes through, and so does a reply that defines its own `replayed` field (the
+    episode resume reply lists the leaves it replayed): the marker never overwrites it.
     """
-    if not isinstance(terminal, Mapping) or terminal.get("_terminal") != _TERMINAL_MARKER:
-        return terminal
-    return source_result_attribution.carry(terminal, {**terminal, "replayed": True})
+    if not isinstance(stored, Mapping) or "replayed" in stored:
+        return stored
+    return source_result_attribution.carry(stored, {**stored, "replayed": True})
 
 
 def replayed_terminal(
@@ -2470,13 +2589,34 @@ def _pointer_repointed(leaf: Any) -> list[Mapping[str, Any]]:
     ]
 
 
+def _related_pages_projection(leaf: Any) -> list[Any] | None:
+    """The pages that already name the subject of each row a Records write created, as the writer built them.
+
+    An append and a bulk upsert both carry it, and the agent reads those pages before it writes an unknown, so the
+    default reply keeps it. `related_pages.PER_REPLY` bounds the list; the `note` result's `related_pages` is a count.
+    """
+    found = leaf.get("related_pages") if isinstance(leaf, Mapping) else None
+    if isinstance(found, list) and found and all(
+        isinstance(row, Mapping) and isinstance(row.get("item_key"), str) for row in found
+    ):
+        return found
+    return None
+
+
+def _is_adoption_leaf(leaf: Any) -> bool:
+    """Whether the leaf is an Adoption Studio call's reply, which carries its run's id."""
+    return isinstance(leaf, Mapping) and isinstance(leaf.get("run_id"), str) and leaf["run_id"].startswith("adr-")
+
+
 def _stated_outcome(leaf: Any) -> str | None:
-    """The sentence an approval leaf states itself.
+    """The sentence a leaf states itself in place of the generic "Saved" lead.
 
     An approval has no page `path` for `_user_summary` to name, and its outcome (approved, already
     approved, revoked, moved aside) depends on the ledger's state, so the leaf carries the sentence.
+    An import step that stopped before its end (`plan` or `finish` with a continuation) says so, because a
+    reader who stops at "Saved" never calls the step again.
     """
-    if not isinstance(leaf, Mapping) or leaf.get("operation") != "approve_procedure":
+    if not isinstance(leaf, Mapping) or not (leaf.get("operation") == "approve_procedure" or _is_adoption_leaf(leaf)):
         return None
     sentence = leaf.get("outcome")
     return sentence if isinstance(sentence, str) and sentence else None
@@ -2555,9 +2695,17 @@ def project_terminal(
             f"{user_summary}{_unfiled_record_clause(records_routing)} "
             f"({cloud_cell.store_identity()['name']})"
         )
-        # An update that dropped relations says so where the person reads, with the repair.
-        if isinstance(leaf, Mapping) and leaf.get("relations_dropped") and isinstance(
-            leaf.get("outcome"), str
+        # An update that dropped relations, a compact observation whose source link went to the
+        # page, or a dated observation reports its effect where the person reads the reply.
+        if (
+            isinstance(leaf, Mapping)
+            and (
+                leaf.get("relations_dropped")
+                or leaf.get("relations_cited")
+                or leaf.get("kind_defaulted")
+                or leaf.get("observation_at_end")
+            )
+            and isinstance(leaf.get("outcome"), str)
         ):
             compact["user_summary"] += f". {leaf['outcome']}"
     flagged = _identity_findings(artifact_receipt)
@@ -2641,6 +2789,8 @@ def project_terminal(
         compact.update({key: value for key, value in leaf.items() if key != "outcome"})
         if user_summary is None:
             compact["outcome"] = stated_outcome
+    elif isinstance(leaf, Mapping) and leaf.get("operation") in SPEECH_OPERATIONS:
+        compact.update({key: leaf[key] for key in _SPEECH_REPLY_FIELDS if key in leaf})
     elif isinstance(leaf, Mapping) and leaf.get("operation") == "configure_memory":
         # The configuration contract is metadata-only and bounded by the
         # canonical prominence vocabulary. Keep the newly effective contract
@@ -2649,12 +2799,16 @@ def project_terminal(
             "operation", "action", "scope", "stored", "contexts", "context", "levels",
             "revision", "before_hash", "after_hash", "receipt_id", "engagement",
         ) if key in leaf})
-    elif (
-        isinstance(leaf, Mapping)
-        and isinstance(leaf.get("run_id"), str)
-        and str(leaf["run_id"]).startswith("cur-")
-        and isinstance(leaf.get("plan_id"), str)
+    elif isinstance(leaf, Mapping) and (
+        (
+            isinstance(leaf.get("run_id"), str)
+            and str(leaf["run_id"]).startswith("cur-")
+            and isinstance(leaf.get("plan_id"), str)
+        )
+        # A relocation that derives no step seals no run; its summary says why.
+        or leaf.get("action") == "relocate"
     ):
+        # `summary` and `progress` are bounded by their builders (`curation.SUMMARY_SAMPLE`, counts).
         compact.update(
             {
                 key: leaf[key]
@@ -2671,15 +2825,16 @@ def project_terminal(
                     "next_action",
                     "outcome",
                     "recovery",
+                    "sealed",
+                    "steps",
+                    "summary",
+                    "progress",
+                    "stopped",
                 )
                 if key in leaf
             }
         )
-    elif (
-        isinstance(leaf, Mapping)
-        and isinstance(leaf.get("run_id"), str)
-        and str(leaf["run_id"]).startswith("adr-")
-    ):
+    elif _is_adoption_leaf(leaf):
         # An Adoption Studio call: the caller carries on with the run id, the plan id
         # and the continuation cursor, so these must survive the compact view. A `file`
         # reply is built small for this view: its state, summary, stop, person list and
@@ -2723,6 +2878,15 @@ def project_terminal(
             {key: leaf[key] for key in ("duplicate_of", "fields_not_applied", "same_url", "duplicate_check_unavailable")
              if key in leaf}
         )
+    if isinstance(leaf, Mapping) and isinstance(leaf.get("sensitivity"), Mapping):
+        # The classes the page records, from a write or from the earlier copy a repeat found, and what governs who
+        # reads them now; built by `sensitivity_classes.report`.
+        compact["sensitivity"] = leaf["sensitivity"]
+        # The record id a classify wrote: the caller passes it back as `revert_record` to undo the
+        # classification, so it must survive the default detail.
+        record = leaf.get("pointer_write")
+        if isinstance(record, str) and len(record) == 32 and all(c in "0123456789abcdef" for c in record):
+            compact["pointer_write"] = record
     if result.get("state") == "committed":
         compact.update(_commit_metadata_projection(leaf))
     compact.update(media_projection)
@@ -2780,6 +2944,9 @@ def project_terminal(
         compact["structure_suggestion"] = structure_suggestion
     if records_routing is not None:
         compact["records_routing"] = records_routing
+    related_pages = _related_pages_projection(leaf)
+    if related_pages is not None:
+        compact["related_pages"] = related_pages
     entity_candidate = _entity_candidate_projection(leaf)
     if entity_candidate is not None:
         compact["entity_candidate"] = entity_candidate
@@ -2850,6 +3017,10 @@ def project_terminal(
         refs = source_result_attribution.recipe(artifact_receipt or _path_projection(leaf)).sources
         if refs:
             source_result_attribution.bind(compact, refs, paths=(("user_summary",),))
+    # A leaf's own next step reaches the agent; the terminal's (guarded writes) already copied
+    # through `_ENVELOPE_KEYS`, and an identity finding's correction step still overrides it.
+    if isinstance(leaf, Mapping) and isinstance(leaf.get("next_action"), str):
+        compact.setdefault("next_action", leaf["next_action"])
     if flagged:
         compact["next_action"] = _correction_next_action(flagged[0][0], len(flagged))
     elif (filing_step := _unfiled_record_step(records_routing)) is not None:
@@ -2881,6 +3052,18 @@ def project_terminal(
             # diagnostic detail, and the leaf above has it stripped.
             reply["diagnostics"]["capture_sweep"] = capture_sweep
     return reply
+
+
+def reply_leaf(diagnostics: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The leaf result in a full reply's ``diagnostics``, as ``project_terminal`` places it.
+
+    A reply that acknowledges derived components nests the leaf under ``leaf_result``; any other
+    reply spreads a mapping leaf beside ``operational``.
+    """
+    leaf = diagnostics.get("leaf_result")
+    if "derived_components" in diagnostics and isinstance(leaf, Mapping):
+        return leaf
+    return diagnostics
 
 
 def _agent_reply(
@@ -2959,7 +3142,7 @@ def _agent_reply(
     return reply, operational
 
 
-def _commit_metadata_projection(leaf: Any) -> dict[str, str]:
+def _commit_metadata_projection(leaf: Any) -> dict[str, Any]:
     """Preserve exact bounded identities, never page/unit bodies or diagnostics.
 
     Portable receipt recovery intentionally supplies no leaf; it cannot invent
@@ -2995,24 +3178,40 @@ def _commit_metadata_projection(leaf: Any) -> dict[str, str]:
         projection["after_hash"] = creation["after_hash"]
     for key in ("unit_ref", "removed_unit_ref"):
         value = leaf.get(key)
-        if not isinstance(value, str) or len(value) > 128:
-            continue
-        parent, separator, fragment = value.partition("#")
-        if (
-            separator
-            and parent.startswith("exomem://memory/")
-            and _normalized_uuid(parent.removeprefix("exomem://memory/"))
-            and (
-                re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?", fragment)
-                or re.fullmatch(r"unit-[0-9a-f]{64}", fragment)
-            )
-        ):
+        if isinstance(value, str) and _is_unit_receipt_ref(value):
             projection[key] = value
     for key in ("unit_id", "removed_unit_id"):
         # The short id an edit of that unit takes; a format check on a value this server mints.
         if page_ids.is_page_id(leaf.get(key)):
             projection[key] = leaf[key]
+    left = leaf.get("unchanged_referrers")
+    if "unit_ref" in projection and leaf.get("operation") == "move" and isinstance(left, list):
+        # The move bounded this list to admitted pages. Final path egress rechecks them.
+        projection["unchanged_referrers"] = [path for path in left if isinstance(path, str)]
     return projection
+
+
+def _is_unit_receipt_ref(value: str) -> bool:
+    """Accept the canonical unit reference shape before final path egress."""
+    from . import context_refs, semantic_units, vault
+
+    parent, separator, fragment = value.partition("#")
+    anchor = unquote(fragment)
+    if (
+        not separator or not anchor or len(anchor) > 128 or not anchor.isprintable()
+        or semantic_units._anchored_unit_ref(parent, anchor) != value
+    ):
+        return False
+    if parent.startswith("exomem://memory/"):
+        return _normalized_uuid(parent.removeprefix("exomem://memory/"))
+    if not parent.startswith("exomem://vault/"):
+        return False
+    path = unquote(parent.removeprefix("exomem://vault/"))
+    try:
+        vault._safe_guard_target(path)
+    except vault.PathGuardError:
+        return False
+    return path.lower().endswith(".md") and context_refs.vault_ref(path) == parent
 
 
 def valid_record_receipt(value: Any) -> bool:

@@ -2,7 +2,7 @@
 
 # Records
 
-Records are Exomem's human-owned layer for observed events and current state:
+Records are Evermatter's human-owned layer for observed events and current state:
 training sessions, symptoms, measurements, transactions, maintenance, inventory,
 operational logs, and other longitudinal data. They complement Notes and Planning.
 
@@ -38,6 +38,14 @@ the decider moves it with `edit_plan_item`, and the finding clears
 when the item leaves the open state, the binding is removed, or the joined
 records are gone.
 
+A manifest may also declare a top-level `recurrence` binding: a link field,
+the page predicates a link target must satisfy (matched as `claims.match`
+matches), a date field, an enum outcome field, the settled values and a
+`settle` mode of `row` or `streak`. Rows linking the same qualifying page form
+a group, and a group at the declared threshold feeds the Epistemic Inbox's
+`recurring_outcomes` family. The runtime never links a row or edits it to
+resolve anything.
+
 The comparison itself lives in `list_review_items(queue="plan_progress")`, which
 reaches Records only as an ordinary governed reader — released manifest,
 authorized saved view, default-deny envelope — and takes counts rather than
@@ -49,25 +57,97 @@ contract may declare a companion owner for external execution artifacts; Records
 preserves only observed outcomes and opaque references, never companion state.
 Outcomes and reusable lessons can then become governed Notes.
 
+## Agent-initiated collections
+
+Recurring structured work (stable identities, repeated observations, comparisons, changing
+state, a need to query exactly) belongs in Records. When no compatible collection exists and
+the identity, type and scope are clear, the agent creates one minimal collection. Your
+`proactive_capture` setting decides how:
+
+| Setting | What the agent does |
+| --- | --- |
+| `silent` | Creates the collection and adds the first row in one `add_record` call with `new_collection`, and reports both in the same reply. |
+| `advisory` | Proposes the collection and creates it after one inline confirmation. |
+| `off` | Creates nothing on its own. A creation you ask for is still served. |
+
+`new_collection` is `{"natural_key": [...]}`, the fields of the row that identify it. When
+`collection` is a title that names no collection, the server drafts a minimal manifest from the
+row: one field per key of `item`, typed from its value, with the natural key required. It
+creates the collection as an automatic creation and appends the row, as one call with one
+receipt that names the created collection. A title that names a collection makes the call a
+plain append. A refusal creates nothing and returns the create call, with the manifest it
+would have made, for the agent to make after you confirm.
+
+A collection is rarely complete at its first row. When a later fact has no field, such as a
+claim from an outside source, the agent adds the field in the same call that writes the row:
+`add_record` or `edit_record` with `options: {"new_fields": [...]}`, which names the fields of
+the row that the collection does not declare. Under `silent` the server adds each one, typed
+from its value (a whole number and a decimal are both a number), leaves the earlier rows
+without a value for it, and reports `added_fields` in the reply. Under `advisory` or `off`, or
+when an automatic collection would pass 12 fields, the call is refused with a proposal and the
+confirmed `revise` that makes the change: under `advisory` the agent proposes it first, and
+under `off` it makes it only if you asked. Renaming, retyping or removing a field is never
+automatic.
+
+An automatic creation, whether through `new_collection` or `records.create` with
+`automatic: true`, gets `AUTOMATIC_CREATION_REFUSED`: the server names the failed
+bound and creates nothing, unless all of these hold: capture is `silent`; the collection is a
+Records collection with a declared natural key and a short field list, where the properties of
+an object field count too; it declares only the keys of a minimal manifest, so no saved views,
+references, rollups, templates or governance; and the vault has created fewer than three collections
+automatically in the last 24 hours. A vault with a collection store and a vault of plain
+files both qualify. The limits live in `exomem.automatic_collection`. Every other creation,
+every Planning collection and every schema change other than adding fields, merge or deletion still needs your
+confirmation. The inventory shows `created_automatically` for each collection, so you can
+review what the agent created. A file collection whose create the inventory cannot place in
+the recent activity log shows `null`.
+
 ## One public action surface
 
 Use `query_records`, `add_record` and `edit_record`, and the `records` operations of `inspect_memory` and `manage_memory`, for collection actions:
 
+Read `rows` in a standard `query_records` reply. To include an export, pass a supported format in
+`options.output_format`, such as `json`, `markdown` or `csv`.
+
 | Action | Use it for |
 | --- | --- |
 | `inspect` | Report a collection's contract, direct-edit drift, schema issues, template availability, or bounded audit gaps. It never repairs canonical data. |
-| `create` | Explicitly create a reviewed collection manifest and optional empty source scaffold. It never silently adopts a tracker. |
+| `create` | Create a reviewed collection manifest and optional empty source scaffold. It never silently adopts a tracker. An agent starting a minimal collection on its own passes `automatic`, or lets `add_record` create it with `new_collection`; see [Agent-initiated collections](#agent-initiated-collections). |
 | `query` | Read a bounded current view, filters, aggregation, saved view, continuation, or optional bounded agent history. Derived JSON, Markdown, and CSV output is not persisted. |
 | `append` | Safely add a new item with a concise reason and current container guard. |
 | `update` | Target one item with its item key, current container and item-version guards, and a concise reason. |
 | `retract` | Take one row of a store-backed summary or log collection out of current state, with a reason and the current container and item-version guards. The row keeps its history. |
-| `history` | Read retained prior payloads for one authorized item, with bounded pagination and explicit missing legacy content. |
+| `history` | Read retained prior payloads for one authorized item, with bounded pagination and explicit missing legacy content. Name the row by exactly one of `item_key`, `item_id` (a stale id still names its row) or `natural_key` (an object of the collection's natural-key values; a retracted row is found by it too). |
 | `revise` | Change a collection declaration with current manifest and container guards. |
 | `rebaseline` | Acknowledge an exact, positively established imported audit gap. |
 | `bulk_upsert` | Import a bounded batch of observations from preserved source references. |
 | `import` | Manage a resumable collection import. |
 | `discard` | Discard a held candidate with a reason. |
 | `describe` / `validate` | Read the contract or validate a proposed collection without committing it. |
+
+### Find a work by its exact title
+
+Pass `title` to `query_records` to find matching rows across native Records collections that declare a title field.
+For example, `{"title":"The Glass Harbor"}` matches that exact spelling and case. Add `collection` to check one collection.
+Each match carries the title, the released details, and references to the record and its collection.
+
+`coverage` reports whether the lookup checked all visible Records collections, checked some, or could not check any.
+A collection with no title declaration, one stored as files, or one whose rules vary by row leaves coverage partial, and the summary counts them. If the reply includes `next_cursor`, pass it as `more`
+with the same title, collection and limit to read the next page.
+
+To include a native Records collection, declare its title field and a single-field index on it in the manifest.
+The title must be a string field. Choose optional scalar details that help a reader distinguish rows with the same title.
+
+```yaml
+title_lookup:
+  field: work_name
+  details: [edition]
+indexes:
+  by_title:
+    keys: [{field: work_name}]
+```
+
+The index must be ready before the lookup can check the collection. Use the ordinary manifest revision to set up an existing collection.
 
 ## Collections in the store
 
@@ -119,6 +199,34 @@ alike, so a refusal never confirms that the row once existed. A collection that
 renders one view file per row, and a collection that keeps file authority,
 refuse with `RETRACT_UNAVAILABLE`, because the file would remain.
 
+A collection in the store also keeps when each value took effect, apart from
+when it was written. `describe` returns the whole `timeline` contract with a
+worked example.
+
+- `effective_at` on `append`, `update` and `bulk_upsert` states when the
+  written values took effect: a date such as 2026-03-07, or an RFC 3339 instant
+  with its offset, no later than the write. Without it, the values take effect
+  when the write is made, with basis `written`.
+- An `update` earlier than a field's latest point records a past value and
+  keeps the current value. `append` and `bulk_upsert` refuse such a time with
+  `EFFECTIVE_BEFORE_CURRENT`.
+- `corrects` on `update` takes the `transition_id` of the write to replace,
+  which its reply's `timeline` block, a timeline span and `history` each name.
+  `history` keeps both writes, and each names the other.
+- `query` with `timeline: {field, value?, at? or from?/to?, changes?}` lists one
+  field's spans: each value with the effective times it held from and to.
+  `filters` select rows by their current values. A withheld field is refused as
+  an undeclared one, and a withheld row adds no span, total or continuation.
+- A selection whose rows hold more versions than the bound that `describe`
+  names reads the field's span index. The first such query starts the build and
+  answers `TIMELINE_WARMING` with `retry_after_ms` and its progress. It never
+  answers with a partial list.
+  `inspect` lists each built index under `timeline_indexes` with its state.
+
+File-canonical, dataset and derived collections keep no timeline. They refuse
+`effective_at`, `corrects` and `timeline` with `TIMELINE_UNAVAILABLE`, and an
+export preview names the timeline facts that an export drops.
+
 One service holds the writer lease. Two independent writers against the same
 store are unsupported. Backups use the collection backup command.
 A direct copy of an open SQLite file can omit
@@ -138,7 +246,7 @@ Natural routing stays simple:
 
 Use remote `maintain_memory(mode="reconcile", dry_run=true)` to preview derived-index
 repair, then start it as a maintenance job with the preview's `plan_id` and a `why` (the
-host CLI is `exomem maintain --reconcile`); never use it as a way to rewrite or
+host CLI is `evermatter maintain --reconcile`); never use it as a way to rewrite or
 reinterpret a person's canonical history.
 
 ## Human-owned storage
@@ -173,10 +281,10 @@ rewrites history, and inserting one never requires an agent, Obsidian, or a
 plugin.
 
 The intended ordinary Obsidian template root is `Knowledge Base/Templates/`.
-Users keep the normal **Templates → Insert template** workflow. Exomem does not
+Users keep the normal **Templates → Insert template** workflow. Evermatter does not
 mutate `.obsidian`. When the Knowledge Base directory is the Obsidian vault,
 `.obsidian/templates.json` names the relative folder `Templates`, which is exactly
-that Exomem path. A parent-directory Obsidian configuration is a different vault
+that Evermatter path. A parent-directory Obsidian configuration is a different vault
 and does not override the Knowledge Base setting.
 
 For collections with file authority, fresh structured queries read canonical files,
@@ -190,7 +298,7 @@ repairs only derived state.
 ## Compatibility, safety, and retrieval
 
 Existing `type: tracker` material stays usable. Without an adjacent reviewed
-manifest, it is discovered and inspected at collection level only; Exomem does
+manifest, it is discovered and inspected at collection level only; Evermatter does
 not guess its grammar or parse its items. Adding an adjacent manifest explicitly
 enables query/mutation while leaving the tracker body, notation, legend, archive,
 and templates intact. New agent-authored log items get prospective stable markers;

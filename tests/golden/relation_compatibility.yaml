@@ -13,34 +13,54 @@ relations:
   blocks: {direction: directed, origins: [semantic_relation]}
   caused_by: {direction: directed, inverse: causes, origins: [semantic_relation]}
   causes: {direction: directed, inverse: caused_by, origins: [semantic_relation]}
-  cites: {direction: directed, origins: [semantic_relation]}
+  cites: {direction: directed, origins: [collection_link, semantic_relation]}
+  colleague_of: {direction: symmetric, origins: [semantic_relation]}
+  compatible_with: {direction: symmetric, origins: [semantic_relation]}
   contains: {direction: directed, inverse: part_of, origins: [semantic_relation]}
   contradicts: {direction: symmetric, origins: [semantic_relation]}
   depends_on: {direction: directed, origins: [semantic_relation]}
-  derived_from: {direction: directed, origins: [frontmatter, semantic_block, semantic_relation, semantic_unit]}
+  derived_from: {direction: directed, origins: [collection_link, frontmatter, semantic_block, semantic_relation, semantic_unit]}
   duplicates: {direction: symmetric, origins: [semantic_relation]}
-  evidenced_by: {direction: directed, origins: [frontmatter, semantic_relation]}
+  employs: {direction: directed, inverse: works_at, origins: [semantic_relation]}
+  evidenced_by: {direction: directed, origins: [collection_link, frontmatter, semantic_relation]}
   extends: {direction: directed, origins: [semantic_relation]}
   follows: {direction: directed, inverse: precedes, origins: [semantic_relation]}
+  founded: {direction: directed, inverse: founded_by, origins: [semantic_relation]}
+  founded_by: {direction: directed, inverse: founded, origins: [semantic_relation]}
+  friend_of: {direction: symmetric, origins: [semantic_relation]}
+  has_subsidiary: {direction: directed, inverse: subsidiary_of, origins: [semantic_relation]}
+  home_of: {direction: directed, inverse: lives_in, origins: [semantic_relation]}
   implements: {direction: directed, origins: [semantic_relation]}
   kin_of: {direction: symmetric, origins: [semantic_relation]}
-  links_to: {direction: directed, origins: [frontmatter, semantic_relation, wikilink]}
+  knows: {direction: symmetric, origins: [semantic_relation]}
+  links_to: {direction: directed, origins: [collection_link, frontmatter, semantic_relation, wikilink]}
+  lives_in: {direction: directed, inverse: home_of, origins: [semantic_relation]}
   located_at: {direction: directed, origins: [semantic_relation]}
+  made_by: {direction: directed, inverse: produces, origins: [semantic_relation]}
+  manages: {direction: directed, inverse: reports_to, origins: [semantic_relation]}
   member_of: {direction: directed, origins: [semantic_relation]}
   mentions: {direction: directed, origins: [semantic_relation]}
   mitigates: {direction: directed, origins: [semantic_relation]}
   observed_in: {direction: directed, origins: [semantic_relation]}
   operates: {direction: directed, origins: [semantic_relation]}
-  owns: {direction: directed, origins: [semantic_relation]}
+  owned_by: {direction: directed, inverse: owns, origins: [semantic_relation]}
+  owns: {direction: directed, inverse: owned_by, origins: [semantic_relation]}
   part_of: {direction: directed, inverse: contains, origins: [semantic_relation]}
+  partner_of: {direction: symmetric, origins: [semantic_relation]}
   precedes: {direction: directed, inverse: follows, origins: [semantic_relation]}
-  produces: {direction: directed, origins: [semantic_relation]}
+  produces: {direction: directed, inverse: made_by, origins: [semantic_relation]}
   raises_question: {direction: directed, origins: [semantic_relation]}
   refines: {direction: directed, origins: [semantic_relation]}
   relates_to: {direction: symmetric, generic: true, origins: [semantic_relation]}
+  reports_to: {direction: directed, inverse: manages, origins: [semantic_relation]}
   resolves: {direction: directed, origins: [semantic_relation]}
+  spouse_of: {direction: symmetric, origins: [semantic_relation]}
+  subsidiary_of: {direction: directed, inverse: has_subsidiary, origins: [semantic_relation]}
   supersedes: {direction: directed, origins: [frontmatter, semantic_relation]}
   supplies: {direction: directed, origins: [semantic_relation]}
   supports: {direction: directed, origins: [semantic_relation]}
   tests: {direction: directed, origins: [semantic_relation]}
+  used_by: {direction: directed, inverse: uses, origins: [semantic_relation]}
   used_for: {direction: directed, origins: [semantic_relation]}
+  uses: {direction: directed, inverse: used_by, origins: [semantic_relation]}
+  works_at: {direction: directed, inverse: employs, origins: [semantic_relation]}

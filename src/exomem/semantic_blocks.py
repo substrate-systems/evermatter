@@ -1,4 +1,4 @@
-"""Markdown-readable semantic blocks for Exomem notes.
+"""Markdown-readable semantic blocks for Evermatter notes.
 
 This module is deliberately small: normal ATX headings name semantic blocks,
 optional leading ``- key: value`` bullets carry metadata, and the rest of the
@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from . import relation_registry, semantic_kinds
+from . import markdown_regions, relation_registry, semantic_kinds
 
 #: The kinds a `##` heading can name, from the shipped `kinds.yaml` pack.
 BLOCK_TYPES: frozenset[str] = semantic_kinds.block_kinds()
@@ -105,6 +105,7 @@ class SemanticBlockCandidate:
     metadata: dict[str, str]
     relations: tuple[SemanticRelationCandidate, ...]
     substantive_body: bool
+    block_names: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
@@ -155,6 +156,7 @@ class SemanticBlock:
     body: str
     metadata: dict[str, str] = field(default_factory=dict)
     relations: list[SemanticRelation] = field(default_factory=list)
+    block_names: tuple[str, ...] = ()
 
     @property
     def id(self) -> str | None:
@@ -173,6 +175,8 @@ class SemanticBlock:
         }
         if self.id:
             out["id"] = self.id
+        if self.block_names:
+            out["block_names"] = list(self.block_names)
         return out
 
 
@@ -309,11 +313,19 @@ def scan_semantic_blocks(markdown: str) -> tuple[SemanticBlockCandidate, ...]:
         metadata, values, body_lines = _split_metadata(
             list(enumerate(lines[line:end], start=line + 1))
         )
-        body = "\n".join(body_lines).strip()
+        body = "\n".join(body_lines)
+        block_names = ()
+        if metadata.get("id") and "^" in body:
+            blocks = markdown_regions.obsidian_blocks(body)
+            block_names = tuple(marker.name for marker in blocks.names)
+            if block_names:
+                body = blocks.without_names(body)
+        body = body.strip()
         candidates.append(SemanticBlockCandidate(
             title=title, level=level, line=line, end_line=end, ancestor_line=ancestor,
             body=body, metadata=metadata, relations=_relation_candidates(values),
             substantive_body=_has_substantive_body(body),
+            block_names=block_names,
         ))
     return tuple(candidates)
 
@@ -349,6 +361,7 @@ def interpret_semantic_blocks(
             type=block_type, title=candidate.title, level=candidate.level,
             line=candidate.line, end_line=candidate.end_line, body=candidate.body,
             metadata=dict(candidate.metadata), relations=relations,
+            block_names=candidate.block_names,
         )
         if candidate.substantive_body:
             blocks.append(block)
@@ -445,6 +458,12 @@ def _split_metadata(
         i += 1
 
     return metadata, relation_values, [line for _, line in lines[i:]]
+
+
+def body_offset(section: str) -> int:
+    lines = section.splitlines(keepends=True)
+    _, _, body = _split_metadata([(index, line.rstrip("\r\n")) for index, line in enumerate(lines[1:], 2)])
+    return sum(len(line) for line in lines[:len(lines) - len(body)])
 
 
 def _relation_candidates(values: list[tuple[str, int]]) -> tuple[SemanticRelationCandidate, ...]:

@@ -310,6 +310,13 @@ def test_the_legacy_env_name_still_selects_the_mode(
     assert hook._inject_mode() == hook._WORKING_SET_MODE
 
 
+def test_the_evermatter_prefix_sets_a_hook_tunable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", raising=False)
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "1234")
+    hook._normalize_env_aliases()
+    assert hook._working_set_max_chars() == 1234
+
+
 # --------------------------------------------------------------------------- #
 # The rendered block
 # --------------------------------------------------------------------------- #
@@ -330,8 +337,8 @@ def test_the_header_says_the_turn_is_already_activated() -> None:
     not its own thread. The header says so on one line."""
     header = hook._WORKING_SET_HEADER
     assert "\n" not in header
-    assert "already activated for this turn" in header
-    assert "trigger=task_refresh" in header
+    assert "already recalled" in header
+    assert "task_refresh" in header
     assert "original turn" in header and "conversation.focus" in header
 
 
@@ -849,7 +856,7 @@ def test_the_full_rule_takes_no_room_from_the_retrieved_material(
     """The rules have their own render budget: the ceiling that fits `say` and the block still shows all of it.
 
     A hook that counted the rules against the ceiling would cut the working set on the first turn, which is the
-    turn where recall matters most. The whole injection is the ceiling plus 1 (the separator) plus the rules.
+    turn where recall matters most. The charged working set plus the rules is the ceiling plus 1 (the separator) plus the rules.
     """
     from exomem import prominence
 
@@ -1860,7 +1867,9 @@ def test_an_ordinary_control_prompt_is_still_filtered(
     assert output.strip() == ""
 
 
-@pytest.mark.parametrize("ceiling", [900, 700, 600, 520])
+# The tightest case keeps the room the header leaves over: the header grew to 366
+# characters in speak-plainly-to-agents, so 600 here is the old 520's residual.
+@pytest.mark.parametrize("ceiling", [900, 700, 600])
 def test_a_tight_ceiling_keeps_the_menu_and_cuts_recent_context_instead(
     ceiling: int,
 ) -> None:
@@ -2295,7 +2304,7 @@ def test_an_episode_entry_renders_as_a_session_line_with_its_summary() -> None:
     assert lines == [f"- session: Harbor Lamp purchase — summary: Chose the brass lamp. [{path}]"]
     # The header still routes a session line to `read_page` (reworded when
     # it gained the already-activated sentence, round-2 ruling Q1).
-    assert "`read_page` a `unit`, `pointer`, `state` or `session` line" in hook._WORKING_SET_HEADER
+    assert "a unit, pointer, state or session line with read_page" in hook._WORKING_SET_HEADER
 
 
 def test_the_deployed_retrieve_hook_still_matches_the_packaged_one() -> None:
@@ -2514,7 +2523,7 @@ def test_status_only_block_renders_one_line() -> None:
     packet["upkeep"] = {"status": "failed", "since": "2026-09-20T08:00:00Z"}
     block = hook._format_working_set_block(packet, 4000)
     assert _upkeep_lines(block) == [
-        "- upkeep: the background pass is failing since 2026-09-20T08:00:00Z; see exomem status."
+        "- upkeep: the background pass is failing since 2026-09-20T08:00:00Z; see evermatter status."
     ]
     both = {**_packet(), "upkeep": {"status": "failed", "since": "x", "items": [_upkeep_item()]}}
     assert len(_upkeep_lines(hook._format_working_set_block(both, 4000))) == 2
@@ -2812,7 +2821,7 @@ def test_a_tight_cap_drops_link_lines_before_any_lead_or_method_line() -> None:
     assert not first_link.startswith("- ")
     with_one = hook._format_task_context(packet["task_context"], len(routes) + 1 + len(first_link) + 1)
     assert [line.split(":")[0] for line in with_one.splitlines()] == [
-        "- task context", "- task lead", "  links", "- task lead", "- method"]
+        "- task context", "- task lead", "  links", "- task lead", "- approach"]
     assert "Site notes" not in with_one
     routes_only = hook._format_task_context(packet["task_context"], len(routes) + 1)
     assert routes_only == routes

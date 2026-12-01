@@ -1,22 +1,24 @@
 """The importer of a store-mode vault (OpenSpec make-vault-store-canonical D5, tasks 4.2 and 4.3).
 
 The store holds each page's exact bytes and the Markdown files are its projection (``projector``).
-A person can still change a file outside Exomem, in an editor, with git or by restoring a backup.
+A person can still change a file outside Evermatter, in an editor, with git or by restoring a backup.
 The importer reads those changes from the disk and settles each one for its path:
 
-* A file that holds bytes Exomem put there is not a change. Whose bytes a file holds is judged by
+* A file that holds bytes Evermatter put there is not a change. Whose bytes a file holds is judged by
   hash alone: the projection manifest, the stored page, and the bytes that the audit trail shows
-  Exomem wrote after the manifest. This is the projector's own rule (``Facts.own_hashes``), so
-  Exomem's projections cause no import and no hold.
+  Evermatter wrote after the manifest. This is the projector's own rule (``Facts.own_hashes``), so
+  Evermatter's projections cause no import and no hold.
+* Removing the whole managed relationships block queues a projection of the page. The importer
+  keeps any authored body edit and reprojects a block-only change without an import.
 * A change that the store has not moved past is an audited import. "Not moved past" is one test,
   the ``Expect(revision, projected=True)`` of the commit that adopts the bytes: the manifest
   names the stored revision and bytes, no projection is queued, and nothing is held.
-* A change that races an Exomem change, or lands on a held path, is held with the person's latest
+* A change that races an Evermatter change, or lands on a held path, is held with the person's latest
   bytes. One row stands for each path and keeps its first detection time. A person's delete of a
-  page is held too, and the hold clears when the file returns with Exomem's own bytes.
+  page is held too, and the hold clears when the file returns with Evermatter's own bytes.
 * A binary is disk-canonical: the store records its path, hash and size and holds no bytes, so a
   hold would keep nothing. An outside change, delete or rename of a binary imports as an audited
-  record change. A binary is held only when an Exomem delete of it is queued and the file differs.
+  record change. A binary is held only when an Evermatter delete of it is queued and the file differs.
 
 The importer never writes, replaces or removes a file. A path that it cannot judge stays as it is.
 It reads the disk on the caller's thread and runs each decision on the store thread, one commit
@@ -32,21 +34,33 @@ from __future__ import annotations
 import enum
 import json
 import logging
+import sqlite3
+import stat
 import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
-from dataclasses import dataclass, field
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
-from .. import held_fs, lexstore, memory_refs, vault
+from .. import (
+    held_fs,
+    lexstore,
+    media_capacity,
+    memory_refs,
+    private_state,
+    state_paths,
+    unit_references,
+    vault,
+)
 from ..cli_ops import OpError
+from ..collection_store import edit_back
 from ..collection_store import ownership as collection_ownership
 from ..media_store import DEFER, SUPPRESS
-from . import media, ownership, projector, read, write
+from . import media, ownership, projector, read, relationship_files, write
 from .projector import HELD_DELETE, HELD_EDIT, Facts, OnDisk, Runner
 
 if TYPE_CHECKING:
@@ -66,10 +80,14 @@ MEDIA_STORE_UNREADABLE = "the media store could not say whether this original wa
 #: What ``ImportReport.unjudged`` says of a path whose commit met a busy vault boundary: ordinary
 #: contention, which the next event or sweep settles.
 BOUNDARY_BUSY = "the vault boundary was busy; the next event or sweep settles it"
+RENAME_PENDING = "the exact outside rename is waiting for revalidation"
 
 #: Paths settled by one store-thread job. A job holds the store thread, so a large change (a git
 #: pull) is cut into jobs that let a governed write run between them; each path is its own commit.
 APPLY_BATCH = 32
+_RENAME_STORE = "outside-renames"
+_RENAME_DATABASE = "pending.sqlite"
+_RENAME_COLUMNS = "id, source, destination, revision, sha256, version"
 
 #: The hash of the bytes that each unowned file's rows were derived from: its lexical row's, or, for
 #: a page that recall policy keeps out of the lexical rows (a raw Records item), its identity row's.
@@ -88,13 +106,15 @@ _RECORDED_HASH = (
 class Verdict(enum.Enum):
     """What one path's disk state means for the store: the closed set that ``judge`` returns."""
 
-    #: Nothing to settle: the file holds bytes of Exomem's, or the store expects it missing.
+    #: Nothing to settle: the file holds bytes of Evermatter's, or the store expects it missing.
     OWN = enum.auto()
+    #: The file holds the stored page without its managed relationships block.
+    REPROJECT = enum.auto()
     #: A person's bytes are at the path: import them, or hold them.
     ADOPT = enum.auto()
-    #: A projected file is missing and Exomem did not remove it: a person deleted it.
+    #: A projected file is missing and Evermatter did not remove it: a person deleted it.
     GONE = enum.auto()
-    #: A held delete whose file is back with Exomem's own bytes: nothing is left to review.
+    #: A held delete whose file is back with Evermatter's own bytes: nothing is left to review.
     CLEAR = enum.auto()
 
 
@@ -106,6 +126,15 @@ def judge(facts: Facts, disk: OnDisk | None) -> Verdict:
     of a delete is the exception that clears, because the file is back and nothing was lost. A
     binary's hold keeps no bytes, so it settles nothing.
     """
+    if ownership.relation_source(facts.path) is not None:
+        if disk is None:
+            if facts.intent is not None and facts.intent.operation == "delete":
+                return Verdict.OWN
+            return Verdict.GONE if facts.manifest is not None and not facts.held else Verdict.OWN
+        recorded = None if facts.manifest is None else facts.manifest.sha256
+        if disk.sha256 == recorded:
+            return Verdict.CLEAR if facts.held_kind == HELD_DELETE else Verdict.OWN
+        return Verdict.OWN if disk.sha256 == facts.held_sha256 else Verdict.ADOPT
     page = ownership.classify(facts.path) is ownership.Ownership.PAGE
     if not page and facts.moves_away and not facts.held:
         # The file at a queued binary move's source is the projector's to move: the writer renames
@@ -115,7 +144,7 @@ def judge(facts: Facts, disk: OnDisk | None) -> Verdict:
         # below, for the same reason, because its intent is queued.
         return Verdict.OWN
     if disk is None:
-        # A removal that Exomem queued or made, whose manifest write a kill lost, is not an outside
+        # A removal that Evermatter queued or made, whose manifest write a kill lost, is not an outside
         # delete: ``removed`` is the audit trail's own word for it. A page that the store dropped
         # is the same, and a path that was never projected has no file to lose.
         if (facts.held and page) or facts.removed or facts.stored_sha256 is None:
@@ -125,15 +154,28 @@ def judge(facts: Facts, disk: OnDisk | None) -> Verdict:
         return Verdict.CLEAR
     if page and _orphaned_manifest(facts):
         return Verdict.ADOPT
+    if (
+        disk.sha256 == facts.stored_sha256 and facts.intent is None and not facts.held
+        and _had_managed_block(facts)
+    ):
+        return Verdict.REPROJECT
     if disk.sha256 in facts.own_hashes or disk.sha256 in (facts.stored_sha256, facts.held_sha256):
         return Verdict.OWN
     return Verdict.ADOPT
 
 
-def _orphaned_manifest(facts: Facts) -> bool:
-    """Whether a manifest row outlives the page that it describes, with nothing of Exomem's pending.
+def _had_managed_block(facts: Facts) -> bool:
+    page, manifest = facts.page, facts.manifest
+    return (
+        page is not None and manifest is not None and page.revision == manifest.revision
+        and page.sha256 != manifest.sha256
+    )
 
-    An Exomem delete or move keeps the manifest row of its old path beside a queued intent until the
+
+def _orphaned_manifest(facts: Facts) -> bool:
+    """Whether a manifest row outlives the page that it describes, with nothing of Evermatter's pending.
+
+    An Evermatter delete or move keeps the manifest row of its old path beside a queued intent until the
     projector removes the file. A row with no page, intent, hold or audited removal is what a page
     that the store lost leaves, so its file is a new page to adopt, whatever bytes the row records.
     """
@@ -162,7 +204,7 @@ class ImportReport:
     held: list[str] = field(default_factory=list)
     #: Binaries whose outside delete the store now records.
     removed: list[str] = field(default_factory=list)
-    #: Held deletes that cleared because the file came back with Exomem's own bytes.
+    #: Held deletes that cleared because the file came back with Evermatter's own bytes.
     cleared: list[str] = field(default_factory=list)
     #: Markdown files that the store does not own, whose derived rows were rederived from the file.
     refreshed: list[str] = field(default_factory=list)
@@ -174,9 +216,9 @@ class ImportReport:
     media_attempted: int = 0
     #: Media binaries whose file the media store itself evicted or restored: no outside change.
     managed: list[str] = field(default_factory=list)
-    #: Media binaries that a media store read holds open now, left for the watcher to look at again.
+    #: Paths that the watcher looks at again. A media read can hold a binary or a page can still be settling.
     deferred: list[str] = field(default_factory=list)
-    #: Every path that was examined and carried no change, whatever its kind.
+    #: Paths whose stored content needed no change or hold.
     unchanged: int = 0
     #: What a sweep's walk of the lexical corpus cost: the Markdown files it reached, and the
     #: seconds it took, which include the walk itself. Zero for an import, which walks nothing.
@@ -214,6 +256,23 @@ class _Rename:
     dst: str
     disk: OnDisk
     page: bool
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingRename:
+    id: int
+    src: str
+    dst: str
+    revision: int
+    sha256: str
+    version: str
+
+
+def _version(version: held_fs.FileVersion | None) -> str | None:
+    if version is None:
+        return None
+    return json.dumps(asdict(version), sort_keys=True, separators=(",", ":"))
 
 
 class Importer:
@@ -237,11 +296,12 @@ class Importer:
         self._rowless: dict[str, str] = {}
         #: The version and hash of each binary that the last sweep found equal to its record.
         self._clean: dict[str, tuple[held_fs.FileVersion, str]] = {}
+        self._rename_cursor = 0
 
     @staticmethod
     def takes(rel: str) -> bool:
         """Whether the store owns this path: the importer settles it, not the file-mode watcher."""
-        return ownership.classify(rel) is not ownership.Ownership.NONE
+        return ownership.classify(rel) is not ownership.Ownership.NONE or ownership.relation_source(rel) is not None
 
     # -- the two entry points ---------------------------------------------------------------------
 
@@ -274,12 +334,13 @@ class Importer:
         report = ImportReport()
         skipped: list[ownership.Skipped] = []
         with self._exclusive, self._filesystem() as filesystem:
+            self._retry_renames(filesystem, report)
             known = self._known_hashes()
             held_deletes = self._held_deletes()
             seen: set[str] = set()
             clean: dict[str, tuple[held_fs.FileVersion, str]] = {}
             differing: list[str] = []
-            for owned in ownership.iter_owned(self._root, on_skip=skipped.append):
+            for owned in ownership.iter_owned(self._root, on_skip=skipped.append, include_relations=True):
                 rel = owned.rel
                 seen.add(rel)
                 binary = ownership.classify(rel) is ownership.Ownership.BINARY
@@ -358,16 +419,27 @@ class Importer:
     def _known_hashes(self) -> dict[str, frozenset[str]]:
         """The hashes that the store expects a file to hold at each path: manifest, page, binary.
 
-        A manifest row counts only beside its page. With no page it is an Exomem removal in flight or
-        a page that the store lost, which ``judge`` tells apart, so the sweep settles the file.
+        A manifest row counts beside its page, or beside a queued intent at or from its path or a
+        hold: an Evermatter delete or move in flight, whose file the projector settles, so the sweep
+        need not read the store's facts for it again. With none of these the row is a page that the
+        store lost, which ``judge`` adopts, so the sweep settles the file.
+        A decorated page's canonical hash also goes to ``judge`` in case its block needs recovery.
         """
         known: dict[str, set[str]] = defaultdict(set)
         with read.snapshot(self._root) as view:
             for meta in view.pages():
                 known[meta.path].add(meta.sha256)
-            for path, sha256 in view.connection.execute(
-                "SELECT path, sha256 FROM store_manifest WHERE path IN (SELECT path FROM store_pages)"
+            for path, sha256, canonical_sha256 in view.connection.execute(
+                "SELECT m.path, m.sha256, CASE WHEN m.revision = p.revision THEN p.sha256 END "
+                "FROM store_manifest AS m LEFT JOIN store_pages AS p ON p.path = m.path "
+                "WHERE p.path IS NOT NULL OR m.path LIKE '%' || ? "
+                "OR m.path IN (SELECT path FROM store_projection_queue) "
+                "OR m.path IN (SELECT from_path FROM store_projection_queue WHERE from_path IS NOT NULL) "
+                "OR m.path IN (SELECT path FROM store_held)",
+                (relationship_files.RELATIONS_FILE_SUFFIX,),
             ):
+                if canonical_sha256 is not None:
+                    known[path].discard(canonical_sha256)
                 known[path].add(sha256)
             for path, sha256 in view.connection.execute("SELECT path, sha256 FROM store_binaries"):
                 known[path].add(sha256)
@@ -381,6 +453,176 @@ class Importer:
             )
             return frozenset(path for (path,) in rows)
 
+    @contextmanager
+    def _rename_db(self, *, writable: bool = False) -> Iterator[sqlite3.Connection | None]:
+        directory = (private_state.store(self._root, _RENAME_STORE) if writable
+                     else state_paths.vault_state_dir(self._root) / _RENAME_STORE)
+        path = directory / _RENAME_DATABASE
+        try:
+            entry = path.lstat()
+        except FileNotFoundError:
+            if not writable:
+                yield None
+                return
+        else:
+            if not stat.S_ISREG(entry.st_mode):
+                raise OSError("outside rename state is not a regular file")
+        # Existing databases open without creation, but SQLite may need to
+        # roll back a hot journal left by a stopped importer.
+        target = str(path) if writable else path.absolute().as_uri() + "?mode=rw"
+        with closing(sqlite3.connect(target, uri=not writable, timeout=0.25)) as db:
+            if writable:
+                db.execute("PRAGMA synchronous=FULL")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS pending (id INTEGER PRIMARY KEY, "
+                "source TEXT NOT NULL UNIQUE, destination TEXT NOT NULL UNIQUE, "
+                "revision INTEGER NOT NULL, sha256 TEXT NOT NULL, version TEXT NOT NULL) STRICT"
+            )
+            yield db
+
+    def _pending_endpoints(self, rels: list[str]) -> set[str]:
+        endpoints = set()
+        if not rels:
+            return endpoints
+        with self._rename_db() as db:
+            if db is None:
+                return endpoints
+            for batch in _chunks(rels, read.KEYS_PER_QUERY // 2):
+                marks = ", ".join("?" * len(batch))
+                pairs = db.execute(
+                    f"SELECT source, destination FROM pending WHERE source IN ({marks}) "
+                    f"OR destination IN ({marks})", (*batch, *batch),
+                )
+                endpoints.update(path for pair in pairs for path in pair)
+        return endpoints
+
+    def _remember_rename(self, rename: _Rename) -> _PendingRename | None:
+        version = _version(rename.disk.version)
+        if version is None:
+            return None
+        pair = (rename.src, rename.dst, rename.revision, rename.disk.sha256, version)
+        with self._rename_db(writable=True) as db:
+            assert db is not None
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                existing = db.execute(
+                    f"SELECT {_RENAME_COLUMNS} FROM pending WHERE source IN (?, ?) "
+                    "OR destination IN (?, ?)", (rename.src, rename.dst, rename.src, rename.dst),
+                ).fetchall()
+                if existing:
+                    return _PendingRename(*existing[0]) if len(existing) == 1 and existing[0][1:] == pair else None
+                row = db.execute(
+                    "INSERT INTO pending(source, destination, revision, sha256, version) "
+                    "VALUES (?, ?, ?, ?, ?) RETURNING id", pair,
+                ).fetchone()
+            directory = state_paths.vault_state_dir(self._root) / _RENAME_STORE
+            private_state.sync_directory(directory)
+            private_state.sync_directory(directory.parent)
+        return _PendingRename(row[0], *pair)
+
+    def _retire_rename(self, pending: _PendingRename) -> None:
+        with self._rename_db(writable=True) as db:
+            assert db is not None
+            with db:
+                db.execute(
+                    f"DELETE FROM pending WHERE ({_RENAME_COLUMNS}) = (?, ?, ?, ?, ?, ?)",
+                    (pending.id, pending.src, pending.dst, pending.revision, pending.sha256, pending.version),
+                )
+
+    def _refresh_rename_version(self, pending: _PendingRename, version: str) -> _PendingRename | None:
+        with self._rename_db(writable=True) as db:
+            assert db is not None
+            with db:
+                saved = db.execute(
+                    f"UPDATE pending SET version = ? WHERE ({_RENAME_COLUMNS}) = (?, ?, ?, ?, ?, ?)",
+                    (version, pending.id, pending.src, pending.dst, pending.revision, pending.sha256, pending.version),
+                ).rowcount
+        return replace(pending, version=version) if saved else None
+
+    def _current_renames(self, pending: list[_PendingRename]) -> set[int]:
+        # Each of at most APPLY_BATCH pairs probes existing path keys. The
+        # write's expectations recheck the projected source under the writer.
+        values = ", ".join("(?, ?, ?, ?, ?)" for _ in pending)
+        parameters = [value for pair in pending for value in (pair.id, pair.src, pair.dst, pair.revision, pair.sha256)]
+        with read.snapshot(self._root) as view:
+            return {row[0] for row in view.connection.execute(
+                f"WITH pairs(id, src, dst, revision, sha256) AS (VALUES {values}) "
+                "SELECT id FROM pairs WHERE EXISTS (SELECT 1 FROM store_pages AS p "
+                "JOIN store_manifest AS m ON m.path = p.path "
+                "WHERE p.path = pairs.src AND p.revision = pairs.revision AND m.revision = p.revision "
+                "AND m.sha256 = pairs.sha256) "
+                "AND NOT EXISTS (SELECT 1 FROM store_pages WHERE path = pairs.dst) "
+                "AND NOT EXISTS (SELECT 1 FROM store_binaries WHERE path = pairs.dst) "
+                "AND NOT EXISTS (SELECT 1 FROM store_manifest WHERE path = pairs.dst) "
+                "AND NOT EXISTS (SELECT 1 FROM store_held WHERE path = pairs.dst)",
+                parameters,
+            )}
+
+    def _retry_renames(self, filesystem: held_fs.HeldFilesystem, report: ImportReport) -> None:
+        query = f"SELECT {_RENAME_COLUMNS} FROM pending WHERE id > ? ORDER BY id LIMIT ?"
+        with self._rename_db() as db:
+            if db is None:
+                return
+            rows = db.execute(query, (self._rename_cursor, APPLY_BATCH)).fetchall()
+            if not rows and self._rename_cursor:
+                rows = db.execute(query, (0, APPLY_BATCH)).fetchall()
+        self._rename_cursor = rows[-1][0] if rows else 0
+        pending = [_PendingRename(*row) for row in rows]
+        if not pending:
+            return
+        current = self._current_renames(pending)
+        ready = []
+        for pair in pending:
+            if pair.id not in current:
+                self._retire_rename(pair)
+                report.unjudged[pair.src] = report.unjudged[pair.dst] = CHANGED_WHILE_READ
+                continue
+            try:
+                source_present = projector.witness(filesystem, pair.src) is not None
+                version = projector.witness(filesystem, pair.dst)
+            except (held_fs.HeldFsError, OSError) as error:
+                report.unjudged[pair.src] = report.unjudged[pair.dst] = getattr(error, "code", type(error).__name__)
+                continue
+            if source_present or version is None:
+                self._retire_rename(pair)
+                report.unjudged[pair.src] = report.unjudged[pair.dst] = CHANGED_WHILE_READ
+                continue
+            if _version(version) == pair.version:
+                # The initial held read hashed this exact file version.
+                disk = OnDisk(pair.sha256, version.size, version.mtime_ns, version.identity, None, version=version)
+                ready.append((pair, _Rename(pair.src, pair.dst, disk, True, pair.revision)))
+                continue
+
+            # An editor can save the same bytes under a new native identity.
+            # A stable held read may refresh the proof but still needs admission.
+            disk = self._observe(filesystem, pair.dst, report)
+            reason = report.unjudged.get(pair.dst, CHANGED_WHILE_READ)
+            if disk is None or disk.version is None:
+                report.unjudged[pair.src] = report.unjudged[pair.dst] = reason
+                continue
+            rename = _Rename(pair.src, pair.dst, disk, True, pair.revision)
+            if not self._same_files(filesystem, rename):
+                report.unjudged[pair.src] = report.unjudged[pair.dst] = CHANGED_WHILE_READ
+                continue
+            if disk.sha256 != pair.sha256:
+                self._retire_rename(pair)
+                report.unjudged[pair.src] = report.unjudged[pair.dst] = CHANGED_WHILE_READ
+                continue
+            saved_version = _version(disk.version)
+            assert saved_version is not None
+            refreshed = self._refresh_rename_version(pair, saved_version)
+            if refreshed is None:
+                report.unjudged[pair.src] = report.unjudged[pair.dst] = RENAME_PENDING
+                continue
+            ready.append((refreshed, rename))
+
+        def settle(writer: CollectionWriter, unit: tuple[_PendingRename, _Rename]) -> None:
+            pair, rename = unit
+            self._settle_marked_rename(writer, filesystem, rename, report, pending=pair)
+
+        for pair, _rename in self._in_holds(ready, settle):
+            report.unjudged[pair.src] = report.unjudged[pair.dst] = BOUNDARY_BUSY
+
     # -- judging and settling ---------------------------------------------------------------------
 
     def _settle(
@@ -391,8 +633,13 @@ class Importer:
         report: ImportReport,
     ) -> None:
         looks: dict[str, _Look] = {}
+        pending = self._pending_endpoints(rels)
         for rel in rels:
-            if ownership.classify(rel) is ownership.Ownership.NONE:
+            if rel in pending:
+                report.unjudged.setdefault(rel, RENAME_PENDING)
+            if rel in report.unjudged:
+                continue
+            if not self.takes(rel):
                 self._judge_unowned(filesystem, rel, report)
                 continue
             disk = self._observe(filesystem, rel, report)
@@ -404,7 +651,9 @@ class Importer:
                 report.unchanged += 1
             else:
                 looks[rel] = _Look(rel, facts, disk, verdict)
-        renames = _pair_renames(looks, moves)
+        renames = _pair_renames(
+            {rel: look for rel, look in looks.items() if ownership.relation_source(rel) is None}, moves,
+        )
         renamed = {path for rename in renames for path in (rename.src, rename.dst)}
         singles = self._without_media_store_changes(
             [rel for rel in looks if rel not in renamed], report
@@ -434,6 +683,9 @@ class Importer:
         """
         settled: list[str] = []
         for rel in rels:
+            if ownership.relation_source(rel) is not None:
+                settled.append(rel)
+                continue
             answer = media.managed(self._root, rel)
             if answer is None:
                 settled.append(rel)
@@ -453,8 +705,8 @@ class Importer:
         A binary is recorded by hash and size, and a delete or a clearing needs no bytes, so those
         keep the read that judged them. The bytes of a page come from one read with their hash.
         """
-        page = ownership.classify(look.rel) is ownership.Ownership.PAGE
-        if look.verdict is not Verdict.ADOPT or not page:
+        readable = ownership.classify(look.rel) is ownership.Ownership.PAGE or ownership.relation_source(look.rel) is not None
+        if look.verdict is not Verdict.ADOPT or not readable:
             return look.disk
         return self._observe(filesystem, look.rel, report, keep_body=True)
 
@@ -463,9 +715,17 @@ class Importer:
     ) -> list[_Rename]:
         """Commit each rename; return the ones that the store refused."""
         refused: list[_Rename] = []
+        pages = tuple(write.PageMove(rename.src, rename.dst, on_disk=True) for rename in renames if rename.page)
+        marked = {}
+        if pages:
+            change = write.StoreChange(write.Origin.OUTSIDE_EDITOR, "an outside rename", moves=pages)
+            with read.snapshot(self._root) as view:
+                marked = write._marked_moves(view.connection, change)
 
         def settle(writer: CollectionWriter, rename: _Rename) -> None:
-            if self._commit_rename(writer, filesystem, rename):
+            if rename.src in marked:
+                self._settle_marked_rename(writer, filesystem, rename, report)
+            elif self._commit_rename(writer, filesystem, rename):
                 report.moved[rename.dst] = rename.src
             else:
                 refused.append(rename)
@@ -500,26 +760,50 @@ class Importer:
             left = left[settled:]
         return []
 
+    def _settle_marked_rename(
+        self, writer: CollectionWriter, filesystem: held_fs.HeldFilesystem, rename: _Rename, report: ImportReport,
+        *, pending: _PendingRename | None = None,
+    ) -> None:
+        try:
+            accepted = self._commit_rename(writer, filesystem, rename, marked=True, pending=pending)
+        except OpError as refusal:
+            if refusal.code != media_capacity.UPLOAD_SPACE_BUSY:
+                raise
+            report.unjudged[rename.src] = report.unjudged[rename.dst] = refusal.code
+        else:
+            if accepted:
+                report.moved[rename.dst] = rename.src
+            else:
+                # These were paired already. Neither path may take the unmarked
+                # single-file route after pressure or a conflicting observation.
+                report.unjudged[rename.src] = report.unjudged[rename.dst] = CHANGED_WHILE_READ
+
     def _commit_rename(
-        self, writer: CollectionWriter, filesystem: held_fs.HeldFilesystem, rename: _Rename
+        self, writer: CollectionWriter, filesystem: held_fs.HeldFilesystem, rename: _Rename,
+        *, marked: bool = False, pending: _PendingRename | None = None,
     ) -> bool:
-        source = projector.read_facts(self._root, rename.src)
-        stored = source.manifest if rename.page else source.binary
-        if stored is None or not self._same_files(filesystem, rename):
+        if not self._same_files(filesystem, rename):
             return False
         if rename.page:
             change = write.StoreChange(
                 write.Origin.OUTSIDE_EDITOR,
                 "an outside rename",
-                moves=(write.PageMove(rename.src, rename.dst, on_disk=True),),
+                moves=(write.PageMove(
+                    rename.src, rename.dst, on_disk=True, on_disk_sha256=rename.disk.sha256,
+                ),),
                 expect={
-                    rename.src: write.Expect(revision=stored.revision, projected=True),
+                    rename.src: write.Expect(revision=rename.revision),
                     rename.dst: write.Expect(absent=True),
                 },
             )
         else:
             # The store has no binary move: the new record and the old one's removal are one commit.
             # A hold on a binary keeps no bytes, so the commit that settles either path ends it.
+            source = projector.read_facts(self._root, rename.src)
+            stored = source.binary
+            if (stored is None or stored.revision != rename.revision
+                    or source.stored_sha256 != rename.disk.sha256):
+                return False
             destination = projector.read_facts(self._root, rename.dst)
             change = write.StoreChange(
                 write.Origin.OUTSIDE_EDITOR,
@@ -532,10 +816,23 @@ class Importer:
                 },
                 resolves_held=_held_rows(source, destination),
             )
+        if marked and pending is None:
+            # Persist the pairing before the allocation check can interrupt the
+            # move. A fresh watcher will otherwise see just unrelated names.
+            pending = self._remember_rename(rename)
+            if pending is None or not self._same_files(filesystem, rename):
+                return False
+
+        def validate() -> None:
+            if not self._same_files(filesystem, rename):
+                raise write.StoreConflict(rename.dst, CHANGED_WHILE_READ)
+
         try:
-            write.commit(writer, change)
+            write.commit(writer, change, before_move_commit=validate)
         except write.StoreConflict:
             return False
+        if pending is not None:
+            self._retire_rename(pending)
         return True
 
     @staticmethod
@@ -577,6 +874,16 @@ class Importer:
             return
         if not self._unchanged_since_read(filesystem, rel, disk, report):
             return
+        if verdict is Verdict.REPROJECT:
+            assert facts.page is not None and facts.manifest is not None
+            if write.queue_projection_repair(writer, facts.page, facts.manifest.sha256):
+                report.unchanged += 1
+            else:
+                report.unjudged[rel] = "the page's projection changed before it could be repaired"
+            return
+        if ownership.relation_source(rel) is not None:
+            self._settle_relation_file(writer, rel, facts, disk, verdict, report)
+            return
         page = ownership.classify(rel) is ownership.Ownership.PAGE
         if verdict is Verdict.CLEAR:
             self._clear_held_delete(writer, rel)
@@ -594,6 +901,37 @@ class Importer:
                 self._import_page(writer, rel, facts, disk, report)
             else:
                 self._import_binary(writer, rel, facts, disk, report)
+
+    def _settle_relation_file(
+        self, writer: CollectionWriter, rel: str, facts: Facts, disk: OnDisk | None,
+        verdict: Verdict, report: ImportReport,
+    ) -> None:
+        if verdict is Verdict.CLEAR:
+            self._clear_held_delete(writer, rel)
+            report.cleared.append(rel)
+            return
+        if disk is None:
+            assert facts.manifest is not None
+            self._hold(writer, rel, HELD_DELETE, facts, facts.manifest.sha256, None, report)
+            return
+        if disk.body is not None and not facts.held:
+            try:
+                decoded = relationship_files.parse(disk.body.splitlines(keepends=True))
+                change = relationship_files.plan_import(
+                    writer.connection, rel, decoded, actor=write.Origin.OUTSIDE_EDITOR.value,
+                    allowed_type=relationship_files.type_admission(self._root, writer.connection, decoded.source),
+                )
+                write.commit(writer, write.StoreChange(
+                    write.Origin.OUTSIDE_EDITOR, "an edited relations file",
+                    relationship_change=change,
+                    files_seen=(write.FileSeen(rel, disk.sha256, disk.size, disk.mtime_ns),),
+                ))
+            except (OpError, sqlite3.IntegrityError):
+                pass  # Keep the exact external bytes for the owner to resolve.
+            else:
+                report.imported.append(rel)
+                return
+        self._hold(writer, rel, HELD_EDIT, facts, disk.sha256, disk.body, report)
 
     @staticmethod
     def _unchanged_since_read(
@@ -626,6 +964,14 @@ class Importer:
         if facts.held or disk.body is None:
             self._hold(writer, rel, HELD_EDIT, facts, disk.sha256, disk.body, report)
             return
+        if facts.page is not None and disk.version is not None:
+            latest = max(disk.version.mtime_ns, disk.version.change_time_ns)
+            if (
+                time.time_ns() - latest < edit_back.SETTLE_SECONDS * 1_000_000_000
+                and unit_references.has_stored_references(writer.connection, rel)
+            ):
+                report.deferred.append(rel)
+                return
         base = facts.manifest or facts.page
         # One test says whether the store has moved since the file was projected: the commit's own.
         # An orphaned manifest row is no base: the store holds no page there to overwrite.
@@ -634,9 +980,16 @@ class Importer:
             if base is None or _orphaned_manifest(facts)
             else write.Expect(revision=base.revision, projected=True)
         )
-        put = write.PagePut(rel, disk.body, on_disk_mtime_ns=disk.mtime_ns)
+        try:
+            put, seen = write.outside_page(
+                writer.connection, rel, disk.body, disk.sha256, disk.mtime_ns,
+            )
+        except OpError:
+            self._hold(writer, rel, HELD_EDIT, facts, disk.sha256, disk.body, report)
+            return
         change = write.StoreChange(
-            write.Origin.OUTSIDE_EDITOR, "an outside change", puts=(put,), expect={rel: expect}
+            write.Origin.OUTSIDE_EDITOR, "an outside change", puts=(put,),
+            expect={rel: expect}, files_seen=seen,
         )
         try:
             write.commit(writer, change)
@@ -656,7 +1009,7 @@ class Importer:
         report: ImportReport,
     ) -> None:
         if facts.intent is not None:
-            # An Exomem removal is queued and the file is not the one it names: keep the race.
+            # An Evermatter removal is queued and the file is not the one it names: keep the race.
             self._hold(writer, rel, HELD_EDIT, facts, disk.sha256, None, report)
             return
         expect = (
@@ -724,13 +1077,16 @@ class Importer:
         report: ImportReport,
     ) -> None:
         stored = facts.page or facts.binary
+        revision = stored.revision if stored is not None else None
+        if ownership.relation_source(rel) is not None and facts.manifest is not None:
+            revision = facts.manifest.revision
         with writer.handle.transaction() as tx:
             projector.record_held(
                 tx,
                 rel,
                 kind,
                 None if facts.manifest is None else facts.manifest.revision,
-                None if stored is None else stored.revision,
+                revision,
                 sha256,
                 body,
             )
@@ -966,11 +1322,13 @@ def _pair_renames(looks: Mapping[str, _Look], hints: Mapping[str, str]) -> list[
     only one in the batch with those bytes, so that two copies of one file cannot swap identities.
     A page pairs with a page and a binary with a binary.
     """
-    gone = {
-        rel: look
-        for rel, look in looks.items()
-        if look.verdict is Verdict.GONE and look.facts.stored_sha256 is not None
-    }
+    gone = {}
+    for rel, look in looks.items():
+        if look.verdict is Verdict.GONE:
+            facts = look.facts
+            recorded = facts.manifest if facts.page is not None else facts.binary
+            if recorded is not None:
+                gone[rel] = recorded
     created = {
         rel: look
         for rel, look in looks.items()
@@ -984,7 +1342,7 @@ def _pair_renames(looks: Mapping[str, _Look], hints: Mapping[str, str]) -> list[
         disk = created[dst].disk
         return (
             disk is not None
-            and gone[src].facts.stored_sha256 == disk.sha256
+            and gone[src].sha256 == disk.sha256
             and ownership.classify(src) is ownership.classify(dst)
         )
 
@@ -993,9 +1351,9 @@ def _pair_renames(looks: Mapping[str, _Look], hints: Mapping[str, str]) -> list[
         if dst in created and src in gone and src not in pairs.values() and same_bytes(src, dst):
             pairs[dst] = src
     by_stored: dict[tuple[ownership.Ownership, str], list[str]] = defaultdict(list)
-    for rel, look in gone.items():
-        if rel not in pairs.values() and look.facts.stored_sha256 is not None:
-            by_stored[(ownership.classify(rel), look.facts.stored_sha256)].append(rel)
+    for rel, recorded in gone.items():
+        if rel not in pairs.values():
+            by_stored[(ownership.classify(rel), recorded.sha256)].append(rel)
     by_disk: dict[tuple[ownership.Ownership, str], list[str]] = defaultdict(list)
     for rel, look in created.items():
         if rel not in pairs and look.disk is not None:
@@ -1004,8 +1362,10 @@ def _pair_renames(looks: Mapping[str, _Look], hints: Mapping[str, str]) -> list[
         targets = by_disk.get(key, [])
         if len(sources) == 1 and len(targets) == 1:
             pairs[targets[0]] = sources[0]
-    return [
-        _Rename(src, dst, disk, ownership.classify(dst) is ownership.Ownership.PAGE)
-        for dst, src in sorted(pairs.items())
-        if (disk := created[dst].disk) is not None
-    ]
+    renames = []
+    for dst, src in sorted(pairs.items()):
+        disk = created[dst].disk
+        page = ownership.classify(dst) is ownership.Ownership.PAGE
+        if disk is not None:
+            renames.append(_Rename(src, dst, disk, page, gone[src].revision))
+    return renames

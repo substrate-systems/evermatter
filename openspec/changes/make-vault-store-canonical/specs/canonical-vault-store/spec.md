@@ -29,25 +29,34 @@ In store mode, each vault SHALL have one SQLite database, the per-vault collecti
 - **AND** the next write through the served door succeeds
 
 ### Requirement: One transaction per governed write
-A governed write in store mode SHALL commit every file it changes, the lexical catalogue rows, the graph nodes, edges and dependencies derived from those files, one audit row per file and one projection intent per file in one `BEGIN IMMEDIATE` transaction. The write SHALL acknowledge only after that transaction is durable. Derivation SHALL run from the bytes being written, before the transaction, with the same derivation code that file mode uses. When a write adds a title that makes links on other pages resolve, the same transaction SHALL update those pages' graph rows.
+A governed write in store mode SHALL commit every file it changes, one audit row per file, one projection intent per file and one derivation intent per file in one `BEGIN IMMEDIATE` transaction, and SHALL acknowledge only after that transaction is durable. That transaction SHALL also commit any governed relationship and history changes and their canonical unit IDs. A relationship-only write SHALL audit the change and queue projection for both affected pages. Lexical, graph, derived page identity, inbound-link, prior-path, and page-fact rows SHALL follow the derivation intents. The vault mutation boundary of a governed write SHALL hold only the checks that bind the write and that transaction. The number of statements the transaction runs SHALL NOT grow with a page's units or links, with the pages that link to it or with the size of the vault. A request that the store thread serves SHALL acknowledge once that transaction is durable, before the store thread derives its intents. A governed trash or recovery, an upload and a request that the store thread does not serve SHALL derive their own intents after they release the boundary and before they acknowledge; when that derivation fails or passes its deadline, the write SHALL acknowledge with its derived state `pending` or `failed`. The full-detail reply of a store-mode governed write SHALL carry the writer's result under `diagnostics.leaf_result`, the state of its lexical, identity and graph rows under `diagnostics.derived_components` and the derived state as `derived_sync` under `diagnostics.operational`, the shape of file mode's derived acknowledgement; its compact reply SHALL NOT change. On a running install, the 99th-percentile boundary hold of a store-mode governed write SHALL be at most 100 ms over a day; the latency contract's `governed-write-hold` bar measures it from the holds that the service released.
 
-#### Scenario: Search and graph see the write at acknowledgement
-- **WHEN** a governed write that adds a page and a link returns success
-- **THEN** a lexical search for a term in the page returns the page
-- **AND** the graph returns the new edge from that page
-- **AND** neither depends on a background drain, watcher event or repair
+#### Scenario: The boundary hold does not grow with derivation
+- **WHEN** a governed write runs once with an instant derivation and once with a derivation slowed by seconds
+- **THEN** the two boundary holds differ by less than half the added derivation time
+- **AND** the slow write's rows are derived after it releases the boundary
 
-#### Scenario: A hard kill leaves no half-applied write
-- **WHEN** the process is killed at any point while a governed write runs
-- **THEN** after restart every file of that write shows either all of its old state or all of its new state, in page bytes, lexical rows and graph rows together
-- **AND** no repair, rebuild or reconcile is needed to make the derived rows match the page bytes
+#### Scenario: A hold that passes the bar is named
+- **WHEN** a service's store-mode governed writes released at least 100 boundary holds within a day and the 99th percentile passes 100 ms
+- **THEN** `doctor` reports a latency breach for `governed-write-hold` that names the operations that held longest
+- **AND** a background, graph or reserved-state hold, and a hold in a file-mode vault, is not among those holds
 
-#### Scenario: A new title resolves earlier links in the same transaction
-- **WHEN** a governed write creates a page whose title other pages already link to
-- **THEN** at acknowledgement the graph holds edges from those pages to the new page
+#### Scenario: A full reply says where the derived rows stand
+- **WHEN** a store-mode delete returns at full detail
+- **THEN** its trash path is under `diagnostics.leaf_result`
+- **AND** `diagnostics.derived_components` names the lexical, identity and graph rows with their state
+
+#### Scenario: A page's size reaches the commit only through its bytes
+- **WHEN** one governed write stores a page with one unit and another stores a page with 400 units and 400 links
+- **THEN** both run the same number of statements while they hold the vault mutation boundary
+
+#### Scenario: A hard kill loses no derivation
+- **WHEN** the process is killed at any point while a governed write or its derivation runs
+- **THEN** after restart every file of that write shows all of its old state or all of its new state, in page bytes, audit rows, projection intents and derivation intents together
+- **AND** each page whose derived rows are older than its bytes has a derivation intent, which the store thread derives before it starts other work, with no rebuild, repair or reconcile
 
 #### Scenario: Derived rows match file mode exactly
-- **WHEN** the same sequence of page bytes is written once in file mode and once in store mode from the same starting vault
+- **WHEN** the same sequence of page bytes is written once in file mode and once in store mode from the same starting vault, and store mode has derived every intent
 - **THEN** the lexical page rows, semantic unit rows, graph nodes, graph edges, graph dependencies and parent references are equal, apart from columns that record write time or write order
 
 #### Scenario: A governed page's trash keeps its tombstone and receipt around the transaction
@@ -60,13 +69,133 @@ A governed write in store mode SHALL commit every file it changes, the lexical c
 - **THEN** the catalog change is prepared before the writer's validation returns, the change and its log entry commit in one transaction, and the catalog publishes after it
 - **AND** a publication that fails after the transaction reports the catalog publication as uncertain
 
+### Requirement: Derived rows follow their page's derivation intent
+In store mode, the store thread SHALL derive the rows of each path that a derivation intent names, from its stored bytes or its unowned file, with the code that file mode uses. Each transaction SHALL take whole revisions in order, up to 32 pages unless one revision holds more, delete their intents, re-derive the graph rows of pages whose links they re-resolve, and advance the store revision. The store thread SHALL derive due intents before other work, without the vault mutation boundary.
+
+#### Scenario: An intent that failed before runs apart from a later write
+- **WHEN** an intent whose derivation failed before falls due beside the intents of a later write
+- **THEN** it derives in a transaction of its own
+- **AND** the later write's pages derive together in one transaction
+
+#### Scenario: A write can cite the page that the write before it created
+- **WHEN** a governed write creates a Source and the next governed write cites it by its reference
+- **THEN** the second write resolves the Source and commits
+
+#### Scenario: A new title resolves earlier links in its derivation
+- **WHEN** a governed write creates a page whose title other pages already link to
+- **THEN** the transaction that derives the page also writes the edges from those pages to it
+
+#### Scenario: No canonical commit copies the write-ahead log
+- **WHEN** the store's write-ahead log passes the size at which SQLite would copy it into the store
+- **THEN** the store thread copies it between its work
+- **AND** no governed write's commit runs that copy
+
+### Requirement: Link and identity reads do not trust rows that lag their page
+While a page's derivation intent is pending or failed, every store-mode read of inbound-link or identity rows SHALL take that page's rows from its stored bytes by the rule that its derivation applies, in place of the rows that the store holds for it. No link check, link rewrite or reference resolution then trusts a row that the page no longer gives.
+
+#### Scenario: A link from a page whose derivation did not land blocks a delete
+- **WHEN** a committed page links to another page and its derivation failed or waits with `no_room`
+- **AND** a delete of the other page runs without `force_orphan`
+- **THEN** the delete refuses with `INBOUND_LINKS` and names the linking page, as when the page's rows are derived
+
+#### Scenario: A reference names where a moved page is while its rows lag
+- **WHEN** a page is moved and the derivation of that move failed
+- **THEN** a memory reference to the page resolves to its new path
+
+### Requirement: Derivation lag is visible and bounded
+One intent SHALL stand for each path, keeping its oldest queue time. A failed derivation SHALL keep its intent and retry with backoff, then be marked failed with a reason code, and SHALL NOT hold back other intents. Status SHALL report the derived state as `current`, `behind`, `failed` or `unknown`, with counts and the oldest age. A reader whose snapshot holds unfinished intents SHALL say so, naming no path. A clean stop or handoff SHALL derive due intents within its bound.
+
+#### Scenario: A failed derivation keeps the page and says so
+- **WHEN** the derivation of a committed page fails
+- **THEN** the page's bytes stay stored and a read by path returns them
+- **AND** status reports `failed` with the count and the reason code, and names no path
+- **AND** a later retry or the next start derives the page
+
+#### Scenario: An original's derived rows wait for room above the upload floor
+- **WHEN** a stored original's page fits above the vault's upload floor and the rows derived from it do not
+- **THEN** the write commits the page and acknowledges with its derived state `pending`
+- **AND** the derivation writes none of those rows and keeps the intent with the reason code `no_room`
+- **AND** a retry after room returns derives them
+
+#### Scenario: A reader during a drain is told what lags
+- **WHEN** a search's snapshot holds a committed page's pending derivation intent once any wait for it has ended
+- **THEN** the search answers from its snapshot's rows with the derived-behind notice, the pending count and the oldest intent's age
+- **AND** the notice names no path
+
+#### Scenario: A clean stop leaves no due intent
+- **WHEN** the service stops cleanly with committed pages whose intents are due
+- **THEN** the stop derives them within its bound before it publishes the replica
+- **AND** the next start finds none of them due
+
+#### Scenario: A drain that keeps failing does not spin
+- **WHEN** a drain step raises on each attempt
+- **THEN** the store thread retries it no sooner than its retry delay
+- **AND** it warns once until a drain succeeds
+
+#### Scenario: A governed trash settles in its request
+- **WHEN** a governed page is trashed or recovered in store mode
+- **THEN** the request derives the transition's intents after it releases the boundary, then settles the receipt in a second short hold that reads their state
+- **AND** the receipt settles without a reconcile, and the boundary hold does not grow with the derivation
+
+#### Scenario: A governed trash whose rows stay underived says so
+- **WHEN** a governed trash's rows are still pending or failed when its request settles it
+- **THEN** its reply carries the not-exact warning and the content stays tombstoned until reconcile
+
+### Requirement: A read reflects the writes acknowledged before it, or says what lags
+While a store thread in its process derives rows, a store-mode read request SHALL wait at its door, holding no store connection, for at most one second and half its remaining budget, until no intent at or below the revision it first read is pending. If intents stay pending, a ranked read SHALL answer with the derived-behind notice, and an unrestricted caller's direct page read that finds no page SHALL refuse with `VAULT_STORE_DERIVED_BEHIND`.
+
+#### Scenario: Search and graph see the write after acknowledgement
+- **WHEN** a governed write that adds a page and a link returns success and a lexical search for a term in the page starts after that
+- **THEN** the search returns the page and the graph returns the new edge
+- **AND** neither depends on a watcher event or repair
+
+#### Scenario: A write replies before its rows are derived
+- **WHEN** a governed write that the store thread serves runs once with an instant derivation and once with a derivation slowed by seconds
+- **THEN** the two replies differ by less than half the added derivation time
+- **AND** each reply says that its derived state is `pending`
+
+#### Scenario: A slow derivation is reported, not hidden
+- **WHEN** a governed write's derivation has not finished when a later search's wait ends
+- **THEN** the search answers with the derived-behind notice, its counts and its age, and with no path, title or content
+- **AND** a read of the new page's path, reference or short id returns the page from its stored bytes, with the page's own reference and short id, not a missing page
+- **AND** the owner's read of a moved page's old path refuses with `VAULT_STORE_DERIVED_BEHIND`, not as a missing page
+
+#### Scenario: The lag tells a restricted caller nothing about withheld pages
+- **WHEN** a restricted caller reads a withheld page and an absent one while derivation intents are pending
+- **THEN** both reads answer `NOT_FOUND` alike, as they do with no intent pending
+
+#### Scenario: A recall during the lag answers and says what lags
+- **WHEN** a recall's wait ends before a save's rows are derived, and its conversation cites the new page's short id or a ref that names no page
+- **THEN** the recall returns its packet with the derived-behind notice
+- **AND** no ref, hint, brief seed or anchor refuses for the lag
+
+#### Scenario: A read with no drainer answers at once
+- **WHEN** derivation intents are pending and no store thread in the reader's process derives them
+- **THEN** the read answers at once with the derived-behind notice
+
+#### Scenario: A waiting reader holds no store connection
+- **WHEN** a search waits for the derivation of an earlier write
+- **THEN** it holds no store connection while it waits
+
+#### Scenario: A failed derivation holds no reader back
+- **WHEN** a page's derivation failed and waits for its retry
+- **THEN** a read does not wait for it
+
+#### Scenario: A reader does not wait for later writes
+- **WHEN** a write commits after a read began
+- **THEN** the read does not wait for that write's derivation
+
+#### Scenario: A write and a drain never wait for rows
+- **WHEN** a write, a drain, the store thread or an internal read such as a warm-up or a cache build reads the store while derivation intents are pending
+- **THEN** it reads at once, without waiting for any derivation intent
+
 ### Requirement: Markdown is a byte-exact projection
 In store mode, Exomem SHALL write each committed file to the vault as a byte-exact projection after the transaction commits. A projector SHALL make the projected file durable before it records the file's hash, size, modification time and revision in the projection manifest. At startup the projector SHALL remove its own unfinished temporary files and SHALL project every intent still queued. Several revisions of one file that queue before projection MAY coalesce into the latest one.
 
 #### Scenario: Projection catches up after a kill
 - **WHEN** the process is killed while projection intents are still queued
 - **THEN** after restart the projector writes every queued file
-- **AND** every projected file's bytes equal the store's bytes for that file
+- **AND** every projected file's bytes equal the store's bytes for that file, apart from one managed relations block
 - **AND** no temporary projection file remains
 
 #### Scenario: Exomem's own projection is not an outside edit
@@ -135,7 +264,7 @@ In store mode, an agent SHALL be able to list every held item and to resolve eac
 
 #### Scenario: Keep mine adopts the person's file
 - **WHEN** an agent resolves a held edit with keep-mine and the store page is still at the revision the hold saw
-- **THEN** the stored page equals the person's current file bytes and no write to the file is queued
+- **THEN** the stored page equals the person's current file bytes with one valid relations block removed, and no write to the file is queued
 - **AND** the held record is gone and the audit row names the choice
 
 #### Scenario: Keep mine refuses after a newer Exomem change
@@ -183,7 +312,7 @@ In store mode, an agent SHALL be able to list every held item and to resolve eac
 - **AND** a resolve refuses with `VAULT_STORE_HELD_TOO_LARGE`
 
 ### Requirement: Semantic units are first-class store rows
-In store mode, once stage 2 ships, each semantic unit of a page SHALL be one store row with its identity, its page, its ordinal and exact byte span in the page bytes, its category, kind and text, its provenance, its verdict and its lifecycle. The identity SHALL follow the existing semantic unit identity rule: the authored anchor when the page carries one, otherwise the fingerprint-bound reference. The store SHALL derive the identity from the page bytes and SHALL NOT write anchors into a page. For the same bytes, the unit rows SHALL reproduce file mode's lexical semantic-unit rows and graph unit nodes. Typed edges SHALL be able to start or end at a unit as well as at a page. A governed write that changes a unit SHALL change the page bytes and the unit row in the same transaction.
+In store mode, derived unit rows and the page summary SHALL support selection and reference binding. The summary SHALL keep candidate spans as code-point offsets into the parsed body. The identity SHALL follow the existing semantic unit identity rule: the authored anchor when the page carries one, otherwise the fingerprint-bound reference. The store SHALL derive the identity facts from the page bytes, and a reader SHALL bind the reference from those facts under the page's selected registries. The store itself SHALL write an anchor only into a unit that carries no anchor and becomes either end of its first stored relationship, in the governed write that adds that relationship. For the same bytes, the unit rows SHALL reproduce file mode's lexical semantic-unit rows and graph unit nodes. Typed edges SHALL be able to start or end at a unit as well as at a page. A governed write that changes a unit SHALL commit its page bytes with the derivation intent. The derived unit row SHALL follow that intent.
 
 #### Scenario: A link reaches the exact unit
 - **WHEN** a page links to another page's unit by the anchor that unit carries
@@ -191,13 +320,95 @@ In store mode, once stage 2 ships, each semantic unit of a page SHALL be one sto
 
 #### Scenario: Refuting one claim changes one unit
 - **WHEN** a governed write marks one claim on a page as refuted
-- **THEN** the page bytes and that unit's verdict commit in one transaction
-- **AND** the other units on the page keep their identities and verdicts
+- **THEN** the page bytes and derivation intent commit together
+- **AND** a later read sees the new verdict or reports derivation lag
+- **AND** the other units keep their verdicts and anchored identities
+- **AND** anonymous units with the same signature can receive new occurrence-bound references
 
 #### Scenario: A unit without an anchor keeps today's identity
-- **WHEN** a governed write adds a unit that carries no authored anchor
+- **WHEN** a governed write adds a unit that carries no authored anchor and no stored relationship
 - **THEN** the unit's identity is its fingerprint-bound reference
 - **AND** the committed page bytes are exactly the bytes the write supplied
+
+### Requirement: Typed relationships are stored rows
+In store mode, a governed operation SHALL add, retire or supersede typed relationships from a unit to a unit or page in stored rows. Types SHALL come from the relation registry. A unit SHALL support any number of relationships. Answers SHALL read only stored rows, in bounded pages with a keyset cursor and an exact visible total. If the count exceeds the read budget or an admitted endpoint is stale, the answer SHALL report unavailable and omit the total.
+
+#### Scenario: A first stored relationship pins the unit's identity
+- **WHEN** a governed operation adds the first stored relationship to a unit that has no anchor
+- **THEN** the same transaction writes an anchor in that unit's own anchor form and stores the relationship against that unit's store-assigned id
+- **AND** a later edit of the unit's text keeps the relationship attached
+
+#### Scenario: The far end of a first relationship is pinned too
+- **WHEN** a governed operation adds the first stored relationship whose far end is a unit without an anchor on another page
+- **THEN** the same transaction writes an anchor in that far-end unit's own anchor form on its own page
+- **AND** when the caller may see but not write that page, the operation refuses with `RELATIONSHIP_END_NOT_WRITABLE` and changes nothing
+- **AND** when the caller may not see that page, the answer is the same as for an absent far end
+
+### Requirement: A stored relationship keeps its history and two-ended visibility
+Each stored relationship SHALL record who added it, when and why, and what retired or superseded it. A caller SHALL see a stored relationship only when it may see both of its ends, and an operation SHALL answer a far end the caller may not see exactly as an absent one.
+
+#### Scenario: A restricted caller sees only relationships between visible ends
+- **WHEN** a restricted caller reads a unit whose relationship points at a page withheld from it
+- **THEN** that relationship is absent from the answer, as the withheld page is
+- **AND** the page read it receives holds no relations block
+
+### Requirement: Stored relationships project beside their page
+A page's projected file SHALL carry one bounded managed relations block that the page bytes never hold, and a relations file beside it SHALL list every stored relationship whose source unit is on that page. The importer SHALL remove the block before it imports and SHALL read relationship edits from the relations file. A rebuild from Markdown SHALL read the relations files, and a rollback to file mode SHALL project them first.
+
+#### Scenario: A unit carries more relationships than its page shows
+- **WHEN** a unit carries 500 stored relationships
+- **THEN** the page's relations block shows counts per type and a bounded number of relationships
+- **AND** the relations file beside the page lists all 500
+- **AND** a reader that pages through the unit's relationships receives all 500 and an exact total of 500
+
+#### Scenario: Adding a relationship leaves the page bytes unchanged
+- **WHEN** a governed operation adds a relationship between two units that already carry anchors
+- **THEN** the stored page bytes of both pages are unchanged
+- **AND** the same transaction queues both pages' projection intents
+- **AND** the projector updates the relations block and the relations file after the commit
+
+#### Scenario: Removing a unit keeps its stored relationships
+- **WHEN** an outside edit, a governed edit or a trash removes a unit that carries stored relationships
+- **THEN** the store keeps the relationships
+- **AND** opens a review item that names the lost unit
+
+### Requirement: The relations block never enters the stored bytes
+From stage 2, a page's projection MAY add one managed relations block, the one exception to a byte-exact projection. Import, keep-mine, the held listing and migration SHALL remove one valid block before they compare or adopt a page. An edit that leaves the block invalid SHALL be held, and the listing SHALL show that block only to the unrestricted owner. A rollback to file mode SHALL project pages without the block, and a migration SHALL load the relations files beside the pages.
+
+#### Scenario: An edit inside the relations block is held
+- **WHEN** a person edits a line inside a page's relations block outside Exomem
+- **THEN** the edit becomes a held correction and the stored page bytes are unchanged
+
+#### Scenario: Fresh migration preserves a verified authored locator
+- **WHEN** a rolled-back page has an authored line that matches a generated relationship locator
+- **THEN** migration preserves the line when the page bytes match the digest in the page's relations file
+- **AND** the same proof applies to a page with incoming relationships only
+
+#### Scenario: Fresh migration preserves a page with an ambiguous locator
+- **WHEN** a line outside the managed block matches a projected relationship line or locator
+- **AND** the page bytes do not match a canonical digest from its relations file
+- **THEN** migration refuses activation and leaves the original files intact
+- **AND** the refusal explains how to retain authored text and remove generated residue
+
+#### Scenario: Stored relationships survive a rollback and a re-migration
+- **WHEN** a store-mode vault with stored relationships reverts to file mode and is migrated back
+- **THEN** the reverted pages carry no relations block and the relationship history is exported
+- **AND** the export keeps complete current rows and endpoint IDs when no source relations file can carry them
+- **AND** after re-migration every current stored relationship is present again
+- **AND** a relationship with a missing unit or page endpoint remains orphaned for review
+- **AND** an endpoint with a different stable page reference does not take its place
+
+### Requirement: Held relations items resolve without leaking or storing the block
+Keep-mine on a held page whose relations block is not valid SHALL remove the block by its markers, and SHALL refuse and name keep-store when the markers are not intact. A held relations file SHALL be listed to, and resolved by, the owner with unrestricted access only. Migration verification SHALL remove one relations block before it compares a projection with its source.
+
+#### Scenario: Keep mine on an edited relations block keeps the block out
+- **WHEN** an agent resolves with keep-mine a held page whose person's file has an edited relations block with intact markers
+- **THEN** the stored page equals the person's file with the block removed by its markers
+- **AND** the next projection carries exactly one relations block
+
+#### Scenario: A restricted caller cannot see a held relations file
+- **WHEN** a caller without unrestricted access lists held items while a relations file is held
+- **THEN** the listing leaves that item out without a count
 
 ### Requirement: Originals record their canonicity
 In store mode, once stage 2 ships, every stored file SHALL carry a canonicity record with its origin, content hash, size, format and derivation: either original, or derived from a named content hash by a named transform. A governed write SHALL be able to supersede a file recorded as original with the true original. After it, the earlier file SHALL remain stored as derived from the true original, citations SHALL resolve to the true original, and the audit trail SHALL record the change.
@@ -213,17 +424,24 @@ In store mode, once stage 2 ships, every stored file SHALL carry a canonicity re
 - **THEN** it sees the file's origin, hash, size, format and derivation
 
 ### Requirement: Migration into the store is verified and reversible
-Exomem SHALL migrate a file-mode vault into store mode offline. The migration SHALL load every page's exact bytes and the current derived rows, and SHALL verify before activation that the derived rows equal a fresh derivation from the loaded bytes and that a projection of every page reproduces the original bytes. Reverting to file mode SHALL first project every queued intent, including a full projection when projection was off. It SHALL refuse while held corrections or held deletions remain, unless they are exported for review. Exporting a held item SHALL move the person's held bytes into the export and project the store's version of that file, so the rebuild does not apply the held edit. It SHALL export the audit trail and the canonicity records, which file mode has no tables for. After those steps, stopping the store and rebuilding the file-mode sidecars from the projected Markdown SHALL restore file mode with the same pages.
+Until file mode retires (design D15), a migration SHALL be reversible by rollback; after that, a backup restore is the undo. Exomem SHALL migrate a file-mode vault into store mode offline. The migration SHALL load every page's exact bytes, copy the lexical and reference rows, and stage the graph rows from one fresh derivation of the files, in the derivation's row order and with its row ids. It SHALL verify before activation that every staged row equals that derivation, that a projection of every page reproduces the original bytes, and that no loaded file changed since it was loaded. It SHALL report how many graph rows were present in only one of the graph sidecar and the derivation, with the first differing keys, and SHALL NOT refuse for that difference. Reverting to file mode SHALL first project every queued intent, including a full projection when projection was off. It SHALL refuse while held corrections or held deletions remain, unless they are exported for review. Exporting a held item SHALL move the person's held bytes into the export and project the store's version of that file, so the rebuild does not apply the held edit. It SHALL export the audit trail, the canonicity records and the stored relationships' history, which file mode has no tables for. After those steps, stopping the store and rebuilding the file-mode sidecars from the projected Markdown SHALL restore file mode with the same pages.
 
 #### Scenario: Migration preserves every page byte
 - **WHEN** a vault is migrated and then fully projected to an empty directory
-- **THEN** every projected file is byte-identical to the file it was migrated from
+- **THEN** every projected file is byte-identical to the file it was migrated from, apart from one managed relations block
+
+#### Scenario: A stale graph sidecar does not refuse the migration
+- **WHEN** an operator migrates a file-mode vault whose graph sidecar keeps a page's edges to a page that has left the catalogue
+- **THEN** the migration installs, and the store's graph rows equal a fresh derivation from the files
+- **AND** the result reports how many graph rows were present in only one of the sidecar and the derivation, with the first differing keys
+- **AND** a dry run says that it did not check the sidecar against the files, and the apply will
 
 #### Scenario: Reverting rebuilds file mode from the projection
 - **WHEN** an operator reverts a store-mode vault with no queued intents and no held items to file mode
-- **THEN** the audit trail and the canonicity records are exported as files
+- **THEN** the audit trail, the canonicity records and the relationship history are exported as files
 - **AND** file mode rebuilds its lexical catalogue and graph from the projected Markdown
-- **AND** search and graph answers match the store's answers for the same pages
+- **AND** search and graph answers match the store's page-derived answers
+- **AND** file-mode graph answers omit canonically stored relationships until re-migration
 
 #### Scenario: Reverting refuses while held edits are unexported
 - **WHEN** an operator reverts a store-mode vault that holds an unreviewed outside edit
@@ -242,8 +460,17 @@ Exomem SHALL migrate a file-mode vault into store mode offline. The migration SH
 - **THEN** the revert moves that file into the vault trash by one rename, never a copy and a removal, and the export names where it went
 - **AND** a move that is refused stops the revert before the vault leaves store mode, and names the file
 
+### Requirement: Migration catches up queued file-mode index work
+Before it stages, the migration SHALL drain, for a bounded time, the graph repair that a stopped file-mode service left queued. It SHALL NOT refuse when the drain stops early, and its result SHALL name the receipts left and why the drain stopped. A dry run SHALL report the queue's depth and oldest age, and SHALL drain nothing.
+
+#### Scenario: Migrate catches up queued file-mode index work before it stages
+- **WHEN** an operator migrates a file-mode vault whose stopped service left graph repair queued
+- **THEN** the migration drains that queue into the graph index before it stages
+- **AND** a drain that stops early or fails does not refuse the migration, and the result names the receipts left and why the drain stopped
+- **AND** a dry run reports the queue's depth and age and drains nothing
+
 ### Requirement: Knowledge writes share the store's availability
-In store mode, knowledge writes SHALL take the collection store's writer lease and transaction owner. When the store cannot accept writes, because its engine is unsupported, its sync is pending, it has diverged or its custody is unknown, a store-mode knowledge write SHALL refuse with the store's reason. Store mode SHALL refuse to start or activate while multi-host writer-lease coordination is configured, because file replication does not carry the store. The collection store's in-vault replica SHALL NOT include page, lexical or graph tables; the Markdown projection is the in-vault copy of pages.
+In store mode, knowledge writes SHALL take the collection store's writer lease and transaction owner. When the store cannot accept writes, because its engine is unsupported, its sync is pending, it has diverged or its custody is unknown, a store-mode knowledge write SHALL refuse with the store's reason. Store mode SHALL refuse to start or activate while multi-host writer-lease coordination is configured, because file replication does not carry the store. The collection store's in-vault replica SHALL NOT include page, lexical, graph or derivation-intent tables; the Markdown projection is the in-vault copy of pages.
 
 #### Scenario: An unavailable store refuses knowledge writes
 - **WHEN** the store reports that it cannot accept writes
@@ -252,10 +479,15 @@ In store mode, knowledge writes SHALL take the collection store's writer lease a
 
 #### Scenario: The in-vault replica carries collections only
 - **WHEN** the collection store publishes its in-vault replica in a store-mode vault
-- **THEN** the replica holds the collection tables and no page, lexical or graph table
+- **THEN** the replica holds the collection tables and no page, lexical, graph or derivation-intent table
+
+#### Scenario: A store-mode service starts on a store that its writer has not yet migrated
+- **WHEN** a release whose collection-store schema is newer starts the service of a store-mode vault whose store is at an earlier schema that this release can still read pages from
+- **THEN** the service starts and serves page reads from the store before its writer migrates the store
+- **AND** a knowledge write runs only after the writer holds the lease and has migrated the store
 
 ### Requirement: A change to the schema overlay settles the registry state in the background
-In store mode, a commit that changes a source of the schema overlay (a page under `_Schema/` or the access policy file) SHALL record its revision and return without deriving every page again. A background job SHALL then derive the stored pages again, one bounded transaction per batch, and SHALL record the overlay revision that the derived rows reflect. Status SHALL report `rebuilding` with the target revision while the rows reflect an older overlay, `current` when they reflect the latest, and `unknown` when no record says or the record of the last overlay change cannot be read, and SHALL count the overlay paths that wait for the projector or a hold. A tick with no batch to run SHALL NOT take the vault's mutation boundary. A batch and its cursor SHALL commit together, so a kill leaves the rows behind the store and never ahead of it, and the next start SHALL resume at the cursor. The job SHALL run on the store thread's scheduler and SHALL add no thread. The same job SHALL give a store that an older build set up the derived tables that this build adds: until it has created them and derived every page, status SHALL report `unknown` with `owner_schema` as `behind`, and a reader of rows that the store does not hold yet SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` and SHALL NOT answer as if no row matched. The job SHALL record the tables it creates, so a rollback drops them.
+In store mode, a commit that changes a source of the schema overlay (a page under `_Schema/` or the access policy file) SHALL record its revision and return without deriving every page again. A background job SHALL then derive the stored pages again, one bounded transaction per batch, and SHALL record the overlay revision that the derived rows reflect. Status SHALL report `rebuilding` with the target revision while the rows reflect an older overlay, `current` when they reflect the latest, and `unknown` when no record says or the record of the last overlay change cannot be read, and SHALL count the overlay paths that wait for the projector or a hold. No batch of the job SHALL take the vault's mutation boundary, and a batch SHALL run only while no derivation intent is due. A batch and its cursor SHALL commit together, so a kill leaves the rows behind the store and never ahead of it, and the next start SHALL resume at the cursor. The job SHALL run on the store thread's scheduler and SHALL add no thread. The same job SHALL give a store that an older build set up the derived tables that this build adds: until it has created them and derived every page, status SHALL report `unknown` with `owner_schema` as `behind`, and a reader of rows that the store does not hold yet SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` and SHALL NOT answer as if no row matched. The job SHALL record the tables it creates, so a rollback drops them.
 
 #### Scenario: A policy change returns before its rows and the job then settles them
 - **WHEN** a commit changes the access policy of a store-mode vault
@@ -277,7 +509,7 @@ In store mode, a commit that changes a source of the schema overlay (a page unde
 - **AND** after the job finishes, status reports `current`, the tables equal a fresh derivation, and a rollback drops them
 
 ### Requirement: Store-mode graph and link reads answer at the request's snapshot
-In store mode, every reader of graph rows SHALL read the store's rows through the request's one snapshot, and SHALL NOT open the file-built graph sidecar, prove its readiness or schedule a rebuild. The snapshot revision and the registry state SHALL be the whole readiness model. Each commit SHALL write the inbound-link rows of the pages it gives bytes to or removes by the scan rule of file mode's inbound-link index, so `list_inbound_links`, the inbound check of a move or delete, and the commit's guard on the linking pages answer by one rule. A page that only the store holds SHALL count as a linking page and as a link target, whether or not its file exists. While the registry job runs or its state is unknown, a graph or link reader SHALL serve its snapshot's rows with the registry notice, except that a link reader SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` while the store's owner-object version is behind this build's. For the same page bytes, a store-mode graph or link reader SHALL give the answer that file mode gives, for the owner and for a restricted caller; an inbound list SHALL hold the same links, which store mode lists in path order and file mode in the order of its walk. A typed link to a page path that the store holds no page at SHALL derive as unresolved, even while a removed page's file waits for the projector.
+In store mode, every reader of graph rows SHALL read the store's rows through the request's one snapshot, and SHALL NOT open the file-built graph sidecar, prove its readiness or schedule a rebuild. The snapshot revision and the registry state SHALL be the whole readiness model. Each derivation SHALL write the inbound-link rows of the pages its commit gave bytes to or removed by the scan rule of file mode's inbound-link index, so `list_inbound_links`, the inbound check of a move or delete, and the commit's guard on the linking pages answer by one rule. A page that only the store holds SHALL count as a linking page and as a link target, whether or not its file exists. While the registry job runs or its state is unknown, a graph or link reader SHALL serve its snapshot's rows with the registry notice, except that a link reader SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` while the store's owner-object version is behind this build's. For the same page bytes, a store-mode graph or link reader SHALL match file mode's page-derived answers for the owner and for a restricted caller. Stored relationships extend those answers in store mode after Stage 2 activates. For inbound links, an inbound list SHALL hold the same links, which store mode lists in path order and file mode in the order of its walk. A typed link to a page path that the store holds no page at SHALL derive as unresolved, even while a removed page's file waits for the projector.
 
 #### Scenario: A graph read never touches the sidecar or a projected file
 - **WHEN** a store-mode vault's graph sidecar is replaced by unreadable bytes and every projected page is damaged
@@ -363,7 +595,51 @@ For files the store owns, the requirements that keep derived sidecars in step wi
 ### Requirement: Store-mode names read the store
 In store mode, the collision check for a new page name SHALL read the store and never the projected files. A name SHALL therefore be taken from the moment its write commits, whether or not projection has run.
 
+The case-collision check SHALL ignore paths a move or deletion in the same commit vacates. The paths that remain SHALL have distinct case-insensitive keys.
+
 #### Scenario: Two quick creates that differ only in case
 - **WHEN** two governed writes create pages whose titles differ only in case, and projection has not yet written the first page
 - **THEN** the second page gets a numbered suffix
 - **AND** the first page keeps its name
+
+### Requirement: Store mode becomes the default behind named gates
+Once the owner's vault has switched, the restricted-caller read budgets pass, store paths fold case, the outcome evaluation shows no loss and every command that refuses on a store-mode vault is served or retired, a release SHALL make store mode the default. From that release, `exomem init` SHALL create a new vault in store mode on each platform where `store-mode migrate` admits store mode.
+
+#### Scenario: Windows keeps file mode until its acceptance passes
+- **WHEN** `exomem init` runs on native Windows before Windows acceptance passes
+- **THEN** it creates a file-mode vault
+
+### Requirement: A managed upgrade migrates a file-mode vault
+From the release that makes store mode the default, a managed upgrade SHALL migrate a file-mode vault, where `store-mode migrate` admits store mode, after a complete product-backup snapshot. Without a reachable backup target it SHALL NOT migrate. A refusal at any step, preflight included, or a failed verification SHALL leave file mode and report why. An owner SHALL be able to decline. Rollback SHALL remain until file mode retires.
+
+#### Scenario: A failed verification at upgrade keeps file mode
+- **WHEN** a managed upgrade migrates a vault and the staged store differs from a fresh derivation
+- **THEN** the vault stays in file mode
+- **AND** the upgrade reports the differing tables
+
+#### Scenario: A vault with case twins keeps file mode at upgrade
+- **WHEN** a managed upgrade finds `Notes/Research food` beside `Notes/Research Food`
+- **THEN** the migration preflight refuses with `CASE_COLLISION`, naming the pair and the path-variants merge
+- **AND** the vault stays in file mode
+
+### Requirement: An outside-edit import gets name advice, not a hold
+When an outside-edit import runs, Exomem SHALL run the vocabulary and folder steps on it as advice. After the file's bytes have been stable for 2 s, a folder name those steps would steer, or a term that needs a vocabulary decision, SHALL raise one review item per path and suggested spelling, naming the registered spelling. The import SHALL keep the person's bytes. Exomem SHALL NOT hold an outside edit only for a name.
+
+#### Scenario: An Obsidian move into a case-variant folder imports with a review item
+- **WHEN** a person moves a page in Obsidian into `Notes/Research food` while the vault holds `Notes/Research Food`
+- **THEN** the move imports at the person's path
+- **AND** a review item names `Notes/Research Food`
+
+### Requirement: A build after file mode retires migrates a file-mode vault at first start
+A build released after file mode retires SHALL migrate a file-mode vault at its first start, after a backup, through the verified migration. When the migration refuses at any step, including its preflight, the build SHALL refuse to serve, and the refusal SHALL name the migration's refusal and the last release that serves file mode. The migration and the lexical builder SHALL remain in that build.
+
+#### Scenario: A skipped-release vault migrates at first start
+- **WHEN** a vault last served by a file-mode release starts on a build released after file mode retires
+- **THEN** the build backs the vault up and migrates it
+- **AND** it serves the vault in store mode
+
+#### Scenario: A refused migration names the way back
+- **WHEN** that first-start migration refuses at its preflight
+- **THEN** the build serves nothing
+- **AND** its refusal names the migration's reason and the last release that serves file mode
+

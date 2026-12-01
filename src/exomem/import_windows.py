@@ -253,12 +253,13 @@ def _allowance(root: Path, config: dict, *, may_count: bool) -> dict:
     """The allowance and the owner census that it was measured by, with the census's time.
 
     A census walks every note under the mutation boundary, which blocks filing for as long as the vault is large,
-    so a plain status reads the latest census that offload recorded. A call that carries a demand (`may_count`)
+    so a plain status reads the latest census that offload recorded. In store mode both reads are the binding
+    projection's total, which walks no note. A call that carries a demand (`may_count`)
     counts afresh and records the result when nothing is recorded, or the record is older than the demand lease.
     A census that could not count, or none at all, is unknown, never 0.
     """
-    allowance = config.get("allowance_bytes")
-    if type(allowance) is not int or allowance < 0:
+    allowance = media_allowance.configured(config.get("allowance_bytes"))
+    if allowance is None:
         return {"unknown": "the media store policy sets no allowance"}
     try:
         counted = media_store.recorded_census(root)
@@ -268,6 +269,9 @@ def _allowance(root: Path, config: dict, *, may_count: bool) -> dict:
         return {"allowance_bytes": allowance, "unknown": str(error)}
     if counted is None:
         return {"allowance_bytes": allowance, "unknown": "no owner census is recorded yet; the next offload records one"}
+    if counted.counting:  # in store mode the binding projection has not yet counted the total at the store's head
+        return {"allowance_bytes": allowance, "observed_at": counted.observed_at,
+                "unknown": "the stored versions are being counted"}
     if counted.used_bytes is None:
         return {"allowance_bytes": allowance, "observed_at": counted.observed_at,
                 "unknown": "the stored versions could not be counted",
@@ -278,6 +282,8 @@ def _allowance(root: Path, config: dict, *, may_count: bool) -> dict:
 
 def _budget_section(root: Path, config: dict, windows: _Reading, series: tuple[str, int] | None) -> dict:
     """Every figure of the window budget; D12 fixes each formula."""
+    from .cloud_cell import store_identity
+
     volume, threshold = _read(lambda: _volume(root)), _read(lambda: _growth_threshold(config))
     limits, idle = _read(lambda: _limits(config)), _read(lambda: _eviction_idle(config))
     bounds = _read(lambda: _bounds(config, root))
@@ -308,7 +314,8 @@ def _budget_section(root: Path, config: dict, windows: _Reading, series: tuple[s
         return max(0, min(largest(), reachable() + pinned))
 
     budget, reach = _figure(window_budget), _figure(reachable)
-    allowance = _allowance(root, config, may_count=series is not None)
+    schedules_series = store_identity()["kind"] != "personal"
+    allowance = _allowance(root, config, may_count=series is not None and schedules_series)
     section: dict = {
         "window_budget": budget,
         "reachable_budget": reach,
@@ -321,7 +328,7 @@ def _budget_section(root: Path, config: dict, windows: _Reading, series: tuple[s
         "drain": _drain(unfiled, occupancy, idle),
     }
     if series is not None:
-        section["demand"] = _demand(root, series, budget, reach)
+        section["demand"] = _demand(root, series, budget, reach, supported=schedules_series)
     return section
 
 
@@ -348,6 +355,16 @@ def _storage_figures(root: Path, volume: _Reading, allowance: dict) -> dict:
     # The figure and its limit only: `media_allowance` keeps the census's time and the notes behind an unknown one.
     media = {key: allowance[key] for key in ("used_bytes", "allowance_bytes", "unknown") if key in allowance}
     return {"vault_storage": vault, "media_storage": media}
+
+
+def storage_figures(root: Path, config: dict) -> tuple[dict, str | None]:
+    """`vault_storage` and `media_storage` as the window budget reports them, read now, with the time of the census
+    behind `media_storage` (the status shows it as `media_allowance.observed_at`); None when no census is recorded.
+
+    The owner census is the one that offload recorded, never a fresh walk, so a caller on a timer adds no census.
+    """
+    allowance = _allowance(root, config, may_count=False)
+    return _storage_figures(root, _read(lambda: _volume(root)), allowance), allowance.get("observed_at")
 
 
 def _volume_section(volume: _Reading) -> dict:
@@ -389,10 +406,12 @@ def _drain(unfiled: _Reading, occupancy: _Reading, idle: _Reading) -> dict:
     return drain
 
 
-def _demand(root: Path, series: tuple[str, int], budget: dict, reachable: dict) -> dict:
+def _demand(root: Path, series: tuple[str, int], budget: dict, reachable: dict, *, supported: bool) -> dict:
     """Record the series' demand with the budgets read here; the request never supplies one."""
     series_id, window_bytes = series
     outcome: dict = {"series_id": series_id, "bytes": window_bytes, "recorded": False}
+    if not supported:
+        return {**outcome, "reason": "personal eviction follows the configured disk pressure target"}
     if "bytes" not in budget or "bytes" not in reachable:
         return {**outcome, "reason": "the window budget or the reachable budget is unknown"}
     try:

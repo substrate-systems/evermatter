@@ -608,14 +608,9 @@ def test_active_baseline_blocks_preserve_doctrine_and_delegation() -> None:
             "- Capture whether",
         ),
         "capture workflow": _markdown_block(
-            scaffold / "workflow-skills" / "exomem-capture" / "SKILL.md",
+            scaffold / "workflow-skills" / "evermatter-capture" / "SKILL.md",
             "## Durable personal baselines",
             "## Workflow",
-        ),
-        "operations": _markdown_block(
-            scaffold / "references" / "operations.md",
-            "## Durable personal baseline routing",
-            "## Planning",
         ),
         "quickstart copyable instructions": _fenced_block_after(
             ROOT / "QUICKSTART.md",
@@ -632,7 +627,7 @@ def test_active_baseline_blocks_preserve_doctrine_and_delegation() -> None:
         block = " ".join(block.lower().split())
         for marker in _BASELINE_MARKERS:
             assert marker in block, (name, marker)
-        if name in {"scaffold", "capture workflow", "operations"}:
+        if name in {"scaffold", "capture workflow"}:
             for marker in _SCAFFOLD_BASELINE_MARKERS:
                 assert marker in block, (name, marker)
         _assert_baseline_authority_mapping(name, block)
@@ -644,8 +639,10 @@ def test_active_baseline_blocks_preserve_doctrine_and_delegation() -> None:
     assert "not mid-thought exploration" in blocks["balanced docs"]
     # The generic "records" marker above is satisfied by the Planning/Records
     # routing line, so it cannot tell whether the engagement reference still carries the
-    # Records-compatibility rule. Pin it.
-    assert "records only" in " ".join(blocks["scaffold"].lower().split())
+    # Records route. Pin it: recurring items reuse a collection, else a minimal one.
+    scaffold_block = " ".join(blocks["scaffold"].lower().split())
+    assert "goes to records" in scaffold_block and "minimal one" in scaffold_block
+    assert "records only" not in scaffold_block
 
 
 @pytest.mark.parametrize("disposition", ("advisory", "silent"))
@@ -672,12 +669,12 @@ def test_generated_active_copies_match_each_named_source_block() -> None:
     schema = ROOT / "src" / "exomem" / "_scaffold" / "_Schema"
     plugin = ROOT / "plugins" / "claude-code"
     pairs = (
-        (schema / "SKILL.md", plugin / "skills" / "exomem" / "SKILL.md"),
+        (schema / "SKILL.md", plugin / "skills" / "evermatter" / "SKILL.md"),
         (
-            schema / "workflow-skills" / "exomem-capture" / "SKILL.md",
-            plugin / "skills" / "exomem-capture" / "SKILL.md",
+            schema / "workflow-skills" / "evermatter-capture" / "SKILL.md",
+            plugin / "skills" / "evermatter-capture" / "SKILL.md",
         ),
-        (schema / "references" / "operations.md", plugin / "skills" / "exomem" / "references" / "operations.md"),
+        (schema / "references" / "engagement.md", plugin / "skills" / "evermatter" / "references" / "engagement.md"),
         (ROOT / "src" / "exomem" / "_hooks" / "exomem_capture_nudge.py", plugin / "hooks" / "exomem_capture_nudge.py"),
     )
     for source, generated in pairs:

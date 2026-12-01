@@ -1,8 +1,9 @@
 """Move a file-mode vault into store mode (OpenSpec make-vault-store-canonical D8, tasks 1.1, 1.3 and 1.4).
 
-Migration runs offline, as the owner. It stages the vault's exact bytes and the sidecars' current rows in a private
-database, proves that those rows equal what the owners derive from the files, and only then installs everything in one
-writer transaction. A refusal or a kill leaves file mode as it was.
+Migration runs offline, as the owner. It stages the vault's exact bytes, the lexical and reference
+sidecars' current rows and the graph, inbound-link and admission rows that the owners derive from the
+files in a private database, proves that the staged rows equal what the owners derive, and only then
+installs everything in one writer transaction. A refusal or a kill leaves file mode as it was.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import sqlite3
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -22,7 +23,10 @@ from pathlib import Path
 from .. import (
     __version__,
     cloud_cell,
+    deferred_index,
     epistemic_graph,
+    freshness,
+    index_sync,
     lexstore,
     memory_refs,
     state_migration,
@@ -33,12 +37,38 @@ from .. import (
 from ..cli_ops import OpError
 from ..collection_store import admission, authority, capability, connection
 from ..governance import page_admission
-from . import availability, marker, mode, ownership, rederive, verify
+from . import (
+    alias_portability,
+    availability,
+    block_names,
+    dependency_pass,
+    derive,
+    graph_state,
+    marker,
+    mode,
+    ownership,
+    read,
+    rederive,
+    referrer_review,
+    relationship_files,
+    unit_anchors,
+    verify,
+)
 from .write import Origin, frontmatter_json
 
 #: A migration's private directory beside the live store; a run that died leaves one, and the next migrate or rollback removes it.
 STAGING_PREFIX = ".exomem-vault-store-migration-"
 _COPY_BATCH = 5000
+#: The longest that apply spends draining queued graph repair, checked between passes. A pass
+#: clears at most `graph_drain.DRAIN_LIMIT` receipts and a whole-vault marker is one long pass,
+#: so a deep queue takes many. Past it the apply goes on: the staged graph rows come from the
+#: files, and the result counts what is left.
+CATCH_UP_SECONDS = 600.0
+#: Consecutive passes that clear nothing end the catch-up. What is left is receipts the drain declines; each pass
+#: rotates declined ones behind the rest, so the stall rule steps past at most this many times `DRAIN_LIMIT` of them.
+#: A deeper residue ends the catch-up early; the apply goes on and names what is left.
+CATCH_UP_STALLED_PASSES = 3
+CATCH_UP_RETRY_SECONDS = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,14 +86,20 @@ class Staged:
 
     pages: int = 0
     binaries: int = 0
+    relation_files: dict[str, tuple[FileFact, int]] = field(default_factory=dict)
+    projected_pages: dict[str, FileFact] = field(default_factory=dict)
     skipped: list[ownership.Skipped] = field(default_factory=list)
     #: Each object the lexical, the graph, the references, then the inbound-link owner created: name -> type, in creation order.
     objects: dict[str, str] = field(default_factory=dict)
     lexical_tables: list[str] = field(default_factory=list)
     graph_tables: list[str] = field(default_factory=list)
     refs_tables: list[str] = field(default_factory=list)
-    #: The tables that no sidecar holds, so staging derives their rows from the files.
+    #: The tables that no sidecar holds: the inbound-link, admission and block-name rows and the pass tables that start empty.
     link_tables: list[str] = field(default_factory=list)
+    #: The link tables that the one derivation of the files fills, so staging copies their rows from it.
+    derived_link_tables: list[str] = field(default_factory=list)
+    #: How the graph sidecar's rows differed from the files' derivation, which staging took instead.
+    graph_sidecar: tuple[verify.Difference, ...] = ()
     timings: dict[str, float] = field(default_factory=dict)
 
 
@@ -71,9 +107,9 @@ def snapshot(
     vault_root: Path, on_skip=None
 ) -> Iterator[tuple[ownership.OwnedFile, FileFact, bytes | None]]:
     """Read each file the store owns once: its facts, and its bytes when it is a page."""
-    for owned in ownership.iter_owned(vault_root, on_skip=on_skip):
+    for owned in ownership.iter_owned(vault_root, on_skip=on_skip, include_relations=True):
         path = Path(vault_root) / owned.rel
-        if owned.ownership is ownership.Ownership.PAGE:
+        if owned.ownership in (ownership.Ownership.PAGE, ownership.Ownership.RELATIONS):
             body = vault.read_disk_bytes_without_pinning(path)
             digest = hashlib.sha256(body).hexdigest()
         else:
@@ -115,6 +151,10 @@ def create_owner_schema(
     refs_done = schema_objects(conn)
     vault.create_inbound_schema(conn)
     page_admission.create_schema(conn)
+    dependency_pass.create_schema(conn)
+    unit_anchors.create_schema(conn)
+    block_names.create_schema(conn)
+    referrer_review.create_schema(conn)
     after = schema_objects(conn)
     return (
         {n: t for n, t in middle.items() if n not in before},
@@ -124,8 +164,15 @@ def create_owner_schema(
     )
 
 
-def stage(vault_root: Path, conn: sqlite3.Connection, *, revision: int = 1) -> Staged:
-    """Load the exact bytes of every owned file and copy the sidecars' rows into ``conn``, a staged store."""
+def stage(
+    vault_root: Path, conn: sqlite3.Connection, expected: Path, *, revision: int = 1
+) -> Staged:
+    """Load the exact bytes of every owned file into ``conn``, a staged store, and fill its tables.
+
+    The one derivation of the files goes to a new database at ``expected``, which `verify_staged`
+    compares with next. The graph, inbound-link and admission tables are that derivation's rows; the
+    lexical and reference tables are the sidecars' rows, which `verify_staged` proves against it.
+    """
     staged = Staged()
     started = time.perf_counter()
     lexical, graph, refs, links = create_owner_schema(conn)
@@ -134,43 +181,94 @@ def stage(vault_root: Path, conn: sqlite3.Connection, *, revision: int = 1) -> S
     staged.graph_tables = [n for n, t in graph.items() if t in ("table", "virtual")]
     staged.refs_tables = [n for n, t in refs.items() if t in ("table", "virtual")]
     staged.link_tables = [n for n, t in links.items() if t in ("table", "virtual")]
+    staged.derived_link_tables = _tables_created_by(
+        vault.create_inbound_schema, page_admission.create_schema
+    )
     _load_files(vault_root, conn, staged, revision)
     staged.timings["load_files_s"] = time.perf_counter() - started
     started = time.perf_counter()
-    _copy_sidecars(vault_root, conn, staged)
+    verify.derive_expected(vault_root, expected)
+    staged.timings["derive_expected_s"] = time.perf_counter() - started
+    started = time.perf_counter()
+    staged.graph_sidecar = _graph_sidecar_differences(vault_root, expected, staged)
+    staged.timings["graph_sidecar_s"] = time.perf_counter() - started
+    started = time.perf_counter()
+    _copy_sidecars(vault_root, conn, staged, expected)
     staged.timings["copy_sidecars_s"] = time.perf_counter() - started
     started = time.perf_counter()
-    _derive_links(vault_root, conn)
+    _derive_block_names(conn)
+    if staged.projected_pages:
+        _derive_without_projected_blocks(vault_root, conn, expected, sorted(staged.projected_pages))
     staged.timings["derive_links_s"] = time.perf_counter() - started
     return staged
 
 
-def _derive_links(vault_root: Path, conn: sqlite3.Connection) -> None:
-    """Derive the inbound-link rows from the files: no sidecar holds them to copy."""
+def _tables_created_by(*creators: Callable[[sqlite3.Connection], None]) -> list[str]:
+    """The tables and virtual tables that the owners' schema creators make, read from a scratch database."""
+    with closing(sqlite3.connect(":memory:")) as scratch:
+        for create in creators:
+            create(scratch)
+        return [n for n, t in schema_objects(scratch).items() if t in ("table", "virtual")]
+
+
+def _derive_block_names(conn: sqlite3.Connection) -> None:
+    """Derive the block-name rows from the staged catalogue; no sidecar holds them and no file is read."""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        vault.derive_inbound_rows(vault_root, conn)
-        page_admission.derive_files(vault_root, conn)
+        block_names.derive_catalogue(conn)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
         raise
 
 
+def _derive_without_projected_blocks(
+    root: Path, staged: sqlite3.Connection, expected: Path, paths: list[str],
+) -> None:
+    """Replace affected projections on both sides using the same pinned canonical pages."""
+    (filename,) = staged.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()
+    with closing(sqlite3.connect(expected, isolation_level=None, uri=True)) as comparison:
+        comparison.execute("ATTACH DATABASE ? AS canonical", (Path(filename).as_uri() + "?mode=ro",))
+        comparison.execute("CREATE TEMP VIEW store_pages AS SELECT * FROM canonical.store_pages")
+        for target in (staged, comparison):
+            target.execute("BEGIN IMMEDIATE" if target is staged else "BEGIN")
+            try:
+                derive.rederive_pages(target, root, paths, include_relationships=False)
+                target.execute("COMMIT")
+            except BaseException:
+                target.execute("ROLLBACK")
+                raise
+
+
 def _load_files(vault_root: Path, conn: sqlite3.Connection, staged: Staged, revision: int) -> None:
+    page_witnesses: dict[str, str] = {}
     conn.execute("BEGIN IMMEDIATE")
     try:
         for owned, fact, body in snapshot(vault_root, staged.skipped.append):
+            if owned.ownership is ownership.Ownership.RELATIONS:
+                assert body is not None
+                decoded = relationship_files.parse(body.splitlines(keepends=True))
+                if ownership.relation_source(owned.rel) != decoded.source:
+                    raise OpError("INVALID_RELATIONS_FILE", "a relations file names a different source")
+                relationship_files.restore(conn, decoded, revision=revision)
+                staged.relation_files[owned.rel] = (fact, decoded.revision)
+                if decoded.canonical_sha256 is not None:
+                    page_witnesses[decoded.source] = decoded.canonical_sha256
+                continue
             if body is not None:
+                canonical = relationship_files.strip_block(body) if ownership.is_markdown(owned.rel) else body
+                if canonical != body:
+                    staged.projected_pages[owned.rel] = fact
+                sha256 = fact.sha256 if canonical == body else hashlib.sha256(canonical).hexdigest()
                 conn.execute(
                     "INSERT INTO store_pages(path, body, sha256, size, frontmatter_json, revision, mtime_ns) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
                         owned.rel,
-                        body,
-                        fact.sha256,
-                        fact.size,
-                        frontmatter_json(body),
+                        canonical,
+                        sha256,
+                        len(canonical),
+                        frontmatter_json(canonical),
                         revision,
                         fact.mtime_ns,
                     ),
@@ -182,17 +280,62 @@ def _load_files(vault_root: Path, conn: sqlite3.Connection, staged: Staged, revi
                     (owned.rel, fact.sha256, fact.size, revision),
                 )
                 staged.binaries += 1
+        relationship_files.validate_restored_types(vault_root, conn)
+        if staged.relation_files:
+            paths = conn.execute(
+                relationship_files.RECOVERY_ENDPOINTS
+                + "SELECT e.path, p.sha256 FROM endpoints e JOIN store_pages p ON p.path=e.path ORDER BY e.path"
+            )
+            while batch := paths.fetchmany(read.KEYS_PER_QUERY):
+                relationship_files.validate_restored_projection(
+                    conn,
+                    [path for path, digest in batch
+                     if ownership.is_markdown(path) and page_witnesses.get(path) != digest],
+                    staged.projected_pages, page_witnesses,
+                )
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
         raise
 
 
-def _copy_sidecars(vault_root: Path, conn: sqlite3.Connection, staged: Staged) -> None:
-    """Copy each sidecar table, rows and row ids as they are, into the staged database."""
+def _graph_row_tables(staged: Staged) -> list[str]:
+    """The graph tables whose rows derive from the files; the owner names the stamp table."""
+    return [name for name in staged.graph_tables if name not in epistemic_graph.BUILD_STAMP_TABLES]
+
+
+def _graph_sidecar_differences(
+    vault_root: Path, expected: Path, staged: Staged
+) -> tuple[verify.Difference, ...]:
+    """How the graph sidecar's rows differ from the derivation in ``expected``, taken instead."""
+    path = epistemic_graph.sidecar_path(vault_root)
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as sidecar:
+        tables = _graph_row_tables(staged)
+        # An older file-mode sidecar has no unit-link projection. Stage that table
+        # from the fresh derivation and compare the graph rows the old sidecar holds.
+        if "graph_unit_links" not in schema_objects(sidecar):
+            tables.remove("graph_unit_links")
+        return verify.compare_tables(sidecar, expected, only=tables).differences
+
+
+def _copy_sidecars(
+    vault_root: Path, conn: sqlite3.Connection, staged: Staged, expected: Path
+) -> None:
+    """Copy each table's rows and row ids as they are into the staged database.
+
+    The graph row tables come from the derivation, not the graph sidecar: the sidecar can keep an
+    unchanged page's edges to a target that has since left the catalogue, when the path that removed
+    the target did not derive its linkers again, and a copy would carry them into the store. The
+    derivation's row ids keep a page's edges in the order of one write. The inbound-link and
+    admission rows come from the same derivation, so staging reads the files for rows once.
+    """
     sources = (
         (lexstore.lexical_path(vault_root), staged.lexical_tables),
-        (epistemic_graph.sidecar_path(vault_root), staged.graph_tables),
+        (expected, [*_graph_row_tables(staged), *staged.derived_link_tables]),
+        (
+            epistemic_graph.sidecar_path(vault_root),
+            [name for name in staged.graph_tables if name in epistemic_graph.BUILD_STAMP_TABLES],
+        ),
         (memory_refs.sidecar_path(vault_root), staged.refs_tables),
     )
 
@@ -205,6 +348,12 @@ def _copy_sidecars(vault_root: Path, conn: sqlite3.Connection, staged: Staged) -
                 with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as source:
                     for table in tables:
                         _copy_table(conn, source, table)
+            # The stamp table stays the sidecar's: the schema stamp and instance that readers key on
+            # are no derivation's. Only the registry stamps move to the derivation of the rows.
+            for key, value in epistemic_graph.graph_registry_stamps(vault_root):
+                conn.execute(
+                    "INSERT OR REPLACE INTO main.graph_meta(key, value) VALUES (?, ?)", (key, value)
+                )
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
@@ -231,21 +380,25 @@ def _copy_rows_without_triggers(conn: sqlite3.Connection, staged: Staged, copy) 
 
 
 def _copy_table(conn: sqlite3.Connection, source: sqlite3.Connection, table: str) -> None:
-    columns = ", ".join(f'"{row[1]}"' for row in conn.execute(f'PRAGMA main.table_info("{table}")'))
-    marks = ", ".join("?" * (columns.count(",") + 2))
+    names = [f'"{row[1]}"' for row in conn.execute(f'PRAGMA main.table_info("{table}")')]
+    (without_rowid,) = conn.execute(
+        "SELECT wr FROM pragma_table_list WHERE schema='main' AND name=?", (table,),
+    ).fetchone()
+    if not without_rowid:
+        names.insert(0, "rowid")
+    columns = ", ".join(names)
+    marks = ", ".join("?" * len(names))
     # The owners' DDL seeds a few stamp rows; the sidecar's own replace them.
     conn.execute(f'DELETE FROM main."{table}"')
-    rows = source.execute(f'SELECT rowid, {columns} FROM "{table}"')
+    rows = source.execute(f'SELECT {columns} FROM "{table}"')
     while batch := rows.fetchmany(_COPY_BATCH):
-        conn.executemany(f'INSERT INTO main."{table}"(rowid, {columns}) VALUES ({marks})', batch)
+        conn.executemany(f'INSERT INTO main."{table}"({columns}) VALUES ({marks})', batch)
 
 
 def verify_staged(
-    vault_root: Path, conn: sqlite3.Connection, work: Path
+    conn: sqlite3.Connection, expected: Path, work: Path
 ) -> tuple[verify.Comparison, list[str]]:
-    """Derive the rows afresh from the files and compare them, then project the stored pages and compare bytes."""
-    expected = work / "expected.sqlite"
-    verify.derive_expected(vault_root, expected)
+    """Compare each staged table with the derivation in ``expected``, then project the pages."""
     comparison = verify.compare_tables(conn, expected)
     expected.unlink()
     return comparison, verify.projection_differences(conn, work / "projection")
@@ -279,7 +432,7 @@ def preflight(vault_root: Path) -> dict:
         raise OpError(
             "VAULT_STORE_NEEDS_COLLECTION_STORE",
             "this vault has no collection store, and store mode never creates one",
-            "Run `exomem collections migrate` or create a summary collection first.",
+            "Run `evermatter collections migrate` or create a summary collection first.",
         )
     if mode.store_mode_active(vault_root):
         raise OpError("VAULT_STORE_ALREADY_ACTIVE", "this vault is already in store mode")
@@ -290,11 +443,101 @@ def preflight(vault_root: Path) -> dict:
     owned = Counter(
         file.ownership for file in ownership.iter_owned(vault_root, on_skip=skipped.append)
     )
-    return {
+    report = {
         "pages": owned[ownership.Ownership.PAGE],
         "binaries": owned[ownership.Ownership.BINARY],
         "skipped": _skipped_report(skipped),
     }
+    # The dry run derives nothing, so it cannot say how far the graph sidecar trails the files.
+    report["graph_sidecar"] = {
+        "checked": False,
+        "apply": "stages the graph tables from the files, so a stale graph index does not refuse "
+        "it, and reports how many rows the graph index differed by",
+    }
+    if queued := queued_graph_work(vault_root):
+        # Not a refusal: apply drains this queue before it stages, so the dry run only says so.
+        report["queued_graph_work"] = {
+            **queued,
+            "apply": "drains this queue for a bounded time before it stages, "
+            "and goes on if it stops early",
+        }
+    return report
+
+
+def queued_graph_work(vault_root: Path) -> dict | None:
+    """The graph repair that a stopped file-mode service left queued, or None. Read-only.
+
+    A cold-started service holds graph repair in `.deferred-index.sqlite` until its startup proof
+    clears, so a service that stops early leaves the sidecar behind the files with the work still owed.
+    """
+    receipts, oldest = deferred_index.graph_queue_age(vault_root)
+    whole_vault = deferred_index.graph_full_rebuild_pending(vault_root) is not None
+    if not receipts and not whole_vault:
+        return None
+    return {
+        "receipts": receipts,
+        "oldest_age_seconds": None if oldest is None else round(oldest, 1),
+        "whole_vault_rebuild": whole_vault,
+    }
+
+
+def catch_up_graph_work(vault_root: Path) -> dict | None:
+    """Drain the queued graph repair into the sidecar before staging, as far as it goes in time.
+
+    Staging takes the graph rows from the files and a rollback rebuilds the graph, so nothing the
+    drain misses reaches the store or the file mode a rollback restores. It never refuses: it only
+    keeps queued work out of the graph sidecar drift that the apply reports, so that count names
+    sync defects. The offline owner holds the writer lease and this process never set the service's
+    startup gate, so the drain publishes. Passes repeat while any clears a receipt.
+    """
+    queued = queued_graph_work(vault_root)
+    if queued is None:
+        return None
+    started = time.monotonic()
+    passes: int | str
+    try:
+        passes, stopped = _drain_graph_work(vault_root, started)
+    except Exception as error:  # noqa: BLE001 - the catch-up never refuses; the result names why it stopped, not a traceback
+        passes, stopped = "unknown", f"the catch-up failed with {type(error).__name__}: {error}"
+    return {
+        **queued,
+        "passes": passes,
+        "left": _or_unknown(lambda: deferred_index.graph_queue_age(vault_root)[0]),
+        "stopped": stopped,
+        "graph_current": _or_unknown(lambda: graph_state.is_current(vault_root)),
+        "seconds": round(time.monotonic() - started, 2),
+    }
+
+
+def _drain_graph_work(vault_root: Path, started: float) -> tuple[int, str]:
+    """Drain passes until the queue empties, the time runs out or passes stop clearing receipts."""
+    if not freshness.recall_is_live(vault_root, "vault"):
+        # A fresh process has no live recall projection, and the drain declines every receipt
+        # without one; a service's watcher is what makes it live, and this process runs none.
+        epistemic_graph.EpistemicGraphIndex(vault_root).publish_recall_projection()
+    passes = stalled = 0
+    while deferred_index.graph_queue_pending(vault_root):
+        if time.monotonic() - started >= CATCH_UP_SECONDS:
+            return passes, f"{CATCH_UP_SECONDS:.0f} seconds passed"
+        try:
+            cleared = index_sync.drain_graph_work(vault_root)
+        except Exception as error:  # noqa: BLE001 - a failed pass ends the catch-up; the result names its cause, not a traceback
+            return passes, f"a pass failed with {type(error).__name__}: {error}"
+        passes += 1
+        stalled = 0 if cleared else stalled + 1
+        if stalled >= CATCH_UP_STALLED_PASSES:
+            return passes, f"{stalled} passes in a row cleared nothing"
+        if stalled:
+            time.sleep(CATCH_UP_RETRY_SECONDS)
+    return passes, "the queue drained"
+
+
+def _or_unknown(read: Callable[[], object]) -> object:
+    """A report field that a failed read shows as "unknown", never as a value it did not read."""
+    try:
+        return read()
+    except Exception:  # noqa: BLE001 - the field reports the failure as unknown; the catch-up never refuses
+        return "unknown"
 
 
 def _skipped_report(skipped: list[ownership.Skipped]) -> dict[str, int]:
@@ -340,7 +583,19 @@ def dry_run(vault_root: Path) -> dict:
     return {"status": "dry-run", **preflight(Path(vault_root).resolve())}
 
 
-def apply_route(vault_root: Path, *, why: str) -> dict:
+def _graph_sidecar_report(differences: tuple[verify.Difference, ...]) -> dict:
+    """What the apply says of the graph sidecar: the rows that differed, and the first keys."""
+    return {
+        "checked": True,
+        "differing_rows": sum(difference.rows for difference in differences),
+        "tables": {
+            difference.table: {"rows": difference.rows, "keys": list(difference.keys)}
+            for difference in differences
+        },
+    }
+
+
+def apply_route(vault_root: Path, *, why: str, aliases_from: Path | None = None) -> dict:
     """Move the vault into store mode as the offline owner, or refuse and leave file mode as it was."""
     if not isinstance(why, str) or not why.strip():
         raise ValueError("a store-mode migration needs a reason")
@@ -349,7 +604,7 @@ def apply_route(vault_root: Path, *, why: str) -> dict:
     result = admission.store_mode_route(
         root,
         "store-mode migrate",
-        lambda session, token, writer: _cutover(root, session, token, writer, why=why),
+        lambda session, token, writer: _cutover(root, session, token, writer, why=why, aliases_from=aliases_from),
     )
     refresh_review_advice(root, result)
     # What the replica says once the hand-back ran: "store" means that a file-mode start on another
@@ -380,7 +635,7 @@ def refresh_review_advice(root: Path, result: dict) -> None:
         }
     result.setdefault("timings", {})["review_advice_s"] = round(time.monotonic() - started, 3)
 
-def _cutover(root: Path, session, token, writer, *, why: str) -> dict:
+def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path | None = None) -> dict:
     """Stage, verify, then install under the lease; the report carries each phase's seconds."""
     state_dir = state_paths.ensure_vault_state_dir(root)
     remove_stale_staging(root)
@@ -390,21 +645,34 @@ def _cutover(root: Path, session, token, writer, *, why: str) -> dict:
             "a collection store operation is still pending; finish it before entering store mode",
         )
     _require_no_other_claim(root, writer)
+    # The report compares the graph sidecar with the files, so the repair that a stopped service
+    # left queued goes in first, and the count names only what the sync missed.
+    caught_up = catch_up_graph_work(root)
     revision = _next_revision(writer.connection)
     # An activation that died before its commit left the id and no mode row; this run records the id again and goes on.
     resumed = state_migration.VAULT_STORE_COMPATIBILITY_ID in (
         state_migration.recorded_descriptor_ids(root) or ()
     )
     timings: dict[str, float] = {}
+    restored_aliases = 0
     with tempfile.TemporaryDirectory(prefix=STAGING_PREFIX, dir=state_dir) as scratch:
         work = Path(scratch)
+        expected = work / "expected.sqlite"
         with connection.staging_store(work / "staged.sqlite") as conn:
-            staged = stage(root, conn, revision=revision)
+            staged = stage(root, conn, expected, revision=revision)
             timings.update(staged.timings)
             _refuse_partial_walk(staged)
             started = time.perf_counter()
-            comparison, unprojected = verify_staged(root, conn, work)
+            comparison, unprojected = verify_staged(conn, expected, work)
             timings["verify_s"] = time.perf_counter() - started
+            if aliases_from is not None and not comparison.differences and not unprojected:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    restored_aliases = alias_portability.restore(root, conn, aliases_from)
+                    conn.execute("COMMIT")
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
         if comparison.differences or unprojected:
             raise OpError(
                 "VAULT_STORE_VERIFICATION_FAILED",
@@ -416,9 +684,9 @@ def _cutover(root: Path, session, token, writer, *, why: str) -> dict:
                     else ""
                 ),
                 (
-                    "The search or graph index is behind the files, as a service that stopped "
-                    "early leaves it. Run `exomem maintain --reconcile --rebuild-graph` to bring "
-                    "both up to date, then run this command again."
+                    "The search or reference index is behind the files, as a service that "
+                    "stopped early leaves it. Run `evermatter maintain --reconcile` to bring them up "
+                    "to date, then run this command again."
                     if comparison.differences
                     else "The store cannot reproduce the named pages' bytes, so keep this vault "
                     "in file mode and report those pages."
@@ -441,6 +709,9 @@ def _cutover(root: Path, session, token, writer, *, why: str) -> dict:
         "binaries": staged.binaries,
         "skipped": _skipped_report(staged.skipped),
         "verified_tables": len(comparison.tables),
+        **({"unit_aliases_restored": restored_aliases} if aliases_from is not None else {}),
+        "graph_sidecar": _graph_sidecar_report(staged.graph_sidecar),
+        **({"graph_catch_up": caught_up} if caught_up else {}),
         "timings": {name: round(seconds, 2) for name, seconds in timings.items()},
     }
 
@@ -479,7 +750,7 @@ def _install(
     revision: int,
     why: str,
 ) -> None:
-    """Install the staged rows in one writer transaction; the vault state records the mode id before it commits.
+    """Install staged rows after recording the mode and schema required to read them.
 
     A refusal or a kill before the commit leaves the store without its mode row, which is file mode, whatever
     the id says. A failure that leaves no store-mode row withdraws the claim and, once the store
@@ -488,6 +759,8 @@ def _install(
     drops it.
     """
     authority_check = lambda: session.require(token)  # noqa: E731 - the one closure both id calls share
+    # A store already created on this schema may never have needed the upgrade guard.
+    state_migration.record_collection_store_schema(root, authority_check=authority_check)
     state_migration.record_vault_store_compatibility(
         root, authority_check=authority_check, active=True
     )
@@ -618,18 +891,43 @@ def _install_rows(
             *staged.lexical_tables,
             *staged.graph_tables,
             *staged.refs_tables,
-            *staged.link_tables,
             "store_pages",
             "store_binaries",
+            "store_unit_ids",
+            *staged.link_tables,
+            "store_relationships",
+            "store_relationship_history",
         ):
             _copy_table(conn, source, table)
 
     _copy_rows_without_triggers(conn, staged, copy)
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    pages = _recheck_files(root, source)
+    pages = _recheck_files(root, source, staged)
     conn.executemany(
         "INSERT INTO store_manifest(path, sha256, size, mtime_ns, revision) VALUES (?, ?, ?, ?, ?)",
         [(rel, fact.sha256, fact.size, fact.mtime_ns, revision) for rel, fact in pages],
+    )
+    if staged.projected_pages:
+        conn.execute(
+            "UPDATE store_manifest SET canonical_sha256 = p.sha256 FROM store_pages AS p "
+            "WHERE store_manifest.path = p.path AND store_manifest.sha256 != p.sha256"
+        )
+    conn.executemany(
+        "INSERT INTO store_manifest(path,sha256,size,mtime_ns,revision) VALUES (?,?,?,?,?)",
+        [(rel, fact.sha256, fact.size, fact.mtime_ns, base)
+         for rel, (fact, base) in staged.relation_files.items()],
+    )
+    conn.execute(
+        relationship_files.RECOVERY_ENDPOINTS +
+        "INSERT INTO store_projection_queue(path,revision,operation,from_path,queued_at)"
+        " SELECT e.path,?,'write',NULL,? FROM endpoints e"
+        " JOIN store_pages p ON p.path=e.path", (revision, now),
+    )
+    conn.execute(
+        relationship_files.RECOVERY_ENDPOINTS +
+        "INSERT INTO store_derivation_queue(path,revision,operation,queued_at)"
+        " SELECT e.path,?,'derive',? FROM endpoints e"
+        " JOIN store_pages p ON p.path=e.path", (revision, now),
     )
     # The page's mtime is the manifest's: both come from the recheck, which is the last read before the commit.
     conn.execute(
@@ -653,13 +951,15 @@ def _install_rows(
     rederive.record_derived_from_files(conn, revision)
 
 
-def _recheck_files(root: Path, source: sqlite3.Connection) -> list[tuple[str, FileFact]]:
+def _recheck_files(root: Path, source: sqlite3.Connection, staged: Staged) -> list[tuple[str, FileFact]]:
     """Read every owned file again and refuse when any differs from the staged bytes; return the pages' facts."""
     stored = dict(
         source.execute(
             "SELECT path, sha256 FROM store_pages UNION ALL SELECT path, sha256 FROM store_binaries"
         )
     )
+    stored.update((rel, fact.sha256) for rel, fact in staged.projected_pages.items())
+    stored.update((rel, fact.sha256) for rel, (fact, _) in staged.relation_files.items())
     changed, seen, pages = [], set(), []
     for owned, fact, _ in snapshot(root):
         seen.add(owned.rel)

@@ -46,18 +46,23 @@ CORE_HEADROOM_WARNING_BYTES = 512
 #: `authoring` was raised from 20,900 to 23,000 for the three ownership routes (about 1,150
 #: bytes, 20,8xx to 21,960): the served contract carries the test and the deferral rule the
 #: ownership question reads, so that no copy of the wording lives in code.
+#: `routing` was raised from 12,500 to 12,600 for the `secrets` rule that tells an agent to keep
+#: identity, health and financial documents in full (12,551 bytes): it names what is kept beside
+#: what is not, so the exclusion never reads as a rule against identity numbers.
 SECTION_BYTE_CEILINGS = {
     "authoring": 23_000,
     "vocabulary": 11_900,
-    "records_planning": 5_900,
-    "routing": 12_500,
+    # Raised from 5,900 to 6,600 for the `grounding` block (about 640 bytes): the check-Records-
+    # before-recommending rules the compact profile serves (speak-plainly-to-agents).
+    "records_planning": 6_600,
+    "routing": 12_600,
     "adoption": 7_200,
     "envelope": 2_200,
     "epistemics": 5_400,
     "diagnostics_reading": 2_200,
 }
 
-#: `cloud` is the reduced surface an Exomem Cloud cell serves: the product surface
+#: `cloud` is the reduced surface an Evermatter Cloud cell serves: the product surface
 #: minus `CLOUD_SURFACE_EXCLUSIONS` plus the Cloud-only commands, so a rule naming an
 #: excluded command vanishes there.
 SURFACES = (None, "claude-code", "cloud")
@@ -150,6 +155,16 @@ CORE_RULES: dict[str, tuple[tuple[str, ...], Callable[[dict], bool]]] = {
         CARRYING,
         lambda core: "Route stated intent to Planning and observed outcome to Records"
         in core["engagement"]["contract"]["capture"],
+    ),
+    # A standing rule agreed in conversation reached only a harness-local file, and failed advice stayed
+    # stored (2026-11-22, 2026-11-09): one sentence makes each durable under the owner's capture setting.
+    "agreed-decisions-and-corrections-are-durable": (
+        CARRYING,
+        lambda core: prominence._CORRECTION_CAPTURE in core["engagement"]["contract"]["capture"]
+        and all(
+            part in prominence._CORRECTION_CAPTURE
+            for part in ("stored advice", "corrected claim", "decision", "standing rule", "proactive_capture")
+        ),
     ),
     # The next three each prevent a failure the blind acceptance run of 2026-11-07 showed. The same
     # sentences ride the activation `capture_policy` block, so bootstrap and the block cannot differ.
@@ -467,7 +482,9 @@ def test_the_session_profile_is_live_state_only(monkeypatch):
         assert live in session
     # 22,000 -> 22,200 on 2026-11-17: the vocabulary section lists the new document-forms registry
     # (147 B), which an agent reads to choose a Source's `document_form`.
-    assert len(_text(session)) < 22_200
+    # 22,200 -> 22,300 on 2026-11-27: it also lists the `sensitivity-classes` registry (22,243 B),
+    # which an agent reads to name a capture's classes.
+    assert len(_text(session)) < 22_300
 
 
 def test_the_bootstrap_names_the_store_it_reaches(monkeypatch):
@@ -480,8 +497,8 @@ def test_the_bootstrap_names_the_store_it_reaches(monkeypatch):
         return session["store"], commands.op_bootstrap(_root(), section="all")["store"]
 
     monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
-    personal = {"kind": "personal", "name": "personal Exomem"}
+    personal = {"kind": "personal", "name": "personal Evermatter"}
     assert served() == (personal, personal)
     monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    cloud = {"kind": "cloud", "name": "Exomem Cloud"}
+    cloud = {"kind": "cloud", "name": "Evermatter Cloud"}
     assert served() == (cloud, cloud)

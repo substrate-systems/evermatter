@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -31,7 +32,8 @@ from test_vault_store_bypass_writers import (
     unimported_note,
 )
 from test_vault_store_migration import vault  # noqa: F401
-from test_vault_store_write_path import planned, revision, store_rows, tree
+from test_vault_store_rederive import PROFILES, settle_to_the_end
+from test_vault_store_write_path import commits_since, planned, revision, store_rows, tree
 
 from exomem import delete_directory, delete_file, move_file, recover_from_trash, semantic_contract
 from exomem import vault as vault_module
@@ -46,10 +48,14 @@ from exomem.governance.principal import (
 from exomem.vault_store import (
     availability,
     batch,
+    derivation,
+    held,
     importer,
+    mode,
     projection,
     projector,
     read,
+    rederive,
     verify,
     write,
 )
@@ -75,6 +81,9 @@ def race_after_check(monkeypatch, writer, change):
         if not raced:
             raced.append(1)
             write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "race", **change))
+            # A competing writer's rows are derived before any later write checks the store: the store
+            # thread drains first. This one commits inside the batch's own hold, so it drains here.
+            derivation.drain(writer.root, writer)
 
     monkeypatch.setattr(batch, "_check_held", check_then_race)
 
@@ -139,7 +148,7 @@ def test_a_move_of_a_page_that_a_competing_commit_changed_refuses_and_commits_no
         move_file.move_file(served, old_path=GAMMA, new_path=MOVED)
 
     assert refused.value.code == "SOURCE_CHANGED"
-    assert revision(served) == start + 1, "only the competing commit may have committed"
+    assert commits_since(served, start) == 1, "only the competing commit may have committed"
     assert read.owned_bytes(served, GAMMA) == b"# Gamma, raced\n"
     assert not read.page_exists(served, MOVED)
     assert tree(served) == before
@@ -161,7 +170,7 @@ def test_a_move_of_a_page_that_gains_a_link_after_the_scan_refuses_and_commits_n
     assert refused.value.code == "SOURCE_CHANGED"
     assert "a page now links to it" in refused.value.reason
     assert EPSILON not in refused.value.reason
-    assert revision(served) == start + 1, "only the competing commit may have committed"
+    assert commits_since(served, start) == 1, "only the competing commit may have committed"
     assert read.owned_bytes(served, GAMMA) == GAMMA_TEXT.encode()
     assert not read.page_exists(served, MOVED)
 
@@ -178,7 +187,7 @@ def test_a_move_onto_a_page_that_a_competing_commit_created_refuses_and_keeps_bo
         move_file.move_file(served, old_path=GAMMA, new_path=MOVED)
 
     assert refused.value.code == "DEST_EXISTS"
-    assert revision(served) == start + 1, "only the competing commit may have committed"
+    assert commits_since(served, start) == 1, "only the competing commit may have committed"
     assert read.owned_bytes(served, MOVED) == b"# Taken\n"
     assert read.owned_bytes(served, GAMMA) == GAMMA_TEXT.encode()
 
@@ -446,7 +455,7 @@ def test_a_recovery_of_a_trashed_page_that_a_competing_commit_changed_refuses_an
         recover_from_trash.recover_from_trash(served, trash_path=trashed.trash_path)
 
     assert refused.value.code == "PATH_GUARD_CHANGED"
-    assert revision(served) == start + 1, "only the competing commit may have committed"
+    assert commits_since(served, start) == 1, "only the competing commit may have committed"
     assert read.owned_bytes(served, trashed.trash_path) == b"# Gamma, raced\n"
     assert not read.page_exists(served, GAMMA)
     assert store_rows(
@@ -469,11 +478,11 @@ def test_a_recovery_onto_a_page_that_now_exists_refuses_and_keeps_both(served):
     assert read.page_exists(served, trashed.trash_path)
 
 
-def test_a_recovery_to_a_path_the_store_does_not_own_refuses_in_validation_and_commits_nothing(
+def test_a_recovery_to_a_path_the_store_does_not_own_refuses_in_validation_and_a_held_path_works(
     served,
 ):
     """A recovery that validates a destination outside the store, so a caller plans on a recovery
-    that its commit then refuses."""
+    that its commit then refuses, or a refusal whose named action does not recover the page."""
     store_gamma(served)
     trashed = delete_file.delete_file(served, path=GAMMA, confirm=True)
     start = revision(served)
@@ -486,11 +495,15 @@ def test_a_recovery_to_a_path_the_store_does_not_own_refuses_in_validation_and_c
                 restore_path="Inbox/Gamma.md",
                 validate_only=validate_only,
             )
-        assert refused.value.code == availability.WRITER_UNROUTED, validate_only
+        assert refused.value.code == availability.PATH_UNOWNED, validate_only
+        assert "Inbox/Gamma.md" in refused.value.message
 
     assert revision(served) == start
     assert read.page_exists(served, trashed.trash_path)
     assert not (served / "Inbox/Gamma.md").exists()
+    # The action the refusal names: a destination that the store holds.
+    recover_from_trash.recover_from_trash(served, trash_path=trashed.trash_path, restore_path=GAMMA)
+    assert read.owned_bytes(served, GAMMA) == GAMMA_TEXT.encode()
 
 
 HARBOUR = "Knowledge Base/Projects/Harbour"
@@ -674,7 +687,7 @@ def test_a_folder_trash_where_a_page_changed_after_the_check_refuses_and_commits
         delete_directory.delete_directory(served, path=HARBOUR, confirm=True, recursive=True)
 
     assert refused.value.code == "PATH_GUARD_CHANGED"
-    assert revision(served) == start + 1, "only the competing commit may have committed"
+    assert commits_since(served, start) == 1, "only the competing commit may have committed"
     with read.snapshot(served) as view:
         assert view.held_pages(pages) == frozenset(pages)
     assert tree(served) == before, "the refused commit must roll back the sidecar it published"
@@ -693,23 +706,378 @@ def test_a_folder_above_the_trash_cap_refuses_and_commits_nothing(served, monkey
     assert revision(served) == start
 
 
-def test_a_folder_with_an_unimported_note_refuses_by_name_and_keeps_it(served):
-    """A folder trash that moves the pages and leaves behind a note that nothing has imported,
-    while it reports the folder trashed."""
-    store_folder(served, 2)
-    draft = served / HARBOUR / "Draft.md"
-    draft.parent.mkdir(parents=True)
-    draft.write_text("# Draft\n\nNot imported yet.\n", encoding="utf-8")
-    before = tree(served)
+OVERLAY_BYTES = b"profiles: {}\n"
+
+
+def test_an_overlay_file_trashed_and_recovered_re_derives_the_registry_each_way(served, writer):
+    """A trash of a schema overlay file that the store refuses as a change of kind, or one that
+    leaves the derived rows on the old registry: the overlay is a page and its trash entry a
+    binary, so the trash deletes one and creates the other, and a recovery does the reverse."""
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED, "profiles", puts=(write.PagePut(PROFILES, OVERLAY_BYTES),)
+        ),
+    )
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    projecting.run_pass()
+    settle_to_the_end(served, writer)
+    assert mode.status(served)["registry"] == rederive.CURRENT
+
+    trashed = delete_file.delete_file(served, path=PROFILES, confirm=True)
+
+    assert not read.page_exists(served, PROFILES)
+    assert mode.status(served)["registry"] == rederive.REBUILDING
+    projecting.run_pass()
+    assert not (served / PROFILES).exists()
+    assert (served / trashed.trash_path).read_bytes() == OVERLAY_BYTES
+    with read.snapshot(served) as view:
+        assert view.binary(trashed.trash_path) is not None
+    settle_to_the_end(served, writer)
+    assert mode.status(served)["registry"] == rederive.CURRENT
+
+    recover_from_trash.recover_from_trash(served, trash_path=trashed.trash_path)
+
+    assert read.owned_bytes(served, PROFILES) == OVERLAY_BYTES
+    assert mode.status(served)["registry"] == rederive.REBUILDING
+    projecting.run_pass()
+    assert (served / PROFILES).read_bytes() == OVERLAY_BYTES
+    assert not (served / trashed.trash_path).exists()
+    with read.snapshot(served) as view:
+        assert view.binary(trashed.trash_path) is None
+    settle_to_the_end(served, writer)
+    assert mode.status(served)["registry"] == rederive.CURRENT
+
+
+def test_a_schema_overlay_file_that_is_not_text_comes_back_from_the_trash_byte_for_byte(served, writer):
+    """A trash of an overlay file that holds image bytes whose recovery then refuses, so the file
+    is gone for good, or restores bytes that differ from the ones trashed."""
+    logo = "Knowledge Base/_Schema/assets/logo.png"
+    image = b"\x89PNG\r\n\x1a\n\x00\xff\xfe not utf-8"
+    write.commit(
+        writer,
+        write.StoreChange(write.Origin.GOVERNED, "logo", puts=(write.PagePut(logo, image),)),
+    )
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    projecting.run_pass()
+
+    trashed = delete_file.delete_file(served, path=logo, confirm=True)
+    projecting.run_pass()
+    assert (served / trashed.trash_path).read_bytes() == image
+
+    recover_from_trash.recover_from_trash(served, trash_path=trashed.trash_path)
+    projecting.run_pass()
+
+    assert read.owned_bytes(served, logo) == image
+    assert (served / logo).read_bytes() == image
+    assert not (served / trashed.trash_path).exists()
+
+
+@pytest.mark.parametrize(
+    "reserved",
+    ["Knowledge Base/_compiled/history.json", "Knowledge Base/_sources/custody/item.json"],
+)
+def test_a_trash_of_a_reserved_file_that_is_not_markdown_refuses_as_file_mode_does(
+    served, writer, reserved
+):
+    """A trash of a subsystem's file that the store holds as a page, which the overlay's page-to-binary
+    form carries to the trash although file mode refuses it as reserved."""
+    write.commit(
+        writer,
+        write.StoreChange(write.Origin.GOVERNED, "reserved", puts=(write.PagePut(reserved, b"{}\n"),)),
+    )
+    before, start = tree(served), revision(served)
+
+    with pytest.raises(delete_file.DeleteFileError) as refused:
+        delete_file.delete_file(served, path=reserved, confirm=True)
+
+    assert refused.value.code == "RESERVED_PATH"
+    assert revision(served) == start and tree(served) == before
+    assert read.owned_bytes(served, reserved) == b"{}\n"
+
+
+def adopting(root, writer):
+    """The importer's sweep, which adopts a file that a person put in the store's folders."""
+    return importer.Importer(root, run=lambda work: work(writer))
+
+
+def test_a_move_out_of_the_store_refuses_and_a_copy_then_a_trash_puts_the_file_outside(served, writer):
+    """A move of a stored page to a path outside the Knowledge Base that reports the page moved while
+    nothing created its file, or advice that leaves the page stored and the sweep holding a delete."""
+    store_gamma(served)
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    projecting.run_pass()
+    before, start = tree(served), revision(served)
+
+    with pytest.raises(OpError) as refused:
+        move_file.move_file(served, old_path=GAMMA, new_path="Inbox/Gamma.md")
+
+    assert refused.value.code == availability.PATH_UNOWNED
+    assert GAMMA in refused.value.message and "Inbox/Gamma.md" in refused.value.message
+    assert revision(served) == start and tree(served) == before
+    # The action the refusal names: copy the file, then trash the stored page.
+    (served / "Inbox").mkdir()
+    shutil.copy2(served / GAMMA, served / "Inbox/Gamma.md")
+    delete_file.delete_file(served, path=GAMMA, confirm=True)
+    projecting.run_pass()
+    swept = adopting(served, writer).sweep()
+    assert (swept.imported, swept.moved, swept.removed, swept.held) == ([], {}, [], [])
+    assert not read.page_exists(served, GAMMA)
+    assert (served / "Inbox/Gamma.md").read_bytes() == GAMMA_TEXT.encode()
+
+
+def test_a_move_into_the_store_refuses_and_a_file_move_on_disk_is_adopted_by_the_sweep(served, writer):
+    """A move of a file from outside the Knowledge Base into it that the store has no record of, or
+    advice to move the file that the sweep does not then adopt."""
+    outside = served / "Inbox/Loose.md"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_text("# Loose\n", encoding="utf-8")
+    inside = "Knowledge Base/Notes/Loose.md"
+    before, start = tree(served), revision(served)
+
+    with pytest.raises(OpError) as refused:
+        move_file.move_file(served, old_path="Inbox/Loose.md", new_path=inside)
+
+    assert refused.value.code == availability.PATH_UNOWNED
+    assert "Inbox/Loose.md" in refused.value.message
+    assert revision(served) == start and tree(served) == before
+    # The action the refusal names: move the file yourself; the sweep adopts it.
+    (served / inside).parent.mkdir(parents=True, exist_ok=True)
+    os.replace(outside, served / inside)
+    adopting(served, writer).sweep()
+    assert read.owned_bytes(served, inside) == b"# Loose\n"
+
+
+def test_a_trash_of_a_file_outside_the_store_refuses_and_works_once_the_sweep_has_adopted_it(
+    served, writer
+):
+    """A trash of a file that the store does not own that moves it to a trash entry with no record
+    of what it was, or advice that does not make the file trashable."""
+    outside = served / "Inbox/Loose.md"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_text("# Loose\n", encoding="utf-8")
+    inside = "Knowledge Base/Notes/Loose.md"
+    before, start = tree(served), revision(served)
+
+    with pytest.raises(OpError) as refused:
+        delete_file.delete_file(served, path="Inbox/Loose.md", confirm=True)
+
+    assert refused.value.code == availability.PATH_UNOWNED
+    assert "Inbox/Loose.md" in refused.value.message
+    assert revision(served) == start and tree(served) == before
+    # The action the refusal names: put the file where the store holds it, then trash it.
+    (served / inside).parent.mkdir(parents=True, exist_ok=True)
+    os.replace(outside, served / inside)
+    adopting(served, writer).sweep()
+    trashed = delete_file.delete_file(served, path=inside, confirm=True)
+    assert not read.page_exists(served, inside)
+    assert read.owned_bytes(served, trashed.trash_path) == b"# Loose\n"
+
+
+def test_a_move_into_a_reserved_folder_refuses_as_reserved_before_the_store_judges_who_holds_it(served):
+    """A move into a subsystem's folder inside the Knowledge Base that the store reports as a path
+    it does not hold, when file mode refuses it as reserved and names no way to place it there."""
+    store_gamma(served)
+    before, start = tree(served), revision(served)
+
+    with pytest.raises(move_file.MoveFileError) as refused:
+        move_file.move_file(served, old_path=GAMMA, new_path="Knowledge Base/_governance/Gamma.md")
+
+    assert refused.value.code == "RESERVED_PATH"
+    assert revision(served) == start and tree(served) == before
+
+
+@pytest.mark.parametrize(
+    "restore",
+    ["Knowledge Base/Notes/profiles.yaml", "Knowledge Base/_Schema/traversal-profiles-renamed.yaml"],
+    ids=["to a binary path", "inside the overlay folder"],
+)
+def test_a_move_of_a_schema_overlay_file_refuses_and_a_trash_then_a_recovery_carries_it(
+    served, writer, restore
+):
+    """A move of a schema overlay file that reports the file moved while the store keeps the page at
+    the old path, or advice that does not carry the file's bytes to the new path."""
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED, "profiles", puts=(write.PagePut(PROFILES, OVERLAY_BYTES),)
+        ),
+    )
     start = revision(served)
 
     with pytest.raises(OpError) as refused:
-        delete_directory.delete_directory(served, path=HARBOUR, confirm=True, recursive=True)
-    assert refused.value.code == availability.WRITER_UNROUTED
-    assert "delete_directory" in refused.value.message
+        move_file.move_file(served, old_path=PROFILES, new_path=restore)
 
+    assert refused.value.code == availability.KIND_CHANGE
+    assert PROFILES in refused.value.message
     assert revision(served) == start
-    assert tree(served) == before
+    assert read.owned_bytes(served, PROFILES) == OVERLAY_BYTES
+    # The action the refusal names: trash the file, then recover the entry to the new path.
+    trashed = delete_file.delete_file(served, path=PROFILES, confirm=True)
+    recover_from_trash.recover_from_trash(served, trash_path=trashed.trash_path, restore_path=restore)
+    projector.Projector(served, run=lambda work: work(writer)).run_pass()
+    assert not read.page_exists(served, PROFILES)
+    assert (served / restore).read_bytes() == OVERLAY_BYTES
+
+
+def test_a_move_of_a_markdown_page_to_a_name_the_store_holds_as_a_binary_refuses_and_a_markdown_name_works(
+    served,
+):
+    """A move of a page to a file name that would leave its bytes on disk while the store keeps no
+    page there, or advice that names a destination the move still refuses."""
+    store_gamma(served)
+    plain = "Knowledge Base/Notes/Gamma.txt"
+
+    with pytest.raises(OpError) as refused:
+        move_file.move_file(served, old_path=GAMMA, new_path=plain)
+
+    assert refused.value.code == availability.KIND_CHANGE
+    assert GAMMA in refused.value.message and plain in refused.value.message
+    # The action the refusal names: a Markdown name.
+    move_file.move_file(served, old_path=GAMMA, new_path="Knowledge Base/Notes/Gamma Text.md")
+    assert read.page_exists(served, "Knowledge Base/Notes/Gamma Text.md")
+
+
+def test_a_folder_trash_of_a_reserved_folder_refuses_as_file_mode_does(served, writer):
+    """A folder trash that moves a subsystem's pages to the trash because every one of them is
+    Markdown, where file mode refuses the folder as reserved."""
+    page = "Knowledge Base/_compiled/Summary.md"
+    write.commit(
+        writer, write.StoreChange(write.Origin.GOVERNED, "reserved", puts=(write.PagePut(page, b"# S\n"),))
+    )
+    before, start = tree(served), revision(served)
+
+    with pytest.raises(delete_directory.DeleteDirectoryError) as refused:
+        delete_directory.delete_directory(
+            served, path="Knowledge Base/_compiled", confirm=True, recursive=True
+        )
+
+    assert refused.value.code == "RESERVED_PATH"
+    assert revision(served) == start and tree(served) == before
+    assert read.page_exists(served, page)
+
+
+def test_a_folder_trash_that_holds_an_overlay_file_refuses_before_its_commit_and_works_after_the_file_goes(
+    served, writer
+):
+    """A folder trash that passes its preflight with a schema overlay file below it and refuses at the
+    commit with no action, or a named action that leaves the folder still refused."""
+    folder = "Knowledge Base/_Schema/extras"
+    overlay, note = f"{folder}/extra.yaml", f"{folder}/Extra.md"
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED,
+            "extras",
+            puts=(write.PagePut(overlay, OVERLAY_BYTES), write.PagePut(note, b"# Extra\n")),
+        ),
+    )
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    projecting.run_pass()
+    before, start = tree(served), revision(served)
+
+    with pytest.raises(OpError) as refused:
+        delete_directory.delete_directory(served, path=folder, confirm=True, recursive=True)
+
+    assert refused.value.code == availability.KIND_CHANGE
+    assert overlay in refused.value.message
+    assert revision(served) == start and tree(served) == before
+    delete_file.delete_file(served, path=overlay, confirm=True)  # the action the refusal names
+    projecting.run_pass()
+    delete_directory.delete_directory(served, path=folder, confirm=True, recursive=True)
+    assert not read.page_exists(served, note)
+
+
+def a_file_below_the_folder(root, name="Draft.md"):
+    """A Markdown file on disk below the folder that the store holds no page for."""
+    draft = root / HARBOUR / name
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("# Draft\n\nNot imported yet.\n", encoding="utf-8")
+    return f"{HARBOUR}/{name}"
+
+
+def refused_folder_trash(root):
+    """The refusal of a folder trash, with the vault shown unchanged by it."""
+    before, start = tree(root), revision(root)
+    with pytest.raises(OpError) as refused:
+        delete_directory.delete_directory(root, path=HARBOUR, confirm=True, recursive=True)
+    assert revision(root) == start and tree(root) == before
+    return refused.value
+
+
+def test_a_folder_trash_names_an_unimported_note_and_goes_through_after_the_import_sweep(served, writer):
+    """A folder trash that moves the pages and leaves behind a note that nothing has imported,
+    while it reports the folder trashed, or a refusal whose named action does not clear it."""
+    store_folder(served, 2)
+    projector.Projector(served, run=lambda work: work(writer)).run_pass()
+    draft = a_file_below_the_folder(served)
+
+    refused = refused_folder_trash(served)
+
+    assert refused.code == availability.FOLDER_UNSETTLED
+    assert draft in refused.message
+    adopting(served, writer).sweep()  # the action the refusal names
+    trashed = delete_directory.delete_directory(served, path=HARBOUR, confirm=True, recursive=True)
+    assert not read.page_exists(served, draft)
+    assert read.page_exists(served, f"{trashed.trash_path}/Draft.md")
+
+
+def test_a_folder_trash_names_a_held_file_and_goes_through_once_the_owner_resolves_it(served, writer):
+    """A refusal that tells the owner to wait for an import sweep for a file that waits on the
+    owner's decision: the sweep never clears a held item, a resolution does."""
+    pages = store_folder(served, 2)
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    projecting.run_pass()
+    (served / pages[0]).write_text("# Edited by hand\n", encoding="utf-8")
+    write.commit(
+        writer, write.StoreChange(write.Origin.GOVERNED, "test", deletes=(write.PageDelete(pages[0]),))
+    )
+    assert projecting.run_pass().held == 1
+
+    refused = refused_folder_trash(served)
+
+    assert refused.code == availability.FOLDER_UNSETTLED
+    assert pages[0] in refused.message
+    adopting(served, writer).sweep()
+    assert pages[0] in refused_folder_trash(served).message, "a sweep must not clear a held item"
+    (item,) = held.list_held(served)
+    held.resolve_held(  # the action the refusal names
+        served, pages[0], held.KEEP_STORE, why="the owner's decision", seen=item.item_version, writer=writer
+    )
+    projecting.run_pass()
+    delete_directory.delete_directory(served, path=HARBOUR, confirm=True, recursive=True)
+    assert not read.page_exists(served, pages[1])
+
+
+def test_a_folder_trash_names_a_page_file_that_the_projector_has_not_yet_deleted(served, writer):
+    """A refusal that calls a stored page's old file an unimported note, when the projector's queued
+    delete will remove it and the importer must not adopt it."""
+    pages = store_folder(served, 2)
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    projecting.run_pass()
+    write.commit(
+        writer, write.StoreChange(write.Origin.GOVERNED, "test", deletes=(write.PageDelete(pages[0]),))
+    )
+
+    refused = refused_folder_trash(served)
+
+    assert refused.code == availability.FOLDER_UNSETTLED
+    assert pages[0] in refused.message
+    projecting.run_pass()  # the action the refusal names
+    delete_directory.delete_directory(served, path=HARBOUR, confirm=True, recursive=True)
+    assert not read.page_exists(served, pages[1])
+
+
+def test_a_restricted_caller_is_told_of_no_file_name_when_a_folder_trash_leaves_one_behind(served):
+    """A refusal that names an unimported file to a caller who may not read it."""
+    store_folder(served, 2)
+    a_file_below_the_folder(served)
+
+    with request_scope(most_restrictive_principal(surface="rest")):
+        refused = refused_folder_trash(served)
+
+    assert refused.code == availability.FOLDER_UNSETTLED
+    assert "Draft" not in refused.message and "Draft" not in refused.remediation
 
 
 def test_the_rows_of_a_folder_trash_equal_a_cold_derivation_from_the_files(served, tmp_path):

@@ -15,7 +15,7 @@ import record_fixtures
 from fastmcp import Client
 from lifecycle_fixtures import PLANNING_PATH, planning_manifest
 
-from exomem import call_ledger, writer_lease
+from exomem import call_ledger, markdown_regions, writer_lease
 from exomem import server as server_module
 
 LISTED = {
@@ -23,6 +23,7 @@ LISTED = {
     "edit_note", "supersede_note", "save_source", "save_evidence", "save_episode", "upload_files",
     "download_files", "cancel_uploads", "query_records", "add_record", "edit_record", "query_plan_items", "add_plan_item",
     "edit_plan_item", "list_review_items", "decide_review_item", "inspect_memory", "manage_memory",
+    "memory_settings",
 }
 
 
@@ -65,6 +66,41 @@ def test_a_local_server_lists_exactly_the_agent_tools(build) -> None:
 
     assert set(names) == LISTED
     assert len(names) == len(LISTED)
+
+
+def test_an_agent_restricts_a_search_to_images(build, vault) -> None:
+    from exomem import preserve
+
+    preserve.preserve_bytes(
+        vault, scope="Whiteboard", category="photos", filename="retry-board.jpg",
+        data=b"\xff\xd8\xff\x01", text="retry with a fixed interval, sketched on the whiteboard",
+    )
+
+    async def scenario(client):
+        everything = await _call(client, "search_memory", {"query": "retry fixed interval"})
+        images = await _call(client, "search_memory", {"query": "retry fixed interval", "file_types": ["image"]})
+        return everything, images
+
+    everything, images = _session(build(), scenario)
+
+    assert any(not hit.get("media_type") for hit in everything["hits"]), everything  # notes match too
+    assert images["hits"] and all(hit.get("media_type") == "image" for hit in images["hits"]), images
+
+
+def test_a_host_on_a_cached_tool_surface_can_still_restrict_a_search_through_options(build, vault) -> None:
+    from exomem import preserve
+
+    preserve.preserve_bytes(
+        vault, scope="Whiteboard", category="photos", filename="retry-board.jpg",
+        data=b"\xff\xd8\xff\x01", text="retry with a fixed interval, sketched on the whiteboard",
+    )
+
+    async def scenario(client):
+        return await _call(client, "search_memory", {"query": "retry fixed interval", "options": {"file_types": ["image"]}})
+
+    images = _session(build(), scenario)
+
+    assert images.get("hits") and all(hit.get("media_type") == "image" for hit in images["hits"]), images
 
 
 def test_an_old_tool_name_is_refused_and_the_reply_lists_the_new_ones(build) -> None:
@@ -147,6 +183,142 @@ def test_an_agent_adds_an_observation_then_edits_it_by_unit_id(build, vault) -> 
     assert "Fixed intervals line retrying clients up #reliability" not in text and "Original wording" in text
 
 
+def test_a_dated_observation_with_no_kind_is_kept_as_a_record(build, vault) -> None:
+    async def scenario(client):
+        await _new_note(client, "Jitter policy")
+        added = await _call(client, "add_observation", {
+            "note": "Jitter policy", "category": "operating_constraint", "text": "Retries stay under five",
+            "as_of": "2026-11-25", "until": "2027-01-31",
+        })
+        units = await _call(client, "read_page", {"page": "Jitter policy", "part": "units"})
+        return added, units
+
+    added, units = _session(build(), scenario)
+
+    assert "error" not in added, added
+    assert "Saved with its dates." in added["user_summary"], added
+    stored = next(unit for unit in units["units"] if unit["id"] == added["unit_id"])
+    assert (stored["category"], stored["as_of"]) == ("operating_constraint", "2026-11-25"), units
+    text = _vault_text(vault, "Jitter policy")
+    # A record is the neutral kind: it carries no assertion trait, so it takes no inference mode.
+    assert text.index("\n## Observations\n") < text.index("\n### Record\n")
+    assert "- as_of: 2026-11-25" in text
+    assert "- until: 2027-01-31" in text and "Retries stay under five" in text
+
+
+def test_dated_observation_reply_reports_end_placement(build, vault) -> None:
+    async def scenario(client):
+        await _new_note(client, "Jitter policy")
+        added = await _call(client, "add_observation", {
+            "note": "Jitter policy", "category": "finding", "as_of": "2026-11-25",
+            "text": "Retries stay under five.",
+        })
+        assert "error" not in added, added
+        return await _call(client, "edit_note", {
+            "note": "Jitter policy", "why": "Include the rollout", "action": "edit_observation",
+            "observation": added["unit_id"], "category": "finding",
+            "text": "Retries stay under five.\n\n### Rollout details\n\nRead the run log.",
+        })
+
+    edited = _session(build(), scenario)
+
+    assert "The observation is at the end of the note." in edited["user_summary"], edited
+    text = _vault_text(vault, "Jitter policy")
+    assert text.endswith("### Rollout details\n\nRead the run log.\n"), edited
+
+
+def test_a_dated_observation_with_a_verdict_and_no_kind_is_refused_without_offering_to_drop_the_date(
+    build, vault
+) -> None:
+    async def scenario(client):
+        await _new_note(client, "Jitter policy")
+        return await _call(client, "add_observation", {
+            "note": "Jitter policy", "category": "operating_constraint", "text": "Retries stay under five",
+            "as_of": "2026-11-25", "verdict": "confirmed",
+        })
+
+    refused = _session(build(), scenario)
+
+    error = refused.get("error", {})
+    assert error.get("code") == "COMPACT_METADATA_REQUIRES_RICH_KIND", refused
+    message = error["message"]
+    # Two exits, and neither loses the date: pass a kind that takes the fields, or drop the verdict.
+    assert "pass a rich kind to keep verdict, as_of" in message, refused
+    assert "omit verdict to save as_of in a dated block" in message, refused
+    assert "omit verdict, as_of" not in message and "omit as_of" not in message, refused
+    assert "Retries stay under five" not in _vault_text(vault, "Jitter policy")
+
+
+def test_dating_a_compact_observation_keeps_it_in_observations(
+    build, vault
+) -> None:
+    async def scenario(client):
+        await _new_note(client, "Jitter policy")
+        added = await _call(client, "add_observation", {
+            "note": "Jitter policy", "category": "finding", "text": "First wording", "tags": ["reliability"],
+        })
+        edited = await _call(client, "edit_note", {
+            "note": "Jitter policy", "why": "Date it", "action": "edit_observation",
+            "observation": added.get("unit_id"), "category": "finding", "text": "First wording",
+            "as_of": "2026-11-25",
+        })
+        units = await _call(client, "read_page", {"page": "Jitter policy", "part": "units"})
+        return added, edited, units
+
+    added, edited, units = _session(build(), scenario)
+
+    assert "error" not in edited, edited
+    assert "Saved with its date." in edited["user_summary"], edited
+    # The unit keeps its anchor, and its id changes with the new version, as it does on every edit.
+    assert edited["unit_id"].split(".")[0] == added["unit_id"].split(".")[0], (added, edited)
+    assert edited["unit_id"] != added["unit_id"], (added, edited)
+    dated = [unit for unit in units["units"] if unit["as_of"] == "2026-11-25"]
+    assert [unit["id"] for unit in dated] == [edited["unit_id"]], units
+    text = _vault_text(vault, "Jitter policy")
+    assert text.count("First wording") == 1 and "- [finding] First wording" not in text, text
+    assert text.index("\n## Observations\n") < text.index("Original wording") < text.index("\n### Record\n"), text
+    record = text.split("\n### Record\n", 1)[1]
+    blocks = markdown_regions.obsidian_blocks(record)
+    [marker] = blocks.names
+    assert f"- id: {marker.name}\n" in record
+    assert blocks.without_names(record).endswith("- as_of: 2026-11-25\n\nFirst wording"), text
+
+
+def test_an_unlinked_reason_on_a_page_that_takes_no_link_review_is_ignored_and_the_reply_says_so(build, vault) -> None:
+    entity = vault / "Knowledge Base" / "Entities" / "Harbour Co-op.md"
+    entity.parent.mkdir(parents=True, exist_ok=True)
+    entity.write_text(
+        "---\ntitle: Harbour Co-op\ntype: entity\nentity_type: organisation\nstatus: active\n"
+        "exomem_id: 00000000-0000-4000-8000-000000000092\nupdated: 2026-07-15\n---\n\n"
+        "# Harbour Co-op\n\n## Suppliers\n- Sells seeds.\n",
+        encoding="utf-8",
+    )
+
+    async def scenario(client):
+        added = await _call(client, "add_observation", {
+            "note": "Harbour Co-op", "category": "finding", "text": "Opens at nine",
+            "unlinked_reason": "No other page relates to this fact.",
+        })
+        edit = {
+            "note": "Harbour Co-op", "why": "More detail", "action": "replace_text",
+            "old_text": "Sells seeds.", "new_text": "Sells seeds and bulbs.",
+            "unlinked_reason": "No other page relates to this fact.",
+        }
+        previewed = await _call(client, "edit_note", {**edit, "preview": True})
+        edited = await _call(client, "edit_note", edit)
+        return added, previewed, edited
+
+    added, previewed, edited = _session(build(), scenario)
+
+    sentence = "No link review applies to this page, so the unlinked reason was not recorded."
+    assert "error" not in added and sentence in str(added), added
+    assert "error" not in edited and sentence in str(edited), edited
+    # The preview names the one field this tool takes, not the grouped fields it fills in.
+    assert "'relation_review_fields': {'ignored': ['unlinked_reason']}" in str(previewed), previewed
+    text = entity.read_text(encoding="utf-8")
+    assert "Opens at nine" in text and "Sells seeds and bulbs." in text
+
+
 def test_a_stale_unit_id_is_refused_and_leaves_the_page_unchanged(build, vault) -> None:
     async def scenario(client):
         await _new_note(client, "Jitter policy")
@@ -190,9 +362,12 @@ async def _acorn_candidate(client):
 
 
 def test_an_agent_accepts_a_suggested_relation_by_review_item_id(build, vault) -> None:
+    from exomem import epistemic_graph
+
     acorn = _seed_relation_candidate(vault)
 
     async def scenario(client):
+        assert epistemic_graph.EpistemicGraphIndex(vault).validate_startup_snapshot() is True
         item = await _acorn_candidate(client)
         decided = await _call(client, "decide_review_item", {
             "review_item": item["id"], "decision": "accept", "why": "The body already depends on it"})
@@ -218,6 +393,7 @@ def test_an_agent_holds_two_contradicting_pages_as_competing_alternatives(build,
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
 
     async def scenario(client):
+        assert epistemic_graph.EpistemicGraphIndex(vault).validate_startup_snapshot() is True
         pair = (await _call(client, "list_review_items", {"queue": "contradiction"}))["items"][0]
         decided = await _call(client, "decide_review_item", {
             "review_item": pair["id"], "decision": "competing", "why": "Both hold in different deployments"})
@@ -230,9 +406,12 @@ def test_an_agent_holds_two_contradicting_pages_as_competing_alternatives(build,
 
 
 def test_a_review_item_id_read_before_the_page_changed_is_refused(build, vault) -> None:
+    from exomem import epistemic_graph
+
     acorn = _seed_relation_candidate(vault)
 
     async def scenario(client):
+        assert epistemic_graph.EpistemicGraphIndex(vault).validate_startup_snapshot() is True
         item = await _acorn_candidate(client)
         acorn.write_text(acorn.read_text(encoding="utf-8") + "\nAn edit made after the list was read.\n",
                          encoding="utf-8")
@@ -245,6 +424,42 @@ def test_a_review_item_id_read_before_the_page_changed_is_refused(build, vault) 
     assert item is not None
     assert decided.get("error", {}).get("code") == "REVIEW_ITEM_CHANGED", decided
     assert "## Relations" not in acorn.read_text(encoding="utf-8")
+
+
+def test_accept_by_id_retries_when_the_relation_graph_has_a_startup_fence(
+    build, vault, monkeypatch,
+) -> None:
+    from exomem import audit, epistemic_graph, review_state
+
+    acorn = _seed_relation_candidate(vault)
+    graph = epistemic_graph.EpistemicGraphIndex(vault)
+
+    async def scenario(client):
+        assert graph.validate_startup_snapshot() is True
+        item = await _acorn_candidate(client)
+        assert item is not None
+        arguments = {"review_item": item["id"], "decision": "accept", "why": "The pages are linked."}
+        before = acorn.read_bytes()
+        state = review_state.ReviewStateStore(vault)
+        prior_reviews = state.load()
+        epistemic_graph.require_startup_source_proof(vault)
+
+        def unexpected_audit(*args, **kwargs):
+            raise AssertionError("relation acceptance must not audit the vault")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(audit, "audit", unexpected_audit)
+            refused = await _call(client, "decide_review_item", arguments)
+        assert refused.get("error", {}).get("code") == "REVIEW_REFRESH_REQUIRED", refused
+        assert acorn.read_bytes() == before
+        assert state.load() == prior_reviews
+
+        assert graph.validate_startup_snapshot() is True
+        accepted = await _call(client, "decide_review_item", arguments)
+        assert "error" not in accepted, accepted
+
+    _session(build(), scenario)
+    assert "birch]]" in acorn.read_text(encoding="utf-8").partition("## Relations")[2]
 
 
 def _item_files(vault: Path, folder: str) -> str:
@@ -260,17 +475,22 @@ def test_an_agent_adds_queries_and_edits_a_record_by_its_id(build, vault) -> Non
             "manifest_text": record_fixtures.LEDGER_MANIFEST_TEXT, "why": "Track published entries", "scaffold": True}})
         added = await _call(client, "add_record", {
             "collection": "Publications ledger", "item": record_fixtures.ledger_item(), "why": "Log the first entry"})
-        rows = await _call(client, "query_records", {"collection": "Publications ledger", "columns": ["slug"]})
+        query = {"collection": "Publications ledger", "columns": ["slug"]}
+        rows = await _call(client, "query_records", query)
+        export = await _call(client, "query_records", {**query, "options": {"output_format": "json"}})
         row = rows["rows"][0]
         edit = {"collection": "Publications ledger", "record": row.get("id"), "why": "Corrected count"}
         edited = await _call(client, "edit_record", {**edit, "changes": {"word_count": 50}})
         stale = await _call(client, "edit_record", {**edit, "changes": {"word_count": 60}})
-        return created, added, row, edited, stale
+        return created, added, rows, export, edited, stale
 
-    created, added, row, edited, stale = _session(build(), scenario)
+    created, added, rows, export, edited, stale = _session(build(), scenario)
 
     assert "error" not in created and "error" not in added and "error" not in edited, (created, added, edited)
-    assert row["slug"] == "quarterly-note" and row["id"]
+    assert rows["rows"][0]["slug"] == "quarterly-note" and rows["rows"][0]["id"]
+    assert "rendered" not in rows, rows
+    assert {key: value for key, value in export.items() if key != "rendered"} == rows
+    assert "quarterly-note" in export["rendered"]
     assert stale.get("error", {}).get("code") == "STALE_ITEM", stale
     items = _item_files(vault, "Knowledge Base/Records/Publications")
     assert "word_count: 50" in items and "word_count: 60" not in items
@@ -316,7 +536,7 @@ def test_the_compact_instructions_name_only_listed_tools_and_each_tool_shows_an_
         compact = await _call(client, "read_instructions", {"profile": "compact"})
         topic = await _call(client, "read_instructions", {"topic": "edit_plan_item"})
         door = await _call(client, "read_instructions", {"topic": "inspect_memory"})
-        inspected = await _call(client, "inspect_memory", {"operation": "settings.inspect"})
+        inspected = await _call(client, "inspect_memory", {"operation": "review.dispositions"})
         return compact, topic, door, inspected
 
     compact, topic, door, inspected = _session(build(), scenario)
@@ -328,7 +548,7 @@ def test_the_compact_instructions_name_only_listed_tools_and_each_tool_shows_an_
 
 def test_a_call_to_the_wrong_door_or_an_unknown_operation_is_refused_with_where_to_go(build) -> None:
     async def scenario(client):
-        wrong_door = await _call(client, "manage_memory", {"operation": "settings.inspect"})
+        wrong_door = await _call(client, "manage_memory", {"operation": "review.dispositions"})
         misspelt = await _call(client, "manage_memory", {"operation": "records.creat", "arguments": {}})
         return wrong_door, misspelt
 
@@ -367,11 +587,11 @@ def test_a_note_without_an_observation_is_refused_with_the_syntax_to_add(build, 
     assert _vault_text(vault, "Plain prose") == ""
 
 
-def test_a_family_disposition_set_through_the_write_door_shows_in_the_read_door(build) -> None:
+def test_a_notice_change_through_memory_settings_shows_in_the_read_door(build) -> None:
     async def scenario(client):
-        quiet = await _call(client, "manage_memory", {"operation": "review.set_family", "arguments": {
-            "ref": "exomem://review/family/prediction_window", "action": "quiet",
-            "why": "too_frequent: fires more than it helps"}})
+        quiet = await _call(client, "memory_settings", {
+            "change": {"notices": {"prediction_window": "quiet"}},
+            "why": "too_frequent: fires more than it helps"})
         listed = await _call(client, "inspect_memory", {"operation": "review.dispositions"})
         return quiet, listed
 
@@ -401,6 +621,54 @@ def test_upload_files_returns_an_upload_step_and_writes_nothing(build, vault, mo
 
 def _evidence_bytes(vault: Path) -> dict[Path, bytes]:
     return {path: path.read_bytes() for path in (vault / "Knowledge Base" / "Evidence").rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("proof", ["startup", "outside"])
+def test_a_queued_evidence_write_reports_pending_graph_repair(build, vault, monkeypatch, proof):
+    from exomem import deferred_index, epistemic_graph, freshness, graph_sync
+    from exomem.server_runtime import LocalRuntimeActivation
+
+    outside = vault / "Knowledge Base/Notes/Insights/outside.md"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_text(
+        "---\ntype: insight\nstatus: active\n---\n# Outside\n\n## Claim\n\nAn existing claim.\n",
+        encoding="utf-8",
+    )
+    graph = epistemic_graph.EpistemicGraphIndex(vault)
+    graph.rebuild_all()
+    # Hold optional startup work while the real lifespan keeps the source fence.
+    monkeypatch.setattr(LocalRuntimeActivation, "release", lambda self: None)
+    payload = '{"measurement":17}\n'
+
+    async def scenario(client):
+        assert epistemic_graph.startup_source_proof_pending(vault)
+        if proof == "outside":
+            assert graph.validate_startup_snapshot() is True
+            outside.write_text(outside.read_text() + "\nAn unrecorded edit.\n", encoding="utf-8")
+            freshness.mark_external_pending(vault, paths=[outside])
+        return await _call(client, "save_evidence", {
+            "scope": "Test", "category": "samples", "name": "reading.ndjson",
+            "text": payload, "description": "A synthetic measurement export.",
+            "options": {"raw_protection": True}, "detail": "full",
+        })
+
+    reply = _session(build(), scenario)
+    diagnostics = reply["diagnostics"]
+    assert diagnostics["operational"]["status"] == "committed"
+    assert diagnostics["operational"]["mutated"] is True
+    assert (vault / reply["path"]).read_bytes() == payload.encode()
+    checkpoint = graph_sync.read_checkpoint(vault)
+    assert checkpoint is not None
+    assert diagnostics["graph_sync"] == "pending"
+    assert diagnostics["graph_sync_code"] == "GRAPH_SYNC_REPAIR_QUEUED"
+    assert diagnostics["graph_sync_checkpoint"] == checkpoint.checkpoint_sha256
+    assert any(
+        receipt.rel_path == diagnostics["sidecar_path"]
+        and receipt.graph_generation == checkpoint.generation
+        for receipt in deferred_index.snapshot_graph(vault)
+    )
+    assert graph_sync.acknowledged_generation(vault) < checkpoint.generation
+    assert not graph.available()
 
 
 def test_download_files_hands_off_two_originals_by_title_without_changing_the_vault(build, vault, monkeypatch) -> None:
@@ -508,6 +776,41 @@ def test_every_route_a_public_reply_carries_names_a_listed_tool_and_arguments_it
     assert not [reply for reply in replies if "error" in reply], replies
     # A route reply that carried no route would pass vacuously, so each spelling the surface re-writes must appear.
     assert {"edit_note", "decide_review_item", "create_note", "search_memory"} <= {route["tool"] for route in routes}
+
+
+def test_a_review_item_from_the_held_pass_spells_its_call_for_the_surface_that_lists_it(
+    build, vault, warm_managed_cell
+) -> None:
+    """The refresh worker holds the pass with no surface bound, so a held item named a tool that
+    the public surface does not list."""
+    from test_name_drift import _invent
+
+    from exomem import due_state, find, review_pass
+
+    _invent(vault)
+    find.clear_cache()
+    warm_managed_cell(vault)
+    due_state.reconcile(vault)
+    review_pass.start(vault)
+
+    async def scenario(client):
+        for _ in range(600):
+            reply = await _call(client, "list_review_items", {"categories": ["name_drift"]})
+            if "as_of" in reply:  # only a listing that read the held pass names its time
+                return reply
+            await asyncio.sleep(0.05)
+        raise AssertionError("no listing read the held pass")
+
+    try:
+        reply = _session(build(), scenario)
+    finally:
+        review_pass.stop()
+
+    (item,) = reply["items"]
+    (reason,) = item["reasons"]
+    for call in (reason["detail"], reason["meta"]["call"]):
+        assert "manage_memory" in call and "curation.relocate" in call, call
+        assert "maintain_memory" not in call, call
 
 
 def test_an_uncoded_fault_names_the_tool_the_agent_called_not_the_command_behind_it(build, monkeypatch) -> None:

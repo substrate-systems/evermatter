@@ -47,13 +47,13 @@ def _may_see(vault_root: Path) -> Callable[[str], bool]:
        alone cannot decide it, since a scope that reads frontmatter, such as a tag, leaves a
        path-only level at the minimum for every caller.
     3. With no stored page, the file the person left is judged the same way. This is a page that
-       Exomem deleted or moved while the person's edit stayed.
+       Evermatter deleted or moved while the person's edit stayed.
     4. With neither, the path alone decides. A binary has no Markdown to read, so it ends here.
     """
     from .governance import egress
     from .governance import policy as policy_module
     from .governance.principal import effective_principal
-    from .vault_store import held, read
+    from .vault_store import held, read, relationship_files
 
     who = effective_principal()
     if egress.unrestricted_content_access(vault_root, who):
@@ -61,6 +61,8 @@ def _may_see(vault_root: Path) -> Callable[[str], bool]:
     current = policy_module.load(vault_root)
 
     def may_see(rel: str) -> bool:
+        if relationship_files.source_path(rel) is not None:
+            return False
         try:
             stored = read.owned_page(vault_root, rel)
         except FileNotFoundError:
@@ -115,6 +117,8 @@ def _row(item: Any) -> dict[str, Any]:
 def listing(vault_root: Path, limit: int | None = None) -> dict[str, Any]:
     """Every held item that this caller may read, oldest first, with the choices that resolve it."""
     from .cli_ops import OpError
+    from .governance import egress
+    from .governance.principal import effective_principal
     from .vault_store import held, mode
 
     cap = _DEFAULT_LIMIT if limit is None else limit
@@ -125,8 +129,9 @@ def listing(vault_root: Path, limit: int | None = None) -> dict[str, Any]:
             f"Pass a limit from 1 to {_MAX_LIMIT}, or omit it to list {_DEFAULT_LIMIT}.",
         )
     root = Path(vault_root)
+    unrestricted = egress.unrestricted_content_access(root, effective_principal())
     may_see = _may_see(root)
-    visible = [item for item in held.list_held(root) if may_see(item.path)]
+    visible = held.list_held(root, unrestricted=unrestricted, may_see=may_see)
     shown = visible[:cap]
     # An item the caller may not read is left out without a count, as the release contract omits it.
     if not visible:
@@ -141,10 +146,10 @@ def listing(vault_root: Path, limit: int | None = None) -> dict[str, Any]:
         parts = []
         if pages:
             parts.append(
-                f"{_count(pages, 'file', 'files')} changed outside Exomem and "
+                f"{_count(pages, 'file', 'files')} changed outside Evermatter and "
                 f"{'waits' if pages == 1 else 'wait'} for a choice. "
                 f"Keep the person's file with {held.KEEP_MINE}, "
-                f"or keep Exomem's page with {held.KEEP_STORE}."
+                f"or keep Evermatter's page with {held.KEEP_STORE}."
             )
         # One sentence for each reason, in the order the items list them.
         for reason in dict.fromkeys(blocked):
@@ -202,19 +207,19 @@ def resolve(
     if choice == held.KEEP_MINE:
         sentence = (
             f"Kept the person's file as the stored page of {path}. "
-            "Exomem writes nothing to the file."
+            "Evermatter writes nothing to the file."
             if result.person_file_existed
             else f"Removed {path} from the store, as the person deleted its file."
         )
     elif copy is not None:
         sentence = (
-            f"Kept Exomem's page for {path}. The person's file is saved first as {copy} in this "
-            "vault's state folder, outside the vault, and Exomem now writes its page to the file."
+            f"Kept Evermatter's page for {path}. The person's file is saved first as {copy} in this "
+            "vault's state folder, outside the vault, and Evermatter now writes its page to the file."
         )
     else:
         sentence = (
-            f"Kept Exomem's page for {path}. "
-            "The person had deleted its file, so Exomem writes the page back."
+            f"Kept Evermatter's page for {path}. "
+            "The person had deleted its file, so Evermatter writes the page back."
         )
     return {
         "outcome": sentence,

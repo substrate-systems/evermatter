@@ -47,6 +47,7 @@ from . import (
     audit as audit_module,
 )
 from . import (
+    capabilities,
     corpus_aware,
     indexes,
     memory_refs,
@@ -56,6 +57,7 @@ from . import (
     semantic_contract,
     semantic_units,
     semantic_writes,
+    sensitivity_classes,
     source_closure,
     source_coverage,
     tag_variants,
@@ -78,8 +80,10 @@ from .vault import (
     LogEntry,
     PlannedWrite,
     WikilinkResolver,
+    _create_parent_dirs_held,
     append_frontmatter_list_item,
     batch_atomic_write,
+    canonical_outcome,
     canonical_vault_rel,
     content_hash,
     ensure_canonical_h1,
@@ -87,6 +91,7 @@ from .vault import (
     filename_adjusted_warning,
     find_body_wikilinks,
     folder_split_warnings,
+    governed_frontmatter_reason,
     kb_root,
     normalize_body_wikilinks,
     normalize_wikilink,
@@ -162,7 +167,7 @@ def _plan_project_registrations(
         close = project_keys_module._closest_existing_key(candidate, list(folders))
         if close is not None:
             raise project_keys_module.ProjectKeyTypoError(candidate, close[0], close[1])
-        research_dir = kb_root(vault_root) / "Notes" / "Research"
+        research_dir = kb_root(vault_root).joinpath(*project_keys_module.RESEARCH_PARENT)
         folder = project_keys_module._title_case_slug(
             candidate, [*folders.values(), *project_keys_module.child_folder_names(research_dir)]
         )
@@ -176,7 +181,7 @@ def _plan_project_registrations(
         )
         folders[candidate] = folder
         categories[candidate] = category
-        required_project_dirs.append(kb_root(vault_root) / "Notes" / "Research" / folder)
+        required_project_dirs.append(kb_root(vault_root).joinpath(*project_keys_module.RESEARCH_PARENT, folder))
         changed = True
         warnings.append(
             f"Auto-registered project key {candidate!r} (folder: {folder!r}"
@@ -504,7 +509,7 @@ def _build_write_feedback(
     if unregistered_labels:
         next_actions.append(
             "review recurring relation vocabulary with "
-            "`schema_memory(operation='infer', subject='relations')`"
+            f"`{capabilities.active_call_text('schema_memory', {'operation': 'infer', 'subject': 'relations'})}`"
         )
     if not sources_norm:
         if not body_targets:
@@ -1043,6 +1048,25 @@ _ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _BRIDGE_SCOPE_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 
 
+def _note_type_refusal(note_type: Any) -> _Err | None:
+    if note_type in NOTE_TYPES:
+        return None
+    return _Err(
+        code="INVALID_NOTE",
+        missing=["note_type"],
+        reason=(f"note_type {note_type!r} is not supported. Valid: {list(NOTE_TYPES)}."),
+    )
+
+
+def note_type_refusal(note_type: Any) -> NoteError | None:
+    """The refusal of a note type that this release cannot write; it reads only the request.
+
+    The busy intake raises it instead of queueing a note that its replay would refuse.
+    """
+    unsupported = _note_type_refusal(note_type)
+    return None if unsupported is None else NoteError(unsupported.code, unsupported.missing, unsupported.reason)
+
+
 def _validate(
     *,
     note_type: str,
@@ -1073,12 +1097,8 @@ def _validate(
     missing: list[str] = []
     reasons: list[str] = []
 
-    if note_type not in NOTE_TYPES:
-        return _Err(
-            code="INVALID_NOTE",
-            missing=["note_type"],
-            reason=(f"note_type {note_type!r} is not supported. Valid: {list(NOTE_TYPES)}."),
-        )
+    if (unsupported := _note_type_refusal(note_type)) is not None:
+        return unsupported
     if not content or not content.strip():
         missing.append("content")
         reasons.append("content is empty")
@@ -1436,7 +1456,7 @@ def _resolve_path(
         predecessor=predecessor,
     )
     folder = vault_root / respell_new_path(
-        vault_root, placement.folder.relative_to(vault_root).as_posix()
+        vault_root, placement.folder.relative_to(vault_root).as_posix(), leaf_is_folder=True
     )
     stem = placement.stem
     from .governance import connector_boundary
@@ -1447,12 +1467,14 @@ def _resolve_path(
             vault_root, folder.relative_to(vault_root).as_posix(), f"{stem}.md"
         )
         if inbox is not None:
-            folder = vault_root / inbox
+            # The inbox is another tree, so its folders take their existing spellings too.
+            folder = vault_root / respell_new_path(vault_root, inbox, leaf_is_folder=True)
         connector_boundary.require_create(vault_root, (folder / f"{stem}.md").relative_to(vault_root).as_posix())
     except ValueError as error:
         raise NoteError("WRITE_REFUSED", [], "target is unavailable") from error
     if create_parents:
-        folder.mkdir(parents=True, exist_ok=True)
+        # The held creator refuses a folder that would sit beside a variant spelling of itself.
+        _create_parent_dirs_held(vault_root, folder, [])
     return unique_path(folder, stem, vault_root=vault_root, title_held=title_held)
 
 
@@ -1489,6 +1511,7 @@ def _render_note(
     hypothesis: str | None = None,
     n: int | None = None,
     concluded: str | None = None,
+    outcome: str | None = None,
     medium: str | None = None,
     recorded: str | None = None,
     published: str | None = None,
@@ -1500,6 +1523,7 @@ def _render_note(
     bridge_review: str | None = None,
     summary: str | None = None,
     topics: list[str] | None = None,
+    sensitivity: Sequence[str] = (),
     verbatim_body: bool = False,
 ) -> str:
     lines = ["---"]
@@ -1511,6 +1535,8 @@ def _render_note(
         lines.append(f"summary: {yaml_scalar(summary)}")
     if topics is not None:
         lines.append("topics: [" + ", ".join(yaml_scalar(topic) for topic in topics) + "]")
+    if sensitivity:
+        lines.append(f"{sensitivity_classes.FIELD}: {yaml_flow_list(sensitivity)}")
 
     # Type-specific required fields, ordered per fixture convention.
     if note_type == "research-note":
@@ -1531,6 +1557,8 @@ def _render_note(
         lines.append(f'duration: "{duration}"')
         if concluded:
             lines.append(f"concluded: {concluded}")
+        if outcome:
+            lines.append(f"outcome: {yaml_scalar(outcome)}")
         lines.append(f"n: {n if n is not None else 1}")
         if hypothesis:
             lines.append(f'hypothesis: "{hypothesis}"')
@@ -1851,6 +1879,30 @@ def _clean_tags(tags: list[str] | None) -> list[str]:
     return out
 
 
+def _outcome_key(
+    root: Path,
+    destination: str,
+    *,
+    note_type: str,
+    outcome: str | None,
+    frontmatter: Mapping[str, Any],
+) -> str | None:
+    """The verdict key that an experiment's `outcome` stores, or None when the call sets none.
+
+    `vault.governed_frontmatter_reason` holds the rule, shared with the field setter and the file
+    creator. The page's own instance decides which verdicts it takes, so the policy gets the path and
+    the frontmatter fields that select an instance.
+    """
+    if outcome is None:
+        return None
+    reason = governed_frontmatter_reason(
+        "outcome", outcome, note_type, page=(root, destination, frontmatter)
+    )
+    if reason is not None:
+        raise NoteError("INVALID_OUTCOME", ["outcome"], reason)
+    return canonical_outcome(outcome)
+
+
 def _frontmatter_lines(fields: Mapping[str, str | Sequence[str]]) -> str:
     """Front-matter lines for a caller's extra fields: a scalar, or an inline list."""
     lines = []
@@ -1894,6 +1946,7 @@ def planned_destination(
     domain: str | None = None,
     date_iso: str | None = None,
     name_number: int | None = None,
+    project_registry: project_keys_module.ProjectRegistry | None = None,
 ) -> str:
     """The vault-relative path `note` would create for these inputs; nothing is written.
 
@@ -1902,7 +1955,8 @@ def planned_destination(
     `date_iso` is the day a dated folder or name uses, today by default; a caller that
     creates the note later passes the same day to `note` as `_path_date`. `name_number` is the
     collision number that the plan gives a second page of one name, as `unique_path` would add it;
-    the caller passes the same number to `note` as `_name_number`.
+    the caller passes the same number to `note` as `_name_number`. `project_registry` is the
+    project registry as the caller's plan leaves it, so a key the plan registers places as it will.
     """
     root = Path(vault_root)
     date_iso = date_iso or temporal.render_date(temporal.now())
@@ -1920,6 +1974,7 @@ def planned_destination(
         medium=None,
         started=None,
         date_iso=date_iso,
+        project_registry=project_registry,
         create_parents=False,
         home_set=homes_module.load(root),
     )
@@ -1947,6 +2002,7 @@ def note(
     hypothesis: str | None = None,
     n: int | None = None,
     concluded: str | None = None,
+    outcome: str | None = None,
     medium: str | None = None,
     recorded: str | None = None,
     published: str | None = None,
@@ -1968,6 +2024,7 @@ def note(
     vocabulary_decision: dict[str, Any] | None = None,
     summary: str | None = None,
     topics: str | list[str] | None = None,
+    sensitivity: Sequence[str] | None = None,
     _return_prepared: bool = False,
     _defer_navigation: bool = False,
     _supersedes_target: str | None = None,
@@ -1990,6 +2047,11 @@ def note(
         or (summary and summary.splitlines() != [summary])
     ):
         raise NoteError("INVALID_NOTE", ["summary"], "summary must be one line of at most 1024 characters")
+    # Before anything is planned: an unknown class refuses the whole write.
+    try:
+        classes = sensitivity_classes.validated(root, sensitivity)
+    except sensitivity_classes.SensitivityError as error:
+        raise NoteError(error.code, ["sensitivity"], error.reason) from error
     home_set = homes_module.load(root)
     home_warnings = _homes_warnings(home_set)
     topic_writes: tuple[PlannedWrite, ...] = ()
@@ -2170,6 +2232,19 @@ def note(
         destination = token_value.destination
         note_path = root / destination
         encoded_token = draft_token or ""
+    outcome_key = _outcome_key(
+        root,
+        destination,
+        note_type=note_type,
+        outcome=outcome,
+        frontmatter={
+            "type": note_type,
+            "exomem_id": identity,
+            "project": project,
+            "projects": projects,
+            "tags": _clean_tags(tags),
+        },
+    )
     # Link-free preparation has no consumer for a vault-wide title snapshot.
     # Keep the detached pending destination and normalizers, but do not read
     # the corpus merely to resolve an empty set of links.
@@ -2208,6 +2283,7 @@ def note(
         hypothesis=hypothesis,
         n=n,
         concluded=concluded,
+        outcome=outcome_key,
         medium=medium,
         recorded=recorded,
         published=published,
@@ -2219,6 +2295,7 @@ def note(
         bridge_review=bridge_review,
         summary=summary,
         topics=topics,
+        sensitivity=classes,
         verbatim_body=_verbatim_body,
     )
     if _supersedes_target is not None:
@@ -2438,7 +2515,7 @@ def note(
             )
     except (semantic_writes.SemanticWriteError, relation_review.RelationReviewError) as error:
         raise _note_error(error) from error
-    warnings.extend(committed.review_field_warnings())
+    warnings.extend(committed.receipt_warnings())
     return _finish_note(
         root,
         finish,

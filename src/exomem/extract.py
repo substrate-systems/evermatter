@@ -1,7 +1,7 @@
 """Server-side media extraction — deterministic modality→text (transduction, not a brain).
 
 ASR (audio/video via faster-whisper), OCR (images via Tesseract), and embedded-text
-(PDF via PyMuPDF, with a rasterize+OCR fallback for scanned pages). This is "measure,"
+(PDF via PDFium, with a rasterize+OCR fallback for scanned pages). This is "measure,"
 not "reason" — the same category as the bge-base embedder already running on the GPU;
 Claude still does all the thinking. The extracted text feeds the Evidence sidecar so an
 otherwise-opaque binary becomes findable by its content.
@@ -47,11 +47,19 @@ import sys
 import tempfile
 import threading
 from collections.abc import Iterable
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
-from . import accel, asr_runtime, capture_metadata, diarizer_sidecar, runtime_resources
+from . import (
+    accel,
+    asr_runtime,
+    capture_metadata,
+    diarizer_sidecar,
+    runtime_resources,
+    speech_tracks,
+)
 from .asr_facts import (
     DECODING_BATCHED,
     DECODING_SEQUENTIAL,
@@ -67,14 +75,16 @@ from .media_types import (
     DOC_READERS as _DOC_READERS,
 )
 from .media_types import (
+    PDF_READERS,
+    damaged_pdf_page_texts,
     has_text_layer,
     pdf_page_text,
-    pymupdf_allocation_failure,
 )
 from .media_types import (
     media_type_for as _registry_media_type_for,
 )
 from .ocr_facts import OcrFacts
+from .speech_tracks import Track
 
 if TYPE_CHECKING:
     from .ocr_models import OcrReading
@@ -100,7 +110,7 @@ def _semantic_segments_module():
     return semantic_segments
 
 # Documents → MarkItDown (Microsoft, MIT) renders office/html/EPUB to markdown, fully
-# local. PDF deliberately stays on PyMuPDF (markitdown's PDF path is its weakest).
+# local. PDF deliberately stays on PDFium (markitdown's PDF path is its weakest).
 # MarkItDown reads no OpenDocument or RTF, so those use odfdo and striprtf; the
 # registry (`media_types.DOC_READERS`) names the library for each kind. The rest are
 # tiny native parsers — no dependency. Only formats the vault actually holds.
@@ -116,7 +126,7 @@ NO_TEXT_DETECTED = "(no text detected)"
 class ExtractResult:
     text: str
     media_type: str           # audio|video|image|pdf|docx|xlsx|pptx|html|text|email|calendar
-    engine: str               # provenance, e.g. "faster-whisper:large-v3", "tesseract", "pymupdf"
+    engine: str               # provenance, e.g. "faster-whisper:large-v3", "tesseract", "pdfium"
     warnings: list[str] = field(default_factory=list)
     # Optional speaker-diarized turns from ASR (EXOMEM_DIARIZE). Each entry is
     # `{"speaker": "Speaker A", "start": float, "end": float, "text": str}`. Default
@@ -220,7 +230,7 @@ class _ResolvedSpeakerLabels:
 def media_type_for(path: str | Path) -> str | None:
     """Coarse extraction kind for a path's extension, else None (not extractable).
 
-    audio/video → ASR, image → OCR (+CLIP), pdf → PyMuPDF, docx/xlsx/pptx/html →
+    audio/video → ASR, image → OCR (+CLIP), pdf → PDFium, docx/xlsx/pptx/html →
     MarkItDown, text → plain read, email → stdlib parse, calendar → VEVENT parse.
     """
     return _registry_media_type_for(path)
@@ -243,6 +253,8 @@ def extract_text(
     timestamps: bool = False,
     language: str | None = None,
     multilingual: bool = False,
+    diarize: bool | None = None,
+    tracks: object = None,
 ) -> ExtractResult:
     """Extract text from a media file. Raises ExtractionUnavailable if no engine fits/installed.
 
@@ -253,6 +265,14 @@ def extract_text(
     `language` is a code the caller asks the speech engine to use, and `multilingual` asks it to
     detect the language per decoding window instead; only audio and video read either, and a
     caller gives at most one.
+
+    `diarize` requests or skips speaker labeling for this audio or video item. An omitted
+    choice uses the deployment default.
+
+    `tracks` declares the recording's separate microphones, a list of `{name, stream, channel,
+    single_voice}` (`speech_tracks.declaration`). Without it, published fields that the speech
+    data maps to a microphone decide; the shipped data maps none, so the file is read as one mix
+    from its first audio stream.
     """
     p = Path(path)
     mt = media_type or media_type_for(p)
@@ -262,6 +282,10 @@ def extract_text(
             options["language"] = language
         if multilingual:
             options["multilingual"] = True
+        if diarize is not None:
+            options["diarize"] = diarize
+        if tracks is not None:
+            options["tracks"] = tracks
         result = _transcribe(p, mt, vault_root=vault_root, **options)
         if mt == "video":
             result.capture = capture_metadata.read(p, mt)
@@ -307,7 +331,7 @@ def dependencies_present(media_type: str | None) -> bool:
     if media_type == "image":
         return find_spec("PIL") is not None and resolve_tesseract_cmd() is not None
     if media_type == "pdf":
-        return find_spec("fitz") is not None
+        return all(find_spec(module) is not None for module in PDF_READERS)
     if media_type in _DOC_READERS:
         return find_spec(_DOC_READERS[media_type]) is not None
     return True
@@ -510,6 +534,7 @@ class TranscriptionBackend(Protocol):
         language: str | None = None,
         multilingual: bool = False,
         report: AsrFacts | None = None,
+        track: Track | None = None,
     ) -> tuple[Iterable[TranscriptionSegment], str]:
         """Transcribe `path` → ``(segments, engine_label)``.
 
@@ -518,6 +543,8 @@ class TranscriptionBackend(Protocol):
         to force instead of detecting one. ``multilingual`` detects the language per
         decoding window, and a backend that cannot raises `MultilingualUnsupported`.
         ``report`` receives what the engine decided once the segments have been read.
+        ``track`` reads that audio stream or channel alone; only a recording with declared tracks
+        passes it, and without it the backend reads the first audio stream as one mix.
 
         ``segments`` yields objects exposing ``.text`` / ``.start`` / ``.end``;
         ``engine_label`` is the provenance string stored on the sidecar (e.g.
@@ -530,15 +557,18 @@ class TranscriptionBackend(Protocol):
         ...
 
 
-def _decode_audio_float32(path: Path):
+def _decode_audio_float32(path: Path, track: Track | None = None):
     """Mono float32 samples at the speech model's rate, from audio or video, through PyAV.
 
     One decoder serves every backend that decodes for itself; it keeps loud samples
-    unclipped, which faster-whisper's own int16 path does not.
+    unclipped, which faster-whisper's own int16 path does not. A track selects its stream or channel.
     """
     from . import media_models, onnx_asr_runtime
 
-    return onnx_asr_runtime.decode_audio(path, media_models.model_spec("speech")["sample_rate"])
+    rate = media_models.model_spec("speech")["sample_rate"]
+    if track is None:
+        return onnx_asr_runtime.decode_audio(path, rate)
+    return onnx_asr_runtime.decode_audio(path, rate, track.stream, track.channel)
 
 
 def _seconds(value: object) -> float | None:
@@ -611,6 +641,7 @@ class FasterWhisperBackend:
         language: str | None = None,
         multilingual: bool = False,
         report: AsrFacts | None = None,
+        track: Track | None = None,
     ) -> tuple[Iterable[TranscriptionSegment], str]:
         # The policy is data (media_models.json): its VAD makes the language be detected
         # on speech rather than on a quiet opening, and it stops one wrong stretch from
@@ -627,7 +658,7 @@ class FasterWhisperBackend:
                     segments, info, decoding = _start_decoding(
                         model,
                         policy,
-                        _decode_audio_float32(path),
+                        _decode_audio_float32(path) if track is None else _decode_audio_float32(path, track),
                         language=language,
                         multilingual=multilingual,
                     )
@@ -695,15 +726,16 @@ class MlxWhisperBackend:
         language: str | None = None,
         multilingual: bool = False,
         report: AsrFacts | None = None,
+        track: Track | None = None,
     ) -> tuple[Iterable[TranscriptionSegment], str]:
         if multilingual:
             raise MultilingualUnsupported("mlx-whisper")
         mlx_whisper = self._require_mlx()
         # mlx-whisper rejects a code it does not know; with none it detects the language.
         options = {"language": language} if language is not None else {}
-        result = mlx_whisper.transcribe(
-            self._load_audio(path), path_or_hf_repo=MLX_WHISPER_MODEL, **options
-        )
+        # A track needs its own stream or channel, which mlx-whisper's loader cannot select.
+        audio = self._load_audio(path) if track is None else _decode_audio_float32(path, track)
+        result = mlx_whisper.transcribe(audio, path_or_hf_repo=MLX_WHISPER_MODEL, **options)
         if report is not None:
             report.language = result.get("language")
         segments = [_MlxSegment(s) for s in result.get("segments", [])]
@@ -832,6 +864,8 @@ def _transcribe(
     timestamps: bool = False,
     language: str | None = None,
     multilingual: bool = False,
+    diarize: bool | None = None,
+    tracks: object = None,
 ) -> ExtractResult:
     # A silent video (no audio stream) can't be transcribed — that's NOT a failure.
     # Return an empty transcript cleanly; its visual content is still searchable via
@@ -839,19 +873,28 @@ def _transcribe(
     if media_type == "video" and not _has_audio_stream(path):
         return ExtractResult(text="", media_type=media_type, engine="no-audio")
     forced, source = _resolve_language(language, multilingual)
-    report = AsrFacts()
+    declared = speech_tracks.resolve(path, tracks).tracks
+    skipped: list[str] = []
+    if declared:
+        result = _transcribe_tracks(
+            path, media_type, declared, vault_root=vault_root, timestamps=timestamps, forced=forced,
+            source=source, multilingual=multilingual,
+            diarize=_diarize_enabled() if diarize is None else diarize, skipped=skipped,
+        )
+        if result is not None:
+            return result
+        log.warning("no declared track of %s is in the file; reading its first audio stream", path.name)
+    report = AsrFacts(tracks_skipped="; ".join(skipped) or None)
     segments, engine = get_transcriber().transcribe(
         path, vault_root=vault_root, language=forced, multilingual=multilingual, report=report
     )
     seg_list = list(segments)  # materialize once: diarization needs per-segment timing
     asr = _asr_facts(report, forced, source, multilingual)
+    diarize = _diarize_enabled() if diarize is None else diarize
 
-    # OPTIONAL speaker diarization (EXOMEM_DIARIZE, default OFF). A pretrained
-    # clustering model (deterministic transduction, not an LLM) labels who-spoke-when
-    # and prefixes turns with `[Speaker A]: …`. Soft-fail: if the dep/model is absent
-    # or diarization errors, fall back to the plain transcript below — extraction with
-    # the flag off (or unavailable) is byte-for-byte unchanged.
-    if _diarize_enabled():
+    # The deterministic clustering model adds labels such as `[Speaker A]: …`.
+    # If it is unavailable or fails, publish the transcript without speaker labels.
+    if diarize:
         # Boundary guard for the WHOLE optional layer: the spec's Soft-Fail Degradation
         # requirement says a diarization failure MUST NOT break extraction, and inner
         # guards can't cover everything (a mid-run source change once escaped via an
@@ -907,7 +950,7 @@ def _transcribe(
                 text="[0:00] (no speech detected)",
                 media_type=media_type,
                 engine=f"{engine}+timed",
-                speaker_verification="unavailable" if _diarize_enabled() else None,
+                speaker_verification="unavailable" if diarize else None,
                 asr=asr,
             )
         try:
@@ -928,7 +971,7 @@ def _transcribe(
                     text=timed_text,
                     media_type=media_type,
                     engine=f"{engine}+timed",
-                    speaker_verification="unavailable" if _diarize_enabled() else None,
+                    speaker_verification="unavailable" if diarize else None,
                     asr=asr,
                 )
             if timestamps:
@@ -949,9 +992,152 @@ def _transcribe(
         text=text,
         media_type=media_type,
         engine=engine,
-        speaker_verification="unavailable" if _diarize_enabled() else None,
+        speaker_verification="unavailable" if diarize else None,
         asr=asr,
     )
+
+
+@dataclass
+class _Heard:
+    """A transcribed segment with the track that heard it; `label_transcript` reads `track` to name the turn."""
+
+    text: str
+    start: float
+    end: float
+    track: str
+
+
+def _diarize_track(path: Path, track: Track, sample_rate: int) -> list[tuple[float, float, str]] | None:
+    """Diarise one track's own audio, or None where diarisation cannot run.
+
+    Writing a track out decodes all of it, so nothing is written where no diarizer is installed.
+    """
+    if _diarizer_sidecar_python() is None:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="exomem-track-") as scratch:
+            audio = Path(scratch) / "track.wav"
+            speech_tracks.export_wav(path, track, audio, sample_rate)
+            return _run_diarization(audio)
+    except Exception:  # noqa: BLE001 - diarisation must never break extraction (Soft-Fail Degradation)
+        log.warning("diarization failed for track %s of %s; its turns keep the track name", track.key, path.name, exc_info=True)
+        return None
+
+
+def _transcribe_tracks(
+    path: Path,
+    media_type: str,
+    tracks: tuple[Track, ...],
+    *,
+    vault_root: Path | None,
+    timestamps: bool,
+    forced: str | None,
+    source: str,
+    multilingual: bool,
+    diarize: bool,
+    skipped: list[str],
+) -> ExtractResult | None:
+    """Transcribe each declared track on its own and merge the segments by start, named by track.
+
+    A track keeps a segment only where it is the dominant source (`track_dominance`). Labels, where
+    requested, come from diarising each track that is not declared single-voice within itself; where
+    diarisation cannot run the turns still read their track names, and the result says that labels are unavailable.
+
+    A declared track that the file does not have is skipped, and `skipped` and the result's facts say
+    why. None when the file has no declared track, so that the caller reads the recording as one mix.
+    Each track's progress record stays until the worker publishes the transcript: a stop before then
+    transcribes no finished track again.
+    """
+    from . import media_models, track_dominance
+    from .speaker_assignment import Turn, label_transcript
+
+    data = speech_tracks.policy()
+    rate = media_models.model_spec("speech")["sample_rate"]
+    backend = get_transcriber()
+    # Keyed by the audio each track reads: two tracks never read the same audio, whatever their names.
+    heard: dict[str, list[_Heard]] = {}
+    reports: list[AsrFacts] = []
+    engine = ""
+    read: list[Track] = []
+    for track in tracks:
+        report = AsrFacts()
+        try:
+            segments, engine = backend.transcribe(
+                path, vault_root=vault_root, language=forced, multilingual=multilingual, report=report, track=track
+            )
+            heard[track.key] = [_Heard(seg.text, float(seg.start), float(seg.end), track.name) for seg in segments]
+        except speech_tracks.TrackUnavailable as missing:
+            log.warning("track %s of %s skipped: %s", track.key, path.name, missing)
+            skipped.append(f"{track.name}: {missing}")
+            continue
+        read.append(track)
+        reports.append(report)
+    if not read:
+        return None
+    tracks = tuple(read)
+    kept = heard
+    if len(tracks) > 1:
+        try:
+            envelopes = {
+                track.key: track_dominance.envelope(
+                    speech_tracks.audio(path, track, rate, rate * 30), rate, data["energy_hop_seconds"]
+                )
+                for track in tracks
+            }
+            kept = track_dominance.keep_dominant(
+                heard, envelopes, hop_seconds=data["energy_hop_seconds"], margin_db=data["dominance_margin_db"]
+            )
+        except Exception:  # noqa: BLE001 - a measurement that fails must keep every segment, never drop a speaker's words
+            log.warning("track energy unreadable for %s; keeping every track's segments", path.name, exc_info=True)
+    # The sort is stable, so segments that start together keep the order in which the tracks were declared.
+    merged = sorted((segment for track in tracks for segment in kept[track.key]), key=lambda s: (s.start, s.end))
+    turns: list[Turn] = []
+    diarised = unavailable = False
+    for track in tracks if diarize else ():
+        if track.single_voice:
+            continue
+        found = _diarize_track(path, track, rate)
+        if found:
+            diarised = True
+            turns.extend(Turn(start, end, label, track.name) for start, end, label in found)
+        else:
+            unavailable = True
+    facts = _merged_facts(reports)
+    facts.tracks_policy = data["revision"]
+    facts.tracks_skipped = "; ".join(skipped) or None
+    asr = _asr_facts(facts, forced, source, multilingual)
+    engine_label = f"{engine}+tracks"
+    labelled = label_transcript(
+        merged, turns, timed=timestamps or _semantic_segments_enabled(), require_timed=timestamps, description=path.name
+    )
+    verification = "unavailable" if unavailable else ("anonymous" if diarised else None)
+    if labelled is None:
+        text = "[0:00] (no speech detected)" if timestamps else ""
+        return ExtractResult(
+            text=text, media_type=media_type, engine=f"{engine_label}+timed" if timestamps else engine_label,
+            speaker_verification=verification, asr=asr,
+        )
+    text, speakers = labelled
+    timed = _is_timed_text(text)
+    if timestamps and not timed:
+        raise TimestampRenderingUnavailable("timed transcript rendering produced no output")
+    marker = f"{engine_label}{'+timed' if timed else ''}{'+diarized' if diarised and not unavailable else ''}"
+    return ExtractResult(
+        text=text, media_type=media_type, engine=marker, speakers=speakers, speaker_verification=verification, asr=asr,
+    )
+
+
+def _merged_facts(reports: list[AsrFacts]) -> AsrFacts:
+    """One engine report for the recording: the first track's decisions, with its speech and length counted over all tracks."""
+    facts = AsrFacts(**reports[0].as_payload())
+    for other in reports[1:]:
+        if facts.language is None and other.language is not None:
+            facts.language, facts.language_probability = other.language, other.language_probability
+        if other.speech_seconds is not None:
+            facts.speech_seconds = (facts.speech_seconds or 0.0) + other.speech_seconds
+        if other.duration_seconds is not None:
+            facts.duration_seconds = max(facts.duration_seconds or 0.0, other.duration_seconds)
+    return facts
 
 
 def _asr_facts(
@@ -1220,60 +1406,20 @@ def _diarize(
         resolved_labels = resolved
         verification = "profile-matched" if resolved else "anonymous"
 
-    # First-appearance map of raw pyannote labels → "Speaker A", "Speaker B", …
-    label_names: dict[str, str] = {}
+    # Assignment, label naming and rendering live in one function, shared with attached results.
+    from .speaker_assignment import Turn, label_transcript
 
-    def _name(raw: str) -> str:
-        if resolved_labels is not None and raw in resolved_labels:
-            return resolved_labels[raw]
-        if raw not in label_names:
-            label_names[raw] = f"Speaker {chr(ord('A') + len(label_names))}"
-        return label_names[raw]
-
-    # Max-overlap segment→turn assignment (earliest-start tiebreak) via the shared, unit-tested
-    # helper — keeps assignment logic in one place for both the anonymous and named paths.
-    from .speaker_assignment import Turn, assign_span
-
-    turn_objs = [Turn(t_start, t_end, raw) for t_start, t_end, raw in turns]
-
-    def _speaker_for(start: float, end: float) -> str | None:
-        raw = assign_span(start, end, turn_objs)
-        return _name(raw) if raw is not None else None
-
-    merged: list[dict] = []
-    timed_segs: list[tuple[float, float, str, str | None]] = []
-    for seg in seg_list:
-        seg_text = seg.text.strip()
-        if not seg_text:
-            continue
-        start = float(getattr(seg, "start", 0.0) or 0.0)
-        end = float(getattr(seg, "end", start) or start)
-        speaker = _speaker_for(start, end) or "Speaker A"
-        timed_segs.append((start, end, seg_text, speaker))
-        if merged and merged[-1]["speaker"] == speaker:
-            merged[-1]["text"] += " " + seg_text
-            merged[-1]["end"] = end
-        else:
-            merged.append({"speaker": speaker, "start": start, "end": end, "text": seg_text})
-
-    if not merged:
+    labelled = label_transcript(
+        seg_list,
+        [Turn(t_start, t_end, raw) for t_start, t_end, raw in turns],
+        resolved_labels=resolved_labels,
+        timed=timestamps or _semantic_segments_enabled(),
+        require_timed=timestamps,
+        description=path.name,
+    )
+    if labelled is None:
         return None
-    # Timed rendering (EXOMEM_SEMANTIC_SEGMENTS): one line per ASR segment with the
-    # label repeated — merged multi-minute turns would destroy segmentation windows
-    # and match localization. The structured `merged` list keeps the merged-turn
-    # shape either way (speakers: frontmatter + filters are unaffected). Soft-fail
-    # to the merged-turn rendering below.
-    if timestamps or _semantic_segments_enabled():
-        try:
-            semantic_segments = _semantic_segments_module()
-            timed_text = semantic_segments.render_timed_lines(timed_segs).strip()
-            if timed_text:
-                return timed_text, merged, verification
-            if timestamps:
-                raise RuntimeError("timed diarized rendering produced no output")
-        except Exception:  # noqa: BLE001 — diarization is optional and soft-failing
-            log.warning("timed diarized rendering failed for %s; using merged turns", path.name)
-    labeled_text = "\n".join(f"[{m['speaker']}]: {m['text']}" for m in merged).strip()
+    labeled_text, merged = labelled
     return labeled_text, merged, verification
 
 
@@ -1317,9 +1463,10 @@ def resolve_tesseract_cmd() -> str | None:
     return next((cand for cand in TESSERACT_INSTALL_CANDIDATES if Path(cand).is_file()), None)
 
 
-def _save_png_for_ocr(image, target: Path) -> None:
+def _save_png_for_ocr(image, target: Path, dpi: int | None = None) -> None:
     """Write a decoded Pillow image as PNG, as pytesseract did, so every Pillow-readable
-    format reaches Tesseract in a form Leptonica reads.
+    format reaches Tesseract in a form Leptonica reads. `dpi` records the resolution of a
+    rasterized document page, which Tesseract reads from the file.
 
     Transparency is flattened onto white first, as pytesseract did: dropping the alpha
     channel alone turns dark text on a transparent background into a solid dark page.
@@ -1334,7 +1481,7 @@ def _save_png_for_ocr(image, target: Path) -> None:
         image = background
     elif image.mode not in ("1", "L", "RGB"):
         image = image.convert("RGB")
-    image.save(target, format="PNG")
+    image.save(target, format="PNG", **({"dpi": (dpi, dpi)} if dpi else {}))
 
 
 def _ocr_png(source: Path) -> OcrReading:
@@ -1359,7 +1506,8 @@ def _ocr_image(path: Path) -> ExtractResult:
             image = image_codecs.open_image(path)
         except ImportError as error:
             raise ExtractionUnavailable(str(error)) from error
-        with image as img:
+        # Pillow's `with image` closes the file, not the decoded pixels, so `closing` does.
+        with closing(image) as img:
             _save_png_for_ocr(img, source)
         # The decoded image is closed before Tesseract starts: each process has its own
         # VmData limit, so holding both would let one job take two budgets of the cell.
@@ -1546,48 +1694,104 @@ def leading_pages(text: str, count: int) -> tuple[str, ...]:
 
 def _extract_pdf(path: Path) -> ExtractResult:
     try:
-        import fitz  # PyMuPDF
+        import pypdfium2 as pdfium
     except ImportError as e:
-        raise ExtractionUnavailable(f"pymupdf not installed: {e}") from e
-    from . import media_engines
+        raise ExtractionUnavailable(f"pypdfium2 not installed: {e}") from e
+    from . import media_engines, ocr_models
 
     warnings: list[str] = []
     parts: list[str] = []
     ocr_pages = 0
     scanned_pages = 0
+    refused_pages: list[int] = []
+    unread_pages: list[int] = []
+    no_engine: ExtractionUnavailable | None = None
+    # PDFium answers a failed allocation of its own by aborting the process, which the media worker
+    # reads from the child's exit (`MediaWorker._record_allocation_abort`). The allocation that fails
+    # in Python's buffers, a page raster too large for the child's limit, raises `MemoryError`, which
+    # propagates to the worker as a memory stop.
     try:
-        with fitz.open(path) as doc:
-            for number, page in enumerate(doc, start=1):
+        doc = pdfium.PdfDocument(path)
+    except pdfium.PdfiumError as refusal:
+        # A password or an unsupported security handler is encryption, which pypdf cannot lift; every other
+        # refusal to open the file is damage, which pypdf may still repair.
+        if refusal.err_code in (pdfium.raw.FPDF_ERR_PASSWORD, pdfium.raw.FPDF_ERR_SECURITY):
+            raise
+        return _extract_damaged_pdf(path, refusal)
+    with doc:
+        for number in range(1, len(doc) + 1):
+            page = doc[number - 1]
+            try:
                 page_text = pdf_page_text(page)
                 if not has_text_layer(page_text):
                     # Scanned/image-only page → rasterize and OCR it.
                     scanned_pages += 1
-                    ocr_text = _ocr_pdf_page(page)
+                    try:
+                        ocr_text = _ocr_pdf_page(page)
+                    except ocr_models.OcrFailed:
+                        # Tesseract refused this page's image for a reason other than memory: the page
+                        # is damaged, so it stays unread and the rest of the document completes.
+                        refused_pages.append(number)
+                        ocr_text = ""
+                    except ExtractionUnavailable as missing:
+                        # No OCR engine can read the page (no Tesseract binary, say): it stays unread, as it
+                        # does when OCR is switched off, and the pages with a text layer are still stored.
+                        unread_pages.append(number)
+                        no_engine = no_engine or missing
+                        ocr_text = ""
                     if ocr_text:
                         page_text = ocr_text
                         ocr_pages += 1
-                if page_text:
-                    parts.append(f"{page_marker(number)}\n{page_text}")
-    except MemoryError:
-        raise
-    except Exception as e:
-        if pymupdf_allocation_failure(e):
-            raise MediaMemoryExhausted(f"pymupdf: {e}") from e
-        raise
+            finally:
+                page.close()
+            if page_text:
+                parts.append(f"{page_marker(number)}\n{page_text}")
     if not parts and scanned_pages and not media_engines.stage_enabled("image"):
         # Completing now would store "no text" for good; waiting lets enabling OCR read it.
         raise EngineDisabled(media_engines.OCR, "the PDF has no text layer and OCR is switched off")
+    if not parts and no_engine is not None:
+        # The same wait as for a switched-off engine: no page was read, and installing OCR reads them.
+        raise no_engine
     if ocr_pages:
         warnings.append(f"{ocr_pages} scanned page(s) recovered via OCR")
-    engine = "pymupdf+tesseract" if ocr_pages else "pymupdf"
+    if unread_pages:
+        warnings.append(f"OCR is unavailable for scanned page(s) {', '.join(map(str, unread_pages))}; they are not in the text")
+    if refused_pages:
+        warnings.append(f"OCR refused scanned page(s) {', '.join(map(str, refused_pages))}; they are not in the text")
+    engine = "pdfium+tesseract" if ocr_pages else "pdfium"
     return ExtractResult(text="\n\n".join(parts).strip(), media_type="pdf", engine=engine, warnings=warnings)
+
+
+def _extract_damaged_pdf(path: Path, refusal: Exception) -> ExtractResult:
+    """The text layer of a PDF that PDFium refused to open, as far as pypdf can repair the file.
+
+    Pages lost to the damage and scanned pages are missing, and the warnings say so. A file pypdf cannot
+    read either, or one that yields no text, fails with PDFium's refusal, as it did before this repair.
+    """
+    try:
+        texts = list(damaged_pdf_page_texts(path))
+    except MemoryError:
+        raise
+    except Exception:  # noqa: BLE001 - pypdf fails on a file it cannot repair in many ways; PDFium's refusal is the one reported
+        raise refusal from None
+    parts = [f"{page_marker(number)}\n{text}" for number, text in enumerate(texts, 1) if text]
+    if not parts:
+        # Completing now would store "no text" for good, for a file whose pages were never read.
+        raise refusal
+    warnings = [
+        f"damaged PDF repaired by pypdf: text read from {len(parts)} page(s); pages lost to the damage are "
+        "missing, and page numbers count only the pages that could be read"
+    ]
+    if len(parts) < len(texts):
+        warnings.append(f"{len(texts) - len(parts)} page(s) have no text layer and are not OCR'd in a damaged PDF")
+    return ExtractResult(text="\n\n".join(parts).strip(), media_type="pdf", engine="pypdf", warnings=warnings)
 
 
 def _extract_document(path: Path, media_type: str) -> ExtractResult:
     """docx/xlsx/pptx/html → markdown via MarkItDown (Microsoft, MIT; office libs bundled).
 
     Runs fully local — plugins disabled, no cloud/LLM. PDF deliberately does NOT route
-    here: markitdown's PDF path is weaker than PyMuPDF + our scanned-page OCR fallback.
+    here: markitdown's PDF path is weaker than PDFium + our scanned-page OCR fallback.
     """
     try:
         from markitdown import FileConversionException, MarkItDown, MissingDependencyException
@@ -1796,21 +2000,14 @@ def _extract_textfile(path: Path) -> ExtractResult:
 
 
 def _extract_eml(path: Path) -> ExtractResult:
-    """.eml → key headers + the plain/HTML body, via the stdlib email parser (no dep)."""
+    """.eml → key headers + the plain body, or the HTML body as text, through the renderer that mailbox import shares."""
     import email
     from email import policy
 
+    from . import mail_text
+
     msg = email.message_from_bytes(path.read_bytes(), policy=policy.default)
-    head = [f"{h}: {msg[h]}" for h in ("From", "To", "Cc", "Subject", "Date") if msg[h]]
-    body = ""
-    try:
-        part = msg.get_body(preferencelist=("plain", "html"))
-        if part is not None:
-            body = part.get_content()
-    except Exception:  # noqa: BLE001 — exotic MIME shouldn't fail the whole extract
-        body = ""
-    text = ("\n".join(head) + "\n\n" + (body or "")).strip()
-    return ExtractResult(text=text, media_type="email", engine="email")
+    return ExtractResult(text=mail_text.message_text(msg), media_type="email", engine="email")
 
 
 _ICS_FIELDS = ("SUMMARY", "DESCRIPTION", "LOCATION", "DTSTART", "DTEND", "ORGANIZER", "ATTENDEE")
@@ -1829,32 +2026,56 @@ def _extract_ics(path: Path) -> ExtractResult:
     return ExtractResult(text="\n".join(lines).strip(), media_type="calendar", engine="ics")
 
 
-def _ocr_pdf_page(page) -> str:
-    """Rasterize a PDF page to an image and OCR it. Empty string if OCR is unavailable.
+#: The resolution at which a scanned PDF page is rasterized for OCR.
+_PDF_OCR_DPI = 200
+_PDF_POINTS_PER_INCH = 72
 
-    A deployment whose OCR engine is switched off reads only the text layer.
+
+@contextmanager
+def _render_pdf_page(page):
+    """The page as a grayscale Pillow image at `_PDF_OCR_DPI`, valid inside the block only.
+
+    PDFium draws on an opaque white page, so no alpha flattening is needed. A gray bitmap is one byte a
+    pixel and Pillow shares its buffer. An RGB bitmap is three bytes a pixel, and Pillow stores RGB at
+    four, so its copy raised the peak to seven. Choosing the format, not PDFium's grayscale flag, also
+    spares the converted copy of an embedded scan that the flag makes PDFium hold.
+
+    The block releases the raster. pypdfium2 allocates the buffer in Python, so it lives until the
+    image and the bitmap wrapper are both gone, and `bitmap.close()` frees only PDFium's handle. Pillow's
+    `with image` does not release a raster, so `closing` does. The image closes before the bitmap, which
+    is also the safe order for a bitmap whose buffer PDFium owns.
+    """
+    import pypdfium2 as pdfium
+
+    bitmap = page.render(
+        scale=_PDF_OCR_DPI / _PDF_POINTS_PER_INCH, force_bitmap_format=pdfium.raw.FPDFBitmap_Gray
+    )
+    try:
+        with closing(bitmap.to_pil()) as image:
+            yield image
+    finally:
+        bitmap.close()
+
+
+def _ocr_pdf_page(page) -> str:
+    """Rasterize a PDF page to an image and OCR it.
+
+    A deployment whose OCR engine is switched off reads only the text layer, so it gets "". A render or
+    OCR failure propagates, so that a page lost to a resource failure ends the extraction as a memory
+    stop or a failure and never as a stored extraction that lacks the page. `_extract_pdf` alone
+    skips a page that Tesseract refuses as damaged (`OcrFailed`).
     """
     from . import media_engines
 
     if not media_engines.stage_enabled("image"):
         return ""
-    try:
-        import fitz
-
-        with tempfile.TemporaryDirectory(prefix="exomem-ocr-") as tmp:
-            source = Path(tmp) / "page.png"
-            pix = page.get_pixmap(dpi=200)  # no alpha channel, so no flattening is needed
-            pix.save(source)
-            del pix
-            # MuPDF's store keeps the page's decoded scan after rendering; empty it too.
-            fitz.TOOLS.store_shrink(100)
-            # The raster is released before Tesseract starts: each process has its own
-            # VmData limit, so holding both would let one job take two budgets of the cell.
-            return _ocr_png(source).text
-    except MemoryError:
-        raise  # a hard-limit failure is a memory stop, never a missing page
-    except Exception as e:  # noqa: BLE001 — OCR fallback is best-effort
-        if pymupdf_allocation_failure(e):
-            raise MediaMemoryExhausted(f"pymupdf: {e}") from e
-        log.warning("PDF page OCR fallback failed: %s", e)
-        return ""
+    with tempfile.TemporaryDirectory(prefix="exomem-ocr-") as tmp:
+        source = Path(tmp) / "page.png"
+        with _render_pdf_page(page) as image:
+            _save_png_for_ocr(image, source, dpi=_PDF_OCR_DPI)
+        # Closing the page frees the decoded scan that PDFium caches on it; the caller's own
+        # close is then a no-op. The raster and the scan are released before Tesseract starts:
+        # each process has its own VmData limit, so holding them would let one job take two
+        # budgets of the cell.
+        page.close()
+        return _ocr_png(source).text

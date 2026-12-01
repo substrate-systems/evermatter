@@ -4,8 +4,13 @@
 
 The fastest way to try exomem with Claude Code: no `uv`, no Python, no clone.
 
+> **Images moved.** Releases publish to `ghcr.io/substrate-systems/evermatter`.
+> The old `ghcr.io/artexis10/exomem` tags stop at the last release before the
+> rename and receive no updates. Change the image name in your `docker run`
+> lines and compose files to keep upgrading.
+
 ```bash
-claude mcp add exomem -- docker run -i --rm -v "/path/to/vault:/vault" -e EXOMEM_VAULT_PATH=/vault ghcr.io/artexis10/exomem:latest --transport stdio
+claude mcp add evermatter -- docker run -i --rm -v "/path/to/vault:/vault" -e EVERMATTER_VAULT_PATH=/vault ghcr.io/substrate-systems/evermatter:latest --transport stdio
 ```
 
 Replace `/path/to/vault` with your Obsidian/markdown vault's absolute path.
@@ -27,7 +32,7 @@ For an always-on remote deployment (mobile/web access via claude.ai), skip to
 
 `lean` is the default and is what the stdio one-liner above pulls — no torch,
 no model download, matching a fast zero-Python onboarding path. Opt into
-hybrid search with the `ml` tag (`ghcr.io/artexis10/exomem:ml`); the first
+hybrid search with the `ml` tag (`ghcr.io/substrate-systems/evermatter:ml`); the first
 `find` call downloads the embedding/CLIP model weights into the `/data` volume
 (see below), so later restarts don't re-download them.
 
@@ -37,8 +42,8 @@ For NVIDIA Linux hosts, use the CUDA-capable image:
 docker run --gpus all -i --rm \
   -v "/path/to/vault:/vault" \
   -v exomem-data:/data \
-  -e EXOMEM_VAULT_PATH=/vault \
-  ghcr.io/artexis10/exomem:cuda --transport stdio
+  -e EVERMATTER_VAULT_PATH=/vault \
+  ghcr.io/substrate-systems/evermatter:cuda --transport stdio
 ```
 
 The CUDA image is **capable**, not **resident by default**. It still boots in
@@ -49,9 +54,9 @@ does not grab VRAM at idle. Opt into GPU use explicitly when you want it:
 docker run --gpus all -i --rm \
   -v "/path/to/vault:/vault" \
   -v exomem-data:/data \
-  -e EXOMEM_VAULT_PATH=/vault \
-  -e EXOMEM_MODE=performance \
-  ghcr.io/artexis10/exomem:cuda --transport stdio
+  -e EVERMATTER_VAULT_PATH=/vault \
+  -e EVERMATTER_MODE=performance \
+  ghcr.io/substrate-systems/evermatter:cuda --transport stdio
 ```
 
 Use `ml` for reproducible hybrid search without NVIDIA runtime. Use native install
@@ -62,11 +67,11 @@ Apple Silicon MPS/MLX.
 ## Volume contract
 
 - **`/vault`** — your notes. Bind-mount your vault root here
-  (`-v "/path/to/vault:/vault"`) and set `EXOMEM_VAULT_PATH=/vault`. All file
+  (`-v "/path/to/vault:/vault"`) and set `EVERMATTER_VAULT_PATH=/vault`. All file
   reads and writes stay confined to this mount, matching the server's
   existing vault-containment guarantee.
 - **`/data`** — server-local state, declared as a `VOLUME` in the image:
-  - `EXOMEM_LOG_DIR=/data/logs` — the rotating `exomem.log`. The
+  - `EVERMATTER_LOG_DIR=/data/logs` — the rotating `exomem.log`. The
     `queries.jsonl` / `writes.jsonl` / `reads.jsonl` audit logs land here too,
     but only in the `ml` image (the lean image runs with embeddings disabled,
     which also turns the query log off).
@@ -78,6 +83,11 @@ Apple Silicon MPS/MLX.
   (`docker volume rm`) without touching your vault, since they have distinct
   lifecycles.
 
+The image sets its defaults under `EVERMATTER_` names, such as `EVERMATTER_LOG_DIR`.
+To override one with `-e` or in `.env`, use the same `EVERMATTER_` name: an
+`EXOMEM_` override gives the setting two names, so the server warns at every start
+and the credential commands, such as `evermatter auth revoke`, refuse to run.
+
 ## Remote compose deployment
 
 The root [`compose.yaml`](../compose.yaml) runs exomem as an always-on HTTP
@@ -88,19 +98,19 @@ documented in [deployment.md](deployment.md).
    pulls the published image, so no local Python/`uv` install is required:
 
    ```bash
-   git clone https://github.com/Artexis10/exomem.git
-   cd exomem
+   git clone https://github.com/substrate-systems/evermatter.git
+   cd evermatter
    cp env.example .env
    ```
 
 2. Fill in `.env` (`env.example` documents every key, including the
    compose-only ones below — uncomment the ones you need):
-   - The OAuth vars from [deployment.md](deployment.md): `EXOMEM_BASE_URL`,
-     `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `EXOMEM_GITHUB_USERNAME`,
-     `EXOMEM_GITHUB_USER_ID`, and `EXOMEM_JWT_SIGNING_KEY`. HA deployments also
-     require matching non-empty `EXOMEM_LEASE_COORDINATOR_TOKEN`,
-     `EXOMEM_WRITER_LEASE_TOKEN`, and `EXOMEM_OAUTH_STORAGE_TOKEN` values.
-   - `EXOMEM_VAULT_HOST_PATH` is the **host** path bind-mounted to `/vault`
+   - The OAuth vars from [deployment.md](deployment.md): `EVERMATTER_BASE_URL`,
+     `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `EVERMATTER_GITHUB_USERNAME`,
+     `EVERMATTER_GITHUB_USER_ID`, and `EVERMATTER_JWT_SIGNING_KEY`. HA deployments also
+     require matching non-empty `EVERMATTER_LEASE_COORDINATOR_TOKEN`,
+     `EVERMATTER_WRITER_LEASE_TOKEN`, and `EVERMATTER_OAUTH_STORAGE_TOKEN` values.
+   - `EVERMATTER_VAULT_HOST_PATH` is the **host** path bind-mounted to `/vault`
      (`compose.yaml` maps it in; the container always sees `/vault`). Compose
      fails fast with `set in .env` if it is missing.
    - Whichever tunnel credential you're using: `CLOUDFLARE_TUNNEL_TOKEN`, or
@@ -121,7 +131,7 @@ documented in [deployment.md](deployment.md).
 
    The CUDA override declares `gpus: all`, so it requires Docker with the NVIDIA
    container runtime. It still boots normal/CPU-default unless `.env` sets
-   `EXOMEM_MODE=performance`.
+   `EVERMATTER_MODE=performance`.
 
 4. Add the tunnel profile you have an account for when you need public ingress:
 
@@ -145,7 +155,7 @@ documented in [deployment.md](deployment.md).
 5. Verify:
 
    ```bash
-   docker compose exec exomem exomem doctor --profile remote
+   docker compose exec exomem evermatter doctor --profile remote
    ```
 
 `docker compose ps` reports `exomem` healthy once
@@ -162,7 +172,7 @@ docker run --user "$(id -u):$(id -g)" ...
 ```
 
 This works out of the box because both persistence paths point at `/data`
-(`EXOMEM_LOG_DIR`, and on `ml`, `HF_HOME`) — as long as your user has write
+(`EVERMATTER_LOG_DIR`, and on `ml`, `HF_HOME`) — as long as your user has write
 access to the mounted `/data` volume, nothing in the image requires root. With
 a **bind mount** at `/data` that's automatic (you own the host directory); a
 Docker **named volume** (what `compose.yaml` uses) is initialized root-owned,

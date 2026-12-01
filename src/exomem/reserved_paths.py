@@ -1,4 +1,4 @@
-"""Closed name and placement authority for Exomem's internal state families.
+"""Closed name and placement authority for Evermatter's internal state families.
 
 Logical classification is deliberately pure and existence-independent.  Physical
 classification is a second, conservative acquisition-time check; it is not a
@@ -17,9 +17,9 @@ import re
 import threading
 import time
 import unicodedata
-from collections import ChainMap
+from collections import ChainMap, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
 from dataclasses import replace as dataclass_replace
@@ -30,7 +30,7 @@ from typing import IO, TYPE_CHECKING
 
 from rpds import HashTrieMap, HashTrieSet
 
-from . import call_spans, foreground_priority, held_fs, request_budget
+from . import build_record, call_spans, foreground_priority, held_fs, request_budget
 from .cli_ops import OpError
 from .kbdir import managed_join, managed_root_rel, managed_split_parts
 
@@ -47,9 +47,21 @@ ORIGINAL_POOL_OWNER = "original_pool"
 # An upload's bytes wait here, on the vault's own filesystem, between their one copy and the commit that renames them in.
 UPLOAD_STAGE_DIRNAME = "_UploadStage"
 UPLOAD_STAGE_DESCRIPTOR_ID = "upload-stage"
+WRITE_INTAKE_INPUTS_DIRNAME = ".write-intake-inputs"
+MEDIA_PREVIEWS_DIRNAME = ".media-previews"
 # Closed portable security artifact; its contents carry no connector authority.
 CONNECTOR_BOUNDARY_DESCRIPTOR_ID = "connector-boundary"
 CONNECTOR_BOUNDARY_REQUIREMENT_NAME = ".connector-boundary.json"
+# Fixed suffix for the owner's portable relationship files.
+RELATIONS_FILE_DESCRIPTOR_ID = "store-relationships"
+RELATIONS_FILE_SUFFIX = ".evermatter-relations.jsonl"
+# Face search keeps two databases in one owner-only store: the index is rebuilt by a re-scan, the people store
+# holds the owner's names and corrections, which nothing else records.
+FACES_DIRNAME = "faces"
+FACE_INDEX_PATH = f"{FACES_DIRNAME}/index.sqlite"
+FACE_PEOPLE_PATH = f"{FACES_DIRNAME}/people.sqlite"
+# The receipt of the last face store delete: its time and counts, no face data. It outlives the face store.
+FACE_DELETION_DIRNAME = "face-deletion"
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 #: A recall sidecar named for the vector space it holds (`index_paths.space_sidecar_name`).
@@ -62,6 +74,10 @@ _DUE_TEMP_RE = re.compile(
 )
 #: The atomic-replace temp name of the rotation file: a closed file-name format.
 _OWNERSHIP_TEMP_RE = re.compile(r"^\.\.ownership-rotation\.json\.[a-z0-9_]{8}\.tmp$", re.ASCII)
+#: The atomic-replace temp name of the per-app update-notice file: a closed file-name format.
+_APP_UPDATE_NOTICES_TEMP_RE = re.compile(
+    r"^\.\.app-update-notices\.json\.[a-z0-9_]{8}\.tmp$", re.ASCII
+)
 _LEXICAL_REBUILD_RE = re.compile(
     r"^\.lexical\.sqlite\.rebuild-[0-9a-f]{32}\.tmp(?:-(?:wal|shm|journal))?$",
     re.ASCII,
@@ -248,6 +264,7 @@ class GenericBinarySource:
     version: held_fs.FileVersion
     _check: Callable[[], None]
     _probe: Callable[[], held_fs.FileVersion]
+    _reopen: Callable[[], AbstractContextManager[GenericBinarySource]] | None = None
 
     def require_current(self) -> None:
         self._check()
@@ -309,6 +326,12 @@ class ReservedPathLeafError(Exception):
 
     def __str__(self) -> str:
         return self.code
+
+
+#: The codes of a walk or read whose entry was replaced, moved or removed while it was read: a change, not a refusal.
+CHANGE_CODES = frozenset({"IDENTITY_CHANGED", "MISSING"})
+#: How many times a walk that takes changes lists one folder before a listing that keeps changing ends the walk.
+_LISTING_ATTEMPTS = 3
 
 
 class SqliteIdentityBusyError(RuntimeError):
@@ -493,6 +516,21 @@ _REGISTRY = (
         trees=("source-import-intents",),
     ),
     InternalStateDescriptor(
+        "face-index", "face_store", StatePlacement.EXTERNAL_STATE,
+        rebuildable=True,
+        exact=_sqlite_family(FACE_INDEX_PATH),
+    ),
+    InternalStateDescriptor(
+        "face-people", "face_store", StatePlacement.EXTERNAL_STATE,
+        rebuildable=False,
+        exact=_sqlite_family(FACE_PEOPLE_PATH),
+    ),
+    InternalStateDescriptor(
+        "face-deletion", "face_store", StatePlacement.EXTERNAL_STATE,
+        rebuildable=False,
+        trees=(FACE_DELETION_DIRNAME,),
+    ),
+    InternalStateDescriptor(
         "source-custody", "source_custody", StatePlacement.VAULT_CANONICAL,
         vault_store=True,
         trees=("_sources/custody",),
@@ -511,6 +549,10 @@ _REGISTRY = (
         "compiled-history", "compiled_history", StatePlacement.VAULT_CANONICAL,
         vault_store=True,
         trees=("_compiled",),
+    ),
+    InternalStateDescriptor(
+        RELATIONS_FILE_DESCRIPTOR_ID, "vault_store.relationships", StatePlacement.VAULT_CANONICAL,
+        leaf_patterns=(re.compile(r".+\.md" + re.escape(RELATIONS_FILE_SUFFIX)),),
     ),
     InternalStateDescriptor(
         CONNECTOR_BOUNDARY_DESCRIPTOR_ID,
@@ -636,11 +678,27 @@ _REGISTRY = (
         rebuildable=False,
     ),
     InternalStateDescriptor(
+        "media-previews",
+        "media_previews",
+        StatePlacement.EXTERNAL_STATE,
+        rebuildable=True,
+        trees=(MEDIA_PREVIEWS_DIRNAME,),
+    ),
+    InternalStateDescriptor(
         "maintenance-jobs-store",
         "maintenance_jobs",
         StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
         exact=_sqlite_family(".maintenance-jobs.sqlite"),
+    ),
+    InternalStateDescriptor(
+        "write-intake-store",
+        "write_intake",
+        StatePlacement.EXTERNAL_STATE,
+        # Queued saves are not derived: losing the store loses saves the caller was told are held.
+        rebuildable=False,
+        exact=_sqlite_family(".write-intake.sqlite"),
+        trees=(WRITE_INTAKE_INPUTS_DIRNAME,),
     ),
     InternalStateDescriptor(
         "idempotency-store",
@@ -716,6 +774,17 @@ _REGISTRY = (
         exact=(".ownership-asked.jsonl", ".ownership-rotation.json"),
         patterns=(_OWNERSHIP_TEMP_RE,),
         rebuildable=False,
+    ),
+    # Born in the external state root, so it has nothing to migrate from the vault. The version each
+    # connected app was last told about. Rebuilt by recomputation: without the file every app is new on its
+    # next call, which records the running version and tells nothing, so a lost file costs one missed notice.
+    InternalStateDescriptor(
+        "app-update-notices",
+        "release_notes",
+        StatePlacement.EXTERNAL_STATE,
+        exact=(".app-update-notices.json", "..app-update-notices.json.lock"),
+        rebuildable=True,
+        patterns=(_APP_UPDATE_NOTICES_TEMP_RE,),
     ),
     InternalStateDescriptor(
         "lexical-rebuild",
@@ -1470,6 +1539,100 @@ def _require_literal_source_entries(
                 raise ReservedPathLeafError("IDENTITY_CHANGED")
 
 
+#: Keep the two 10,000-page fixture folders with room for ancestors. Count empty listings
+#: and oversized-folder markers as one name so they also have a bound.
+_FOLDER_NAME_LIMIT = 32_768
+
+
+@dataclass(slots=True)
+class _FolderListing:
+    version: held_fs.FileVersion
+    by_leaf: dict[str, tuple[str, ...]] | None
+    cost: int
+
+
+@dataclass(slots=True)
+class _FolderListingCache:
+    entries: OrderedDict[held_fs.StableIdentity, _FolderListing] = field(default_factory=OrderedDict)
+    cost: int = 0
+
+    def lookup(self, version: held_fs.FileVersion) -> _FolderListing | None:
+        listing = self.entries.pop(version.identity, None)
+        if listing is None:
+            return None
+        if listing.version != version:
+            self.cost -= listing.cost
+            return None
+        self.entries[version.identity] = listing
+        return listing
+
+    def add(self, listing: _FolderListing) -> None:
+        while self.cost + listing.cost > _FOLDER_NAME_LIMIT:
+            _, oldest = self.entries.popitem(last=False)
+            self.cost -= oldest.cost
+        self.entries[listing.version.identity] = listing
+        self.cost += listing.cost
+
+
+_FOLDER_LISTINGS: ContextVar[_FolderListingCache | None] = ContextVar(
+    "reserved_paths_folder_listings", default=None,
+)
+#: A folder changed this recently can change again within one timestamp tick, so its version cannot
+#: prove a listing current. Two seconds covers the coarsest change-time granularity a vault may sit on.
+_SETTLED_FOLDER_NS = 2_000_000_000
+
+
+@contextmanager
+def folder_listing_scope() -> Iterator[None]:
+    """Reuse one listing of each unchanged folder to resolve physical names within this scope.
+
+    A build that resolves thousands of pages in one flat folder would otherwise list the folder once
+    per page. A listing is reused only while the folder keeps the same held identity and change times,
+    and never outside the scope that made it.
+    """
+    token = _FOLDER_LISTINGS.set(_FolderListingCache())
+    try:
+        yield
+    finally:
+        _FOLDER_LISTINGS.reset(token)
+
+
+def _scoped_leaf_names(
+    filesystem: held_fs.HeldFilesystem, parent: held_fs.HeldDirectory, leaf: str,
+) -> tuple[tuple[str, ...], held_fs.FileVersion] | None:
+    """The matching physical names and the version of their scoped listing."""
+    listings = _FOLDER_LISTINGS.get()
+    if listings is None:
+        return None
+    before = filesystem.directory_version(parent)
+    if not before.ok:
+        return None
+    version = before.require()
+    kept = listings.lookup(version)
+    if kept is not None:
+        return None if kept.by_leaf is None else (kept.by_leaf.get(leaf, ()), version)
+    if time.time_ns() - max(version.mtime_ns, version.change_time_ns) < _SETTLED_FOLDER_NS:
+        return None
+    grouped: dict[str, list[str]] = {}
+    count = 0
+    try:
+        for count, name in enumerate(filesystem.iter_names(parent), 1):
+            if count > _FOLDER_NAME_LIMIT:
+                # Never use a partial listing. The marker avoids another cache
+                # fill attempt while calls use the full path at this version.
+                listings.add(_FolderListing(version, None, 1))
+                return None
+            grouped.setdefault(unicodedata.normalize("NFKC", name), []).append(name)
+    except held_fs.HeldFsError:
+        return None
+    after = filesystem.directory_version(parent)
+    if not after.ok or after.require() != version:
+        return None
+    by_leaf = {key: tuple(names) for key, names in grouped.items()}
+    listings.add(_FolderListing(version, by_leaf, max(1, count)))
+    return by_leaf.get(leaf, ()), version
+
+
 def _physical_leaf_candidates(
     filesystem: held_fs.HeldFilesystem,
     parent: held_fs.HeldDirectory,
@@ -1486,10 +1649,18 @@ def _physical_leaf_candidates(
     so a caller can require exactly one before trusting it.
     """
 
-    children = filesystem.children(
-        parent,
-        name_filter=lambda name: unicodedata.normalize("NFKC", name) == leaf,
-    )
+    scoped = _scoped_leaf_names(filesystem, parent, leaf)
+    children = None
+    if scoped is not None:
+        names, version = scoped
+        selected = filesystem.children(parent, names=names)
+        after = filesystem.directory_version(parent)
+        if after.ok and after.require() == version:
+            children = selected
+    if children is None:
+        children = filesystem.children(
+            parent, name_filter=lambda name: unicodedata.normalize("NFKC", name) == leaf,
+        )
     if not children.ok:
         code = children.error.code if children.error is not None else "IO_REFUSED"
         raise ReservedPathLeafError(code)
@@ -1618,6 +1789,7 @@ def read_generic_bytes(
     *,
     identities: IdentityCatalogue | None = None,
     physical: bool = False,
+    max_bytes: int | None = None,
 ) -> GenericFileSnapshot:
     """Read one ordinary file through the retained no-follow leaf.
 
@@ -1638,12 +1810,14 @@ def read_generic_bytes(
 
     stored = _read_stored_generic(vault_root, value, physical=physical)
     if stored is not None:
+        if max_bytes is not None and len(stored.data) > max_bytes:
+            raise ReservedPathLeafError("INPUT_TOO_LARGE")
         return stored
     with _generic_identity_catalogue_scope(
         vault_root, value, identities=identities
     ) as current:
         return _read_generic_bytes_held(
-            vault_root, value, identities=current, physical=physical
+            vault_root, value, identities=current, physical=physical, max_bytes=max_bytes,
         )
 
 
@@ -1672,6 +1846,7 @@ def _read_generic_bytes_held(
     *,
     identities: IdentityCatalogue,
     physical: bool = False,
+    max_bytes: int | None = None,
 ) -> GenericFileSnapshot:
 
     parent_path, leaf = _leaf_spelling(value, physical=physical)
@@ -1694,7 +1869,7 @@ def _read_generic_bytes_held(
                 descriptor_id = identities.descriptor_for(file.identity) if identities else None
                 if descriptor_id is not None or file.identity.link_count != 1:
                     raise ReservedPathLeafError("RESERVED_PATH")
-                read_result = filesystem.read(file)
+                read_result = filesystem.read(file, max_bytes=max_bytes)
                 if not read_result.ok:
                     code = read_result.error.code if read_result.error is not None else "IO_REFUSED"
                     raise ReservedPathLeafError(code)
@@ -1796,7 +1971,10 @@ def open_generic_binary(vault_root: Path, value: object, *, physical: bool = Fal
 
             require_current()
             with os.fdopen(os.dup(file.descriptor), "rb") as stream:
-                yield GenericBinarySource(stream, version, require_current, file.version)
+                yield GenericBinarySource(
+                    stream, version, require_current, file.version,
+                    functools.partial(open_generic_binary, vault_root, value, physical=physical),
+                )
                 require_current()
     except held_fs.HeldFsError as error:
         raise ReservedPathLeafError(error.code) from error
@@ -1848,46 +2026,54 @@ def copy_generic_file(vault_root: Path, value: object, private_path: Path, *,
 
 def hold_generic_file(vault_root: Path, value: object, *,
                       recorded_sha256: Callable[[held_fs.FileVersion], str | None],
-                      deadline: float | None = None):
+                      deadline: float | None = None, strict_exit: bool = False):
     """Retain one ordinary file for checked delivery, reusing a proven digest when available."""
     return _hold_binary_file(vault_root, value, open_generic_binary(vault_root, value),
-                             recorded_sha256=recorded_sha256, deadline=deadline)
+                             recorded_sha256=recorded_sha256, deadline=deadline, strict_exit=strict_exit)
 
 
 @contextmanager
 def _hold_binary_file(vault_root: Path, value: object, open_source, *,
                       recorded_sha256: Callable[[held_fs.FileVersion], str | None],
-                      deadline: float | None = None):
+                      deadline: float | None = None, strict_exit: bool = False):
     """Hold the canonical source open and prove its bytes with no private copy.
 
     `recorded_sha256` gives the digest that a record proves for the file at the held
     version, or None. A recorded digest reads no byte. Otherwise one pass through the
     handle hashes the file. The caller then reads bytes with `read_held`.
+    Use `strict_exit` when the caller waits for teardown before returning any bytes.
     """
     _copy_deadline(deadline)
     finished = False
     try:
         with open_source as source:
-            try:
-                version = source.version
-                descriptor = source.stream.fileno()
-                digest = recorded_sha256(version)
-                if digest is None:
-                    digest, size = _digest_fd(descriptor, deadline=deadline, max_bytes=None)
-                    if size != version.size or source.current_version() != version:
-                        raise ReservedPathLeafError("IO_REFUSED")
-                held = GenericFileCopy(None, Path(vault_root), str(value), version.identity, os.fstat(descriptor),
-                                       digest, version.size, None, version, deadline, None, source)
-            except (OSError, held_fs.HeldFsError) as error:
-                raise ReservedPathLeafError("IO_REFUSED") from error
+            held = prove_held_binary(vault_root, value, source, recorded_sha256=recorded_sha256, deadline=deadline)
             yield held
             finished = True
     except ReservedPathLeafError:
         # Only the name check that `open_generic_binary` runs at exit can raise here once the caller finished
         # cleanly. `read_held` already proved each byte sent against the held version, so a rename after the
         # last byte changes nothing that was delivered and must not fail a complete response.
-        if not finished:
+        if strict_exit or not finished:
             raise
+
+
+def prove_held_binary(vault_root: Path, value: object, source: GenericBinarySource, *,
+                      recorded_sha256: Callable[[held_fs.FileVersion], str | None],
+                      deadline: float | None = None) -> GenericFileCopy:
+    """Prove bytes through an original handle the caller already holds."""
+    try:
+        version = source.version
+        descriptor = source.stream.fileno()
+        digest = recorded_sha256(version)
+        if digest is None:
+            digest, size = _digest_fd(descriptor, deadline=deadline, max_bytes=None)
+            if size != version.size or source.current_version() != version:
+                raise ReservedPathLeafError("IO_REFUSED")
+        return GenericFileCopy(None, Path(vault_root), str(value), version.identity, os.fstat(descriptor),
+                               digest, version.size, None, version, deadline, None, source)
+    except (OSError, held_fs.HeldFsError) as error:
+        raise ReservedPathLeafError("IO_REFUSED") from error
 
 
 def read_held(held: GenericFileCopy, offset: int, length: int) -> bytes:
@@ -1961,6 +2147,21 @@ def require_generic_copy_source_version(copied: GenericFileCopy) -> held_fs.File
             if current != copied.source_version:
                 raise ReservedPathLeafError("IO_REFUSED")
             return current
+    except (OSError, held_fs.HeldFsError) as error:
+        raise ReservedPathLeafError("IO_REFUSED") from error
+
+
+@contextmanager
+def revalidate_held_binary(copied: GenericFileCopy) -> Iterator[GenericFileCopy]:
+    """Reacquire the source after teardown and reuse its digest only at the same exact version."""
+    _copy_deadline(copied.deadline)
+    if copied.held is None or copied.held._reopen is None:
+        raise ReservedPathLeafError("IO_REFUSED")
+    try:
+        with copied.held._reopen() as source:
+            if source.version != copied.source_version:
+                raise ReservedPathLeafError("IDENTITY_CHANGED")
+            yield dataclass_replace(copied, held=source)
     except (OSError, held_fs.HeldFsError) as error:
         raise ReservedPathLeafError("IO_REFUSED") from error
 
@@ -2622,6 +2823,7 @@ def _list_candidate_records(
     descend: Callable[[str], bool] | None = None,
     checkpoint: request_budget.ReadCheckpoint | None = None,
     leave_out: Callable[[str], bool] | None = None,
+    entry_changed: Callable[[str, str], None] | None = None,
 ) -> tuple[held_fs.SagaRecord, ...]:
     """Walk safe ordinary children without following or exposing aliases.
 
@@ -2629,15 +2831,30 @@ def _list_candidate_records(
     walk enters it. A folder it refuses is still listed as a child of its parent; nothing below it is.
     `leave_out` receives each entry's path, relative to the walked folder, before the walk takes the
     entry's identity: an entry it names is never stat'ed or opened. A complete census omits it.
+    `entry_changed` keeps a complete census's refusal of every omission, such as an alias, and takes a
+    change instead of refusing it: a name that came or went while the folder was listed, a listing that a
+    save interrupted, and a file with a second name. It receives each changed entry's path, relative to the
+    walked folder, and its kind ("file" or "directory"), so its caller reads a file again and accounts for a
+    folder that left; a file that keeps its second name is refused there.
     """
 
+    tolerate_change = entry_changed is not None
     records: list[held_fs.SagaRecord] = []
+
+    def list_children(directory: held_fs.HeldDirectory, name_filter: Callable[[str], bool]):
+        """The folder's children; a walk that takes changes lists again when a save interrupts the listing."""
+        for _attempt in range(_LISTING_ATTEMPTS if tolerate_change else 1):
+            listed = filesystem.children(directory, name_filter=name_filter)
+            if listed.ok or listed.error is None or listed.error.code not in CHANGE_CODES:
+                break
+        return listed
 
     def walk(directory: held_fs.HeldDirectory, prefix: str) -> None:
         if checkpoint is not None:
             checkpoint()
         _require_current_generic_directory(filesystem, directory)
         def admit_name(name: str) -> bool:
+            foreground_priority.yield_in_bulk()
             if checkpoint is not None:
                 checkpoint()
             relative = f"{prefix}/{name}" if prefix else name
@@ -2655,16 +2872,28 @@ def _list_candidate_records(
         names = None
         if require_complete:
             names = {name for name in filesystem.iter_names(directory) if admit_name(name)}
-        children = (filesystem.children(directory, name_filter=admit_name)
+        children = (list_children(directory, admit_name)
                     if require_complete or checkpoint is not None or leave_out is not None
                     else filesystem.children(directory))
         if not children.ok:
             code = children.error.code if children.error is not None else "IO_REFUSED"
             raise ReservedPathLeafError(code)
         observed = children.require()
-        if names is not None and names != {record.relative_path for record in observed}:
-            raise ReservedPathLeafError("UNSAFE_PATH")
-        for record in observed:
+        listed = {record.relative_path for record in observed}
+        if names is not None and names != listed:
+            if not tolerate_change:
+                raise ReservedPathLeafError("UNSAFE_PATH")
+            # A name the folder still lists but the walk cannot open is an alias; one that came or went is a change.
+            missing = names - listed
+            again = list_children(directory, lambda name: name in missing and admit_name(name))
+            if not again.ok:
+                raise ReservedPathLeafError(again.error.code if again.error is not None else "IO_REFUSED")
+            found = again.require()
+            opened = {record.relative_path for record in found}
+            if any(name in missing and name not in opened for name in filesystem.iter_names(directory)):
+                raise ReservedPathLeafError("UNSAFE_PATH")
+            observed = sorted((*observed, *found), key=lambda record: record.relative_path)
+        for record in foreground_priority.yielding_in_bulk(observed):
             if checkpoint is not None:
                 checkpoint()
             relative = (
@@ -2672,7 +2901,6 @@ def _list_candidate_records(
                 if prefix
                 else record.relative_path
             )
-            records.append(held_fs.SagaRecord(relative, record.identity))
             child = (
                 relative
                 if source_relative == "."
@@ -2680,10 +2908,13 @@ def _list_candidate_records(
             )
             classification = classify_logical(child)
             descriptor_id = identities.descriptor_for(record.identity) if identities else None
-            if require_complete and (
-                classification.disposition is PathDisposition.INVALID
-                or (descriptor_id is None and record.identity.kind == "file" and record.identity.link_count != 1)
-            ):
+            linked = descriptor_id is None and record.identity.kind == "file" and record.identity.link_count != 1
+            if require_complete and tolerate_change and linked and classification.disposition is not PathDisposition.INVALID:
+                # A save links its new file to the page's name before it drops the staged name; the caller reads it again.
+                entry_changed(relative, "file")
+                continue
+            records.append(held_fs.SagaRecord(relative, record.identity))
+            if require_complete and (classification.disposition is PathDisposition.INVALID or linked):
                 raise ReservedPathLeafError("UNSAFE_PATH")
             blocked = (
                 classification.blocked
@@ -2698,13 +2929,19 @@ def _list_candidate_records(
             retained = filesystem.parent(child)
             if not retained.ok:
                 code = retained.error.code if retained.error is not None else "IO_REFUSED"
+                if tolerate_change and code == "MISSING":
+                    entry_changed(relative, "directory")  # the folder left since the listing, perhaps under another name
+                    continue
                 raise ReservedPathLeafError(code)
             with retained.require() as child_directory:
                 if child_directory.identity != record.identity:
                     raise ReservedPathLeafError("IDENTITY_CHANGED")
                 _require_current_generic_directory(filesystem, child_directory)
                 walk(child_directory, relative)
-        if names is not None and names != {name for name in filesystem.iter_names(directory) if admit_name(name)}:
+        if (
+            names is not None and not tolerate_change
+            and names != {name for name in filesystem.iter_names(directory) if admit_name(name)}
+        ):
             raise ReservedPathLeafError("IDENTITY_CHANGED")
         _require_current_generic_directory(filesystem, directory)
 
@@ -2892,6 +3129,7 @@ def open_generic_tree(
     descend: Callable[[str], bool] | None = None,
     markdown_header_limit: int | None = None,
     markdown_header_failed: Callable[[str, Exception], None] | None = None,
+    entry_changed: Callable[[str, str], None] | None = None,
     checkpoint: request_budget.ReadCheckpoint | None = None,
     leave_out: Callable[[str], bool] | None = None,
 ):
@@ -2905,6 +3143,14 @@ def open_generic_tree(
     A Markdown header that cannot be read, decoded or prepared within its own budget ends the walk,
     unless the caller passes `markdown_header_failed`: then the walk reports that entry's relative
     path and error to it, yields no entry for it and goes on. The completeness check still covers it.
+
+    A file that is replaced, removed or edited while the walk holds it also ends the walk, unless the
+    caller passes `entry_changed`: then the walk reports that entry's relative path and kind ("file" or
+    "directory") to it and goes on.
+    It yields no entry for a file that changed before its yield, and reports one that changed while the
+    caller held it when the caller asks for the next entry. A census (`require_complete`) that passes it
+    still refuses every omission, such as a linked file or folder, and takes only change: a name that
+    came or went between listings, and an entry replaced, removed or edited. It skips the final re-list.
     """
     with (request_budget.checking(checkpoint) if checkpoint is not None else nullcontext()), \
             _generic_identity_catalogue_scope(vault_root, value, identities=identities) as current:
@@ -2912,7 +3158,7 @@ def open_generic_tree(
             vault_root, value, recursive=recursive, identities=current,
             select=select, require_complete=require_complete, descend=descend,
             markdown_header_limit=markdown_header_limit, markdown_header_failed=markdown_header_failed,
-            checkpoint=checkpoint, leave_out=leave_out,
+            entry_changed=entry_changed, checkpoint=checkpoint, leave_out=leave_out,
         )
         try:
             yield entries
@@ -2966,6 +3212,7 @@ def _iter_generic_tree_held(
     descend: Callable[[str], bool] | None = None,
     markdown_header_limit: int | None = None,
     markdown_header_failed: Callable[[str, Exception], None] | None = None,
+    entry_changed: Callable[[str, str], None] | None = None,
     checkpoint: request_budget.ReadCheckpoint | None = None,
     leave_out: Callable[[str], bool] | None = None,
 ) -> Iterator[GenericTreeEntry]:
@@ -2993,6 +3240,7 @@ def _iter_generic_tree_held(
                     identities=identities,
                     require_complete=require_complete,
                     recursive=recursive, descend=descend, checkpoint=checkpoint, leave_out=leave_out,
+                    entry_changed=entry_changed,
                 )
             else:
                 enumerated = filesystem.children(
@@ -3008,7 +3256,7 @@ def _iter_generic_tree_held(
                     raise ReservedPathLeafError(code)
                 records = enumerated.require()
             candidates: list[tuple[held_fs.SagaRecord, str]] = []
-            for record in records:
+            for record in foreground_priority.yielding_in_bulk(records):
                 if checkpoint is not None:
                     checkpoint()
                 if any(
@@ -3035,7 +3283,8 @@ def _iter_generic_tree_held(
                 select([(record.relative_path, record.identity.kind) for record, _ in candidates])
             )
             selected_versions: dict[str, held_fs.FileVersion] = {}
-            for record, child in candidates:
+            # Bulk readers yield before taking a file handle and parser reservation.
+            for record, child in foreground_priority.yielding_in_bulk(candidates):
                 if checkpoint is not None:
                     checkpoint()
                 if chosen is not None and record.relative_path not in chosen:
@@ -3073,23 +3322,26 @@ def _iter_generic_tree_held(
 
                 parent_result = filesystem.parent(parent_path)
                 if not parent_result.ok:
-                    raise ReservedPathLeafError(
-                        parent_result.error.code
-                        if parent_result.error is not None
-                        else "IO_REFUSED"
-                    )
+                    code = parent_result.error.code if parent_result.error is not None else "IO_REFUSED"
+                    if entry_changed is not None and code == "MISSING":
+                        entry_changed(record.relative_path, "file")  # its folder left since the listing
+                        continue
+                    raise ReservedPathLeafError(code)
                 with parent_result.require() as parent:
                     file_result = filesystem.file(parent, leaf)
                     if not file_result.ok:
-                        raise ReservedPathLeafError(
-                            file_result.error.code
-                            if file_result.error is not None
-                            else "IO_REFUSED"
-                        )
+                        code = file_result.error.code if file_result.error is not None else "IO_REFUSED"
+                        if entry_changed is not None and code == "MISSING":
+                            entry_changed(record.relative_path, "file")  # removed since the listing
+                            continue
+                        raise ReservedPathLeafError(code)
                     with file_result.require() as file:
                         _require_current_generic_directory(filesystem, parent)
                         if file.identity != record.identity:
-                            raise ReservedPathLeafError("IDENTITY_CHANGED")
+                            if entry_changed is None:
+                                raise ReservedPathLeafError("IDENTITY_CHANGED")
+                            entry_changed(record.relative_path, "file")  # replaced since the listing
+                            continue
                         descriptor = getattr(file, "descriptor", None)
                         if not isinstance(descriptor, int):
                             raise ReservedPathLeafError("IO_REFUSED")
@@ -3104,6 +3356,20 @@ def _iter_generic_tree_held(
                             with filesystem.file(parent, leaf).require() as current:
                                 if current.version() != version:
                                     raise ReservedPathLeafError("IDENTITY_CHANGED")
+
+                        def unchanged(*, relative=record.relative_path) -> bool:
+                            """Whether the file is still the version read; a change ends the walk unless `entry_changed` takes it."""
+                            if entry_changed is None:
+                                require_current()
+                                return True
+                            try:
+                                require_current()
+                            except (ReservedPathLeafError, held_fs.HeldFsError) as error:
+                                if error.code not in CHANGE_CODES:
+                                    raise
+                                entry_changed(relative, "file")
+                                return False
+                            return True
 
                         try:
                             info = os.fstat(descriptor)
@@ -3131,15 +3397,17 @@ def _iter_generic_tree_held(
                                 except (ValueError, runtime_resources.PreparationBudgetExceeded) as error:
                                     if markdown_header_failed is None:
                                         raise
-                                    require_current()  # A header that changed while it was read is the walk's failure.
-                                    markdown_header_failed(record.relative_path, error)
+                                    # A header that changed while it was read is a change, never the file's own failure.
+                                    if unchanged():
+                                        markdown_header_failed(record.relative_path, error)
                                     continue
-                                require_current()
+                                if not unchanged():
+                                    continue
                                 yield GenericTreeEntry(
                                     record.relative_path, "file", record.identity, info.st_size,
                                     info.st_mtime, markdown,
                                 )
-                                require_current()
+                                unchanged()
                                 del text, frontmatter, markdown
                             continue
                         if leaf.casefold().endswith(".md"):
@@ -3151,7 +3419,8 @@ def _iter_generic_tree_held(
                                     else "IO_REFUSED"
                                 )
                             markdown = read_result.require()
-                        require_current()
+                        if not unchanged():
+                            continue
                         yield GenericTreeEntry(
                             record.relative_path,
                             "file",
@@ -3160,15 +3429,16 @@ def _iter_generic_tree_held(
                             info.st_mtime,
                             markdown,
                         )
-                        require_current()
-            if require_complete:
+                        unchanged()
+            # A walk that takes changes has reported each one; a re-list would refuse what it already took.
+            if require_complete and entry_changed is None:
                 current_records = _list_candidate_records(
                     filesystem, source_directory, relative, identities=identities,
                     require_complete=True, recursive=recursive, descend=descend, checkpoint=checkpoint,
                 )
                 if current_records != records:
                     raise ReservedPathLeafError("IDENTITY_CHANGED")
-                for child, version in selected_versions.items():
+                for child, version in foreground_priority.yielding_in_bulk(selected_versions.items()):
                     if checkpoint is not None:
                         checkpoint()
                     parent_path, leaf = _leaf_spelling(child)
@@ -3521,6 +3791,8 @@ class _BaselineFlight:
 
 
 _BASELINE_IDENTITY_FLIGHTS: dict[str, _BaselineFlight] = {}
+#: When the running build started and how the last ones failed, for a warming diagnostic.
+_IDENTITY_BUILDS = build_record.BuildRecord()
 
 #: How long a follower may wait on the one build already running.  Deliberately
 #: NOT the mutation-gate budget: a follower waits on an in-process Event, which
@@ -3605,6 +3877,53 @@ def identity_catalogue_ready(vault_root: Path) -> bool:
     """Whether a private-identity inventory is available without building one."""
 
     return _warm_baseline_identity_catalogue(vault_root) is not None
+
+
+def identity_catalogue_warm_state(vault_root: Path) -> dict[str, object]:
+    """The inventory build's state for a warming diagnostic (`build_record.BuildRecord.state`)."""
+
+    return _IDENTITY_BUILDS.state(_vault_identity_key(vault_root), ready=identity_catalogue_ready(vault_root))
+
+
+#: How often a reader looks for the background build before that build has registered its flight.
+_WARM_FLIGHT_POLL_SECONDS = 0.05
+
+
+@call_spans.timed("reserved.identity.warm_wait")
+def await_identity_catalogue_warm(vault_root: Path, timeout: float) -> bool:
+    """Wait at most ``timeout`` seconds for the background inventory build; True once one is ready.
+
+    A fresh process has no inventory until its first warm finishes, which takes seconds on a small
+    vault. Waiting that long lets the first turn get its context instead of a warming outcome. The
+    reader only waits on the build already scheduled: it never starts or leads one. For a reader that
+    holds no boundary.
+    """
+
+    if _identity_coordination_active(vault_root):
+        # The build needs the identity coordination this caller holds: waiting would only run out the clock.
+        return identity_catalogue_ready(vault_root)
+    vault_key = _vault_identity_key(vault_root)
+    deadline = time.monotonic() + max(0.0, timeout)
+    # The build registers its flight on its own thread, so it can be absent for a moment after scheduling.
+    followed = False
+    # The caller is a read holding no boundary, so it leaves the in-flight count rather than releasing
+    # every bulk pass: other requests keep their priority while it waits.
+    with foreground_priority.outside_foreground():
+        while not identity_catalogue_ready(vault_root):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            with _PUBLISHED_IDENTITY_LOCK:
+                flight = _BASELINE_IDENTITY_FLIGHTS.get(vault_key)
+            if flight is not None:
+                followed = True
+                flight.done.wait(left)
+            elif followed:
+                # The build ended without an inventory (it failed or was stopped): nothing more is coming.
+                return False
+            else:
+                time.sleep(min(_WARM_FLIGHT_POLL_SECONDS, left))
+    return True
 
 
 def revalidate_identity_catalogue_generation(vault_root: Path) -> bool:
@@ -3813,9 +4132,14 @@ def _baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
         # This task already holds identity coordination, so it cannot wait on
         # another task's build: the leader needs the same boundary to prove its
         # snapshot.  Build inline under the boundary already held instead.
-        return _install_baseline_identity_catalogue(
-            vault_key, _build_baseline_identity_catalogue(vault_root)
-        )
+        try:
+            built = _build_baseline_identity_catalogue(vault_root)
+        except BaseException as error:
+            if not isinstance(error, foreground_priority.BulkCancelled):
+                _IDENTITY_BUILDS.failed(vault_key, error)
+            raise
+        _IDENTITY_BUILDS.succeeded(vault_key)
+        return _install_baseline_identity_catalogue(vault_key, built)
 
     # A follower's budget is one deadline across its waits, set when it first follows. When the leader's
     # own stop ended the build, a follower with no request budget (a background caller) claims the
@@ -3841,6 +4165,7 @@ def _baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
                         raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE")
                     leading = True
                     _BASELINE_IDENTITY_FLIGHTS[vault_key] = flight
+                    _IDENTITY_BUILDS.started(vault_key)
                 else:
                     flight = running
 
@@ -3856,14 +4181,17 @@ def _baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
             flight.catalogue = _install_baseline_identity_catalogue(
                 vault_key, _build_baseline_identity_catalogue(vault_root)
             )
+            _IDENTITY_BUILDS.succeeded(vault_key)
         except BaseException as error:
             # A leader's stop is its own: it is a BaseException that a follower's caller may not
             # handle, and it says nothing about the inventory. Followers build it themselves.
             if leading:
                 if isinstance(error, foreground_priority.BulkCancelled):
                     flight.cancelled = True
+                    _IDENTITY_BUILDS.ended(vault_key)
                 else:
                     flight.error = error
+                    _IDENTITY_BUILDS.failed(vault_key, error)
             raise
         finally:
             if leading:
@@ -4401,6 +4729,7 @@ def _read_owner_bytes(
     descriptor_id: str,
     *,
     limit: int,
+    deadline: float | None = None,
 ) -> bytes:
     """Read one exact private owner file through a retained no-follow handle."""
 
@@ -4432,6 +4761,7 @@ def _read_owner_bytes(
         root,
         descriptor_ids=(descriptor_id,),
         identity_may_change=False,
+        deadline=deadline,
     ):
         acquired = held_fs.acquire(route.trust_root)
         if not acquired.ok:
@@ -4602,6 +4932,7 @@ def _stage_owner_chunks(
     vault_root: Path, path: Path, descriptor_id: str, data: held_fs.Chunks,
     *, expected_sha256: str, expected_size: int, temporary_name: str | None = None,
     on_created: Callable[[held_fs.StableIdentity], None] | None = None,
+    meter_allocation: bool = False,
 ) -> Iterator[StagedOwnerFile]:
     """Copy and hash all supplied bytes outside identity coordination, including on a pool hit."""
     root = Path(os.path.abspath(vault_root))
@@ -4645,7 +4976,17 @@ def _stage_owner_chunks(
                     digest.update(part)
                     yield part
 
-            filesystem.write(writable, held_fs.Chunks(chunks)).require()
+            parts = chunks()
+            if meter_allocation:
+                from . import media_capacity
+
+                parts = media_capacity.metered_chunks(
+                    root, os.fstat(writable.descriptor).st_dev, parts, upload_size=expected_size,
+                )
+            try:
+                filesystem.write(writable, held_fs.Chunks(lambda: parts)).require()
+            finally:
+                parts.close()
             if size != expected_size or digest.hexdigest() != expected_sha256:
                 raise ValueError("private original differs from its declared bytes")
             version = writable.version()
@@ -5014,6 +5355,7 @@ def _remove_owner_file(
     missing_ok: bool = False,
     expected_version: held_fs.FileVersion | None = None,
     expected_identity: held_fs.StableIdentity | None = None,
+    before_unlink: Callable[[], None] | None = None,
 ) -> bool:
     """Unlink one exact private file through its retained owner-bound handle."""
 
@@ -5087,6 +5429,11 @@ def _remove_owner_file(
                             raise OSError("private remove target changed")
                     if not _owner_directory_is_current(filesystem, parent):
                         raise OSError("private remove parent changed")
+                    if before_unlink is not None:
+                        before_unlink()
+                        if expected_version is not None and file.version() != expected_version:
+                            raise OSError("private remove target changed")
+                        _require_owner_parent(filesystem, route, parent)
                     removed = filesystem.unlink(file)
                     if not removed.ok:
                         raise OSError("private remove was refused")

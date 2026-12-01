@@ -19,12 +19,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
-from .. import find_corpus, reserved_paths, vault
-from ..collection_store import connection, runtime
+from .. import find_corpus, reserved_paths, semantic_index, vault
+from ..collection_store import connection, runtime, schema
 from ..kbdir import managed_root_rel
 from . import mode, ownership
+
+if TYPE_CHECKING:
+    from ..query_engine.runtime import QuerySnapshot
 
 NOT_ACTIVE = "VAULT_STORE_NOT_ACTIVE"
 #: A reader of derived rows that this build adds, on a store that an older build set up and that no
@@ -86,6 +89,15 @@ class Child:
     is_dir: bool
 
 
+@dataclass
+class _PageBatch:
+    paths: list[str]
+    positions: dict[str, int]
+    metadata: dict[str, PageMeta]
+    current: int = -1
+    bodies: dict[str, bytes] = field(default_factory=dict)
+
+
 @dataclass(frozen=True, slots=True)
 class StoreSnapshot:
     """One read-only view of the store at ``revision``; it ends when ``snapshot`` returns.
@@ -108,6 +120,17 @@ class StoreSnapshot:
         prefetched = self.memo.get("pages", {})
         if rel in prefetched:
             return prefetched[rel]
+        batch = self.memo.get("page_batch")
+        if batch is not None and rel in batch.positions:
+            meta = batch.metadata.get(rel)
+            if meta is None:
+                return None
+            chunk = batch.positions[rel] // KEYS_PER_QUERY
+            if batch.current != chunk:
+                # Only an actual byte read loads bodies; moving through a collision bucket releases the previous batch.
+                batch.bodies = self.bodies(batch.paths[chunk * KEYS_PER_QUERY:(chunk + 1) * KEYS_PER_QUERY])
+                batch.current = chunk
+            return StoredPage(batch.bodies[rel], meta)
         row = self.connection.execute(
             f"SELECT {_META_COLUMNS}, body FROM store_pages WHERE path = ?", (rel,)
         ).fetchone()
@@ -124,6 +147,9 @@ class StoreSnapshot:
         if rel in prefetched:
             page = prefetched[rel]
             return None if page is None else page.meta
+        batch = self.memo.get("page_batch")
+        if batch is not None and rel in batch.positions:
+            return batch.metadata.get(rel)
         row = self.connection.execute(
             f"SELECT {_META_COLUMNS} FROM {_META_FROM} WHERE path = ?", (rel,)
         ).fetchone()
@@ -166,6 +192,21 @@ class StoreSnapshot:
         metadata = self.memo["page_metadata"]
         return {rel: metadata[rel] for rel in wanted if metadata[rel] is not None}
 
+    @contextmanager
+    def prefetch(self, rels: Iterable[str]) -> Iterator[None]:
+        """Batch existing page readers' requested metadata and lazily bound their body cache."""
+        paths = list(dict.fromkeys(rels))
+        metadata = self.page_metas(paths)
+        previous = self.memo.get("page_batch")
+        self.memo["page_batch"] = _PageBatch(paths, {path: index for index, path in enumerate(paths)}, metadata)
+        try:
+            yield
+        finally:
+            if previous is None:
+                self.memo.pop("page_batch", None)
+            else:
+                self.memo["page_batch"] = previous
+
     def pages(self, prefix: str = "") -> Iterator[PageMeta]:
         """The metadata of every page whose path starts with ``prefix``, in path order."""
         select = f"SELECT {_META_COLUMNS} FROM {_META_FROM}"
@@ -177,6 +218,16 @@ class StoreSnapshot:
             rows = self.connection.execute(f"{select} ORDER BY path")
         for row in rows:
             yield PageMeta(*row)
+
+    def page_bodies_before(
+        self, prefix: str, *, before: str | None, limit: int,
+    ) -> Iterator[tuple[str, bytes]]:
+        """Read a descending window of exact bodies in a prefix range."""
+        upper = prefix + AFTER
+        yield from self.connection.execute(
+            "SELECT path, body FROM store_pages WHERE path >= ? AND path < ? ORDER BY path DESC LIMIT ?",
+            (prefix, min(upper, before) if before is not None else upper, limit),
+        )
 
     def index_folder_counts(self, directories: tuple[str, ...]) -> Iterator[tuple[str, str, int]]:
         """Each area's direct Markdown count per parent, including parents with only indexes."""
@@ -227,6 +278,14 @@ class StoreSnapshot:
         """The paths in ``rels`` that the store holds a page at, read in a few queries."""
         return frozenset(path for path, in self._each(rels, "path"))
 
+    def page_paths(self) -> frozenset[str]:
+        """The path of every page that the store holds, in one query over the key."""
+        return frozenset(path for path, in self.connection.execute("SELECT path FROM store_pages"))
+
+    def page_hashes(self, rels: Iterable[str]) -> dict[str, str]:
+        """The SHA-256 of each page in ``rels`` that the store holds, read from the metadata index."""
+        return dict(self._each(rels, "path, sha256", source=_META_FROM))
+
     def prefetch_pages(self, rels: Iterable[str]) -> None:
         """Hold a bounded caller-selected batch for repeated parent and target reads in this snapshot."""
         pages = self.memo.setdefault("pages", {})
@@ -276,6 +335,22 @@ class StoreSnapshot:
                 (prefix, prefix + AFTER),
             )
         )
+
+    def folders_named(self, prefix: str, suffix: str) -> frozenset[str]:
+        """The folders below ``prefix`` whose name ends with ``suffix`` and that hold a page or a binary
+        record directly, selected in the query so that no other path leaves it."""
+        escaped = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        rows = self.connection.execute(
+            "SELECT path FROM store_pages WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\' "
+            "UNION SELECT path FROM store_binaries WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\'",
+            (prefix, prefix + AFTER, f"%{escaped}/%"),
+        )
+        found = set()
+        for (path,) in rows:
+            folder, _, leaf = path.rpartition("/")
+            if folder.endswith(suffix) and leaf:
+                found.add(folder)
+        return frozenset(found)
 
     def holds_below(self, folder: str) -> bool:
         """Whether the store holds a page or a binary record whose path is below ``folder``."""
@@ -386,11 +461,50 @@ def derived_behind():
 
     return OpError(
         DERIVED_BEHIND,
-        "This vault's store was set up by an older Exomem build, and its link rows are not derived "
-        "yet, so Exomem cannot say which pages link here.",
-        "Start the Exomem service: it derives the rows in the background. `exomem store-mode "
+        "This vault's store was set up by an older Evermatter build, and its link rows are not derived "
+        "yet, so Evermatter cannot say which pages link here.",
+        "Start the Evermatter service: it derives the rows in the background. `evermatter store-mode "
         "status` shows `owner_schema` as current once they are done.",
     )
+
+
+def rows_behind():
+    """The refusal of a lookup that would answer that nothing matches while the rows of writes
+    acknowledged before it are still being derived (``request_snapshot``): never a false absence."""
+    from ..cli_ops import OpError
+
+    return OpError(
+        DERIVED_BEHIND,
+        "Some recently saved pages are not yet in the search, graph and link rows, so Evermatter "
+        "cannot say yet that nothing matches.",
+        "Retry shortly: the running service derives the rows after each save, and status shows "
+        "how many still wait.",
+    )
+
+
+def backlog_too_large():
+    """The refusal of a check that reads every page whose rows wait
+    (``derivation.underived_parsed``) while more pages wait than one check reads. Unlike
+    ``rows_behind``, it speaks for a write, a delete or a found page: the check cannot yet say that
+    a link or a reference is safe, and nothing was changed."""
+    from ..cli_ops import OpError
+
+    return OpError(
+        DERIVED_BEHIND,
+        "Recently saved pages are still being indexed, so Evermatter cannot yet check links or "
+        "references safely. Nothing was saved or changed.",
+        "Retry in a few seconds: the running service indexes the saved pages, and status shows "
+        "how many still wait.",
+    )
+
+
+def require_caught_up(vault_root: Path) -> None:
+    """Refuse a direct read that found no page while the rows of the writes acknowledged before this
+    request still lag (``request_snapshot``): its old path or its title may name a page that those
+    rows do not hold yet."""
+    scope = _REQUEST.get()
+    if scope is not None and scope.held_back and scope.root == _as_path(vault_root):
+        raise rows_behind()
 
 
 def require_link_rows(conn: Connection) -> None:
@@ -398,16 +512,62 @@ def require_link_rows(conn: Connection) -> None:
     between the batches of its pass the tables exist, but the pages after its cursor lack rows."""
     from . import rederive
 
-    if rederive.owner_schema_behind(conn, required_version=rederive.LINK_ROWS_VERSION):
+    if rederive.owner_schema_behind(conn, required_version=rederive.INBOUND_LINKS_OWNER_VERSION):
         raise derived_behind()
+
+
+def snapshot_for_connection(conn: Connection) -> StoreSnapshot | None:
+    """The active snapshot owning this connection; a raw connection alone proves no cache lifetime."""
+    return conn._view if isinstance(conn, _Lend) else next(
+        (view for view in reversed(_SNAPSHOTS.get()) if view.connection is conn), None,
+    )
+
+
+def snapshot_active(view: StoreSnapshot | None) -> bool:
+    """Whether the current reader still holds this exact snapshot."""
+    return view is not None and any(active is view for active in _SNAPSHOTS.get())
+
+
+def derived_registry(conn: Connection):
+    """Generation records read once through the exact stored snapshot, never a writer's partial rows."""
+    from . import rederive
+
+    view = snapshot_for_connection(conn)
+    if view is None:
+        return None
+    key = ("derived_registry", semantic_index.PARSER_VERSION)
+    if key not in view.memo:
+        view.memo[key] = rederive.read(view.connection)
+    return view.memo[key]
+
+
+def require_current_parser(conn: Connection) -> None:
+    """Withhold dependent answers until every stored page has current parser inputs.
+
+    Partial parser rows can falsely exclude live units. A wrong refusal delays only semantic
+    readers until the existing background pass finishes; raw pages and complete links remain usable.
+    """
+    from ..cli_ops import OpError
+
+    registry = derived_registry(conn)
+    if registry is not None and registry.parser_behind:
+        raise OpError(
+            DERIVED_BEHIND,
+            "The stored semantic rows are not yet qualified for the current parser, so this answer is not available yet.",
+            "Start the Evermatter service to finish the background pass. Check `evermatter store-mode status` "
+            "until `parser_version` equals `required_parser_version`.",
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class StoreReadiness:
     """How current the derived rows of one snapshot are: what a store reader serves and shows.
 
-    The snapshot's revision proves the rows current for the pages: every commit derives its pages'
-    rows in its own transaction. The registries are the one input that can lag them (``rederive``):
+    A page's rows follow its derivation intent, which commits with the page (``derivation``). A
+    request waits for the intents of the writes acknowledged before it (``request_snapshot``), so it
+    meets ``derived_pending`` intents when that wait ran out or when writes committed after it began.
+    ``derived_failed`` counts intents that failed their retries, and the age is the oldest intent's.
+    Parser inputs and registries are the other inputs that can lag the rows (``rederive``):
     ``registry`` is that module's closed state, ``current``, ``rebuilding`` or ``unknown``.
     """
 
@@ -420,20 +580,24 @@ class StoreReadiness:
     #: When the importer last finished a sweep of the files that the store does not own, whose
     #: rows are as fresh as that sweep; None when no sweep is recorded.
     unowned_rows_as_of: str | None
+    derived_pending: int = 0
+    derived_failed: int = 0
+    derived_oldest_seconds: int | str | None = None
 
 
 def readiness(vault_root: Path) -> StoreReadiness:
     """The readiness of the snapshot that this request reads, worked out once per snapshot."""
-    from . import rederive
+    from . import derivation, rederive
 
     root = _as_path(vault_root)
     with snapshot(root) as view:
         found = view.memo.get("readiness")
         if found is None:
-            registry = rederive.read(view.connection)
+            registry = derived_registry(view.connection)
             waiting = 0 if registry.state == rederive.CURRENT else rederive.waiting_on(
                 view.connection, root
             )
+            pending, failed, oldest = derivation.lag(view.connection)
             found = view.memo["readiness"] = StoreReadiness(
                 view.revision,
                 registry.state,
@@ -441,6 +605,9 @@ def readiness(vault_root: Path) -> StoreReadiness:
                 registry.target,
                 waiting,
                 unowned_sweep(view.connection).get("at"),
+                pending,
+                failed,
+                oldest,
             )
         return found
 
@@ -473,8 +640,13 @@ _REBUILDING_NOTICE = (
     "finishes."
 )
 _UNKNOWN_NOTICE = (
-    "Exomem has not yet confirmed that the search, graph and link rows of every stored page "
-    "follow the current schema and access policy; a background pass is checking them."
+    "Evermatter has not yet confirmed that the search, graph and link rows of every stored page "
+    "follow the current parser, schema and access policy; a background pass is checking them."
+)
+#: The sentence for a snapshot that holds pages whose rows the store thread has not derived yet.
+_DERIVED_BEHIND_NOTICE = (
+    "Some recently saved pages are not yet in the search, graph and link rows; their bytes are "
+    "stored and read by path, and the rows follow them shortly."
 )
 
 
@@ -487,15 +659,24 @@ def registry_notice(state: StoreReadiness) -> dict | None:
     """
     from . import rederive
 
-    if state.registry == rederive.CURRENT:
+    behind = state.derived_pending or state.derived_failed
+    if state.registry == rederive.CURRENT and not behind:
         return None
+    sentences = [] if state.registry == rederive.CURRENT else [
+        _REBUILDING_NOTICE if state.registry == rederive.REBUILDING else _UNKNOWN_NOTICE
+    ]
+    if behind:
+        sentences.append(_DERIVED_BEHIND_NOTICE)
     return {
-        "notice": _REBUILDING_NOTICE if state.registry == rederive.REBUILDING else _UNKNOWN_NOTICE,
+        "notice": " ".join(sentences),
         "lag": {
             "registry": state.registry,
             "revision": state.registry_revision,
             "target": state.registry_target,
             "waiting_on_paths": state.waiting_on_paths,
+            "derived_pending": state.derived_pending,
+            "derived_failed": state.derived_failed,
+            "oldest_derivation_age_seconds": state.derived_oldest_seconds,
         },
     }
 
@@ -524,9 +705,10 @@ def scope_triple(vault_root: Path, scope: str) -> tuple[int, int, str]:
     """
     statement = _VAULT_PAGES if scope == "vault" else _KB_PAGES
     with snapshot(_as_path(vault_root)) as view:
-        found = view.memo.get(statement)
+        key = (statement, semantic_index.PARSER_VERSION)
+        found = view.memo.get(key)
         if found is None:
-            found = view.memo[statement] = _triple(view.connection, statement, view.revision)
+            found = view.memo[key] = _triple(view.connection, statement, view.revision)
         return found
 
 
@@ -540,7 +722,7 @@ def vault_triple(conn: Connection, revision: int) -> tuple[int, int, str]:
 
 def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, str]:
     count, rows = conn.execute(statement).fetchone()
-    return (count, revision, f"store:{revision}:{rows}")
+    return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
 
 
 #: The page rows of each scope, counted through the scope's own index (``pages_kb``,
@@ -591,11 +773,16 @@ def checkpoint_is_current(vault_root: Path, scope: str, expected) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class _RequestScope:
-    """The snapshot that one request holds open, and the thread and vault it belongs to."""
+    """The snapshot that one request holds open, and the thread and vault it belongs to.
+
+    ``held_back`` says that rows of the writes acknowledged before the request began were still
+    pending when its door stopped waiting for them (``request_snapshot``).
+    """
 
     root: Path
     thread: int
     view: StoreSnapshot
+    held_back: bool = False
 
 
 #: The open request scope of this context. A connection cannot cross threads, so a worker thread
@@ -603,10 +790,39 @@ class _RequestScope:
 _REQUEST: ContextVar[_RequestScope | None] = ContextVar(
     "vault_store_request_snapshot", default=None
 )
+#: What the request names for the snapshots that it opens, so the store thread can say whose snapshot
+#: keeps the WAL from resetting (``connection.pinned_read``). A fixed label such as a tool's name.
+_HOLDER: ContextVar[str] = ContextVar("vault_store_snapshot_holder", default="unnamed")
+#: The scope that ``pinned`` set: a derivation that answers for store-owned binaries from that snapshot's records.
+_PINNED: ContextVar[_RequestScope | None] = ContextVar("vault_store_pinned_snapshot", default=None)
+# This stack identifies borrowed read connections without treating writer-side derivation as a read.
+_SNAPSHOTS: ContextVar[tuple[StoreSnapshot, ...]] = ContextVar("vault_store_snapshots", default=())
 
 
 @contextmanager
-def request_snapshot(vault_root: Path) -> Iterator[None]:
+def records_page_snapshot(vault_root: Path, records: QuerySnapshot) -> Iterator[None]:
+    """Bind page and link reads to the Records request's already pinned transaction."""
+    root = Path(vault_root)
+    reader = records.connection
+    if not reader.in_transaction or records.target != connection.store_path(root).resolve():
+        raise connection.RecordsSnapshotIneligible
+    row = reader.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
+    if row is None or row[0] != mode.STORE_MODE:
+        raise connection.RecordsSnapshotIneligible
+    view = StoreSnapshot(revision=row[1], connection=reader)
+    snapshots = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
+    request = _REQUEST.set(_RequestScope(root, threading.get_ident(), view))
+    try:
+        yield
+    finally:
+        _REQUEST.reset(request)
+        _SNAPSHOTS.reset(snapshots)
+
+
+@contextmanager
+def request_snapshot(
+    vault_root: Path, *, catch_up: bool = False, holder: str | None = None
+) -> Iterator[None]:
     """Hold one snapshot of the store for a whole request: every ``snapshot`` call that the request
     makes on this thread, for this vault, joins it.
 
@@ -615,23 +831,101 @@ def request_snapshot(vault_root: Path) -> Iterator[None]:
     request reads one revision. A vault that is not in store mode binds only its mode answer
     (``mode.read_mode_scope``), so a file-mode request pays one read of the mode records and no stat
     at each chokepoint; the scope nests, and an inner one joins the outer.
+
+    A write acknowledges once its page commits, and the store thread derives the page's rows after
+    that (``derivation``). So the request door of a read (``catch_up``, the dispatcher's read-only
+    invocation) first waits for the intents at or below the revision that it first read
+    (``_caught_up``): what it reads then reflects every write acknowledged before it began. Any
+    other scope reads at once, so no write, drain, warm-up or cache build waits for rows.
+
+    ``holder`` names the request (a tool's name) for the snapshots that it opens: they stay open for
+    the whole request, and a long one keeps every later commit in the WAL.
     """
     root = Path(vault_root)
     with mode.read_mode_scope(root) as stored:
         if _REQUEST.get() is None and stored:
             with ExitStack() as scope:
+                if holder is not None:
+                    scope.callback(_HOLDER.reset, _HOLDER.set(holder))
                 try:
-                    view = scope.enter_context(snapshot(root))
+                    view, held_back = _caught_up(root, scope, catch_up)
                 except connection.CollectionStoreError as error:
                     if error.code != NOT_ACTIVE:
                         raise
                     # The records stopped saying store mode: the request reads files.
                 else:
-                    token = _REQUEST.set(_RequestScope(root, threading.get_ident(), view))
+                    token = _REQUEST.set(_RequestScope(root, threading.get_ident(), view, held_back))
                     scope.callback(_REQUEST.reset, token)
                     yield
                     return
         yield
+
+
+@contextmanager
+def pinned(vault_root: Path, view: StoreSnapshot) -> Iterator[None]:
+    """Make every ``snapshot`` call on this thread for this vault join ``view``, which the caller holds open.
+
+    A background reader that derives facts from one snapshot (``media_bindings``) reads each page that the
+    store owns through the byte chokepoints, which open their own snapshot otherwise and could read a later
+    commit than the one it follows.
+    """
+    scope = _RequestScope(Path(vault_root), threading.get_ident(), view)
+    token, marked = _REQUEST.set(scope), _PINNED.set(scope)
+    try:
+        yield
+    finally:
+        _PINNED.reset(marked)
+        _REQUEST.reset(token)
+
+
+def pinned_view(vault_root: Path) -> StoreSnapshot | None:
+    """The snapshot that ``pinned`` binds on this thread for this vault, or None; a request's own scope is not one."""
+    scope = _PINNED.get()
+    if scope is None or scope.thread != threading.get_ident() or scope.root != Path(vault_root):
+        return None
+    return scope.view
+
+
+def _caught_up(root: Path, scope: ExitStack, catch_up: bool) -> tuple[StoreSnapshot, bool]:
+    """The request's snapshot, opened once the writes acknowledged before it are derived, and
+    whether intents at or below its first revision were still pending when it stopped waiting.
+
+    Only a read's request door waits (``catch_up``), and only while a store thread in this process
+    derives the rows (``runtime.drains``); with none, the read answers at once and says what lags.
+    The store thread and a holder of a mutation boundary never wait: the thread derives the rows
+    itself, and a hold would make every queued writer wait too. The wait lasts at most
+    ``derivation.READ_WAIT_SECONDS`` and ``derivation.READ_WAIT_BUDGET_SHARE`` of the request's
+    remaining budget, which leaves the rest for the read itself. It holds no store connection: the
+    first snapshot closes before it, and each look opens and closes its own. A write that commits
+    after the first snapshot is not waited for, and neither is an intent with a recorded failure.
+    """
+    from .. import mutation_lock, request_budget
+    from . import derivation
+
+    first = ExitStack()
+    with first:
+        view = first.enter_context(snapshot(root))
+        if not catch_up or runtime.on_store_thread(root) or mutation_lock.current_thread_holds_boundary():
+            scope.enter_context(first.pop_all())
+            return view, False
+        target = view.revision
+        behind = derivation.holds_back(view.connection, target)
+        if not behind or not runtime.drains(root):
+            scope.enter_context(first.pop_all())
+            return view, behind
+
+    def held_back() -> bool:
+        with snapshot(root, join_request=False) as look:
+            return derivation.holds_back(look.connection, target)
+
+    budget = request_budget.current()
+    seconds = derivation.READ_WAIT_SECONDS if budget is None else min(
+        derivation.READ_WAIT_SECONDS, derivation.READ_WAIT_BUDGET_SHARE * budget.remaining()
+    )
+    if derivation.caught_up(held_back, seconds):
+        return scope.enter_context(snapshot(root)), False
+    view = scope.enter_context(snapshot(root))
+    return view, derivation.holds_back(view.connection, target)
 
 
 @contextmanager
@@ -654,7 +948,13 @@ def snapshot(vault_root: Path, *, join_request: bool = True) -> Iterator[StoreSn
         yield scope.view
         return
     path = connection.store_path(root)
-    with connection.store_reader(path, runtime.reader_pool(root, path)) as reader:
+    # A service reads its schema pages before its writer takes the lease and migrates the store, and a standby
+    # never takes the lease, so page reads also serve a store that its writer has not migrated yet.
+    oldest = schema.VAULT_STORE_READ_SCHEMA_VERSION
+    with (
+        connection.pinned_read(path, _HOLDER.get()),
+        connection.store_reader(path, runtime.reader_pool(root, path), oldest=oldest) as reader,
+    ):
         reader.execute("BEGIN")
         try:
             row = reader.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
@@ -667,7 +967,12 @@ def snapshot(vault_root: Path, *, join_request: bool = True) -> Iterator[StoreSn
                     "VAULT_STORE_SNAPSHOT_CHANGED",
                     "the worker read a different store revision; retry the request",
                 )
-            yield StoreSnapshot(revision=row[1], connection=reader)
+            view = StoreSnapshot(revision=row[1], connection=reader)
+            token = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
+            try:
+                yield view
+            finally:
+                _SNAPSHOTS.reset(token)
         finally:
             if reader.in_transaction:
                 reader.execute("ROLLBACK")
@@ -819,8 +1124,9 @@ def lend(vault_root: Path) -> _Lend | None:
 
 
 def current_revision(vault_root: Path) -> int:
-    """The store revision now: it moves by one for each committed change and for each batch of the
-    registry pass (``rederive.settle``), which changes derived rows without a page commit."""
+    """The store revision now: it moves by one for each committed change, for each batch of the
+    derivation drain (``derivation``) and for each batch of the registry pass (``rederive.settle``),
+    which change derived rows without a page commit."""
     with snapshot(vault_root) as view:
         return view.revision
 
@@ -922,16 +1228,21 @@ def prefetch_pages(vault_root: Path, rels: Iterable[str]) -> None:
             view.prefetch_pages(rel for rel in wanted if pages[rel])
 
 
-def owned_page(vault_root: Path, rel: str) -> StoredPage | None:
+def owned_page(vault_root: Path, rel: str, *, max_bytes: int | None = None) -> StoredPage | None:
     """The stored page at ``rel`` when the store serves that path, else None: read the file.
 
     A path that the store serves but holds no page for raises ``FileNotFoundError``, as a missing
-    file does.
+    file does. If a byte limit applies, the covering index measures the page before
+    the same snapshot reads its body.
     """
     root = _as_path(vault_root)
     if not serves(root, rel):
         return None
     with snapshot(root) as view:
+        if max_bytes is not None:
+            meta = view.page_meta(rel)
+            if meta is not None and meta.size > max_bytes:
+                raise vault._refuse_unbounded_leaf(rel, vault._over_limit_reason(meta.size, max_bytes))
         page = view.page(rel)
     if page is None:
         raise FileNotFoundError(rel)
@@ -1031,7 +1342,7 @@ def served_lookup(vault_root: Path) -> Callable[[str], bool | None]:
     if not mode.store_mode_for_reads(root):
         return _not_served
     with snapshot(root) as view:
-        held = frozenset(row[0] for row in view.connection.execute("SELECT path FROM store_pages"))
+        held = view.page_paths()
     page = ownership.Ownership.PAGE
     return lambda rel: rel in held if ownership.classify(rel) is page else None
 

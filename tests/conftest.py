@@ -31,10 +31,12 @@ from repository_docs_reads import RepositoryDocsReads
 
 from exomem import activation_manifest as activation_manifest_module
 from exomem import embeddings as embeddings_module
+from exomem import env_compat as env_compat_module
 from exomem import find as find_module
 from exomem import graph_sync as graph_sync_module
 from exomem import schema as schema_module
 from exomem import semantic_contract as semantic_contract_module
+from exomem.vault_store import derivation as store_derivation_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_VAULT = REPO_ROOT / "tests" / "fixtures"
@@ -484,6 +486,15 @@ def _query_deadline_off_the_runner_clock():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_settings_conflict_record(monkeypatch):
+    """`env_compat` keeps the conflicts it saw at promotion for the whole process; a test's must not outlive it."""
+    monkeypatch.setattr(env_compat_module, "_process_conflicts", [])
+    monkeypatch.setattr(env_compat_module, "_reported", set())
+    # No snapshot: a test's own environment is the one the process "inherited".
+    monkeypatch.setattr(env_compat_module, "_inherited", None)
+
+
+@pytest.fixture(autouse=True)
 def _shipped_query_deadline(request, monkeypatch, _query_deadline_off_the_runner_clock):
     """A test marked `query_deadline` checks the shipped interactive and records profiles.
 
@@ -537,6 +548,22 @@ def _cancel_upload_reattempts():
         session_ids = list(upload_sessions._RUNNING)
     for session_id in session_ids:
         upload_sessions._forget(session_id)
+
+
+@pytest.fixture(autouse=True)
+def _stop_write_intake_drainers():
+    """No test leaves a write-intake drainer (`exomem-write-intake`) running into the next one.
+
+    The serving runtime starts one per vault and only its shutdown stops it. The thread
+    never ends by itself, so it cannot join `_VAULT_WALKING_THREAD_NAMES`; it is stopped here.
+    """
+    yield
+    from exomem import write_intake
+
+    with write_intake._DRAINERS_LOCK:
+        roots = list(write_intake._DRAINERS)
+    for root in roots:
+        write_intake.stop(root)
 
 
 #: Captured before any test can instrument the filesystem primitives: the
@@ -700,7 +727,7 @@ def _best_effort_proc_cwd(pid: int) -> str:
 
 def _matching_processes(exclude: frozenset[int]) -> tuple[tuple[int, str], ...]:
     """All ``(pid, cmdline)`` for live processes outside ``exclude`` whose
-    cmdline contains "pytest" or "exomem".
+    cmdline contains "pytest", "exomem" or "evermatter".
 
     Uncapped and unredacted -- :func:`_concurrent_process_candidates` applies
     the cap and redaction on top of this. Split out so ancestor-exclusion and
@@ -731,7 +758,8 @@ def _matching_processes(exclude: frozenset[int]) -> tuple[tuple[int, str], ...]:
                 cmdline = raw.replace(b"\x00", b" ").strip().decode("utf-8", "replace")
                 if not cmdline:
                     continue
-                if "pytest" in cmdline or "exomem" in cmdline:
+                # The product runs as `evermatter` from a checkout of that name, and its package keeps the `exomem` import name.
+                if any(name in cmdline for name in ("pytest", "exomem", "evermatter")):
                     found.append((pid, cmdline))
             except Exception:  # noqa: BLE001 -- one entry's failure must not discard matches already found; this scan is best-effort triage, never load-bearing for the assert.
                 continue
@@ -756,7 +784,7 @@ def _candidate_exclusion_pids() -> frozenset[int]:
 
 
 def _concurrent_process_candidates() -> tuple[str, ...]:
-    """Best-effort `/proc` scan for other live pytest/exomem processes.
+    """Best-effort `/proc` scan for other live pytest/exomem/evermatter processes.
 
     Purely diagnostic triage, never load-bearing for the assert: the state
     root is machine-global, so another worktree's pytest, a stray `-x` run,
@@ -781,7 +809,7 @@ def _concurrent_process_candidates() -> tuple[str, ...]:
         argv0 = cmdline.split(" ", 1)[0]
         basename = argv0.rsplit("/", 1)[-1] or argv0
         cwd = _best_effort_proc_cwd(pid)
-        found.append(f"pid {pid}: {basename} (matched: pytest|exomem, cwd: {cwd})")
+        found.append(f"pid {pid}: {basename} (matched: pytest|exomem|evermatter, cwd: {cwd})")
     if len(matches) > _CONCURRENT_CANDIDATE_CAP:
         found.append(f"(+{len(matches) - _CONCURRENT_CANDIDATE_CAP} more)")
     return tuple(found)
@@ -790,7 +818,7 @@ def _concurrent_process_candidates() -> tuple[str, ...]:
 _STATE_ROOT_GUARD_TRIAGE_HINT = (
     "this also fires for cross-process interference, not just this diff: "
     "another worktree's pytest, a stray -x run, or a foreign tmpdir can "
-    "touch this same machine-global root; check for concurrent pytest/exomem "
+    "touch this same machine-global root; check for concurrent pytest/exomem/evermatter "
     "processes and rerun this file solo before attributing the failure to "
     "the code under test."
 )
@@ -951,6 +979,18 @@ def _reset_corpus_context_cache():
     activation_manifest_module.reset_manifest_cache()
 
 
+@pytest.fixture(autouse=True)
+def _reset_parsed_pages():
+    """Every test starts with no kept parse of a failed store page.
+
+    The parses are kept by path and bytes, which a test vault reuses under another test's patched
+    parser or counter; a per-test reset keeps one test's parse from answering another's check.
+    """
+    with store_derivation_module._PARSED_LOCK:
+        store_derivation_module._PARSED.clear()
+    yield
+
+
 @pytest.fixture
 def corpus_cache_on(monkeypatch: pytest.MonkeyPatch):
     """Opt one test back into the corpus-context cache, cold and unseeded.
@@ -967,6 +1007,27 @@ def corpus_cache_on(monkeypatch: pytest.MonkeyPatch):
     yield
     semantic_contract_module.reset_corpus_context_cache()
     freshness.clear()
+
+
+@contextlib.contextmanager
+def held_link_index_warm(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Let a query start the background warm that publishes the link index, and hold that warm in the block.
+
+    A query sees the link index as coming only while such a warm runs; the block ends with the warm done.
+    """
+    release, build = threading.Event(), semantic_contract_module.warm_corpus_context
+
+    def held(root: Path) -> None:
+        release.wait(30)
+        build(root)
+
+    monkeypatch.delenv("EXOMEM_DISABLE_RESOLVER_WARM", raising=False)
+    monkeypatch.setattr(semantic_contract_module, "warm_corpus_context", held)
+    try:
+        yield
+    finally:
+        release.set()
+        find_module.await_recall_resolver_warm()
 
 
 #: The single thread name every graph rebuild runs under, in both the
@@ -990,6 +1051,8 @@ _VAULT_WALKING_THREAD_NAMES = frozenset(
         "exomem-refs-rebuild",
         # A managed request's cold graph proof (`epistemic_graph._start_background_proof`).
         "exomem-graph-proof",
+        # A Records query's link index warm (`find.schedule_link_index_warm`).
+        "exomem-link-index-warm",
         # Not a vault walk by design, but its readiness probe can reach one
         # (`available()` -> `_disk_vault_freshness`), and it stops only when
         # its runtime stops it: one still alive here leaked from its test.
@@ -1278,9 +1341,15 @@ def obligations_only(vault: Path) -> Path:
 
     The Sources there are an outstanding backlog (`unprocessed_source`), which counts
     in the due-state projection. A module that counts dated obligations uses this
-    through `pytestmark`, so the backlog does not shift its totals.
+    through `pytestmark`, so the backlog does not shift its totals. The fixture's
+    slug-named pages are a second backlog (`name_drift`), so that family is switched off.
     """
+    from exomem import review_state
+
     shutil.rmtree(vault / "Knowledge Base" / "Sources")
+    review_state.ReviewStateStore(vault).set_disposition(
+        "name_drift", "off", why="handled: the fixture's slug names are not under test"
+    )
     find_module.clear_cache()
     return vault
 
@@ -1301,19 +1370,19 @@ def earlier_layout() -> Iterator[pytest.MonkeyPatch]:
     from exomem import add as add_module
     from exomem import episode_capture, episode_memory
 
-    def write(vault_root, source_schema, recap, when, audience):
+    def write(vault_root, source_schema, recap, when, audience, declared=None):
         revisions = episode_memory._revisions(vault_root, recap.key, audience)  # noqa: SLF001
         live = [item for item in revisions if item.live]
         paths = [item.path for item in revisions]
         if live and live[-1].frontmatter.get("episode_digest") == recap.digest:
-            return episode_memory._source(live[-1].path, live[-1].frontmatter), True, paths  # noqa: SLF001
+            return episode_memory._source(live[-1].path, live[-1].frontmatter), True, paths, None  # noqa: SLF001
         order = episode_capture.order_token(when, after=revisions[-1].order if revisions else None)
         result = add_module.add(
             vault_root, source_schema, content=recap.body, title=recap.subject, source_type="episode",
             slug=recap.slug_at(order), today=when.replace(microsecond=0), extra_frontmatter=recap.frontmatter,
             supersede=tuple((item.path, item.hash) for item in live), defer_fanout_to_terminal=True,
         )
-        return {"ref": result.ref, "path": result.path, "title": recap.subject}, False, [*paths, result.path]
+        return {"ref": result.ref, "path": result.path, "title": recap.subject}, False, [*paths, result.path], None
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(episode_memory, "_write", write)

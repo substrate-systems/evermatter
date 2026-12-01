@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Coroutine, Iterable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
+from .. import request_budget, state_paths
 from . import authorization_custody, authorization_session_lifecycle, store
-from .principal import RequestPrincipal
+from .principal import OWNER_AUDIENCE, RequestPrincipal
 
 
 class CredentialRule(StrEnum):
@@ -43,6 +47,64 @@ class AuthorizationContextUnavailable(RuntimeError):
         return {"code": self.code, "message": str(self), "remediation": None}
 
 
+@dataclass
+class RecordsRelease:
+    """Carry the authenticated transport's release proof to the Records receipt."""
+
+    loop: asyncio.AbstractEventLoop
+    origin_active: Callable[[], Coroutine[Any, Any, bool]]
+    boundary_view: Callable[[], tuple[tuple, bool]]
+    before: tuple[tuple, bool]
+    committed: bool = False
+
+    def require_origin(self) -> None:
+        check = request_budget.current_checkpoint()
+        if check is None:
+            raise AuthorizationContextUnavailable()
+        check()
+        # The dispatcher can run on the store's own thread. Check the live request
+        # origin on its original loop and keep the wait inside the Records budget.
+        origin = asyncio.run_coroutine_threadsafe(self.origin_active(), self.loop)
+        try:
+            active = origin.result(timeout=check.remaining())
+        except TimeoutError:
+            origin.cancel()
+            raise request_budget.ReadBudgetExhausted() from None
+        if not active:
+            raise AuthorizationContextUnavailable()
+        check()
+
+    def require_boundary(self, *, same_as: tuple | None = None) -> tuple:
+        with state_paths.outside_resolution_scope():
+            revision, unrestricted = self.boundary_view()
+        if not (unrestricted and self.before[1]) or (same_as is not None and revision != same_as):
+            raise AuthorizationContextUnavailable()
+        request_budget.checkpoint()
+        return revision
+
+
+_RECORDS_RELEASE: ContextVar[RecordsRelease | None] = ContextVar("exomem_records_release", default=None)
+
+
+@contextmanager
+def records_release_scope(release: RecordsRelease):
+    token = _RECORDS_RELEASE.set(release)
+    try:
+        yield
+    finally:
+        _RECORDS_RELEASE.reset(token)
+
+
+def current_records_release() -> RecordsRelease | None:
+    return _RECORDS_RELEASE.get()
+
+
+def records_snapshot_principal(principal: RequestPrincipal) -> bool:
+    """Check the stable authority fields before borrowing detached read capacity."""
+    return (principal.audience_id == OWNER_AUDIENCE and principal.authorization_session_id is None
+            and principal.verified_authorization_session is None)
+
+
 ABSENT_CREDENTIAL: Final = object()
 INVALID_CREDENTIAL: Final = object()
 
@@ -57,7 +119,7 @@ _SESSION_ACTION_RULES: Mapping[str, CredentialRule] = {
 }
 #: Row 4 of the credential matrix, as a whole command: an owner-only operation that a session
 #: credential may accompany but never replaces owner authorization for.
-_OWNER_ONLY_COMMANDS = frozenset({"approve_procedure"})
+_OWNER_ONLY_COMMANDS = frozenset({"approve_procedure", "manage_faces"})  # nosemgrep: ep-word-set -- closed names of registered commands.
 _OPTIONAL_COMMANDS = frozenset(
     {
         "activate_context",
@@ -76,6 +138,7 @@ _OPTIONAL_COMMANDS = frozenset(
         "reserve_source_capture",
         "settle_source_capture",
         "inspect_captured_sources",
+        "inspect_name_drift",
         "inspect_capture_erasure_policy",
         "erase_captured_source",
         "compile_source",
@@ -99,6 +162,7 @@ _OPTIONAL_COMMANDS = frozenset(
         "list_trash",
         "maintain_memory",
         "manage_memory_file",
+        "memory_settings",
         "move_file",
         "note",
         "observe_memory",

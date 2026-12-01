@@ -145,6 +145,38 @@ def test_claude_cloud_hooks_use_canonical_bytes_and_native_mcp_binding(tmp_path:
             assert not any(name.startswith("hooks/") for name in archive.namelist())
 
 
+def test_connector_edition_adds_hooks_to_an_existing_connection_without_a_server(
+    tmp_path: Path,
+) -> None:
+    # An account that already connects Evermatter (a self-hosted server, a separate
+    # connector) must get the hooks without a second server bound to Evermatter Cloud.
+    cloud_plugins.build_packages(ROOT, tmp_path)
+    with zipfile.ZipFile(tmp_path / "claude-connector-hooks.zip") as connector:
+        names = set(connector.namelist())
+        assert ".mcp.json" not in names
+        assert "mcpServers" not in json.loads(connector.read(".claude-plugin/plugin.json"))
+        with zipfile.ZipFile(tmp_path / "claude-hooks.zip") as hooked:
+            shared = {
+                name for name in hooked.namelist() if name.startswith(("hooks/", "skills/"))
+            }
+            assert any(name.startswith("hooks/") for name in shared)
+            assert any(name.startswith("skills/") for name in shared)
+            assert shared <= names
+            for name in shared:
+                assert connector.read(name) == hooked.read(name)
+        manifest = json.loads(connector.read(".claude-plugin/plugin.json"))
+    marketplace = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text())
+    listed = {entry["name"]: entry["source"] for entry in marketplace["plugins"]}
+    assert listed[manifest["name"]] == "./plugins/cloud/generated/claude-connector-hooks"
+    hooked_manifest = json.loads(
+        (ROOT / "plugins/cloud/generated/claude-hooks/.claude-plugin/plugin.json").read_text()
+    )
+    # Both editions sit in one marketplace; a person picks between them by these labels.
+    assert manifest["name"] != hooked_manifest["name"]
+    assert manifest["displayName"] != hooked_manifest["displayName"]
+    assert manifest["description"] != hooked_manifest["description"]
+
+
 def test_claude_directory_edition_ships_only_admitted_files(tmp_path: Path) -> None:
     # Catch the directory edition regaining command hooks or a script, which the
     # directory refuses from an unverified publisher.
@@ -161,7 +193,7 @@ def test_claude_directory_edition_ships_only_admitted_files(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     ("relative", "content"),
-    [("hooks/hooks.json", '{"hooks":{}}'), ("skills/exomem/scripts/run.py", "print(1)\n")],
+    [("hooks/hooks.json", '{"hooks":{}}'), ("skills/evermatter/scripts/run.py", "print(1)\n")],
 )
 def test_claude_directory_validation_rejects_hooks_and_scripts(
     tmp_path: Path, relative: str, content: str
@@ -172,6 +204,23 @@ def test_claude_directory_validation_rejects_hooks_and_scripts(
     planted.write_text(content)
     with pytest.raises(ValueError, match="Claude directory edition"):
         cloud_plugins._validate_claude_directory(tmp_path / "claude")
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"description": "x" * 501}, "description"),
+        ({"name": "Evermatter Hooks"}, "lowercase-hyphenated"),
+    ],
+)
+def test_claude_manifest_validation_rejects_what_claude_ai_refuses(
+    override: dict, message: str
+) -> None:
+    # claude.ai refused an uploaded plugin whose description ran past 500 characters;
+    # the build must fail before such a package ships.
+    manifest = {"name": "evermatter", "description": "Fits."} | override
+    with pytest.raises(ValueError, match=message):
+        cloud_plugins._validate_claude_manifest(manifest)
 
 
 def test_registered_cloud_hooks_do_not_read_or_forward_local_credentials(tmp_path: Path) -> None:
@@ -274,11 +323,11 @@ def test_registered_cloud_hooks_do_not_read_or_forward_local_credentials(tmp_pat
         (
             "Stop",
             {"last_assistant_message": "We settled the adapter boundary."},
-            "Exomem capture check",
+            "Evermatter capture check",
         ),
         ("PreCompact", {"trigger": "manual"}, ""),
         ("SessionEnd", {}, ""),
-        ("SessionStart", {"source": "resume"}, "[Exomem continuation checkpoint]"),
+        ("SessionStart", {"source": "resume"}, "[Evermatter continuation checkpoint]"),
     ):
         handler = registrations[event][0]["hooks"][0]
         argv = [arg.replace("${CLAUDE_PLUGIN_ROOT}", str(package)) for arg in handler["args"]]
@@ -354,10 +403,10 @@ def test_openai_package_pins_every_install_line_to_the_release(tmp_path: Path) -
     cloud_plugins.build_packages(ROOT, tmp_path)
     package = tmp_path / "openai"
 
-    importing = (package / "skills/exomem/references/importing.md").read_text()
-    assert f"uvx exomem@{release}" in importing
-    routing = (package / "skills/exomem/references/operation-routing.md").read_text()
-    assert f"pip install exomem=={release}" in routing
+    importing = (package / "skills/evermatter/references/importing.md").read_text()
+    assert f"uvx evermatter@{release}" in importing
+    tools = (package / "skills/evermatter/references/tools.md").read_text()
+    assert f"pip install evermatter=={release}" in tools
 
     offenders = [
         path.relative_to(package).as_posix()
@@ -370,7 +419,7 @@ def test_openai_package_pins_every_install_line_to_the_release(tmp_path: Path) -
 
 def test_openai_submission_rejects_a_mutable_install_line(tmp_path: Path) -> None:
     cloud_plugins.build_packages(ROOT, tmp_path)
-    planted = tmp_path / "openai" / "skills/exomem/references/importing.md"
+    planted = tmp_path / "openai" / "skills/evermatter/references/importing.md"
     text = planted.read_text()
     planted.write_text(text + "\nUse `uvx exomem@latest` to retry the command.\n")
 
@@ -407,7 +456,7 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
         == hashlib.sha256((ROOT / "plugins/cloud/evals/cases.json").read_bytes()).hexdigest()
     )
     assert release["profile"] == "product-cloud"
-    for name in ("exomem", *(str(item["name"]) for item in workflow_skills.list_skills())):
+    for name in ("evermatter", *(str(item["name"]) for item in workflow_skills.list_skills())):
         payload = package_skills.skill_payload(name)
         for provider in ("claude", "openai"):
             for relative, content in payload.items():
@@ -421,9 +470,9 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
                 for name in archive.namelist()
             )
             assert (
-                archive.read("skills/exomem-capture/references/writing.md")
+                archive.read("skills/evermatter-capture/references/writing.md")
                 == (
-                    tmp_path / provider / "skills/exomem-capture/references/writing.md"
+                    tmp_path / provider / "skills/evermatter-capture/references/writing.md"
                 ).read_bytes()
             )
 
@@ -487,7 +536,12 @@ def test_cloud_openai_schema_and_public_archives(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "openai/mcp.json").read_text())["mcpServers"] == {
         "exomem": {"type": "streamable-http", "url": "https://exomem.substratesystems.io/mcp"}
     }
-    archives = [tmp_path / "claude.zip", tmp_path / "claude-hooks.zip", tmp_path / "openai.zip"]
+    archives = [
+        tmp_path / "claude.zip",
+        tmp_path / "claude-hooks.zip",
+        tmp_path / "claude-connector-hooks.zip",
+        tmp_path / "openai.zip",
+    ]
     assert_public_artifacts_clean(
         archives,
         labels={path: f"plugins/cloud/generated/{path.name}" for path in archives},

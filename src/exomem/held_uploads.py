@@ -34,6 +34,7 @@ import shutil
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -41,7 +42,7 @@ from typing import BinaryIO
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
-from . import private_state
+from . import media_capacity, private_state
 from .governance import principal
 
 #: The `download_url` scheme of a held handle. Never fetched.
@@ -204,6 +205,18 @@ def _usage(store: Path, binding: str) -> tuple[int, int]:
     return count, size
 
 
+def pending_count(store: Path, binding: str) -> tuple[int, int]:
+    """One binding's live holds and held bytes, swept under the store lock.
+
+    The count every reader should take: `_usage` alone reports expired holds as
+    waiting until the next writer sweeps them, and reads can race a mid-write
+    record — so this takes the FileLock and sweeps first, as `hold`/`redeem` do.
+    """
+    with FileLock(store / ".lock"):
+        _sweep(store, _now())
+        return _usage(store, binding)
+
+
 def _quota() -> HeldUploadError:
     return HeldUploadError(
         "HELD_UPLOAD_QUOTA",
@@ -214,6 +227,17 @@ def _quota() -> HeldUploadError:
 def _write_record(store: Path, key: str, record: dict) -> None:
     # The record is what makes a hold redeemable, so it lands last; `_sweep` owns its `.part` temp.
     private_state.write_record(store, key, record, temp_suffix=".part")
+
+
+@contextmanager
+def _hold_upload_room(vault_root: Path, *, device: int):
+    from .cli_ops import OpError
+
+    try:
+        with media_capacity.upload_room(vault_root, device=device) as room:
+            yield room
+    except OpError as error:
+        raise HeldUploadError(error.code, error.message) from error
 
 
 def hold(
@@ -243,7 +267,7 @@ def hold(
     kind = (content_type or "").split(";", 1)[0].strip()[:255] or None
 
     store = _store(vault_root)
-    with FileLock(store / ".lock"):
+    with FileLock(store / ".lock"), _hold_upload_room(vault_root, device=store.stat().st_dev) as room:
         now = _now()
         _sweep(store, now)
         held_count, held_bytes = _usage(store, binding)
@@ -253,6 +277,8 @@ def hold(
         start = stream.tell()
         length = stream.seek(0, os.SEEK_END) - start
         stream.seek(start)
+        if room is not None:
+            room.require(length)
         if length > shutil.disk_usage(store).free:
             raise HeldUploadError("HELD_UPLOAD_NO_SPACE", "not enough free disk space to hold this upload")
         secret = secret if secret is not None else secrets.token_urlsafe(32)

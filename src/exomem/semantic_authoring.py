@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from . import note_types, semantic_language_registry
+from . import note_types, semantic_kinds, semantic_language_registry
 
 AUTHORING_CONTRACT_VERSION = 12
 AUTHORING_CONTRACT_ID = "exomem.semantic-authoring"
@@ -219,7 +219,7 @@ def build_semantic_authoring_contract() -> SemanticAuthoringContract:
             "Parse valid compact observations anywhere outside fenced code blocks."
         ),
         "canonical_authoring": (
-            "Exomem writers use `-` under the canonical `## Observations` section."
+            "Evermatter writers use `-` under the canonical `## Observations` section."
         ),
         "parser_bullet_markers": ["-", "*", "+"],
         "canonical_bullet_marker": "-",
@@ -229,7 +229,7 @@ def build_semantic_authoring_contract() -> SemanticAuthoringContract:
             "Parse from the end by taking anchor, then context, then trailing tags; "
             "the authored display order remains tags, context, anchor."
         ),
-        "kind": "observation",
+        "kind": semantic_kinds.compact_kind(),
         "category": {
             "role": "the unit's one primary open-vocabulary subject or domain label",
             "vocabulary": "open",
@@ -291,8 +291,9 @@ def build_semantic_authoring_contract() -> SemanticAuthoringContract:
             "reserved or punctuation-bearing bracket labels outside category grammar",
         ],
         "relation_rule": (
-            "Compact units do not carry typed unit relations; use a canonical note-level "
-            "relation or the rich form."
+            "Compact units do not carry typed unit relations; a provenance link, such as "
+            "the Source it came from, is recorded on the page instead, and any "
+            "other relation uses a canonical note-level relation or the rich form."
         ),
     }
     rich = {
@@ -342,7 +343,8 @@ def build_semantic_authoring_contract() -> SemanticAuthoringContract:
             "unit_ref, using history_limit and history_continuation in options. When it carries "
             "lookup=stale, repeat the same call shortly instead of reading absence or paging "
             "on. Existing history remains "
-            "the page's operation log. Entities and legacy pages use their existing edit owner; "
+            "the page's operation log. Entity pages take the same unit writers, and other legacy "
+            "pages use their existing edit owner; "
             "Records use guarded row corrections and history. Corrections need no dated child, "
             "special user nudge, or confirmation beyond the active engagement policy."
         ),
@@ -354,7 +356,9 @@ def build_semantic_authoring_contract() -> SemanticAuthoringContract:
             "N or shallower; deeper headings remain in its body."
         ),
         "relation_rule": (
-            "Typed unit relations require the rich form. A `#anchor` target addresses a unit."
+            "Typed unit relations require the rich form. A `#anchor` target addresses a unit. "
+            "Entity pages admit the same unit writers as compiled pages, and a same-page "
+            "`supersedes: [[#anchor]]` edge records a claim-level supersession."
         ),
     }
     semantic_roles = {
@@ -646,7 +650,7 @@ AUTHORING_TOOLS = frozenset(
 )
 CLI_REST_POINTER = (
     'Semantic authoring rules: see bootstrap(profile="full") / '
-    "`exomem bootstrap --profile full`."
+    "`evermatter bootstrap --profile full`."
 )
 
 

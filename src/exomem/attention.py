@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -29,10 +29,11 @@ from pathlib import Path
 
 from . import activation as activation_module
 from . import audit as audit_module
-from . import call_spans, fusion, review_pass
+from . import call_spans, fusion, request_budget, review_pass
 from . import contradiction_stance as contradiction_stance_module
 from . import review_state as review_state_module
 from .audit import AuditFinding
+from .cli_ops import OpError
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +66,7 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     "stale_review",
     "unprocessed_source",
     "relation_debt",
+    audit_module.RELATIONSHIP_ORPHAN,
     "entity_type_unregistered",
     # Last, and deliberately not mid-list: this queue fires on a binding a person
     # authored in a manifest, which is the `prediction_window` argument for being
@@ -72,6 +74,9 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     # them. A vault that declares no binding never sees it.
     "unreflected_outcomes",
     "unreflected_observations",
+    # Same authored-binding argument as `unreflected_outcomes`, newest of them:
+    # a vault with no `recurrence` declaration never sees it.
+    "recurring_outcomes",
     "artifact_role_promotion",
     "transient_state_review",
     # An owner edit of a store collection view that edit-back held instead of applying. It
@@ -91,6 +96,9 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     # vault meets its whole population at once, and a client that lists review items without
     # naming a queue is the only reader many sessions have; `note_cohesion` has no such bound.
     "ownership_review",
+    # After the page-level backlogs: one item for the whole vault, however many pages drift,
+    # so it cannot flood the queue it joins.
+    "name_drift",
 )
 # Registered — selectable via `categories` — but deliberately NOT default,
 # because these read old fields that a long-lived vault can already hold a large
@@ -477,13 +485,28 @@ def attention(
     effective_now = effective_now.astimezone(dt.UTC)
     today = today or effective_now.date()
     if held is None:
-        report = audit_module.audit(
-            vault_root, categories=sorted(resolved), today=today, now=effective_now
-        )
-        found, coverage = report.findings, (report.metadata or {}).get("coverage")
+        audited, stored = _stored_rows(vault_root, resolved)
+        found, coverage = list(stored), None
+        if audited:
+            # With no held pass the request audits the vault itself: it stops at its own deadline,
+            # and a check it could not finish reads as coverage "unknown", never as no findings.
+            report = audit_module.audit(
+                vault_root,
+                categories=sorted(audited),
+                today=today,
+                now=effective_now,
+                budget=request_budget.current(),
+            )
+            # Keyed by queue, as the held pass's is, so a budget that was not hit changes nothing.
+            raw = (report.metadata or {}).get("coverage") or {}
+            found = [*report.findings, *stored]
+            coverage = {k: v for k, v in raw.items() if k in resolved} or None
     else:
-        # The held pass ran every triageable queue; its coverage is keyed by queue.
-        found = held.findings
+        # The held pass ran every triageable queue; its coverage is keyed by queue. Its worker
+        # spells each finding's call with no serving surface bound, so a family that a stored row
+        # serves is built here instead, spelled for this caller's surface.
+        audited, stored = _stored_rows(vault_root, resolved)
+        found = [*(finding for finding in held.findings if finding.category in audited), *stored]
         coverage = {k: v for k, v in (held.coverage or {}).items() if k in resolved} or None
     # BEFORE fusion, deliberately. Dropping an excluded family's reasons at the
     # report edge would leave its RRF votes in the scores, so an item flagged
@@ -507,6 +530,25 @@ def attention(
         ),
         held,
     )
+
+
+def _stored_rows(vault_root: Path, resolved: set[str]) -> tuple[set[str], list[AuditFinding]]:
+    """The categories this request audits, and the findings it serves from stored rows instead.
+
+    The name-drift family judges every page, which a listing would pay on each request, so the
+    listing rebuilds its item from the due-state row (`due_state.name_drift_reading`). A caller that
+    may not see every page, and a vault whose projection holds no such row, audit it as before.
+    """
+    from . import due_state, name_drift
+    from .governance import egress
+
+    if name_drift.CATEGORY not in resolved or egress.owner_only_aggregate(vault_root) is not None:
+        return resolved, []
+    meta = due_state.name_drift_reading(vault_root)
+    if meta is None:
+        return resolved, []
+    found = name_drift.stored_finding(vault_root, meta)
+    return resolved - {name_drift.CATEGORY}, [found] if found is not None else []
 
 
 def _reviewable(
@@ -543,6 +585,12 @@ def _decided_findings(vault_root: Path, findings: list[AuditFinding]) -> list[Au
     the caller that decides whether the summary is dropped, not the filter.
     """
     from .governance import egress
+    from .governance.principal import effective_principal
+
+    if any(finding.category == audit_module.RELATIONSHIP_ORPHAN for finding in findings):
+        if not egress.unrestricted_content_access(vault_root, effective_principal()):
+            findings = [finding for finding in findings if finding.category != audit_module.RELATIONSHIP_ORPHAN]
+            findings.extend(audit_module._unit_referrer_findings(vault_root, owner=False))
 
     visible = egress.visible_page_filter(Path(vault_root))
     if visible is None:
@@ -812,6 +860,13 @@ def entity_candidate_by_ref(
     state/fingerprint machinery.
     """
     wanted = review_state_module.parse_review_ref(reference)
+    with _whole_lookup():
+        return _entity_candidate(vault_root, wanted, reference, expected_fingerprint, today)
+
+
+def _entity_candidate(
+    vault_root: Path, wanted: str, reference: str, expected_fingerprint: str | None, today
+) -> AttentionItem:
     report = attention(
         vault_root,
         categories=["entity_recurrence"],
@@ -834,7 +889,139 @@ def entity_candidate_by_ref(
     )
 
 
+def pages_of_item(vault_root: Path, reference: str) -> list[str] | None:
+    """The pages a vault-wide family's review item stands for now, else None for any other ref.
+
+    A vault-wide family anchors its one item on a page that no action on it moves, but the item
+    stands for many pages, which the family reads afresh: an action on the item (a relocation by
+    its `review_ref`) acts on that batch, not on the anchor. Its identity is that anchor and its
+    family, so the family recognises its ref without the whole-vault passes of `item_by_ref`.
+    A page-level item stands for its own page, which its caller reads from the item.
+    """
+    from . import name_drift
+
+    # Review families are implemented in code, not authored data; each vault-wide one names its
+    # resolver here.
+    for resolve in (name_drift.pages_for_ref,):
+        batch = resolve(vault_root, reference)
+        if batch is not None:
+            return batch
+    return None
+
+
+def record_refused(vault_root: Path, reference: str, refused: Sequence[Mapping[str, str]]) -> None:
+    """Tell a vault-wide family which pages of its batch an action on its item refused.
+
+    Each row names a `page` and the refusal's `code`. The family that owns the reference keeps
+    them out of its next batches until they change, so its item can close while they wait for
+    repair. A reference no vault-wide family owns records nothing.
+    """
+    from . import name_drift
+
+    # The same families as `pages_of_item`; each one says whether the reference is its own.
+    for record in (name_drift.record_refused,):
+        if record(vault_root, reference, refused):
+            return
+
+
+#: How long a caller waits before it asks again for an item the request could not finish looking up.
+_QUEUES_WARMING_RETRY_MS = 5000
+
+
 def item_by_ref(
+    vault_root: Path,
+    reference: str,
+    *,
+    expected_fingerprint: str | None = None,
+    today=None,
+) -> AttentionItem:
+    """Resolve one current review item by its stable review reference, within the request budget."""
+    with _whole_lookup():
+        return _resolve_item_by_ref(
+            vault_root, reference, expected_fingerprint=expected_fingerprint, today=today
+        )
+
+
+def continue_unit_referrers(vault_root: Path, reference: str, continuation: str) -> dict:
+    """Continue the referring links or pages of an already admitted unit review item."""
+    from .governance import egress
+    from .governance.principal import effective_principal
+    from .vault_store import block_names, read, referrer_review
+
+    if (cursor := referrer_review.cursor_subject(continuation)) is not None:
+        subject, after = cursor
+        wanted = review_state_module.parse_review_ref(reference)
+        owner = egress.unrestricted_content_access(vault_root, effective_principal())
+        family = audit_module.RELATIONSHIP_ORPHAN
+        excluded, _ = _excluded_families(_review_state_payload(vault_root), requested={family}, state="all")
+        with _whole_lookup(), read.request_snapshot(vault_root), read.snapshot(vault_root) as snapshot:
+            if not referrer_review.ready(snapshot.connection):
+                raise OpError(read.DERIVED_BEHIND, "the unit references are being derived", "Retry this review read.")
+            page = next(referrer_review.pages(
+                vault_root, snapshot.connection, owner=owner, subject=subject, after=after,
+            ), None)
+            if page is None or family in excluded:
+                raise OpError("REVIEW_ITEM_NOT_FOUND", f"no current review item for {reference}")
+            target_ref = review_state_module.refs_for_paths(vault_root, [subject.path])[subject.path]
+            if review_state_module.item_id(target_ref, partition=subject.partition) != wanted:
+                raise OpError("INVALID_CURSOR", "use the continuation from this unit reference review item")
+        return {
+            "ref": review_state_module.review_ref(wanted), "unit_fragment": subject.fragment,
+            "referring_pages": page.as_dict(),
+        }
+    item = item_by_ref(vault_root, reference)
+    name = next((
+        (reason.get("meta") or {}).get("block_name") for reason in item.reasons
+        if (reason.get("meta") or {}).get("block_name") is not None
+    ), None)
+    if not isinstance(name, str):
+        raise OpError("INVALID_CURSOR", "use the continuation from a block-name review item")
+    with read.snapshot(vault_root) as snapshot:
+        if not block_names.review_current(snapshot.connection):
+            raise OpError(read.DERIVED_BEHIND, "the block-name references are being derived", "Retry this review read.")
+        links = block_names.review_link_page(snapshot.connection, item.path, name, continuation)
+    return {"ref": item.ref, "block_name": name, "referring_links": links}
+
+
+@contextmanager
+def _whole_lookup() -> Iterator[None]:
+    """Run a lookup of one item over the review queues inside the request budget, or refuse it.
+
+    With no held review pass a lookup reads every queue itself. A lookup whose read the deadline
+    stopped, or whose audit could not finish a check, has not seen every item. Whatever it then
+    found, missed or refused, it refuses with the retryable REVIEW_QUEUES_WARMING instead, so it
+    never calls a present item missing or decides on one it saw in part. The lookup runs under its
+    own child budget, ending a delivery reserve before the call's, so only its own stops count.
+    """
+    if request_budget.current() is None:
+        yield
+        return
+    with request_budget.leaving(request_budget.DELIVERY_RESERVE_SECONDS):
+        lookup = request_budget.current()
+        assert lookup is not None
+        try:
+            with request_budget.checking(request_budget.ReadCheckpoint(lookup)):
+                yield
+        except request_budget.ReadBudgetExhausted:
+            raise _queues_warming() from None
+        except ValueError:
+            if lookup.yielded():
+                raise _queues_warming() from None
+            raise
+        if lookup.yielded():
+            raise _queues_warming()
+
+
+def _queues_warming() -> OpError:
+    return OpError(
+        "REVIEW_QUEUES_WARMING",
+        "This call could not read every review queue in its time, so it decided nothing.",
+        "Retry the same call shortly with the same arguments.",
+        details={"retry_after_ms": _QUEUES_WARMING_RETRY_MS},
+    )
+
+
+def _resolve_item_by_ref(
     vault_root: Path,
     reference: str,
     *,
@@ -1093,9 +1280,8 @@ def _apply_review_state(
             for reason in item.reasons
             if (reason.get("meta") or {}).get("review_partition")
         }
-        if len(partitions) == 1:
-            identity = f"{identity}:{next(iter(partitions))}"
-        review_id = review_state_module.item_id(identity)
+        partition = next(iter(partitions)) if len(partitions) == 1 else None
+        review_id = review_state_module.item_id(identity, partition=partition)
         related_paths = sorted(
             {
                 path

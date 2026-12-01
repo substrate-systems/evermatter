@@ -1086,8 +1086,12 @@ def test_activation_wrapper_thread_stores_strict_final_flags(
     async def dispatch(_context):
         return await asyncio.to_thread(wrapper, turn="fixture")
 
+    from exomem import recall_summary
+
     served = _drive("activate_context", {"turn": "fixture"}, dispatch)
-    assert served == packet
+    # The MCP seam serves the compact projection; the ledger row below must still
+    # describe the packet the leaf assembled.
+    assert served == recall_summary.project(packet, "compact")
     row = _rows(ledger_dir)[0]
     assert row["outcome"] == outcome
     assert row["error_code"] is None
@@ -1151,10 +1155,10 @@ def test_real_activation_exhaustion_and_useful_partial_have_distinct_rows(
     turn = "What are the Harbour Cart constraints?"
 
     async def dispatch(_context):
-        return await asyncio.to_thread(wrapper, turn=turn)
+        return await asyncio.to_thread(wrapper, turn=turn, response_detail="full")
 
     useful = _drive("activate_context", {"turn": turn}, dispatch)
-    assert useful["abstained"] is False and useful["budget"]["used_chars"] > 0
+    assert useful["abstained"] is False and useful["diagnostics"]["budget"]["used_chars"] > 0
 
     async def expired_dispatch(context):
         request_budget.current().deadline = time.monotonic() - 1
@@ -1162,7 +1166,7 @@ def test_real_activation_exhaustion_and_useful_partial_have_distinct_rows(
 
     entry = _drive("activate_context", {"turn": turn}, expired_dispatch)
     assert entry["abstained"] is True
-    assert entry["request_budget"]["skipped"] == ["working_set.freshness"]
+    assert entry["diagnostics"]["request_budget"]["skipped"] == ["working_set.freshness"]
     real_compile = working_set.compile_packet
 
     def expired_compile(*args, **kwargs):
@@ -1174,18 +1178,20 @@ def test_real_activation_exhaustion_and_useful_partial_have_distinct_rows(
         patch.setattr(working_set, "compile_packet", expired_compile)
         compiler = _drive("activate_context", {"turn": turn}, dispatch)
     assert compiler["abstained"] is True
-    assert compiler["request_budget"]["skipped"] == ["working_set.semantic"]
+    assert compiler["diagnostics"]["request_budget"]["skipped"] == ["working_set.semantic"]
 
     def partial_leaf(_vault, **_kwargs):
+        from exomem import recall_summary
+
         request_budget.current().note_skipped("working_set.conversation")
-        packet = deepcopy(useful)
+        packet = recall_summary.expand(deepcopy(useful))
         packet["request_budget"] = request_budget.current().as_response_block()
         return packet
 
     partial_command = replace(command, leaf=partial_leaf)
     wrapper = command_surface.bind_vault(partial_leaf, vault, command=partial_command)
     partial = _drive("activate_context", {"turn": turn}, dispatch)
-    assert partial["abstained"] is False and partial["budget"]["used_chars"] > 0
+    assert partial["abstained"] is False and partial["diagnostics"]["budget"]["used_chars"] > 0
     rows = _rows(ledger_dir)
     assert [row["outcome"] for row in rows] == ["ok", "abstained", "abstained", "ok"]
     assert [row["activation_result"]["budget_limited"] for row in rows] == [False, True, True, True]
@@ -1216,8 +1222,9 @@ def test_activation_failure_takes_precedence_over_the_observation(
     wrapper = command_surface.bind_vault(leaf, vault, command=command)
 
     async def dispatch(_context):
-        packet = await asyncio.to_thread(wrapper, turn="fixture")
+        packet = await asyncio.to_thread(wrapper, turn="fixture", response_detail="full")
         if failure == "serialization":
+            # `full` keeps the leaf's whole packet, so an unserializable field still fails here.
             json.dumps(packet)
         return packet
 

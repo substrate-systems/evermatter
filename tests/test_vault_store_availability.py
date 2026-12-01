@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import sqlite3
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -37,6 +39,11 @@ def store_mode_vault(vault, monkeypatch):
     """The fixture vault with both store-mode records and its pages in the store, as activation leaves them."""
     for name in LEASE_ENV:
         monkeypatch.delenv(name, raising=False)
+    return _enter_store_mode(vault)
+
+
+def _enter_store_mode(vault):
+    """Move the fixture vault into store mode with the current writer."""
     with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
         with handle.transaction() as tx:
             # A store-mode store holds the owners' tables, and every commit derives rows into them.
@@ -108,7 +115,7 @@ def test_startup_on_a_build_with_store_mode_disabled_names_the_rollback(store_mo
     with pytest.raises(CollectionStoreError) as refused:
         server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
     assert refused.value.code == availability.NOT_SERVED
-    assert "exomem store-mode rollback" in refused.value.reason
+    assert "evermatter store-mode rollback" in refused.value.reason
 
 
 @pytest.mark.parametrize("entry", ["cli", "terminal_ui"])
@@ -132,6 +139,60 @@ def test_the_cli_and_the_terminal_ui_refuse_the_vault_that_the_service_refuses(
     with pytest.raises(CollectionStoreError) as refused:
         backend.start_runtime()
     assert refused.value.code == availability.NOT_SERVED
+
+
+@pytest.mark.parametrize("earlier", [schema.SCHEMA_VERSION - 1, schema.VAULT_STORE_READ_SCHEMA_VERSION],
+                         ids=["previous schema", "oldest schema the page reader admits"])
+def test_a_store_mode_vault_that_an_earlier_store_schema_wrote_starts_and_serves_its_stored_pages(
+        vault, monkeypatch, earlier):
+    """Defect: a release that changes the store schema cannot start on a store-mode vault an earlier release wrote.
+
+    The start reads the schema pages from the store before the writer takes the lease and migrates the store,
+    and the page reader refused every store below the current schema with COLLECTION_STORE_SCHEMA_PENDING.
+    """
+    for name in LEASE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    note = "Knowledge Base/Notes/Patterns/retry-with-fixed-interval.md"
+    stored = b"---\ntitle: Retry\ntype: note\n---\n# Retry\n\nAn edit that only the store holds.\n"
+    store = connection.store_path(vault)
+    with monkeypatch.context() as earlier_release:
+        # Seed the persisted page shape that the earlier schema accepts.
+        earlier_release.setattr(schema, "SCHEMA_VERSION", earlier)
+        with connection.open_writer(store, lease_check=lambda: True) as handle, handle.transaction() as tx:
+            migrate.create_owner_schema(tx)
+            tx.execute("INSERT INTO store_mode(id, mode, revision, changed_at, release) "
+                       "VALUES (1, 'store', 1, ?, 'test')", (AT,))
+            for owned in ownership.iter_owned(vault):
+                if owned.ownership is not ownership.Ownership.PAGE:
+                    continue
+                body = stored if owned.rel == note else (vault / owned.rel).read_bytes()
+                digest = hashlib.sha256(body).hexdigest()
+                mtime_ns = owned.stat.st_mtime_ns
+                tx.execute(
+                    "INSERT INTO store_pages(path, body, sha256, size, frontmatter_json, revision, mtime_ns) "
+                    "VALUES (?, ?, ?, ?, ?, 1, ?)",
+                    (owned.rel, body, digest, len(body), write.frontmatter_json(body), mtime_ns),
+                )
+                tx.execute(
+                    "INSERT INTO store_manifest(path, sha256, size, mtime_ns, revision) VALUES (?, ?, ?, ?, 1)",
+                    (owned.rel, digest, len(body), mtime_ns),
+                )
+        state_migration.record_vault_store_compatibility(vault, authority_check=lambda: True, active=True)
+    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+
+    started = server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
+
+    assert "session" in started.source_schema.source_types
+    assert "An edit that only the store holds." in commands.op_read_memory(vault, path=note)["body"]
+    # Only the writer migrates, under the lease: a start leaves the store for a rollback to the earlier release.
+    with closing(sqlite3.connect(store)) as raw:
+        assert schema.schema_version(raw) == earlier
+    # The store thread opens this writer once it holds the lease; its migration leaves the pages as they read.
+    with connection.open_writer(store, lease_check=lambda: True):
+        pass
+    with closing(sqlite3.connect(store)) as raw:
+        assert schema.schema_version(raw) == schema.SCHEMA_VERSION
+    assert "An edit that only the store holds." in commands.op_read_memory(vault, path=note)["body"]
 
 
 def test_a_file_mode_vault_starts_without_a_lease(vault, monkeypatch):
@@ -281,11 +342,11 @@ def test_a_recorded_id_with_no_store_mode_warns_and_names_the_rollback_without_r
     # Creating the store runs Alembic, which logs at INFO whenever an earlier test left the root logger there.
     warnings = [record.getMessage() for record in caplog.records if record.name == availability.log.name]
     assert warnings == [availability.marker_inconsistency(vault)]
-    assert "exomem store-mode rollback" in caplog.text
+    assert "evermatter store-mode rollback" in caplog.text
     assert availability.page_writer(vault) is None
     check = doctor._check_vault_store_records(vault)
     assert (check.status, check.message) == ("warn", availability.marker_inconsistency(vault))
-    assert "exomem store-mode rollback" in check.remediation
+    assert "evermatter store-mode rollback" in check.remediation
 
 
 def test_every_dispatched_subcommand_declares_what_it_touches_in_the_vault():
@@ -338,6 +399,7 @@ def _entry_arguments(name, vault, scratch):
         "cell-init": ["cell-init", "--vault", where],
         "media-replicas": ["media-replicas", "list", "--vault", where],
         "cell-media-census": ["cell-media-census", "--vault", where],
+        "cell-media-storage": ["cell-media-storage", "--vault", where],
         "cell-media-manifest": ["cell-media-manifest", "--vault", where],
     }[name]
 

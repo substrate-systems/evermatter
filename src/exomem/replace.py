@@ -34,6 +34,7 @@ from . import (
     relation_review,
     reserved_paths,
     semantic_writes,
+    sensitivity_classes,
     temporal,
     vocabulary_resolution,
 )
@@ -64,6 +65,7 @@ from .vault import (
     render_wikilink_target,
     rotate_log_if_needed,
 )
+from .vocabulary import registry
 
 log = logging.getLogger(__name__)
 
@@ -491,6 +493,7 @@ def replace(
     hypothesis: str | None = None,
     n: int | None = None,
     concluded: str | None = None,
+    outcome: str | None = None,
     medium: str | None = None,
     recorded: str | None = None,
     published: str | None = None,
@@ -619,6 +622,7 @@ def replace(
             hypothesis=hypothesis,
             n=n,
             concluded=concluded,
+            outcome=outcome,
             medium=medium,
             recorded=recorded,
             published=published,
@@ -637,6 +641,12 @@ def replace(
             relation_review_hash=relation_review_hash,
             relation_review_reason=relation_review_reason,
             vocabulary_decision=vocabulary_decision,
+            # A replacement holds the same material, so it keeps the registered classes of the page it
+            # supersedes. A class the registry no longer holds is not carried, and never stops the replacement.
+            sensitivity=list(dict.fromkeys(
+                key for key in map(registry.token, sensitivity_classes.classes_of(old_parsed.frontmatter))
+                if key in sensitivity_classes.active_keys(root)
+            )) or None,
             _return_prepared=True,
             _supersedes_target=old_link_target,
             _preflight_operation="replacement",
@@ -740,7 +750,7 @@ def replace(
     return ReplaceResult(
         rel_old_with_ext,
         prepared.destination,
-        [*prepared.warnings, *committed.review_field_warnings()],
+        [*prepared.warnings, *committed.receipt_warnings()],
         memory_refs.ReferenceIndex(root).ref_for_path(rel_old_with_ext),
         memory_refs.memory_ref(prepared.identity),
         committed.as_dict(),

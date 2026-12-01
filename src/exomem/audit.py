@@ -63,6 +63,12 @@ Checks (all read-only; no writes ever):
   the connected agent, never as a claim that the page is misfiled, and listed
   with the other backlog items after dated obligations. One item per page; a dismissal holds until the page's project key,
   home folder or title changes.
+- `name_drift`: pages that a rename-only `curation.relocate` would rename today, because their
+  file name no longer follows their title (`name_drift`). Reported at `info`, as one item for the
+  vault anchored on the top index, that carries the call that renames the next batch, and
+  listed with the backlog items after dated obligations. Its fingerprint changes with the drifted
+  set. A page with no usable title, or whose rename this caller cannot plan, is counted, never
+  proposed.
 - `supersession_integrity`: a `supersedes`/`superseded_by` pointer that does not
   resolve, and a supersession component with more than one current head. Both
   are `warn` DEFECTS in authored state with no threshold anywhere, which is why
@@ -109,7 +115,7 @@ import threading
 import unicodedata
 import weakref
 from collections import deque
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache, wraps
@@ -124,6 +130,7 @@ from . import (
     capabilities,
     contradiction_stance,
     episode_coverage,
+    foreground_priority,
     homes,
     indexes,
     lifecycle_statuses,
@@ -164,6 +171,7 @@ from .vault import (
 log = logging.getLogger(__name__)
 
 RELATION_GENERIC_SHARE_CATEGORY = "relation_generic_share"
+RELATIONSHIP_ORPHAN = "relationship_orphan"
 #: A Source kept on purpose with no note expected (`custody_only: true`); the unprocessed pass emits it.
 CUSTODY_SOURCE = "custody_source"
 
@@ -186,6 +194,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "stale_review",
     "corpus_contradictions",
     "relation_debt",
+    RELATIONSHIP_ORPHAN,
     RELATION_GENERIC_SHARE_CATEGORY,
     "governance_receipts",
     "bridge_review",
@@ -196,10 +205,13 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "question_aging",
     "supersession_integrity",
     "entity_type_unregistered",
+    "entity_facet_unaddressed",
     "unreflected_outcomes",
     "unreflected_observations",
+    "recurring_outcomes",
     "note_cohesion",
     "ownership_review",
+    "name_drift",
     "entity_recurrence",
     "collection_candidate",
     "artifact_role_promotion",
@@ -208,6 +220,10 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "original_fixity",
     "source_pointer_drift",
     "source_identity_conflict",
+    # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
+    "path_variants",
+    # A skill that is broken or hidden still lists in the catalogue, so only the owner's audit says it is not served as written.
+    "skill_findings",
 )
 # The two exact-duplicate checks (`duplicate_audit`). Selectable through `audit` and `attention`, and out of the default union.
 DUPLICATE_CATEGORIES: tuple[str, ...] = ("duplicate_content", "duplicate_source_url")
@@ -220,7 +236,6 @@ OPTIONAL_CATEGORIES: tuple[str, ...] = (
     "semantic_category_governance",
     "semantic_strict_schema_drift",
     "semantic_relation_disposition",
-    "path_variants",
     # A vault meets its whole duplicate backlog on the first run, so a default audit would bury every other finding under it.
     *DUPLICATE_CATEGORIES,
     # Every past recap with a Decided line is uncited after an upgrade, so a default
@@ -304,18 +319,6 @@ _RELEVANCE_GOLDEN = _REPO_ROOT / "tests" / "golden" / "queries.yaml"
 
 # Matches [[Target]] or [[Target|Alias]]. Target may contain '/' for paths.
 WIKILINK_PATTERN = re.compile(r"\[\[([^\]\|\n]+?)(?:\|[^\]\n]*)?\]\]")
-
-# When walking the full vault to build the wikilink-resolution set, skip these.
-VAULT_WALK_SKIP_DIRS = frozenset(
-    {
-        ".obsidian",
-        ".git",
-        ".trash",
-        "_attachments",
-        "_archive",
-        "_trash",
-    }
-)
 
 # Counts row in index.md. Captures (label, optional-subcategory, count).
 # Matches lines like:
@@ -602,7 +605,9 @@ def audit(
 
     kb = kb_root(vault_root)
     # These read the catalogue's columns and re-read their own members, so none parses the corpus first.
-    projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {RELATION_GENERIC_SHARE_CATEGORY} | set(DUPLICATE_CATEGORIES)
+    projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {
+        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "skill_findings",
+    } | set(DUPLICATE_CATEGORIES)
     sense_scope = None
     release = _AUDIT_RELEASE_DEFAULT
     # An explicit entity-recurrence sweep reads only the pages that changed since the last one.
@@ -613,7 +618,11 @@ def audit(
         request_budget.checkpoint()
         if "corpus_contradictions" in selected:
             sense_scope, release = _capture_audit_scope(vault_root)
-        if selected == {"source_pointer_drift"}:
+        if selected == {CUSTODY_SOURCE}:
+            # Only a custody-marked Source can produce this finding, so its
+            # frontmatter mark selects the corpus before admission runs.
+            pages = _parse_all(kb, vault_root, select=_custody_marked_selector(vault_root))
+        elif selected == {"source_pointer_drift"}:
             pages = _parse_all(kb, vault_root, append_only=True)
         elif not from_store and not selected <= projection_checks:
             pages = _parse_all(kb, vault_root, keep=release)
@@ -646,6 +655,8 @@ def audit(
         if "coverage" in metadata:
             previous_metadata["coverage"] = dict(metadata["coverage"])
         try:
+            # Each check is one unit of a review pass: a request in flight holds it here, never inside a check.
+            foreground_priority.yield_in_bulk()
             yield True
             request_budget.checkpoint()
         except request_budget.ReadBudgetExhausted:
@@ -695,6 +706,9 @@ def audit(
         # One snapshot, built on first use, for both backlog checks.
         return find_module.writer_resolver_snapshot(vault_root)
 
+    # A custody-only parse admitted no derivative or predecessor: the pages a
+    # Source names are admitted and parsed on demand, through the same rule.
+    named_page = _named_page_lookup(kb, vault_root, pages) if selected == {CUSTODY_SOURCE} else None
     backlog_families = selected & {"unprocessed_source", CUSTODY_SOURCE}
     with stage(backlog_families) as run:
         if run:
@@ -702,6 +716,7 @@ def audit(
                 _check_unprocessed_sources(
                     vault_root, pages, today=today, source_context=source_context,
                     resolver=backlog_resolver, families=backlog_families,
+                    lookup=named_page,
                 )
             )
     with stage(review_state_module.EPISODE_BACKLOG) as run:
@@ -763,6 +778,12 @@ def audit(
             findings.extend(outcome_findings)
             if outcome_metadata:
                 metadata["unreflected_outcomes"] = outcome_metadata
+    with stage('recurring_outcomes') as run:
+        if run:
+            recurring_findings, recurring_metadata = _check_recurring_outcomes(vault_root)
+            findings.extend(recurring_findings)
+            if recurring_metadata:
+                metadata["recurring_outcomes"] = recurring_metadata
     with stage('unreflected_observations') as run:
         if run:
             findings.extend(
@@ -785,12 +806,18 @@ def audit(
                     vault_root, pages, today=today, status_basis=status_basis, sense_scope=sense_scope
                 )
             )
+    with stage('entity_facet_unaddressed') as run:
+        if run:
+            findings.extend(_check_entity_facets(vault_root, pages))
     with stage('note_cohesion') as run:
         if run:
             findings.extend(_check_note_cohesion(vault_root, pages))
     with stage('ownership_review') as run:
         if run:
             findings.extend(_check_ownership_review(vault_root, pages))
+    with stage('name_drift') as run:
+        if run:
+            findings.extend(_check_name_drift(vault_root, pages))
     with stage('entity_recurrence') as run:
         if run:
             findings.extend(
@@ -807,6 +834,9 @@ def audit(
     with stage('relation_debt') as run:
         if run:
             findings.extend(_check_relation_debt(vault_root, pages, status_basis=status_basis))
+    with stage(RELATIONSHIP_ORPHAN) as run:
+        if run:
+            findings.extend(_check_relationship_orphans(vault_root))
     with stage(RELATION_GENERIC_SHARE_CATEGORY) as run:
         if run:
             from . import relation_census
@@ -837,6 +867,13 @@ def audit(
     with stage('path_variants') as run:
         if run:
             findings.extend(_check_path_variants(vault_root))
+    with stage('skill_findings') as run:
+        if run:
+            from . import skill_findings
+
+            found, coverage = skill_findings.check(vault_root)
+            findings.extend(found)
+            metadata.setdefault("coverage", {})[skill_findings.CATEGORY] = coverage
     duplicate_categories = selected & set(DUPLICATE_CATEGORIES)
     with stage(duplicate_categories) as run:
         if run:
@@ -1124,52 +1161,59 @@ def _check_path_variants(vault_root: Path) -> list[AuditFinding]:
     """Report sibling names that one portable filesystem would hold as a single entry.
 
     Names with one `vault_name_key` (NFC, then casefold) are defects: the vault
-    cannot be exported or opened on Windows or default macOS. Names that match
-    only after NFKC folding and dropping separators are candidates for a human
-    to judge. Read-only: nothing is merged.
+    cannot be exported or opened on Windows or default macOS. Folders that differ
+    only by separators (`vault.folder_lookalike_key`) are defects too: they divide
+    one collection, and the merge preview folds them. Names that match only after
+    NFKC folding and dropping punctuation are candidates for a human to judge.
+    Read-only: nothing is merged.
     """
+    from . import path_variants
+
     findings: list[AuditFinding] = []
-    for directory, subdirs, files in os.walk(vault_root):
+    # The names an export carries, so a defect here is a collision that blocks an export.
+    for parent, subdirs, names in path_variants.sibling_names(vault_root):
+        prefix = f"{parent}/" if parent else ""
         request_budget.checkpoint()
-        subdirs[:] = sorted(
-            name for name in subdirs
-            if not name.startswith(".") and name not in VAULT_WALK_SKIP_DIRS
-        )
-        names = sorted([*subdirs, *(name for name in files if not name.startswith("."))])
-        parent = Path(directory).relative_to(vault_root).as_posix()
-        prefix = "" if parent == "." else f"{parent}/"
-        defects: dict[str, list[str]] = {}
-        for name in names:
-            request_budget.checkpoint()
-            defects.setdefault(vault_module.vault_name_key(name), []).append(name)
+        folders = set(subdirs)
+        defects = path_variants.sibling_groups(names, lambda name, folders=folders: name in folders, parent=parent)
         loose: dict[str, list[str]] = {}
         for name in names:
-            # Letters and digits only: separators and punctuation are not identity.
+            # Letters and digits only: punctuation is not identity.
             request_budget.checkpoint()
             loose_key = "".join(
                 char for char in vault_module.vault_name_key(name, form="NFKC") if char.isalnum()
             )
             loose.setdefault(loose_key, []).append(name)
-        in_defect = {name for group in defects.values() if len(group) > 1 for name in group}
-        for group in defects.values():
+        in_defect = {name for group in defects for name in group}
+        for group in defects:
             request_budget.checkpoint()
-            if len(group) > 1:
-                findings.append(
-                    AuditFinding(
-                        category="path_variants",
-                        severity="error",
-                        path=f"{prefix}{group[0]}",
-                        detail=(
-                            f"{len(group)} sibling names collide after NFC and casefold: "
-                            + ", ".join(repr(name) for name in group)
-                        ),
-                        proposed_fix=(
-                            "merge by hand with manage_memory_file; nothing is merged automatically"
-                        ),
-                        paths=[f"{prefix}{name}" for name in group],
-                        meta={"class": "defect"},
-                    )
+            case_keys = len({vault_module.vault_name_key(name) for name in group})
+            findings.append(
+                AuditFinding(
+                    category="path_variants",
+                    severity="error",
+                    path=f"{prefix}{group[0]}",
+                    detail=(
+                        f"{len(group)} sibling names "
+                        # Any two names with one case key block an export, also inside a separator group.
+                        + (
+                            "collide after NFC and casefold: " if case_keys == 1
+                            else "differ by separators and include names that collide after NFC and casefold: "
+                            if case_keys < len(group)
+                            else "differ only by separators: "
+                        )
+                        + ", ".join(repr(name) for name in group)
+                    ),
+                    proposed_fix=(
+                        f"preview the merge with {capabilities.active_call_text('maintain_memory', {'mode': 'path-variants'})}; "
+                        "nothing is merged until its plan is applied"
+                        if set(group) <= folders
+                        else "rename one of these by hand; only folders are merged"
+                    ),
+                    paths=[f"{prefix}{name}" for name in group],
+                    meta={"class": "defect"},
                 )
+            )
         for key, group in loose.items():
             request_budget.checkpoint()
             if key and len(group) > 1 and not set(group) <= in_defect:
@@ -1180,7 +1224,7 @@ def _check_path_variants(vault_root: Path) -> list[AuditFinding]:
                         path=f"{prefix}{group[0]}",
                         detail=(
                             f"{len(group)} sibling names differ only by compatibility form "
-                            "or separators: " + ", ".join(repr(name) for name in group)
+                            "or punctuation: " + ", ".join(repr(name) for name in group)
                         ),
                         proposed_fix="judge by hand whether these are one name; nothing is merged",
                         paths=[f"{prefix}{name}" for name in group],
@@ -2497,9 +2541,19 @@ _AUDIT_RELEASE_DEFAULT = object()
 
 @call_spans.timed("audit.parse_corpus")
 def _parse_all(
-    kb: Path, vault_root: Path, *, keep: Any = _AUDIT_RELEASE_DEFAULT, append_only: bool = False,
+    kb: Path,
+    vault_root: Path,
+    *,
+    keep: Any = _AUDIT_RELEASE_DEFAULT,
+    append_only: bool = False,
+    select: Callable[[str, bytes | None], bool] | None = None,
 ) -> list[find_module.ParsedPage]:
-    """Parse the admitted Markdown pages in the knowledge base."""
+    """Parse the admitted Markdown pages in the knowledge base.
+
+    `select` runs before authorization: an unselected page is never admitted
+    or parsed, so a check whose findings can come only from marked pages pays
+    a frontmatter read where it used to pay the whole admission.
+    """
     from .governance import egress
     from .governance.principal import effective_principal
 
@@ -2510,17 +2564,168 @@ def _parse_all(
     from . import find_corpus
 
     pages: list[find_module.ParsedPage] = []
-    for page in find_corpus.corpus_pages(
+    corpus = find_corpus.corpus_pages(
         vault_root, "kb", lambda **walk: find_module._walk_md(kb, **walk),
         lambda path: find_module._parse_page(path, path.stat().st_mtime, vault_root),
-        keep=lambda rel, content: (not append_only or in_append_only_tree(rel) is not None)
+        keep=lambda rel, content: (select is None or select(rel, content))
+        and (not append_only or in_append_only_tree(rel) is not None)
         and egress.content_permits(vault_root, rel, who, snapshot=content)
         and (admitted is None or admitted(rel)),
-    ):
+    )
+    # One unit per page. A store-mode walk holds a pooled read snapshot here, which no request waits on.
+    for page in foreground_priority.yielding_in_bulk(corpus):
         # A hidden part page is its Source's own text, so no check counts or flags it as a memory.
         if page.part_of is None:
             pages.append(page)
     return pages
+
+
+def _custody_marked_selector(vault_root: Path) -> Callable[[str, bytes | None], bool]:
+    """Keep pages whose frontmatter records `custody_only: true`.
+
+    Only a decided negative drops a page: on any uncertainty — an unreadable,
+    unterminated or oversized frontmatter block, a fence spelling the bounded
+    reader does not recognise, or frontmatter that does not parse — the page
+    stays in and the ordinary admission and full parse decide it, exactly as
+    without a selector.
+    """
+
+    def select(rel: str, content: bytes | None) -> bool:
+        if content is None:
+            # A file-mode page: read only its fenced block through a plain
+            # no-follow open — the wikilink resolver build reads walked pages
+            # the same way. The boolean only narrows the admission set; every
+            # page kept here is read again through the held reader in
+            # admission and the full parse. Any doubt keeps the page.
+            nofollow = getattr(os, "O_NOFOLLOW", None)
+            if nofollow is None:
+                return True
+            path = vault_root.joinpath(*rel.split("/"))
+            fd = -1
+            try:
+                fd = os.open(
+                    path,
+                    os.O_RDONLY | nofollow | os.O_CLOEXEC | getattr(os, "O_NONBLOCK", 0),
+                )
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    return True
+                with os.fdopen(fd, "rb", closefd=True) as stream:
+                    fd = -1
+                    probe = stream.read(8)
+                    stream.seek(0)
+                    content = vault_module.read_frontmatter_header(
+                        stream, 64 * 1024
+                    )
+            except (OSError, vault_module.FrontmatterError):
+                return True
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+            if not content and probe.removeprefix(b"\xef\xbb\xbf").startswith(b"---"):
+                # The opener is there but the bounded reader could not fence
+                # the block (a CR-only page's `\r` opener): undecided.
+                return True
+        return _custody_marked(content)
+
+    return select
+
+
+def _custody_marked(content: bytes) -> bool:
+    """Whether page bytes, or the page's fenced block alone, record `custody_only: true`.
+
+    Parsed the way `_parse_page_after_checkpoint` parses it (LF normalization,
+    frontmatter pattern, safe loader). A page whose bytes do not decode or
+    carry no frontmatter is a decided negative; one whose frontmatter does not
+    parse is undecided, and the caller keeps it.
+    """
+    try:
+        text = vault_module.markdown_lf(content.decode("utf-8"))
+    except UnicodeDecodeError:
+        return False
+    fm_match = find_module.FRONTMATTER_PATTERN.match(text)
+    if fm_match is None:
+        return False
+    try:
+        frontmatter = vault_module.yaml_safe_load(fm_match.group(1)) or {}
+    except vault_module.MALFORMED_FRONTMATTER_ERRORS + (yaml.YAMLError,):
+        return True
+    return isinstance(frontmatter, dict) and frontmatter.get("custody_only") is True
+
+
+def _named_page_lookup(
+    kb: Path, vault_root: Path, pages: list[find_module.ParsedPage]
+) -> Callable[[str], find_module.ParsedPage | None]:
+    """A `lookup` that admits and parses one named page when a check asks for it.
+
+    The answer for a vault-relative path is the one a full `_parse_all` would
+    have given: a page already parsed, else `None` when the corpus walk does
+    not reach it, authorization refuses it or it parses to a hidden part page.
+    Each answer is cached for the call, `None` included, and the read is
+    budgeted so an exhausted lookup truncates the stage as the corpus read's
+    exhaustion does.
+    """
+    from . import find_corpus
+    from .governance import egress
+    from .governance.principal import effective_principal
+
+    who = effective_principal()
+    admitted = egress.restricted_release_filter(vault_root)
+    parsed = {page.rel_path: page for page in pages}
+    resolved: dict[str, find_module.ParsedPage | None] = {}
+    listings: dict[Path, frozenset[str] | None] = {}
+
+    def lookup(rel: str) -> find_module.ParsedPage | None:
+        if rel in parsed:
+            return parsed[rel]
+        if rel not in resolved:
+            request_budget.checkpoint()
+            resolved[rel] = _admit_named_page(rel)
+        return resolved[rel]
+
+    def _admit_named_page(rel: str) -> find_module.ParsedPage | None:
+        path = vault_root.joinpath(*rel.split("/"))
+        source = _named_corpus_source(rel, path)
+        if source is None:
+            return None
+        content = source.stored.body if source.stored is not None else None
+        if not egress.content_permits(vault_root, rel, who, snapshot=content):
+            return None
+        if admitted is not None and not admitted(rel):
+            return None
+        try:
+            page = source.parse(
+                lambda file: find_module._parse_page(file, file.stat().st_mtime, vault_root)
+            )
+        except OSError:
+            return None
+        # A hidden part page is its Source's own text: `_parse_all` drops it.
+        if page is None or page.part_of is not None:
+            return None
+        return page
+
+    def _named_corpus_source(rel: str, path: Path) -> find_corpus.CorpusSource | None:
+        stored_rel = find_corpus.stored_relative(path, vault_root)
+        if stored_rel is not None:
+            # A stored page may have no file at all; the store's row is its membership.
+            from .vault_store import read
+
+            if not read.corpus_member(stored_rel, "kb"):
+                return None
+            with read.snapshot(vault_root) as view:
+                stored = view.page(stored_rel)
+            if stored is None:
+                return None
+            return find_corpus.CorpusSource(path, vault_root, stored)
+        if not find_corpus.kb_walk_member(rel):
+            return None
+        # The walk's own entry rule on this one path's ancestry, so a link or a
+        # hard-linked file is no more read than the walk would read it.
+        if not find_corpus.walk_md_admits(kb, path, listings):
+            return None
+        return find_corpus.CorpusSource(path, vault_root)
+
+    return lookup
 
 
 def _page_signal_version(page: find_module.ParsedPage) -> str:
@@ -2719,12 +2924,14 @@ def _check_unregistered_entity_types(
         if finding_path == carrier_path:
             meta["proposal"] = proposal
             meta["expected_hash"] = registry.extension_hash
+            save = capabilities.active_call_text("schema_memory", {
+                "operation": "save-entity-types", "proposal": "<meta.proposal>",
+                "why": "<reason>", "expected_hash": "<meta.expected_hash>",
+            })
             return (
                 meta,
                 "Save `meta.proposal` — the full registry with this entry merged — "
-                'via `schema_memory(operation="save-entity-types", '
-                "proposal=meta.proposal, why=..., "
-                "expected_hash=meta.expected_hash)`. Do not save "
+                f"via `{save}`. Do not save "
                 "`proposed_entry` on its own; it is a description, not a registry.",
             )
         meta["proposal_carrier"] = carrier_path
@@ -3224,7 +3431,7 @@ def _check_unprocessed_sources(
             return find_module.writer_resolver_snapshot(vault_root)
 
     rows: list[tuple[int, AuditFinding]] = []  # (age_days for sort, finding)
-    for page in pages:
+    for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
         if not type_basis.selects(page.page_type, note_types.captured_source):
             continue
@@ -3584,7 +3791,7 @@ def _check_tag_inconsistency(
 # ---------------- check: frontmatter_compliance ----------------
 
 
-# Required fields per page-type (per `_Schema/references/frontmatter.md`).
+# Required fields per page-type (per `_Schema/references/page-types.md`).
 # Optional / per-type-conditional fields aren't enforced — those depend on
 # subtype and can't be validated without parser-level type intent.
 _REQUIRED_FIELDS_BY_TYPE: dict[str, tuple[str, ...]] = {
@@ -3720,9 +3927,12 @@ def _check_frontmatter_compliance(
                             f"{page_type!r} page missing required frontmatter field(s): {missing}"
                     ),
                     proposed_fix=(
-                        "Add the missing field(s) via `set_frontmatter_field` "
-                        "or `edit`. See `_Schema/references/frontmatter.md` "
-                        "for the per-type required set."
+                        "Add the missing field(s) with `"
+                        + capabilities.active_call_text("edit_memory", {
+                            "path": page.rel_path, "why": "<why>",
+                            "operation": {"kind": "patch_frontmatter", "field": missing[0], "value": "<value>"},
+                        })
+                        + "`. `_Schema/references/page-types.md` lists the required fields of each type."
                     ),
                     )
                 )
@@ -3978,8 +4188,9 @@ def _check_relation_registry(vault_root: Path) -> list[AuditFinding]:
             path=str(item.get("path") or managed_join("")),
             detail=str(item.get("detail") or item.get("code") or "relation registry finding"),
             proposed_fix=(
-                "Review corpus evidence with schema_memory(subject='relations') and save "
-                "a complete, hash-guarded proposal."
+                "Review corpus evidence with "
+                f"{capabilities.active_call_text('schema_memory', {'subject': 'relations', 'operation': 'infer'})}"
+                " and save a complete, hash-guarded proposal."
             ),
             meta=item,
             )
@@ -4274,7 +4485,7 @@ def _check_relation_debt(
     findings: list[AuditFinding] = []
     relations = relation_registry.load_registry(vault_root)
     language = semantic_language_registry.load_registry(vault_root)
-    for page in pages:
+    for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
         if not relation_debt_eligible(
             vault_root,
@@ -4324,6 +4535,107 @@ def _check_relation_debt(
         )
 
     return sorted(findings, key=lambda finding: finding.path)
+
+
+def _unit_referrer_findings(vault_root: Path, *, owner: bool) -> Iterator[AuditFinding]:
+    from .vault_store import mode, read, referrer_review
+
+    if not mode.store_mode_for_reads(vault_root):
+        return
+    with read.snapshot(vault_root) as snapshot:
+        if not referrer_review.ready(snapshot.connection):
+            return
+        for page in referrer_review.pages(vault_root, snapshot.connection, owner=owner):
+            subject = page.subject
+            partition = subject.partition
+            # The referrer witness schema defines these outcomes.
+            action = {
+                "alias": ("still name the unit through its prior reference", "Update the referring pages to the new unit reference."),
+                "alias-conflict": ("use a prior unit name that the old page has reused", "Rename the newer block, then update the referring pages to the moved unit."),
+                "detached": ("name a unit or block name that no longer resolves", "Restore the anchor, attach it to another unit, or retire the references."),
+            }[subject.kind]
+            referrers = page.as_dict()
+            yield AuditFinding(
+                category=RELATIONSHIP_ORPHAN, path=subject.path, severity="warn",
+                detail=f"{page.total} referring pages {action[0]} {subject.fragment}.",
+                proposed_fix=action[1], paths=referrers["paths"],
+                meta={
+                    "review_partition": partition, "signal_version": partition,
+                    "referrer_kind": subject.kind, "unit_fragment": subject.fragment,
+                    "referring_pages": referrers,
+                },
+            )
+
+
+def _check_relationship_orphans(vault_root: Path) -> Iterator[AuditFinding]:
+    from . import unit_edges
+    from .governance import egress
+    from .governance.principal import effective_principal
+    from .vault_store import block_names, mode, read, relationships
+
+    if not mode.store_mode_for_reads(vault_root):
+        return
+    owner = egress.unrestricted_content_access(vault_root, effective_principal())
+    detached = set()
+    for finding in _unit_referrer_findings(vault_root, owner=owner):
+        if finding.meta["referrer_kind"] == "detached":
+            detached.add((finding.path, finding.meta["unit_fragment"].removeprefix("^")))
+        yield finding
+    if not owner:
+        return
+
+    @lru_cache(maxsize=read.KEYS_PER_QUERY)
+    def external_parent(path: str) -> unit_edges._RelationshipEndpoint | None:
+        if read.owned_as_page(vault_root, path):
+            return None
+        try:
+            return unit_edges._external_endpoint(vault_root, path)
+        except unit_edges._RelationshipReadUnavailable:
+            return None
+
+    with read.snapshot(vault_root) as view:
+        if not view.connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='store_unit_ids'",
+        ).fetchone():
+            return
+        if block_names.review_current(view.connection):
+            for conflict in block_names.review_conflicts(view.connection):
+                request_budget.checkpoint()
+                partition = f"unit-block-name:{conflict.name}"
+                yield AuditFinding(
+                    category=RELATIONSHIP_ORPHAN, severity="warn", path=conflict.path,
+                    detail=f"{conflict.units} units share the block name ^{conflict.name}.",
+                    proposed_fix="Give each unit a distinct block name and update its referring links.",
+                    meta={
+                        "review_partition": partition, "signal_version": partition,
+                        "block_name": conflict.name, "referring_links": conflict.link_page(),
+                    },
+                )
+        for unit in relationships.orphaned_units(view.connection):
+            request_budget.checkpoint()
+            if (unit.parent_path, unit.anchor) in detached:
+                continue
+            external = external_parent(unit.parent_path)
+            if (external is not None and (unit.parent_ref is None or external.parent_ref == unit.parent_ref)
+                    and unit.anchor in external.anchors):
+                continue
+            yield AuditFinding(
+                category=RELATIONSHIP_ORPHAN, severity="warn", path=unit.parent_path,
+                detail=f"Stored relationships still name the missing unit #{unit.anchor}.",
+                proposed_fix="Restore the original anchor or update its stored relationships.",
+                meta={"unit_id": unit.id, "anchor": unit.anchor, "signal_version": unit.id},
+            )
+        for path, reference in relationships.orphaned_pages(view.connection):
+            request_budget.checkpoint()
+            external = external_parent(path)
+            if external is not None and (reference is None or external.parent_ref == reference):
+                continue
+            yield AuditFinding(
+                category=RELATIONSHIP_ORPHAN, severity="warn", path=path,
+                detail="Stored relationships still name the missing page.",
+                proposed_fix="Restore the original page or update its stored relationships.",
+                meta={"page_ref": reference, "signal_version": reference or path},
+            )
 
 
 # ---------------- check: missing_sources ----------------
@@ -6152,8 +6464,9 @@ def _collection_candidate_finding(
             "and dates to review as a structured collection."
         ),
         proposed_fix=(
-            "Review the cited units, draft and validate a collection schema, then ask "
-            "for confirmation before creating it. Nothing is auto-created or backfilled."
+            "Review the cited units, draft and validate a collection schema, then create it "
+            "under the served capture disposition: automatic when silent and within the bounds, "
+            "after one confirmation when advisory. This audit creates and backfills nothing."
         ),
         paths=paths,
         meta=meta,
@@ -6190,7 +6503,7 @@ def _check_collection_candidate(
     language = semantic_language_registry.load_registry(root)
     relations = relation_registry.load_registry(root)
     rows: list[dict[str, Any]] = []
-    for page in pages:
+    for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
         if not page.rel_path.startswith(managed_join("Notes/")) or not authorize(
             page.rel_path
@@ -6362,6 +6675,289 @@ def _check_unreflected_outcomes(
     return findings, ({"unevaluated": unevaluated} if unevaluated else {})
 
 
+# ---------------- check: recurring_outcomes ----------------
+
+
+def recurrence_component(component: Mapping[str, Any], rows: Iterable[Any]) -> AuditFinding | None:
+    """The family's one composer; delegates to the deterministic module.
+
+    Named here rather than re-exported so the audit, the write delta and the
+    serve filter all reach the SAME callable this pass composes findings with.
+    """
+    from . import recurrence
+
+    return recurrence.recurrence_component(component, rows)
+
+
+def _recurrence_bindings(
+    vault_root: Path, *, authorize: Any = None
+) -> tuple[list[tuple[Any, Any]], list[dict[str, Any]]]:
+    """Every valid `recurrence` binding, plus the declarations that failed.
+
+    A binding the pass could not evaluate is reported with the offending name or
+    value, exactly like an unresolvable outcome binding: not a finding, and
+    never silence. `unevaluated` therefore also carries unreadable manifests.
+    """
+    from . import recurrence as recurrence_module
+    from . import structured_collections as collections_module
+
+    authorize = authorize or _release_filter(vault_root)
+    try:
+        discovered, unreadable = collections_module.discover_collections_with_errors(
+            vault_root, authorize_path=authorize
+        )
+    except collections_module.CollectionError:
+        return [], []
+    bindings: list[tuple[Any, Any]] = []
+    unevaluated: list[dict[str, Any]] = [
+        {"collection": row.path, "reason": "unreadable_manifest", "error_code": row.code}
+        for row in unreadable
+    ]
+    for manifest in discovered:
+        if getattr(manifest, "recurrence", None) is None:
+            continue
+        try:
+            parsed = recurrence_module.parse_binding(manifest)
+        except Exception as error:  # noqa: BLE001 - one bad manifest never fails the pass
+            unevaluated.append(
+                {
+                    "collection": str(manifest.path),
+                    "reason": "invalid_binding",
+                    "error": str(error),
+                }
+            )
+            continue
+        if isinstance(parsed, recurrence_module.Binding):
+            bindings.append((manifest, parsed))
+        elif parsed is not None:
+            unevaluated.append(parsed)
+    return bindings, unevaluated
+
+
+def _page_frontmatter(vault_root: Path, path: str) -> Mapping[str, Any] | None:
+    """A linked page's frontmatter, or None when it cannot be read."""
+    from . import vault
+
+    try:
+        raw = (Path(vault_root) / path).read_text(encoding="utf-8", errors="replace")
+        frontmatter, _body, _raw = vault.parse_frontmatter(raw)
+    except (OSError, ValueError):
+        return None
+    return frontmatter if isinstance(frontmatter, Mapping) else None
+
+
+def _page_ref(frontmatter: Mapping[str, Any] | None) -> str | None:
+    """The linked page's stable reference, when it carries one."""
+    from . import memory_refs
+
+    exomem_id = str((frontmatter or {}).get("exomem_id") or "")
+    if not exomem_id:
+        return None
+    try:
+        return memory_refs.memory_ref(exomem_id)
+    except ValueError:
+        return None
+
+
+def _link_needs_resolver(vault_root: Path, value: str) -> bool:
+    """Whether this link value needs the broad page resolver to decide.
+
+    A path spelling or a memory ref resolves from the filesystem alone. A
+    title, stem or short id needs the resolver: without a resident one the
+    verdict is undecidable, and a caller that cannot build must leave the
+    family untouched rather than count the row unlinked (determinism: the
+    same row reads the same way in every context).
+    """
+    from . import vault
+
+    page, _anchor = vault.split_wikilink_target(str(value or ""))
+    raw = page.strip()
+    if not raw or raw.lower().startswith("exomem://"):
+        return False
+    return "/" not in raw and not raw.endswith(".md")
+
+
+def _linked_page_reader(
+    vault_root: Path,
+    *,
+    build: bool = False,
+) -> Any:
+    """`resolve(link_value) -> (path, frontmatter) | None`, memoised per pass.
+
+    Resolution goes through the existing link resolver: a path or a ref needs
+    no index. A title or a stem needs the broad resolver, and `build` decides
+    which: the full pass (audit, reconcile) may build it so a title-linked row
+    reads the same in every context; the bounded write delta borrows the
+    resident one and, when none is, treats a resolver-needing value as
+    undecidable (its caller leaves the family untouched until reconcile).
+    """
+    from . import capture_method as capture_method_module
+    from . import find as find_module
+
+    root = Path(vault_root)
+    resolved: dict[str, str | None] = {}
+    read: dict[str, Mapping[str, Any] | None] = {}
+
+    def resolver() -> Any | None:
+        if build:
+            return find_module._get_query_resolver(root)  # noqa: SLF001
+        return find_module.borrow_query_resolver(root, schedule_rebuild=False)
+
+    def resolve(value: str) -> tuple[str, Mapping[str, Any]] | None:
+        if value not in resolved:
+            resolved[value] = capture_method_module.locate(
+                root,
+                value,
+                resolver_for=resolver,
+            )
+        path = resolved[value]
+        if path is None:
+            return None
+        if path not in read:
+            read[path] = _page_frontmatter(root, path)
+        frontmatter = read[path]
+        return (path, frontmatter) if frontmatter is not None else None
+
+    return resolve
+
+
+def _recurrence_row_facts(
+    binding: Any,
+    records: Iterable[Any],
+    resolve: Any,
+) -> list[Any]:
+    from . import recurrence as recurrence_module
+
+    return [
+        recurrence_module.row_facts(
+            binding,
+            path=str(record.source.path),
+            key=str(record.identity.key),
+            values=record.values,
+            resolve=resolve,
+        )
+        for record in records
+    ]
+
+
+def _recurrence_finding(
+    manifest: Any,
+    binding: Any,
+    group_path: str,
+    rows: list[Any],
+    frontmatter: Mapping[str, Any] | None,
+) -> AuditFinding | None:
+    from . import recurrence as recurrence_module
+
+    title = str((frontmatter or {}).get("title") or "") or Path(group_path).stem
+    component = recurrence_module.component_for(
+        manifest,
+        binding,
+        group_path,
+        group_title=title,
+        group_ref=_page_ref(frontmatter),
+    )
+    return recurrence_module.recurrence_component(component, rows)
+
+
+@call_spans.timed("audit.recurring_outcomes")
+@canonical_read
+def _check_recurring_outcomes(
+    vault_root: Path,
+) -> tuple[list[AuditFinding], dict[str, Any]]:
+    """Rows recording the same failure again, grouped by the page they link.
+
+    The binding is authored in the collection's manifest; the count is what the
+    rows already carry. Rows that link no qualifying page are measured in audit
+    metadata (`unlinked`), never as a due-state entry, so the share of rows
+    without a group is visible without pinning a permanent advisory.
+    """
+    from . import recurrence as recurrence_module
+    from . import structured_collections as collections_module
+
+    authorize = _release_filter(vault_root)
+    bindings, unevaluated = _recurrence_bindings(vault_root, authorize=authorize)
+    resolve = _linked_page_reader(vault_root, build=True)
+    findings: list[AuditFinding] = []
+    unlinked: list[dict[str, Any]] = []
+    for manifest, binding in bindings:
+        request_budget.checkpoint()
+        snapshot = _outcome_snapshot(vault_root, manifest, authorize)
+        if snapshot is None:
+            continue
+        rows = _recurrence_row_facts(binding, snapshot.records, resolve)
+        # A withheld group page forms no group for this reader: its rows count
+        # as unlinked to them, and no finding names a page they cannot see.
+        rows = [
+            replace(
+                row, groups=tuple(group for group in row.groups if authorize(group))
+            )
+            for row in rows
+        ]
+        for group_path, group in recurrence_module.group_rows(rows).items():
+            frontmatter = _page_frontmatter(vault_root, group_path)
+            finding = _recurrence_finding(manifest, binding, group_path, group, frontmatter)
+            if finding is not None:
+                findings.append(finding)
+        ungrouped = [row for row in rows if not row.groups]
+        if ungrouped:
+            latest = max(ungrouped, key=lambda row: recurrence_module.order_key(binding, row))
+            unlinked.append(
+                {
+                    "collection": str(manifest.path),
+                    "count": len(ungrouped),
+                    "latest": collections_module.record_ref(
+                        str(manifest.collection_id), latest.key
+                    ),
+                }
+            )
+    findings.sort(key=lambda finding: finding.path)
+    metadata: dict[str, Any] = {}
+    if unevaluated:
+        metadata["unevaluated"] = unevaluated
+    if unlinked:
+        metadata["unlinked"] = unlinked
+    return findings, metadata
+
+
+def recurrence_index(vault_root: Path) -> dict[str, dict[str, Any]]:
+    """The per-collection recurrence index the projection stores, keyed by manifest path.
+
+    Server-internal truth, unfiltered like `claims` and `bindings`: disclosure is
+    decided once at serve, so the index holds every row's facts and every group's
+    page identity for the write delta to recompose from without re-reading the
+    collection. `unlinked` counts rows that resolve to no qualifying group; it is
+    a measurement, never a due-state entry.
+    """
+    from . import record_formats
+    from . import recurrence as recurrence_module
+    from . import structured_collections as collections_module
+
+    index: dict[str, dict[str, Any]] = {}
+    bindings, _unevaluated = _recurrence_bindings(vault_root)
+    resolve = _linked_page_reader(vault_root, build=True)
+    for manifest, binding in bindings:
+        request_budget.checkpoint()
+        try:
+            snapshot = record_formats.load_adapter(vault_root, manifest).read()
+        except (collections_module.CollectionError, OSError, ValueError):
+            continue
+        rows = _recurrence_row_facts(binding, snapshot.records, resolve)
+        groups: dict[str, dict[str, Any]] = {}
+        for group_path in recurrence_module.group_rows(rows):
+            frontmatter = _page_frontmatter(vault_root, group_path)
+            groups[group_path] = {
+                "title": str((frontmatter or {}).get("title") or "") or Path(group_path).stem,
+                "ref": _page_ref(frontmatter),
+            }
+        index[str(manifest.path)] = {
+            "manifest_stable_hash": str(manifest.manifest_stable_hash),
+            "rows": [row.to_dict() for row in rows],
+            "groups": groups,
+        }
+    return index
+
+
 # ---------------- check: question_aging ----------------
 
 #: How old a page's authored date has to be before an unanswered question on it
@@ -6530,6 +7126,68 @@ def _check_question_aging(
 # ---------------- check: note_cohesion ----------------
 
 
+def entity_facet_claims(body: str, document: Any) -> list[semantic_units.ClaimTarget]:
+    """An entity page's facet items that carry a claim nothing can address yet.
+
+    The audit check and the reviewed fix share this list, so the finding and the
+    conversion never disagree. `semantic_units.claim_targets` decides what
+    converts; the audit's own scope is the facets, the sections other than
+    `## Observations`, where compact units already live.
+    """
+    return [
+        target
+        for target in semantic_units.claim_targets(body, document.units)
+        if target.convertible
+        and semantic_language_registry.normalize_label(target.item.heading or "")
+        != "observations"
+    ]
+
+
+def _check_entity_facets(
+    vault_root: Path,
+    pages: list[find_module.ParsedPage],
+) -> list[AuditFinding]:
+    """Entity pages whose facet bullets carry claims nothing can address.
+
+    A claim in a facet has no anchor, so no supersession, verdict or link can
+    name it; the reviewed fix converts it to a compact unit in place under its
+    `##` section's category.
+    """
+    from . import semantic_index
+
+    type_basis = note_types.Basis(vault_root)
+    findings: list[AuditFinding] = []
+    for page in pages:
+        request_budget.checkpoint()
+        if not type_basis.selects(page.page_type, note_types.entity_role):
+            continue
+        try:
+            state = semantic_index.selected_parent_index_state(
+                vault_root, page.rel_path
+            )
+        except (OSError, ValueError):
+            continue
+        for target in entity_facet_claims(page.body, state.document):
+            item = target.item
+            findings.append(
+                AuditFinding(
+                    category="entity_facet_unaddressed",
+                    severity="warn",
+                    path=page.rel_path,
+                    detail=(
+                        f"facet {item.heading!r} holds an unaddressed claim at "
+                        f"line {item.line}: {item.text!r}"
+                    ),
+                    proposed_fix=(
+                        f"convert the item in place to a compact unit "
+                        f"- [{target.category}] ... ^<anchor>; a reviewed maintenance "
+                        "plan applies it"
+                    ),
+                )
+            )
+    return findings
+
+
 @call_spans.timed("audit.note_cohesion")
 def _check_note_cohesion(
     vault_root: Path,
@@ -6550,7 +7208,7 @@ def _check_note_cohesion(
     type_basis = note_types.Basis(vault_root)
     status_basis = lifecycle_statuses.Basis(vault_root)
     findings: list[AuditFinding] = []
-    for page in pages:
+    for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
         if not note_cohesion.is_candidate(
             page.rel_path,
@@ -6626,6 +7284,25 @@ def _check_ownership_review(
                 )
             )
     return findings
+
+
+# ---------------- check: name_drift ----------------
+
+
+@call_spans.timed("audit.name_drift")
+def _check_name_drift(
+    vault_root: Path,
+    pages: list[find_module.ParsedPage],
+) -> list[AuditFinding]:
+    """One finding for the vault while any page's file name differs from its title's name.
+
+    The batch and the call live in `name_drift`, which the read operation and the write path use
+    as well; the rule is the one relocation plans with. It claims nothing about a page's title.
+    """
+    from . import name_drift
+
+    found = name_drift.finding(vault_root, name_drift.scan(vault_root, pages))
+    return [found] if found is not None else []
 
 
 # ---------------- check: supersession_integrity ----------------
@@ -7867,6 +8544,8 @@ def _band_pairs(
     ends = [*row_starts[1:], len(rows)]
     first = 0
     while first < len(row_files):
+        # One block of products per unit. Only arrays are held here, and no lock.
+        foreground_priority.yield_in_bulk()
         base = row_starts[first]
         left, page = (base, first) if square else (0, 0)
         room = max(1, _SWEEP_PRODUCT_CELLS // max(1, len(columns) - left))

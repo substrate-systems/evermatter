@@ -88,6 +88,8 @@ def test_an_export_carries_every_member_and_each_evicted_original_byte_identical
     """Defect: the archive omits an evicted original, live or in Trash, or a note whose companion header cannot be
     read, or carries what the runtime wrote after the pause."""
     vault = cell.vault
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
     cached = cell.original("cached.txt", b"cached bytes")
     _offload(vault, cached)
     evicted = cell.original("evicted.txt", b"evicted bytes")
@@ -105,8 +107,6 @@ def test_an_export_carries_every_member_and_each_evicted_original_byte_identical
     note.write_text("written before the pause")
 
     staging = tmp_path_factory.mktemp("staging")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
     monkeypatch.setenv("SSL_CERT_FILE", str(storage["ca"]))
     common = ["--export-id", str(uuid.uuid4()), "--max-bytes", str(PLENTY), "--vault", str(vault),
               "--staging", str(staging)]
@@ -308,6 +308,21 @@ def test_a_plan_above_the_export_bound_refuses_as_too_large(vault: Path, tmp_pat
         cloud_export_steps.pause(vault, staging, export_id=str(uuid.uuid4()), cell_id=CELL, media_mode=None,
                                  max_bytes=1000)
     assert not (staging / cloud_export_steps.EXPORT_DIR / cloud_export_steps.PLAN_NAME).exists()
+
+
+def test_a_folder_split_by_case_refuses_the_pause_before_any_copy(vault: Path, tmp_path_factory):
+    """Defect: a split folder failed the export only in the pack, after the hold and every copy."""
+    notes = vault / kb_dirname() / "Notes"
+    (notes / "Garden").mkdir(parents=True)
+    (notes / "Garden" / "roses.md").write_text("# Roses\n", encoding="utf-8")
+    (notes / "garden").mkdir()
+    (notes / "garden" / "tulips.md").write_text("# Tulips\n", encoding="utf-8")
+    staging = tmp_path_factory.mktemp("staging")
+    with _owner(), pytest.raises(vault_portability.PortabilityError) as refused:
+        cloud_export_steps.pause(vault, staging, export_id=str(uuid.uuid4()), cell_id=CELL, media_mode=None,
+                                 max_bytes=PLENTY)
+    assert refused.value.code == "CASE_COLLISION"
+    assert not (staging / cloud_export_steps.EXPORT_DIR).exists()
 
 
 def test_an_evicted_original_above_the_librarys_per_file_default_passes_the_planned_bound(

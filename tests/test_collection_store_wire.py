@@ -33,8 +33,18 @@ def normalized(value):
         mask(result, ("before_item_hash", "after_item_hash", "before_container_hash",
                       "after_container_hash", "before_manifest_hash", "after_manifest_hash"), "<hash>")
         mask(result, ("audit_correlation",), "<identity>")
+        # The records spec rules this one: a files-only vault carries the warning on every row it creates, and a store's
+        # depends on the state of its page index.
+        if result.get("warnings"):
+            result["warnings"] = [text for text in result["warnings"]
+                                  if not str(text).startswith("RELATED_PAGES_UNAVAILABLE")]
+            if not result["warnings"]:
+                del result["warnings"]
         if result.get("receipt_version") == 2 and result.get("operation") in {"revise", "rebaseline"}:
             mask(result, ("payload_hash",), "<hash>")
+        # The record-value-timeline spec rules this one: a store-backed write reports when its values took effect,
+        # and a file-canonical collection has no timeline.
+        result.pop("timeline", None)
     if result.get("kind") == "collection" and result.get("report_only") is True:
         mask(result, ("snapshot",), "<hash>")
         mask(result.get("lifecycle_guards", {}),
@@ -65,6 +75,8 @@ def paired(tmp_path, monkeypatch):
 
     monkeypatch.setattr("exomem.records._capture_sweep_carrier", lambda *a, **kw: None)
     monkeypatch.setattr("exomem.records._due_state_carrier", lambda *a, **kw: None)
+    # A replay answers from the ledger and looks up no pages, so the wire pairs compare without the lookup.
+    monkeypatch.setattr("exomem.collection_store.related_pages.for_write", lambda *a, **kw: None)
     roots = [tmp_path / "files", tmp_path / "store"]
     for root in roots:
         (root / "Knowledge Base").mkdir(parents=True)
@@ -246,9 +258,24 @@ def _query_parity_projection(result):
         projected["view_provenance"].pop("identity", None)
     if isinstance(projected.get("query"), dict) and isinstance(projected["query"].get("view"), dict):
         projected["query"]["view"].pop("identity", None)
-    if isinstance(projected.get("rendered"), str):
-        projected["rendered"] = _query_parity_projection(json.loads(projected["rendered"]))
+    # The default reply sends each row once: the store path no longer carries `rendered`
+    # at all, and the file leaf's copy is the one the surface strips.
+    projected.pop("rendered", None)
     return projected
+
+
+def test_store_served_direct_query_keeps_its_documented_rendering(paired):
+    """A direct store-served query keeps the documented rendering; only the MCP query_records seam omits it."""
+    invoke, _, _ = paired
+    paired_create(paired, "records", scaffold=False)
+    invoke(1, "records", "append", collection=CID, item={"title": "One"}, item_key=KEY, why="capture")
+
+    default = invoke(1, "records", "query", collection=CID)
+    assert isinstance(default["rendered"], str)
+    assert default["rows"][0]["title"] == "One"
+
+    exported = invoke(1, "records", "query", collection=CID, output_format="json")
+    assert isinstance(exported["rendered"], str)
 
 
 @pytest.mark.parametrize("profile", ["records", "planning"])
@@ -620,6 +647,7 @@ def test_inspect_shape_guards_and_store_only_projection(paired, profile):
     assert {d["code"] for d in stored["diagnostics"]} == {"PROJECTION_PENDING"}
     if profile == "records":
         assert stored.pop("projection") == {"pending_views": 3, "held_view_corrections": 0}
+        assert stored.pop("timeline_indexes") == []  # the store's span indexes; the file path has none
     else:
         assert set(stored) == set(inspections[0])
     stored["diagnostics"] = []
@@ -771,5 +799,6 @@ def test_records_nonempty_saved_views_match_definitions_and_mode_local_identity(
     assert inspections[1].pop("field_release_basis")["collection_id"] == CID
     for inspection in inspections:
         inspection.pop("projection", None)
+        inspection.pop("timeline_indexes", None)
         inspection["diagnostics"] = []
     same_wire(*inspections)

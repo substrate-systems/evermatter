@@ -4,7 +4,7 @@
 #   lean (target `lean`, DEFAULT — base deps only, no torch, no model download)
 #   ml   (target `ml`   — the `embeddings` extra, CPU-only torch, no CUDA runtime)
 #   cuda (target `cuda` — the `embeddings` extra, CUDA-capable torch, CPU-default at idle)
-#   cloud (target `cloud` — Exomem Cloud cell runtime, derived from `cell-runtime`)
+#   cloud (target `cloud` — Evermatter Cloud cell runtime, derived from `cell-runtime`)
 #
 # `lean` is intentionally the LAST stage in this file: `docker build .` / `docker
 # buildx build .` with no `--target` builds the final stage in the file, and lean
@@ -101,7 +101,7 @@ RUN uv pip install --python /app/.venv/bin/python "torch>=2.12" --index-url http
 # what decides how many tenants a node carries, so torch's absence here is the
 # capacity argument, not a packaging preference. It is only possible in this
 # lane — the reranker and CLIP are sentence-transformers models, and the hosted
-# stage withholds both (EXOMEM_DISABLE_RANKING; CLIP belongs to `vision`).
+# stage withholds both (EVERMATTER_DISABLE_RANKING; CLIP belongs to `vision`).
 #
 # Only the bi-encoder is fetched, and only in the form the runtime reads.
 ########################################################################
@@ -121,7 +121,7 @@ RUN uv pip install --python /app/.venv/bin/python ".[embeddings-onnx]" \
 ########################################################################
 FROM builder-hosted AS builder-cloud-model
 ENV HF_HOME=/opt/exomem-cloud-models \
-    EXOMEM_RECALL_MODEL=BAAI/bge-m3
+    EVERMATTER_RECALL_MODEL=BAAI/bge-m3
 # The pinned multilingual export may need int8 quantization. ONNX's graph
 # builder stays in this build stage; the cloud runtime copies only its models.
 RUN uv pip install --python /app/.venv/bin/python "onnx>=1.17" \
@@ -138,6 +138,107 @@ encoder = backend.load_encoder(MODEL_NAME, backend=backend.ONNX); \
 v = encoder.encode(['offline load gate'], batch_size=1); \
 assert v.shape == (1, recall_space.declared_dim(MODEL_NAME)), v.shape; \
 print('offline load verified', MODEL_NAME, v.shape)"
+
+########################################################################
+# av-lgpl — PyAV built against an LGPL-only, decode-only FFmpeg (change
+# `adopt-fair-source-licence`, D5). Only the `cloud` stage installs PyAV.
+#
+# The PyPI `av` wheel declares BSD-3-Clause, but it bundles an FFmpeg linked with
+# libx264 and libx265, which are GPL. An image that carries that wheel conveys GPL
+# code. Evermatter only decodes audio and video; no module opens a container for
+# writing, adds a stream or encodes. This stage therefore builds the pinned FFmpeg
+# release from its source tarball with no `--enable-gpl` and no `--enable-nonfree`
+# (configure refuses any GPL component without them), with no encoder or muxer,
+# and then builds the PyAV release that uv.lock pins against it. FFmpeg's own H.264,
+# HEVC, AAC, MP3, Opus and Vorbis decoders are LGPL. libdav1d (BSD-2-Clause) decodes
+# AV1 as the wheel's FFmpeg did; the Debian package supplies it.
+#
+# `--disable-network`: the decode paths read local files and held originals, the
+# preview child already runs with `protocol_whitelist=none`, and a cell has no egress.
+#
+# The FFmpeg shared libraries stay separate .so files under /opt/ffmpeg-lgpl/lib,
+# found through ld.so.conf.d, so a user can replace them. /rootfs is the overlay the
+# `cloud` stage copies: those libraries, their licence and source pointer under
+# /usr/share/doc/ffmpeg-lgpl (where the image's apt packages keep their notices),
+# and the loader entry. /wheels holds the PyAV wheel.
+#
+# FFmpeg security releases are ours to track: bump FFMPEG_VERSION and FFMPEG_SHA256
+# together (the checksum of the release's .tar.xz, after its .asc verifies against
+# the FFmpeg release signing key, fingerprint FCF986EA15E6E293A5644F10B4322F04D67658D8).
+# PyAV's own build requirements are pinned below, because the wheel is compiled here.
+# If PyAV publishes an official LGPL-only wheel, this stage goes away.
+########################################################################
+FROM python:3.12-slim AS av-lgpl
+COPY --from=uv /uv /usr/local/bin/uv
+
+ARG FFMPEG_VERSION=8.1.3
+ARG FFMPEG_SHA256=7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
+ARG CYTHON_VERSION=3.3.1
+ARG SETUPTOOLS_VERSION=84.2.1
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential nasm pkg-config xz-utils zlib1g-dev libdav1d-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+# BuildKit fetches the release and fails the build when its SHA-256 differs.
+ADD --checksum=sha256:${FFMPEG_SHA256} https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz /src/
+RUN tar -xJf /src/ffmpeg-${FFMPEG_VERSION}.tar.xz -C /src \
+ && cd /src/ffmpeg-${FFMPEG_VERSION} \
+ && ./configure \
+      --prefix=/opt/ffmpeg-lgpl \
+      --enable-shared --disable-static \
+      --disable-autodetect --disable-programs --disable-doc \
+      --disable-encoders --disable-muxers --disable-network \
+      --disable-indevs --disable-outdevs \
+      --enable-zlib --enable-libdav1d \
+ && make -j4 \
+ && make install \
+ && mkdir -p /rootfs/usr/share/doc/ffmpeg-lgpl \
+ && cp COPYING.LGPLv2.1 LICENSE.md /rootfs/usr/share/doc/ffmpeg-lgpl/
+
+# The version and hashes come from the lock, so PyAV cannot drift from what uv.lock
+# selects; pip refuses an sdist whose hash is not in that list, and `--no-binary`
+# keeps the PyPI wheel out.
+WORKDIR /lock
+COPY pyproject.toml uv.lock ./
+RUN uv export --frozen --no-dev --no-emit-project --extra frame-codecs --output-file all.txt \
+ && awk '/^av==/ { found = 1 } found { print } found && !/\\$/ { exit }' all.txt > av.txt \
+ && test -s av.txt \
+ && pip install --no-cache-dir "cython==${CYTHON_VERSION}" "setuptools==${SETUPTOOLS_VERSION}" \
+ && PKG_CONFIG_PATH=/opt/ffmpeg-lgpl/lib/pkgconfig \
+    pip wheel --no-cache-dir --no-deps --no-build-isolation --no-binary av --require-hashes -r av.txt -w /wheels
+
+# The runtime keeps the shared libraries only: no headers, pkg-config files or
+# development symlinks.
+RUN CONFIGURE_LINE="$(sed -n 's/^#define FFMPEG_CONFIGURATION "\(.*\)"$/\1/p' /src/ffmpeg-${FFMPEG_VERSION}/config.h)" \
+ && test -n "${CONFIGURE_LINE}" \
+ && mkdir -p /rootfs/opt/ffmpeg-lgpl /rootfs/etc/ld.so.conf.d \
+ && cp -a /opt/ffmpeg-lgpl/lib /rootfs/opt/ffmpeg-lgpl/lib \
+ && rm -rf /rootfs/opt/ffmpeg-lgpl/lib/pkgconfig /rootfs/opt/ffmpeg-lgpl/lib/*.so \
+ && echo /opt/ffmpeg-lgpl/lib > /rootfs/etc/ld.so.conf.d/ffmpeg-lgpl.conf \
+ && cat > /rootfs/usr/share/doc/ffmpeg-lgpl/README.md <<NOTICE
+# FFmpeg shared libraries (LGPL-2.1-or-later)
+
+The PyAV audio and video decoder in this image runs against FFmpeg ${FFMPEG_VERSION}.
+The libraries are the separate files /opt/ffmpeg-lgpl/lib/libav*.so.* and
+libsw*.so.*. The loader finds them through /etc/ld.so.conf.d/ffmpeg-lgpl.conf.
+
+- Licence: LGPL version 2.1 or later, in COPYING.LGPLv2.1 next to this file.
+  LICENSE.md is FFmpeg's own licence guide.
+- Source: https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz, unmodified.
+  Its SHA-256 is ${FFMPEG_SHA256}.
+- Build: configured without --enable-gpl, --enable-nonfree and --enable-version3,
+  and with no encoder, muxer or network protocol. The exact configure line,
+  which libavutil also reports through avutil_configuration(), is:
+  ${CONFIGURE_LINE}
+- Replace a library: rebuild it from that source with the same configure line,
+  install it in /opt/ffmpeg-lgpl/lib, and run ldconfig.
+- AV1 decoding uses libdav1d (BSD-2-Clause) from the Debian package libdav1d7;
+  its notice is /usr/share/doc/libdav1d7/copyright.
+- PyAV is BSD-3-Clause. Its licence file is in the av distribution's dist-info
+  directory in /app/.venv. It was built from the PyPI source distribution that
+  uv.lock pins.
+NOTICE
 
 ########################################################################
 # restic-fetch — the static restic binary for the cloud image's backup and
@@ -187,14 +288,14 @@ COPY --from=builder-ml /app/.venv /app/.venv
 COPY LICENSE /LICENSE
 
 ENV PATH=/app/.venv/bin:$PATH \
-    EXOMEM_HOST=0.0.0.0 \
-    EXOMEM_LOG_DIR=/data/logs \
+    EVERMATTER_HOST=0.0.0.0 \
+    EVERMATTER_LOG_DIR=/data/logs \
     HF_HOME=/data/hf \
-    EXOMEM_CONTAINER_VARIANT=ml
+    EVERMATTER_CONTAINER_VARIANT=ml
 
-LABEL org.opencontainers.image.source="https://github.com/Artexis10/exomem" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later AND Apache-2.0" \
-      org.opencontainers.image.description="exomem — local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI (ml: hybrid embeddings + CLIP search, CPU-only torch, no GPU)"
+LABEL org.opencontainers.image.source="https://github.com/substrate-systems/evermatter" \
+      org.opencontainers.image.licenses="FSL-1.1-ALv2 AND Apache-2.0" \
+      org.opencontainers.image.description="Evermatter — local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI (ml: hybrid embeddings + CLIP search, CPU-only torch, no GPU)"
 
 # No HEALTHCHECK here by design (design.md D5) — a Dockerfile-level HEALTHCHECK
 # would run unconditionally, including for `--transport stdio`, where there is
@@ -217,16 +318,16 @@ COPY --from=builder-cuda /app/.venv /app/.venv
 COPY LICENSE /LICENSE
 
 ENV PATH=/app/.venv/bin:$PATH \
-    EXOMEM_HOST=0.0.0.0 \
-    EXOMEM_LOG_DIR=/data/logs \
+    EVERMATTER_HOST=0.0.0.0 \
+    EVERMATTER_LOG_DIR=/data/logs \
     HF_HOME=/data/hf \
-    EXOMEM_CONTAINER_VARIANT=cuda \
+    EVERMATTER_CONTAINER_VARIANT=cuda \
     NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
-LABEL org.opencontainers.image.source="https://github.com/Artexis10/exomem" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later AND Apache-2.0" \
-      org.opencontainers.image.description="exomem — local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI (cuda: hybrid embeddings + CLIP search, CUDA-capable torch, CPU-default at idle)"
+LABEL org.opencontainers.image.source="https://github.com/substrate-systems/evermatter" \
+      org.opencontainers.image.licenses="FSL-1.1-ALv2 AND Apache-2.0" \
+      org.opencontainers.image.description="Evermatter — local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI (cuda: hybrid embeddings + CLIP search, CUDA-capable torch, CPU-default at idle)"
 
 # No HEALTHCHECK here by design — a Dockerfile-level HEALTHCHECK would run
 # unconditionally, including for `--transport stdio`, where there is no HTTP
@@ -265,13 +366,13 @@ RUN test -n "$EXOMEM_RELEASE_BUILD_TIME" \
  && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin exomem
 
 ENV PATH=/app/.venv/bin:$PATH \
-    EXOMEM_HOST=0.0.0.0 \
-    EXOMEM_RELEASE_BUILD_TIME=${EXOMEM_RELEASE_BUILD_TIME} \
+    EVERMATTER_HOST=0.0.0.0 \
+    EVERMATTER_RELEASE_BUILD_TIME=${EXOMEM_RELEASE_BUILD_TIME} \
     HF_HOME=/opt/exomem-models \
     HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1 \
-    EXOMEM_DISABLE_RANKING=1 \
-    EXOMEM_EMBED_BACKEND=onnx \
+    EVERMATTER_DISABLE_RANKING=1 \
+    EVERMATTER_EMBED_BACKEND=onnx \
     MALLOC_ARENA_MAX=2 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -282,13 +383,13 @@ ENTRYPOINT ["exomem"]
 CMD ["--transport", "http", "--port", "8765"]
 
 ########################################################################
-# Final: cloud (target `cloud`). Exomem Cloud cell runtime (design D1/D2/D8).
+# Final: cloud (target `cloud`). Evermatter Cloud cell runtime (design D1/D2/D8).
 #
 # Derived from `cell-runtime`: the offline ONNX model environment,
-# `EXOMEM_DISABLE_RANKING` and read-only-root compatibility, with bge-m3 as its
+# `EVERMATTER_DISABLE_RANKING` and read-only-root compatibility, with bge-m3 as its
 # only pre-baked model (see `recall_space.configured_recall_model`). It adds the
 # media engines below; each stays off until cellctl switches it on in a cell
-# (EXOMEM_MEDIA_ENGINES). Cloud mode (`EXOMEM_CLOUD_CELL=1`) is a
+# (EVERMATTER_MEDIA_ENGINES). Cloud mode (`EVERMATTER_CLOUD_CELL=1`) is a
 # thin seam over the standalone runtime (D1), so this stage exists to add the
 # identity, backup tooling and command the cell pod needs — not a different
 # Python environment.
@@ -312,7 +413,7 @@ COPY --from=builder-cloud-model /opt/exomem-cloud-models /opt/exomem-models
 USER root
 RUN usermod --home /data/host exomem \
  && apt-get update \
- && apt-get install -y --no-install-recommends age \
+ && apt-get install -y --no-install-recommends age libdav1d7 \
  && rm -rf /var/lib/apt/lists/*
 
 # Media engines (change `add-cloud-multimodal-processing`, design D3–D5).
@@ -330,7 +431,11 @@ RUN usermod --home /data/host exomem \
 # requirement unmet. It has no CUDA wheel and no torch; the gate below fails the
 # build if either arrives.
 #
-# EXOMEM_OCR_INVENTORY: reading each OCR model's script reads every traineddata
+# PyAV is the exception: the export leaves it out, and the `av-lgpl` stage's wheel
+# replaces the PyPI one, so no GPL encoder library reaches the image. That stage's
+# FFmpeg libraries and notice come in as an overlay, and `ldconfig` indexes them.
+#
+# EVERMATTER_OCR_INVENTORY: reading each OCR model's script reads every traineddata
 # file (about 350 MB), and every media child is fresh. The gate's first OCR run
 # writes that inventory here, read-only at run time, so a child reads one small file.
 #
@@ -345,19 +450,23 @@ RUN packs="$(echo "${EXOMEM_OCR_LANGS}" | tr '+_' ' -' | sed 's/[^ ][^ ]*/tesser
  && apt-get update \
  && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-osd 'tesseract-ocr-script-*' ${packs} \
  && rm -rf /var/lib/apt/lists/*
+COPY --from=av-lgpl /rootfs/ /
+RUN ldconfig
 RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
     --mount=type=bind,from=builder-lean,source=/app,target=/src,rw \
-    uv export --project /src --frozen --no-dev --no-emit-project --extra media-cpu \
+    --mount=type=bind,from=av-lgpl,source=/wheels,target=/wheels \
+    uv export --project /src --frozen --no-dev --no-emit-project --extra media-cpu --no-emit-package=av \
       $(/app/.venv/bin/python -c 'import importlib.metadata as m; print(*{"--no-emit-package=" + d.metadata["Name"] for d in m.distributions()})') \
       --output-file /tmp/media-cpu.txt \
  && uv pip install --python /app/.venv/bin/python --no-cache --require-hashes --no-deps -r /tmp/media-cpu.txt \
+ && uv pip install --python /app/.venv/bin/python --no-cache --no-deps /wheels/av-*.whl \
  && uv pip check --python /app/.venv/bin/python \
  && rm /tmp/media-cpu.txt
-ENV EXOMEM_OCR_DEFAULT_LANGS=${EXOMEM_OCR_LANGS} \
-    EXOMEM_OCR_INVENTORY=/opt/exomem-ocr/inventory.json \
+ENV EVERMATTER_OCR_DEFAULT_LANGS=${EXOMEM_OCR_LANGS} \
+    EVERMATTER_OCR_INVENTORY=/opt/exomem-ocr/inventory.json \
     OMP_THREAD_LIMIT=1 \
-    EXOMEM_ASR_BACKEND=onnx \
-    EXOMEM_MEDIA_BUDGETS='{"speech":{"anon_mib":1024,"vmdata_mib":4096},"clip":{"anon_mib":256,"vmdata_mib":1792}}'
+    EVERMATTER_ASR_BACKEND=onnx \
+    EVERMATTER_MEDIA_BUDGETS='{"speech":{"anon_mib":1024,"vmdata_mib":4096},"clip":{"anon_mib":256,"vmdata_mib":1792}}'
 # New media artifacts only fetch their pinned publication; a cell never builds them.
 RUN HF_HUB_OFFLINE=0 python -c "\
 from exomem.media_models import ensure_media_model; \
@@ -382,10 +491,10 @@ RUN --network=none \
     --mount=type=bind,source=scripts/check-media-samples.py,target=/media-gate.py \
     mkdir -p /opt/exomem-ocr \
  && HOME=/tmp python /media-gate.py /samples "${EXOMEM_MEDIA_SHIPPED_ENGINES}" \
- && test -s "${EXOMEM_OCR_INVENTORY}" \
+ && test -s "${EVERMATTER_OCR_INVENTORY}" \
  && find /tmp -mindepth 1 -delete
 
-# EXOMEM_LOG_DIR: no runtime log ever lands on the tenant volume D8 backs up,
+# EVERMATTER_LOG_DIR: no runtime log ever lands on the tenant volume D8 backs up,
 # even without the manifest setting it (design D1.2 "Log directory"). D2's
 # writable `/tmp` emptyDir is where this actually lands at runtime.
 #
@@ -395,20 +504,20 @@ RUN --network=none \
 # `/health` up after 24s against 4s with it off). Both names are read by the
 # installed `fastmcp.settings.Settings` (`env_prefix="FASTMCP_"`).
 #
-# EXOMEM_RECALL_MODEL: a cloud cell encodes recall with the multilingual model
+# EVERMATTER_RECALL_MODEL: a cloud cell encodes recall with the multilingual model
 # a personal server runs.
 # ORT_DISABLE_TELEMETRY: ORT reads this before import, preventing its device-ID
 # database from entering the tenant volume without changing the custody home.
 #
-# EXOMEM_DISABLE_CLIP: the image carries the ONNX image tower and the multilingual
+# EVERMATTER_DISABLE_CLIP: the image carries the ONNX image tower and the multilingual
 # query tower. Image search stays off by default; a cell turns it on after the image
 # engine's own acceptance passes.
-ENV EXOMEM_CONTAINER_VARIANT=cloud \
-    EXOMEM_CLOUD_RESOURCE_POLICY=service-v1 \
-    EXOMEM_RECALL_MODEL=BAAI/bge-m3 \
-    EXOMEM_DISABLE_CLIP=1 \
+ENV EVERMATTER_CONTAINER_VARIANT=cloud \
+    EVERMATTER_CLOUD_RESOURCE_POLICY=service-v1 \
+    EVERMATTER_RECALL_MODEL=BAAI/bge-m3 \
+    EVERMATTER_DISABLE_CLIP=1 \
     ORT_DISABLE_TELEMETRY=1 \
-    EXOMEM_LOG_DIR=/tmp/exomem-logs \
+    EVERMATTER_LOG_DIR=/tmp/exomem-logs \
     FASTMCP_CHECK_FOR_UPDATES=off \
     FASTMCP_SHOW_SERVER_BANNER=false
 
@@ -425,9 +534,9 @@ assert v.shape == (1, recall_space.declared_dim(MODEL_NAME)), v.shape; \
 print('image load verified', MODEL_NAME, v.shape)" \
  && find /tmp -mindepth 1 -delete
 
-LABEL org.opencontainers.image.source="https://github.com/Artexis10/exomem" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later AND Apache-2.0" \
-      org.opencontainers.image.description="exomem — Exomem Cloud cell runtime (fixed UID/GID 10001, home /data/host, restic-equipped, standalone trust model)"
+LABEL org.opencontainers.image.source="https://github.com/substrate-systems/evermatter" \
+      org.opencontainers.image.licenses="FSL-1.1-ALv2 AND Apache-2.0" \
+      org.opencontainers.image.description="Evermatter — Evermatter Cloud cell runtime (fixed UID/GID 10001, home /data/host, restic-equipped, standalone trust model)"
 
 # No HEALTHCHECK here by design (design.md D5) — see the `ml` stage's comment
 # above; cellctl reads readiness from the pod's own probes, not from Docker.
@@ -439,7 +548,7 @@ CMD ["--transport", "http", "--host", "0.0.0.0", "--port", "8765"]
 ########################################################################
 # Final: lean (target `lean`) — the DEFAULT stage (last in this file; see
 # the top-of-file note). Base dependencies only: no torch, no
-# sentence-transformers, no model download. EXOMEM_DISABLE_EMBEDDINGS=1
+# sentence-transformers, no model download. EVERMATTER_DISABLE_EMBEDDINGS=1
 # keeps search in keyword/BM25 mode. Opt into `ml` explicitly for hybrid
 # search (`--target ml` at build time, or the published `:ml` tag).
 ########################################################################
@@ -448,14 +557,14 @@ COPY --from=builder-lean /app/.venv /app/.venv
 COPY LICENSE /LICENSE
 
 ENV PATH=/app/.venv/bin:$PATH \
-    EXOMEM_HOST=0.0.0.0 \
-    EXOMEM_LOG_DIR=/data/logs \
-    EXOMEM_DISABLE_EMBEDDINGS=1 \
-    EXOMEM_CONTAINER_VARIANT=lean
+    EVERMATTER_HOST=0.0.0.0 \
+    EVERMATTER_LOG_DIR=/data/logs \
+    EVERMATTER_DISABLE_EMBEDDINGS=1 \
+    EVERMATTER_CONTAINER_VARIANT=lean
 
-LABEL org.opencontainers.image.source="https://github.com/Artexis10/exomem" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later AND Apache-2.0" \
-      org.opencontainers.image.description="exomem — local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI (lean: keyword/BM25 search, no torch, no model download)"
+LABEL org.opencontainers.image.source="https://github.com/substrate-systems/evermatter" \
+      org.opencontainers.image.licenses="FSL-1.1-ALv2 AND Apache-2.0" \
+      org.opencontainers.image.description="Evermatter — local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI (lean: keyword/BM25 search, no torch, no model download)"
 
 # No HEALTHCHECK here by design (design.md D5) — see the `ml` stage's comment
 # above; the healthcheck lives in compose.yaml.

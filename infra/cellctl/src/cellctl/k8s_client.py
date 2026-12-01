@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import re
+import time
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
@@ -20,7 +23,7 @@ from kubernetes.client.rest import ApiException
 from kubernetes.dynamic import DynamicClient
 
 from .backup_source import FAILURE_CODES as BACKUP_FAILURE_CODES
-from .backup_source import parse_media_census, parse_media_collection
+from .backup_source import parse_media_census, parse_media_collection, parse_media_storage
 from .capacity import (
     AttachmentReservation,
     CapacityObservation,
@@ -53,6 +56,7 @@ from .manifests import (
     HOLD_STARTED_ANNOTATION,
     INIT_CONTAINER_NAME,
     JOB_KIND_LABEL,
+    JOB_KIND_RESTIC_VERIFY,
     MEDIA_EDGE_ACCESS_LABEL,
     NAMESPACE_PREFIX,
     PRE_UPGRADE_SNAPSHOT_ANNOTATION,
@@ -61,9 +65,12 @@ from .manifests import (
     RELOCATION_ANNOTATION,
     RENDER_DIGEST_ANNOTATION,
     RENDER_DIGEST_APPLIED_AT_ANNOTATION,
+    RESTIC_VERIFICATION_ANNOTATION,
+    RESTIC_VERIFICATION_JOB_NAME_RE,
     RESTORE_JOB_NAME,
     RESTORED_SNAPSHOT_ANNOTATION,
     ROW_GENERATION_ANNOTATION,
+    SNAPSHOT_ID_RE,
     SNAPSHOT_NAME,
     TARGET_APPLIED_ANNOTATION,
     UPGRADE_PHASE_ANNOTATION,
@@ -74,7 +81,9 @@ from .manifests import (
     cell_id_from_namespace,
     clone_claim_name,
     hold_job_name,
+    is_restic_verification_pod_spec,
     namespace_name,
+    restic_verification_invocation,
     snapshot_backup_name,
 )
 from .media_edge import ACTIVE_SET_NAME, EdgeEvidence, read_edge_evidence
@@ -84,7 +93,9 @@ from .state import (
     ClusterObservation,
     MediaCensus,
     MediaCollection,
+    MediaStorage,
     PodPlacement,
+    ResticVerificationJob,
 )
 from .storage.topolvm import FamilyRequest, LocalVolumeState, LogicalVolume
 from .storage_config import DEFAULT_STORAGE, LocalStorage, StorageConfig
@@ -104,6 +115,16 @@ logger = logging.getLogger(__name__)
 # inside the 120 s liveness bound, instead of blocking the loop until
 # liveness restarts cellctl and discards its in-memory refusal parks.
 API_REQUEST_TIMEOUT = (5, 30)
+VERIFICATION_REQUEST_SECONDS = 2
+VERIFICATION_CENSUS_SECONDS = 5
+VERIFICATION_SLOT_NAME = "exomem-restic-verification-slot"
+VERIFICATION_SLOT_KEY = "reservation.json"
+VERIFICATION_LIST_LIMIT = 64
+VERIFICATION_MAX_PAGES = 2
+
+
+class VerificationCreateRejected(ValueError):
+    """Kubernetes refused the create without accepting this attempt."""
 
 # Tasks 5.5 and 5.6: a host alert reads one small /metrics page from each node's
 # pod (about 5 KB from node-exporter's mdadm collector, tens of KB from TopoLVM).
@@ -168,6 +189,31 @@ def _bound_requests(api_client: k8s.ApiClient) -> None:
         return unbounded(*args, **kwargs)
 
     api_client.request = request
+
+
+def _identifier(value) -> str | None:
+    """A short ASCII identifier, as a code name or a Kubernetes termination reason is, else None."""
+    if isinstance(value, str) and len(value) <= 80 and value.isascii() and value.isidentifier():
+        return value
+    return None
+
+
+def _safe_diagnostic(detail) -> dict:
+    """A Job's reported diagnostic cut to its closed wire fields, which carry code identifiers and numbers,
+    never free-form error text."""
+    safe = {}
+    if isinstance(detail, dict):
+        for key in ("type", "function", "code", "limit", "cause", "missing"):
+            if (value := _identifier(detail.get(key))) is not None:
+                safe[key] = value
+        errno = detail.get("errno")
+        if type(errno) is int and errno > 0:
+            safe["errno"] = errno
+        # The HTTP status that refused a part upload, or that came without an ETag.
+        status = detail.get("status")
+        if type(status) is int and 100 <= status <= 599:
+            safe["status"] = status
+    return safe
 
 
 def _not_found(error: ApiException) -> bool:
@@ -394,21 +440,29 @@ class ClusterClient:
         }
         return asyncio.run(_read_pages(urls, timeout=READINESS_TIMEOUT, max_bytes=READINESS_MAX_BYTES))
 
-    def patch_statefulset_annotations(self, namespace: str, annotations: dict[str, str | None]) -> None:
+    def patch_statefulset_annotations(
+        self, namespace: str, annotations: dict[str, str | None], *, uid: str | None = None,
+    ) -> None:
         """D4: set or remove (None) annotations on a cell's StatefulSet metadata. The
         client sends a dict body as a strategic merge patch, which on this string map
         sets or removes each key. It touches no pod template, so no pod restarts, and a
         None removes the key whichever manager wrote it. A key whose value it changes
-        is owned by cellctl's Update entry, so a server-side apply that omits it keeps it."""
+        is owned by cellctl's Update entry, so a server-side apply that omits it keeps it.
+        Kubernetes rejects a different UID, binding the patch to the observed object."""
 
+        metadata: dict[str, object] = {"annotations": annotations}
+        options = {"field_manager": FIELD_MANAGER}
+        if uid is not None:
+            metadata["uid"] = uid
+            options["_request_timeout"] = VERIFICATION_REQUEST_SECONDS
         self._apps.patch_namespaced_stateful_set(
-            "cell", namespace, {"metadata": {"annotations": annotations}}, field_manager=FIELD_MANAGER
+            "cell", namespace, {"metadata": metadata}, **options,
         )
 
     def observe_import_jobs(self, namespace: str, import_id: str):
         import json
 
-        from .imports import PHASES, ImportJob, job_name
+        from .imports import JOB_FAILED_LOG_PHRASE, PHASES, ImportJob, job_name
 
         result = {}
         for phase in PHASES:
@@ -423,12 +477,32 @@ class ClusterClient:
             succeeded = job is not None and bool(job.status.succeeded)
             failed = job is not None and bool(job.status.failed)
             report = {}
+            reason = None
             if succeeded or failed:
+                terminated = self._job_pod_terminated(namespace, name, succeeded=succeeded)
                 try:
-                    report = json.loads(self._job_pod_termination_message(namespace, name, succeeded=succeeded) or "{}")
+                    report = json.loads((terminated.message if terminated else None) or "{}")
                 except ValueError:
                     pass
-            result[phase] = ImportJob(job is not None, active, succeeded, failed, report, bool(pods))
+                if failed:
+                    # A SIGKILL, as from an out-of-memory kill, leaves no message; the container's own reason and
+                    # exit code are then the only cause. The controller removes terminal Jobs, so log them first.
+                    safe = _safe_diagnostic(report.get("diagnostic") if isinstance(report, dict) else None)
+                    if terminated is not None:
+                        reason = _identifier(terminated.reason)
+                        if reason:
+                            safe["reason"] = reason
+                        if type(terminated.exit_code) is int:
+                            safe["exit_code"] = terminated.exit_code
+                    # With its pod already gone, the Job's own Failed condition (for example DeadlineExceeded or
+                    # BackoffLimitExceeded) is the only cause left. "Failed" and "True" are Kubernetes API values.
+                    job_reason = next((_identifier(condition.reason) for condition in job.status.conditions or []
+                                       if condition.type == "Failed" and condition.status == "True"), None)
+                    if job_reason:
+                        safe["job_reason"] = job_reason
+                    logger.warning("cellctl: import %s %s%s%s", import_id, phase, JOB_FAILED_LOG_PHRASE,
+                                   json.dumps(safe, sort_keys=True))
+            result[phase] = ImportJob(job is not None, active, succeeded, failed, report, bool(pods), reason)
         return result
 
     def observe_export_job(self, namespace: str, export_id: str, *, step: str):
@@ -453,21 +527,7 @@ class ClusterClient:
                 parsed = {}
             report = parsed if isinstance(parsed, dict) else {}
         if failed:
-            detail = report.get("diagnostic")
-            safe = {}
-            if isinstance(detail, dict):
-                # The closed diagnostic wire fields carry code identifiers, never free-form error text.
-                for key in ("type", "function", "code", "limit", "cause", "missing"):
-                    value = detail.get(key)
-                    if isinstance(value, str) and len(value) <= 80 and value.isascii() and value.isidentifier():
-                        safe[key] = value
-                errno = detail.get("errno")
-                if type(errno) is int and errno > 0:
-                    safe["errno"] = errno
-                # The HTTP status that refused a part upload, or that came without an ETag.
-                status = detail.get("status")
-                if type(status) is int and 100 <= status <= 599:
-                    safe["status"] = status
+            safe = _safe_diagnostic(report.get("diagnostic"))
             # The controller removes terminal Jobs; retain the private-safe reason before it does.
             logger.warning("cellctl: export %s failed: %s", export_id, json.dumps(safe, sort_keys=True))
         finished_at = _parse_timestamp(job.status.completion_time) if succeeded else None
@@ -497,17 +557,8 @@ class ClusterClient:
         )
 
         selector = f"{JOB_KIND_LABEL}={JOB_KIND_CATALOGUE_BUILD}"
-        def pages(list_resources):
-            continuation = None
-            while True:
-                response = list_resources(label_selector=selector, limit=500, _continue=continuation)
-                yield from response.items
-                continuation = response.metadata._continue if response.metadata else None
-                if not continuation:
-                    return
-
-        jobs = pages(self._batch.list_job_for_all_namespaces)
-        pods = pages(self._core.list_pod_for_all_namespaces)
+        jobs = _list_labelled_pages(self._batch.list_job_for_all_namespaces, selector)
+        pods = _list_labelled_pages(self._core.list_pod_for_all_namespaces, selector)
         grouped = {}
         for job in jobs:
             if not CATALOGUE_BUILD_NAME_RE.fullmatch(job.metadata.name):
@@ -538,6 +589,82 @@ class ClusterClient:
                                                            for c in (status.conditions or [])))),
             ))
         return {namespace: tuple(family) for namespace, family in observed.items()}
+
+    def observe_restic_verifications(self) -> dict[str, tuple[ResticVerificationJob, ...]]:
+        """Read only verifier Jobs and Pods across the fleet. A failed list is unknown."""
+        selector = f"{JOB_KIND_LABEL}={JOB_KIND_RESTIC_VERIFY}"
+        deadline = time.monotonic() + VERIFICATION_CENSUS_SECONDS
+        jobs = {
+            (job.metadata.namespace, job.metadata.name): job
+            for job in _verification_pages(self._batch.list_job_for_all_namespaces, selector, deadline)
+            if cell_id_from_namespace(job.metadata.namespace)
+            and RESTIC_VERIFICATION_JOB_NAME_RE.fullmatch(job.metadata.name)
+        }
+        pods_by_job: dict[tuple[str, str], list] = {}
+        for pod in _verification_pages(self._core.list_pod_for_all_namespaces, selector, deadline):
+            name = (pod.metadata.labels or {}).get("batch.kubernetes.io/job-name", "")
+            namespace = pod.metadata.namespace
+            if cell_id_from_namespace(namespace) and RESTIC_VERIFICATION_JOB_NAME_RE.fullmatch(name):
+                pods_by_job.setdefault((namespace, name), []).append(pod)
+        observed: dict[str, list[ResticVerificationJob]] = {}
+        for key in jobs.keys() | pods_by_job.keys():
+            namespace, name = key
+            observation = _restic_verification_observation(
+                name, jobs.get(key), pods_by_job.get(key, []), self._core.api_client.sanitize_for_serialization,
+            )
+            observed.setdefault(namespace, []).append(observation)
+        return {namespace: tuple(family) for namespace, family in observed.items()}
+
+    def create_restic_verification_job(self, manifest: dict) -> str:
+        """A create conflict never adopts the other Job as this attempt."""
+        try:
+            job = self._batch.create_namespaced_job(
+                manifest["metadata"]["namespace"], manifest, _request_timeout=VERIFICATION_REQUEST_SECONDS,
+            )
+        except ApiException as error:
+            # API validation, admission, conflict and overload refusals did not create a new Job.
+            if error.status in (400, 401, 403, 404, 409, 422, 429):
+                raise VerificationCreateRejected(f"Kubernetes rejected verifier creation ({error.status})") from error
+            raise
+        uid = job.metadata.uid
+        if not uid:
+            raise ValueError("Kubernetes did not acknowledge a verifier Job UID")
+        return uid
+
+    def read_restic_verification_slot(self) -> tuple[str, str | None]:
+        slot = self._core.read_namespaced_config_map(
+            VERIFICATION_SLOT_NAME, GATEWAY_NAMESPACE, _request_timeout=VERIFICATION_REQUEST_SECONDS,
+        )
+        version = slot.metadata.resource_version
+        if not version:
+            raise ValueError("Kubernetes did not report the verifier slot resource version")
+        return version, (slot.data or {}).get(VERIFICATION_SLOT_KEY)
+
+    def patch_restic_verification_slot(self, version: str, reservation: str | None) -> str:
+        """Change only the named ConfigMap's reservation at the observed resource version."""
+        data = {} if reservation is None else {VERIFICATION_SLOT_KEY: reservation}
+        slot = self._core.patch_namespaced_config_map(
+            VERIFICATION_SLOT_NAME, GATEWAY_NAMESPACE, [
+                {"op": "test", "path": "/metadata/resourceVersion", "value": version},
+                {"op": "add", "path": "/data", "value": data},
+            ], _request_timeout=VERIFICATION_REQUEST_SECONDS,
+        )
+        if not slot.metadata.resource_version or (slot.data or {}) != data:
+            raise ValueError("Kubernetes did not acknowledge the verifier slot write")
+        return slot.metadata.resource_version
+
+    def delete_restic_verification_job(self, namespace: str, name: str, *, uid: str) -> None:
+        """Drain the observed Job and its Pods, without deleting a same-name replacement."""
+        try:
+            self._batch.delete_namespaced_job(
+                name, namespace, body=k8s.V1DeleteOptions(
+                    propagation_policy="Foreground", preconditions=k8s.V1Preconditions(uid=uid),
+                ),
+                _request_timeout=VERIFICATION_REQUEST_SECONDS,
+            )
+        except ApiException as error:
+            if not _not_found(error):
+                raise
 
     def delete_catalogue_build_job(self, namespace: str, name: str) -> None:
         """Foreground deletion keeps the Job observable until its dependent pods end."""
@@ -784,7 +911,7 @@ class ClusterClient:
         hold_kind = hold_started_at = previous_image = pre_upgrade_snapshot = None
         pre_upgrade_volume_snapshot = None
         target_applied_at = restored_snapshot = backup_retry_after = backup_outcome = relocation_volume = None
-        backup_family_request = None
+        backup_family_request = restic_verification = None
         backup_retry_minutes = render_digest = render_digest_applied_at = row_generation = grow_storage_gib = None
         upgrade_target = upgrade_phase = upgrade_window = upgrade_window_at = candidate_since = None
         started_raw = None
@@ -803,6 +930,7 @@ class ClusterClient:
             annotations = statefulset.metadata.annotations or {}
             hold_kind = annotations.get(HOLD_ANNOTATION) or None
             backup_family_request = annotations.get(BACKUP_FAMILY_ANNOTATION) or None
+            restic_verification = annotations.get(RESTIC_VERIFICATION_ANNOTATION) or None
             started_raw = annotations.get(HOLD_STARTED_ANNOTATION)
             hold_started_at = _parse_timestamp(started_raw) if started_raw else None
             previous_image = annotations.get(PREVIOUS_IMAGE_ANNOTATION) or None
@@ -866,7 +994,7 @@ class ClusterClient:
         # hold's result. Outside a hold no decision reads Job state.
         backup_job = restore_job = None
         backup_snapshot_id = backup_used_bytes = backup_total_bytes = backup_failure_code = None
-        backup_media_census = backup_media_collection = None
+        backup_media_census = backup_media_storage = backup_media_collection = None
         snapshot_steps: dict[str, bool] = {}
         if (
             backup_family_request
@@ -884,6 +1012,7 @@ class ClusterClient:
                 report = self._job_pod_termination_message(namespace, backup_name)
                 backup_snapshot_id, backup_used_bytes, backup_total_bytes = _backup_report(report)
                 backup_media_census = _media_census(report)
+                backup_media_storage = _media_storage(report)
                 backup_media_collection = _media_collection(report)
             elif backup_job is not None and bool(backup_job.status.failed):
                 message = self._job_pod_termination_message(namespace, backup_name, succeeded=False)
@@ -925,6 +1054,7 @@ class ClusterClient:
             namespace_move_storage_class=namespace_annotations.get("exomem.io/move-storage-class"),
             namespace_move_accepted_volume=namespace_annotations.get("exomem.io/move-accepted-volume"),
             statefulset_exists=statefulset_exists,
+            statefulset_uid=getattr(statefulset.metadata, "uid", None) if statefulset_exists else None,
             statefulset_image=statefulset_image,
             statefulset_replicas=statefulset_replicas,
             statefulset_hold_kind=hold_kind,
@@ -935,6 +1065,7 @@ class ClusterClient:
             statefulset_target_applied_at=target_applied_at,
             statefulset_restored_snapshot=restored_snapshot,
             statefulset_backup_outcome=backup_outcome,
+            statefulset_restic_verification=restic_verification,
             statefulset_backup_family_request=backup_family_request,
             backup_family_secret_referenced=secret_referenced,
             statefulset_relocation_volume=relocation_volume,
@@ -966,6 +1097,7 @@ class ClusterClient:
             backup_job_used_bytes=backup_used_bytes,
             backup_job_total_bytes=backup_total_bytes,
             backup_job_media_census=backup_media_census,
+            backup_job_media_storage=backup_media_storage,
             backup_job_media_collection=backup_media_collection,
             backup_job_failure_code=backup_failure_code,
             **_job_observation(restore_job, prefix="restore_job"),
@@ -1019,15 +1151,23 @@ class ClusterClient:
         `succeeded` False it reads a failed container's message instead, for
         the D5 vault check's code."""
 
+        terminated = self._job_pod_terminated(namespace, job_name, succeeded=succeeded)
+        return terminated.message if terminated and terminated.message else None
+
+    def _job_pod_terminated(self, namespace: str, job_name: str, *, succeeded: bool = True):
+        """The terminated state of this Job's container that ended as asked, one with a message first: a
+        container killed from outside ends with none, and its `reason` and `exit_code` are all that name why."""
+
         pods = self._core.list_namespaced_pod(
             namespace, label_selector=f"batch.kubernetes.io/job-name={job_name}"
         ).items
+        ended = []
         for pod in pods:
             for status in pod.status.container_statuses or []:
                 terminated = status.state.terminated if status.state else None
-                if terminated and (terminated.exit_code == 0) == succeeded and terminated.message:
-                    return terminated.message
-        return None
+                if terminated and (terminated.exit_code == 0) == succeeded:
+                    ended.append(terminated)
+        return next((terminated for terminated in ended if terminated.message), ended[0] if ended else None)
 
     def _get_namespace(self, name: str):
         try:
@@ -1514,12 +1654,26 @@ def _media_census(message: str | None) -> MediaCensus | None:
     return MediaCensus(evicted=evicted, evicted_bytes=evicted_bytes, captured_at=captured_at)
 
 
-# collect-released-media D5: the third line is the collector's result, whose format backup_source.parse_media_collection
+# add-cloud-media-store D10: the third line is the cell's storage record, whose format backup_source.parse_media_storage
+# fixes.
+def _media_storage(message: str | None) -> MediaStorage | None:
+    """The storage record a backup Job reported, or None when it reported none that cellctl can read. None leaves both
+    figures unknown on the row, as a record that the Job could not read does."""
+
+    line = _report_line(message, 2)
+    parsed = parse_media_storage(line)
+    if parsed is None and line:
+        # Only its length is logged: a line that does not parse is not known to carry no name.
+        logger.warning("cellctl: a backup Job reported a storage record that does not parse (%d characters)", len(line))
+    return None if parsed is None else MediaStorage(*parsed)
+
+
+# collect-released-media D5: the fourth line is the collector's result, whose format backup_source.parse_media_collection
 # fixes.
 def _media_collection(message: str | None) -> MediaCollection | None:
     """The collection a backup Job reported, or None when it ran none or reported a line that cellctl cannot read."""
 
-    line = _report_line(message, 2)
+    line = _report_line(message, 3)
     parsed = parse_media_collection(line)
     if parsed is None and line:
         # A cell image that writes another format would otherwise leave no trace that a collection ran. The line is
@@ -1532,6 +1686,107 @@ def _media_collection(message: str | None) -> MediaCollection | None:
 def _report_line(message: str | None, index: int) -> str:
     lines = (message or "").split("\n")
     return lines[index] if index < len(lines) else ""
+
+
+def _list_labelled_pages(list_resources, selector: str):
+    continuation = None
+    while True:
+        response = list_resources(label_selector=selector, limit=500, _continue=continuation)
+        yield from response.items
+        continuation = response.metadata._continue if response.metadata else None
+        if not continuation:
+            return
+
+
+def _verification_pages(list_resources, selector: str, deadline: float):
+    continuation = None
+    for _ in range(VERIFICATION_MAX_PAGES):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("restic verification census exceeded its deadline")
+        response = list_resources(
+            label_selector=selector, limit=VERIFICATION_LIST_LIMIT,
+            _continue=continuation,
+            _request_timeout=min(VERIFICATION_REQUEST_SECONDS, remaining),
+        )
+        yield from response.items
+        continuation = response.metadata._continue if response.metadata else None
+        if not continuation:
+            return
+    raise ValueError("restic verification census exceeded its page budget")
+
+
+def _verification_invocation(pod_spec, serialize) -> str | None:
+    if pod_spec is None or not is_restic_verification_pod_spec(serialize(pod_spec)):
+        return None
+    container, = pod_spec.containers
+    repository = next(entry for entry in container.env if entry.name == "RESTIC_REPOSITORY")
+    if not repository.value or repository.value_from:
+        return None
+    fingerprint = hashlib.sha256(repository.value.encode()).hexdigest()
+    return restic_verification_invocation(container.image, container.command, fingerprint)
+
+
+def _verified_container_finish(job, pod, status) -> datetime | None:
+    """Bind the clock and native runtime digest to the same terminated container."""
+    terminal = status.state.terminated
+    if not terminal or terminal.exit_code != 0 or not status.container_id or terminal.container_id != status.container_id:
+        return None
+    _, digest_separator, expected = pod.spec.containers[0].image.rpartition("@")
+    reported = (status.image_id or "").removeprefix("docker-pullable://").removeprefix("containerd://")
+    actual = reported.rpartition("@")[2]
+    if (not digest_separator or not expected.startswith("sha256:")
+            or not SNAPSHOT_ID_RE.fullmatch(expected[7:]) or actual != expected):
+        return None
+    times = tuple(_parse_timestamp(value) for value in (
+        job.metadata.creation_timestamp, pod.metadata.creation_timestamp, pod.status.start_time,
+        terminal.started_at, terminal.finished_at,
+    ))
+    if all(times) and all(earlier <= later for earlier, later in zip(times[:-1], times[1:], strict=True)):
+        return times[-1]
+    return None
+
+
+def _restic_verification_observation(name: str, job, pods: list, serialize) -> ResticVerificationJob:
+    uid = job.metadata.uid if job is not None else None
+    deleting = job is not None and job.metadata.deletion_timestamp is not None
+    conditions = [
+        condition for condition in (job.status.conditions or [])
+        if condition.status == "True" and condition.type in ("Complete", "Failed")
+    ] if job is not None and job.status is not None else []
+    owners = [
+        owner for owner in (job.metadata.owner_references or [])
+        if owner.api_version == "apps/v1" and owner.kind == "StatefulSet" and owner.name == "cell"
+    ] if job is not None else []
+    statefulset_uid = owners[0].uid if len(owners) == 1 else None
+    invocation = _verification_invocation(job.spec.template.spec, serialize) if job is not None else None
+    # A Job with no Pods can still create one.
+    active = bool(job is not None and not conditions) or any(
+        not pod.status or pod.status.phase not in ("Succeeded", "Failed") for pod in pods
+    )
+    observation = ResticVerificationJob(name, uid, statefulset_uid, invocation, active, deleting)
+    if active or deleting or not uid or len(conditions) != 1 or not invocation:
+        return observation
+    condition, = conditions
+    if condition.type == "Failed":
+        return replace(observation, outcome="failed")
+    owned_pods = [
+        pod
+        for pod in pods
+        if any(owner.api_version == "batch/v1" and owner.kind == "Job" and owner.controller is True
+               and owner.name == name and owner.uid == uid
+               for owner in (pod.metadata.owner_references or []))
+    ]
+    if len(owned_pods) == 1:
+        pod, = owned_pods
+        statuses = pod.status.container_statuses or []
+        if (pod.metadata.uid and pod.status.phase == "Succeeded" and len(statuses) == 1
+                and statuses[0].name == JOB_KIND_RESTIC_VERIFY and statuses[0].state
+                and _verification_invocation(pod.spec, serialize) == invocation):
+            finished = _verified_container_finish(job, pod, statuses[0])
+            if finished:
+                return replace(observation, outcome="success", pod_uid=pod.metadata.uid, finished_at=finished)
+    return replace(observation, outcome="unknown")
 
 
 def _parse_timestamp(value) -> datetime | None:

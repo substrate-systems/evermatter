@@ -7,23 +7,28 @@ registry mutation, indexing, or model work.
 
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal, TypeVar
 from urllib.parse import quote
+
+from markdown_it import MarkdownIt
 
 from . import (
     context_refs,
+    markdown_regions,
     markdown_relations,
     memory_refs,
     semantic_blocks,
+    semantic_kinds,
     semantic_labels,
     semantic_language_registry,
 )
@@ -169,6 +174,7 @@ class SemanticUnit:
     quantity_unit: str | None = None
     quantity_error: str | None = None
     inference_mode: str | None = None
+    block_names: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tags", tuple(self.tags))
@@ -217,6 +223,7 @@ class SemanticUnit:
             "unit_ref": self.unit_ref,
             "fingerprint": self.fingerprint,
             "occurrence": self.occurrence,
+            **({"block_names": list(self.block_names)} if self.block_names else {}),
             # Emitted as null when absent, unlike `structured_filters.unit_view`
             # and the hit serializers, which omit them. The difference is
             # deliberate and follows what each shape is for: this is the
@@ -268,6 +275,13 @@ def _resolve_exact_unit(
 ) -> _ExactUnitMatch:
     matches = [index for index, (reference, _, _) in enumerate(identities)
                if reference == requested]
+    if not matches and parent_ref:
+        # Earlier releases issued the semantic fingerprint directly. Keep exact
+        # legacy reads available. Only source-bound references may start a new pin.
+        matches = [
+            index for index, (_, anchor, fingerprint) in enumerate(identities)
+            if anchor is None and fingerprint and requested == f"{parent_ref}#unit-{fingerprint}"
+        ]
     if len(matches) > 1:
         return _ExactUnitMatch("ambiguous")
     if matches:
@@ -323,6 +337,7 @@ class SemanticUnitDocument:
                     body=block.body,
                     metadata=MappingProxyType(dict(block.metadata)),
                     relations=tuple(block.relations),
+                    block_names=block.block_names,
                 )
                 for block in self.rich_blocks
             ),
@@ -335,6 +350,10 @@ class SemanticUnitDocument:
     @property
     def is_valid(self) -> bool:
         return not self.errors
+
+    def has_errors_in(self, unit: SemanticUnit) -> bool:
+        """Whether a parser error lands inside the unit's source span."""
+        return any(error.line is not None and unit.line <= error.line <= unit.end_line for error in self.errors)
 
     @property
     def rich_units(self) -> tuple[SemanticUnit, ...]:
@@ -370,9 +389,26 @@ class SemanticUnitDocument:
         """
         if not self.parent_ref:
             return SemanticUnitResolution(status="missing", unit_ref="")
-        return self.resolve_unit(_anchored_unit_ref(
-            self.parent_ref, fragment.removeprefix("#").removeprefix("^")
-        ))
+        bare = fragment.removeprefix("#")
+        reference = _anchored_unit_ref(self.parent_ref, bare.removeprefix("^"))
+        if bare.startswith("^"):
+            block = _block_match(self.units, bare[1:])
+            if block is not None:
+                return SemanticUnitResolution(
+                    status=block.status, unit_ref=reference,
+                    unit=self.units[block.index] if block.index is not None else None,
+                    actual_fingerprint=block.actual_fingerprint,
+                )
+        return self.resolve_unit(reference)
+
+    def name_counts(self) -> dict[str, int]:
+        """Count owners of each name once, including a block that reuses its unit's anchor."""
+        counts: dict[str, int] = {}
+        for unit in self.units:
+            for name in set((unit.anchor, *unit.block_names)):
+                if name is not None:
+                    counts[name] = counts.get(name, 0) + 1
+        return counts
 
     def resolve_unit(
         self,
@@ -496,6 +532,11 @@ def structural_occurrences(candidates: SemanticUnitCandidates) -> tuple[Structur
     return tuple(sorted((*rich, *compact), key=lambda item: (item.span.start_offset, item.form)))
 
 
+def candidate_occurrence_keys(candidates: SemanticUnitCandidates) -> frozenset[str]:
+    """Keep the neutral sidecar identities without retaining their text."""
+    return frozenset(occurrence.key for occurrence in structural_occurrences(candidates))
+
+
 @dataclass(frozen=True, slots=True)
 class UnitStructure:
     """Selected summary facts and public identity; source text is absent."""
@@ -514,6 +555,8 @@ class UnitStructure:
     fingerprint: str | None = None
     as_of: str | None = None
     until: str | None = None
+    verdict: str | None = None
+    check_by: str | None = None
     # The projected `UNIT_ROW_KEYS`, read from the stored rows as the parser reads them.
     credence: str | None = None
     credence_holder: str | None = None
@@ -525,6 +568,22 @@ class UnitStructure:
     quantity_unit: str | None = None
     quantity_error: str | None = None
     inference_mode: str | None = None
+    block_names: tuple[str, ...] = ()
+    end_offset: int = 0
+
+
+def _block_match(
+    units: tuple[SemanticUnit, ...] | tuple[UnitStructure, ...], name: str,
+) -> _ExactUnitMatch | None:
+    matches = [
+        index for index, unit in enumerate(units) if unit.anchor == name or name in unit.block_names
+    ]
+    if len(matches) > 1:
+        return _ExactUnitMatch("ambiguous")
+    if not matches:
+        return None
+    index = matches[0]
+    return _ExactUnitMatch("found", index=index, actual_fingerprint=units[index].fingerprint)
 
 
 @dataclass(frozen=True, slots=True)
@@ -548,9 +607,10 @@ class SelectedStructure:
     def resolve_fragment(self, fragment: str) -> _ExactUnitMatch:
         if not self.parent_ref:
             return _ExactUnitMatch("missing" if self.complete else "unavailable")
-        return self.resolve_unit(_anchored_unit_ref(
-            self.parent_ref, fragment.removeprefix("#").removeprefix("^")
-        ))
+        bare = fragment.removeprefix("#")
+        if bare.startswith("^") and (match := _block_match(self.units, bare[1:])) is not None:
+            return match
+        return self.resolve_unit(_anchored_unit_ref(self.parent_ref, bare.removeprefix("^")))
 
     def resolve_unit(
         self, unit_ref: str, *, expected_fingerprint: str | None = None,
@@ -579,7 +639,7 @@ def _candidate_rich_unit(item: RichUnitCandidate) -> SemanticUnit:
     block = semantic_blocks.SemanticBlock(
         type="", title=item.heading.title, level=item.heading.level, line=item.heading.line,
         end_line=item.heading.end_line, body=item.heading.body,
-        metadata=dict(item.heading.metadata), relations=relations,
+        metadata=dict(item.heading.metadata), relations=relations, block_names=item.heading.block_names,
     )
     unit, _ = _rich_unit(block, span=item.span, path="", line_by_number={})
     return unit
@@ -609,7 +669,7 @@ def materialize_structural_unit(
         block = semantic_blocks.SemanticBlock(
             type=selected.kind, title=occurrence["title"], level=occurrence["level"],
             line=selected.line, end_line=selected.end_line, body=content,
-            metadata=dict(occurrence["metadata"]), relations=list(selected.relations),
+            metadata=dict(occurrence["metadata"]), relations=list(selected.relations), block_names=selected.block_names,
         )
         unit, _ = _rich_unit(
             block, span=span, path=path, line_by_number={}, language=language_registry
@@ -701,6 +761,7 @@ def structural_summary(candidates: SemanticUnitCandidates) -> dict[str, Any]:
                 "source_hash": item.source_hash,
                 "start_offset": item.span.start_offset, "end_offset": item.span.end_offset,
                 "identity": identity.get(key),
+                **({"block_names": list(item.heading.block_names)} if item.heading.block_names else {}),
             }
             for item in candidates.rich
         ],
@@ -739,6 +800,7 @@ def interpret_structural_summary(
         ancestor_line=item["ancestor_line"], metadata=item["metadata"], body="",
         substantive_body=item["substantive_body"],
         relations=tuple(semantic_blocks.SemanticRelationCandidate(**row) for row in item["relations"]),
+        block_names=tuple(item.get("block_names", ())),
     ) for item in summary["rich"])
     rich = semantic_blocks.interpret_semantic_blocks(
         headings, validate=False, registry=relation_registry,
@@ -756,12 +818,13 @@ def interpret_structural_summary(
         )
         emitted.append((rich_rows[block.line], "rich", block.type, category, tuple(block.relations)))
     ranges = tuple((block.line, block.end_line) for block in rich.blocks)
+    compact_kind = semantic_kinds.compact_kind()
     for item in _outside_rich_ranges(summary["compact"], ranges, line=lambda row: row["line"]):
         category, _ = _selected_category(
-            item["category_raw"], item["category_key"], form="compact", kind="observation",
+            item["category_raw"], item["category_key"], form="compact", kind=compact_kind,
             explicit=True, language=language_registry, project=project, page_type=page_type,
         )
-        emitted.append((item, "compact", "observation", category, ()))
+        emitted.append((item, "compact", compact_kind, category, ()))
     emitted.sort(key=lambda entry: (entry[0]["start_offset"], entry[1]))
     if not definitions_available:
         safe = _core_safe_keys(summary, emitted)
@@ -785,6 +848,12 @@ def interpret_structural_summary(
             row["start_offset"], unit_ref, fingerprint,
             as_of=calendar_date(row.get("metadata", {}).get("as_of")),
             until=calendar_date(row.get("metadata", {}).get("until")),
+            verdict=language_registry.resolve_label(
+                semantic_labels.VERDICTS, row.get("metadata", {}).get("verdict", "")
+            ),
+            check_by=calendar_date(row.get("metadata", {}).get("check_by")),
+            block_names=tuple(row.get("block_names", ())),
+            end_offset=row["end_offset"],
             **(
                 governed_row_values(row["metadata"], kind=kind, language=language_registry)
                 if form == "rich" else {}
@@ -920,6 +989,180 @@ def canonicalize_category(raw: str) -> str:
         )
     normalized = unicodedata.normalize("NFKC", category).casefold()
     return _CATEGORY_SEPARATORS_RE.sub("_", normalized).strip("_")
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimItem:
+    """One top-level bullet item's first line and the `##` section it sits in.
+
+    `start` and `end` bound the first line, and `line` is its 1-based number.
+    `text` is that line after the bullet marker. `wraps` is True when the
+    item's leading paragraph runs past that line, as markdown-it or the
+    line-based compact parser reads it, so a line-level conversion would
+    split the claim.
+    """
+
+    start: int
+    end: int
+    line: int
+    indent: str
+    text: str
+    heading: str | None
+    wraps: bool
+
+
+# Why a list item is no claim to convert, in the order `claim_targets` checks them.
+ClaimRefusal = Literal["relation", "links_only", "task", "inline_field", "wraps"]
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimTarget:
+    """A top-level list item as a claim: the unit it already is, or whether it converts in place."""
+
+    item: ClaimItem
+    unit: SemanticUnit | None
+    category: str | None  # what its `##` heading gives; None when the heading names no category
+    refusal: ClaimRefusal | None  # set only for an item that is no unit
+
+    @property
+    def convertible(self) -> bool:
+        return self.unit is None and self.refusal is None and self.category is not None
+
+
+_CLAIM_PARSER = MarkdownIt("commonmark")
+# Character class, not meaning: folds the punctuation the category grammar cannot keep.
+_HEADING_PUNCT_RE = re.compile(r"[^\w\s-]+")
+
+
+def claim_items(source: str) -> tuple[ClaimItem, ...]:
+    """Every top-level bullet item with its nearest `##` heading, from one markdown-it parse.
+
+    The parser decides fences, headings and nesting: an item under another item
+    or inside a block quote is not top-level. Headings are ATX ones, as
+    `markdown_relations.iter_headings` reads them; a `#` heading closes the section.
+    """
+    starts, ends = markdown_regions.line_bounds(source)
+    tokens = _CLAIM_PARSER.parse(source)
+    items: list[ClaimItem] = []
+    heading: str | None = None
+    block = ""
+    for index, token in enumerate(tokens):
+        if token.level == 0 and token.nesting == 1:
+            block = token.type
+            if token.type == "heading_open" and token.markup.startswith("#"):
+                if token.tag == "h1":
+                    heading = None
+                elif token.tag == "h2":
+                    heading = tokens[index + 1].content
+        elif (
+            token.type == "list_item_open"
+            and token.level == 1
+            and block == "bullet_list_open"
+            and token.map
+        ):
+            number = token.map[0]
+            line = source[starts[number] : ends[number]]
+            marked = line.lstrip(" ")
+            lead = tokens[index + 1]
+            one_line = lead.type == "paragraph_open" and lead.map == [number, number + 1]
+            items.append(
+                ClaimItem(
+                    start=starts[number],
+                    end=ends[number],
+                    line=number + 1,
+                    indent=line[: len(line) - len(marked)],
+                    text=marked[1:].strip(),
+                    heading=heading,
+                    # The compact parser reads lines by `str.splitlines`, which also breaks at U+2028.
+                    wraps=not one_line or line.splitlines() != [line],
+                )
+            )
+    return tuple(items)
+
+
+def heading_category(title: str) -> str:
+    """The canonical category a `##` heading gives a claim item beneath it.
+
+    Punctuation the category grammar cannot keep folds to a space run, which
+    `canonicalize_category` collapses like any other separator; a heading with
+    no letters or digits raises ValueError the same way a bad `category` does.
+    """
+    return canonicalize_category(_HEADING_PUNCT_RE.sub(" ", title))
+
+
+def claim_targets(body: str, units: Iterable[SemanticUnit]) -> tuple[ClaimTarget, ...]:
+    """Each top-level list item as a claim target: the one rule for what converts in place.
+
+    An item that starts inside a parsed unit's span is that unit. Any other
+    item converts unless it carries a markdown relation (the conversion would
+    delete its typed edge), holds only wikilinks, is a task, carries a Dataview inline
+    field, or wraps past its first line. Every comparison is by character
+    offset, so the relation scanner's line numbering cannot drift from the items'.
+    """
+    from .vault import find_body_wikilinks  # vault imports this module
+
+    ordered = sorted(units, key=lambda unit: unit.span.start_offset)
+    line_starts = {line.number: line.start_offset for line in _source_lines(body)}
+    relation_offsets = sorted(
+        line_starts[candidate.line]
+        for candidate in markdown_relations.scan_markdown_relations(
+            body, include_legacy=True
+        ).candidates
+    )
+    targets: list[ClaimTarget] = []
+    active: list[SemanticUnit] = []
+    following = 0
+    for item in claim_items(body):
+        while following < len(ordered) and ordered[following].span.start_offset <= item.start:
+            active.append(ordered[following])
+            following += 1
+        active = [unit for unit in active if item.start < unit.span.end_offset]
+        try:
+            category: str | None = heading_category(item.heading or "")
+        except ValueError:
+            category = None
+        if active:
+            # The innermost unit: a compact line inside a rich block is its own unit.
+            targets.append(ClaimTarget(item, active[-1], category, None))
+            continue
+        at = bisect.bisect_left(relation_offsets, item.start)
+        refusal: ClaimRefusal | None = None
+        if at < len(relation_offsets) and relation_offsets[at] <= item.end:
+            refusal = "relation"
+        elif not _says_more_than_links(item.text, find_body_wikilinks(item.text)):
+            refusal = "links_only"
+        elif _is_task_item(item.text):
+            # A task checkbox is no compact label (the parser skips `_TASK_LABELS`), and a
+            # converted line would stop being a task for task readers.
+            refusal = "task"
+        elif "::" in item.text:
+            # `::` is Dataview's documented inline-field separator (`key:: value`, `[key:: value]`):
+            # a converted line changes what Dataview reads.
+            refusal = "inline_field"
+        elif item.wraps:
+            refusal = "wraps"
+        targets.append(ClaimTarget(item, None, category, refusal))
+    return tuple(targets)
+
+
+def _is_task_item(text: str) -> bool:
+    """Whether a list item's text opens with a task checkbox, by the compact parser's own rule."""
+    match = _COMPACT_RE.match(f"- {text}")
+    return match is not None and match.group("label").strip() in _TASK_LABELS
+
+
+def _says_more_than_links(text: str, links: Iterable[re.Match[str]]) -> bool:
+    rest = list(text)
+    for link in links:
+        rest[link.start() : link.end()] = " " * (link.end() - link.start())
+    return any(char.isalnum() for char in rest)
+
+
+def apply_splices(text: str, splices: Iterable[tuple[int, int, str]]) -> str:
+    """Apply `(start, end, replacement)` splices given at the original text's offsets."""
+    for start, end, replacement in sorted(splices, key=lambda splice: splice[0], reverse=True):
+        text = text[:start] + replacement + text[end:]
+    return text
 
 
 def fingerprint_semantic_unit(
@@ -1203,6 +1446,7 @@ def _rich_unit(
         title=block.title,
         level=block.level,
         body=block.body,
+        block_names=block.block_names,
         verdict=rich_verdict,
         check_by=rich_check_by,
         as_of=rich_as_of,
@@ -1439,6 +1683,59 @@ def _stable_json(value: Any) -> str:
     )
 
 
+def fingerprint_bound_parent(reference: str) -> str | None:
+    """Return the parent locator of a reference with the parser's fingerprint fragment."""
+    parent, separator, fragment = reference.rpartition("#")
+    return parent if parent and separator and _UNIT_IDENTITY_RE.fullmatch(fragment) else None
+
+
+_Unit = TypeVar("_Unit", SemanticUnit, UnitStructure)
+
+
+def without_unit_refs(units: tuple[_Unit, ...]) -> tuple[_Unit, ...]:
+    """Keep parsed unit contents when their current addresses cannot be proven."""
+    return tuple(replace(unit, unit_ref=None) if unit.unit_ref is not None else unit for unit in units)
+
+
+def source_bound_units(
+    units: tuple[_Unit, ...], source_hash: str, revision: int, *, shadowed: frozenset[str] = frozenset(),
+) -> tuple[_Unit, ...]:
+    """Keep stored parser identities while issuing an address for this page image."""
+    selected = []
+    for unit in units:
+        if unit.anchor is None:
+            unit = replace(unit, unit_ref=_source_bound_unit_ref(unit.unit_ref, unit.fingerprint, source_hash, revision))
+        elif unit.unit_ref in shadowed:
+            unit = replace(unit, unit_ref=None)
+        selected.append(unit)
+    return tuple(selected)
+
+
+def candidate_anchor_refs(path: str, metadata: Mapping[str, Any]) -> set[str]:
+    """The exact anchor keys a stored summary can issue after interpretation."""
+    try:
+        summary = metadata["structure"]
+        parent = _effective_parent_ref(metadata.get("parent_ref"), path)
+        if parent is None:
+            return set()
+        names = [row.get("anchor") for row in summary["compact"]]
+        names.extend(row["metadata"].get("id") for row in summary["rich"])
+        return {_anchored_unit_ref(parent, name) for name in names if isinstance(name, str) and name}
+    except (AttributeError, KeyError, TypeError):
+        return set()  # Interpretation handles incomplete summaries and their fallback.
+
+
+def _source_bound_unit_ref(
+    reference: str | None, fingerprint: str | None, source_hash: str, revision: int,
+) -> str | None:
+    """Bind a newly served anonymous address to the page image that issued it."""
+    if not reference or not fingerprint or not source_hash:
+        return reference
+    parent = reference.rpartition("#")[0]
+    digest = hashlib.sha256(f"{fingerprint}\0{source_hash}\0{revision}".encode()).hexdigest()
+    return f"{parent}#unit-{digest}"
+
+
 def is_unit_anchor_shaped(fragment: str) -> bool:
     """Whether `fragment` is written the way a unit is addressed, found or not.
 
@@ -1458,6 +1755,15 @@ def _anchored_unit_ref(parent_ref: str, anchor: str) -> str:
     return f"{parent_ref}#{quote(anchor, safe='')}"
 
 
+def available_name(base: str, used: Collection[str | None]) -> str:
+    name = base
+    suffix = 2
+    while name in used:
+        name = f"{base}-{suffix}"
+        suffix += 1
+    return name
+
+
 def _parse_compact_units(
     lines: tuple[_SourceLine, ...],
     *,
@@ -1466,6 +1772,7 @@ def _parse_compact_units(
     units: list[SemanticUnit],
     errors: list[SemanticUnitDiagnostic],
 ) -> None:
+    kind = semantic_kinds.compact_kind()
     fence_char: str | None = None
     fence_length = 0
     for line in lines:
@@ -1527,9 +1834,9 @@ def _parse_compact_units(
         units.append(
             SemanticUnit(
                 form="compact",
-                kind="observation",
-                kind_raw="observation",
-                kind_key="observation",
+                kind=kind,
+                kind_raw=kind,
+                kind_key=kind,
                 category_raw=label,
                 category_key=category_key,
                 category=category_key,
@@ -2134,10 +2441,15 @@ def _find_rich_metadata_line(
         line = line_by_number.get(number)
         if line is None:
             continue
-        match = _RICH_METADATA_RE.match(line.text)
-        if match is not None and semantic_blocks.normalize_label(match.group("key")) == key:
+        if rich_metadata_key(line.text) == key:
             return line
     return None
+
+
+def rich_metadata_key(line: str) -> str | None:
+    """The schema key that a rich unit's metadata row names (`- Category: x` names `category`), else None."""
+    match = _RICH_METADATA_RE.match(line)
+    return None if match is None else semantic_blocks.normalize_label(match.group("key"))
 
 
 def _normalize_rich_diagnostics(

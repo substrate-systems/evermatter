@@ -190,7 +190,7 @@ class _ProducerSession:
 
 
 def create_new(session, manager, manifest_path, manifest_text, *, why, request_id,
-               fence_client, scaffold=True, facade_profile=None):
+               fence_client, scaffold=True, facade_profile=None, automatic=False):
     if session.production:
         # The first create enrols the vault in the store, irreversibly; only a release that
         # enables records-summary-v1 may do that, whatever the manifest's view mode.
@@ -222,7 +222,7 @@ def create_new(session, manager, manifest_path, manifest_text, *, why, request_i
                 with writer._authorization(), writer.read_snapshot():
                     _, _, replay = writer._identity(
                         "create", manifest_path,
-                        {"manifest_text": manifest_text, "why": why, "scaffold": scaffold}, request_id,
+                        writer.create_arguments(manifest_text, why, scaffold, automatic), request_id,
                     )
                     if replay is not None:
                         result = _replay_create(writer, request_id, replay)
@@ -247,7 +247,8 @@ def create_new(session, manager, manifest_path, manifest_text, *, why, request_i
                         else:
                             prepared = _prepare_new(writer, manifest_path, manifest_text, why=why,
                                                     request_id=request_id, scaffold=scaffold,
-                                                    fence_client=fence_client, facade_profile=facade_profile)
+                                                    fence_client=fence_client, facade_profile=facade_profile,
+                                                    automatic=automatic)
                     finally:
                         # A rejected prepare cannot revoke admission; a durable intent must gate reports.
                         runtime = manager._collection_store
@@ -259,7 +260,7 @@ def create_new(session, manager, manifest_path, manifest_text, *, why, request_i
 
 
 def _prepare_new(writer, manifest_path, manifest_text, *, why, request_id, scaffold, fence_client,
-                 facade_profile=None):
+                 facade_profile=None, automatic=False):
     from . import ownership
 
     sid = writer.connection.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()[0]
@@ -280,7 +281,7 @@ def _prepare_new(writer, manifest_path, manifest_text, *, why, request_id, scaff
     return _prepare_create(writer, manifest_path, manifest_text, why=why, request_id=request_id,
                            scaffold=scaffold, expected_marker=expected,
                            target_marker=json.dumps(target, sort_keys=True, separators=(",", ":")).encode(),
-                           facade_profile=facade_profile)
+                           facade_profile=facade_profile, automatic=automatic)
 
 
 def target_marker(root, old, sid, entries, *, fence, supersede=False):
@@ -886,7 +887,7 @@ def export_route(vault_root, *, plan_id=None, why=None, retire_local=False, aban
         # Retiring the fence revokes the lease this service writes under.
         raise CollectionStoreError(
             "COLLECTION_STORE_SERVICE_ACTIVE",
-            "an export applies only offline: stop the service, then run `exomem collections export --plan-id ID "
+            "an export applies only offline: stop the service, then run `evermatter collections export --plan-id ID "
             "--why REASON` with EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set")
     step = export.abandon if abandon else export.apply
     # Abandon queues view recovery, so its closing owner must not publish those views.
@@ -929,11 +930,11 @@ def require_summary_manifest(root, manifest_path, manifest_text):
             "manifest, or declare \"storage.strategy: sqlite\", whose view mode is summary")
 
 
-ENROLLMENT_COMMAND = ("exomem collections create --manifest-path PATH --manifest-file FILE --why REASON, "
+ENROLLMENT_COMMAND = ("evermatter collections create --manifest-path PATH --manifest-file FILE --why REASON, "
                       "with the service stopped and EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set")
 
 
-ADOPTION_COMMAND = ("exomem collections adopt-local --why REASON --dry-run, then again with --preview-id ID "
+ADOPTION_COMMAND = ("evermatter collections adopt-local --why REASON --dry-run, then again with --preview-id ID "
                     "instead of --dry-run, with the service stopped and EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set")
 
 
@@ -941,14 +942,14 @@ def migration_pending():
     """The refusal for a store an unfinished migration owns: only the owner's apply finishes it."""
     return CollectionStoreError(
         "COLLECTION_STORE_LEASE_REQUIRED",
-        "an unfinished migration owns this store; finish it with `exomem collections migrate --apply`")
+        "an unfinished migration owns this store; finish it with `evermatter collections migrate --apply`")
 
 
 def export_pending():
     """The refusal for a store an unfinished reverse export owns: only the owner's export finishes it."""
     return CollectionStoreError(
         takeover.EXPORTING,
-        "an unfinished export to files owns this store; finish it with `exomem collections export --plan-id ID "
+        "an unfinished export to files owns this store; finish it with `evermatter collections export --plan-id ID "
         "--why REASON`, with the service stopped and EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set")
 
 
@@ -1678,12 +1679,12 @@ class _CreateAdmission:
 
 
 def _prepare_create(writer, manifest_path, manifest_text, *, why, request_id,
-                    expected_marker, target_marker, scaffold=True, facade_profile=None):
+                    expected_marker, target_marker, scaffold=True, facade_profile=None, automatic=False):
     admission = _CreateAdmission(writer, expected_marker, target_marker)
     # The calling tool's profile: the create requires it and applies that profile's scaffold.
     writer._facade_profile = facade_profile
     receipt = writer._create_collection(manifest_path, manifest_text, why=why, request_id=request_id,
-                                        scaffold=scaffold, admission=admission)
+                                        scaffold=scaffold, admission=admission, automatic=automatic)
     try:
         return _recover_create(writer)
     except (CollectionStoreError, collections.CollectionError, chain.StoreChainError, sqlite3.Error, OpError) as error:

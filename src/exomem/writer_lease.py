@@ -1,4 +1,4 @@
-"""Single-writer lease coordination for replicated Exomem vaults.
+"""Single-writer lease coordination for replicated Evermatter vaults.
 
 The coordinator carries identity and timing metadata only. Vault content never
 leaves the replica. Coordination is opt-in through ``EXOMEM_WRITER_LEASE_URL``;
@@ -11,6 +11,7 @@ import atexit
 import ctypes
 import hashlib
 import http.client
+import inspect
 import ipaddress
 import json
 import logging
@@ -34,7 +35,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
-from functools import cached_property, partial, wraps
+from functools import cache, cached_property, partial, wraps
 from pathlib import Path
 from typing import Any, get_args
 
@@ -59,6 +60,7 @@ from .mutation_lock import _release_os_lock as _release_owner_lock
 from .mutation_lock import _try_os_lock as _try_owner_lock
 from .mutation_terminal import (
     _DERIVED_COMPONENT_NAMES,
+    LeafWarning,
     ResponseDetail,
     _CanonicalRequestReplay,
     as_replay,
@@ -73,11 +75,15 @@ from .mutation_terminal import (
     valid_collection_receipt,
     valid_structured_files_receipt,
     with_fast_acknowledgement,
+    with_leaf_index_observed,
+)
+from .mutation_terminal import (
+    COMMITTED_FAILURE_CODE as _COMMITTED_FAILURE_CODE,
 )
 from .privacy_log import content_private_logging_enabled
 
 _COORDINATOR_USER_AGENT = (
-    "Mozilla/5.0 (compatible; Exomem-Coordinator/1.0; +https://github.com/Artexis10/exomem)"
+    "Mozilla/5.0 (compatible; Exomem-Coordinator/1.0; +https://github.com/substrate-systems/evermatter)"
 )
 # The implicit replay window is the acknowledgement-loss recovery budget: when
 # the edge abandons a slow write that the origin then commits, retrying the
@@ -93,7 +99,7 @@ _REQUEST_BOUND_REMOTE_SURFACES = frozenset({"mcp", "rest"})
 # capability as the CLI. Closed set: the maintain_memory mode literal fixes it.
 REMOTE_WRITE_MAINTENANCE_MODES = frozenset({  # nosemgrep: ep-word-set -- closed maintain_memory mode literals
     "structured-files", "tag-variants", "curation", "maintenance-job-cancel", "collections-store-adopt-local",
-    "held-resolve",
+    "held-resolve", "unit-reference-resolve",
 })
 
 
@@ -112,7 +118,7 @@ REMOTE_MAINTENANCE_MESSAGE = (
 # Only a mode with no remote form reaches this refusal, and today that is `collections-store-export`
 # apply, which runs on the host with the service stopped. A mode that joins it needs its own text.
 REMOTE_MAINTENANCE_REMEDIATION = (
-    "Stop the service on the host, then run `exomem collections export --plan-id ID --why REASON` there. "
+    "Stop the service on the host, then run `evermatter collections export --plan-id ID --why REASON` there. "
     "Preview the export remotely without apply."
 )
 
@@ -142,7 +148,7 @@ _EXPLICIT_RETRY_TTL_SECONDS = 24 * 60 * 60.0
 _IDEMPOTENCY_WAIT_SECONDS = 5.0
 _IDEMPOTENCY_POLL_INTERVAL_SECONDS = 0.025
 _IDEMPOTENCY_SQLITE_TIMEOUT_SECONDS = 10.0
-_COMMITTED_FAILURE_CODE = "BATCH_CLEANUP_INCOMPLETE"
+_FOREGROUND_CLAIM_READ_SECONDS = 0.05
 _COMMITTED_FAILURE_MESSAGE = "The batch workspace cleanup is incomplete."
 _COMMITTED_FAILURE_REMEDIATION = (
     "Do not retry the write; committed destinations are preserved. Reconcile retained "
@@ -209,6 +215,8 @@ _ACTIVE_MUTATION_TRACE: ContextVar[tuple[str, str, str] | None] = ContextVar(
 _ACTIVE_MUTATION_COMMITTED: ContextVar[bool] = ContextVar(
     "exomem_active_mutation_committed", default=False
 )
+_ACTIVE_REQUESTED_COMMIT: ContextVar[bool] = ContextVar("exomem_active_requested_commit", default=False)
+_ACTIVE_MUTATION_STEP: ContextVar[bool] = ContextVar("exomem_active_mutation_step", default=False)
 _ACTIVE_MUTATION_PROTOCOL: ContextVar[tuple[str | None, str | None, str | None, bool] | None] = ContextVar(
     "exomem_active_mutation_protocol", default=None
 )
@@ -363,6 +371,12 @@ def defer_until_terminal_persisted(work: Callable[[], list[object]]) -> bool:
     return True
 
 
+def terminal_follows() -> bool:
+    """Whether this context runs a mutation whose terminal can carry deferred work and report it
+    (``defer_until_terminal_persisted`` would accept work)."""
+    return _ACTIVE_POST_TERMINAL_FANOUT.get() is not None
+
+
 def _drain_post_terminal_fanout(queue: list[Any]) -> tuple[list[Any], bool]:
     """Run every deferred item once, in order, swallowing failures.
 
@@ -387,6 +401,130 @@ def _drain_post_terminal_fanout(queue: list[Any]) -> tuple[list[Any], bool]:
                 exc_info=True,
             )
     return reports, failed
+
+
+@dataclass(slots=True)
+class ReleasedFanout:
+    """What the receipted derived fan-out of one `fanout_after_release` scope reported."""
+
+    reports: list[Any] = field(default_factory=list)
+    completed: list[bool] = field(default_factory=list)
+    drain_failed: bool = False
+
+    @property
+    def derived_sync(self) -> str:
+        """`completed` only when a fan-out ran and finished every component; otherwise `pending`.
+
+        A failed fan-out keeps its durable full-refresh receipt, which the next drain replays, so the
+        reader is told the derived state is still catching up. No fan-out observed is not a completion.
+        """
+        if self.drain_failed or not self.completed or not all(self.completed):
+            return "pending"
+        derived_sync, _unfinished, _diagnostics = _derived_sync_of(self.reports, drain_failed=False)
+        return "completed" if derived_sync == "completed" else "pending"
+
+
+_ACTIVE_RELEASED_FANOUT: ContextVar[ReleasedFanout | None] = ContextVar(
+    "exomem_active_released_fanout", default=None
+)
+
+
+def note_released_fanout(reports: list[Any], *, completed: bool) -> None:
+    """Record one receipted fan-out's outcome for the enclosing `fanout_after_release` scope, if any.
+
+    The scope cannot read it from its own queue alone: a governed command inside it binds and drains
+    the command's own queue, after that command's boundary is released.
+    """
+    released = _ACTIVE_RELEASED_FANOUT.get()
+    if released is not None:
+        released.reports.extend(reports)
+        released.completed.append(completed)
+
+
+@contextmanager
+def fanout_per_commit() -> Iterator[None]:
+    """Run the derived fan-out its body defers when the body ends, and keep its outcome for the mutation.
+
+    For one request that commits several times in turn, as a multi-step curation call does. The
+    corpus and freshness registries learn of a write only from its fan-out, so each commit's fan-out
+    must land before the next commit reads them. The mutation's terminal still reports what these
+    fan-outs reported: their reports reach the enclosing queue, and a failed drain still reads as one.
+    Outside a mutation the leaves run their fan-out inline, so the body runs unchanged.
+    """
+    outer = _ACTIVE_POST_TERMINAL_FANOUT.get()
+    if outer is None:
+        yield
+        return
+    queue: list[Any] = []
+    token = _ACTIVE_POST_TERMINAL_FANOUT.set(queue)
+    try:
+        yield
+    finally:
+        _ACTIVE_POST_TERMINAL_FANOUT.reset(token)
+        if queue:
+            reports, failed = _drain_post_terminal_fanout(queue)
+
+            def drained() -> list[Any]:
+                if failed:
+                    # The drain already logged the failure; the mutation's own drain reports it as pending.
+                    raise RuntimeError("a derived fan-out drained before the terminal failed")
+                return reports
+
+            outer.append(drained)
+
+
+@contextmanager
+def fanout_after_release(vault_root: os.PathLike[str] | str) -> Iterator[ReleasedFanout]:
+    """Run the derived fan-out its body defers once the body has released the vault mutation boundary.
+
+    The body takes and releases the boundary itself. Work it hands to `defer_until_terminal_persisted`
+    runs on exit, still before the caller answers, so the hold covers only planning and install. Opened
+    inside a held boundary, the scope still runs the fan-out, but in that hold. The scope starts the graph
+    rebuild that the fan-out registered, as a direct guard does on release.
+    """
+    queue: list[Any] = []
+    released = ReleasedFanout()
+    queue_token = _ACTIVE_POST_TERMINAL_FANOUT.set(queue)
+    released_token = _ACTIVE_RELEASED_FANOUT.set(released)
+    try:
+        yield released
+    finally:
+        _ACTIVE_POST_TERMINAL_FANOUT.reset(queue_token)
+        try:
+            if queue:
+                _reports, released.drain_failed = _drain_post_terminal_fanout(queue)
+                # The fan-out registered its graph work under this same manager's state root.
+                _start_registered_graph_after_release(Path(vault_root), active_manager().config.state_dir)
+        finally:
+            _ACTIVE_RELEASED_FANOUT.reset(released_token)
+
+
+def _start_registered_graph_after_release(root: Path, state_dir: Path) -> None:
+    """Start the graph rebuild a direct writer registered, and take its outcome only if it has one."""
+    from . import graph_sync
+
+    try:
+        graph_sync.start_registered(root, state_root=state_dir)
+        # The second unbounded join (#576), and the one that produced
+        # the worst case measured in production: a 300 s single-unit
+        # `observe_memory` append, against 14.3 s for the `remember`
+        # immediately before it. This guard is held while serving a
+        # request exactly like `after_operation_guard` is, so it takes
+        # the same seam. There is no terminal envelope here to carry
+        # `pending`, so the honest report is the log line below -- the
+        # leaf's own bounded index/readiness paths already tell its
+        # caller the derived graph is not current.
+        if not graph_sync.join_registered_if_settled(root, state_root=state_dir):
+            logger.info("direct mutation left its graph rebuild running")
+    except graph_sync.GraphRebuildRegistrationError:
+        # Direct leaf APIs have no terminal-envelope seam for a graph
+        # failure. Canonical bytes and the exact durable failure handle
+        # remain authoritative; their bounded index/readiness paths
+        # expose the recovery requirement.
+        logger.warning(
+            "direct mutation graph join failed after canonical release",
+            exc_info=True,
+        )
 
 
 #: Housekeeping a leaf moved out of its own critical section, to be run once
@@ -467,13 +605,34 @@ def _with_post_terminal_fanout_acknowledgement(
     performed. Only media's real fan-out ever returns a non-empty report list
     (review: merge fallout -- heat's registrant made this run unconditionally
     on every write once it started sharing the queue)."""
-    if not isinstance(result, Mapping) or result.get("state") != "committed":
-        return result
-    if not reports and not drain_failed:
-        return result
-
     from . import index_sync
 
+    if not isinstance(result, Mapping) or result.get("state") != "committed":
+        return result
+    # A governed transition that settles after its request's derivation adds its warning to the leaf.
+    warnings = [item for item in reports if isinstance(item, LeafWarning)]
+    reports = [item for item in reports if not isinstance(item, LeafWarning)]
+    if not reports and not drain_failed:
+        return with_leaf_index_observed(result, (), warnings)
+
+    derived_sync, unfinished, diagnostics = _derived_sync_of(reports, drain_failed=drain_failed)
+    observations = [report for report in reports if isinstance(report, index_sync.IndexSyncReport)]
+    return with_fast_acknowledgement(
+        with_leaf_index_observed(result, observations, warnings),
+        derived_sync=derived_sync,
+        derived_sync_components=unfinished,
+        component_diagnostics=diagnostics,
+        advisory_sync="not_required",
+    )
+
+
+def _derived_sync_of(
+    reports: list[Any], *, drain_failed: bool
+) -> tuple[str, tuple[str, ...], list[dict[str, str | None]]]:
+    """Classify drained fan-out reports: the outcome, its unfinished components and their diagnostics."""
+    from . import index_sync
+
+    severity = index_sync.DERIVED_STATE_SEVERITY
     component_outcomes: dict[str, tuple[str, str | None]] = {}
     diagnostics: list[dict[str, str | None]] = []
     for report in reports:
@@ -490,21 +649,9 @@ def _with_post_terminal_fanout_acknowledgement(
             )
             if component.component not in _DERIVED_COMPONENT_NAMES:
                 continue
-            if component.outcome in {"failed", "degraded"}:
-                outcome = "failed"
-            elif component.outcome in {"registered", "deferred"}:
-                outcome = "pending"
-            elif component.outcome == "accepted" and component.code not in {
-                "embeddings_disabled",
-                "no_eligible_paths",
-            }:
-                outcome = "pending"
-            else:
-                outcome = "completed"
+            outcome = index_sync.derived_state(component)
             previous = component_outcomes.get(component.component)
-            if previous is None or {"completed": 0, "pending": 1, "failed": 2}[
-                outcome
-            ] > {"completed": 0, "pending": 1, "failed": 2}[previous[0]]:
+            if previous is None or severity[outcome] > severity[previous[0]]:
                 component_outcomes[component.component] = (outcome, component.code)
 
     states = {outcome for outcome, _code in component_outcomes.values()}
@@ -520,13 +667,7 @@ def _with_post_terminal_fanout_acknowledgement(
         for component, (outcome, _code) in component_outcomes.items()
         if outcome != "completed"
     )
-    return with_fast_acknowledgement(
-        result,
-        derived_sync=derived_sync,
-        derived_sync_components=unfinished,
-        component_diagnostics=diagnostics,
-        advisory_sync="not_required",
-    )
+    return derived_sync, unfinished, diagnostics
 
 
 def _fast_ack_enabled(command: str | None = None, action: str | None = None) -> bool:
@@ -1427,6 +1568,27 @@ def _durable_graph_outcome(vault_root: Path) -> Any:
         state, acknowledged = graph_sync.acknowledgement_state(vault_root, require_available=True)
         if deferred_index.list_graph_paths(vault_root, limit=1):
             return graph_sync.committed_graph_queued(committed)
+        if deferred_index.held_graph_proofs(
+            vault_root, digest=committed.checkpoint_sha256, paths=(rel for rel, _ in committed.paths),
+        ):
+            return {
+                **graph_sync.committed_graph_unavailable(committed),
+                "graph_sync_code": "GRAPH_SYNC_PAGE_HELD",
+                "graph_sync_remediation": (
+                    "The write is durable. A page in this write is held for graph repair. "
+                    "Its graph relations will update after the page can be read and repaired."
+                ),
+            }
+        try:
+            full_rebuild = deferred_index.graph_full_rebuild_details(
+                vault_root, deadline=time.monotonic() + 0.05,
+            )
+        except deferred_index.GraphFullRebuildStateUnavailable:
+            return graph_sync.committed_graph_unavailable(committed)
+        if full_rebuild is not None:
+            if full_rebuild.fatal_family is not None:
+                return graph_sync.committed_graph_unavailable(committed)
+            return graph_sync.committed_graph_queued(committed)
         if acknowledged is not None and acknowledged.covers(committed):
             if state == "unavailable":
                 return graph_sync.committed_graph_unavailable(committed)
@@ -1472,6 +1634,8 @@ def mark_active_mutation_committed() -> None:
     """Mark that the current canonical writer crossed its durable commit boundary."""
     if _ACTIVE_MUTATION_TRACE.get() is not None:
         _ACTIVE_MUTATION_COMMITTED.set(True)
+        if not _ACTIVE_MUTATION_STEP.get():
+            _ACTIVE_REQUESTED_COMMIT.set(True)
 
 
 @contextmanager
@@ -1918,8 +2082,12 @@ class _CachedCommittedFailure(ValueError):
 
     committed = True
 
-    def __init__(self, payload: Any):
+    def __init__(
+        self, payload: Any, *, requested_commit: bool = False, attempt: _ExecutionAttempt | None = None,
+    ):
         self._payload = _validate_committed_failure_payload(payload)
+        self.requested_commit = requested_commit
+        self.attempt = attempt
         self.code = _COMMITTED_FAILURE_CODE
         ValueError.__init__(self, self.__str__())
 
@@ -1931,6 +2099,16 @@ class _CachedCommittedFailure(ValueError):
 
     def _payload_json(self) -> str:
         return _serialize_committed_failure_payload(self._payload).decode("utf-8")
+
+
+class _ReceiptOnlyCleanupFailure(OpError):
+    """A verified requested commit whose original cleanup details were lost."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            _COMMITTED_FAILURE_CODE, _COMMITTED_FAILURE_MESSAGE, _COMMITTED_FAILURE_REMEDIATION,
+            details={"outcome": {"committed": True}},
+        )
 
 
 def _default_state_dir() -> Path:
@@ -2489,6 +2667,10 @@ class _SingleHostRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(request, response, code, message, headers, new_url)
 
 
+# A slow coordinator cannot accumulate workers for optional busy-save decisions.
+_PASSIVE_COORDINATOR_READ = threading.BoundedSemaphore(1)
+
+
 class LeaseCoordinatorClient:
     """Small stdlib HTTP client for the provider-neutral lease contract."""
 
@@ -2792,7 +2974,14 @@ class LeaseCoordinatorClient:
             open_request = urllib.request.build_opener(
                 urllib.request.ProxyHandler({}), _SingleHostRedirectHandler()
             ).open
-        return open_request(request, timeout=self.config.timeout_seconds)
+        return open_request(request, timeout=self._request_timeout())
+
+    def _request_timeout(self) -> float:
+        checkpoint = request_budget.store_read_checkpoint()
+        if checkpoint is not None:
+            checkpoint()
+            return min(self.config.timeout_seconds, checkpoint.remaining())
+        return self.config.timeout_seconds
 
     def _get_kept_alive(self, request: urllib.request.Request) -> Any:
         """The JSON of a GET to the loopback coordinator, over this thread's one open connection.
@@ -2815,15 +3004,20 @@ class LeaseCoordinatorClient:
 
     def _exchange(self, request: urllib.request.Request) -> tuple[http.client.HTTPResponse, bytes]:
         connection = getattr(self._kept, "connection", None)
+        timeout = self._request_timeout()
         if connection is None:
             origin = urllib.parse.urlsplit(self.config.url or "")
             connect = http.client.HTTPSConnection if origin.scheme == "https" else http.client.HTTPConnection
             connection = self._kept.connection = connect(
-                origin.hostname, origin.port, timeout=self.config.timeout_seconds)
+                origin.hostname, origin.port, timeout=timeout)
         try:
+            if timeout != connection.timeout:
+                connection.timeout = timeout
+                if connection.sock is not None:
+                    connection.sock.settimeout(timeout)
             connection.request("GET", request.selector, headers=dict(request.header_items()))
             response = connection.getresponse()
-            data = response.read()
+            data = self._read_response(response)
         except BaseException as error:
             self._drop_kept_connection()
             # A protocol error is no OSError, which the caller maps; a reset is one, and stays one to retry.
@@ -2850,6 +3044,42 @@ class LeaseCoordinatorClient:
             headers["Authorization"] = f"Bearer {self.config.token}"
         return urllib.request.Request(url, data=data, headers=headers, method=method)
 
+    @staticmethod
+    def _read_response(response) -> bytes:
+        checkpoint = request_budget.store_read_checkpoint()
+        if checkpoint is None:
+            return response.read()
+        data = bytearray()
+        while True:
+            checkpoint()
+            chunk = response.read1(64 * 1024)
+            if not chunk:
+                if missing := getattr(response, "length", None):
+                    raise http.client.IncompleteRead(bytes(data), missing)
+                return bytes(data)
+            data.extend(chunk)
+
+    def _read_json(self, request: urllib.request.Request):
+        if request.get_method() == "GET" and self.config.topology == "single-host":
+            return self._get_kept_alive(request)
+        with self._open_request(request) as response:
+            return json.loads(self._read_response(response).decode("utf-8"))
+
+    def _read_passive_json(self, request: urllib.request.Request, check: request_budget.ReadCheckpoint):
+        check()
+        deadline = min(check.budget.deadline, time.monotonic() + self.config.timeout_seconds)
+
+        def read():
+            with request_budget.checking(check):
+                return self._read_json(request)
+
+        # A socket timeout restarts as bytes arrive. The caller stops waiting at the absolute
+        # deadline, and the in-flight GET keeps the sole slot until it finishes or notices it.
+        return request_budget.bounded_blocking_call(
+            read, remaining=lambda: deadline - time.monotonic(),
+            slots=_PASSIVE_COORDINATOR_READ, wait_for_slot=check.wait_for_store_read_slot,
+        )
+
     def _request_json(
         self,
         method: str,
@@ -2860,11 +3090,10 @@ class LeaseCoordinatorClient:
     ) -> dict[str, Any]:
         request = self._json_request(method, route, body)
         try:
-            if method == "GET" and self.config.topology == "single-host":
-                payload = self._get_kept_alive(request)
+            if method == "GET" and (check := request_budget.store_read_checkpoint()) is not None:
+                payload = self._read_passive_json(request, check)
             else:
-                with self._open_request(request) as response:
-                    payload = json.loads(response.read().decode("utf-8"))
+                payload = self._read_json(request)
             if not isinstance(payload, dict):
                 raise ValueError("response is not an object")
             return payload
@@ -3436,6 +3665,33 @@ class IdempotencyStore:
             return None
         return terminal if isinstance(terminal, Mapping) else None
 
+    def has_identity(self, key: str) -> bool:
+        """Choose an existing replay namespace without reserving or decoding it."""
+        with self._connect() as conn:
+            return conn.execute("SELECT 1 FROM mutations WHERE key = ?", (key,)).fetchone() is not None
+
+    def has_retained_claim(self, origin: ReplayOrigin) -> bool:
+        """Inspect an original mutation without taking over its execution or reconciling it."""
+        now = self.clock()
+        threshold = now - origin.expires_after
+        deadline = time.monotonic() + _FOREGROUND_CLAIM_READ_SECONDS
+        with self._connect(timeout=_FOREGROUND_CLAIM_READ_SECONDS, read_only=True) as conn:
+            conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
+            row = conn.execute(
+                "SELECT digest, state, CASE WHEN state IN ('completed', 'committed_failure') "
+                "AND updated_at <= ? THEN result END, updated_at "
+                "FROM mutations WHERE key = ?", (threshold, origin.key),
+            ).fetchone()
+        if time.monotonic() >= deadline:
+            raise TimeoutError("the original mutation claim could not be checked in time")
+        if row is None:
+            return False
+        if row[0] != origin.digest:
+            return True  # only the original mutation route may refuse a conflicting key
+        if type(row[3]) in {int, float} and math.isfinite(row[3]) and row[3] > threshold:
+            return True
+        return not self._expired_row(row, now, origin.expires_after)
+
     def _validate_existing_runtime_paths(self) -> None:
         """Reject attacker-controlled SQLite/pickle paths before opening them."""
         if os.name == "nt":
@@ -3509,7 +3765,9 @@ class IdempotencyStore:
                 except FileNotFoundError:
                     continue
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(
+        self, *, timeout: float = _IDEMPOTENCY_SQLITE_TIMEOUT_SECONDS, read_only: bool = False,
+    ) -> sqlite3.Connection:
         if self._runtime_state_error is not None:
             raise self._runtime_state_error
         if os.name == "nt":
@@ -3520,9 +3778,10 @@ class IdempotencyStore:
             self.path.with_name(f"{self.path.name}-shm"),
         )
         existed = {item for item in private_paths if item.exists()}
-        conn = sqlite3.connect(
-            self.path, timeout=_IDEMPOTENCY_SQLITE_TIMEOUT_SECONDS, factory=_ClosingConnection
-        )
+        if read_only:
+            return sqlite3.connect(f"{self.path.absolute().as_uri()}?mode=ro", uri=True, timeout=timeout,
+                                   factory=_ClosingConnection)
+        conn = sqlite3.connect(self.path, timeout=timeout, factory=_ClosingConnection)
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             if os.name == "nt":
@@ -3603,6 +3862,7 @@ class IdempotencyStore:
         on_replay=None,  # noqa: ANN001
         operation_guard=None,  # noqa: ANN001
         commit_observed=None,  # noqa: ANN001
+        requested_commit_observed: Callable[[], bool] | None = None,
         after_canonical_persisted=None,  # noqa: ANN001
         after_operation_guard=None,  # noqa: ANN001
         after_terminal_acknowledgement=None,  # noqa: ANN001
@@ -3611,6 +3871,8 @@ class IdempotencyStore:
         commit_evidence=None,  # noqa: ANN001
         legacy_graph_pending_proof=None,  # noqa: ANN001
         reconcile_abandoned: bool = False,
+        existing_only: Callable[[], bool] | None = None,
+        on_rollback: Callable[[Exception], None] | None = None,
     ) -> Any:
         from . import source_result_custody
 
@@ -3638,6 +3900,7 @@ class IdempotencyStore:
                     commit_evidence=commit_evidence,
                     legacy_graph_pending_proof=legacy_graph_pending_proof,
                     reconcile_abandoned=reconcile_abandoned,
+                    existing_only=existing_only,
                 )
             if disposition == "owner":
                 break
@@ -3649,6 +3912,7 @@ class IdempotencyStore:
                     commit_evidence=commit_evidence,
                     legacy_graph_pending_proof=legacy_graph_pending_proof,
                     reconcile_abandoned=reconcile_abandoned,
+                    existing_only=existing_only,
                 )
                 if waited is _RETRY_IDEMPOTENCY_CLAIM:
                     # The waiter already acquired the new attempt under the SQLite transaction.
@@ -3658,11 +3922,31 @@ class IdempotencyStore:
             if source_result is not None and disposition in {"completed", "canonical_resume"}:
                 stored = source_result.decode(stored)
             elif source_result is not None and disposition == "committed_failure":
-                stored = _CachedCommittedFailure(source_result.decode(stored.as_public_dict()))
+                stored = _CachedCommittedFailure(
+                    source_result.decode(stored.as_public_dict()),
+                    requested_commit=stored.requested_commit,
+                    attempt=stored.attempt,
+                )
             if disposition == "canonical_resume":
                 if resume_canonically_committed is None:
                     raise _mutation_outcome_unknown_error()
-                terminal_result = source_result_custody.carry_result(stored, resume_canonically_committed(stored))
+                receipt_only_failure = (
+                    isinstance(stored, _CanonicalResume)
+                    and getattr(stored.evidence, "canonical_disposition", None) == "committed_failure"
+                )
+                if requested_commit_observed is not None and receipt_only_failure:
+                    # The canonical writer's signed disposition can settle the
+                    # intake now. Its durable graph checkpoint has its own recovery.
+                    if stored.evidence.terminal_projection.get("committed") is True:
+                        raise _ReceiptOnlyCleanupFailure()
+                    terminal_result = _OUTCOME_UNKNOWN_TERMINAL
+                elif requested_commit_observed is not None and isinstance(stored, _CanonicalCommittedFailure):
+                    terminal_result = stored
+                else:
+                    terminal_result = source_result_custody.carry_result(stored, resume_canonically_committed(stored))
+                    if receipt_only_failure:
+                        # A graph failure cannot promote an earlier substep into success.
+                        terminal_result = _OUTCOME_UNKNOWN_TERMINAL
                 if terminal_result == _OUTCOME_UNKNOWN_TERMINAL:
                     # A v2 receipt can prove the canonical write happened,
                     # yet deliberately retains no cleanup target paths.  Do
@@ -3683,7 +3967,14 @@ class IdempotencyStore:
                         raise _PostCommitOutcomeUncertain() from storage_error
                     self._notify_waiters()
                     self._after_terminal_persisted()
-                    raise _CachedCommittedFailure(terminal_result.payload)
+                    # The persisted terminal must carry the proof. Resuming
+                    # follow-up work cannot confirm an older requested write.
+                    requested_commit = (
+                        isinstance(stored, _CanonicalCommittedFailure)
+                        and isinstance(stored.result, Mapping)
+                        and stored.result.get("committed") is True
+                    )
+                    raise _CachedCommittedFailure(terminal_result.payload, requested_commit=requested_commit)
                 try:
                     terminal_result = self._persist_completed_from_canonical(
                         key, digest, terminal_result
@@ -3695,7 +3986,9 @@ class IdempotencyStore:
                     raise _PostCommitOutcomeUncertain() from storage_error
                 self._notify_waiters()
                 self._after_terminal_persisted()
-                return terminal_result
+                # The leaf did not run in this call: the original call, or the one that died after
+                # its canonical commit, ran it. This call answers that call's retry, as a replay.
+                return self._replay("completed", terminal_result, on_replay)
             if disposition == "outcome_unknown":
                 raise _mutation_outcome_unknown_error()
             return self._replay(disposition, stored, on_replay)
@@ -3742,6 +4035,8 @@ class IdempotencyStore:
                         # The outer signed receipt disposition, rather than
                         # any portable terminal field, records this cut.
                         result = {"status": "committed", "mutated": True}
+                        if requested_commit_observed is not None and requested_commit_observed():
+                            result["committed"] = True
                     leaf_returned = True
                     if after_canonical_persisted is not None:
                         prepared = _call_after_canonical(
@@ -3855,6 +4150,8 @@ class IdempotencyStore:
                 and (commit_observed is None or not commit_observed())
             ):
                 self._delete_executing(key, digest, attempt)
+                if commit_observed is not None and on_rollback is not None:
+                    on_rollback(error)
             elif not leaf_started and not attempt.reconciling:
                 self._delete_executing(key, digest, attempt)
             elif not canonical_persisted:
@@ -3875,6 +4172,7 @@ class IdempotencyStore:
         commit_evidence=None,
         legacy_graph_pending_proof=None,
         reconcile_abandoned: bool = False,
+        existing_only: Callable[[], bool] | None = None,
     ) -> tuple[str, Any]:
         now = self.clock()
         with self._connect() as conn:
@@ -3911,6 +4209,8 @@ class IdempotencyStore:
                         return disposition
                     if row[4] and _probe_owner_liveness(self.state_dir, row[4]):
                         return disposition
+            if existing_only is not None and existing_only():
+                return "outcome_unknown", None
             self._ensure_private_runtime_state()
             attempt = _new_attempt()
             attempt.reconciling = row is not None
@@ -4228,9 +4528,7 @@ class IdempotencyStore:
                 completed = pickle.loads(row[2])  # noqa: S301 - trusted runtime state
             except Exception:  # noqa: BLE001 - probe the alternate fail-closed encoding
                 try:
-                    failure = _CachedCommittedFailure(
-                        _deserialize_committed_failure_payload(row[2])
-                    )
+                    failure = self._cached_committed_failure(row)
                 except Exception:  # noqa: BLE001 - corrupt state blocks mutation
                     raise self._reconciliation_error("cached completed mutation state") from None
                 return "committed_failure", failure
@@ -4239,7 +4537,7 @@ class IdempotencyStore:
             return "completed", completed
         if state == "committed_failure":
             try:
-                failure = _CachedCommittedFailure(_deserialize_committed_failure_payload(row[2]))
+                failure = self._cached_committed_failure(row)
             except Exception:  # noqa: BLE001 - corrupt state blocks mutation
                 raise self._reconciliation_error("cached committed mutation state") from None
             return "committed_failure", failure
@@ -4272,6 +4570,32 @@ class IdempotencyStore:
             return "outcome_unknown", None
         raise self._reconciliation_error("cached mutation state")
 
+    @staticmethod
+    def _cached_committed_failure(row: tuple[Any, ...]) -> _CachedCommittedFailure:
+        payload = _deserialize_committed_failure_payload(row[2])
+        attempt = _ExecutionAttempt(
+            attempt_id=row[5] if isinstance(row[5], str) else "",
+            commit_token=row[6] if isinstance(row[6], str) else "",
+            commit_secret=row[7] if isinstance(row[7], bytes) else b"",
+            handle=None,
+        )
+        return _CachedCommittedFailure(payload, attempt=attempt)
+
+    def requested_cleanup_commit_proved(
+        self, failure: _CachedCommittedFailure, digest: str, commit_evidence: Any,
+    ) -> bool:
+        if failure.requested_commit:
+            return True
+        if failure.attempt is None:
+            return False
+        # Read the exact private receipt after the idempotency transaction ends.
+        try:
+            evidence = self._read_exact_evidence(commit_evidence, digest, failure.attempt)
+            return (getattr(evidence, "canonical_disposition", None) == "committed_failure"
+                    and evidence.terminal_projection.get("committed") is True)
+        except Exception:  # noqa: BLE001 - older receipts can lack proof of the requested write
+            return False
+
     def _wait_for_terminal(
         self,
         key: str,
@@ -4281,6 +4605,7 @@ class IdempotencyStore:
         commit_evidence=None,  # noqa: ANN001
         legacy_graph_pending_proof=None,  # noqa: ANN001
         reconcile_abandoned: bool = False,
+        existing_only: Callable[[], bool] | None = None,
     ) -> Any:
         _log_mutation_event("pending", receipt=_receipt_tag(key))
         deadline = self.monotonic() + self.wait_seconds
@@ -4294,6 +4619,7 @@ class IdempotencyStore:
                 commit_evidence=commit_evidence,
                 legacy_graph_pending_proof=legacy_graph_pending_proof,
                 reconcile_abandoned=reconcile_abandoned,
+                existing_only=existing_only,
             )
             if disposition == "owner":
                 return _RETRY_IDEMPOTENCY_CLAIM
@@ -4673,6 +4999,7 @@ def _effective_idempotency_key(
     idempotency_key: str | None,
     principal_scope: str | None,
     implicit_idempotency_scope: str | None = None,
+    intake_replay: bool = False,
 ) -> tuple[str | None, float | None, Any]:
     from .governance.principal import effective_principal
 
@@ -4687,11 +5014,15 @@ def _effective_idempotency_key(
         ).encode()).hexdigest()
         namespace = f"{namespace}\0client:v1:{client}"
     if idempotency_key:
+        # The retired drainer used this exact wire shape in the public explicit namespace.
+        if not intake_replay and re.fullmatch(r"intake:[0-9a-f]{32}(?::[1-9][0-9]*)?", idempotency_key):
+            raise OpError("INVALID_IDEMPOTENCY_KEY", "this idempotency key belongs to the queued-save service",
+                          "Use your original client key or check the queued save by its receipt reference.")
         explicit_namespace = (
             f"{namespace}\0principal:{principal_scope}" if principal_scope else namespace
         )
         return (
-            _namespaced_idempotency_key("explicit", explicit_namespace, idempotency_key),
+            _namespaced_idempotency_key("intake" if intake_replay else "explicit", explicit_namespace, idempotency_key),
             _EXPLICIT_RETRY_TTL_SECONDS,
             None,
         )
@@ -4717,6 +5048,109 @@ def _effective_idempotency_key(
 
         return key, _IMPLICIT_RETRY_TTL_SECONDS, log_replay
     return None, None, None
+
+
+@dataclass(frozen=True)
+class _ReplayRoute:
+    """How `LeaseManager.invoke` keys one call; `replay_origin` derives the same identity from it.
+
+    `kwargs` are the canonical arguments that the command digest covers, without the
+    presentation detail. The flags name the closed protocol operations that own their
+    terminals instead of the generic idempotency replay.
+    """
+
+    kwargs: dict[str, Any]
+    response_detail: ResponseDetail
+    authorization_issuance: bool
+    session_open_admission: bool
+    capture_attempt_control: bool
+    capture_attempt_operation: bool
+    bypass_generic_replay: bool
+
+
+def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
+    kwargs = _canonicalize_command_kwargs(kwargs)
+    configured_response_detail = getattr(command, "response_detail", None)
+    response_detail_default: ResponseDetail = (
+        configured_response_detail
+        # nosemgrep: ep-word-membership -- the closed response_detail values; moved from LeaseManager.invoke.
+        if configured_response_detail in {"compact", "full", "legacy"}
+        else "compact"
+    )
+    kwargs, response_detail = split_response_detail(kwargs, default=response_detail_default)
+    authorization_issuance = (
+        command.name == "govern_memory"
+        and kwargs.get("operation") == "session"
+        # nosemgrep: ep-word-membership -- closed session protocol actions; moved from LeaseManager.invoke.
+        and kwargs.get("session_action") in {"open", "rotate"}
+    ) or (
+        # Both closed transfer operations issue bearer capabilities, not
+        # durable mutations whose result may be replayed to another session.
+        command.name == "transfer_artifact"
+        # nosemgrep: ep-word-membership -- closed transfer operations; moved from LeaseManager.invoke.
+        and kwargs.get("operation", "upload") in {"upload", "download"}
+    )
+    session_open_admission = (
+        command.name == "govern_memory"
+        and kwargs.get("operation") == "session"
+        and kwargs.get("session_action") == "open"
+    )
+    # Closed protocol operations own their terminals; reservation and settlement must stay fresh.
+    # nosemgrep: ep-word-membership -- the capture protocol's command names; moved from LeaseManager.invoke.
+    capture_attempt_control = command.name in {"reserve_source_capture", "settle_source_capture"}
+    capture_attempt_operation = capture_attempt_control or (
+        command.name == "capture_source" and kwargs.get("capture_reservation") is not None
+    )
+    return _ReplayRoute(
+        kwargs=kwargs,
+        response_detail=response_detail,
+        authorization_issuance=authorization_issuance,
+        session_open_admission=session_open_admission,
+        capture_attempt_control=capture_attempt_control,
+        capture_attempt_operation=capture_attempt_operation,
+        # Erasure binds each operation_id to one target and reports fresh progress on every retry.
+        bypass_generic_replay=(authorization_issuance or capture_attempt_operation
+                               or command.name == "erase_captured_source"),
+    )
+
+
+@dataclass(frozen=True)
+class ReplayOrigin:
+    intake_key: str
+    key: str
+    digest: str
+    expires_after: float
+
+
+def replay_origin(
+    command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
+) -> ReplayOrigin | None:
+    """The dispatcher's replay identity for one call, bound to its payload, and its retention in seconds.
+
+    `kwargs` are the call's keyword arguments, `invoke_command`'s own included. The identity
+    joins the key that `LeaseManager.invoke` derives (the same canonical arguments, bypass
+    cases, digest and namespace) with the command digest, so a key reused for another
+    payload is another identity. `None` when the dispatcher would not replay the call: it
+    carries no key, or it is a closed operation that owns its terminals.
+    """
+    control = invoke_control_arguments()
+    route = _replay_route(command, {name: value for name, value in kwargs.items() if name not in control})
+    if route.bypass_generic_replay:
+        return None
+    manager = get_manager()
+    digest = _command_digest(command, route.kwargs)
+    key, expires_after, _on_replay = _effective_idempotency_key(
+        manager,
+        command=command,
+        mutation_subject=manager._mutation_subject(injected),
+        digest=digest,
+        idempotency_key=kwargs.get("idempotency_key"),
+        principal_scope=kwargs.get("idempotency_principal_scope"),
+        implicit_idempotency_scope=kwargs.get("implicit_idempotency_scope"),
+    )
+    if key is None or expires_after is None:
+        return None
+    return ReplayOrigin(hashlib.sha256(f"{key}\0{digest}".encode()).hexdigest(), key, digest, float(expires_after))
 
 
 def _is_receipt_vault_root(root: Path) -> bool:
@@ -4779,6 +5213,37 @@ def caller_holds_no_request_worker() -> Iterator[None]:
         _CALLER_HOLDS_NO_REQUEST_WORKER.reset(token)
 
 
+#: Whether the commands this thread runs are background work (`as_background_work`).
+_BACKGROUND_WORK: ContextVar[bool] = ContextVar("exomem_background_work", default=False)
+
+
+@contextmanager
+def as_background_work() -> Iterator[None]:
+    """Mark the commands run inside as background work: their wait for the boundary is no interactive writer's.
+
+    A write counts among the boundary's interactive waiters (`waiter_count`) so that a hold steps aside for it
+    between units. A long import that nobody waits for, the import filer's, must not count: its waiting would
+    make an agent's own call, or the owner's write, end early to let it in. Its hold is named `background`.
+    """
+    token = _BACKGROUND_WORK.set(True)
+    try:
+        yield
+    finally:
+        _BACKGROUND_WORK.reset(token)
+
+
+def in_background_work() -> bool:
+    """Whether the commands this thread runs are background work (`as_background_work`)."""
+    return _BACKGROUND_WORK.get()
+
+
+def _dispatch_holder_kind() -> str:
+    """How a command's wide boundary hold names its holder to a blocked writer: background work, a job's run or a command."""
+    from . import maintenance_jobs
+
+    return "background" if _BACKGROUND_WORK.get() else maintenance_jobs.holder_kind()
+
+
 # A waiting write parks one of the process's sync workers (anyio's limiter,
 # shared with search and activation). Only half may be parked, so a long
 # holder cannot turn every worker into a sleeping write and starve reads.
@@ -4824,6 +5289,12 @@ def _capture_wait_seconds(guard_seconds: float = 0.0) -> float:
     if not math.isfinite(wait):
         wait = _CAPTURE_WAIT_SECONDS
     wait = min(max(0.0, wait), _CAPTURE_WAIT_CEILING_SECONDS)
+    from . import write_intake
+
+    intake_deadline = write_intake.busy_wait_cap()
+    if intake_deadline is not None:
+        # An intake-eligible save is queued durably when this wait runs out, so it waits briefly.
+        wait = min(wait, max(0.0, intake_deadline - time.monotonic()))
     budget = request_budget.current()
     if budget is not None:
         wait = min(
@@ -4834,6 +5305,8 @@ def _capture_wait_seconds(guard_seconds: float = 0.0) -> float:
 
 
 _WARMUP_POLL_SECONDS = 0.25
+#: How often a queued save's replay that waits for its turn checks whether its drainer stopped.
+_REPLAY_STOP_POLL_SECONDS = 0.25
 
 
 def _wait_out_write_warmup(
@@ -4872,10 +5345,12 @@ def _wait_out_write_warmup(
     if counted and not _take_capture_waiter_slot():
         return warming, "capture_waiters_full", 0.0
     started = time.monotonic()
+    from . import write_intake
+
     try:
         while warming is not None:
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining <= 0 or write_intake.replay_stopping():
                 break
             # Polled, not one long wait: a warm that finishes without marking
             # this component also ends the gate (should_defer turns false).
@@ -4963,13 +5438,20 @@ class _FairCaptureQueue:
         return ticket
 
     def wait_turn(self, ticket: object, deadline: float) -> bool:
+        from . import write_intake
+
+        # A queued save's replay also stops waiting when its drainer stops, checked once per poll.
+        replay_stop = write_intake.replay_stop_event()
         with self._condition:
-            while self._line[0] is not ticket:
+            while True:
+                if write_intake.replay_stopping():
+                    return False
+                if self._line[0] is ticket:
+                    return True
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return False
-                self._condition.wait(remaining)
-            return True
+                self._condition.wait(remaining if replay_stop is None else min(remaining, _REPLAY_STOP_POLL_SECONDS))
 
     def leave(self, ticket: object) -> None:
         with self._condition:
@@ -5133,6 +5615,7 @@ class LeaseManager:
         self._file_store_marker = None
         self._store_bound = False
         self._store_borrowers: dict[int, int] = {}
+        self._store_release_pins = 0
         self._store_handoff = False
         # A coalesced replica publication holds the handoff; arrivals wait for it instead.
         self._store_publishing = False
@@ -5286,12 +5769,14 @@ class LeaseManager:
         except Exception:  # noqa: BLE001 - unknown routing or an unreadable store keeps the process fenced
             return None
 
-    def _store_refused(self) -> bool:
+    def _store_refused(self, *, wait_for_publication=True) -> bool:
         """With the lock held: wait out a coalesced publication, then refuse closure or handoff.
 
         A thread holding a mutation boundary or a store checkout passes a publication
         (which needs both free), so the publication defers itself and never deadlocks.
         """
+        if self._store_publishing and not wait_for_publication:
+            return True
         thread = threading.get_ident()
         exempt = self._store_publishing and (
             thread in self._store_borrowers
@@ -5503,6 +5988,14 @@ class LeaseManager:
         for the boundary commits when it releases (`VaultMutationCoordinator.waiter_count`).
         """
         return self._mutation_coordinator_for(vault_root).waiter_count()
+
+    def hold_room(self, vault_root: os.PathLike[str] | str) -> float | None:
+        """Seconds before this thread's hold of the vault's boundary turns overdue; None when it holds none.
+
+        For a long mutation that must end its call before a waiting writer is refused for the length of the
+        hold (`VaultMutationCoordinator.hold_room`).
+        """
+        return self._mutation_coordinator_for(vault_root).hold_room()
 
     def yield_to_waiting_writes(
         self,
@@ -5719,7 +6212,17 @@ class LeaseManager:
 
         `reuse_operation_grant` lets a collection-store write keep the grant that its operation's
         outer guard holds. Every other guard acquires.
+
+        A save the write intake can queue refuses at its call's first write guard once the call's
+        deadline has passed, with nothing saved, and the intake queues it so its client hears back.
+        Any other write still commits late: a refusal could not queue it, and a write whose
+        preparation always outlives the budget would then never land. A later guard of the same call
+        belongs to a write already under way.
         """
+        from . import write_intake
+
+        if write_intake.queues_busy_refusal() and not request_budget.commit_may_start():
+            raise mutation_lock.preparation_spent_busy()
         with self._mutation_boundary(
             vault_root,
             request_id=request_id,
@@ -5732,6 +6235,7 @@ class LeaseManager:
             reuse_operation_grant=reuse_operation_grant,
             advance_generation=True,
         ) as mutation:
+            request_budget.note_commit_started()
             yield mutation
 
     @contextmanager
@@ -5764,7 +6268,7 @@ class LeaseManager:
             return
 
         def refused_before_the_body(error: OpError) -> bool:
-            return error.code == "MUTATION_BUSY" and error.details.get("committed") is False
+            return mutation_lock.waits_out(error)
 
         with ExitStack() as held:
 
@@ -5881,33 +6385,7 @@ class LeaseManager:
             isinstance(vault_root, os.PathLike)
             or (isinstance(vault_root, str) and Path(vault_root).is_absolute())
         ):
-            from . import graph_sync
-
-            root = Path(vault_root)
-            try:
-                graph_sync.start_registered(root, state_root=self.config.state_dir)
-                # The second unbounded join (#576), and the one that produced
-                # the worst case measured in production: a 300 s single-unit
-                # `observe_memory` append, against 14.3 s for the `remember`
-                # immediately before it. This guard is held while serving a
-                # request exactly like `after_operation_guard` is, so it takes
-                # the same seam. There is no terminal envelope here to carry
-                # `pending`, so the honest report is the log line below -- the
-                # leaf's own bounded index/readiness paths already tell its
-                # caller the derived graph is not current.
-                if not graph_sync.join_registered_if_settled(
-                    root, state_root=self.config.state_dir
-                ):
-                    logger.info("direct mutation left its graph rebuild running")
-            except graph_sync.GraphRebuildRegistrationError:
-                # Direct leaf APIs have no terminal-envelope seam for a graph
-                # failure. Canonical bytes and the exact durable failure handle
-                # remain authoritative; their bounded index/readiness paths
-                # expose the recovery requirement.
-                logger.warning(
-                    "direct mutation graph join failed after canonical release",
-                    exc_info=True,
-                )
+            _start_registered_graph_after_release(Path(vault_root), self.config.state_dir)
 
     @contextmanager
     def writer_authority_guard(
@@ -6060,42 +6538,18 @@ class LeaseManager:
         # the two bounds are comparable without converting between them, and
         # the earlier of the lease's own budget and the connector's.
         acknowledgement_deadline = acknowledgement_budget_deadline()
-        kwargs = _canonicalize_command_kwargs(kwargs)
-        configured_response_detail = getattr(command, "response_detail", None)
-        response_detail_default: ResponseDetail = (
-            configured_response_detail
-            if configured_response_detail in {"compact", "full", "legacy"}
-            else "compact"
-        )
-        kwargs, response_detail = split_response_detail(kwargs, default=response_detail_default)
+        route = _replay_route(command, kwargs)
+        kwargs, response_detail = route.kwargs, route.response_detail
         if public_idempotency_key is _PUBLIC_IDEMPOTENCY_KEY_UNSET:
             effective_public_idempotency_key = idempotency_key
         else:
             assert public_idempotency_key is None or isinstance(public_idempotency_key, str)
             effective_public_idempotency_key = public_idempotency_key
-        authorization_issuance = (
-            command.name == "govern_memory"
-            and kwargs.get("operation") == "session"
-            and kwargs.get("session_action") in {"open", "rotate"}
-        ) or (
-            # Both closed transfer operations issue bearer capabilities, not
-            # durable mutations whose result may be replayed to another session.
-            command.name == "transfer_artifact"
-            and kwargs.get("operation", "upload") in {"upload", "download"}
-        )
-        session_open_admission = (
-            command.name == "govern_memory"
-            and kwargs.get("operation") == "session"
-            and kwargs.get("session_action") == "open"
-        )
-        # Closed protocol operations own their terminals; reservation and settlement must stay fresh.
-        capture_attempt_control = command.name in {"reserve_source_capture", "settle_source_capture"}
-        capture_attempt_operation = capture_attempt_control or (
-            command.name == "capture_source" and kwargs.get("capture_reservation") is not None
-        )
-        # Erasure binds each operation_id to one target and reports fresh progress on every retry.
-        bypass_generic_replay = (authorization_issuance or capture_attempt_operation
-                                 or command.name == "erase_captured_source")
+        authorization_issuance = route.authorization_issuance
+        session_open_admission = route.session_open_admission
+        capture_attempt_control = route.capture_attempt_control
+        capture_attempt_operation = route.capture_attempt_operation
+        bypass_generic_replay = route.bypass_generic_replay
         capture_attempt_wire = None
         if capture_attempt_operation:
             from . import capture_attempts
@@ -6127,6 +6581,9 @@ class LeaseManager:
                 _ACTIVE_LEASE_MANAGER.reset(manager_token)
         mutation_subject = self._mutation_subject(injected)
         receipt_vault_root = self._receipt_vault_root(injected)
+        from . import write_intake
+
+        intake_replay = write_intake.internal_replay(receipt_vault_root, command.name, idempotency_key)
         digest = _command_digest(command, kwargs)
         if bypass_generic_replay:
             key, expires_after, on_replay = None, None, None
@@ -6139,7 +6596,15 @@ class LeaseManager:
                 idempotency_key=idempotency_key,
                 principal_scope=idempotency_principal_scope,
                 implicit_idempotency_scope=implicit_idempotency_scope,
+                intake_replay=intake_replay is not None,
             )
+            if key is not None and intake_replay is not None and intake_replay.claim.replay_key is not None:
+                # Accepted while an identical claim still executed: settle through that claim's identity.
+                key = intake_replay.claim.replay_key
+            elif key is not None and intake_replay is not None and intake_replay.commit_reached:
+                if not self.idempotency.has_identity(key):
+                    # Old drainer attempts hashed the same inputs in the public explicit namespace.
+                    key = f"explicit:{key.partition(':')[2]}"
         # The receipt hooks below are reached only through the idempotent
         # state-machine path; unkeyed writes bypass `IdempotencyStore.run`'s
         # durable receipt protocol.
@@ -6189,7 +6654,7 @@ class LeaseManager:
                 request_id=request_id,
                 canonical_terminal=vocabulary_replay_terminal,
             )
-        commit_state = {"observed": False, "leaf_started": False}
+        commit_state = {"observed": False, "requested": False, "leaf_started": False}
         # Derived work the leaf hands back rather than running inside its own
         # guard. Drained by `idempotency.run`'s post-persistence acknowledgement
         # hook, strictly after the terminal is durable.
@@ -6226,7 +6691,8 @@ class LeaseManager:
         # a write admitted before its delta origin exists does not merely run
         # slower, it registers a whole-vault rebuild for a lineage it could
         # have adopted in the first seconds of the warm. Both refusals are the
-        # same retryable shape, and reads are untouched either way.
+        # same retryable shape, and reads are untouched either way. A store-mode
+        # warm settles the handoff at once (`warmup.warm_all`): it has no origin.
         # One clock for every wait this write makes before it runs: warm-up here,
         # then a busy boundary, so neither restarts the bound or under-reports it.
         wait_started = time.monotonic()
@@ -6298,6 +6764,8 @@ class LeaseManager:
             commit_state["leaf_started"] = True
             trace_token = _ACTIVE_MUTATION_TRACE.set((request_id, command.name, receipt or "none"))
             commit_token = _ACTIVE_MUTATION_COMMITTED.set(False)
+            requested_token = _ACTIVE_REQUESTED_COMMIT.set(False)
+            step_token = _ACTIVE_MUTATION_STEP.set(False)
             manager_token = _ACTIVE_LEASE_MANAGER.set(self)
             from .governance.principal import effective_principal
             from .source_result_custody import carry_result
@@ -6389,9 +6857,12 @@ class LeaseManager:
                 raise
             finally:
                 commit_state["observed"] = _ACTIVE_MUTATION_COMMITTED.get()
+                commit_state["requested"] = _ACTIVE_REQUESTED_COMMIT.get()
                 _ACTIVE_POST_TERMINAL_FANOUT.reset(post_terminal_token)
                 _ACTIVE_POST_TERMINAL_HOUSEKEEPING.reset(housekeeping_token)
                 _ACTIVE_LEASE_MANAGER.reset(manager_token)
+                _ACTIVE_MUTATION_STEP.reset(step_token)
+                _ACTIVE_REQUESTED_COMMIT.reset(requested_token)
                 _ACTIVE_MUTATION_COMMITTED.reset(commit_token)
                 _ACTIVE_MUTATION_TRACE.reset(trace_token)
 
@@ -6622,6 +7093,7 @@ class LeaseManager:
                         pass
             return terminal
 
+        @call_spans.timed("terminal_persist.graph_sync_progress")
         def persist_graph_sync_progress(
             result: Any, attempt: _ExecutionAttempt, canonical_disposition: str = "success"
         ) -> Any:
@@ -6984,11 +7456,7 @@ class LeaseManager:
         # leave a text capture unguarded, and leaving it out holds the vault
         # lock across every fetch and blocks all other writers for the
         # duration. The boundary follows the invocation, not the command.
-        narrow_source_artifact_commit = (
-            command.name == "capture_source"
-            and bool(kwargs.get("files"))
-            and not os.environ.get("EXOMEM_WIDE_MUTATION_BOUNDARY")
-        )
+        narrow_source_artifact_commit = _narrow_source_artifact_commit(command, kwargs)
         narrow_relation_registry_commit = (
             command.name == "schema_memory"
             and kwargs.get("subject", "contract") == "relations"
@@ -7027,16 +7495,13 @@ class LeaseManager:
         # it (`reconcile.reconcile`). Its long read-only and self-locked phases run with no
         # hold, so other writers commit between phases. The graph join after it holds none.
         narrow_reconcile = runs_reconcile and not os.environ.get("EXOMEM_WIDE_MUTATION_BOUNDARY")
-        # A curation proposal, forward or compensating, prepares read-only, then
-        # seals; the seal (`seal_proposal`, `propose_compensation`) takes the
-        # mutation boundary itself and re-checks every binding under it, so
-        # preparation can run without the lock. Apply, resume and applying a
-        # compensation write step by step and keep the wide boundary. The two
-        # actions are members of the closed curation action enum.
-        narrow_curation_proposal = (
+        # A curation proposal seals, and an apply or resume writes, under short holds that
+        # curation takes itself and re-checks its bindings under (`curation._step_boundary`).
+        # Preparation, probes and a self-guarded step's leaf run without curation's hold, so
+        # other writers commit between a step's seams.
+        narrow_curation = (
             command.name == "maintain_memory"
-            and kwargs.get("mode") == "curation"
-            and kwargs.get("curation_action") in ("propose", "propose-compensation")
+            and curation_module.guards_own_boundary(kwargs)
             and not os.environ.get("EXOMEM_WIDE_MUTATION_BOUNDARY")
         )
         # Only record owns a short guard around fresh admission, revision
@@ -7056,7 +7521,7 @@ class LeaseManager:
             or narrow_maintenance_job_cancel
             or narrow_maintenance_job
             or narrow_reconcile
-            or narrow_curation_proposal
+            or narrow_curation
             or narrow_episode_record
             # Issuance writes no vault-owned file: upload and download mint a token over a private
             # copy or store, and a session open or rotate writes only its own SQLite transaction.
@@ -7138,7 +7603,7 @@ class LeaseManager:
                             request_id=request_id,
                             operation=command.name,
                             # A job's dispatch under the wide switch: a blocked writer learns that a job holds it.
-                            holder_kind=maintenance_jobs.holder_kind(),
+                            holder_kind=_dispatch_holder_kind(),
                             session_open_admission=session_open_admission,
                         )
                     )
@@ -7190,6 +7655,13 @@ class LeaseManager:
                     return capture_attempts.pending(self, mutation_subject, kwargs["reservation"])
 
             def run_source_idempotent() -> Any:
+                def record_definite_validation_refusal(error: Exception) -> None:
+                    from .records import _DefiniteCandidateRejection
+
+                    # The record writer attested both validation and the optional held copy.
+                    if isinstance(error.__cause__, _DefiniteCandidateRejection):
+                        intake_replay.rolled_back_error = error
+
                 return self.idempotency.run(
                         key,
                         digest,
@@ -7198,6 +7670,9 @@ class LeaseManager:
                         on_replay=on_replay,
                         operation_guard=operation_guard,
                         commit_observed=lambda: commit_state["observed"],
+                        requested_commit_observed=(
+                            (lambda: commit_state["requested"]) if intake_replay is not None else None
+                        ),
                         after_canonical_persisted=persist_graph_sync_progress,
                         after_operation_guard=finish_before_terminal_persistence,
                         after_terminal_acknowledgement=finish_after_terminal_persistence,
@@ -7216,24 +7691,30 @@ class LeaseManager:
                         commit_evidence=exact_commit_evidence,
                         legacy_graph_pending_proof=legacy_graph_pending_proof,
                         reconcile_abandoned=command.name == "adoption_studio" and kwargs.get("action") in ("apply", "file"),
+                        existing_only=(lambda: intake_replay.commit_reached) if intake_replay is not None else None,
+                        on_rollback=record_definite_validation_refusal if intake_replay is not None else None,
                 )
 
-            from .command_surface import OPEN_WORLD_OPS
-
-            result = self._run_absorbing_capture_contention(
-                command,
-                run_idempotent,
-                key=key,
-                commit_state=commit_state,
-                request_id=request_id,
-                wait_started=wait_started,
-                wait_deadline=wait_deadline,
-                # A narrow leaf meets the busy only after its own preparation. When
-                # that preparation fetched caller-supplied temporary handles, the
-                # server cannot fetch them again; only the caller can retry.
-                rerun_safe=not (narrow_boundary and command.name in OPEN_WORLD_OPS),
-                absorb_unkeyed=absorb_unkeyed,
-            )
+            try:
+                result = self._run_absorbing_capture_contention(
+                    command,
+                    run_idempotent,
+                    key=key,
+                    commit_state=commit_state,
+                    request_id=request_id,
+                    wait_started=wait_started,
+                    wait_deadline=wait_deadline,
+                    rerun_safe=rerun_safe(command, kwargs),
+                    absorb_unkeyed=absorb_unkeyed,
+                )
+            except Exception as error:
+                if intake_replay is not None:
+                    intake_replay.requested_commit_confirmed = (
+                        commit_state["requested"] or isinstance(error, _ReceiptOnlyCleanupFailure)
+                        or isinstance(error, _CachedCommittedFailure)
+                        and self.idempotency.requested_cleanup_commit_proved(error, digest, exact_commit_evidence)
+                    )
+                raise
             if (
                 vocabulary_replay_terminal is not None
                 and vocabulary_binding is not None
@@ -7509,7 +7990,7 @@ class LeaseManager:
         def absorbable(error: OpError) -> bool:
             if error.code != "MUTATION_BUSY":
                 return False
-            if commit_state["observed"] or error.details.get("committed") is not False:
+            if commit_state["observed"] or not mutation_lock.waits_out(error):
                 _count_busy_once(error)
                 return False
             return True
@@ -7693,7 +8174,7 @@ class LeaseManager:
         except OpError as error:
             before_commit = not commit_state["observed"]
             if error.code == "MUTATION_BUSY":
-                if before_commit and eligible and error.details.get("committed") is False:
+                if before_commit and eligible and mutation_lock.waits_out(error):
                     attempt.handed_off = error
                 elif eligible:
                     _count_busy_once(error)
@@ -7740,12 +8221,18 @@ class LeaseManager:
 
         def extend(completion_deadline: float) -> float | None:
             # The store has not taken the write, so it never ran: it keeps its place while its wait allows.
-            if not wait.take_slot():
+            from . import write_intake
+
+            if write_intake.replay_stopping() or not wait.take_slot():
                 return None
-            return min(
+            later = min(
                 wait.deadline,
                 completion_deadline - max(wait.last_attempt_seconds, self._mutation_timeout_seconds),
             )
+            if write_intake.replay_stop_event() is not None:
+                # A replay extends one poll at a time, so the queue asks again soon and sees a stop.
+                later = min(later, time.monotonic() + _REPLAY_STOP_POLL_SECONDS)
+            return later
 
         def run() -> Any:
             return func(command, *injected, **call_kwargs)
@@ -7826,14 +8313,14 @@ class LeaseManager:
         A progress check (``progress_check``) trusts a fresh local grant: an effect that follows
         it validates again here outside one, and a fence change revokes the token at the coordinator.
         """
-        with self._lock:
+        with request_budget.store_read_lock(self._lock):
             if self._fencing_token != fencing_token:
                 self._raise_fenced(fencing_token)
             if _PROGRESS_CHECK.get() and self._grant_fresh():
                 return
         assert self.client is not None
         record = self.client.status()
-        with self._lock:
+        with request_budget.store_read_lock(self._lock):
             still_current = self._fencing_token == fencing_token
             coordinator_current = (
                 record.holder == self.config.replica_id and record.fencing_token == fencing_token
@@ -7982,10 +8469,10 @@ class LeaseManager:
         self._renewer.start()
 
     @contextmanager
-    def _collection_store_checkout(self):
+    def _collection_store_checkout(self, *, wait_for_publication=True):
         thread = threading.get_ident()
-        with self._lock:
-            if self._stop.is_set() or self._store_refused():
+        with request_budget.store_read_lock(self._lock):
+            if self._stop.is_set() or self._store_refused(wait_for_publication=wait_for_publication):
                 from .collection_store import connection as store_connection
 
                 error = store_connection.busy("collection store handoff is in progress")
@@ -8102,7 +8589,7 @@ class LeaseManager:
                 if (time.monotonic() >= deadline or (cancelled is not None and cancelled())):
                     return False
                 with self._store_condition:
-                    if (not self._store_borrowers and not self._active_mutations
+                    if (not self._store_borrowers and not self._store_release_pins and not self._active_mutations
                             and not self._active_authority_guards):
                         break
                     self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
@@ -8410,7 +8897,7 @@ class LeaseManager:
                         if time.monotonic() >= deadline or (cancelled is not None and cancelled()):
                             self._stop.set()
                             raise OpError("COLLECTION_STORE_FLUSH_PENDING", "preview borrowers remain active")
-                        if not self._store_borrowers:
+                        if not (self._store_borrowers or self._store_release_pins):
                             break
                         self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
                 self._stop.set()
@@ -8445,6 +8932,11 @@ class LeaseManager:
 
 def validate_active_write_fence() -> None:
     """Revalidate the active command's lease token at a vault commit boundary."""
+    from . import write_intake
+
+    # Before the first canonical byte: a queued save's replay records that it reached its
+    # commit, or refuses uncommitted, so a crash after this point never replays it afresh.
+    write_intake.mark_replay_reached_commit()
     active = _ACTIVE_WRITE_FENCE.get()
     if active is None:
         return
@@ -8662,6 +9154,27 @@ def active_mutation_request_id() -> str | None:
     return trace[0] if trace is not None else None
 
 
+@contextmanager
+def mutation_step(step: str) -> Iterator[None]:
+    """Run an earlier store transaction of a command that commits more than one, under `<request id>:<step>`.
+
+    The store keeps one transaction per request identity, so a command's extra transactions each take a
+    derived one. The command's own identity stays on its last transaction, which a retry replays.
+    Outside a mutation it changes nothing.
+    """
+    trace = _ACTIVE_MUTATION_TRACE.get()
+    if trace is None:
+        yield
+        return
+    token = _ACTIVE_MUTATION_TRACE.set((f"{trace[0]}:{step}", trace[1], trace[2]))
+    step_token = _ACTIVE_MUTATION_STEP.set(True)
+    try:
+        yield
+    finally:
+        _ACTIVE_MUTATION_STEP.reset(step_token)
+        _ACTIVE_MUTATION_TRACE.reset(token)
+
+
 def active_mutation_trace() -> tuple[str, str, str] | None:
     """`(request_id, command, receipt)` of the mutation this code runs inside,
     or `None` outside one (a CLI helper, the watcher, a direct call). The heat
@@ -8700,6 +9213,66 @@ def _invocation_provenance(
 
         with principal_module.invocation_scope():
             return function(command, *injected, **kwargs)
+
+    return wrapped
+
+
+def _cloud_read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Refuse writes before intake or the store can take custody of them."""
+    @wraps(function)
+    def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:
+        from . import cloud_cell
+
+        if cloud_cell.cloud_read_only_enabled():
+            from .commands import invocation_writes_outside_writer
+
+            if command.name == "edit_memory":
+                from .edit_operations import normalize_edit_surface_arguments
+
+                kwargs = normalize_edit_surface_arguments(kwargs)
+            if not _invocation_reads_only(command, kwargs) or invocation_writes_outside_writer(command, kwargs):
+                raise OpError(
+                    "CLOUD_CELL_READ_ONLY",
+                    "this Evermatter Cloud cell is serving read-only",
+                    "wait for the cell to leave read-only mode, or read instead of write",
+                )
+        return function(command, *injected, **kwargs)
+
+    return wrapped
+
+
+def _busy_write_intake(
+    function: Callable[..., Any],
+) -> Callable[..., Any]:
+    """Queue an eligible save durably instead of refusing it while the boundary is busy.
+
+    The contention refusal it accepts has passed the terminal filter and the store-thread
+    routing below, inside the caller's provenance scope. `write_intake.admission` decides
+    eligibility; a call it does not admit runs exactly as before.
+    """
+    @wraps(function)
+    def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:
+        from . import write_intake
+
+        try:
+            admission = write_intake.admission(command, injected, kwargs)
+        except write_intake._ScopedRetryUnavailable:
+            raise
+        except Exception:  # noqa: BLE001 - an intake fault runs the save as if the intake were off
+            logger.warning("write intake admission failed for %s", getattr(command, "name", command), exc_info=True)
+            admission = None
+        if admission is None:
+            return function(command, *injected, **kwargs)
+        result = admission.run(lambda: function(command, *injected, **kwargs))
+        if admission.claim_only:
+            return result
+        try:
+            return write_intake.with_unsettled_writes(
+                admission.drainer.vault_root, result, scopes=admission.receipt_scopes,
+            )
+        except Exception:  # noqa: BLE001 - the block never fails the save it rides on
+            logger.warning("write intake unsettled saves failed for %s", getattr(command, "name", command), exc_info=True)
+            return result
 
     return wrapped
 
@@ -8908,8 +9481,8 @@ def _request_prominence_context(func):
     return wrapped
 
 
-def _store_request_is_read_only(command, kwargs):
-    """Whether a store-routed request changes nothing, as `invoke_command` will classify it."""
+def _invocation_reads_only(command, kwargs):
+    """Whether the dispatcher treats this request as a read before it checks its selector."""
     from .commands import invocation_is_read_only
     from .governance.egress import SelectorCoverageError
 
@@ -8952,7 +9525,7 @@ def _collection_store_thread(func):
             # Import status is a read-only protocol mode; polling must preserve maintenance backoff.
             import_status = (command.name == "record_memory" and kwargs.get("action") == "import"
                              and isinstance(import_request, Mapping) and import_request.get("mode") == "status")
-            read_only = _store_request_is_read_only(command, kwargs)
+            read_only = _invocation_reads_only(command, kwargs)
             # Keep demand visible between the routing proof and queue insertion.
             with foreground_priority.foreground():
                 # A title names a collection that the store may own; the request routes by the one it names.
@@ -8979,11 +9552,29 @@ def _collection_store_thread(func):
                     command.name, injected[0], kwargs, write=not (read_only or import_status)
                 )
                 server = routing.server
-                if server is not None and import_status and read_only:
-                    # Status answers while a batch keeps the store thread busy: it reads the store's
-                    # last commit on this thread, under the proof that routed it.
-                    return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
-                                              collection=kwargs.get("collection"))
+                # Row lists carry a bounded proof of their contributors. Named bodies,
+                # aggregates, timelines and audit history use the ordinary store route.
+                records_query = (command.name == "record_memory" and kwargs.get("action") == "query"
+                                 and all(kwargs.get(key) is None
+                                         for key in ("view", "query", "item_key", "aggregate", "timeline"))
+                                 and not kwargs.get("include_agent_history"))
+                records_query = records_query and server is not None and server.has_competing_work()
+                if records_query:
+                    from .governance.authorization_request import (
+                        current_records_release,
+                        records_snapshot_principal,
+                    )
+                    from .governance.principal import effective_principal
+
+                    wire = current_records_release()
+                    records_query = records_snapshot_principal(effective_principal()) and (wire is None or wire.before[1])
+                if server is not None and read_only and (import_status or records_query):
+                    from .governance.egress import disclosure_retry_scope
+
+                    # These reads can answer from the last commit while a batch occupies the store thread.
+                    with disclosure_retry_scope(Path(injected[0])) if records_query else nullcontext():
+                        return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
+                                                  collection=kwargs.get("collection"), records_query=records_query)
                 if server is not None:
                     if needs_acquisition_request(command.name, kwargs):
                         return server.call_record_request(
@@ -9028,6 +9619,8 @@ def _foreground_priority_request(func):
 
 
 @_invocation_provenance
+@_cloud_read_only_guard
+@_busy_write_intake
 @_foreground_command_activity
 @_fixed_projected_command_completion
 @_restricted_refusal_floor
@@ -9048,7 +9641,6 @@ def invoke_command(
     from .commands import (
         invocation_is_audit,
         invocation_is_read_only,
-        invocation_writes_outside_writer,
         validate_process_media_operation,
         writes_through_superseded_maintenance_leaf,
     )
@@ -9074,6 +9666,9 @@ def invoke_command(
         SelectorCoverageError,
         disclosure_boundary,
         emit_boundary_receipt,
+        exact_report_paths,
+        finish_profile_activation,
+        held_report_evidence,
         is_vault_root,
         postfilter,
         postfilter_error,
@@ -9088,16 +9683,6 @@ def invoke_command(
         # future read representation.
         selector_error = error
         read_only = False
-
-    if not read_only or invocation_writes_outside_writer(command, kwargs):
-        from . import cloud_cell
-
-        if cloud_cell.cloud_read_only_enabled():
-            raise OpError(
-                "CLOUD_CELL_READ_ONLY",
-                "this Exomem Cloud cell is serving read-only",
-                "wait for the cell to leave read-only mode, or read instead of write",
-            )
 
     active_surface = capabilities_module.current_active_surface()
     job_start = False
@@ -9183,14 +9768,16 @@ def invoke_command(
         implicit_idempotency_scope is not None
         and command.name == "maintain_memory"
         and kwargs.get("mode") == "curation"
-        and kwargs.get("curation_action") == "resume"
+        and isinstance(kwargs.get("curation_action"), str)
+        and kwargs["curation_action"] in curation_module.CONTINUING_ACTIONS
     ):
-        # Resume advances a run by one step and every call carries the same arguments, so the
-        # call's own request id joins the scope: a new call runs the next step instead of
-        # replaying the last reply for 600 s, while a retry of one call, the busy and warm-up
-        # waits and a vocabulary binding keep a canonical identity.
+        # A continuing action (resume, relocate) advances as far as one call's budget allows, and
+        # every call carries the same arguments, so the call's own request id joins the scope: a
+        # new call runs the next steps instead of replaying the last reply for 600 s, while a
+        # retry of one call, the busy and warm-up waits and a vocabulary binding keep a canonical
+        # identity.
         implicit_idempotency_scope = (
-            f"{implicit_idempotency_scope}\0resume:{mutation_request_id or uuid.uuid4()}"
+            f"{implicit_idempotency_scope}\0continue:{mutation_request_id or uuid.uuid4()}"
         )
     if selector_error is not None:
 
@@ -9252,6 +9839,8 @@ def invoke_command(
         call_spans.meter(call_spans.MOVE_PREFLIGHT_MS, call_spans.MOVE_PREFLIGHTS)
         if command.name == "manage_memory_file" else nullcontext()
     )
+    from .collection_store import connection as store_connection
+    from .collection_store import governance as store_governance
     from .collection_store import ownership
 
     if not read_only:
@@ -9278,24 +9867,47 @@ def invoke_command(
     # the way out, so an except-block outside it records credential blocks into
     # a collector that is already gone, and emits no receipt for a governed read
     # that touched withheld items before failing.
-    from . import published_admission
+    from . import access, published_admission
     from .collection_store import preview as store_preview
-    from .governance import companions
+    from .governance import companions, lifecycle, policy
+    from .governance.authorization_request import (
+        current_records_release,
+        records_snapshot_principal,
+    )
+    from .governance.principal import effective_principal
     from .vault_store import mode as vault_store_mode
     from .vault_store import read as vault_store_read
 
+    title_scope = nullcontext()
+    title_check = None
+    if command.name == "record_memory" and kwargs.get("action") == "find_title":
+        from .collection_store import title_lookup
+        from .query_engine import runtime as query_runtime
+
+        title_scope = query_runtime.deadline_scope(title_lookup.deadline())
+        title_check = title_lookup.check_ownership
+
     # The command's store-owned pages are decided on one store request per decision shape, dropped
     # with the command; a refused request withholds them together for the rest of it.
-    with ExitStack() as snapshot_scope, ownership.read_scope(injected[0]) as ownership_scope, \
+    with ExitStack() as snapshot_scope, title_scope, ownership.read_scope(injected[0], check=title_check) as ownership_scope, \
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
         from .cli_ops import _AuditBudgetExhausted
+        from .query_engine.runtime import current_queued_checkpoint
 
+        preview_checkpoint = None
+        if command.name == "manage_memory_file":
+            from .reclassify_source import is_preview_call
+
+            if is_preview_call(command.name, kwargs):
+                preview_checkpoint = request_budget.current_checkpoint()
         budget = request_budget.current()
-        checkpoint = (
+        audit_checkpoint = (
             request_budget.ReadCheckpoint(budget)
             if budget is not None and invocation_is_audit(command, kwargs) else None
         )
+        queued_checkpoint = current_queued_checkpoint()
+        checkpoint = audit_checkpoint or preview_checkpoint or queued_checkpoint
 
         def finish_ownership(check: request_budget.ReadCheckpoint | None) -> None:
             with request_budget.checking(check), call_spans.span("command.ownership_finish"):
@@ -9307,28 +9919,149 @@ def invoke_command(
 
         # The dispatcher's own checks before the body, which the leaf span alone does not separate.
         call_spans.record_span_since("command.leaf_pre", "command.leaf_start")
+        detached = ownership_scope.records_snapshot
+        body_returned = False
+        record_release_check = None
+        records_proof = None
+        records_ready = False
+        transport_release = current_records_release()
+        queued_access = None
+
+        @contextmanager
+        def admit_disclosure():
+            root = Path(injected[0])
+            if detached is not None:
+                detached.verify_release_writer()
+            with detached.pin_release() if detached is not None else nullcontext():
+                access_stamp = queued_access
+                if detached is not None:
+                    detached.admit_release()
+                    if not lifecycle.receipt_markers_absent(root, request_budget.checkpoint):
+                        store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
+                    access_stamp = store_governance.recheck_records_query_release(root, detached, records_proof)
+                wire_revision = transport_release.require_boundary() if transport_release is not None else None
+                if transport_release is not None:
+                    transport_release.require_origin()
+                if detached is not None:
+                    detached.admit_release()
+                # Confirm local authority across the origin lookup without moving the source cutoff.
+                with policy.bounded_empty_release_policy(root) as empty:
+                    current_access = access.publication_policy_snapshot(root) if empty else None
+                    if (current_access is None or current_access.fingerprint != access_stamp
+                            or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
+                        request_budget.checkpoint()
+                        # A retry starts after this source cutoff and takes the route the new authority allows.
+                        raise store_connection.busy("Records authority changed before the query could be released")
+                    if transport_release is not None:
+                        transport_release.require_boundary(same_as=wire_revision)
+                yield
+
+        def disclosure_committed() -> None:
+            if queued_checkpoint is not None:
+                queued_checkpoint.disclosure_committed = True
+            if transport_release is not None:
+                transport_release.committed = True
+
+        def records_release_timeout():
+            return detached.expired_query_refusal() or OpError(
+                "QUERY_TIMEOUT", "the Records read passed its completion deadline",
+            )
+
         try:
             try:
+                if queued_checkpoint is not None:
+                    # Use the same bounded evidence for the queued body and final wire proof.
+                    root = Path(injected[0])
+                    empty = snapshot_scope.enter_context(policy.bounded_empty_release_policy(root))
+                    state = access.bounded_policy_state(root) if empty else None
+                    if (not records_snapshot_principal(effective_principal()) or state is None or state[1]["excluded"]
+                            or not snapshot_scope.enter_context(lifecycle.marker_free_records(
+                                root, request_budget.checkpoint,
+                            ))):
+                        # Authority changed after routing; a retry takes the route the new authority allows.
+                        raise store_connection.busy("Records authority changed before the query could be released")
+                    snapshot_scope.enter_context(access.bind_bounded_policy(root, state))
+                    queued_access = state[0]
+                if detached:
+                    empty = snapshot_scope.enter_context(lifecycle.marker_free_records(
+                        Path(injected[0]), request_budget.checkpoint,
+                    ))
+                    if not empty:
+                        raise store_connection.RecordsSnapshotIneligible
                 if vault_store_mode.store_mode_for_reads(injected[0]):
-                    snapshot_scope.enter_context(vault_store_read.request_snapshot(injected[0]))
+                    if detached:
+                        snapshot_scope.enter_context(vault_store_read.records_page_snapshot(injected[0],
+                                                                                           detached.query_snapshot))
+                    else:
+                        snapshot_scope.enter_context(vault_store_read.request_snapshot(
+                            injected[0], catch_up=True, holder=command.name))
                 # Fixed phase labels carry timing only, never caller or vault data.
                 with body_meter as measured, call_spans.span("command.body", measured):
                     result = _invoke()
+                body_returned = True
+                if detached:
+                    records_proof = store_governance.records_query_release_proof(result)
+                    if records_proof is None:
+                        raise store_connection.RecordsSnapshotIneligible
+                    record_release_check = detached.release_checkpoint()
+                    snapshot_scope.close()
+                    if not lifecycle.receipt_markers_absent(Path(injected[0]), record_release_check):
+                        store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
+                    # Authority may wait on the coordinator. Recheck contributors after that wait.
+                    ownership_scope.require_release_current()
+                    with request_budget.checking(record_release_check):
+                        detached.refresh_for_release()
+                retained_report = None
+                if preview_checkpoint is not None:
+                    from .reclassification_preview import RetainedReport
+
+                    if isinstance(result, RetainedReport):
+                        retained_report = result
                 # The terminal filter asks the store live rather than replaying the body's verdict.
-                with call_spans.span("command.terminal_filter"), published_admission.deciding(own=True):
-                    result = postfilter(command.name, result, injected[0], request_kwargs=kwargs,
-                                        checkpoint=checkpoint)
+                with (
+                    call_spans.span("command.terminal_filter"), published_admission.deciding(own=True),
+                    exact_report_paths(retained_report.exact_paths) if retained_report is not None else nullcontext(),
+                    held_report_evidence(retained_report.held_evidence)
+                    if retained_report is not None else nullcontext(),
+                ):
+                    try:
+                        result = postfilter(command.name, result, injected[0], request_kwargs=kwargs,
+                                            checkpoint=record_release_check or checkpoint,
+                                            reprove_aggregate=audit_checkpoint is not None)
+                    except sqlite3.OperationalError as error:
+                        if detached is not None:
+                            store_connection.refuse_locked_release(error)
+                        raise
+                    if detached is not None and (timeout := detached.expired_query_refusal()) is not None:
+                        raise timeout
                     result = store_preview.note_withheld_pages(command.name, result, injected[0])
+                    if retained_report is not None:
+                        retained_report.require_complete_projection(result)
                 finish_ownership(checkpoint)
+                records_ready = detached is not None or queued_checkpoint is not None
+                if command.name == "activate_context":
+                    result = finish_profile_activation(injected[0], result, request_kwargs=kwargs)
             except BaseException as error:
+                if detached is not None:
+                    collector.discard_release_outcomes()
+                    if isinstance(error, store_connection.RecordsSnapshotIneligible):
+                        raise
+                if command.name == "activate_context":
+                    finish_profile_activation(injected[0], None, failure=error)
                 # This exact internal terminal contains no content to scan or prove again.
                 if type(error) is _AuditBudgetExhausted:
                     raise
+                if detached is not None and isinstance(error, Exception):
+                    if (timeout := detached.expired_query_refusal()) is not None:
+                        # Drop the reader on unwind without fresh authority I/O for a fixed timeout.
+                        raise timeout from None
+                    if not body_returned:
+                        record_release_check = detached.release_checkpoint()
                 try:
                     if isinstance(error, request_budget.ReadBudgetExhausted):
                         raise
                     # Fatal signals keep their existing filtering and ownership finalization.
-                    error_checkpoint = checkpoint if isinstance(error, Exception) else None
+                    error_checkpoint = (record_release_check or checkpoint) if isinstance(error, Exception) else None
                     with request_budget.checking(error_checkpoint):
                         try:
                             if error_checkpoint is not None:
@@ -9345,18 +10078,84 @@ def invoke_command(
                             raise
                         finish_ownership(error_checkpoint)
                 except request_budget.ReadBudgetExhausted:
+                    if detached is not None:
+                        raise records_release_timeout() from None
+                    if preview_checkpoint is not None:
+                        from .reclassify_source import preview_warming
+
+                        raise preview_warming() from None
                     if budget is not None:
                         budget.note_truncated("audit.release")
                     raise _AuditBudgetExhausted() from None
                 raise
         finally:
-            with call_spans.span("command.disclosure_receipt"):
-                emit_boundary_receipt(collector)
+            if detached is not None:
+                detached.release_query_reader()
+            try:
+                with (
+                    request_budget.checking(record_release_check or queued_checkpoint)
+                    if record_release_check is not None or queued_checkpoint is not None else nullcontext(),
+                    call_spans.span("command.disclosure_receipt"),
+                ):
+                    if record_release_check is not None:
+                        record_release_check()
+                    if records_ready:
+                        appended = emit_boundary_receipt(collector, admit=admit_disclosure,
+                                                         on_disclosure_commit=disclosure_committed,
+                                                         bounded_evidence=detached is not None)
+                    else:
+                        appended = emit_boundary_receipt(collector)
+                    if records_ready and not appended:
+                        with admit_disclosure():
+                            request_budget.checkpoint()
+            except store_governance._StaleQueryHistoryProjection:
+                collector.discard_release_outcomes()
+                raise
+            except request_budget.ReadBudgetExhausted:
+                if detached is not None:
+                    collector.discard_release_outcomes()
+                    raise records_release_timeout() from None
+                raise
         from . import call_ledger
         from .governance.egress import released_item_count
 
         call_ledger.note_released_items(released_item_count(collector, result))
         return result
+
+
+def _narrow_source_artifact_commit(command: Any, kwargs: Mapping[str, Any]) -> bool:
+    """A source capture of client files stages them before it takes its own narrow guard."""
+    return (
+        command.name == "capture_source"
+        and bool(kwargs.get("files"))
+        and not os.environ.get("EXOMEM_WIDE_MUTATION_BOUNDARY")
+    )
+
+
+def rerun_safe(command: Any, kwargs: Mapping[str, Any]) -> bool:
+    """Whether the server may run this call again after a busy refusal, by waiting or by queuing it.
+
+    A narrow open-world leaf meets the busy only after its own preparation. When that preparation
+    fetched caller-supplied temporary handles, the server cannot fetch them again; only the caller
+    can retry.
+    """
+    from .command_surface import OPEN_WORLD_OPS
+
+    if command.name not in OPEN_WORLD_OPS:
+        return True
+    narrow = _narrow_source_artifact_commit(command, kwargs) or (
+        command.name in _NARROW_BOUNDARY_COMMANDS and not os.environ.get("EXOMEM_WIDE_MUTATION_BOUNDARY")
+    )
+    return not narrow
+
+
+@cache
+def invoke_control_arguments() -> frozenset[str]:
+    """The keyword arguments `invoke_command` takes for itself; a command leaf never receives them."""
+    parameters = inspect.signature(invoke_command).parameters.values()
+    return frozenset(
+        parameter.name for parameter in parameters if parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    )
 
 
 def _coordination_readiness_status(
@@ -9371,7 +10170,14 @@ def coordination_status(
     return get_manager().status(vault_or_cell)
 
 
-def start_server_lifecycle() -> LeaseManager:
+def start_server_lifecycle(*, serve_collection_store: bool = True) -> LeaseManager:
+    """Take the writer lease and, unless the caller starts it later, serve the collection store.
+
+    Standby promotion passes ``serve_collection_store=False`` and calls
+    ``serve_vault_collection_store`` once its graph proof is sealed: the store's
+    takeover holds the canonical boundary and its view reconciliation advances
+    the commit generation, either of which makes that proof decline.
+    """
     manager = get_manager()
     manager._serves_collection_store = True
     if manager.config.enabled and manager.config.preferred_writer:
@@ -9382,15 +10188,20 @@ def start_server_lifecycle() -> LeaseManager:
             pass
     manager.start_renewer()
     atexit.register(manager.close)
+    if serve_collection_store:
+        serve_vault_collection_store(manager)
+    return manager
+
+
+def serve_vault_collection_store(manager: LeaseManager) -> None:
+    """Serve the vault's collection store, if its marker routes any collection to one (S1)."""
     try:
         from .collection_store import runtime as store_runtime
         from .vault import resolve_vault
 
-        # The vault's collection store, if its marker routes any collection to one (S1).
         store_runtime.serve(resolve_vault(), manager)
     except Exception:  # noqa: BLE001 - file collections serve regardless; store routes refuse
         logger.warning("collection store serving did not start", exc_info=True)
-    return manager
 
 
 def stop_server_lifecycle() -> None:

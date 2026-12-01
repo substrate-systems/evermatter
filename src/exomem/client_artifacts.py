@@ -14,15 +14,23 @@ import ssl
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
 from queue import Empty, Queue
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 
-from . import duplicates, evidence_reuse, memory_refs, source_result_attribution
+from . import (
+    duplicates,
+    evidence_reuse,
+    memory_refs,
+    request_budget,
+    sensitivity_classes,
+    source_result_attribution,
+)
 from .cli_ops import OpError
 from .mutation_terminal import as_reused
 from .preserve import (
@@ -32,10 +40,14 @@ from .preserve import (
     DESTINATION_ACCEPTED_FORM,
     DuplicateArtifact,
     PreserveError,
+    declared_speech_tracks,
     destination_segment_refusal,
+    diarize_pin,
+    disclose_retained_speaker_choice,
     preserve_stream,
     validate_raw_capture,
 )
+from .speech_tracks import Track, TrackDeclarationError, declaration
 from .vault import (
     FrontmatterError,
     PathGuard,
@@ -170,6 +182,9 @@ class StagedArtifact:
     #: The claimed hold behind a local client's held upload, so a command that
     #: stores nothing can put it back.
     held: object | None = None
+    diarize: bool | None = None
+    #: The declaration of tracks the file handle gave, read before anything is written (`speech_tracks.declaration`).
+    tracks: tuple[Track, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -240,35 +255,12 @@ def _bounded_retrieval_call(
         return SafeFetchError("SAFE_FETCH_FAILED", "download retrieval timed out")
 
     try:
-        timeout = remaining_retrieval_timeout(deadline)
-    except SafeFetchError as error:
+        return request_budget.bounded_blocking_call(
+            operation, remaining=lambda: min(_TIMEOUT_SECONDS, deadline - _monotonic()),
+            slots=_RETRIEVAL_WORKERS,
+        )
+    except TimeoutError as error:
         raise timed_out() from error
-    if not _RETRIEVAL_WORKERS.acquire(timeout=timeout):
-        raise timed_out()
-    result: Queue[tuple[bool, object]] = Queue(maxsize=1)
-
-    def _run() -> None:
-        try:
-            result.put((True, operation()))
-        except Exception as error:  # noqa: BLE001 - preserved for the caller
-            result.put((False, error))
-        finally:
-            _RETRIEVAL_WORKERS.release()
-
-    threading.Thread(target=_run, daemon=True).start()
-    try:
-        timeout = remaining_retrieval_timeout(deadline)
-        succeeded, value = result.get(timeout=timeout)
-    except SafeFetchError as error:
-        raise timed_out() from error
-    except Empty as error:
-        raise timed_out() from error
-    if not succeeded:
-        assert isinstance(value, Exception)
-        if isinstance(value, TimeoutError):
-            raise timed_out() from value
-        raise value
-    return value
 
 
 def validate_download_url(value: object):
@@ -486,25 +478,58 @@ def stage_artifact(
     vault_root: Path | None = None,
     lane: str | None = None,
     index: int = 0,
+    directory: Path | None = None,
+    reserve_bytes: Callable[[int], None] | None = None,
 ) -> StagedArtifact:
     """Download one handle to a private temporary file before vault mutation.
 
     A local client's held upload (`exomem-held:`) is claimed from machine-local
     state instead; it never reaches the network code below.
     """
+    from .cloud_cell import cloud_mode_enabled
     from .held_uploads import is_held_reference
 
-    if is_held_reference(file.get("download_url")):
-        return _redeem_held(file, budget, vault_root=vault_root, lane=lane)
-    from .cloud_cell import cloud_mode_enabled
-
-    if cloud_mode_enabled():
+    diarize = file.get("diarize")
+    if diarize is not None and not isinstance(diarize, bool):
+        raise SafeFetchError("INVALID_FILE", "diarize must be true or false")
+    tracks = _declared_tracks(file.get("tracks"))
+    held_input = is_held_reference(file.get("download_url"))
+    cloud = not held_input and cloud_mode_enabled()
+    if directory is not None and (held_input or cloud):
+        raise SafeFetchError("INTAKE_INPUTS_UNAVAILABLE", "this original has no intake custody handoff")
+    if held_input:
+        artifact = _redeem_held(file, budget, vault_root=vault_root, lane=lane)
+    elif cloud:
         from .cloud_artifact_transport import stage_cloud_artifact
 
-        return stage_cloud_artifact(
+        artifact = stage_cloud_artifact(
             file, budget, index=index, lane=lane, batch_deadline=batch_deadline
         )
-    return stage_direct_artifact(file, budget, batch_deadline=batch_deadline)
+    elif directory is None:
+        artifact = stage_direct_artifact(file, budget, batch_deadline=batch_deadline)
+    else:
+        artifact = stage_direct_artifact(
+            file, budget, batch_deadline=batch_deadline, directory=directory, reserve_bytes=reserve_bytes,
+            staging_vault=vault_root,
+        )
+    if diarize is not None:
+        artifact = replace(artifact, diarize=diarize)
+    return artifact if tracks is None else replace(artifact, tracks=tracks)
+
+
+def _declared_tracks(value: object) -> tuple[Track, ...] | None:
+    """A file handle's declaration of tracks, read; a refusal names what to change."""
+    if value is None:
+        return None
+    try:
+        tracks = declaration(value)
+    except TrackDeclarationError as error:
+        raise SafeFetchError("INVALID_FILE", str(error)) from error
+    if not tracks:
+        raise SafeFetchError(
+            "INVALID_FILE", "declare at least one track, or omit tracks; to clear a declaration, reprocess with tracks: []"
+        )
+    return tracks
 
 
 def stage_direct_artifact(
@@ -514,6 +539,9 @@ def stage_direct_artifact(
     batch_deadline: float | None = None,
     allowed_ports: frozenset[int] | None = None,
     cancelled: threading.Event | None = None,
+    directory: Path | None = None,
+    reserve_bytes: Callable[[int], None] | None = None,
+    staging_vault: Path | None = None,
 ) -> StagedArtifact:
     """Canonical safe fetch, also used by the isolated artifact broker."""
     file_id = _file_id(file)
@@ -607,7 +635,8 @@ def stage_direct_artifact(
                     if isinstance(error, SafeFetchError):
                         raise
                     raise SafeFetchError("SAFE_FETCH_FAILED", "download response is invalid") from error
-            fd, raw_path = tempfile.mkstemp(prefix="exomem-artifact-")
+            destination_dir = {} if directory is None else {"dir": directory}
+            fd, raw_path = tempfile.mkstemp(prefix="exomem-artifact-", **destination_dir)
             destination = Path(raw_path)
             try:
                 os.chmod(destination, 0o600)
@@ -618,6 +647,12 @@ def stage_direct_artifact(
             try:
                 try:
                     with os.fdopen(fd, "wb") as output:
+                        sink = output
+                        if staging_vault is not None:
+                            from .media_capacity import MeteredSink
+
+                            sink = MeteredSink(staging_vault, output, device=os.fstat(output.fileno()).st_dev,
+                                               size=declared_size or budget.max_file_bytes)
                         while True:
                             if cancelled is not None and cancelled.is_set():
                                 raise SafeFetchError("SAFE_FETCH_FAILED", "download retrieval cancelled")
@@ -633,8 +668,10 @@ def stage_direct_artifact(
                                 break
                             written += len(block)
                             budget.validate_content_length(written)
+                            if reserve_bytes is not None:
+                                reserve_bytes(len(block))
                             digest.update(block)
-                            output.write(block)
+                            sink.write(block)
                             deadline = min(
                                 budget.extended(file_deadline, written),
                                 budget.extended(call_deadline, budget.total_bytes + written),
@@ -691,6 +728,19 @@ def _refused_before_commit(error: OpError, *, body_started: bool) -> bool:
         and error.code == "MUTATION_BUSY"
         and error.details.get("committed") is False
     )
+
+
+def store_busy_refusal(error: OpError) -> OpError:
+    """Add a file capture's resend answer to a collection-store busy refusal, keeping its own remedy.
+
+    It claims nothing about what was saved: the store's `committed: false` covers its one refused
+    call, not the files that the capture committed before it, so the refusal carries `committed: null`.
+    """
+    if error.code != "COLLECTION_STORE_BUSY":
+        return error
+    resend = "Send the same files again; a file already kept comes back `already_stored`."
+    return OpError(error.code, f"{error.message} — {resend}", details={**error.details, "committed": None},
+                   remediation=" ".join(part for part in (error.remediation, resend) if part))
 
 
 #: The three terminal states one preserved file can end in. `outcome` mirrors
@@ -861,6 +911,17 @@ def _unless_written(result: dict) -> dict:
     return as_reused(result) if reused else result
 
 
+def _call_sensitivity(vault_root: Path, reports: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    """One `sensitivity` report for a call that stored pages.
+
+    Every file of one call takes the same declaration. The ceiling is per page, so a call that stored several
+    pages states the governance state without naming one page's ceiling.
+    """
+    if len(reports) == 1:
+        return dict(reports[0])
+    return {**reports[0], "disclosure": sensitivity_classes.disclosure(vault_root, None)}
+
+
 def _finish_adoption(outcomes: list[dict[str, object] | None]) -> dict:
     final = [outcome for outcome in outcomes if outcome is not None]
     return _unless_written({
@@ -932,7 +993,9 @@ def _destination(vault_root: Path, *parts: str) -> str:
 
     # The spelling the capture lands under, so a receipt names the folder written.
     return respell_new_path(
-        vault_root, kb_root(vault_root).joinpath(*parts).relative_to(vault_root).as_posix()
+        vault_root,
+        kb_root(vault_root).joinpath(*parts).relative_to(vault_root).as_posix(),
+        leaf_is_folder=True,
     )
 
 
@@ -1270,6 +1333,7 @@ def _already_stored_outcome(
         # A stored row names its page as `page`; the earlier copy's page answers the same question.
         "page": duplicate.sidecar_path,
     }
+    disclose_retained_speaker_choice(out, artifact.diarize, artifact.tracks)
     return source_result_attribution.bind(out, (duplicate.ref,)) if lane == "source" else out
 
 
@@ -1322,7 +1386,8 @@ def _assert_replay_identity(
 
 
 def _replayed_outcome(
-    receipt: Mapping[str, object], *, source_refs: tuple[str, ...] | None = None,
+    receipt: Mapping[str, object], *, diarize: bool | None, tracks: object = None,
+    source_refs: tuple[str, ...] | None = None,
 ) -> dict[str, object]:
     out = {
         "file_id": receipt["selected_file_id"],
@@ -1338,6 +1403,7 @@ def _replayed_outcome(
         "warnings": [],
         "adoption": dict(receipt),
     }
+    disclose_retained_speaker_choice(out, diarize, tracks)
     return source_result_attribution.bind(out, source_refs) if source_refs is not None else out
 
 
@@ -1460,7 +1526,9 @@ def _capture_source_adoption(
             except SafeFetchError as error:
                 outcomes[selected_index] = _failed(artifact.file_id, error)
                 return _finish_adoption(outcomes)
-            outcomes[selected_index] = _replayed_outcome(receipt.receipt, source_refs=(receipt.source_ref,))
+            outcomes[selected_index] = _replayed_outcome(
+                receipt.receipt, diarize=artifact.diarize, tracks=artifact.tracks, source_refs=(receipt.source_ref,)
+            )
             return _finish_adoption(outcomes)
 
         manager = active_manager()
@@ -1495,6 +1563,8 @@ def _capture_source_adoption(
                                 staged_path=artifact.path,
                                 filename=artifact.filename,
                                 content_type=artifact.content_type,
+                                diarize=artifact.diarize,
+                                tracks=artifact.tracks,
                             ),
                             adoption_seed=envelope.seed(
                                 lane="source", destination=destination
@@ -1503,7 +1573,9 @@ def _capture_source_adoption(
                         )
                         payload = _with_unavailable_warning(result.as_dict(), available, "this file")
             if raced is not None:
-                outcomes[selected_index] = _replayed_outcome(raced.receipt, source_refs=(raced.source_ref,))
+                outcomes[selected_index] = _replayed_outcome(
+                    raced.receipt, diarize=artifact.diarize, tracks=artifact.tracks, source_refs=(raced.source_ref,)
+                )
             elif duplicate is not None:
                 # Nothing is written: the earlier copy answers, and the call settles without a commit.
                 outcomes[selected_index] = _already_stored_outcome(artifact, duplicate, lane="source")
@@ -1521,6 +1593,8 @@ def _capture_source_adoption(
         finished = _finish_adoption(outcomes)
         if isinstance(payload, dict) and "vocabulary_resolution" in payload:
             finished["vocabulary_resolution"] = payload["vocabulary_resolution"]
+        if isinstance(payload, dict) and "sensitivity" in payload:
+            finished["sensitivity"] = payload["sensitivity"]
         return finished
     finally:
         if artifact is not None:
@@ -1536,6 +1610,7 @@ def _preserve_evidence_adoption(
     files: list[Mapping[str, object]],
     adoption: object,
     raw_protection: bool = False,
+    sensitivity: tuple[str, ...] | None = None,
 ) -> dict:
     prepared = _adoption_inputs(files, adoption)
     if isinstance(prepared, dict):
@@ -1607,11 +1682,12 @@ def _preserve_evidence_adoption(
             except SafeFetchError as error:
                 outcomes[selected_index] = _failed(artifact.file_id, error)
                 return _finish_adoption(outcomes)
-            outcomes[selected_index] = _replayed_outcome(receipt.receipt)
+            outcomes[selected_index] = _replayed_outcome(receipt.receipt, diarize=artifact.diarize, tracks=artifact.tracks)
             return _finish_adoption(outcomes)
 
         manager = active_manager()
         duplicate: DuplicateArtifact | None = None
+        payload: dict | None = None
         try:
             with manager.absorbing_mutation_guard(
                 vault_root,
@@ -1629,7 +1705,7 @@ def _preserve_evidence_adoption(
                     # another key, name or family, cannot both find nothing.
                     held = evidence_reuse.reuse(
                         vault_root, scope=scope, category=category, sha256=artifact.sha256, protected=protected,
-                        filename=artifact.filename,
+                        filename=artifact.filename, sensitivity=sensitivity,
                     )
                     duplicate = held.duplicate
                     if duplicate is None:
@@ -1650,10 +1726,13 @@ def _preserve_evidence_adoption(
                                 ),
                                 raw_protection=raw_protection,
                                 media_pending=True,
+                                diarize=artifact.diarize,
+                                tracks=artifact.tracks,
+                                sensitivity=sensitivity,
                             )
                         payload = _with_unavailable_warning(result.as_dict(), held.available, "this file")
             if raced is not None:
-                outcomes[selected_index] = _replayed_outcome(raced.receipt)
+                outcomes[selected_index] = _replayed_outcome(raced.receipt, diarize=artifact.diarize, tracks=artifact.tracks)
                 return _finish_adoption(outcomes)
 
             if _wrote(duplicate):
@@ -1677,7 +1756,11 @@ def _preserve_evidence_adoption(
             )
         except (PreserveError, SafeFetchError) as error:
             outcomes[selected_index] = _failed(artifact.file_id, error)
-        return _finish_adoption(outcomes)
+        finished = _finish_adoption(outcomes)
+        report = payload.get("sensitivity") if payload is not None else None
+        if isinstance(report, Mapping) and (outcomes[selected_index] or {}).get("outcome") == "stored":
+            finished["sensitivity"] = dict(report)
+        return finished
     finally:
         if artifact is not None:
             # A held upload is spent only by storing it; any refusal after the claim puts it back.
@@ -1724,6 +1807,55 @@ def capture_source_artifacts(
             "summary": {"stored": 0, "failed": len(files)},
         }
 
+    from .write_intake_inputs import BorrowedSource, attempt, current_source_attempt
+
+    if (manifest := current_source_attempt(vault_root)) is not None:
+        if isinstance(manifest, BorrowedSource):
+            return _commit_staged_sources(
+                vault_root, source_schema=source_schema, title=title, staged=manifest.files,
+                outcomes=manifest.refusals, source_fields=source_fields, import_key=import_key,
+            )
+        with attempt(vault_root, manifest) as prepared:
+            outcomes = _source_attempt_outcomes(files, manifest, prepared)
+            return _commit_staged_sources(
+                vault_root, source_schema=source_schema, title=title, staged=prepared,
+                outcomes=outcomes, source_fields=source_fields, import_key=import_key,
+            )
+
+    staged, outcomes = stage_source_inputs(vault_root, files)
+    return _commit_staged_sources(
+        vault_root, source_schema=source_schema, title=title, staged=staged, outcomes=outcomes,
+        source_fields=source_fields, import_key=import_key,
+    )
+
+
+def _source_attempt_outcomes(
+    files: list[Mapping[str, object]], manifest: Mapping[str, Any], prepared: Mapping[int, StagedArtifact],
+) -> list[dict | None]:
+    unavailable = SafeFetchError("INTAKE_INPUTS_UNAVAILABLE", "the retained originals do not match the save")
+    outcomes: list[dict | None] = [None] * len(files)
+    for entry in manifest.get("refused", ()):
+        index = entry.get("index")
+        if type(index) is not int or not 0 <= index < len(files) or index in prepared or outcomes[index] is not None:
+            raise unavailable
+        if entry.get("outcome") != "failed" or entry.get("file_id") != str(files[index].get("file_id") or ""):
+            raise unavailable
+        outcomes[index] = _failed(entry["file_id"], SafeFetchError(entry["code"], entry["reason"]))
+    if prepared.keys() != {index for index, outcome in enumerate(outcomes) if outcome is None} or any(
+        _file_id(files[index]) != artifact.file_id for index, artifact in prepared.items()
+    ):
+        raise unavailable
+    return outcomes
+
+
+def stage_source_inputs(
+    vault_root: Path,
+    files: list[Mapping[str, object]],
+    *,
+    directory: Path | None = None,
+    reserve_bytes: Callable[[int], None] | None = None,
+) -> tuple[dict[int, StagedArtifact], list[dict | None]]:
+    """Stage one validated list of Source handles with its file-by-file refusals."""
     budget = fetch_budget()
     batch_deadline = _monotonic() + _BATCH_DEADLINE_SECONDS
     staged: dict[int, StagedArtifact] = {}
@@ -1737,17 +1869,15 @@ def capture_source_artifacts(
             if not isinstance(file.get("download_url"), str) or not file["download_url"].strip():
                 raise SafeFetchError("INVALID_FILE", "download_url is required")
             _content_type(file.get("mime_type"))
+            target = {} if directory is None else {"directory": directory, "reserve_bytes": reserve_bytes}
             staged[index] = stage_artifact(
-                file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane="source", index=index
+                file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane="source", index=index, **target,
             )
         except SafeFetchError as error:
             file_id = str(file.get("file_id") or "") if isinstance(file, Mapping) else ""
             outcomes[index] = _failed(file_id, error)
 
-    return _commit_staged_sources(
-        vault_root, source_schema=source_schema, title=title, staged=staged, outcomes=outcomes,
-        source_fields=source_fields, import_key=import_key,
-    )
+    return staged, outcomes
 
 
 def _commit_staged_sources(
@@ -1759,6 +1889,7 @@ def _commit_staged_sources(
     outcomes: list[dict | None],
     source_fields: Mapping[str, object],
     import_key: str | None = None,
+    correction_speech_original: Path | None = None,
 ) -> dict:
     """Capture each staged file as a Source under the mutation guard, releasing the staged bytes.
 
@@ -1768,12 +1899,14 @@ def _commit_staged_sources(
     from . import (
         document_containers,
         document_identity,
+        media_jobs,
         source_capture,
         source_corrections,
         source_imports,
     )
 
     resolution: dict | None = None
+    sensitivity_reports: list[dict] = []
     manager = active_manager()
     refusals: list[OpError] = []
     wrote_import_receipt = False
@@ -1834,7 +1967,7 @@ def _commit_staged_sources(
                             )
                             outcomes[index] = _already_stored_outcome(artifact, duplicate, lane="source")
                             if repaired:
-                                warnings: list[str] = []
+                                warnings = list(outcomes[index].get("warnings", []))
                                 _schedule_media(
                                     manager, vault_root, duplicate.path, warnings,
                                     kept="the original", operation="capture_source_media",
@@ -1852,6 +1985,18 @@ def _commit_staged_sources(
                             vault_root, artifact.sha256, raw_protection=bool(source_fields.get("raw_protection")),
                         )
                     if duplicate is None:
+                        diarize, tracks = artifact.diarize, artifact.tracks
+                        if (
+                            correction_speech_original is not None
+                            and media_jobs.job_store_path(vault_root).is_file()
+                        ):
+                            # A request can update the queue while we copy the original.
+                            store = media_jobs.MediaJobStore(vault_root, create=False)
+                            pending = store.get_by_binary(correction_speech_original, readonly=True)
+                            if pending is not None and pending.do_ocr and pending.diarize is not None:
+                                diarize = pending.diarize
+                            if pending is not None and pending.do_ocr and pending.tracks is not None:
+                                tracks = pending.tracks
                         result = add_module.add(
                             vault_root,
                             source_schema,
@@ -1861,6 +2006,8 @@ def _commit_staged_sources(
                                 staged_path=artifact.path,
                                 filename=artifact.filename,
                                 content_type=artifact.content_type,
+                                diarize=diarize,
+                                tracks=tracks,
                             ),
                             identity_check=identity.frontmatter() if identity is not None else None,
                             import_capture=import_capture,
@@ -1893,6 +2040,8 @@ def _commit_staged_sources(
                 # Every file shares one domain request; the first commit's
                 # record is the one that chose the destination.
                 resolution = resolution or payload.get("vocabulary_resolution")
+                if isinstance(payload.get("sensitivity"), dict):
+                    sensitivity_reports.append(payload["sensitivity"])
                 # A compact terminal reads `stored_path`, `media_id` and the other
                 # receipt fields through a bounded projection. A committed row
                 # whose field does not read keeps its state, loses that field and
@@ -1956,6 +2105,8 @@ def _commit_staged_sources(
         out["summary"]["already_stored"] = already_stored
     if resolution is not None:
         out["vocabulary_resolution"] = resolution
+    if sensitivity_reports:
+        out["sensitivity"] = _call_sensitivity(vault_root, sensitivity_reports)
     if source_fields.get("custody_only") is True:
         # The resolved mark (a correction carries its predecessor's): the outcome line says so.
         out["custody_only"] = True
@@ -1980,7 +2131,7 @@ def capture_source_correction(
     applies: the historical page hash, one successor per predecessor, canonical identity, authority and egress.
     """
     from . import add as add_module
-    from . import media_store, reserved_paths, source_capture, source_corrections
+    from . import media_engines, media_store, media_types, reserved_paths, source_capture, source_corrections
     from .governance import raw_protection as raw_guard
 
     plan = source_corrections.prepare_correction(vault_root, correction)
@@ -2032,9 +2183,16 @@ def capture_source_correction(
     staged = StagedArtifact(
         "stored-original", staged_path, size, digest.hexdigest(),
         str(metadata["original_content_type"]) if metadata.get("original_content_type") else None, str(filename),
+        diarize=diarize_pin(plan.old_source),
+        tracks=declared_speech_tracks(plan.old_source),
+    )
+    original_path = vault_root.resolve() / stored
+    speech_original = (
+        original_path if media_types.media_type_for(original_path) in media_engines.SPEECH_KINDS else None
     )
     return _commit_staged_sources(
         vault_root, source_schema=source_schema, title=title, staged={0: staged}, outcomes=[None],
+        correction_speech_original=speech_original,
         source_fields={
             **source_fields,
             # The plan read above, so `add` commits it without scanning every canonical Source again.
@@ -2056,12 +2214,21 @@ def preserve_artifacts(
     transcriptions: list[Mapping[str, object]] | tuple = (),
     raw_protection: bool = False,
     archive: str | None = None,
+    description: str | None = None,
+    sensitivity: Sequence[str] | None = None,
 ) -> dict:
     """Stage remote files first, then preserve each append-only artifact under a narrow guard.
 
     A transcription is written only with its original: as the extracted text
     of the original's own page, in the same write that stores the bytes. An
     original that is already stored or that fails records no transcription.
+
+    `description` is one caption for every file in the call. Like a
+    transcription, it is written only with a newly stored original.
+
+    `sensitivity` is one list of sensitivity classes for every file in the call, recorded on each new original's
+    page. An original that is already stored keeps the classes its page holds, and the outcome names the
+    declaration it did not take.
 
     With `archive="members"` each file is a held zip, kept as its members
     exactly as `/upload` with `archive=members` keeps it; see `_preserve_members`.
@@ -2082,6 +2249,30 @@ def preserve_artifacts(
             "Preserve the held zip with archive alone, or drop archive to keep the zip as one file.",
             details={"field": "archive", "accepted_form": "archive with scope, category and held files"},
         )
+    if (archive is not None or adoption is not None) and description is not None:
+        # Either would drop it silently: an adoption commits the handed file's own page,
+        # and a members preservation has no original page to carry a caption.
+        raise OpError(
+            "INVALID_PRESERVE",
+            "a caption is not accepted with an adoption or archive=members",
+            "Drop the caption, or save the file without adoption or archive.",
+            details={"field": "description"},
+        )
+    # Before anything is staged: an unknown class refuses the whole call and nothing is fetched or written.
+    declared_sensitivity = None if sensitivity is None else sensitivity_classes.validated(vault_root, sensitivity)
+    if archive is not None and declared_sensitivity:
+        # A members preservation has no original page to carry a class, and the members' pages are not classified here.
+        raise OpError(
+            "INVALID_PRESERVE",
+            "a sensitivity class is not accepted with archive=members",
+            "Drop the class, or save the file without archive and classify its page.",
+            details={"field": "sensitivity"},
+        )
+    caption_warnings: list[str] = []
+    if description is not None:
+        from .preserve import redact_capture_text
+
+        _content, description, _text, caption_warnings = redact_capture_text(description=description)
     if adoption is not None:
         if transcriptions:
             _refuse_transcriptions("transcriptions are not accepted with an adoption")
@@ -2092,6 +2283,7 @@ def preserve_artifacts(
             files=files,
             adoption=adoption,
             raw_protection=raw_protection,
+            sensitivity=declared_sensitivity,
         )
     # Before the empty-batch shortcut: a malformed destination is a property of
     # the call, so `files=[]` with `scope="a/b"` must refuse rather than report
@@ -2124,6 +2316,8 @@ def preserve_artifacts(
             if archive is not None:
                 from .held_uploads import is_held_reference
 
+                if file.get("diarize") is not None or file.get("tracks") is not None:
+                    raise SafeFetchError("INVALID_FILE", "archive=members takes no speaker-label choice or tracks")
                 if not is_held_reference(file["download_url"]):
                     # The manifest records what verified the zip's SHA-256 (`upload` or `session`);
                     # a fetched attachment had neither, so only a held upload can be kept as members.
@@ -2142,6 +2336,7 @@ def preserve_artifacts(
     manager = active_manager()
     refusals: list[OpError] = []
     body_started = False
+    sensitivity_reports: list[Mapping[str, object]] = []
 
     @contextmanager
     def commit_guard() -> Iterator[None]:
@@ -2184,7 +2379,7 @@ def preserve_artifacts(
                     # that stores a miss.
                     held = evidence_reuse.reuse(
                         vault_root, scope=scope, category=category, sha256=artifact.sha256, protected=protected,
-                        filename=artifact.filename,
+                        filename=artifact.filename, description=description, sensitivity=declared_sensitivity,
                     )
                     if held.duplicate is None:
                         with artifact.path.open("rb") as stream:
@@ -2198,6 +2393,10 @@ def preserve_artifacts(
                                 max_bytes=budget.max_file_bytes,
                                 raw_protection=raw_protection,
                                 media_pending=True,
+                                diarize=artifact.diarize,
+                                tracks=artifact.tracks,
+                                description=description,
+                                sensitivity=declared_sensitivity,
                                 **(
                                     {"text": transcription, "text_origin": "client"}
                                     if transcription
@@ -2215,11 +2414,18 @@ def preserve_artifacts(
                         "file_id": artifact.file_id,
                         **held.duplicate.receipt(size=artifact.size, content_type=artifact.content_type),
                     }
+                    disclose_retained_speaker_choice(outcomes[index], artifact.diarize, artifact.tracks)
                     if index in transcribed:
                         outcomes[index]["transcription"] = {
                             "state": "not_recorded",
                             "reason": "the original was already preserved; its page is unchanged",
                         }
+                    if description is not None:
+                        outcomes[index]["caption"] = {
+                            "state": "not_recorded",
+                            "reason": "the original was already preserved; its page is unchanged",
+                        }
+                    _add_citation(outcomes[index], held.duplicate.sidecar_path)
                     continue
                 payload = result.as_dict()
                 warnings = list(payload.get("warnings") or [])
@@ -2246,11 +2452,17 @@ def preserve_artifacts(
                 }
                 if isinstance(payload.get("document_container"), Mapping):
                     outcomes[index]["document_container"] = dict(payload["document_container"])
+                if isinstance(payload.get("sensitivity"), Mapping):
+                    sensitivity_reports.append(payload["sensitivity"])
                 if transcription:
                     outcomes[index]["transcription"] = {
                         "state": "recorded",
                         "page": payload.get("sidecar_path"),
                     }
+                if description is not None:
+                    outcomes[index]["caption"] = {"state": "recorded", "page": payload.get("sidecar_path")}
+                    outcomes[index]["warnings"] = [*caption_warnings, *outcomes[index]["warnings"]]
+                _add_citation(outcomes[index], payload.get("sidecar_path"))
             except (PreserveError, SafeFetchError) as error:
                 outcomes[index] = _failed(artifact.file_id, error)
             except OpError as error:
@@ -2263,7 +2475,25 @@ def preserve_artifacts(
     if staged and len(refusals) == len(staged):
         # Nothing began, so the call stays retryable under its own key instead of recording a failure.
         raise refusals[0]
-    return _batch_result(outcomes)
+    result = _batch_result(outcomes)
+    if sensitivity_reports:
+        result["sensitivity"] = _call_sensitivity(vault_root, sensitivity_reports)
+    return result
+
+
+#: Characters that end or split a wikilink target (`#` heading, `|` alias, brackets), so a path holding one cannot be cited.
+_WIKILINK_DELIMITERS = frozenset("#|[]")
+
+
+def _add_citation(outcome: dict, page_path: object) -> None:
+    """Give a kept original the wikilink that text about it carries, as an observation cites a Source."""
+    if not (isinstance(page_path, str) and page_path.endswith(".md") and isinstance(outcome.get("stored_path"), str)):
+        return
+    if _WIKILINK_DELIMITERS & set(page_path):
+        outcome["warnings"] = [*(outcome.get("warnings") or []),
+                               "No cite: the file name holds a wikilink delimiter; cite its page by its ref."]
+        return
+    outcome["cite"] = f"[[{page_path[: -len('.md')]}|{Path(outcome['stored_path']).name}]]"
 
 
 def _preserve_members(

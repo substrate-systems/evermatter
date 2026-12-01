@@ -1,7 +1,7 @@
 """The original-fixity mode: measure the fixity pass on a Cloud cell, then rehearse the runbook's
 "Restore one original" on it (verify-stored-originals tasks 5.1 and 5.2).
 
-After provisioning, the mode seeds stored originals and plain notes through the cell's own Exomem.
+After provisioning, the mode seeds stored originals and plain notes through the cell's own Evermatter.
 It times one table rebuild and two passes inside the runtime pod. It then takes a backup, restores
 it into a scratch namespace, damages one original in place and runs the runbook's two bash blocks
 as written. The receipt holds counts, sizes, timings, hashes and the synthetic fixture's invented
@@ -57,8 +57,8 @@ BREAK_GLASS = "break-glass"  # the kubectl context name the runbook's blocks pas
 KIND = "file"
 DEVIATIONS = (
     "the scratch restore renders cellctl's manifests as rehearsal step 11 does, not with "
-    "`cloud_restore_manifests.py scratch`, because that command reads object-store keys a new cell's "
-    "credentials Secret does not hold",
+    "`cloud_restore_manifests.py scratch`, which gained custodian-key support after this rehearsal "
+    "was written",
     "the break-glass identity is the disposable cluster's admin kubeconfig with its context renamed "
     "`break-glass`, run with the runner's kubectl",
     "the blocks run from the checkout root with `CELLCTL_PYTHON` set to this interpreter, which imports cellctl",

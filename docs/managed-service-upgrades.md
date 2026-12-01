@@ -81,8 +81,8 @@ symlink, if it is one) names `exomem-retrieve-nudge.sh`. A profile that never
 wired the hook is left untouched. This never fails or rolls back the upgrade
 itself -- a per-profile error, such as the installer's own refusal of a
 group-writable config, is reported under `hook_refresh` in the upgrade result
-and surfaced by `exomem doctor` (`upgrade.hook_refresh`), not raised. Set
-`EXOMEM_DISABLE_UPGRADE_HOOK_REFRESH` to opt out.
+and surfaced by `evermatter doctor` (`upgrade.hook_refresh`), not raised. Set
+`EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH` to opt out.
 
 For status or recovery, read the runtime directory from the rendered unit's
 `--runtime-dir` argument and use the launcher's interpreter:
@@ -307,27 +307,27 @@ model cache path for `HF_HOME`, or for `HF_HUB_CACHE` when the live file sets
 that; the hub stays offline:
 
 ```sh
-EXOMEM_VAULT_PATH=/tmp/xr/vault
-EXOMEM_STATE_ROOT=/tmp/xr/state
-EXOMEM_LOG_DIR=/tmp/xr/logs
-EXOMEM_WRITER_LEASE_STATE_DIR=/tmp/xr/lease
+EVERMATTER_VAULT_PATH=/tmp/xr/vault
+EVERMATTER_STATE_ROOT=/tmp/xr/state
+EVERMATTER_LOG_DIR=/tmp/xr/logs
+EVERMATTER_WRITER_LEASE_STATE_DIR=/tmp/xr/lease
 HOME=/tmp/xr/home
 XDG_STATE_HOME=/tmp/xr/home/.local/state
 XDG_CONFIG_HOME=/tmp/xr/home/.config
 XDG_DATA_HOME=/tmp/xr/home/.local/share
-EXOMEM_REST_API_KEY=NEW_RANDOM_VALUE
-EXOMEM_DISABLE_MEDIA_EXTRACTION=1
-EXOMEM_ASR_PREWARM=0
-EXOMEM_DISABLE_CLIP=1
+EVERMATTER_REST_API_KEY=NEW_RANDOM_VALUE
+EVERMATTER_DISABLE_MEDIA_EXTRACTION=1
+EVERMATTER_ASR_PREWARM=0
+EVERMATTER_DISABLE_CLIP=1
 HF_HUB_OFFLINE=1
 HF_HOME=LIVE_VALUE
-EXOMEM_PRELOAD_MODELS=LIVE_VALUE
-EXOMEM_STANDBY_WARM_SECONDS=LIVE_VALUE
-EXOMEM_COLD_START_SECONDS=LIVE_VALUE
-EXOMEM_LOCAL_PORT=LOCAL_PORT
-EXOMEM_GITHUB_USER_ID=LIVE_VALUE
-EXOMEM_GITHUB_USERNAME=LIVE_VALUE
-EXOMEM_JWT_SIGNING_KEY=NEW_RANDOM_VALUE
+EVERMATTER_PRELOAD_MODELS=LIVE_VALUE
+EVERMATTER_STANDBY_WARM_SECONDS=LIVE_VALUE
+EVERMATTER_COLD_START_SECONDS=LIVE_VALUE
+EVERMATTER_LOCAL_PORT=LOCAL_PORT
+EVERMATTER_GITHUB_USER_ID=LIVE_VALUE
+EVERMATTER_GITHUB_USERNAME=LIVE_VALUE
+EVERMATTER_JWT_SIGNING_KEY=NEW_RANDOM_VALUE
 ```
 
 Generate each `NEW_RANDOM_VALUE` separately, for example with `openssl rand -hex 32`.
@@ -392,7 +392,7 @@ systemd-run --user --collect --unit=exomem-rehearsal.service -p Type=simple -p M
 ```
 
 ```sh
-HOME=/tmp/xr/home UV_CACHE_DIR=LIVE_UV_CACHE EXOMEM_DISABLE_UPGRADE_HOOK_REFRESH=1 /tmp/xr/launcher/bin/python -m exomem.service_upgrade --runtime-dir /tmp/xr/managed --package-version VERSION --profile standard
+HOME=/tmp/xr/home UV_CACHE_DIR=LIVE_UV_CACHE EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH=1 /tmp/xr/launcher/bin/python -m exomem.service_upgrade --runtime-dir /tmp/xr/managed --package-version VERSION --profile standard
 ```
 
 `UV_CACHE_DIR` keeps staging on the existing package cache instead of the empty
@@ -550,7 +550,7 @@ reason instead (for example `residue_exceeds_drain_limit`), leaves
 `graph_snapshot` waiting, and the candidate is discarded on budget expiry.
 
 `embeddings` joins `components` only when the process's mode and overrides allow
-a model preload (`EXOMEM_PRELOAD_MODELS=1`). A standby answers its own probe as
+a model preload (`EVERMATTER_PRELOAD_MODELS=1`). A standby answers its own probe as
 serving-ready while it warms; `cutover_ready` is what the supervisor polls, and
 `components` is what an operator reads to see which component a candidate is
 waiting on.
@@ -571,11 +571,28 @@ A promoted worker runs its own warm-up, and subtracts from it whatever its
 standby already finished in the same process and promotion either re-verified or
 cannot invalidate. `carried_from_standby` on the `cutover` block and on the
 promotion record names what was subtracted, and the worker's `warm complete` log
-line repeats it. The graph handoff is carried only when the promotion verdict is
-`current`: the snapshot the standby proved is still on disk, or promotion
-re-proved the one the old worker published after that proof. An `advanced`,
-`unproven` or `rebuild-after-promotion` verdict leaves it out, and the adoption
-runs again in full while the writers' gate refuses writes. What remains after a
+line repeats it. A `current` graph promotion carries both `graph_handoff` and
+`startup_validation`. The worker arms its normal file watcher after taking ownership.
+Promotion then replays the source proof and binds it to that observer.
+The watcher seeds from disk and replays its buffered events without repeating the graph proof.
+If that observer stops or changes before startup finishes, the worker proves the sources again.
+
+If the proof finds a bounded set of changed pages, `residue_applied` records
+the number queued for repair. Graph reads wait for the drain to publish those rows.
+If observation or proof cannot complete, `startup_validation` is `pending`.
+Startup proves the graph origin through the normal recovery path.
+Any canonical writes that reach graph dispatch in the meantime queue their graph work.
+When the canonical floor and checkpoint agree, a full graph rebuild can replace a damaged metadata table.
+If startup encounters fatal SQLite corruption while reading the graph, graph reads stay fenced and rebuild debt remains.
+The startup log reports `graph_sidecar_requires_replacement`.
+Touching or rewriting the same file, or changing its companions, does not release this fence.
+Offline replacement requires closed readers and writers, a distinct main file, and compatible WAL or journal state.
+Restore or replace the damaged graph family offline before downgrading from a worker that recorded this fault.
+Older releases ignore the recorded data-family attestation.
+A quarantine can settle an exact checkpoint after the drain proves the held page's
+admission and topology. The graph retains that page's last-readable rows. The
+write reports pending graph repair, and the doctor reports the quarantine.
+What remains after a
 carried promotion is the retrieval catalog check and any model the standby's
 preload policy did not load. When promotion adopted a catalog the standby built
 detached, `carried_from_standby` names `catalogue_handoff` and not `lexical`: the
@@ -592,16 +609,16 @@ list after a promotion means the worker is paying the whole warm again.
 
 | Budget | Default | Override |
 | --- | --- | --- |
-| Standby warm | 300 s | `EXOMEM_STANDBY_WARM_SECONDS` in the unit's environment file |
+| Standby warm | 300 s | `EVERMATTER_STANDBY_WARM_SECONDS` in the unit's environment file |
 | Cutover (pause to the migrator) | 40 s | supervisor `transition_timeout` |
 | Drain of active finite requests | 30 s | within the cutover budget |
-| Replacement readiness after the stop | 300 s, never under 120 s | `EXOMEM_COLD_START_SECONDS` |
+| Replacement readiness after the stop | 300 s, never under 120 s | `EVERMATTER_COLD_START_SECONDS` |
 | Detached stream reattachment | 40 s | ingress `reattach_budget` |
 
 The standby warm budget (300 s unless the unit sets it) is the ceiling on how
 large a vault this handoff covers: the detached build measured 54-60 s at
 4.6k pages, so a vault several times larger needs a longer
-`EXOMEM_STANDBY_WARM_SECONDS` before a schema-bumping upgrade.
+`EVERMATTER_STANDBY_WARM_SECONDS` before a schema-bumping upgrade.
 
 The cold-start budget sizes every wait that begins after the previous worker
 has stopped: the supervisor's own start, the promotion of a standby, and the
@@ -645,7 +662,8 @@ match and the manifest is complete, the step is recorded as skipped:
 {"handoff": {"standby": "ready",
              "migration": {"state": "skipped", "reason": "declared_none"},
              "promotion": {"snapshot": "current",
-                           "revalidated": true, "reproved": false}}}
+                           "startup_validation": "carried",
+                           "revalidated": true, "reproved": true}}}
 ```
 
 `handoff.unavailable_ms` is the window nobody was served in — pause to resume —
@@ -677,33 +695,25 @@ precisely the one worth reading closely, so neither value overwrites the other.
 manifest state that was not complete) when it runs. `promotion.snapshot` is
 `current` when the checkpoint this process adopted is the one on disk,
 `advanced` when it moved and promotion could not re-prove it, and
-`rebuild-after-promotion` when the migrated re-proof failed — in that last case
-promotion still proceeds and the coalesced rebuild path owns the repair. It is
-`unproven` when the standby's proof declined the snapshot outright, for example
-because the graph sidecar has an older schema than the build; promotion then
-records the decline reason in `promotion.proof_declined`, and the promoted
-worker runs the whole graph handoff.
+`rebuild-after-promotion` when promotion cannot seal the inherited proof.
+Promotion still proceeds and startup takes over graph recovery.
+It is `unproven` when the standby could not prove the snapshot, for example
+because the graph sidecar uses an older schema.
+`promotion.proof_declined` records the standby's reason.
 
-`promotion.revalidated` says promotion re-checked the snapshot at all;
-`promotion.reproved` says it re-ran the source proof. With a migration it re-runs
-the whole proof, because the migrator may have rewritten what the standby proved.
-Without one, promotion compares the checkpoint pair — a real re-validation
-against the one writer the sequence has not already excluded. A whole source
-proof would add seconds to the one window this sequence exists to shorten.
-
-When the pair moved, the old worker published after the standby's proof, which
-is the usual case under live writes. Promotion then re-proves the snapshot on
-disk from the page reads of the standby's proof. Each of its one or two rounds
-walks the vault once and checks the stat of every page. It reads again only the
-pages that moved since, where the stat generation binds a page's bytes. On
-Windows, and for a page written less than 2 s before its read, the check reads
-the page's bytes again. An adoption records `current` with `reproved: true`.
+`promotion.revalidated` says promotion checked the graph checkpoint.
+`promotion.reproved` says it ran the source proof after arming observation.
+A migration runs the whole proof because it may have rewritten state.
+Otherwise the proof starts with the standby's guarded reads, even when the
+checkpoint pair matches. Each round rechecks membership and every page guard.
+It re-reads pages whose guards moved or cannot bind the bytes.
+On Windows, a guard checks the page's bytes again.
 
 The supervisor sends the budget of its promotion request as `request_seconds`
 in the request body, at most 30 s. The re-proof may spend 40% of that budget,
 so at most 12 s, and it stops at the first page it reaches after that. A decline
-records `advanced` with the reason in `promotion.reproof_declined`, for example
-`proof_deadline_passed`, and the promoted worker runs the handoff in full. On a
+records its reason in `promotion.reproof_declined`, such as `proof_deadline_passed`.
+The promoted worker then proves its own graph origin during startup. On a
 synthetic 13,000-page vault, on a host at load 8, the re-proof of one moved
 page took 2.2 to 2.6 s.
 
@@ -805,7 +815,7 @@ release refuses an archive in shared original storage, and no offline cleanup
 removes that format. An older release also refuses a vault that recorded the
 cancellation format. Before you start an older release on that
 vault, stop the server, then run
-`exomem maintain --vault VAULT --migrate-state --offline --cleanup-held-upload-cancellations`.
+`evermatter maintain --vault VAULT --migrate-state --offline --cleanup-held-upload-cancellations`.
 
 A worker records each optional state format that it uses in the vault's state
 manifest, for example the schema of a migrated collection store. The supervisor
@@ -886,7 +896,7 @@ to the serving worker or the standby, and never on a command line.
 
 1. Find the directory that holds the unit's `service.env`, usually `~/.config/exomem`.
 2. Create the file `operator.env` in that directory.
-3. Write one line in it: `EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN=<operator token>`.
+3. Write one line in it: `EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN=<operator token>`.
 4. Run `chmod 600 operator.env`.
 5. Make sure that the service user owns the file and that the file is not a symlink.
 
@@ -942,9 +952,9 @@ file mode, and the next handoff tries the migration again. A vault whose store
 changes during every handoff, or whose collections take longer than the
 budget, migrates offline instead:
 
-1. Stop the Exomem service.
-2. Run `(set -a; . ~/.config/exomem/operator.env; exomem collections migrate --vault <vault> --apply)`.
-3. Start the Exomem service.
+1. Stop the Evermatter service.
+2. Run `(set -a; . ~/.config/exomem/operator.env; evermatter collections migrate --vault <vault> --apply)`.
+3. Start the Evermatter service.
 
 Step 2 reads the operator credential from the protected file in a subshell, so
 the credential never enters your shell history or your login shell. Use the
@@ -957,7 +967,7 @@ fix its files as the report says, then repeat the steps.
 When the migrator publishes the store and then fails before it installs the
 marker, the supervisor runs it once more before it starts the new release. The
 migrator that failed keeps its lease for the lease time-to-live,
-`EXOMEM_WRITER_LEASE_TTL`, 30 s by default, so the supervisor waits that long
+`EVERMATTER_WRITER_LEASE_TTL`, 30 s by default, so the supervisor waits that long
 first. The rerun adds the time-to-live and up to 15 s to the handoff. When it
 finishes the migration, the outcome is `migrated` and the new release serves
 the store. The supervisor tries only once, because each attempt costs a
@@ -1008,7 +1018,7 @@ re-read at spawn time and overlaid in order on the inherited environment. system
 when the supervisor starts, so without this an edited service environment would
 reach a worker only after a full supervisor restart — which is exactly what a
 seamless upgrade avoids. The supervisor's own environment is never changed.
-This is how `EXOMEM_PRELOAD_MODELS=1` and `EXOMEM_STANDBY_WARM_SECONDS` reach
+This is how `EVERMATTER_PRELOAD_MODELS=1` and `EVERMATTER_STANDBY_WARM_SECONDS` reach
 the next worker: edit `service.env`, then run the ordinary
 `scripts/upgrade.sh`. A file that cannot be read is reported in the handoff
 record as `environment: ["unreadable: <name>"]`, not just logged.

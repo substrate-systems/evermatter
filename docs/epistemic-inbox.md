@@ -2,7 +2,7 @@
 
 # Epistemic Inbox
 
-The Epistemic Inbox is Exomem's daily, review-only answer to "what deserves my
+The Epistemic Inbox is Evermatter's daily, review-only answer to "what deserves my
 attention?" It composes deterministic measurements into one ranked list:
 
 - close active conclusions that may restate, refine, or contradict each other;
@@ -11,23 +11,23 @@ attention?" It composes deterministic measurements into one ranked list:
 - active compiled notes with no durable outbound Markdown connections;
 - open Planning items that recorded events already join to.
 
-None of these signals is a judgment. Exomem does not decide that a conclusion
+None of these signals is a judgment. Evermatter does not decide that a conclusion
 is wrong, infer a relationship as fact, decay memory, or edit a note. The agent
 or user inspects the evidence and chooses what to do.
 
 ## Daily command
 
 ```bash
-exomem review
+evermatter review
 ```
 
 Human output shows a compact ranked inbox. Automation keeps the shared JSON
 envelope:
 
 ```bash
-exomem review --json
-exomem review --state all --json
-exomem review --category relation_debt --json
+evermatter review --json
+evermatter review --state all --json
+evermatter review --category relation_debt --json
 ```
 
 The MCP/REST product route is `list_review_items(queue="due")`. Every item
@@ -70,14 +70,55 @@ response that reports it. A Planning reference that cannot be resolved produces
 no finding and is reported as unevaluated in the audit's own metadata — never
 silently skipped.
 
+## Recurring outcomes
+
+`recurring_outcomes` is the sibling family for the failure-history case: a
+Records manifest declares one `recurrence` binding, and rows that link the same
+qualifying page form a group. A group with at least `threshold` open rows
+(default 3) is a finding — the same incident recorded again.
+
+```yaml
+recurrence:
+  group:
+    field: related_notes        # a link or array-of-link field
+    target: {type: [failure]}   # predicates matched like claims.match
+  occurred: occurred_on         # a date field
+  outcome: status               # an enum field
+  settled: [resolved]           # enum values that close a row
+  settle: row                   # or: streak
+```
+
+In `row` mode a row is open while its outcome is not settled. In `streak` mode
+the open rows are those after the latest settled row, and a finding on a streak
+that follows a success carries `regressed`. Rows order by `occurred`, then
+unsettled before settled on the same date, then natural key, so a same-day
+settled row closes the day's failures. A finding's fingerprint is the group
+identity plus the sorted open row keys: it resolves only when the open count
+drops below the threshold or the binding is removed, never by time, and the
+runtime never edits or relinks a row — you settle a row through the record
+writer or fix its link yourself.
+
+Rows that link no qualifying page are counted in the audit's `unlinked`
+metadata with the latest such row, as a measurement only — never a due-state
+entry. A binding that cannot be evaluated (an undeclared or wrong-typed field,
+a `settled` value outside the enum, a `settle` that is not `row` or `streak`, a
+`threshold` below 2) produces no finding and is reported as `unevaluated` with
+the offending name or value. A record write re-evaluates only the groups its
+row left or joined. A structured write's response may carry one advisory: when
+the row joins a group that already has a finding, its open position and the
+previous open row; when it links no group page, the collection's largest open
+groups. Disclosure holds at serve: a withheld row contributes nothing, and a
+finding whose open rows or group page are all withheld is dropped for that
+reader rather than served with a smaller count.
+
 ## Triage
 
 Triage is explicit write-capable state, separate from read-only review:
 
 ```bash
-exomem review snooze exomem://review/0123456789abcdef01234567 --until 2026-08-01
-exomem review dismiss exomem://review/0123456789abcdef01234567 --why "intentionally standalone"
-exomem review reopen exomem://review/0123456789abcdef01234567
+evermatter review snooze exomem://review/0123456789abcdef01234567 --until 2026-08-01
+evermatter review dismiss exomem://review/0123456789abcdef01234567 --why "intentionally standalone"
+evermatter review reopen exomem://review/0123456789abcdef01234567
 ```
 
 Agents call `decide_review_item` with the same `dismiss`, `snooze`, or `reopen`
@@ -93,7 +134,7 @@ return to the open inbox.
 ## Repairing relation debt
 
 Relation debt means an active compiled note has no outbound wikilinks or typed
-relations. It does not mean Exomem should invent edges.
+relations. It does not mean Evermatter should invent edges.
 
 1. Inspect the note and nearby context.
 2. Run `connect_memory(operation="suggest-relations")` or `suggest-links`.
@@ -122,7 +163,7 @@ one of `intentional:`, `false_positive:`, `handled:`, `deferred:`, or
 an item decision. The CLI composes the token for you:
 
 ```bash
-exomem review dismiss exomem://review/0123456789abcdef01234567 \
+evermatter review dismiss exomem://review/0123456789abcdef01234567 \
   --reason handled --why "closed in the incident review"
 ```
 
@@ -142,13 +183,14 @@ Triage is per item. When a *kind* of signal is noise for your corpus, set that
 family's disposition instead of lowering prominence, which silences everything:
 
 ```bash
-exomem review quiet prediction_window --reason too_frequent --why "fires more than it helps"
-exomem review off near-duplicate --reason false_positive
-exomem review normal prediction_window
+evermatter review quiet prediction_window --reason too_frequent --why "fires more than it helps"
+evermatter review off near-duplicate --reason false_positive
+evermatter review normal prediction_window
 ```
 
-Agents use the `review.set_family` operation of `manage_memory` with a family reference,
-`exomem://review/family/<family>`, and the `quiet`, `off`, or `normal` action.
+Agents change a family through `memory_settings`, such as
+`memory_settings(change={"notices": {"<family>": "quiet"}}, why="<reason code>: <why>")`;
+REST and the CLI use the grouped review command shown above.
 `quiet` and `off` require a reason code.
 
 - `quiet` drops the family from the default review union, from every due-state

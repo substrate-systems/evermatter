@@ -8,6 +8,7 @@ caching, and sqlite-vec fallback behavior. Model loading and encoding stay in
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -34,6 +35,7 @@ from . import (
     foreground_priority,
     index_paths,
     passage_matrix,
+    passage_terms,
     recall_space,
     reserved_paths,
     semantic_index,
@@ -219,6 +221,13 @@ class StoreRecord:
 CHUNK_PATH_LOG = sidecar_store.PathChangeLog(
     "chunk_path_log", "chunk_path_log_from", "chunk_path_log_upto"
 )
+# The same log for the semantic-unit matrix, keyed on the unit generation: it
+# names the parents whose unit rows each unit write changed. Every bump of
+# SEMANTIC_UNIT_GENERATION goes through its helpers, so a bump that logs no
+# parent (an older binary, a manual repair) forces the full reload.
+UNIT_PATH_LOG = sidecar_store.PathChangeLog(
+    "unit_path_log", "unit_path_log_from", "unit_path_log_upto", SEMANTIC_UNIT_GENERATION
+)
 
 # Catch-up bounds. PATHS is the real cost knob, not generations: one bump can
 # retire a whole batch of paths (a purge) and many bumps can rewrite one path
@@ -296,13 +305,23 @@ class PageScorer:
 
     A page withheld by the store or changed since the matrix (a lagging view's `stale_paths`) has no rows here.
     `token` names everything a score read from this scorer depends on, so a result kept under it stays correct.
-    `metadata` is sorted by file_path, so each page's rows are one block that bisection finds.
+    It names the withheld pages by a digest: a cache keyed on it keeps no copy of a set that a store census can
+    make large. `metadata` is sorted by file_path, so each page's rows are one block that bisection finds.
     """
 
     def __init__(self, resident: _EmbCache, withheld: frozenset[str]) -> None:
         self._resident = resident
         self._skip = withheld | (resident.stale_paths or frozenset())
-        self.token = (resident.epoch, resident.generation, resident.instance, resident.stale_paths, withheld)
+        self._withheld = withheld
+
+    @functools.cached_property
+    def token(self) -> tuple:
+        # Computed on first use: profile selection builds a scorer and never reads its token.
+        digest = hashlib.blake2b(digest_size=16)
+        for path in sorted(self._withheld):
+            digest.update(path.encode() + b"\0")  # NUL frames each path; a vault path cannot contain NUL
+        resident = self._resident
+        return (resident.epoch, resident.generation, resident.instance, resident.stale_paths, digest.digest())
 
     def rows(self, path: str) -> np.ndarray | None:
         if path in self._skip:
@@ -339,10 +358,15 @@ class ChunkRef(NamedTuple):
 
 
 class ChunkSelection(NamedTuple):
-    """Passage hits and the scoring backend that actually supplied them."""
+    """Passage hits and the scoring backend that actually supplied them.
+
+    `lexical` holds the lexical hits of a fused selection, read in the same snapshot as the
+    dense hits, or None when the selection asked for none or the terms do not cover it.
+    """
 
     hits: list[tuple[str, int, str | ChunkRef, float]]
     scoring_mode: str
+    lexical: list[tuple[str, int, ChunkRef, float]] | None = None
 
 
 def _cache_covers_publication(
@@ -557,6 +581,31 @@ def _unit_block(rows: Iterable[tuple], count: int, width: int) -> _UnitBlock:
     if size < count:
         matrix, parent_of = matrix[:size].copy(), parent_of[:size].copy()
     return _UnitBlock(kept, parents, parent_of, matrix)
+
+
+def _splice_unit_block(block: _UnitBlock, replaced: frozenset[str], fresh: _UnitBlock) -> _UnitBlock:
+    """`block` without the `replaced` parents' rows, then `fresh`'s rows: a full load's block.
+
+    A full load reads by rowid, and an insert takes a rowid above every row present,
+    so a rewritten parent's rows come after every untouched parent's, in the order
+    `fresh` holds them (rowid order). Untouched rows keep their order, hence their
+    parents keep theirs. Copy-on-write: a reader may still hold `block`.
+    """
+    dropped = np.fromiter(
+        (path in replaced for path in block.parents), dtype=bool, count=len(block.parents)
+    )
+    kept = np.flatnonzero(~dropped[block.parent_of])
+    kept_parents = [path for path, drop in zip(block.parents, dropped, strict=True) if not drop]
+    new_slot = np.cumsum(~dropped, dtype=np.int32) - 1
+    matrix = np.empty((len(kept) + len(fresh.rows), block.matrix.shape[1]), dtype=np.float32)
+    np.take(block.matrix, kept, axis=0, out=matrix[: len(kept)], mode="clip")
+    matrix[len(kept):] = fresh.matrix
+    return _UnitBlock(
+        [block.rows[row] for row in kept.tolist()] + fresh.rows,
+        kept_parents + fresh.parents,
+        np.concatenate((new_slot[block.parent_of[kept]], fresh.parent_of + len(kept_parents)), dtype=np.int32),
+        matrix,
+    )
 
 
 def _unit_mask(block: _UnitBlock, admitted: Callable[[str], bool]) -> np.ndarray:
@@ -883,22 +932,30 @@ def _coverage_records(conn: sqlite3.Connection, paths: list[str]) -> dict[str, d
 
 
 def _unit_coverage(
-    conn: sqlite3.Connection, width: int,
+    conn: sqlite3.Connection, width: int, paths: list[str] | None = None,
 ) -> tuple[dict[str, tuple[str, int]], frozenset[str]]:
     """Compact neutral proof of exact occurrence keys, row stamps and usable vectors.
 
     SQLite checks JSON through its parser and compares both key directions. Counts
     alone cannot detect a substituted occurrence. Full summaries stay on disk.
+    `paths` limits the proof to those parents: each parent's verdict reads only its
+    own record and rows, so it equals that parent's verdict in the whole read.
     """
     from .semantic_units import STRUCTURAL_FORMAT
 
     coverage: dict[str, tuple[str, int]] = {}
     unproved: set[str] = set()
+    wanted = None if paths is None else json.dumps(paths, ensure_ascii=False)
+    records, scope = (
+        ("key >= ? AND key < ?", (COVERAGE_PREFIX, _COVERAGE_END))
+        if wanted is None
+        else ("key IN (SELECT ? || value FROM json_each(?))", (COVERAGE_PREFIX, wanted))
+    )
     rows = conn.execute(
         "WITH records AS ("
         "SELECT substr(key, ?) AS path, "
         "CASE WHEN json_valid(value) THEN value ELSE '{}' END AS doc FROM meta "
-        "WHERE key >= ? AND key < ?) "
+        f"WHERE {records}) "
         "SELECT path, json_extract(doc, '$.parent_generation'), "
         "json_array_length(doc, '$.occurrences'), "
         "json_extract(doc, '$.structural_complete') = 1 "
@@ -920,7 +977,7 @@ def _unit_coverage(
         "AND NOT EXISTS (SELECT 1 FROM semantic_unit_vectors v WHERE v.parent_path = records.path "
         "AND v.unit_key NOT IN (SELECT value FROM json_each(doc, '$.occurrences'))) "
         "FROM records",
-        (len(COVERAGE_PREFIX) + 1, COVERAGE_PREFIX, _COVERAGE_END,
+        (len(COVERAGE_PREFIX) + 1, *scope,
          semantic_index.PARSER_VERSION, STRUCTURAL_FORMAT, width * 4),
     )
     for path, generation, count, proved in rows:
@@ -928,9 +985,15 @@ def _unit_coverage(
             coverage[str(path)] = (str(generation), int(count))
         if not proved:
             unproved.add(str(path))
+    held = (
+        "SELECT DISTINCT parent_path FROM semantic_unit_vectors"
+        if wanted is None
+        else "SELECT DISTINCT parent_path FROM semantic_unit_vectors "
+        "WHERE parent_path IN (SELECT value FROM json_each(?))"
+    )
     unproved.update(
         str(path)
-        for (path,) in conn.execute("SELECT DISTINCT parent_path FROM semantic_unit_vectors")
+        for (path,) in conn.execute(held, () if wanted is None else (wanted,))
         if str(path) not in coverage
     )
     return coverage, frozenset(unproved)
@@ -1068,6 +1131,13 @@ class EmbeddingIndex:
         self._catch_up_lock = threading.Lock()
         self._matrix_load_failed_at: float | None = None
         self._matrix_load_failures = 0
+        # Guards `_terms_backfill`, the one background lexical backfill (a leaf lock).
+        self._terms_lock = threading.Lock()
+        self._terms_backfill: threading.Thread | None = None
+        self._terms_failed_at: float | None = None
+        # The row counts at the token a search last read; replaced at the next token. It is
+        # cheap to build, so concurrent searches may each build one and keep the last.
+        self._terms_counts: passage_terms.Counts | None = None
         #: Matrix served or loaded: the use signal the idle reaper watches.
         self._hits = 0
         # vec0 backend state (see vec_gate): sync memo + per-instance retirement.
@@ -1133,6 +1203,8 @@ class EmbeddingIndex:
         # that a writer which bumps the generation without logging its paths is
         # DETECTED rather than silently caught up (see sidecar_store).
         sidecar_store.ensure_path_change_log(conn, CHUNK_PATH_LOG)
+        sidecar_store.ensure_path_change_log(conn, UNIT_PATH_LOG)
+        passage_terms.attach(conn)
         stored_unit_schema = conn.execute(
             "SELECT value FROM meta WHERE key = 'semantic_unit_schema_version'"
         ).fetchone()
@@ -1178,7 +1250,7 @@ class EmbeddingIndex:
                     "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                     ("semantic_unit_schema_version", SEMANTIC_UNIT_SCHEMA_VERSION),
                 )
-                sidecar_store.bump_meta(conn, SEMANTIC_UNIT_GENERATION)
+                sidecar_store.bump_generation_for_reset(conn, UNIT_PATH_LOG)
         if target == self.path:
             conn.execute("BEGIN")
             try:
@@ -1510,7 +1582,9 @@ class EmbeddingIndex:
                         conn, CHUNK_PATH_LOG, [path for path, *_rest in replacements]
                     )
                 if unit_replacements:
-                    sidecar_store.bump_meta(conn, SEMANTIC_UNIT_GENERATION)
+                    sidecar_store.bump_generation_for_paths(
+                        conn, UNIT_PATH_LOG, [state.path for state, _vectors, _mtime in unit_replacements]
+                    )
                 _write_store_stamps(conn, store_stamps or {})
                 _remember_transcript_layout(
                     conn, {path for path, chunks, *_ in replacements if chunks and path in transcript_layout},
@@ -1846,7 +1920,7 @@ class EmbeddingIndex:
                     sidecar_store.bump_generation_for_paths(
                         conn, CHUNK_PATH_LOG, removed_paths
                     )
-                    sidecar_store.bump_meta(conn, SEMANTIC_UNIT_GENERATION)
+                    sidecar_store.bump_generation_for_paths(conn, UNIT_PATH_LOG, removed_paths)
                     own_epoch, own_gen, own_instance = sidecar_store.read_meta_token(conn)
         finally:
             conn.close()
@@ -1994,7 +2068,7 @@ class EmbeddingIndex:
                 self._admit(conn, np.asarray(vectors).shape[1])
             with conn:
                 self._replace_occurrences(conn, state, rows)
-                sidecar_store.bump_meta(conn, SEMANTIC_UNIT_GENERATION)
+                sidecar_store.bump_generation_for_paths(conn, UNIT_PATH_LOG, [state.path])
         finally:
             conn.close()
 
@@ -2006,7 +2080,7 @@ class EmbeddingIndex:
                     "DELETE FROM semantic_unit_vectors WHERE parent_path = ?", (parent_path,)
                 )
                 _delete_coverage(conn, [parent_path])
-                sidecar_store.bump_meta(conn, SEMANTIC_UNIT_GENERATION)
+                sidecar_store.bump_generation_for_paths(conn, UNIT_PATH_LOG, [parent_path])
         finally:
             conn.close()
 
@@ -2170,30 +2244,35 @@ class EmbeddingIndex:
                 return loaded
 
     def _resident_current(
-        self, policy_identity: tuple[str, str], *, nonblocking: bool = False
+        self, policy_identity: tuple[str, str], *, nonblocking: bool = False,
+        token: tuple[int, ...] | None = None,
     ) -> _EmbCache | None:
         """The cache when it is the current publication, read without the lock.
 
-        Counts no use: the idle reaper must not read a publisher's check as a
+        `token` is the sidecar token the caller already read; without it, the token is
+        peeked. Counts no use: the idle reaper must not read a publisher's check as a
         reader.
         """
         # Snapshot the cache tuple ONCE: another thread may swap or null it between
         # reads. This fast path takes no lock — the common case.
         c = self._cache
-        served = (
-            sidecar_store.try_serve_cached(c, self.path, nonblocking=nonblocking)
-            if c is not None and c.recall_policy_identity == policy_identity
-            else None
-        )
+        if c is None or c.recall_policy_identity != policy_identity:
+            served = None
+        elif token is None:
+            served = sidecar_store.try_serve_cached(c, self.path, nonblocking=nonblocking)
+        else:
+            # The caller read the token in its own snapshot, so no second connection peeks it.
+            served = c if sidecar_store.cache_is_fresh(c, self.path, *token[:3]) else None
         if served is not None and _cache_covers_publication(served, self._identity_token, self._identity):
             return served
         return None
 
     def _serve_resident(
-        self, policy_identity: tuple[str, str], *, nonblocking: bool = False
+        self, policy_identity: tuple[str, str], *, nonblocking: bool = False,
+        token: tuple[int, ...] | None = None,
     ) -> _EmbCache | None:
         """The cache when it serves the current publication, read without the lock."""
-        served = self._resident_current(policy_identity, nonblocking=nonblocking)
+        served = self._resident_current(policy_identity, nonblocking=nonblocking, token=token)
         if served is not None:
             self._hits += 1
         return served
@@ -2871,55 +2950,68 @@ class EmbeddingIndex:
             defer_cold_load=defer_cold_load, defer_text=True, incomplete_out=incomplete_out,
         )
 
-    def best_scores_for_paths(self, query_vec: np.ndarray, paths: AbstractSet[str]) -> dict[str, float] | None:
-        """The best chunk score of each of `paths` that has rows, or None when no resident matrix serves them.
-
-        Profile scoring must cost O(profile chunks), not O(vault): this scores only those paths' rows, where
-        `_search` scores the whole matrix and masks afterwards. A path `_search` would mask scores nothing: one a
-        lagging matrix holds stale rows for, or the store does not vouch for. It never loads the matrix on the
-        calling thread: a cold one starts the one background load and raises `recall_space.CorpusMatrixCold`.
-        The disk-scoring profile keeps no matrix, so it answers None.
-
-        `metadata` is sorted by file_path, so each path's rows are one block that bisection finds
-        (`_without_paths` relies on the same order); no row pass and no memo is needed.
-        """
-        scorer = self.page_scorer()
-        return None if scorer is None else scorer.best_scores(query_vec, paths)
-
     def page_scorer(self) -> PageScorer | None:
         """A scorer bound to the matrix that serves now, or None when no resident matrix serves this profile.
 
-        It reads what `best_scores_for_paths` reads, once: a cold matrix starts the one background load and raises
-        `recall_space.CorpusMatrixCold`, and the disk-scoring profile answers None.
+        Scoring through it costs O(scored pages' chunks), not O(vault): it scores only those pages' rows, where
+        `_search` scores the whole matrix and masks afterwards. A page `_search` would mask scores nothing: one a
+        lagging matrix holds stale rows for, or the store does not vouch for. It never loads the matrix on the
+        calling thread: a cold one starts the one background load and raises `recall_space.CorpusMatrixCold`.
+        The disk-scoring profile keeps no matrix, so it answers None before reading what the store withholds.
         """
-        withheld = self._withheld()
-        if withheld.everything:
-            return None
         resident = self.require_resident_matrix()
         if resident is None:
+            return None
+        withheld = self._withheld()
+        if withheld.everything:
             return None
         return PageScorer(resident, frozenset(withheld.paths))
 
 
     def select_passage_chunks(
         self, query_vec: np.ndarray, k: int, *, allowed_paths: set[str] | None = None,
-        encoded_for: Any = _UNSPECIFIED_SPACE,
+        encoded_for: Any = _UNSPECIFIED_SPACE, lexical_query: str | None = None,
     ) -> ChunkSelection:
-        """Prefer a current admitted matrix; otherwise use disk without waiting."""
+        """Prefer a current admitted matrix; otherwise use disk without waiting.
+
+        With `lexical_query`, the top `k` lexical hits of `allowed_paths` are read on the
+        connection and in the snapshot whose token the dense hits carry, and are returned
+        as `lexical`. When the terms do not cover that snapshot, `select_passage_terms`
+        decides whether this request can make them whole.
+        """
         from . import recall_policy
 
-        resident = None
-        if passage_matrix.ceiling():
-            resident = self._serve_resident(
-                recall_policy.recall_policy_identity(self.vault_root), nonblocking=True
-            )
-            if resident is not None and not resident.passage_admitted:
-                resident = None
+        fusing = lexical_query is not None and self.path.exists()
+        if fusing and allowed_paths is None:
+            raise ValueError("a lexical passage selection needs its allowed paths")
+        policy = (
+            recall_policy.recall_policy_identity(self.vault_root) if passage_matrix.ceiling() else None
+        )
         withheld = self._withheld()
+        eligible = set(allowed_paths) - withheld.paths if fusing else set()
+        lexical: list[tuple[str, int, ChunkRef, float]] | None = None
+        resident = None
+        if fusing and policy is not None and not withheld.everything:
+            # Read-only, as `chunk_inventory` reads: this ranks and serves no text. The one
+            # token it reads proves the matrix current and the lexical hits.
+            conn = _sqlite_connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
+            try:
+                conn.execute("BEGIN")
+                token = self._build_token(conn)
+                resident = self._admitted_resident(policy, token)
+                if resident is not None:
+                    lexical = self._passage_terms_at(
+                        conn, token, resident.space, lexical_query, k, eligible
+                    )
+            finally:
+                conn.rollback()
+                conn.close()
+        else:
+            resident = self._admitted_resident(policy)
         # These are the scoring backend's fixed protocol names, not content categories.
         mode = "resident" if resident is not None else "disk"
         if withheld.everything:
-            return ChunkSelection([], mode)
+            return ChunkSelection([], mode, [] if fusing else None)
         if resident is not None:
             hits = self._score_chunks(
                 query_vec, k, resident.metadata, resident.matrix, resident=resident,
@@ -2927,6 +3019,10 @@ class EmbeddingIndex:
                 defer_text=True,
             )
         else:
+            def lexical_stage(conn: sqlite3.Connection, token: tuple[int, ...], space: Any) -> None:
+                nonlocal lexical
+                lexical = self._passage_terms_at(conn, token, space, lexical_query, k, eligible)
+
             self.prepare_passage_matrix()
             with foreground_priority.foreground():
                 hits = self._disk_score(
@@ -2935,8 +3031,114 @@ class EmbeddingIndex:
                         allowed_paths is None or path in allowed_paths
                     ),
                     encoded_for=encoded_for, hydrate=True, defer_text=True,
+                    in_snapshot=lexical_stage if fusing else None,
                 )[0]
-        return ChunkSelection(hits, mode)
+        if fusing and lexical is None:
+            lexical = self.select_passage_terms(lexical_query, k, allowed_paths=allowed_paths)
+        return ChunkSelection(hits, mode, lexical)
+
+    def _admitted_resident(
+        self, policy: tuple[str, str] | None, token: tuple[int, ...] | None = None,
+    ) -> _EmbCache | None:
+        """The current matrix when passage search may score it, else None."""
+        if policy is None:
+            return None
+        resident = self._serve_resident(policy, nonblocking=True, token=token)
+        return resident if resident is not None and resident.passage_admitted else None
+
+    def _passage_terms_at(
+        self, conn: sqlite3.Connection, token: tuple[int, ...], space: Any,
+        query: str, k: int, eligible: AbstractSet[str],
+    ) -> list[tuple[str, int, ChunkRef, float]] | None:
+        """Lexical hits under a proof of the caller's snapshot at `token`, or None when the
+        terms do not cover that snapshot."""
+        if token[1] <= 0 or not passage_terms.covered(conn, token[1]):
+            return None
+        proof = ChunkProof(self, token[:3], space)
+        counts = self._terms_counts
+        if counts is None or counts.token != proof.token:
+            counts = passage_terms.Counts(conn, proof.token)
+            self._terms_counts = counts
+        with foreground_priority.foreground():
+            rows = passage_terms.select(conn, query, k, eligible, counts)
+        return [(path, chunk, ChunkRef(proof, path, chunk), score) for path, chunk, score in rows]
+
+    def select_passage_terms(
+        self, query: str, k: int, *, allowed_paths: AbstractSet[str],
+    ) -> list[tuple[str, int, ChunkRef, float]] | None:
+        """Lexical passage hits under a chunk proof, or None while the terms table is not whole.
+
+        A sidecar of at most one backfill batch is made whole inline; a larger one starts
+        the background backfill, and the caller ranks without lexical matching meanwhile.
+        After a failed backfill, neither runs again until the retry delay has passed.
+        """
+        if not self.path.exists():
+            return None
+        withheld = self._withheld()
+        if withheld.everything:
+            return []
+        eligible = set(allowed_paths) - withheld.paths
+        for attempt in range(2):
+            # Read-only, as `chunk_inventory` reads: this ranks and serves no text. Each
+            # passage's text is read again, under the proof, by `matching_chunks`.
+            conn = _sqlite_connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
+            try:
+                conn.execute("BEGIN")
+                token = self._build_token(conn)
+                hits = self._passage_terms_at(
+                    conn, token, recall_space.read_identity(conn, tables=_VECTOR_TABLES),
+                    query, k, eligible,
+                )
+                if hits is not None:
+                    return hits
+                rows_held = int(conn.execute("SELECT count(*) FROM chunks").fetchone()[0])
+            finally:
+                conn.rollback()
+                conn.close()
+            if attempt or rows_held > passage_terms.BACKFILL_ROWS or self._terms_backing_off():
+                break
+            self._backfill_passage_terms()
+        self.prepare_passage_terms()
+        return None
+
+    def prepare_passage_terms(self) -> threading.Thread | None:
+        """Start the one background lexical backfill, or return the one running."""
+        if not self.path.exists():
+            return None
+        with self._terms_lock:
+            running = self._terms_backfill
+            if running is not None and running.is_alive():
+                return running
+            if self._terms_backing_off():
+                return None
+            running = threading.Thread(
+                target=self._backfill_passage_terms, name="exomem-passage-terms", daemon=True
+            )
+            running.start()
+            self._terms_backfill = running
+            return running
+
+    def passage_terms_failed(self) -> bool:
+        """Whether the last lexical backfill failed; the next waits out the retry delay."""
+        return self._terms_failed_at is not None
+
+    def _terms_backing_off(self) -> bool:
+        # A failing backfill rescans every row, so a request does not restart it at once.
+        failed_at = self._terms_failed_at
+        return failed_at is not None and time.monotonic() - failed_at < MATRIX_LOAD_RETRY_SECONDS
+
+    def _backfill_passage_terms(self) -> None:
+        try:
+            conn = self._connect()
+            try:
+                passage_terms.backfill(conn, CHUNK_PATH_LOG)
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, OpError) as error:
+            self._terms_failed_at = time.monotonic()
+            log.warning("passage terms backfill failed: %s", error)
+            return
+        self._terms_failed_at = None
 
     def _search(
         self, query_vec: np.ndarray, k: int, *, allowed_paths: set[str] | None = None,
@@ -3184,8 +3386,12 @@ class EmbeddingIndex:
         self, query_vecs, k: int, *, admits: Callable[[str], bool],
         encoded_for: Any = _UNSPECIFIED_SPACE, hydrate: bool = False,
         defer_text: bool = False,
+        in_snapshot: Callable[[sqlite3.Connection, tuple[int, ...], Any], None] | None = None,
     ) -> list[list[tuple[str, int, str | ChunkRef, float]]]:
-        """Exact eligible top-k with bounded vectors and one scoring snapshot."""
+        """Exact eligible top-k with bounded vectors and one scoring snapshot.
+
+        `in_snapshot` runs once in that snapshot, with its connection, token and space.
+        """
         if not self.path.exists():
             return [[] for _ in query_vecs]
         # Fixed phase names form the disk-scoring instrumentation protocol.
@@ -3202,6 +3408,8 @@ class EmbeddingIndex:
                     recall_space.require_same_space(SimpleNamespace(identity=identity), encoded_for, queries[0])
                 self._observe_identity(identity, token)
                 proof = ChunkProof(self, token[:3], identity) if defer_text and token[1] > 0 else None
+            if in_snapshot is not None:
+                in_snapshot(conn, token, identity)
             answers: list[list[tuple[str, int, float]]] = [[] for _ in queries]
             if k <= 0:
                 return [[] for _ in queries]
@@ -3576,18 +3784,108 @@ class EmbeddingIndex:
             with self._unit_lock:
                 served = self._unit_cache
                 if not current(served):
-                    # Release this lane's stale matrix before allocating its replacement.
-                    served = self._unit_cache = None
-                    with call_spans.span("embeddings.unit_matrix_load"):
-                        served = self._unit_cache = self._load_unit_rows(conn, token, width)
-                    log.info(
-                        "semantic-unit matrix full load: rows=%d gen=%d epoch=%d",
-                        len(served.block.rows),
-                        generation,
-                        epoch,
-                    )
+                    changed = self._unit_delta(conn, served, token, width)
+                    patched = None
+                    if changed is not None:
+                        try:
+                            with call_spans.span("embeddings.unit_matrix_catch_up"):
+                                patched = self._catch_up_unit_rows(
+                                    conn, served, changed, token, width
+                                )
+                        except ValueError as error:
+                            # Not provably the full load's matrix: take the full load.
+                            log.warning("semantic-unit matrix catch-up refused: %s", error)
+                    if patched is not None:
+                        log.info(
+                            "semantic-unit matrix catch-up: paths=%d rows=%d gen=%d epoch=%d "
+                            "cached_gen=%d",
+                            len(changed),
+                            len(patched.block.rows),
+                            generation,
+                            epoch,
+                            served.generation,
+                        )
+                        served = self._unit_cache = patched
+                    else:
+                        # Release this lane's stale matrix before allocating its replacement.
+                        served = self._unit_cache = None
+                        with call_spans.span("embeddings.unit_matrix_load"):
+                            served = self._unit_cache = self._load_unit_rows(conn, token, width)
+                        log.info(
+                            "semantic-unit matrix full load: rows=%d gen=%d epoch=%d",
+                            len(served.block.rows),
+                            generation,
+                            epoch,
+                        )
         self._hits += 1
         return served
+
+    def _unit_delta(
+        self,
+        conn: sqlite3.Connection,
+        cached: _UnitCache | None,
+        token: tuple[int, int, int, int],
+        width: int,
+    ) -> list[str] | None:
+        """The parents changed since `cached`, or None if it cannot be carried forward.
+
+        Reads inside the caller's open read transaction, like `_sidecar_delta`, with
+        the same rule: only a delta that the unit log covers without a gap qualifies,
+        so a unit bump that logged no parent is never read as "nothing changed".
+        """
+        epoch, _chunk_generation, instance, generation = token
+        if cached is None or cached.width != width:
+            return None
+        if not sidecar_store.catchup_is_eligible(
+            cached,
+            epoch,
+            generation,
+            instance,
+            run=sidecar_store.read_logged_run(conn, UNIT_PATH_LOG),
+            max_generations=CATCHUP_MAX_GENERATIONS,
+        ):
+            return None
+        changed = sidecar_store.changed_paths_since(
+            conn, UNIT_PATH_LOG, cached.generation, limit=CATCHUP_MAX_PATHS
+        )
+        return None if len(changed) > CATCHUP_MAX_PATHS else changed
+
+    def _catch_up_unit_rows(
+        self,
+        conn: sqlite3.Connection,
+        cached: _UnitCache,
+        changed: list[str],
+        token: tuple[int, int, int, int],
+        width: int,
+    ) -> _UnitCache:
+        """The matrix and proof at `token`, patched from the changed parents' rows only.
+
+        Equals `_load_unit_rows` at the same token: the matrix by `_splice_unit_block`,
+        the proof because each parent's verdict depends on its own record and rows.
+        Raises ValueError when the rows do not fit the snapshot.
+        """
+        parents = json.dumps(sorted(changed), ensure_ascii=False)
+        scope = "FROM semantic_unit_vectors WHERE parent_path IN (SELECT value FROM json_each(?))"
+        count = conn.execute(f"SELECT COUNT(*) {scope}", (parents,)).fetchone()[0]
+        fresh = _unit_block(
+            conn.execute(f"SELECT {_UNIT_COLUMNS} {scope} ORDER BY rowid", (parents,)),
+            count,
+            width,
+        )
+        replaced = frozenset(changed)
+        fresh_coverage, fresh_unproved = _unit_coverage(conn, width, sorted(changed))
+        coverage = {path: held for path, held in cached.coverage.items() if path not in replaced}
+        coverage.update(fresh_coverage)
+        epoch, _chunk_generation, instance, generation = token
+        return _UnitCache(
+            epoch,
+            generation,
+            instance,
+            width,
+            _splice_unit_block(cached.block, replaced, fresh),
+            coverage,
+            (cached.unproved - replaced) | fresh_unproved,
+        )
 
     def _load_unit_rows(
         self, conn: sqlite3.Connection, token: tuple[int, int, int, int], width: int
@@ -4176,6 +4474,7 @@ class EmbeddingIndex:
                         "rebuild_embeddings: serving or source snapshot changed; publication refused"
                     )
                     return 0
+                passage_terms.suspend(conn)
                 conn.execute("DELETE FROM chunks")
                 conn.execute("DELETE FROM semantic_unit_vectors")
                 recall_space.write_identity(conn, producer)
@@ -4201,7 +4500,7 @@ class EmbeddingIndex:
                     mirror.repopulate_all(conn)
                 sidecar_store.bump_generation_for_reset(conn, CHUNK_PATH_LOG)
                 sidecar_store.bump_meta(conn, "epoch")
-                sidecar_store.bump_meta(conn, SEMANTIC_UNIT_GENERATION)
+                sidecar_store.bump_generation_for_reset(conn, UNIT_PATH_LOG)
                 if self._projected_source_snapshot() != source_snapshot:
                     conn.rollback()
                     return 0

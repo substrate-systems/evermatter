@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
@@ -34,6 +36,20 @@ class MarkdownPositionError(ValueError):
     """A parser-owned position could not be bound to the original document."""
 
 
+# CommonMark's own line endings, which markdown-it numbers its token `map` lines by.
+_LINE_ENDING = re.compile(r"\r\n|\r|\n")
+
+
+def line_bounds(text: str) -> tuple[list[int], list[int]]:
+    """The start and end offset of each line, numbered as markdown-it numbers token `map` lines."""
+    starts, ends = [0], []
+    for ending in _LINE_ENDING.finditer(text):
+        ends.append(ending.start())
+        starts.append(ending.end())
+    ends.append(len(text))
+    return starts, ends
+
+
 def _may_have_code(text: str) -> bool:
     return any(marker in text for marker in ("`", "~", "\t", "    "))
 
@@ -41,12 +57,7 @@ def _may_have_code(text: str) -> bool:
 class _Locations:
     def __init__(self, text: str) -> None:
         self.text = text
-        self.starts = [0]
-        self.ends = []
-        for ending in re.finditer(r"\r\n|\r|\n", text):
-            self.ends.append(ending.start())
-            self.starts.append(ending.end())
-        self.ends.append(len(text))
+        self.starts, self.ends = line_bounds(text)
         self.code: list[Span] = []
         self.offsets: tuple[Span, ...] | None = None
         self.inline_views = iter(())
@@ -241,6 +252,164 @@ class LocalLink:
 # customised to locate code at exact offsets and is not reused, so these parses never
 # pay for that bookkeeping.
 _LINK_PARSER = MarkdownIt("commonmark")
+_BLOCK_PARSER = MarkdownIt("commonmark").enable("table")
+# These fixed markdown-it token kinds own inline or following block IDs.
+_INLINE_ID_BLOCKS = frozenset(("paragraph_open", "heading_open"))  # nosemgrep: ep-word-set -- parser protocol.
+_FOLLOWING_ID_BLOCKS = frozenset(("table_open", "fence", "code_block"))  # nosemgrep: ep-word-set -- parser protocol.
+
+
+@dataclass(frozen=True, slots=True)
+class BlockName:
+    name: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True, slots=True)
+class BlockPlacement:
+    kind: str
+    level: int
+    start: int
+    end: int
+    name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ObsidianBlocks:
+    names: tuple[BlockName, ...]
+    first_paragraph_end: int | None
+    placements: tuple[BlockPlacement, ...] = ()
+
+    @property
+    def first_paragraph_marker(self) -> BlockName | None:
+        return next((marker for marker in self.names if marker.start == self.first_paragraph_end), None)
+
+    def without_names(self, text: str) -> str:
+        pieces = []
+        start = 0
+        for marker in self.names:
+            pieces.append(text[start:marker.start])
+            start = marker.end
+        pieces.append(text[start:])
+        return "".join(pieces).strip()
+
+
+def is_block_name(value: str) -> bool:
+    """Obsidian block IDs use only ASCII letters, digits and hyphens."""
+    return bool(value) and value.isascii() and all(character.isalnum() or character == "-" for character in value)
+
+
+def physical_block_name(preferred: str, choices: Iterable[str]) -> str | None:
+    """Resolve a physical block name without guessing among several replacements."""
+    names = tuple(dict.fromkeys(name for name in choices if is_block_name(name)))
+    if preferred in names:
+        return preferred
+    return names[0] if len(names) == 1 else None
+
+
+def obsidian_blocks(text: str, *, placements: bool = False) -> ObsidianBlocks:
+    """Read block IDs at CommonMark block boundaries, with exact marker offsets."""
+    starts, ends = line_bounds(text)
+    code = code_spans(text)
+    names = []
+    blocks: list[BlockPlacement] = []
+    first_paragraph = None
+    preceding: dict[int, tuple[str, int, int | None]] = {}
+    for token in _BLOCK_PARSER.parse(text):
+        if token.map is None or not token.block or token.type == "inline":
+            continue
+        begin, stop = token.map
+        prior = preceding.get(token.level)
+        preceding[token.level] = token.type, stop, None
+        if token.type == "paragraph_open" and stop == begin + 1 and prior is not None:
+            kind, end, previous_block = prior
+            line = text[starts[begin]:ends[begin]].strip()
+            name = line.removeprefix("^")
+            if (
+                kind in _FOLLOWING_ID_BLOCKS
+                and line.startswith("^") and is_block_name(name) and begin > end
+                and not text[starts[end]:starts[begin]].strip()
+            ):
+                # The ID sits between blank lines. Removing its line and one separator
+                # restores the original paragraph break.
+                marker_end = starts[stop] if stop < len(starts) else len(text)
+                names.append(BlockName(name, starts[begin - 1], marker_end))
+                if previous_block is not None:
+                    blocks[previous_block] = replace(blocks[previous_block], name=name)
+                continue
+        if token.type not in _INLINE_ID_BLOCKS:
+            if placements and token.type in _FOLLOWING_ID_BLOCKS:
+                preceding[token.level] = token.type, stop, len(blocks)
+                blocks.append(BlockPlacement(token.type, token.level, starts[begin], ends[stop - 1]))
+            continue  # These inline containers can carry a trailing marker on their own last line.
+        line = text[starts[stop - 1]:ends[stop - 1]].rstrip()
+        last = starts[stop - 1] + len(line)
+        prefix, separator, name = line.rpartition(" ^")
+        marker = starts[stop - 1] + len(prefix)
+        block_name = None
+        if separator and is_block_name(name) and outside(text, marker + 1, code):
+            names.append(BlockName(name, marker, last))
+            last = marker
+            block_name = name
+        if placements:
+            blocks.append(BlockPlacement(token.type, token.level, starts[begin], last, block_name))
+        if token.type == "paragraph_open" and first_paragraph is None:
+            first_paragraph = last
+    return ObsidianBlocks(tuple(names), first_paragraph, tuple(blocks))
+
+
+def retain_block_names(before: str, after: str) -> str:
+    """Carry existing names to unambiguous blocks in a structured replacement."""
+    old = obsidian_blocks(before, placements=True).placements
+    new = obsidian_blocks(after, placements=True).placements
+    same_layout = tuple((block.kind, block.level) for block in old) == tuple((block.kind, block.level) for block in new)
+    used_names = {block.name for block in new if block.name is not None}
+    used_places = {index for index, block in enumerate(new) if block.name is not None}
+    old_keys = [(block.kind, before[block.start:block.end]) for block in old]
+    current: dict[tuple[str, str], list[int]] = {}
+    for index, block in enumerate(new):
+        current.setdefault((block.kind, after[block.start:block.end]), []).append(index)
+    counts = Counter(old_keys)
+    matches = {
+        index: positions[0] for index, key in enumerate(old_keys)
+        if counts[key] == 1 and len(positions := current.get(key, ())) == 1
+    }
+    edits: list[tuple[int, str]] = []
+
+    def keep(name: str, position: int) -> None:
+        if name in used_names or position in used_places:
+            return
+        target = new[position]
+        suffix = f" ^{name}"
+        if target.kind in _FOLLOWING_ID_BLOCKS:
+            # This block already carried a standalone name in the previous revision.
+            suffix = f"\n\n^{name}\n"
+        edits.append((target.end, suffix))
+        used_places.add(position)
+        used_names.add(name)
+
+    for index, position in matches.items():
+        if name := old[index].name:
+            keep(name, position)
+    if same_layout and len(matches) == len(old) - 1:
+        (changed,) = set(range(len(old))) - matches.keys()
+        # An unchanged block can move into the edited block's old position.
+        if changed not in matches.values() and (name := old[changed].name):
+            keep(name, changed)
+    for offset, suffix in sorted(edits, reverse=True):
+        after = after[:offset] + suffix + after[offset:]
+    return after
+
+
+def block_headings(text: str) -> tuple[tuple[int, int, str], ...]:
+    """The offset, depth and inline text of each top-level CommonMark heading."""
+    offsets, _ = line_bounds(text)
+    tokens = _LINK_PARSER.parse(text)
+    return tuple(
+        (offsets[token.map[0]], int(token.tag[1:]), tokens[index + 1].content)
+        for index, token in enumerate(tokens)
+        if token.type == "heading_open" and token.level == 0 and token.map is not None
+    )
 
 
 def inline_code(text: str) -> tuple[str, ...]:

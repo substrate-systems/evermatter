@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -770,8 +771,8 @@ def test_find_hot_cache_stays_principal_free(vault: Path, monkeypatch: pytest.Mo
     assert RESTRICTED_PATH not in [hit["path"] for hit in restricted_hits]
 
     # Every Hit sitting in the shared hot cache is principal-free.
-    # Each entry is (hits, status dependency); the hits are what must stay principal-free.
-    cached_hits = [hit for cached, _dependency in find_module._FIND_CACHE.values() for hit in cached]
+    # Each entry is (hits, status dependency, partial coverage); the hits must stay principal-free.
+    cached_hits = [hit for cached, *_entry in find_module._FIND_CACHE.values() for hit in cached]
     assert cached_hits, "expected the hot cache to be populated"
     assert all(getattr(hit, "decision", None) is None for hit in cached_hits)
     assert all("referents" not in hit.as_dict() for hit in cached_hits)
@@ -2718,6 +2719,28 @@ def test_credential_block_does_not_suppress_the_disclosure_receipt(vault: Path) 
     assert secret not in json.dumps(records)
 
 
+@pytest.mark.parametrize("discloses_page", [False, True])
+def test_credential_audit_does_not_admit_page_disclosure(vault: Path, discloses_page: bool) -> None:
+    from contextlib import contextmanager
+
+    admitted = []
+
+    @contextmanager
+    def admit_page():
+        admitted.append(True)
+        yield
+
+    with request_scope(owner_principal()), egress.disclosure_boundary(vault, "test") as collector:
+        egress._record_credential_block()
+        if discloses_page:
+            egress._record_outcome({"decision": "release_authorized"})
+        assert egress.emit_boundary_receipt(collector, admit=admit_page) is discloses_page
+
+    records = [record["event_type"] for record in _receipt_records(vault)]
+    assert records == (["credential_block", "disclosure"] if discloses_page else ["credential_block"])
+    assert admitted == ([True] if discloses_page else [])
+
+
 def test_direct_download_boundary_emits_a_single_authorization_receipt(vault: Path) -> None:
     write_scope(vault)
     write_rule(vault, ceiling=egress.LEVEL_FULL)
@@ -3096,12 +3119,20 @@ def test_every_mixed_selector_uses_one_complete_receipt_registry() -> None:
             "retry": False,
             "reprocess": False,
             "replicate": False,
+            "attach-speech": False,
+            "rename-speakers": False,
         },
         ("observe_memory", "operation"): {
             "add": False,
+            "insert": False,
             "update": False,
             "remove": False,
+            "embed": False,
+            "move": False,
             "validate": True,
+            # A claim correction writes unless it carries `validate_only`, which makes it its preview.
+            "supersede": False,
+            "assess": False,
         },
         ("maintain_memory", "mode"): {
             "audit": True,
@@ -3122,6 +3153,7 @@ def test_every_mixed_selector_uses_one_complete_receipt_registry() -> None:
             "curation": False,
             # Preview unless `apply=true`, like structured-files.
             "tag-variants": True,
+            "path-variants": True,
             # The migration preflight is read-only and takes no fields.
             "collections-store": True,
             "collections-store-adopt-local": True,
@@ -3131,6 +3163,7 @@ def test_every_mixed_selector_uses_one_complete_receipt_registry() -> None:
             "collections-cutover": True,
             # Resolving a held item writes the store: keep-mine or keep-store.
             "held-resolve": False,
+            "unit-reference-resolve": False,
         },
     }
     product = {command.name: command for command in commands.PRODUCT_COMMANDS}
@@ -3164,6 +3197,7 @@ def test_conditional_mixed_selectors_are_in_the_same_registry() -> None:
         "reclassify": "mutation",
         "propose-reclassification": "structure",
         "revert-reclassification": "mutation",
+        "classify": "validation",
     }
     manage = product["manage_memory_file"]
     assert commands.invocation_is_read_only(manage, {"operation": "list"})
@@ -3176,7 +3210,12 @@ def test_conditional_mixed_selectors_are_in_the_same_registry() -> None:
         manage, {"operation": "create", "validate_only": False}
     )
     assert commands.invocation_is_read_only(manage, {"operation": "move", "validate_only": True})
+    assert commands.invocation_is_read_only(manage, {"operation": "classify", "validate_only": True})
+    assert not commands.invocation_is_read_only(manage, {"operation": "classify", "validate_only": False})
     assert not commands.invocation_is_read_only(manage, {"operation": "move"})
+    assert commands.invocation_is_read_only(
+        product["observe_memory"], {"operation": "supersede", "validate_only": True}
+    )
 
     assert registry[("schema_memory", "operation")] == {
         "infer": "save-conditional",
@@ -3247,6 +3286,8 @@ def test_conditional_mixed_selectors_are_in_the_same_registry() -> None:
         "apply-compensation": False,
         # A revert removes edges and trashes a page, so it is a write like apply.
         "revert": False,
+        # A relocation seals a run in the curation store, as propose does.
+        "relocate": False,
     }
 
     # A Records import's mode decides: preview and status read, start and cancel write.
@@ -5479,3 +5520,640 @@ def test_nested_artifact_references_share_one_lifecycle_capture_per_pass(vault, 
     assert RESTRICTED_PATH not in str(after)
     assert egress.WITHHELD_REFERENCE in str(after)
     assert len(captures) == 1
+
+
+def _held_row(vault: Path, rel: str, raw: bytes, who: RequestPrincipal):
+    """The record a completed preview job holds for a simple governed row."""
+    from exomem import maintenance_jobs
+    from exomem.governance import connector_boundary, lifecycle
+
+    compiled = policy.load(vault)
+    scopes = connector_boundary._membership_sets(vault, rel, compiled, content=raw, who=who)
+    info = os.stat(vault / rel)
+    return maintenance_jobs.HeldEvidence(
+        path=rel,
+        sha256=hashlib.sha256(raw).hexdigest(),
+        size=len(raw),
+        witness=(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns),
+        scopes=scopes,
+        identity=egress._frozen_release_identity(egress._release_admission_identity(
+            vault, compiled, who, egress._declared_purpose(vault, who, None),
+            egress._grants_hash(compiled), lifecycle.tombstoned_paths(vault),
+        )),
+    )
+
+
+def _byte_read_spies(monkeypatch: pytest.MonkeyPatch, rel: str) -> list[str]:
+    """Spies on the three byte-read seams the terminal gate uses for one path."""
+    from exomem import reserved_paths
+
+    reads: list[str] = []
+    page_bytes, receipt_bytes, generic_bytes = (
+        egress._page_bytes, egress._receipt_bytes, reserved_paths.read_generic_bytes,
+    )
+    _open_spies(monkeypatch, rel, reads)
+
+    def spy_page(root: Path, path: str) -> bytes:
+        data = page_bytes(root, path)
+        if path == rel:
+            reads.append("page")
+        return data
+
+    def spy_receipt(root: Path, path: str):
+        data = receipt_bytes(root, path)
+        if path == rel:
+            reads.append("receipt")
+        return data
+
+    def spy_generic(root: Path, path, *args, **kwargs):
+        if str(path) == rel:
+            reads.append("generic")
+        return generic_bytes(root, path, *args, **kwargs)
+
+    monkeypatch.setattr(egress, "_page_bytes", spy_page)
+    monkeypatch.setattr(egress, "_receipt_bytes", spy_receipt)
+    monkeypatch.setattr(reserved_paths, "read_generic_bytes", spy_generic)
+    return reads
+
+
+def _open_spies(monkeypatch: pytest.MonkeyPatch, rel: str, reads: list[str]) -> None:
+    """Record any open of `rel`'s absolute path through the ordinary file APIs."""
+    import builtins
+    import io
+
+    marker = str(Path(rel)) + "/"
+    real_open, real_io_open, real_os_open = builtins.open, io.open, os.open
+    read_bytes, read_text = Path.read_bytes, Path.read_text
+
+    def hit(*args) -> bool:
+        target = str(args[0]) if args and not isinstance(args[0], int) else ""
+        return rel in target or target.startswith(marker)
+
+    def spy_open(*args, **kwargs):
+        if hit(*args):
+            reads.append("open")
+        return real_open(*args, **kwargs)
+
+    def spy_io_open(*args, **kwargs):
+        if hit(*args):
+            reads.append("io.open")
+        return real_io_open(*args, **kwargs)
+
+    def spy_os_open(*args, **kwargs):
+        if hit(*args):
+            reads.append("os.open")
+        return real_os_open(*args, **kwargs)
+
+    def spy_read_bytes(self: Path, *args, **kwargs):
+        if rel in str(self):
+            reads.append("read_bytes")
+        return read_bytes(self, *args, **kwargs)
+
+    def spy_read_text(self: Path, *args, **kwargs):
+        if rel in str(self):
+            reads.append("read_text")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", spy_open)
+    monkeypatch.setattr(io, "open", spy_io_open)
+    monkeypatch.setattr(os, "open", spy_os_open)
+    monkeypatch.setattr(Path, "read_bytes", spy_read_bytes)
+    monkeypatch.setattr(Path, "read_text", spy_read_text)
+
+
+def test_terminal_gate_serves_a_held_report_row_without_reproving_bytes(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Held release evidence replaces the whole byte re-read for a simple row.
+
+    A completed report's evidence carries the row's hash, size, scopes and release identity; when
+    the stat witness and the recomputed identity still match, the terminal gate needs no bytes at
+    all — not for the decision, the receipt hash, or the connector ceiling.
+    """
+    from exomem import reclassification_preview
+
+    rel = "Knowledge Base/Notes/Patterns/large-referrer.md"
+    target = vault / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Referrer\n" + "a" * (2 * 1024 * 1024) + "\n", encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_FULL)
+    raw = target.read_bytes()
+
+    reads = _byte_read_spies(monkeypatch, rel)
+    with request_scope(_external()):
+        from exomem.governance.principal import effective_principal
+
+        held = _held_row(vault, rel, raw, effective_principal())
+        result = {"entries": [{"path": rel}]}
+        retained = reclassification_preview.RetainedReport(result, rel, held_evidence={rel: held})
+        with (
+            egress.disclosure_boundary(vault, "list_directory") as collector,
+            egress.exact_report_paths(retained.exact_paths),
+            egress.held_report_evidence(retained.held_evidence),
+        ):
+            out = egress.postfilter("list_directory", result, vault)
+            egress.emit_boundary_receipt(collector)
+
+    assert out == result
+    assert reads == []
+    digest = hashlib.sha256(raw).hexdigest()
+    outcome = next(item.value for item in collector.outcomes if item.value.get("content_hash") == digest)
+    assert outcome["size"] == len(raw)
+    retained.require_complete_projection(out)
+
+
+def test_a_changed_between_job_and_release_row_gets_no_fast_path(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A same-size in-place edit with restored mtime still misses the witness (ino/ctime)."""
+    from exomem import reclassification_preview
+
+    rel = "Knowledge Base/Notes/Patterns/held-referrer.md"
+    target = vault / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Referrer\n" + "a" * 4096 + "\n", encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_FULL)
+    raw = target.read_bytes()
+
+    reads = _byte_read_spies(monkeypatch, rel)
+    with request_scope(_external()):
+        from exomem.governance.principal import effective_principal
+
+        held = _held_row(vault, rel, raw, effective_principal())
+        mtime = target.stat().st_mtime_ns
+        target.write_bytes(b"\xff" * len(raw))
+        os.utime(target, ns=(mtime, mtime))
+        result = {"entries": [{"path": rel}]}
+        retained = reclassification_preview.RetainedReport(result, rel, held_evidence={rel: held})
+        with egress.exact_report_paths(retained.exact_paths), egress.held_report_evidence(
+            retained.held_evidence,
+        ):
+            out = egress.postfilter("list_directory", result, vault)
+
+    # Witness mismatch sends the row down the full path; the changed page withholds itself.
+    assert reads
+    assert out["entries"] == []
+    from exomem.cli_ops import OpError
+
+    with pytest.raises(OpError, match="RECLASSIFICATION_PREVIEW_STALE"):
+        retained.require_complete_projection(out)
+
+
+def test_a_policy_change_between_job_and_release_takes_the_full_path(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A different policy fingerprint changes the release identity — no fast path."""
+    from exomem import reclassification_preview
+
+    rel = "Knowledge Base/Notes/Patterns/held-referrer.md"
+    target = vault / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Referrer\n" + "a" * 4096 + "\n", encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_FULL)
+    raw = target.read_bytes()
+
+    reads = _byte_read_spies(monkeypatch, rel)
+    with request_scope(_external()):
+        from exomem.governance.principal import effective_principal
+
+        held = _held_row(vault, rel, raw, effective_principal())
+        write_rule(vault, ceiling=egress.LEVEL_NONE)
+        result = {"entries": [{"path": rel}]}
+        retained = reclassification_preview.RetainedReport(result, rel, held_evidence={rel: held})
+        with egress.exact_report_paths(retained.exact_paths), egress.held_report_evidence(
+            retained.held_evidence,
+        ):
+            out = egress.postfilter("list_directory", result, vault)
+
+    assert reads
+    assert out["entries"] == []
+    from exomem.cli_ops import OpError
+
+    with pytest.raises(OpError, match="RECLASSIFICATION_PREVIEW_STALE"):
+        retained.require_complete_projection(out)
+
+
+def test_a_connector_ceiling_denying_a_held_scope_withholds_the_row(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Held scopes replay against the live ceiling, so a tightened connector still wins."""
+    from exomem import reclassification_preview
+
+    rel = "Knowledge Base/Notes/Patterns/held-referrer.md"
+    target = vault / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Referrer\n" + "a" * 4096 + "\n", encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_FULL)
+    raw = target.read_bytes()
+
+    with request_scope(_external()):
+        from exomem.governance.principal import effective_principal
+
+        held = _held_row(vault, rel, raw, effective_principal())
+        denied_all = SimpleNamespace(denied_scopes=lambda who: frozenset().union(*held.scopes))
+        monkeypatch.setattr(
+            egress.connector_boundary, "snapshot", lambda root, *a, **k: denied_all,
+        )
+        result = {"entries": [{"path": rel}]}
+        retained = reclassification_preview.RetainedReport(result, rel, held_evidence={rel: held})
+        with egress.exact_report_paths(retained.exact_paths), egress.held_report_evidence(
+            retained.held_evidence,
+        ):
+            out = egress.postfilter("list_directory", result, vault)
+
+    assert out["entries"] == []
+    from exomem.cli_ops import OpError
+
+    with pytest.raises(OpError, match="RECLASSIFICATION_PREVIEW_STALE"):
+        retained.require_complete_projection(out)
+
+
+def test_a_row_tombstoned_after_the_job_takes_no_fast_path(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from exomem import reclassification_preview
+    from exomem.governance import lifecycle
+
+    rel = "Knowledge Base/Notes/Patterns/held-referrer.md"
+    target = vault / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Referrer\n" + "a" * 4096 + "\n", encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_FULL)
+    raw = target.read_bytes()
+
+    with request_scope(_external()):
+        from exomem.governance.principal import effective_principal
+
+        held = _held_row(vault, rel, raw, effective_principal())
+        monkeypatch.setattr(
+            lifecycle, "is_tombstoned", lambda root, value: value == rel,
+        )
+        monkeypatch.setattr(
+            lifecycle, "tombstoned_paths", lambda root: frozenset({rel}),
+        )
+        result = {"entries": [{"path": rel}]}
+        retained = reclassification_preview.RetainedReport(result, rel, held_evidence={rel: held})
+        with egress.exact_report_paths(retained.exact_paths), egress.held_report_evidence(
+            retained.held_evidence,
+        ):
+            out = egress.postfilter("list_directory", result, vault)
+
+    assert out["entries"] == []
+    from exomem.cli_ops import OpError
+
+    with pytest.raises(OpError, match="RECLASSIFICATION_PREVIEW_STALE"):
+        retained.require_complete_projection(out)
+
+
+def test_held_evidence_never_applies_on_native_windows(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stat-witness contract is POSIX; a simulated Windows takes the full path."""
+    from exomem import reclassification_preview
+
+    rel = "Knowledge Base/Notes/Patterns/held-referrer.md"
+    target = vault / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Referrer\n" + "a" * 4096 + "\n", encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_FULL)
+    raw = target.read_bytes()
+
+    reads = _byte_read_spies(monkeypatch, rel)
+    monkeypatch.setattr(egress.receipts, "_is_windows", lambda: True)
+    with request_scope(_external()):
+        from exomem.governance.principal import effective_principal
+
+        held = _held_row(vault, rel, raw, effective_principal())
+        result = {"entries": [{"path": rel}]}
+        retained = reclassification_preview.RetainedReport(result, rel, held_evidence={rel: held})
+        with egress.exact_report_paths(retained.exact_paths), egress.held_report_evidence(
+            retained.held_evidence,
+        ):
+            out = egress.postfilter("list_directory", result, vault)
+
+    assert out == result
+    assert reads
+
+
+def test_terminal_gate_turns_an_unreadable_governed_referrer_stale(vault: Path) -> None:
+    """When the re-read cannot complete, the withheld row fails the whole page."""
+    from exomem import reclassification_preview
+    from exomem.cli_ops import OpError
+
+    rel = "Knowledge Base/Notes/Patterns/unreadable-referrer.md"
+    target = vault / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Referrer\n", encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_FULL)
+    target.chmod(0o000)
+
+    result = {"entries": [{"path": rel}]}
+    retained = reclassification_preview.RetainedReport(result, rel)
+    try:
+        with request_scope(_external()), egress.exact_report_paths(retained.exact_paths):
+            out = egress.postfilter("list_directory", result, vault)
+    finally:
+        target.chmod(0o600)
+
+    assert out["entries"] == []
+    with pytest.raises(OpError, match="RECLASSIFICATION_PREVIEW_STALE"):
+        retained.require_complete_projection(out)
+
+
+def test_a_row_without_held_evidence_takes_the_full_path(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A non-simple row (e.g. a container member) holds no evidence and reads bytes."""
+    from exomem import reclassification_preview
+
+    rel = "Knowledge Base/Notes/Patterns/member-referrer.md"
+    target = vault / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Referrer\n" + "a" * 4096 + "\n", encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_FULL)
+
+    reads = _byte_read_spies(monkeypatch, rel)
+    result = {"entries": [{"path": rel}]}
+    retained = reclassification_preview.RetainedReport(result, rel, held_evidence={})
+    with request_scope(_external()), egress.exact_report_paths(retained.exact_paths), \
+            egress.held_report_evidence(retained.held_evidence):
+        out = egress.postfilter("list_directory", result, vault)
+
+    assert out == result
+    assert reads
+    retained.require_complete_projection(out)
+
+
+def test_held_evidence_scales_a_large_report_without_byte_reads(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ten 2 MiB governed referrers: no reads at release, each page inside the request budget."""
+    import time as time_module
+
+    from exomem import reclassification_preview
+    from exomem.governance.principal import effective_principal
+
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_FULL)
+    entries = []
+    held_evidence = {}
+    with request_scope(_external()):
+        who = effective_principal()
+        for index in range(10):
+            rel = f"Knowledge Base/Notes/Patterns/large-{index}.md"
+            target = vault / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"# Referrer {index}\n" + "a" * (2 * 1024 * 1024) + "\n", encoding="utf-8")
+            raw = target.read_bytes()
+            entries.append({"path": rel})
+            held_evidence[rel] = _held_row(vault, rel, raw, who)
+
+        source = entries[0]["path"]
+        retained = reclassification_preview.RetainedReport(
+            {"entries": entries}, source, held_evidence=held_evidence,
+        )
+        reads: list[str] = []
+        _open_spies(monkeypatch, "large-", reads)
+        page_bytes = egress._page_bytes
+        monkeypatch.setattr(egress, "_page_bytes", lambda root, path: (
+            reads.append(path), page_bytes(root, path))[1])
+        started = time_module.monotonic()
+        with egress.exact_report_paths(retained.exact_paths), egress.held_report_evidence(
+            retained.held_evidence,
+        ):
+            out = egress.postfilter("list_directory", {"entries": entries}, vault)
+        elapsed = time_module.monotonic() - started
+
+    assert out == {"entries": entries}
+    assert reads == []
+    retained.require_complete_projection(out)
+    # The route's disclosure budget is tens of seconds; the held path is a stat per row.
+    assert elapsed < 30, f"held release took {elapsed:.2f}s for 10 rows"
+
+
+def _recorded_row(vault: Path, rel: str, *, require_held: bool = True):
+    """The evidence a preview build records for `rel`, through the build's own guarded read."""
+    from exomem import maintenance_jobs, reclassify_source
+
+    with reclassify_source.held_evidence_sink() as sink:
+        reclassify_source._witnessed_read(reclassify_source.read_guarded_text, sink, vault, vault / rel)
+    if rel not in sink:
+        assert not require_held, "the build recorded no evidence for this row"
+        return None
+    return maintenance_jobs.HeldEvidence.from_record(sink[rel])
+
+
+def _release(vault: Path, rel: str, held):
+    from exomem import reclassification_preview
+
+    result = {"entries": [{"path": rel}]}
+    retained = reclassification_preview.RetainedReport(
+        result, rel, held_evidence={rel: held} if held is not None else {},
+    )
+    with egress.exact_report_paths(retained.exact_paths), egress.held_report_evidence(retained.held_evidence):
+        return retained, egress.postfilter("list_directory", result, vault)
+
+
+def _tag_scope(vault: Path, tag: str) -> None:
+    """One scope selecting pages by `tag`, withheld entirely from the external audience."""
+    write_rule(vault, ceiling=0)
+    target = _gov_dir(vault) / "scopes" / "patterns.yaml"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f'governance_version: 1\nid: {SCOPE_ID}\ntags: [{tag}]\n', encoding="utf-8")
+    _reset_caches()
+
+
+def _retag(page: Path, tag: str) -> None:
+    """Add `tag` to the page's own top-level tags, leaving every other byte as it was."""
+    text = page.read_text(encoding="utf-8")
+    assert "\ntags: [" in text
+    page.write_text(text.replace("\ntags: [", f"\ntags: [{tag}, ", 1), encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", [
+    "container parent retagged", "container payload replaced", "part source retagged", "frame video retagged",
+])
+@pytest.mark.parametrize("windows_release", [
+    pytest.param(False, id="held", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX witness")),
+    pytest.param(True, id="windows-full"),
+])
+def test_a_dependent_held_row_releases_unread_until_a_dependency_changes(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, change: str, windows_release: bool,
+) -> None:
+    """A row that inherits scopes is released from held evidence plus its dependencies, read live.
+
+    Each change leaves every byte of the row as it was, so only a proof of the dependency itself can
+    see it: the row is then withheld and the page refused as stale.
+    """
+    import io
+    import zipfile
+
+    from exomem import extraction_parts, media_processing, preserve
+    from exomem.cli_ops import OpError
+
+    monkeypatch.setattr(preserve, "_MAX_EXTRACT_BYTES", 32 * 1024)
+    if change.startswith("container"):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("mimetype", b"application/vnd.etsi.asic-e+zip")
+            archive.writestr("contract.docx", b"document bytes")
+        stored = preserve.preserve_stream(vault, scope="Examples", category="Documents",
+                                          filename="bundle.asice", stream=io.BytesIO(buffer.getvalue()))
+        child = stored.document_container["payloads"][0]
+        media_processing.reconcile_media(vault, child)
+        rel, parent = child + ".md", vault / stored.sidecar_path
+    elif change == "part source retagged":
+        stored = preserve.preserve_stream(vault, scope="Examples", category="Documents",
+                                          filename="notes.txt", stream=io.BytesIO(b"plain notes"))
+        parent = vault / stored.sidecar_path
+        preserve.update_sidecar_extraction(vault, parent, text="Clause. " * 9000, engine="upload")
+        rel = sorted(extraction_parts.folder_for(parent).glob("*.md"))[-1].relative_to(vault).as_posix()
+        _retag(parent, "general-parent")
+    else:
+        from test_scene_frames import _FakeImg, _scene, _video
+
+        from exomem import scene_frames
+
+        video = _video(vault)
+        parent = video.with_suffix(".mp4.md")
+        parent.write_text("---\ntype: source\ntags: [workshop]\n---\n# Workshop\n", encoding="utf-8")
+        (_, frame), = scene_frames.write_scene_frames(vault, video, [(_scene(10.0), _FakeImg())])
+        rel = frame.relative_to(vault).as_posix()
+    _tag_scope(vault, "private-parent")
+    monkeypatch.setattr(egress.receipts, "_is_windows", lambda: windows_release)
+
+    who = _external()
+    with request_scope(who):
+        held = _recorded_row(vault, rel, require_held=not windows_release)
+        if held is not None:
+            assert held.inherits is not None
+        reads = _byte_read_spies(monkeypatch, rel)
+        retained, released = _release(vault, rel, held)
+        retained.require_complete_projection(released)
+        assert bool(reads) == windows_release
+
+        if change == "container payload replaced":
+            # One terminal request can check the same row at more than one gate.
+            with (
+                egress.exact_report_paths(retained.exact_paths),
+                egress.held_report_evidence(retained.held_evidence),
+            ):
+                assert egress.content_permits(vault, rel, who)
+                (vault / child).write_bytes(b"other document!")
+                withheld = egress.postfilter("list_directory", retained, vault)
+        else:
+            if change == "part source retagged":
+                # A sync can change the Source bytes while keeping its size and mtime.
+                previous = parent.stat()
+                text = parent.read_text(encoding="utf-8")
+                parent.write_text(text.replace("general-parent", "private-parent"), encoding="utf-8")
+                os.utime(parent, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+                updated = parent.stat()
+                assert (updated.st_size, updated.st_mtime_ns) == (
+                    previous.st_size, previous.st_mtime_ns,
+                )
+            else:
+                _retag(parent, "private-parent")
+            retained, withheld = _release(vault, rel, held)
+    assert withheld["entries"] == []
+    with pytest.raises(OpError, match="RECLASSIFICATION_PREVIEW_STALE"):
+        retained.require_complete_projection(withheld)
+    if change == "part source retagged":
+        # Full verification must also see the new parent without clearing its earlier cache.
+        with request_scope(_external()):
+            assert egress.postfilter("list_directory", {"entries": [{"path": rel}]}, vault) == {
+                "entries": [],
+            }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="held version reuse requires POSIX change time")
+def test_held_parts_share_one_parent_read_per_report_request(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two rows share a settled parent's byte proof and still apply its live scopes."""
+    from exomem import extraction_parts, reclassification_preview, reserved_paths
+    from exomem import vault as vault_module
+
+    parent = vault / "Knowledge Base/Sources/Source.md"
+    parent.parent.mkdir(parents=True, exist_ok=True)
+    parent.write_text(
+        "---\ntype: source\ntags: [general-parent]\n---\n" + "Text. " * 6000, encoding="utf-8",
+    )
+    entries = []
+    for number in (2, 3):
+        child = extraction_parts.part_path(parent, number)
+        child.parent.mkdir(exist_ok=True)
+        child.write_text("---\npart_of: Source\n---\n# Extracted text\n", encoding="utf-8")
+        entries.append({"path": child.relative_to(vault).as_posix()})
+    _tag_scope(vault, "private-parent")
+    # Use the settled-generation path without waiting for the filesystem's racy window.
+    monkeypatch.setattr(vault_module, "GENERATION_RACY_WINDOW_NS", 0)
+    parent_read = reserved_paths.read_generic_bytes
+    reads = 0
+    parent_rel = parent.relative_to(vault).as_posix()
+
+    def count_parent(root, path, **kwargs):
+        nonlocal reads
+        if str(path) == parent_rel:
+            reads += 1
+        return parent_read(root, path, **kwargs)
+
+    with request_scope(_external()):
+        held = {entry["path"]: _recorded_row(vault, entry["path"]) for entry in entries}
+        report = reclassification_preview.RetainedReport(
+            {"entries": entries}, parent_rel, held_evidence=held,
+        )
+        monkeypatch.setattr(reserved_paths, "read_generic_bytes", count_parent)
+        with (
+            egress.exact_report_paths(report.exact_paths),
+            egress.held_report_evidence(report.held_evidence),
+        ):
+            released = egress.postfilter("list_directory", report, vault)
+
+    report.require_complete_projection(released)
+    assert reads == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires distinct Unicode spellings on disk")
+def test_held_part_inherits_from_same_physical_parent_as_ordinary_membership(vault: Path) -> None:
+    """An NFKC twin must not supply a held part's parent scope."""
+    from exomem import extraction_parts, find_corpus
+    from exomem.governance import membership
+
+    source_folder = vault / "Knowledge Base/Sources"
+    source_folder.mkdir(parents=True, exist_ok=True)
+    parent = source_folder / "Cafe\u0301.md"
+    twin = source_folder / "Caf\u00e9.md"
+    parent.write_text("---\ntags: [private-parent]\n---\n# Physical parent\n", encoding="utf-8")
+    if twin.exists():
+        pytest.skip("filesystem folds the spellings")
+    twin.write_text("---\ntags: [general-parent]\n---\n# Other parent\n", encoding="utf-8")
+    _tag_scope(vault, "private-parent")
+    path = extraction_parts.part_path(parent, 2)
+    path.parent.mkdir()
+    path.write_text("---\npart_of: Source\n---\n# Extracted text\n", encoding="utf-8")
+    child = find_corpus.parse_page(path, path.stat().st_mtime, vault)
+    assert child is not None
+    assert child.snapshot_hash is not None
+    compiled = policy.load(vault)
+
+    ordinary = membership.evaluate_snapshot(child, compiled, content_hash=child.snapshot_hash)
+    parents = membership.ParentSubjects()
+    basis = membership.held_scope_basis(
+        child, compiled, content_hash=child.snapshot_hash, parents=parents,
+    )
+
+    assert ordinary == {SCOPE_ID}
+    assert basis is not None
+    own, dependency = basis
+    assert dependency is not None
+    live, _ = membership.live_inherited_scopes(
+        vault, child.rel_path, dependency, compiled, parents=parents,
+    )
+    assert own | live == ordinary

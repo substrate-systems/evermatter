@@ -21,7 +21,7 @@ from exomem import server_runtime
 SRC = Path(__file__).resolve().parents[1] / "src" / "exomem"
 _WRITE_CALLS = {"write_text", "write_bytes", "open", "replace", "rename", "write", "touch"}
 _ENV_MARKERS = (".env", "env_path", "service_env", "environment_file", "dotenv")
-_LOADERS = {"load_dotenv", "load_dotenv_func", "dotenv_values"}
+_LOADERS = {"load_dotenv", "load_dotenv_func", "dotenv_values", "dotenv_settings"}
 
 
 def _modules() -> list[tuple[str, ast.Module]]:
@@ -72,7 +72,10 @@ def test_only_the_operator_setup_wizard_writes_an_environment_file() -> None:
     # ...and that writer is reachable only from the operator's CLI, never from
     # a product command, a REST route, a transfer route or the MCP server.
     assert _importers(modules, "remote_setup_wizard") <= {"setup_wizard.py", "__main__.py"}
-    assert _importers(modules, "setup_wizard") <= {"__main__.py"}
+    # `rename_migration` is the operator's `setup --migrate` body: only the setup wizard runs it
+    # (never a product command, route or server), so it may reach the wizard it belongs to.
+    assert _importers(modules, "setup_wizard") <= {"__main__.py", "rename_migration.py"}
+    assert _importers(modules, "rename_migration") <= {"setup_wizard.py"}
 
 
 #: Every in-process `.env` loader must resolve its file through one of these
@@ -104,6 +107,10 @@ def test_every_env_file_loader_reads_only_the_working_directory_env() -> None:
             if (name, function.name) == ("remote_setup_wizard.py", "_load_env"):
                 # Reloads the file the operator's setup command just wrote,
                 # at a location `run_remote_setup` already guarded before writing.
+                continue
+            if name == "env_compat.py" and function.name in {"load_dotenv", "dotenv_settings"}:
+                # Map the names of a path that their caller has already guarded;
+                # each caller is checked here, because both are loader names.
                 continue
             source = ast.unparse(function)
             if any(f"{helper}(" in source for helper in _GUARD_HELPERS):

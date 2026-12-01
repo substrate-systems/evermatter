@@ -3,7 +3,7 @@
 Three ideas are shared by every screen and therefore live here.
 
 **Receipts.** An action that happened leaves a line you can read back —
-`✓ vault     created ~/Exomem — 14 files, plain markdown`. The same shape
+`✓ vault     created ~/Evermatter — 14 files, plain markdown`. The same shape
 renders setup steps, save confirmations, and session history, so the language
 of the first run is the language of the daily loop.
 
@@ -47,7 +47,7 @@ class AppHeader(Horizontal):
 
     def compose(self) -> ComposeResult:
         left = Text()
-        left.append("exomem", style="bold")
+        left.append("evermatter", style="bold")
         left.append("  ")
         left.append(self._screen_title)
         yield Static(left, classes="header-left")

@@ -39,18 +39,22 @@ def _constructor_map():
         deferred_index,
         due_state,
         epistemic_graph,
+        face_store,
         generated_fragment_store,
         graph_sync,
         index_paths,
         lexstore,
         maintenance_jobs,
         media_jobs,
+        media_previews,
         memory_refs,
         ownership_rotation,
+        release_notes,
         review_state,
         served_context,
         source_imports,
         voice_profiles,
+        write_intake,
     )
     from exomem.governance import (
         projection_measurement_store,
@@ -99,15 +103,21 @@ def _constructor_map():
         "refs-store": (memory_refs.sidecar_path,),
         "generated-fragments-index": (generated_fragment_store.cache_path,),
         "maintenance-jobs-store": (maintenance_jobs.store_path,),
+        "write-intake-store": (write_intake.store_path,),
         "media-jobs-store": (media_jobs.job_store_path, media_jobs.worker_lock_path),
+        "media-previews": (media_previews.store_path,),
         "governance-store": (index_paths.governance_sidecar_path,),
         "due-state": (due_state.state_path,),
         "ownership-review": (ownership_rotation.asked_path, ownership_rotation.rotation_path),
+        "app-update-notices": (release_notes.state_path,),
         "review-state": (review_state.state_path,),
         "brief-watermarks": (brief_watermarks.sidecar_path,),
         "served-context": (served_context.sidecar_path,),
         "source-import-intents": (source_import._pending_path,),
         "voice-profile-store": (voice_profiles.voice_profiles_path,),
+        "face-deletion": (face_store.deletion_receipt_path,),
+        "face-index": (face_store.index_path,),
+        "face-people": (face_store.people_path,),
         "authorization-projections": (
             lambda root: projection_store.variant_store_path(root, namespace),
             lambda root: projection_measurement_store.measurement_store_path(
@@ -140,12 +150,16 @@ _FOLLOWS_ITS_TARGET = {
 # be able to agree green.  Legacy families with no current constructor remain
 # here because their names stay reserved and their bytes still migrate.
 _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
+    "app-update-notices",
     "authorization-projections",
     "claims-store",
     "clip-store",
     "deferred-index-store",
     "due-state",
     "embeddings-store",
+    "face-deletion",
+    "face-index",
+    "face-people",
     "freshness-store",
     "generated-fragments-index",
     "governance-store",
@@ -163,6 +177,7 @@ _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
     "lexical-staged-lock",
     "maintenance-jobs-store",
     "media-jobs-store",
+    "media-previews",
     "ownership-review",
     "references-store",
     "refs-store",
@@ -171,6 +186,7 @@ _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
     "source-import-intents",
     "voice-profile-store",
     "brief-watermarks",
+    "write-intake-store",
 }
 
 _SOURCE_DESCRIBED_TARGET_ADJACENT_FAMILIES = {
@@ -196,6 +212,7 @@ _SOURCE_DESCRIBED_VAULT_CANONICAL_FAMILIES = {
     "source-corrections",
     "source-custody",
     "source-imports",
+    "store-relationships",
 }
 
 #: Canonical data outside the vault: under the state root, but never rebuilt,
@@ -364,6 +381,9 @@ def test_the_vault_backup_stages_exactly_the_families_declared_not_rebuildable()
         "collection-archive",
         "procedure-approval-key",
         "source-import-intents",
+        "write-intake-store",
+        "face-people",
+        "face-deletion",
     }
     assert {d.id for d in reserved_paths.external_canonical_descriptors()} <= declared
 
@@ -743,7 +763,7 @@ def test_shipped_guidance_does_not_name_relocated_state_as_in_vault() -> None:
     root = Path(__file__).resolve().parents[1]
     shipped = (
         root / "src/exomem/_scaffold/_Schema/SKILL.md",
-        root / "plugins/claude-code/skills/exomem/SKILL.md",
+        root / "plugins/claude-code/skills/evermatter/SKILL.md",
         root / "src/exomem/product_invoke.py",
         root / "src/exomem/__main__.py",
         root / "src/exomem/vault.py",
@@ -757,7 +777,7 @@ def test_shipped_guidance_does_not_name_relocated_state_as_in_vault() -> None:
         "first start over a vault carrying in-vault state migrates",
         "first time over an old vault, migrates",
         "Resolve and migrate the vault",
-        "Closed authority for Exomem's private in-vault state paths",
+        "Closed authority for Evermatter's private in-vault state paths",
     )
 
     violations = {

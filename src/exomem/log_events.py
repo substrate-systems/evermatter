@@ -54,6 +54,7 @@ EVENT_CATALOG: dict[str, EventSpec] = {
     "http_request": EventSpec(content_fields=frozenset({"client_ip", "host", "path"})),
     "mutation_lock_acquired": EventSpec(),
     "mutation_lock_released": EventSpec(),
+    "media_offload_wait": EventSpec(),
     "mutation_lock_long_hold": EventSpec(),
     "mutation_lock_hold_summary": EventSpec(),
     "mutation_lock_refused": EventSpec(),
@@ -71,9 +72,13 @@ EVENT_CATALOG: dict[str, EventSpec] = {
     "lexical_repair_finished": EventSpec(),
     "lexical_catalogue_materialized": EventSpec(),
     "staged_catalogue_adoption": EventSpec(),
+    "adoption_apply_opening": EventSpec(),
     "passage_search_abandoned": EventSpec(),
     "cloud_request_credential": EventSpec(),
     "cloud_operation_check": EventSpec(),
+    "cloud_service_notice_ignored": EventSpec(),
+    "release_notes_unreadable": EventSpec(),
+    "app_update_state_unwritable": EventSpec(),
 }
 
 

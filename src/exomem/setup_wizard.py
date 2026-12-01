@@ -24,11 +24,12 @@ import os
 import shutil
 import stat
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import adopt as adopt_module
-from . import client_config, install_info, prominence
+from . import client_config, install_info, prominence, workflow_skills
 from . import doctor as doctor_module
 from . import init as init_module
 from . import install_hook as hook_module
@@ -36,11 +37,18 @@ from . import install_skill as install_module
 from . import knowledge_packs as knowledge_packs_module
 from . import overview as overview_module
 from . import personalize as personalize_module
+from .env_compat import (
+    canonical_settings,
+    emitted_name,
+    inherited_environment,
+    names_for,
+    rename_settings,
+)
 from .governance.principal import library_scope
 from .kbdir import managed_join, managed_root_rel
 from .vault_store import cli_fence
 
-_SKILL_NAME_MARKER = "name: exomem"
+
 def _format_pack_suggestions(packs: list[dict], *, limit: int = 3) -> str:
     shown = []
     for pack in packs[:limit]:
@@ -136,63 +144,35 @@ def _server_command(which_fn) -> list[str]:
     return ["uvx", "exomem", "--transport", "stdio"]
 
 
-def _read_json_object(path: Path) -> dict:
-    if not path.is_file():
-        return {}
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise ValueError(f"cannot inspect Claude MCP registrations in {path}: {exc}") from exc
-    if not isinstance(value, dict):
-        raise ValueError(f"cannot inspect Claude MCP registrations in {path}: expected an object")
-    return value
-
-
-def _project_entry(config: dict, project_dir: Path) -> dict:
-    target = project_dir.resolve()
-    projects = config.get("projects")
-    if not isinstance(projects, dict):
-        return {}
-    for raw_path, value in projects.items():
-        if not isinstance(raw_path, str) or not isinstance(value, dict):
-            continue
-        try:
-            if Path(raw_path).expanduser().resolve() == target:
-                return value
-        except OSError:
-            continue
-    return {}
-
-
-def _registered_server(config: dict) -> dict | None:
-    servers = config.get("mcpServers")
-    if not isinstance(servers, dict):
-        return None
-    value = servers.get("exomem")
-    return value if isinstance(value, dict) else None
-
-
-def _claude_registrations(*, config_path: Path, project_dir: Path) -> dict[str, dict]:
-    """Inventory registrations without `claude mcp list/get` health checks."""
-    user_config = _read_json_object(config_path)
-    project_config = _read_json_object(project_dir / ".mcp.json")
-    found: dict[str, dict] = {}
-    candidates = (
-        ("local", _registered_server(_project_entry(user_config, project_dir))),
-        ("project", _registered_server(project_config)),
-        ("user", _registered_server(user_config)),
-    )
-    for scope, server in candidates:
-        if server is not None:
-            found[scope] = server
-    return found
-
-
-def _registration_matches(route: client_config.McpRoute, server: dict) -> bool:
+def _registration_matches(
+    route: client_config.McpRoute, server: dict, inherited: Mapping[str, str]
+) -> bool:
     if route.transport == "http":
         return server.get("url") == route.url and server.get("type", "http") == "http"
-    desired = route.as_claude_config()
-    return all(server.get(key) == value for key, value in desired.items())
+    for key, value in route.as_claude_config().items():
+        if key == "env":
+            held = server.get(key)
+            if not isinstance(held, dict) or not _held_env_matches(held, value, inherited):
+                return False
+        elif server.get(key) != value:
+            return False
+    return True
+
+
+def _held_env_matches(
+    held: dict, desired: dict[str, str], inherited: Mapping[str, str]
+) -> bool:
+    """Whether a registration env that the client holds gives the server what `desired` gives it.
+
+    A registration that an earlier release wrote names the same settings as EXOMEM_X; that is
+    the route the user has, so it matches. The client starts the server with its own
+    environment (`inherited`) and the registration env on top, by literal name. So a held env
+    whose names leave an exported spelling outranking or contradicting it, or that holds two
+    spellings with different values, does not match: that server reads another value or exits.
+    """
+    return rename_settings(held)[0] == rename_settings(desired)[0] and rename_settings(
+        {**inherited, **held}
+    ) == rename_settings({**inherited, **desired})
 
 
 @dataclass(frozen=True)
@@ -228,7 +208,7 @@ def _restore_files(snapshots: dict[Path, _FileSnapshot]) -> None:
 
 
 def _legacy_stdio_plugins(claude: str, run_fn, run_kwargs: dict) -> list[str]:
-    """Return enabled Exomem plugin IDs that still declare a stdio core."""
+    """Return enabled Evermatter plugin IDs that still declare a stdio core."""
     try:
         result = run_fn([claude, "plugin", "list", "--json"], **run_kwargs)
     except Exception as exc:  # noqa: BLE001 - an unknown plugin state must fail closed
@@ -248,22 +228,24 @@ def _legacy_stdio_plugins(claude: str, run_fn, run_kwargs: dict) -> list[str]:
         if not isinstance(plugin, dict) or plugin.get("enabled") is not True:
             continue
         plugin_id = str(plugin.get("id") or plugin.get("name") or "")
-        if "exomem" not in plugin_id.casefold():
+        # Only the plugin that carries the MCP server is checked; it takes the server's name, and a
+        # sibling such as `evermatter-self-hosted@exomem` has no server by design.
+        if plugin_id.partition("@")[0].casefold() not in client_config.SERVER_NAMES:
             continue
-        servers = plugin.get("mcpServers")
-        server = servers.get("exomem") if isinstance(servers, dict) else None
-        if not isinstance(server, dict):
+        entry = client_config.server_entry(plugin.get("mcpServers"))
+        if entry is None:
             raise ValueError(
                 f"could not verify Claude plugin state for {plugin_id}: "
-                "Exomem MCP inventory is missing"
+                "Evermatter MCP inventory is missing"
             )
+        server = entry[1]
         if server.get("command") or server.get("args"):
             legacy.append(plugin_id)
             continue
         if server.get("type") != "http" or not isinstance(server.get("url"), str):
             raise ValueError(
                 f"could not verify Claude plugin state for {plugin_id}: "
-                "Exomem MCP declaration is incomplete"
+                "Evermatter MCP declaration is incomplete"
             )
     return legacy
 
@@ -285,20 +267,37 @@ def _configured_mcp_url(
         if env_path is not None and env_path.is_file():
             from .remote_setup_wizard import parse_env
 
-            parsed = parse_env(env_path.read_text(encoding="utf-8"))
+            parsed = canonical_settings(
+                parse_env(env_path.read_text(encoding="utf-8")), source="the .env file"
+            )
             if "EXOMEM_BASE_URL" in parsed:
                 configured = parsed["EXOMEM_BASE_URL"]
-    if configured is None and "EXOMEM_BASE_URL" in environ:
-        configured = environ["EXOMEM_BASE_URL"]
+    if configured is None:
+        configured = canonical_settings(environ, source="the process environment").get(
+            "EXOMEM_BASE_URL"
+        )
     return client_config.normalize_mcp_url(configured) if configured is not None else None
 
 
-def _default_claude_config_path(environ: dict[str, str]) -> Path:
-    """Return Claude's user-state path, including configured relocation."""
-    config_dir = environ.get("CLAUDE_CONFIG_DIR")
-    if config_dir:
-        return Path(config_dir).expanduser() / ".claude.json"
-    return Path.home() / ".claude.json"
+def _registration_env(
+    vault_path: Path, profile: str, environ: Mapping[str, str]
+) -> dict[str, str]:
+    """The settings a stdio registration gives the server, each under the names it must replace.
+
+    The client starts a stdio server with its own environment and the registration env on
+    top, by literal name. A registered EVERMATTER_X beside an exported EXOMEM_X would give one
+    setting two names: the server refuses a vault path set two ways, and the export wins any
+    other setting. So a setting takes every spelling that `environ`, the environment setup
+    started with, already holds; else EVERMATTER_X.
+    """
+    settings = {"EXOMEM_VAULT_PATH": str(vault_path)}
+    if profile == "lean":
+        settings["EXOMEM_DISABLE_EMBEDDINGS"] = "1"
+    env: dict[str, str] = {}
+    for name, value in settings.items():
+        for spelling in [n for n in names_for(name) if n in environ] or [emitted_name(name)]:
+            env[spelling] = value
+    return env
 
 
 def _resolve_client_route(
@@ -311,9 +310,7 @@ def _resolve_client_route(
     vault_path: Path,
     profile: str,
 ) -> client_config.McpRoute:
-    env = {"EXOMEM_VAULT_PATH": str(vault_path)}
-    if profile == "lean":
-        env["EXOMEM_DISABLE_EMBEDDINGS"] = "1"
+    env = _registration_env(vault_path, profile, environ)
     if force_stdio:
         return client_config.McpRoute.stdio(_server_command(which_fn), env)
 
@@ -345,9 +342,10 @@ def _register_claude(
     run_fn,
     run_kwargs: dict,
     report,
+    inherited: Mapping[str, str],
 ) -> None:
     try:
-        registrations = _claude_registrations(
+        registrations = client_config.claude_registrations(
             config_path=config_path,
             project_dir=project_dir,
         )
@@ -359,7 +357,7 @@ def _register_claude(
     scope_text = _format_scopes(existing_scopes)
     desired_is_active = (
         existing_scopes == [scope]
-        and _registration_matches(route, registrations[scope])
+        and _registration_matches(route, registrations[scope][1], inherited)
     )
     if desired_is_active:
         report("register", f"[skipped: already registered in {scope}]")
@@ -369,14 +367,18 @@ def _register_claude(
     if existing_scopes and not replace:
         if yes or not _ask_yn(
             input_fn,
-            f"exomem is already registered in {scope_text}. Replace every explicit route?",
+            f"Evermatter is already registered in {scope_text}. Replace every explicit route?",
             False,
         ):
             report("register", f"[skipped: already registered in {scope_text}]")
             return
         replace = True
 
-    argv = route.claude_add_argv(claude, scope=scope)
+    # A replace keeps the server key the user already holds, so their tool prefix and the
+    # rules that match it survive; only an explicit migration renames the key.
+    kept_entry = registrations.get(scope) or next(iter(registrations.values()), None)
+    kept_name = kept_entry[0] if kept_entry else None
+    argv = route.claude_add_argv(claude, scope=scope, name=kept_name or client_config.SERVER_NAME)
     if replace:
         paths = (config_path, project_dir / ".mcp.json")
         try:
@@ -385,10 +387,10 @@ def _register_claude(
             report("register", f"[failed: could not snapshot Claude configuration: {exc}]")
             return
         failure = ""
-        for existing_scope in existing_scopes:
+        for existing_scope, (existing_name, _entry) in registrations.items():
             try:
                 result = run_fn(
-                    [claude, "mcp", "remove", "exomem", "--scope", existing_scope],
+                    [claude, "mcp", "remove", existing_name, "--scope", existing_scope],
                     **run_kwargs,
                 )
             except Exception as exc:  # noqa: BLE001 - restore is the safety boundary
@@ -467,16 +469,19 @@ def _register_codex(
     codex_home: Path | None = None,
 ) -> None:
     """Register the MCP server with Codex, preferring its CLI over file surgery."""
-    block = client_config.render_codex_block(route)
     path = _resolve_codex_home(codex_home) / "config.toml"
     try:
-        existing = client_config.codex_mcp_exists(path)
+        existing_name = client_config.codex_mcp_name(path)
     except ValueError as exc:
         report("register-codex", f"[failed: {exc}]")
         return
+    existing = existing_name is not None
+    # A replace keeps the server key the user already holds (see _register_claude).
+    name = existing_name or client_config.SERVER_NAME
+    block = client_config.render_codex_block(route, name=name)
     replace = replace_client_registration and existing
     if existing and not replace:
-        if yes or not _ask_yn(input_fn, f"exomem is already in {path}. Replace it?", False):
+        if yes or not _ask_yn(input_fn, f"Evermatter is already in {path}. Replace it?", False):
             report("register-codex", "[skipped: already in config.toml]")
             return
         replace = True
@@ -491,14 +496,14 @@ def _register_codex(
             return
         failure = ""
         try:
-            removed = run_fn([codex, "mcp", "remove", "exomem"], **run_kwargs)
+            removed = run_fn([codex, "mcp", "remove", existing_name], **run_kwargs)
             if removed.returncode != 0:
                 detail = (removed.stderr or "").strip() or (
                     f"codex mcp remove exited {removed.returncode}"
                 )
                 failure = detail
             else:
-                added = run_fn(route.codex_add_argv(codex), **run_kwargs)
+                added = run_fn(route.codex_add_argv(codex, name=name), **run_kwargs)
                 if added.returncode != 0:
                     failure = (added.stderr or "").strip() or (
                         f"codex mcp add exited {added.returncode}"
@@ -533,7 +538,7 @@ def _register_codex(
         return
 
     if codex:
-        argv = route.codex_add_argv(codex)
+        argv = route.codex_add_argv(codex, name=name)
         try:
             result = run_fn(argv, **run_kwargs)
         except Exception as exc:  # noqa: BLE001 - fall back to the config file
@@ -553,7 +558,7 @@ def _register_codex(
             if yes:
                 report("register-codex", "[skipped: already in config.toml]")
                 return
-            if not _ask_yn(input_fn, f"exomem is already in {path}. Replace it?", False):
+            if not _ask_yn(input_fn, f"Evermatter is already in {path}. Replace it?", False):
                 report("register-codex", "[skipped: already in config.toml]")
                 return
             outcome = client_config.merge_codex_mcp(block, path=path, replace=True)
@@ -634,13 +639,13 @@ def _offer_learning_instruction(
     if pending and not choice:
         print_fn("")
         print_fn(
-            "  Learning instruction: your request to the agent to recall Exomem before a "
+            "  Learning instruction: your request to the agent to recall Evermatter before a "
             "task and save what it learns."
         )
         print_fn(f"    {prominence.LEARNING_INSTRUCTION}")
         print_fn(
-            "  Setup keeps it between Exomem markers. Delete that block, or run "
-            "`exomem install-hook --uninstall --client all`, to remove it."
+            "  Setup keeps it between the `evermatter learning instruction` markers. Delete that "
+            "block, or run `evermatter install-hook --uninstall --client all`, to remove it."
         )
     for name, client, path, change in pending:
         verb = "Update it in" if change == "updated" else "Add it to"
@@ -680,10 +685,12 @@ def run_setup(
     persist_profile_fn=None,
     print_fn=print,
 ) -> int:
-    environ = dict(os.environ if environ is None else environ)
+    # The environment by literal name, before the settings rename: the client that starts a
+    # registered server inherits these names, so the registration env must replace them.
+    environ = dict(inherited_environment() if environ is None else environ)
     project_dir = Path.cwd() if project_dir is None else Path(project_dir)
     claude_config_path = (
-        _default_claude_config_path(environ)
+        client_config.default_claude_config_path(environ)
         if claude_config_path is None
         else Path(claude_config_path)
     )
@@ -712,7 +719,7 @@ def run_setup(
             print_fn(f"  {name:<10} {status}")
         return 1 if any("[failed" in status for _, status in steps) else 0
 
-    print_fn("exomem setup")
+    print_fn("evermatter setup")
     print_fn("")
 
     # 1. vault path
@@ -720,7 +727,7 @@ def run_setup(
         if yes:
             print_fn("setup: --yes requires --vault.")
             return 2
-        env_default = environ.get("EXOMEM_VAULT_PATH", "")
+        env_default = rename_settings(environ)[0].get("EXOMEM_VAULT_PATH", "")
         raw = input_fn(f"Vault folder [{env_default}]: ").strip()
         vault = raw or env_default
         if not vault:
@@ -767,7 +774,7 @@ def run_setup(
         print_fn(f"    Likely packs: {_format_pack_suggestions(packs)}")
     print_fn("")
     print_fn(f"  Contract: {overview_module.SCOPE_NOTE}")
-    print_fn("  Adoption: run `exomem adopt` anytime for manifest review, source copy, and compile planning.")
+    print_fn("  Adoption: run `evermatter adopt` anytime for manifest review, source copy, and compile planning.")
     print_fn("")
     report("scan", "[done]")
 
@@ -887,7 +894,7 @@ def run_setup(
                 input_fn,
                 "\nA capable idle GPU was detected. Use performance mode for "
                 "faster explicit indexing? Normal mode avoids steady-state CUDA "
-                "residency. (change anytime with `exomem mode`)",
+                "residency. (change anytime with `evermatter mode`)",
                 False,
             ):
                 mode_mod.write_mode("performance")
@@ -900,7 +907,7 @@ def run_setup(
             mcp_url=configured_mcp_url,
             force_stdio=force_stdio,
             cwd=project_dir,
-            environ={},
+            environ=environ,
             which_fn=which_fn,
             vault_path=vault_path,
             profile=profile,
@@ -915,13 +922,19 @@ def run_setup(
     else:
         if route.transport == "stdio" and route.command[0] == "uvx":
             print_fn(
-                "  Note: exomem is not durably installed, so the server will be "
+                "  Note: Evermatter is not durably installed, so the server will be "
                 "registered as `uvx exomem`. For a registration that never "
                 "re-resolves, run `uv tool install exomem` first."
             )
+        exported = [name for name in route.env or {} if name != emitted_name(name)]
+        if exported:
+            print_fn(
+                f"  Note: your environment exports {', '.join(exported)}, so the registration "
+                "sets the same names and the server uses the values setup chose."
+            )
         claude = which_fn("claude")
         if not claude:
-            snippet = {"mcpServers": {"exomem": route.as_claude_config()}}
+            snippet = {"mcpServers": {client_config.SERVER_NAME: route.as_claude_config()}}
             print_fn("  claude CLI not found — add this to .mcp.json or Claude Code settings:")
             print_fn(json.dumps(snippet, indent=2))
             report("register", "[skipped: no claude CLI — snippet printed above]")
@@ -943,7 +956,7 @@ def run_setup(
             if legacy_plugins:
                 plugin_id = legacy_plugins[0]
                 print_fn(
-                    "  The enabled Exomem plugin still launches a full stdio core. "
+                    "  The enabled Evermatter plugin still launches a full stdio core. "
                     f"Run `claude plugin update {plugin_id}`, then `/reload-plugins` "
                     "(or restart Claude Code) before rerunning setup."
                 )
@@ -961,6 +974,7 @@ def run_setup(
                     run_fn=run_fn,
                     run_kwargs=run_kwargs,
                     report=report,
+                    inherited=environ,
                 )
 
     # 6b. Codex registration — symmetric with Claude Code above. Codex reads
@@ -985,31 +999,37 @@ def run_setup(
         )
 
     # 7. skill — the brain; without it the tools sit unused
-    skill_target = (home / "skills" / "exomem") if home else None
+    skill_target = (home / "skills" / workflow_skills.CORE_SKILL_NAME) if home else None
+
+    def moved(record: dict) -> None:
+        # Reported as each move happens, so a later failure still leaves it on the record.
+        report(
+            "migrate",
+            f"[done] moved the previous `{record['skill']}` skill from {record['from']} "
+            f"to {record['backup']}",
+        )
+
     try:
         if skill_target is not None:
-            install_module.install_skill(skill_target)
+            install_module.install_skill(skill_target, on_moved=moved)
             report("skill", "[done] installed")
         else:
             # No explicit target: install into every client present on this
             # machine, so a Codex user gets the brain too rather than just tools.
-            installed = install_module.install_skills(client="auto")["installed"]
-            report("skill", f"[done] installed for {', '.join(installed)}")
+            installed = install_module.install_skills(client="auto", on_moved=moved)
+            report("skill", f"[done] installed for {', '.join(installed['installed'])}")
     except FileExistsError:
         target = skill_target if skill_target is not None else install_module.DEFAULT_TARGET
-        skill_md = target / "SKILL.md"
-        try:
-            head = skill_md.read_text(encoding="utf-8", errors="replace")[:2048]
-        except OSError:
-            head = ""
-        if _SKILL_NAME_MARKER not in head:
+        if install_module.skill_name(target / "SKILL.md") != workflow_skills.CORE_SKILL_NAME:
             report("skill", f"[skipped: {target} exists and is not the bundled skill — not overwriting]")
         elif not yes and _ask_yn(input_fn, "Skill already installed. Refresh it from this repo?", False):
             if skill_target is not None:
-                install_module.install_skill(skill_target, force=True)
+                install_module.install_skill(skill_target, force=True, on_moved=moved)
                 report("skill", "[done] refreshed")
             else:
-                installed = install_module.install_skills(client="auto", force=True)["installed"]
+                installed = install_module.install_skills(
+                    client="auto", force=True, on_moved=moved
+                )["installed"]
                 report("skill", f"[done] refreshed for {', '.join(installed)}")
         else:
             report("skill", "[skipped: already installed]")
@@ -1055,7 +1075,7 @@ def run_setup(
         report("hooks", "[skipped]")
 
     # 9. learning instruction — the user's own request to recall and save, placed in
-    # the instruction file each detected client reads. Never served by Exomem itself.
+    # the instruction file each detected client reads. Never served by Evermatter itself.
     claude_root = home if home is not None else install_module.client_home("claude")
     targets: list[tuple[str, str, Path]] = []
     if which_fn("claude") or claude_root.is_dir():
@@ -1086,14 +1106,22 @@ def run_setup(
     print_fn("Next steps:")
     if route.transport == "http":
         print_fn("  1. In Claude Code, use /mcp to authenticate the claude mcp connection.")
-        print_fn("     For Codex, run: codex mcp login exomem")
+        try:
+            codex_key = client_config.codex_mcp_name(
+                _resolve_codex_home(codex_home) / "config.toml"
+            )
+        except ValueError:
+            codex_key = None
+        print_fn(
+            f"     For Codex, run: codex mcp login {codex_key or client_config.SERVER_NAME}"
+        )
     else:
-        print_fn("  1. Restart Claude Code so it loads the exomem server and skill.")
+        print_fn("  1. Restart Claude Code so it loads the Evermatter server and skill.")
     print_fn('  2. Try: "what does this vault look like" or "find my notes on X".')
-    print_fn("  3. Optional, for direct CLI use (`kb find ...`): set EXOMEM_VAULT_PATH.")
+    print_fn("  3. Optional, for direct CLI use (`kb find ...`): set EVERMATTER_VAULT_PATH.")
     print_fn(
-        "  4. For foreground work/gaming: exomem mode quiet; inspect with "
-        "exomem status --resources --json."
+        "  4. For foreground work/gaming: evermatter mode quiet; inspect with "
+        "evermatter status --resources --json."
     )
     return code
 
@@ -1108,17 +1136,17 @@ def setup_main(argv: list[str]) -> int:
         return remote_setup_main([a for a in argv if a != "--remote"])
 
     parser = argparse.ArgumentParser(
-        prog="exomem setup",
+        prog="evermatter setup",
         description=(
             "Guided local setup: scan the vault, init the "
             f"{managed_root_rel()}, pick a "
             "search profile, run doctor, register with Claude Code, and install "
             "the skill — one idempotent command. Existing vault content is never "
-            f"touched; exomem writes only under {managed_join('')}. For remote "
-            "connector setup (claude.ai / iOS), use `exomem setup --remote`."
+            f"touched; Evermatter writes only under {managed_join('')}. For remote "
+            "connector setup (claude.ai / iOS), use `evermatter setup --remote`."
         ),
     )
-    parser.add_argument("--vault", help="Vault root (default: prompt, or $EXOMEM_VAULT_PATH).")
+    parser.add_argument("--vault", help="Vault root (default: prompt, or $EVERMATTER_VAULT_PATH).")
     parser.add_argument("--yes", action="store_true", help="Non-interactive; requires --vault.")
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--lean", action="store_const", const="lean", dest="profile",
@@ -1138,7 +1166,7 @@ def setup_main(argv: list[str]) -> int:
         action="store_const",
         const=True,
         dest="learning_instruction",
-        help="Add Exomem's learning instruction to the CLAUDE.md and AGENTS.md of detected "
+        help="Add Evermatter's learning instruction to the CLAUDE.md and AGENTS.md of detected "
         "clients without asking. --yes adds it only with this flag.",
     )
     learning.add_argument(
@@ -1153,7 +1181,7 @@ def setup_main(argv: list[str]) -> int:
     route = parser.add_mutually_exclusive_group()
     route.add_argument(
         "--mcp-url",
-        help="Shared Exomem service origin or exact /mcp URL (HTTPS, or loopback HTTP).",
+        help="Shared Evermatter service origin or exact /mcp URL (HTTPS, or loopback HTTP).",
     )
     route.add_argument(
         "--stdio",
@@ -1164,11 +1192,25 @@ def setup_main(argv: list[str]) -> int:
     parser.add_argument(
         "--replace-client-registration",
         action="store_true",
-        help="Replace existing Exomem MCP registrations across client scopes.",
+        help="Replace existing Evermatter MCP registrations across client scopes.",
     )
     parser.add_argument("--scope", choices=("user", "local", "project"), default="user",
                         help="claude mcp add scope (default: user — available in every project).")
+    parser.add_argument(
+        "--migrate",
+        action="store_true",
+        help="Move an install made before the rename from the `exomem` server key to "
+        "`evermatter` in Claude Code and Codex, and the managed instruction block with it. "
+        "Backs up each file it changes, never edits a rule or hook you wrote, and lists "
+        "those. Takes no other option.",
+    )
     args = parser.parse_args(argv)
+    if args.migrate:
+        if len(argv) > 1:
+            parser.error("--migrate takes no other option")
+        from .rename_migration import migrate
+
+        return migrate()
     if args.yes and not args.vault:
         parser.error("--yes requires --vault")
     return run_setup(

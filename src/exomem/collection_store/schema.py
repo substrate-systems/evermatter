@@ -11,7 +11,8 @@ Contract held here, not in the writers:
   modules' DDL, are not ``STRICT`` and are never created here;
 - ``txns``, ``audit_effects``, ``item_versions``, ``item_sources``,
   ``collection_manifests``, ``collection_type_versions``,
-  ``version_identity`` and ``store_audit`` (schema 15) are append-only: conflicting ``BEFORE INSERT``,
+  ``version_identity``, ``store_audit`` (schema 15), ``version_source_bindings`` (schema 18),
+  ``version_effective`` and ``timeline_points`` (schema 22) are append-only: conflicting ``BEFORE INSERT``,
   ``BEFORE UPDATE`` and ``BEFORE DELETE`` triggers abort the statement;
 - ``version_identity`` is the version spine (schema 5): every JSON or typed
   item version has exactly one identity, and ``item_sources`` references it.
@@ -48,9 +49,17 @@ if TYPE_CHECKING:
     from alembic.config import Config
     from sqlalchemy.engine import Connection
 
-SCHEMA_VERSION = 19
+#: The schema that adds timeline facts. Its number lives only here, so a migration that merges first
+#: moves it by one line; the migration module reads it.
+TIMELINE_SCHEMA_VERSION = 22
+SCHEMA_VERSION = TIMELINE_SCHEMA_VERSION
 #: The first schema with the store-mode tables, ``VAULT_STORE_TABLES``.
 VAULT_STORE_SCHEMA_VERSION = 15
+#: The last schema that changed a table that a store-mode page read reads: 16 gave pages their mtime. A store
+#: from this schema on serves its pages before its writer migrates it, so a service starts without the lease.
+#: A migration that changes such a table keeps it readable at the earlier schema, or raises this to its own
+#: version; a store below this then refuses page reads, and so the start, until its writer migrates it.
+VAULT_STORE_READ_SCHEMA_VERSION = 16
 #: The first schema that the vault state manifest guards with an ID. Every release since the
 #: manifest's optional IDs (0.114.0) treats an unknown ID the same way, so an ID for schema 11
 #: would refuse 0.119.0 and 0.120.0, which read it; the launcher's schema check covers 11.
@@ -83,8 +92,9 @@ META_CREATED_AT = "created_at"
 META_MIGRATED_FROM = "migrated_from"
 META_LEASE_EPOCH = "lease_epoch"
 
-#: The store-mode tables (schema 15). They hold pages, projection state and the audit trail of a vault
-#: whose pages the store owns; in file mode they stay empty.
+#: The store-mode tables (schema 15; the derivation queue from schema 20). They hold pages, projection
+#: state, derivation intents and the audit trail of a vault whose pages the store owns; in file mode
+#: they stay empty.
 VAULT_STORE_TABLES = (
     "store_mode",
     "store_mode_objects",
@@ -94,6 +104,10 @@ VAULT_STORE_TABLES = (
     "store_projection_queue",
     "store_held",
     "store_audit",
+    "store_derivation_queue",
+    "store_relationship_history",
+    "store_relationships",
+    "store_unit_ids",
 )
 
 TABLES = (
@@ -124,6 +138,10 @@ TABLES = (
     "rollup_members",
     "item_references",
     "item_reference_state",
+    "version_effective",
+    "timeline_points",
+    "field_span_state",
+    "field_spans",
     *VAULT_STORE_TABLES,
 )
 _V1_APPEND_ONLY_TABLES = (
@@ -135,11 +153,11 @@ _V1_APPEND_ONLY_TABLES = (
     "collection_type_versions",
 )
 APPEND_ONLY_TABLES = (*_V1_APPEND_ONLY_TABLES, "version_identity", "import_members", "typed_field_epochs", "typed_value_formats",
-                      "store_audit", "version_source_bindings")
+                      "store_audit", "version_source_bindings", "version_effective", "timeline_points")
 
-#: The declared-reference inverse index (schema 17). It derives from items, so the replica
-#: leaves it empty and warms a rebuilt state instead of trusting a copied one.
-DERIVED_INDEX_TABLES = ("item_references",)
+#: The declared-reference inverse index (schema 17) and the per-field span index (timeline schema). They
+#: derive from items, so the replica leaves them empty and warms a rebuilt state instead of trusting a copied one.
+DERIVED_INDEX_TABLES = ("item_references", "field_spans", "field_span_state")
 
 _TABLES_V1 = (
     """
@@ -339,6 +357,8 @@ _CONFLICT_KEYS = {
     "typed_field_epochs": (("collection_id", "generation", "field_ordinal"),),
     "typed_value_formats": (("collection_id", "generation", "field_ordinal", "format_id"),
                             ("collection_id", "generation", "field_ordinal", "format_json")),
+    "version_effective": (("row_id", "row_version"),),
+    "timeline_points": (("row_id", "field_path", "txn_id"),),
 }
 
 
@@ -764,7 +784,7 @@ def _migrate_to_9(conn: sqlite3.Connection) -> None:
     the export manifest the member came from. ``rows_digest`` chains each accepted
     row's item key and payload hash in member order (``importer``), and
     ``row_count_after`` is the collection's row count once the member is in.
-    ``importer_version`` is the Exomem release that imported the member and
+    ``importer_version`` is the Evermatter release that imported the member and
     ``zone_rules`` the zone rules' release, NULL when the mapping names no zone. A
     later job with the same mapping skips a member the log records.
     """
@@ -1280,6 +1300,159 @@ def _migrate_to_19(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX audit_effects_by_row ON audit_effects(row_id, txn_id)")
 
 
+def _migrate_to_20(conn: sqlite3.Connection) -> None:
+    """Add the store-mode derivation queue: one intent per path whose derived rows follow its bytes.
+
+    A governed write commits its pages with one intent per path, and the store thread derives the
+    lexical, identity, inbound and graph rows from the intents after the write's transaction. A
+    store from an earlier schema derived inside each write, so it starts with an empty queue.
+    """
+    # The operation column is a closed set that this schema fixes: derive a stored page (or drop the
+    # rows of a path the store no longer holds), or refresh a file that the store does not own.
+    conn.execute("""CREATE TABLE store_derivation_queue(
+      path TEXT PRIMARY KEY,
+      revision INTEGER NOT NULL,
+      operation TEXT NOT NULL CHECK(operation IN ('derive', 'refresh')),
+      queued_at TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      failed_code TEXT,
+      retry_at TEXT,
+      metered INTEGER NOT NULL DEFAULT 0 CHECK(metered IN (0, 1))
+    ) STRICT""")
+    conn.execute("CREATE INDEX store_derivation_queue_by_revision ON store_derivation_queue(revision)")
+
+
+def _migrate_to_21(conn: sqlite3.Connection) -> None:
+    """Store relationships and unit identities under the collection-store compatibility fence."""
+    conn.execute("ALTER TABLE store_manifest ADD COLUMN canonical_sha256 TEXT")
+    conn.execute(
+        "ALTER TABLE store_derivation_queue ADD COLUMN relationship_move INTEGER NOT NULL DEFAULT 0"
+        " CHECK(relationship_move IN (0,1))"
+    )
+    # The unit can outlive its page as an orphan. Its page path is deliberately not a foreign key.
+    conn.execute("""CREATE TABLE store_unit_ids(
+      id TEXT PRIMARY KEY,
+      parent_path TEXT NOT NULL,
+      parent_ref TEXT,
+      anchor TEXT NOT NULL
+    ) STRICT""")
+    conn.execute("""CREATE UNIQUE INDEX store_unit_ids_by_locator
+      ON store_unit_ids(parent_path, anchor, COALESCE(parent_ref, ''))""")
+    conn.execute("""CREATE TABLE store_relationships(
+      id TEXT PRIMARY KEY,
+      source_unit_id TEXT NOT NULL REFERENCES store_unit_ids(id),
+      relation_type TEXT NOT NULL,
+      target_unit_id TEXT REFERENCES store_unit_ids(id),
+      target_page_path TEXT,
+      target_page_ref TEXT,
+      created_revision INTEGER NOT NULL,
+      retired_revision INTEGER,
+      CHECK((target_unit_id IS NULL) != (target_page_path IS NULL)),
+      CHECK(target_page_path IS NOT NULL OR target_page_ref IS NULL)
+    ) STRICT""")
+    conn.execute("""CREATE INDEX store_relationships_by_source
+      ON store_relationships(source_unit_id, relation_type, id) WHERE retired_revision IS NULL""")
+    conn.execute("""CREATE INDEX store_relationships_by_target_unit
+      ON store_relationships(target_unit_id, relation_type, id) WHERE retired_revision IS NULL""")
+    conn.execute("""CREATE INDEX store_relationships_by_target_page
+      ON store_relationships(target_page_path, relation_type, id) WHERE retired_revision IS NULL""")
+    conn.execute("""CREATE INDEX store_relationships_retired_keys
+      ON store_relationships(source_unit_id, relation_type, target_unit_id, target_page_path,
+                             target_page_ref, retired_revision DESC) WHERE retired_revision IS NOT NULL""")
+    conn.execute("""CREATE UNIQUE INDEX store_relationships_unique_unit
+      ON store_relationships(source_unit_id, relation_type, target_unit_id)
+      WHERE retired_revision IS NULL AND target_unit_id IS NOT NULL""")
+    conn.execute("""CREATE UNIQUE INDEX store_relationships_unique_page_ref
+      ON store_relationships(source_unit_id, relation_type, target_page_ref)
+      WHERE retired_revision IS NULL AND target_page_ref IS NOT NULL""")
+    conn.execute("""CREATE UNIQUE INDEX store_relationships_unique_page_path
+      ON store_relationships(source_unit_id, relation_type, target_page_path)
+      WHERE retired_revision IS NULL AND target_page_path IS NOT NULL AND target_page_ref IS NULL""")
+    # These actions describe lifecycle transitions fixed by the store protocol.
+    conn.execute("""CREATE TABLE store_relationship_history(
+      relationship_id TEXT NOT NULL REFERENCES store_relationships(id),
+      revision INTEGER NOT NULL,
+      action TEXT NOT NULL CHECK(action IN ('add', 'retire', 'supersede')),
+      actor TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      at TEXT NOT NULL,
+      successor_id TEXT REFERENCES store_relationships(id),
+      PRIMARY KEY(relationship_id, revision, action),
+      CHECK((action = 'supersede') = (successor_id IS NOT NULL))
+    ) STRICT, WITHOUT ROWID""")
+
+
+def _add_timeline_facts(conn: sqlite3.Connection) -> None:
+    """Keep the authored timeline facts of Records writes, and the derived per-field span index.
+
+    ``version_effective`` holds the effective time a writer stated for a version; a defaulted time is
+    never stored, so every earlier version reads as taking effect when it was written. ``timeline_points``
+    holds each past point and each correction. ``txns.timeline_version`` marks a transaction whose event
+    material carries these facts, so the hash chain covers them; ``ADD COLUMN`` keeps ``txns`` in place,
+    as migration 18 did. ``field_span_state`` and ``field_spans`` derive from the versions and the facts,
+    so a snapshot copies them empty and a store rebuilds them on demand.
+    """
+    conn.execute("""CREATE TABLE version_effective(
+      row_id INTEGER NOT NULL,
+      row_version INTEGER NOT NULL,
+      effective_at TEXT NOT NULL,
+      PRIMARY KEY(row_id,row_version),
+      FOREIGN KEY(row_id,row_version) REFERENCES version_identity(row_id,row_version)
+    ) STRICT, WITHOUT ROWID""")
+    # Placement is a closed set this schema fixes. A past point holds its value (NULL when the field was absent);
+    # a current correction's value is its version's.
+    conn.execute("""CREATE TABLE timeline_points(
+      row_id INTEGER NOT NULL,
+      field_path TEXT NOT NULL,
+      txn_id INTEGER NOT NULL REFERENCES txns(txn_id) DEFERRABLE INITIALLY DEFERRED,
+      row_version INTEGER NOT NULL,
+      placement TEXT NOT NULL CHECK(placement IN ('current','past')),
+      effective_at TEXT NOT NULL,
+      value_json TEXT CHECK(value_json IS NULL OR (placement='past' AND json_valid(value_json))),
+      corrects_txn INTEGER REFERENCES txns(txn_id),
+      CHECK(placement='past' OR corrects_txn IS NOT NULL),
+      PRIMARY KEY(row_id,field_path,txn_id),
+      FOREIGN KEY(row_id,row_version) REFERENCES version_identity(row_id,row_version)
+    ) STRICT, WITHOUT ROWID""")
+    conn.execute("CREATE INDEX timeline_points_by_txn ON timeline_points(txn_id)")
+    conn.execute("ALTER TABLE txns ADD COLUMN timeline_version INTEGER CHECK(timeline_version IN (1))")
+    conn.execute("""CREATE TABLE field_span_state(
+      field_key INTEGER PRIMARY KEY,
+      collection_id TEXT NOT NULL,
+      field_path TEXT NOT NULL,
+      encoding_hash TEXT NOT NULL,
+      built_through INTEGER NOT NULL,
+      ready INTEGER NOT NULL CHECK(ready IN (0,1)),
+      UNIQUE(collection_id,field_path)
+    ) STRICT""")
+    # Times are UTC microseconds since the Unix epoch; end_at is NULL while a span is current. prior_tag,
+    # prior_key and prior_start_at hold the value and start of the span before for a link field, NULL for a row's
+    # first span and for every other field, so a read that merges a caller's hidden links decides each entry in place.
+    conn.execute("""CREATE TABLE field_spans(
+      field_key INTEGER NOT NULL,
+      value_tag INTEGER NOT NULL,
+      value_key TEXT NOT NULL,
+      start_at INTEGER NOT NULL,
+      start_seq INTEGER NOT NULL,
+      end_at INTEGER,
+      row_id INTEGER NOT NULL,
+      prior_tag INTEGER,
+      prior_key TEXT,
+      prior_start_at INTEGER,
+      PRIMARY KEY(field_key,value_tag,value_key,start_at,start_seq,row_id)
+    ) STRICT, WITHOUT ROWID""")
+    # end_at makes the by-start index cover a window read: a span's overlap is decided without a table seek. The
+    # prior columns let it cover a read that merges a caller's hidden links too.
+    conn.execute("CREATE INDEX field_spans_by_start ON field_spans"
+                 "(field_key,start_at,start_seq,row_id,end_at,prior_tag,prior_key,prior_start_at)")
+    conn.execute("CREATE INDEX field_spans_by_row ON field_spans(row_id,field_key,start_at,start_seq)")
+    for statement in _TRIGGERS_TIMELINE:
+        conn.execute(statement)
+
+
+_TRIGGERS_TIMELINE = (*_append_only_triggers("version_effective"), *_append_only_triggers("timeline_points"))
+
+
 def compatibility_ids(version: int | None = None) -> tuple[str, ...]:
     """The state compatibility ids that a store at ``version`` requires of a release that opens it.
 
@@ -1370,7 +1543,8 @@ def ensure_schema(conn: Connection) -> int:
                               *(_TRIGGERS_V9 if target >= 9 else ()), *(_TRIGGERS_V10 if target >= 10 else ()),
                               *(_TRIGGERS_V14 if target >= 14 else ()),
                               *(_TRIGGERS_V15 if target >= 15 else ()),
-                              *(_TRIGGERS_V18 if target >= 18 else ())):
+                              *(_TRIGGERS_V18 if target >= 18 else ()),
+                              *(_TRIGGERS_TIMELINE if target >= TIMELINE_SCHEMA_VERSION else ())):
                 raw.execute(statement)
             if target >= 5:
                 from . import typed_storage

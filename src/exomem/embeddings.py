@@ -17,6 +17,7 @@ Sidecar lives outside `_Schema/` deliberately:
 from __future__ import annotations
 
 import contextlib
+import functools
 import gc
 import hashlib
 import logging
@@ -49,6 +50,9 @@ from . import (
 from .clip_index import CLIP_DIM, ClipIndex
 from .embedding_index import VECTOR_DIM as VECTOR_DIM  # the legacy width, re-exported
 from .embedding_index import EmbeddingIndex, PageScorer, expected_parent_state
+from .perceptual_hash import average_hash as _avg_hash
+from .perceptual_hash import hamming as _hamming
+from .perceptual_hash import hash_bits as _hash_bits
 from .vector_index_common import vec_gate as _vec_gate
 
 log = logging.getLogger(__name__)
@@ -112,9 +116,17 @@ _INTERACTIVE_GATE_LOCK = threading.Lock()
 #: can encode concurrently, waits only for other such queries (`query_turn`).
 _QUERY_TURN_GATE: runtime_resources.ModelAdmissionGate | None = None
 _QUERY_TURN_GATE_LOCK = threading.Lock()
-_QUERY_TURN: ContextVar[runtime_resources.ModelAdmissionGate | None] = ContextVar(
-    "embedding_query_turn", default=None
-)
+
+
+@dataclass(frozen=True)
+class _QueryLane:
+    """Set by `query_turn`: the lane a search query's batches take, and what ends their wait."""
+
+    gate: runtime_resources.ModelAdmissionGate
+    cancel_event: runtime_resources.StopSignal | None
+
+
+_QUERY_TURN: ContextVar[_QueryLane | None] = ContextVar("embedding_query_turn", default=None)
 #: Tokens of an activation turn that are read, the model's special tokens on
 #: top. A turn's head says what it is about, and the request path has no budget
 #: for reading a pasted page.
@@ -332,29 +344,34 @@ def get_model():
 def get_reranker():
     """Load the configured CrossEncoder backend lazily."""
     global _RERANKER
+    resident = _RERANKER
+    if resident is not None:
+        # As in `get_model`, the slot serializes a load, not a lookup.
+        return resident
+    backend = RERANKER_BACKEND
+    if backend not in _RERANKER_BACKENDS:
+        raise ValueError(
+            f"unknown {RERANKER_BACKEND_ENV}: {backend!r}; "
+            f"valid: {sorted(_RERANKER_BACKENDS)}"
+        )
+    # The tokenizer guard first, before any import a lean install lacks. Both run before the
+    # model slot: a cold import under it held every query encode behind it for tens of seconds.
+    embedding_backend.require_tokenizer(RERANKER_NAME)
+    from sentence_transformers import CrossEncoder
+
     with runtime_resources.model_execution():
         if _RERANKER is not None:
             return _RERANKER
         with _RERANKER_LOCK:
             if _RERANKER is not None:
                 return _RERANKER
-            backend = RERANKER_BACKEND
-            if backend not in _RERANKER_BACKENDS:
-                raise ValueError(
-                    f"unknown {RERANKER_BACKEND_ENV}: {backend!r}; "
-                    f"valid: {sorted(_RERANKER_BACKENDS)}"
-                )
-            # The tokenizer guard first, before any import a lean install lacks.
-            embedding_backend.require_tokenizer(RERANKER_NAME)
             runtime_resources.configure_torch()
-            from sentence_transformers import CrossEncoder
-
             device = accel.select_device(override_env="EXOMEM_EMBED_DEVICE")
             log.info("loading reranker %s with %s", RERANKER_NAME, backend)
 
             def load_cross_encoder(**kwargs):
                 if backend == "onnx":
-                    # Do not auto-select CUDA: that would bypass Exomem's
+                    # Do not auto-select CUDA: that would bypass Evermatter's
                     # explicit accelerator/headroom policy. ONNX Runtime has
                     # no provider in the lean MPS profile, so MPS uses CPU.
                     provider = (
@@ -476,6 +493,11 @@ def get_clip_model():
 def get_clip_query_model():
     """Lazy multilingual query tower aligned to the existing image vectors."""
     global _CLIP_QUERY_MODEL
+    resident = _CLIP_QUERY_MODEL
+    if resident is not None:
+        # As in `get_model`, the slot serializes a load, not a lookup.
+        CLIP_GUARD.touch()
+        return resident
     with runtime_resources.model_execution():
         with _CLIP_LOCK:
             if _CLIP_QUERY_MODEL is None:
@@ -534,12 +556,14 @@ def embed_image(path: Path) -> np.ndarray:
 
 def embed_clip_text(query: str) -> np.ndarray:
     """Encode a text query into CLIP space → float32 (512,), L2-normalized."""
-    with CLIP_GUARD.active(), runtime_resources.model_execution():
+    with CLIP_GUARD.active():
         try:
             model = get_clip_query_model()
         except (ImportError, embedding_backend.ModelFilesUnavailable) as error:
             raise ClipUnavailable(f"multilingual image query encoder unavailable: {error}") from error
-        vec = model.encode([query])[0]
+        # The process admission bounds every encode, a search query's included; the lane only orders turns.
+        with runtime_resources.model_admission(), _turn_for(model)():
+            vec = model.encode([query])[0]
     return vec.astype(np.float32, copy=False)
 
 
@@ -591,32 +615,6 @@ def _max_video_keyframes() -> int:
     return MAX_VIDEO_KEYFRAMES
 
 
-def _hash_bits(arr: np.ndarray) -> int:
-    """Pack a small grayscale array into an average-hash int: bit per pixel vs mean.
-
-    Shared core between the PIL path (`_avg_hash`) and the ndarray path used by the
-    scene-detection metrics pass, so both produce comparable hashes.
-    """
-    flat = np.asarray(arr, dtype=np.float32).ravel()
-    bits = flat >= flat.mean()
-    val = 0
-    for b in bits:
-        val = (val << 1) | int(b)
-    return val
-
-
-def _avg_hash(img, *, size: int = 8) -> int:
-    """64-bit perceptual average-hash: downscale → grayscale → bit per pixel vs mean.
-
-    Keys on luminance *structure*, so it distinguishes textured frames (faces, slides,
-    whiteboards — what real recordings contain) but is blind to two flat frames of
-    differing uniform colour (both hash to all-ones). Dedup is best-effort; a
-    pathologically flat video simply keeps fewer keyframes.
-    """
-    small = img.convert("L").resize((size, size))
-    return _hash_bits(np.asarray(small, dtype=np.float32))
-
-
 def _pool_gray(arr: np.ndarray, *, size: int = 8) -> np.ndarray:
     """Mean-pool a grayscale array down to size×size (hash input for ndarray frames)."""
     a = np.asarray(arr, dtype=np.float32)
@@ -635,10 +633,6 @@ def _gray_hist(arr: np.ndarray, *, bins: int = 32) -> np.ndarray:
     if not total:
         return np.zeros(bins, dtype=np.float32)
     return (h / total).astype(np.float32)
-
-
-def _hamming(a: int, b: int) -> int:
-    return bin(a ^ b).count("1")
 
 
 def _retain_video_candidate(image, max_edge: int | None, hashes: list[int | None] | None):
@@ -1015,7 +1009,9 @@ def embed_video_scenes(
     return vectors, pairs
 
 
-def embed_video_frames(path: Path) -> list[tuple[float, np.ndarray]]:
+def embed_video_frames(
+    path: Path, *, keyframes_out: list[tuple[float, object]] | None = None
+) -> list[tuple[float, np.ndarray]]:
     """Encode a video → `[(timestamp_seconds, CLIP vector)]`, one per keyframe.
 
     Multi-vector replacement for `embed_video`'s single mean-pooled vector: scene-aware
@@ -1027,9 +1023,14 @@ def embed_video_frames(path: Path) -> list[tuple[float, np.ndarray]]:
     With `EXOMEM_VIDEO_SCENE_FRAMES` set, keyframes are chosen by visual-change scene
     detection (`embed_video_scenes`) instead of the uniform sampler; unset keeps this
     path byte-identical to the pre-feature behavior.
+
+    `keyframes_out`, when given, receives each embedded keyframe as `(timestamp, PIL image)`, so a caller
+    that also reads the frames (the face step) needs no second decode.
     """
     if scene_frames_enabled():
-        vectors, _ = embed_video_scenes(path)
+        vectors, pairs = embed_video_scenes(path)
+        if keyframes_out is not None:
+            keyframes_out.extend((float(scene.rep_ts), image) for scene, image in pairs)
         return vectors
     try:
         from PIL import Image  # noqa: F401 — frame.to_image() returns a PIL image
@@ -1047,6 +1048,8 @@ def embed_video_frames(path: Path) -> list[tuple[float, np.ndarray]]:
     images = [img for _, img in kept]
     with CLIP_GUARD.active(), runtime_resources.model_execution():
         vecs = model.encode(images, convert_to_numpy=True, normalize_embeddings=True)
+    if keyframes_out is not None:
+        keyframes_out.extend((float(ts), image) for ts, image in kept)
     return [(float(ts), vecs[i].astype(np.float32, copy=False)) for i, (ts, _) in enumerate(kept)]
 
 
@@ -1293,7 +1296,7 @@ def embed_texts(texts: list[str], *, is_query: bool = False) -> np.ndarray:
 
 
 def _encode_caller() -> str:
-    """The nearest Exomem module above the encoder, as a span name suffix.
+    """The nearest Evermatter module above the encoder, as a span name suffix.
 
     An `embeddings.encode` of 80 s with 837 texts sat in the ledger for days
     with no way to say who asked for it; the caller was the semantic segmenter
@@ -1382,11 +1385,7 @@ def _embed_texts(
     prefix = query_prefix if is_query else passage_prefix
     if prefix:
         texts = [prefix + t for t in texts]
-    execution = runtime_resources.model_execution
-    lane = _QUERY_TURN.get()
-    if lane is not None and getattr(model, "concurrent_encodes", False):
-        # Inside `query_turn` the query's turn is on its own lane, not the shared slot.
-        execution = lane.execution
+    execution = _turn_for(model)
     with BGE_GUARD.active():
         vectors = _encode_in_turns(
             model,
@@ -1524,32 +1523,45 @@ def _interactive_execution(model, bulk_execution):
 
 @contextlib.contextmanager
 def query_turn(*, cancel_event: runtime_resources.StopSignal | None = None):
-    """The execution turn of one search query that waits for its turn.
+    """Mark the encodes inside as one search query's; hold nothing.
 
-    The caller keeps its own model admission. A resident model that can encode
-    concurrently (an ONNX Runtime session) serves these queries on a lane of
-    their own: a query waits only for other queries, never for the passage
-    inferences that a capture or a drain runs one turn at a time on the shared
-    slot. Any other model takes the shared turn. A set `cancel_event` ends the
-    wait with `ModelBusyError`.
+    Each batch takes its turn inside the encode (`_turn_for`), so the wait is
+    measured as `execution_wait_us` and the turn follows the encoder that
+    actually runs. On an encoder that runs inferences side by side (an ONNX
+    Runtime session) the query waits only for other queries, never for the
+    passage inferences that a capture or a drain runs one turn at a time on the
+    shared slot. Any other encoder takes the shared turn; a previous encoder
+    during a re-embed keeps its own gate. A set `cancel_event` ends the wait
+    with `ModelBusyError`.
     """
     global _QUERY_TURN_GATE
-    if not getattr(_MODEL, "concurrent_encodes", False):
-        with runtime_resources.model_execution(cancel_event=cancel_event):
-            yield
-        return
     with _QUERY_TURN_GATE_LOCK:
         if _QUERY_TURN_GATE is None:
             _QUERY_TURN_GATE = runtime_resources.ModelAdmissionGate(
                 runtime_resources.resolve_policy().model_admission
             )
         gate = _QUERY_TURN_GATE
-    with gate.execution(cancel_event=cancel_event):
-        marker = _QUERY_TURN.set(gate)
-        try:
-            yield
-        finally:
-            _QUERY_TURN.reset(marker)
+    marker = _QUERY_TURN.set(_QueryLane(gate, cancel_event))
+    try:
+        yield
+    finally:
+        _QUERY_TURN.reset(marker)
+
+
+def _turn_for(model):
+    """The execution turn one batch of `model` takes: a search query's lane inside `query_turn` when
+    the model runs inferences side by side, otherwise the shared slot."""
+    lane = _QUERY_TURN.get()
+    if lane is None:
+        return runtime_resources.model_execution
+    turn = lane.gate.execution if getattr(model, "concurrent_encodes", False) else runtime_resources.model_execution
+    return functools.partial(turn, cancel_event=lane.cancel_event)
+
+
+def encode_query(index: Any, query: str, *, cancel_event: runtime_resources.StopSignal | None = None) -> np.ndarray:
+    """One search query's vector, in `index`'s encoder space and in the query's own turn."""
+    with query_turn(cancel_event=cancel_event), recall_space.encoding_for(index):
+        return embed_texts([query], is_query=True)[0]
 
 
 def embed_query_if_loaded(text: str, *, max_tokens: int | None = None) -> np.ndarray | None:
@@ -2997,7 +3009,25 @@ def delete_clip_after_remove(
     Gated by `clip_enabled()` (EXOMEM_DISABLE_CLIP), not EXOMEM_DISABLE_EMBEDDINGS
     -- CLIP deletion never touches the heavy torch/sentence-transformers import,
     only sqlite, so a lean (no `embeddings` extra) install still purges cleanly.
+
+    The removed pictures' faces go in the same step, whether CLIP or faces are on or off: a face row of a
+    removed picture would still match its person. A face store failure keeps the CLIP rows and reports this
+    step degraded: reconcile's CLIP orphan pass, which finds pictures by their CLIP rows, then retries both,
+    and source erasure counts the face store among the owners that must acknowledge.
     """
+    from . import face_groups
+
+    try:
+        face_groups.forget_pages(vault_root, removed_rel_paths)
+    except Exception:  # noqa: BLE001 - reported below; the CLIP rows stay so a later pass retries
+        # When this fires on a face store that cannot be read, it holds back every picture's CLIP cleanup and
+        # erasure until the owner runs faces.delete; `faces.status` answers `unreadable` and names that fix.
+        log.warning("face rows of removed pictures could not be dropped", exc_info=True)
+        return EmbeddingSyncStatus("degraded", "face_delete_failed", len(removed_rel_paths))
+    return _delete_clip_rows(vault_root, removed_rel_paths)
+
+
+def _delete_clip_rows(vault_root: Path, removed_rel_paths: list[str]) -> EmbeddingSyncStatus:
     eligible_count = len(removed_rel_paths)
     if not clip_enabled():
         return EmbeddingSyncStatus("disabled", "clip_disabled", eligible_count)

@@ -1,4 +1,4 @@
-"""Thin synchronous facade between TUI screens and Exomem's product services.
+"""Thin synchronous facade between TUI screens and Evermatter's product services.
 
 Every knowledge read/write goes through `product_invoke` — the same seam the
 CLI drives — so TUI semantics cannot drift from CLI/MCP/REST. The handful of
@@ -404,7 +404,7 @@ class ExomemBackend:
             raise BackendError(
                 "KB_NOT_INITIALIZED",
                 "connect or create a vault before adoption write modes",
-                "use the first-run flow, or exomem init",
+                "use the first-run flow, or evermatter init",
             )
         vault_root = Path(self._vault).resolve()
         target = Path(folder).expanduser().resolve()
@@ -431,7 +431,11 @@ class ExomemBackend:
         # Mutating specialized ops return the commit envelope; the human-facing
         # report lives under `diagnostics` when present (CLI renderer parity).
         diagnostics = result.get("diagnostics")
-        return diagnostics if isinstance(diagnostics, dict) else result
+        if not isinstance(diagnostics, dict):
+            return result
+        from ..mutation_terminal import reply_leaf
+
+        return dict(reply_leaf(diagnostics))
 
     @property
     def vault_root(self) -> Path | None:
@@ -532,6 +536,38 @@ class ExomemBackend:
 
         return readiness.snapshot()
 
+    def _vault_for_voice(self) -> Path:
+        if self._vault is None:
+            raise BackendError("KB_NOT_INITIALIZED", "choose or create a vault before keeping a voice")
+        return Path(self._vault).resolve()
+
+    def voice_sample(self, recording: str, label: str) -> dict:
+        """The lines a speaker label of a recording speaks, so the owner can confirm whose voice it is."""
+        from .. import enroll_speaker
+
+        root = self._vault_for_voice()
+        try:
+            text, _recorded = enroll_speaker.local_page(root, recording)
+            sample = enroll_speaker.sample_of(text, label)
+        except enroll_speaker.EnrollmentError as error:
+            raise BackendError(error.code, str(error)) from error
+        return {"label": sample.label, "spans": len(sample.spans), "lines": list(sample.lines)}
+
+    def voice_enroll(self, recording: str, label: str, name: str) -> dict:
+        """Keep the voice behind `label` as the profile `name`; the caller has shown the sample and been told yes."""
+        from .. import enroll_speaker
+
+        root = self._vault_for_voice()
+        try:
+            text, recorded = enroll_speaker.local_page(root, recording)
+            kept = enroll_speaker.enroll_from_recording(
+                text, recorded, label, name,
+                original=enroll_speaker.local_original(root, recording), confirm=lambda _sample: True, vault_root=root,
+            )
+        except enroll_speaker.EnrollmentError as error:
+            raise BackendError(error.code, str(error)) from error
+        return {"name": name, "samples": kept["samples"]}
+
     def packs_state(self) -> dict:
         from .. import knowledge_packs
 
@@ -588,6 +624,13 @@ class ExomemBackend:
         return install_hook.check_hooks(clients=install_hook.SUPPORTED_CLIENTS)
 
     @staticmethod
+    def holds_vault(folder: Path) -> bool:
+        """Whether a folder already holds a Knowledge Base, by the check `resolve_vault` uses."""
+        from .. import vault as vault_module
+
+        return folder.is_dir() and vault_module._is_vault(folder)
+
+    @staticmethod
     def scaffold_file_count() -> int:
         """How many files `init` writes — the preview must not guess.
 
@@ -615,7 +658,7 @@ class ExomemBackend:
                 "VAULT_EXISTS",
                 f"{folder} already holds (part of) a Knowledge Base",
                 "choose 'Use an existing vault' to connect to it, pick an empty "
-                "folder, or overlay an incomplete scaffold with `exomem init --force`",
+                "folder, or overlay an incomplete scaffold with `evermatter init --force`",
             ) from exc
         except (OSError, ValueError) as exc:
             raise BackendError.from_exception(exc) from exc

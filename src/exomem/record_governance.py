@@ -2,34 +2,39 @@
 
 from __future__ import annotations
 
+import json
 import re
 import stat
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from math import isfinite
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast, get_args
 from urllib.parse import quote, unquote
 
 from . import (
     access,
+    automatic_collection,
     call_spans,
     capabilities,
     collection_claims,
+    find_corpus,
     freshness,
     memory_refs,
     mutation_terminal,
     query_compat,
     query_data,
     record_formats,
+    request_budget,
     state_paths,
     structure_promotion,
     vault,
 )
 from . import structured_collections as collections
-from .collection_store import capability, ownership
+from .collection_store import capability, connection, ownership
 from .collection_store.preview import (
     QUERY_RECEIPT_BOUNDARY,
     UNSERVED,
@@ -956,6 +961,8 @@ egress.register_projector(
         "source_versions",
         "view",
         "agent_history",
+        "unresolved_links",
+        "links_without_page",
     ),
 )
 egress.register_projector(
@@ -1115,10 +1122,68 @@ def _authorize(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class LinkResolution:
+    """What a link value names for one reader: `page` (with its path), `row` (with its label),
+    `ambiguous` (with the visible candidate paths) or `none`."""
+
+    kind: str
+    path: str | None = None
+    candidates: tuple[str, ...] = ()
+    label: str | None = None
+
+
+#: How a link projector that can borrow no published corpus gets its index. These are the
+#: projector's own routes, each implemented below: walk the vault ("walk"), walk only when no corpus
+#: is coming ("unless_corpus_coming", for a query, see `semantic_contract.link_corpus_coming`), or
+#: never walk ("never").
+ColdIndex = Literal["walk", "unless_corpus_coming", "never"]
+
+
+@dataclass(slots=True)
+class LinkText:
+    """The stripped link values that a read showed as their saved text because they name no page the reader
+    can open, and whether this reader may be shown such text at all.
+
+    One read passes one to all its projectors, so related rows add to it and the reader is decided once.
+    """
+
+    root: Path
+    shows: bool | None = None
+    held: set[str] = dataclass_field(default_factory=set)
+
+    def allowed(self) -> bool:
+        """Whether nothing could be withheld from this reader, decided on the first value that names no page."""
+        if self.shows is None:
+            self.shows = not egress.caller_restricted(self.root, principal=effective_principal())
+        return self.shows
+
+    def shown_in(self, reply: Any) -> tuple[str, ...]:
+        """The held texts that `reply` returns as a value at any depth, sorted: a row, a group, an aggregate
+        or a related row. A query reads more rows than it returns, so the reply alone decides what it names."""
+        found: set[str] = set()
+
+        def walk(value: Any) -> None:
+            if isinstance(value, str):
+                if value.strip() in self.held:
+                    found.add(value.strip())
+            elif isinstance(value, Mapping):
+                for item in value.values():
+                    walk(item)
+            elif isinstance(value, list | tuple):
+                for item in value:
+                    walk(item)
+
+        if self.held:
+            walk(reply)
+        return tuple(sorted(found))
+
+
 @dataclass(slots=True)
 class _LinkProjector:
     root: Path
-    manifest: collections.CollectionManifest
+    # None for a projector that only resolves pages (`page_with_identity`) and projects no row.
+    manifest: collections.CollectionManifest | None
     resolver: vault.WikilinkResolver
     memory_targets: Mapping[str, tuple[str, ...]]
     admitted: dict[str, bool]
@@ -1133,7 +1198,20 @@ class _LinkProjector:
     # visibility test for pages the projector only consults. `authorize_path` can carry
     # receipts, and a receipt claims a release, so it decides only a link's final target.
     visible_path: Callable[[str], bool] | None = None
-    walk_allowed: bool = True
+    cold_index: ColdIndex = "walk"
+    # Whether the published corpus was asked for yet, and whether this projector goes without the
+    # index because a corpus is coming; both are settled once, on the first need.
+    borrow_settled: bool = False
+    corpus_coming: bool = False
+    # Whether a walk for the index stopped at one of its caps, so links it did not index were withheld.
+    walk_stopped_short: bool = False
+    # The stripped link values withheld unchecked for want of the index, and what held each one that a
+    # corpus coming or a walk that stopped short withheld: a top-level field by name, and a child column
+    # by `id`, because two child tables may declare equal columns (`_link_fields` reads both).
+    unchecked_values: set[str] = dataclass_field(default_factory=set)
+    unchecked: set[str | int] = dataclass_field(default_factory=set)
+    # The values shown as saved text because they name no page; `create` always sets it.
+    link_text: LinkText | None = None
     # The published corpus generation lent for this projector's life, when the index came
     # from it instead of a walk, and its per-identity owner lookup.
     borrowed: Any | None = None
@@ -1141,46 +1219,64 @@ class _LinkProjector:
     # The retired item paths that this projector's links name, made on the first such link. It
     # reads each linked collection once for the whole query, however many of its rows are named.
     retired_links: Any | None = None
+    # What `_decide` learned about each stripped value it let through or turned away, for `resolve`:
+    # the visible page a value named, and the visible pages an ambiguous title matched.
+    named_pages: dict[str, str] = dataclass_field(default_factory=dict)
+    ambiguous_pages: dict[str, tuple[str, ...]] = dataclass_field(default_factory=dict)
+    # The label of the row that a canonical row ref names for this reader, deferred until `resolve` shows it, or
+    # None when the reader may not read the row: a read only decides whether a link names a readable row. Only a
+    # creator that reads rows supplies it (`reference_resolution.row_labeller`, `row_labels.RowLabels`); without
+    # one a row ref is withheld, as it was before rows resolved.
+    row_label: Callable[[tuple[str, str, str]], Callable[[], str] | None] | None = None
+    named_rows: dict[str, Callable[[], str]] = dataclass_field(default_factory=dict)
 
     @classmethod
     def create(
         cls,
         root: Path,
-        manifest: collections.CollectionManifest,
+        manifest: collections.CollectionManifest | None,
         *,
         policy: Any | None = None,
-        allow_cold_index: bool = True,
+        cold_index: ColdIndex = "walk",
         authorize_path: Callable[[str], bool] | None = None,
         visible_path: Callable[[str], bool] | None = None,
+        row_label: Callable[[tuple[str, str, str]], Callable[[], str] | None] | None = None,
+        link_text: LinkText | None = None,
     ) -> _LinkProjector:
         # Keep the common numeric/event query path independent of vault-wide
         # link lookup. Even link-bearing collections defer that lookup until a
         # bare title or memory identity actually needs it.
         #
         # The lookup first borrows the published corpus generation, which costs no
-        # walk. Only when none can be borrowed does it walk the vault, within the
-        # caps below.
+        # walk. When none can be borrowed, `cold_index` decides whether it walks the
+        # vault, within the caps below.
         #
-        # `allow_cold_index=False` (bounded-latency callers only, e.g. late
-        # link projection) never takes that walk: when no generation can be
-        # borrowed it starts in the existing "index incomplete" state instead,
-        # so a bare title or memory reference resolves exactly as it already
-        # does whenever a cold walk hits its cap mid-scan -- withheld, never a
-        # new public state -- and `vault.walk_vault_md` is never called.
+        # A projector that does not walk starts in the existing "index incomplete"
+        # state instead, so a bare title or memory reference resolves exactly as it
+        # already does whenever a cold walk hits its cap mid-scan -- withheld -- and
+        # `vault.walk_vault_md` is never called. A query names the fields it withheld
+        # that way in `unresolved_links`, and refuses to select on them (`awaits_corpus`).
         # Path-shaped links never needed the index and keep resolving and being
         # authorized as today.
         empty = vault.WikilinkResolver.from_entries(root, ())
         return cls(root, manifest, empty, {}, {}, None, {}, {}, policy, authorize_path,
-                   visible_path, allow_cold_index)
+                   visible_path, cold_index, row_label=row_label,
+                   link_text=LinkText(root) if link_text is None else link_text)
 
-    def _candidate_index_available(self) -> bool:
-        if self.candidate_index_complete is not None:
-            return self.candidate_index_complete
+    def _borrow_index(self) -> None:
+        """Borrow the published generation, once. Without one, settle the index unless this projector walks for it."""
+        if self.borrow_settled:
+            return
+        writer = bound_writer(self.root)
+        if writer is not None and getattr(writer.handle, "query_snapshot", None) is not None:
+            # Global link candidates can come from a later publication or a live disk walk.
+            raise connection.RecordsSnapshotIneligible
+        self.borrow_settled = True
         # Lazy: `semantic_contract` imports a module that imports this one.
         from . import semantic_contract
 
         with call_spans.span("records.link_index", {}) as measured:
-            borrowed = semantic_contract.borrow_link_snapshot(self.root, declined=measured)
+            borrowed, reason = semantic_contract.borrow_link_snapshot(self.root, declined=measured)
             if borrowed is not None:
                 self.borrowed = borrowed
                 self.owners_of = memory_refs.reference_owner_lookup(
@@ -1189,14 +1285,64 @@ class _LinkProjector:
                     admit_pending_paths=lambda paths: [path for path in paths if self._visible(path)],
                 )
                 complete, route = True, "borrowed"
-            elif not self.walk_allowed:
+            elif self.cold_index == "never":
                 complete, route = False, "incomplete"
+            elif self.cold_index == "unless_corpus_coming" and semantic_contract.link_corpus_coming(
+                self.root, reason
+            ):
+                self.corpus_coming = True
+                complete, route = False, "awaited"
             else:
-                complete = self._walk_candidate_index()
-                route = "walk" if complete else "incomplete"
+                return  # the walk settles it, on the first value that needs the index
             measured[route] = 1
         self.candidate_index_complete = complete
-        return complete
+
+    def _candidate_index_available(self) -> bool:
+        if self.candidate_index_complete is None:
+            self._borrow_index()
+        if self.candidate_index_complete is None:
+            with call_spans.span("records.link_walk", {}) as measured:
+                complete = self._walk_candidate_index()
+                measured["walk" if complete else "incomplete"] = 1
+            self.candidate_index_complete, self.walk_stopped_short = complete, not complete
+        return self.candidate_index_complete
+
+    def index_available(self) -> bool:
+        """Whether a bare title or a memory identity can resolve for this reader at all, without a cold walk
+        when the projector was made without one."""
+        return self._candidate_index_available()
+
+    def awaits_corpus(self) -> bool:
+        """Whether this projector goes without its index because a published corpus is coming.
+
+        It borrows when nothing has asked yet, and never walks. It depends on no link value, so
+        the answer tells a reader nothing about a link that was withheld.
+        """
+        self._borrow_index()
+        return self.corpus_coming
+
+    def page_with_identity(self, identity: str) -> str | None:
+        """The one page this reader may see holding the memory identity, else None.
+
+        A withheld page, a missing page and two visible pages holding it all answer None. Call
+        `index_available` first: without the index every identity answers None.
+        """
+        return self._memory_target(identity) if self._candidate_index_available() else None
+
+    def resolve(self, value: str) -> LinkResolution:
+        """What one link value names for this reader: one visible page or row, several pages, or none.
+
+        It decides as a read does, through `_decide`, so a write and a later read cannot disagree. A
+        value that names no row or page this reader may see answers `none`, whether it is withheld or missing.
+        """
+        raw = value.strip()
+        if self._allowed(raw):
+            if raw in self.named_rows:
+                return LinkResolution("row", label=self.named_rows[raw]())
+            page = self.named_pages.get(raw)
+            return LinkResolution("page", page) if page is not None else LinkResolution("none")
+        candidates = self.ambiguous_pages.get(raw)
+        return LinkResolution("ambiguous", candidates=candidates) if candidates else LinkResolution("none")
 
     def _visible(self, relative: str) -> bool:
         """Whether this reader may see `relative`, decided live and once per page."""
@@ -1251,7 +1397,10 @@ class _LinkProjector:
         raw_limit, authorized_limit, byte_limit = _link_index_limits()
         raw_count = authorized_count = authorized_bytes = 0
         complete = True
-        for candidate in vault.walk_vault_md(self.root):
+        # The store's pages in a store-mode vault, which list with no stat of a projected file.
+        for candidate in find_corpus.corpus_paths(
+            self.root, "vault", lambda **walk: vault.walk_vault_md(self.root, **walk)
+        ):
             raw_count += 1
             if raw_count > raw_limit:
                 complete = False
@@ -1314,11 +1463,15 @@ class _LinkProjector:
         return complete
 
     def __call__(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        if self.manifest is None:
+            raise TypeError("a page-only link projector projects no row")
+        # A row that no page primed still resolves its own row refs together.
+        self.prime((values,))
         projected = dict(values)
         for name, spec in self.manifest.schema.fields.items():
             if name not in projected:
                 continue
-            value = self._project_value(projected[name], spec)
+            value = self._project_value(projected[name], spec, name)
             if value is None or (spec.type == "array" and not value):
                 projected.pop(name)
             else:
@@ -1331,7 +1484,40 @@ class _LinkProjector:
         """Project only declared nested links at the audience egress boundary."""
         if column.type != "link":
             return value
-        return self._project_value(value, collections.FieldSpec("link", link_kind=column.link_kind))
+        return self._project_value(value, collections.FieldSpec("link", link_kind=column.link_kind), id(column))
+
+    def prime(self, rows: Iterable[Mapping[str, Any]]) -> None:
+        """Resolve together the row refs that the link values of `rows` hold, before they are projected.
+
+        Only a row labeller that resolves many refs at once (`row_labels.RowLabels`) has anything to do here;
+        projecting a primed row then looks up no row. Each site that projects many rows primes them first
+        (`query_data.prime_rows`)."""
+        prime = getattr(self.row_label, "prime", None)
+        if prime is None or self.manifest is None:
+            return
+        refs: set[tuple[str, str, str]] = set()
+        for values in rows:
+            for name, spec in self.manifest.schema.fields.items():
+                if name in values:
+                    self._row_refs(values[name], spec, refs)
+            for table in self.manifest.child_tables:
+                children = values.get(table.field)
+                for child in children if isinstance(children, list) else ():
+                    if isinstance(child, Mapping):
+                        for column in table.columns:
+                            self._row_refs(child.get(column.field), collections.FieldSpec(column.type), refs)
+        if refs:
+            prime(refs)
+
+    def _row_refs(self, value: Any, spec: collections.FieldSpec, refs: set[tuple[str, str, str]]) -> None:
+        """Add to `refs` each canonical row ref in a link value that this projector has not decided yet."""
+        if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
+            for item in value:
+                self._row_refs(item, spec.items, refs)
+        elif spec.type == "link" and type(value) is str and (raw := value.strip()) not in self.by_value:
+            row = collections.parse_row_ref(raw)
+            if row is not None and raw == collections._profile_item_ref(*row):  # noqa: SLF001
+                refs.add(row)
 
     @staticmethod
     def carries_links(spec: collections.FieldSpec) -> bool:
@@ -1340,18 +1526,37 @@ class _LinkProjector:
             spec.type == "array" and spec.items is not None and _LinkProjector.carries_links(spec.items)
         )
 
-    def _project_value(self, value: Any, spec: collections.FieldSpec) -> Any:
+    def _project_value(self, value: Any, spec: collections.FieldSpec, holder: str | int | None = None) -> Any:
+        """`value` as this reader may see it; `holder`, the field or column that holds it, is noted when
+        a value is withheld unchecked or shown as text that names no page.
+
+        A reader that nothing could be withheld from gets a top-level value that names no page it can open
+        back as saved, so a saved value never reads as lost. Every other reader, and every child-table
+        column, gets nothing, so a withheld page reads exactly like a missing one. A value withheld for want
+        of the index stays withheld for every reader.
+        """
         if not self.carries_links(spec):
             return value
         if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
             return [
                 result
                 for item in value
-                if (result := self._project_value(item, spec.items)) is not None
+                if (result := self._project_value(item, spec.items, holder)) is not None
             ]
         if spec.type != "link" or type(value) is not str:
             return value
-        return value if self._allowed(value) else None
+        if self._allowed(value):
+            return value
+        if value.strip() in self.unchecked_values:
+            if holder is not None and (self.corpus_coming or self.walk_stopped_short):
+                self.unchecked.add(holder)
+            return None
+        # A child-table column (held by `id`) keeps its earlier projection: it shows no text. A row ref that a
+        # projector with no row labeller cannot check is text like any other value that did not resolve.
+        if type(holder) is int or self.link_text is None or not self.link_text.allowed():
+            return None
+        self.link_text.held.add(value.strip())
+        return value
 
     def _allowed(self, value: str) -> bool:
         raw = value.strip()
@@ -1364,13 +1569,23 @@ class _LinkProjector:
         try:
             if raw.lower().startswith(memory_refs.REF_PREFIX):
                 if not self._candidate_index_available():
-                    return False
+                    return self._unchecked(raw)
                 identity = memory_refs.parse_memory_ref(raw)
                 if identity is None or raw != memory_refs.memory_ref(identity):
                     return False
                 target = self._memory_target(identity)
                 if target is None:
                     return self._remember(f"memory:{identity}", False)
+            elif (row := collections.parse_row_ref(raw)) is not None:
+                # A canonical row ref names a row, not a page. It resolves under this reader's own visibility of
+                # that row, and a withheld row, a missing row and an unreadable collection answer alike.
+                if self.row_label is None or raw != collections._profile_item_ref(*row):  # noqa: SLF001
+                    return False
+                label = self.row_label(row)
+                if label is None:
+                    return False
+                self.named_rows[raw] = label
+                return True
             elif raw.lower().startswith(("exomem://vault/", "exomem://source/")):
                 target = memory_refs.resolve_identifier_read_only(self.root, raw)
             elif (match := re.fullmatch(r"\[\[([^\[\]]+)\]\]", raw)) is not None:
@@ -1380,7 +1595,7 @@ class _LinkProjector:
                 target_text = inner.split("|", 1)[0].strip().split("#", 1)[0].strip()
                 bare = "/" not in target_text
                 if bare and not self._candidate_index_available():
-                    return False
+                    return self._unchecked(raw)
                 # A bare title resolves over the borrowed generation filtered to the pages
                 # this reader may see. A path-shaped link never reads the borrowed index, so
                 # its verdict does not depend on which value came first; the pages that claim
@@ -1403,6 +1618,9 @@ class _LinkProjector:
                         targeted_namespace_contains=self._names_file,
                         visible=visible, retired=self._retired_target,
                     )
+                except vault.AmbiguousWikilinkError as error:
+                    self.ambiguous_pages[raw] = error.candidates
+                    return False
                 except vault.WikilinkError:
                     return False
                 target = canonical.split("#", 1)[0] + ".md"
@@ -1416,7 +1634,7 @@ class _LinkProjector:
                     return False
                 target = canonical + ".md"
             else:
-                return False
+                return self._as_wikilink(raw)
             with call_spans.span("records.link_path_validation"):
                 _path, relative = cast(
                     tuple[Path, str],
@@ -1436,17 +1654,47 @@ class _LinkProjector:
                 return False
             # A converted collection's retired item path names its stored row, which the reader may
             # see as far as that collection's governed rows release it (design §17).
-            return self._remember(f"forward:{relative}", self._retired_target(relative) is not None)
+            # Only a path names a retired item, which sits under its collection's folder; a bare title never
+            # does, so it costs no store lookup.
+            return self._remember(f"forward:{relative}", "/" in target and self._retired_target(relative) is not None)
         except (memory_refs.ReferenceError, vault.PathGuardError):
             return False
         if relative in self.verdicts:
-            return self.verdicts[relative]
-        if relative in self.admitted and not self.admitted[relative]:
-            return self._remember(relative, False)
-        with call_spans.span("records.link_authorize"):
-            allowed = (self.authorize_path(relative) if self.authorize_path is not None
-                       else _authorize(self.root, relative, receipt=True, policy=self.policy))
-        return self._remember(relative, allowed)
+            allowed = self.verdicts[relative]
+        elif relative in self.admitted and not self.admitted[relative]:
+            allowed = self._remember(relative, False)
+        elif relative in self.admitted and self.visible_path is None and self.authorize_path is not None:
+            # With no `visible_path`, `_visible` already asked `authorize_path` about this page.
+            allowed = self._remember(relative, True)
+        else:
+            with call_spans.span("records.link_authorize"):
+                allowed = self._remember(relative, (
+                    self.authorize_path(relative) if self.authorize_path is not None
+                    else _authorize(self.root, relative, receipt=True, policy=self.policy)))
+        if allowed:
+            self.named_pages[raw] = relative
+        return allowed
+
+    def _as_wikilink(self, raw: str) -> bool:
+        """Decide a bare value as the wikilink `[[raw]]`, as a write does, so a title saved before its page
+        existed, or while two pages shared it, links once exactly one page this reader may see matches it."""
+        # These marks are wikilink and path syntax: inside `[[...]]` they would change what the value names
+        # (`|` would turn the rest into an alias).
+        if not raw or any(mark in raw for mark in "[]/\\|"):
+            return False
+        wikilink = f"[[{raw}]]"
+        allowed = self._allowed(wikilink)
+        for named in (self.named_pages, self.ambiguous_pages):
+            if wikilink in named:
+                named[raw] = named[wikilink]
+        if wikilink in self.unchecked_values:
+            self.unchecked_values.add(raw)
+        return allowed
+
+    def _unchecked(self, raw: str) -> bool:
+        """Withhold `raw` for want of the index, noting it."""
+        self.unchecked_values.add(raw)
+        return False
 
     def _names_file(self, key: str) -> bool:
         """Whether the explicit link key `key` names a Markdown file, as the target check reads it.
@@ -1521,6 +1769,20 @@ def resolve_collection_for_mutation(
         return _resolve_released_collection(root, selector, receipt=False)
 
 
+def resolve_collection_without_receipt(
+    vault_root: Path, selector: str | Path | collections.CollectionManifest
+) -> collections.CollectionManifest:
+    """Resolve a collection as a read does, recording no release.
+
+    For a caller that reads a declaration only to decide, and answers nothing from it that its own
+    refusal does not already carry: it reads a store collection through the bound snapshot, so it
+    runs under `read_served`, and it never touches a routed collection's projected view.
+    """
+    root = Path(vault_root)
+    with state_paths.resolution_scope():
+        return _resolve_released_collection(root, selector, receipt=False)
+
+
 def _resolve_released_collection(
     root: Path,
     selector: str | Path | collections.CollectionManifest,
@@ -1547,21 +1809,46 @@ def query_collection(
     late_link_projection: bool = False,
     **kwargs: Any,
 ) -> record_formats.RecordQueryResult:
-    """Query released Records only; authorization happens before adapter parsing.
+    """Query released Records only; authorization happens before adapter parsing (`query_collection_and_links`)."""
+    return query_collection_and_links(vault_root, collection, semantic_profile=semantic_profile,
+                                      late_link_projection=late_link_projection, **kwargs)[0]
+
+
+def query_collection_and_links(
+    vault_root: Path,
+    collection: str | Path | collections.CollectionManifest,
+    *,
+    semantic_profile: str = "records",
+    late_link_projection: bool = False,
+    **kwargs: Any,
+) -> tuple[record_formats.RecordQueryResult, _LinkProjector]:
+    """Query released Records only, with the link projector that decided the reply's links.
+
+    A caller that adds more of the collection's values to the reply, such as a Planning hierarchy, projects
+    them through that projector inside its own read scope, so they read as the rows do, and lists the texts
+    they show through its `link_text`.
 
     `late_link_projection` is an internal opt-in, not a request parameter --
     no public tool surface declares it, so nothing in a caller's input can
     ever set it. It only ever comes from an internal caller such as the
     current-state lookup, and it asks `record_formats.query_collection` to
-    defer link governance until after the row limit and to skip a cold
-    vault-wide candidate-index build meanwhile; see its docstring for the
+    defer link governance until after the row limit; see its docstring for the
     preconditions that must hold before that request is actually honoured.
+
+    A query walks the vault for its link index only when no published one is coming
+    (`semantic_contract.link_corpus_coming`). While one is coming, a link field's memory
+    references and bare titles are left out, the result names each returned field that lost one
+    in `unresolved_links`, and a query that filters, sorts or aggregates on a link field is refused
+    with the retryable `LINK_INDEX_WARMING`. When the walk stops at its cap, the same fields are
+    named, and a selection on a field that lost a value is refused with `LINK_INDEX_INCOMPLETE`.
+    This is the flat query grammar only: a version-1 query (`query_engine.route`) keeps building
+    its index inside its own deadline.
     """
     root = Path(vault_root)
     writer = selected_writer(root, collection)
     if writer is not None and writer._operation is None:
         with writer.read_collection(collection, facade_profile=semantic_profile) as manifest:
-            return query_collection(
+            return query_collection_and_links(
                 root, manifest, semantic_profile=semantic_profile,
                 late_link_projection=late_link_projection, **kwargs,
             )
@@ -1577,11 +1864,19 @@ def query_collection(
                 def visible_path(path: str) -> bool:
                     # A page only consulted to resolve a link is not released by it.
                     return _authorize(root, path, policy=policy)
+                row_label = None  # Without a store, no row ref names a row this read can find.
             else:
+                if (getattr(writer.handle, "query_snapshot", None) is not None
+                        and not writer._operation.permits_records_snapshot()):
+                    raise connection.RecordsSnapshotIneligible
                 manifest = writer._collection(collection, facade_profile=semantic_profile)[1]
                 policy = writer._operation.policy
                 authorize_path = writer._operation.allows_file
                 visible_path = None
+                # Imported here: `row_labels` loads the query engine, whose route imports this module.
+                from .collection_store.row_labels import RowLabels
+
+                row_label = RowLabels(writer)
             if manifest.semantic_profile != semantic_profile:
                 error_code = (
                     "RECORDS_PROFILE_REQUIRED"
@@ -1594,25 +1889,204 @@ def query_collection(
                 )
             if writer is None and not authorize_path(manifest.storage.source):
                 raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+            # A query walks the vault for its link index only when no published one is coming: a walk
+            # inside the query deadline outran the Records budget on vaults the walk's cap admits.
             links = _LinkProjector.create(
-                root, manifest, policy=policy, allow_cold_index=not late_link_projection,
-                authorize_path=authorize_path, visible_path=visible_path,
+                root, manifest, policy=policy,
+                cold_index="never" if late_link_projection else "unless_corpus_coming",
+                authorize_path=authorize_path, visible_path=visible_path, row_label=row_label,
             )
+            # Without a store there is no field plan: a collection released to the caller is read whole.
+            plan = None if writer is None else writer._operation.field_plan(manifest)
+            readable = manifest if plan is None else plan.manifest
             view = kwargs.get("view")
+            shaping = kwargs
             if view is not None:
-                _authorize_saved_view(root, manifest, view, links)
-            result = record_formats.query_collection(
-                root,
-                manifest,
-                authorize_path=authorize_path,
-                project_values=links,
-                project_child_value=links.project_presentation_value,
-                late_link_projection=late_link_projection,
-                stage_store_projection=writer is not None and not late_link_projection,
-                **kwargs,
-            )
+                # A view that names a field the caller's plan withholds is unavailable to that caller.
+                shaping = _authorize_saved_view(root, manifest, view, links, readable=(
+                    None if plan is None or plan.holds_every_field(manifest) else readable)).definition["query"]
+            # Without the index a link field's values are left out, so selecting on one would answer wrongly.
+            if (selected := _selected_link_fields(readable, shaping)) and links.awaits_corpus():
+                raise _link_index_warming(selected)
+            # The reply lists link values shown as text only to a reader that nothing could be withheld from,
+            # after the page is sized, so the page leaves room for the most that list can take.
+            reserve = (LINKS_WITHOUT_PAGE_MAX_BYTES
+                       if collections.declared_links(readable.schema) and links.link_text is not None
+                       and links.link_text.allowed() else 0)
+            try:
+                result = record_formats.query_collection(
+                    root,
+                    manifest,
+                    readable=readable,
+                    authorize_path=authorize_path,
+                    project_values=links,
+                    project_child_value=links.project_presentation_value,
+                    late_link_projection=late_link_projection,
+                    stage_store_projection=writer is not None and not late_link_projection,
+                    reserve=reserve,
+                    **kwargs,
+                )
+            except collections.CollectionError as error:
+                if error.code != "INVALID_RECORD_QUERY_FIELD":
+                    raise
+                raise _with_readable_columns(error, readable, kwargs) from error
+            # Only a field that lost a value to a missing index can answer wrongly or be marked.
+            unchecked = _link_fields(readable, result.query, links.unchecked)
+            if lost := tuple(name for name in selected if name in unchecked):
+                raise _link_index_incomplete(lost)
+            returned = _returned_link_fields(result, readable)
+            if unresolved := tuple(name for name in returned if name in unchecked):
+                result = replace(result, unresolved_links=unresolved)
+            if links.link_text is not None and (shown := links.link_text.shown_in((result.rows, result.aggregate))):
+                result = replace(result, links_without_page=shown)
         egress.emit_boundary_receipt(collector)
-        return result
+        return result, links
+
+
+#: The bytes that the encoded values of one `links_without_page` note may take, quotes and escapes included.
+_LISTED_TEXT_BYTES = 2048
+
+_LINKS_WITHOUT_PAGE_NOTE = (
+    "These saved link values did not resolve to a page or row in this read, so they show the text that was "
+    "saved. A title or path among them links by itself once exactly one page you can open matches it; a ref "
+    "to a deleted page stays text.")
+
+
+def _encoded_bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+#: The most bytes that a `links_without_page` note adds to a reply: its key, the note, a count and the
+#: listed values with a comma between each two. A read that may add one sizes its page this much smaller.
+LINKS_WITHOUT_PAGE_MAX_BYTES = (
+    _encoded_bytes({"links_without_page": {"values": [], "count": 10 ** 18, "note": _LINKS_WITHOUT_PAGE_NOTE}})
+    + _LISTED_TEXT_BYTES + record_formats._MAX_OBSERVED_VALUES - 1)
+
+
+def links_without_page(values: Sequence[str]) -> dict[str, Any]:
+    """The reply note listing saved link values that the reply shows as text because they did not resolve.
+
+    It lists as many values as the profile's observed values, each cut as they are and marked with "…", within
+    `_LISTED_TEXT_BYTES`; `count` stays the true total."""
+    listed: list[str] = []
+    spent = 0
+    for value in values[:record_formats._MAX_OBSERVED_VALUES]:
+        if len(value) > record_formats._MAX_OBSERVED_VALUE_CHARS:
+            value = value[:record_formats._MAX_OBSERVED_VALUE_CHARS] + "…"
+        spent += _encoded_bytes(value)
+        if spent > _LISTED_TEXT_BYTES:
+            break
+        listed.append(value)
+    return {"values": listed, "count": len(values), "note": _LINKS_WITHOUT_PAGE_NOTE}
+
+
+def _link_fields(
+    manifest: collections.CollectionManifest, query: Any, held: Collection[str | int] | None = None
+) -> tuple[str, ...]:
+    """The fields of a reply to `query` whose link values projection can withhold, named as its columns name
+    them, in manifest order: each top-level link field, the link columns of the child table it expands,
+    and each other child table that carries links. With `held`, only those that a projector noted in it
+    (`_LinkProjector.unchecked`).
+    """
+    expanded = _expanded_child(manifest, query)
+    tables = {table.field: table for table in manifest.child_tables}
+    names: list[str] = []
+    for name, spec in manifest.schema.fields.items():
+        if (table := tables.get(name)) is None:
+            if _LinkProjector.carries_links(spec) and (held is None or name in held):
+                names.append(name)
+            continue
+        columns = [column.field for column in table.columns if column.type == "link"
+                   and (held is None or id(column) in held)]
+        names.extend(columns if name == expanded else [name] if columns else [])
+    return tuple(names)
+
+
+def _expanded_child(manifest: collections.CollectionManifest, query: Any) -> str | None:
+    """The child field whose rows `query` expands, else None, also for an expansion that validation refuses."""
+    if not isinstance(query, Mapping):
+        return None
+    try:
+        return record_formats.expanded_child(manifest, query)
+    except collections.CollectionError:
+        return None
+
+
+def _selected_link_fields(manifest: collections.CollectionManifest, query: Mapping[str, Any]) -> tuple[str, ...]:
+    """The link fields of `manifest` whose values decide which rows `query` returns or what its aggregate
+    says, named as `_link_fields` names them."""
+    links = _link_fields(manifest, query)
+    roots = None if not links else record_formats.selection_columns(
+        manifest, filters=query.get("filters"), sort_by=query.get("sort_by"),
+        date_column=query.get("date_column"), date_from=query.get("date_from"),
+        date_to=query.get("date_to"), aggregate=query.get("aggregate"),
+    )
+    if roots is None:
+        # A profile reads every column; any other None is a shape that validation refuses, so let it answer.
+        return links if record_formats.is_profile_aggregate(query.get("aggregate")) else ()
+    return tuple(name for name in links if name in roots)
+
+
+#: The wait a query that selects on a link field is told to take before it asks again for the link index.
+_LINK_INDEX_RETRY_MS = 2000
+
+
+def _link_index_warming(fields: Sequence[str]) -> collections.CollectionError:
+    """The retryable refusal of a query that selects on link fields while the link index is coming."""
+    return collections.CollectionError(
+        "LINK_INDEX_WARMING",
+        f"the link index is still being built, so this query cannot yet filter, sort or aggregate on "
+        f"{collections.listed_within(fields)}",
+        {
+            "retry_after_ms": _LINK_INDEX_RETRY_MS,
+            "remediation": "Retry the same query shortly, or query without selecting on those link fields.",
+        },
+    )
+
+
+def _link_index_incomplete(fields: Sequence[str]) -> collections.CollectionError:
+    """The refusal of a query that selected on link fields after its walk for the link index stopped at a cap."""
+    return collections.CollectionError(
+        "LINK_INDEX_INCOMPLETE",
+        f"the link index covers only part of this vault, so this query cannot filter, sort or "
+        f"aggregate on {collections.listed_within(fields)}",
+        {"remediation": "Query without selecting on those link fields; a published link index covers every page."},
+    )
+
+
+def _returned_link_fields(
+    result: record_formats.RecordQueryResult, manifest: collections.CollectionManifest
+) -> tuple[str, ...]:
+    """The link fields whose values `result` returns: its columns' own, every one for a whole row, else none."""
+    links = _link_fields(manifest, result.query)
+    if result.aggregate is not None:
+        # Only a `latest` answer returns a row; the other aggregates return no field value.
+        carries_row = isinstance(result.aggregate, Mapping) and result.aggregate.get("row") is not None
+        return links if carries_row else ()
+    if not result.rows:
+        return ()
+    columns = result.query.get("columns")
+    if not columns:
+        return links
+    roots = {str(column).split(".", 1)[0] for column in columns}
+    return tuple(name for name in links if name in roots)
+
+
+def _with_readable_columns(
+    error: collections.CollectionError,
+    readable: collections.CollectionManifest,
+    query: Mapping[str, Any],
+) -> collections.CollectionError:
+    """The refused-field error plus the columns the caller can read, from the caller's own field plan.
+
+    `readable` is the manifest after the caller's field plan, so a withheld field never
+    appears in the list. The refusal's own details stay out: it carries only the reason.
+    A child expansion changes which columns a query may name, so it gets no list.
+    """
+    if query.get("expand_children") or query.get("expand_child") is not None:
+        return collections.CollectionError(error.code, error.reason)
+    names = collections.listed_within(record_formats.query_columns(readable))
+    return collections.CollectionError(error.code, f"{error.reason}; readable columns: {names}")
 
 
 def _authorize_saved_view(
@@ -1620,11 +2094,17 @@ def _authorize_saved_view(
     manifest: collections.CollectionManifest,
     name: object,
     links: _LinkProjector,
+    *,
+    readable: collections.CollectionManifest | None = None,
 ) -> collections.SavedView:
-    """Refuse a saved view if link projection would change its query meaning."""
+    """Refuse a saved view if link projection would change its query meaning.
+
+    Every check reads the author's whole `manifest`. `readable` is given only when the caller's
+    field plan withholds a field, and then hides a view as `collections.resolve_saved_view` describes.
+    """
     if type(name) is not str:
         raise collections.CollectionError("INVALID_SAVED_VIEW", "saved view name is invalid")
-    view = collections.resolve_saved_view(manifest, name)
+    view = collections.resolve_saved_view(manifest, name, readable=readable)
     query = view.definition.get("query")
     if not isinstance(query, Mapping):
         raise collections.CollectionError("INVALID_SAVED_VIEW", "saved view definition is invalid")
@@ -1657,7 +2137,12 @@ def _authorize_saved_view(
         spec = _saved_view_field_spec(manifest, query, column) if type(column) is str else None
         if spec is None:
             continue
-        if not _saved_view_filter_links_are_authorized(raw["value"], spec, links):
+        if _LinkProjector.carries_links(spec) and links.awaits_corpus():
+            # The value is checked once the link index is published, so a retry then can answer.
+            raise _link_index_warming((column,))
+        # A child column's spec is built afresh, so `id` holds it and it follows the child-column rule.
+        holder = column if spec is manifest.schema.fields.get(column) else id(spec)
+        if not _saved_view_filter_links_are_authorized(raw["value"], spec, links, holder):
             raise collections.CollectionError(
                 "SAVED_VIEW_NOT_AVAILABLE", "saved view is not available"
             )
@@ -1727,19 +2212,19 @@ def _saved_view_query_fields(query: Mapping[str, Any]) -> set[str]:
 
 
 def _saved_view_filter_links_are_authorized(
-    value: Any, spec: collections.FieldSpec, links: _LinkProjector
+    value: Any, spec: collections.FieldSpec, links: _LinkProjector, holder: str | int
 ) -> bool:
-    """Check every link-shaped filter value against the field's element type."""
+    """Check every link-shaped filter value against the field's element type, as a read of `holder` projects it."""
     if spec.type == "link":
         if isinstance(value, list | tuple):
-            return all(_saved_view_filter_links_are_authorized(item, spec, links) for item in value)
-        return links._project_value(value, spec) == value
+            return all(_saved_view_filter_links_are_authorized(item, spec, links, holder) for item in value)
+        return links._project_value(value, spec, holder) == value
     if spec.type == "array" and spec.items is not None:
         if isinstance(value, list | tuple):
             return all(
-                _saved_view_filter_links_are_authorized(item, spec.items, links) for item in value
+                _saved_view_filter_links_are_authorized(item, spec.items, links, holder) for item in value
             )
-        return _saved_view_filter_links_are_authorized(value, spec.items, links)
+        return _saved_view_filter_links_are_authorized(value, spec.items, links, holder)
     return True
 
 
@@ -2069,6 +2554,19 @@ def visible_collection_titles(
     return titles, unserved
 
 
+def visible_file_collections(vault_root: Path, proof, *, semantic_profile: str) -> tuple[tuple[str, str, str], ...]:
+    """The `(title, manifest_path, collection_id)` of each visible file collection of this profile.
+
+    It is the file half of `visible_collection_titles`, for a caller that already holds the ownership
+    proof and has read the store's own collections: no store collection is read again.
+    """
+    root = Path(vault_root)
+    with authorization_pass(root):
+        manifests = collections.discover_file_manifests(root, proof, lambda path: _authorize(root, path), [])
+    return tuple((manifest.title, manifest.path, manifest.collection_id) for manifest in manifests
+                 if manifest.semantic_profile == semantic_profile)
+
+
 @canonical_read(receipt_boundary="record_inspection")
 def released_manifest_paths(vault_root: Path, paths: Iterable[str]) -> tuple[str, ...]:
     """Those of `paths` whose manifest the caller may see, each recorded as the inventory records the manifests it lists."""
@@ -2140,6 +2638,28 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
         )
     inventory, selections = [], []
     accounted: set[str] = set()
+    # One read of the activity log answers for every file collection, and one read of the store's create records
+    # answers for every store collection: the inventory grows with the collections, and these reads do not.
+    file_automatic = (
+        automatic_collection.file_created_ids(root)
+        if semantic_profile == "records" and any(store_writer is None for _, store_writer in released)
+        else (frozenset(), True)
+    )
+    store_automatic: dict[int, frozenset[str]] = {}
+    if semantic_profile == "records":
+        for _, store_writer in released:
+            if store_writer is not None and id(store_writer) not in store_automatic:
+                store_automatic[id(store_writer)] = store_writer.automatic_collection_ids()
+
+    def created_automatically(manifest: Any, store_writer: Any) -> bool | None:
+        """True or False when the create record answers; None when the log could not be read in full."""
+        if store_writer is not None:
+            return manifest.collection_id in store_automatic[id(store_writer)]
+        if file_automatic is None:
+            return None
+        ids, complete = file_automatic
+        return True if manifest.collection_id in ids else (False if complete else None)
+
     for manifest, store_writer in released:
         coverage, selection, items = _inventory_coverage(
             root, manifest, authorize, observations=observations[str(manifest.path)],
@@ -2153,6 +2673,8 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
             "lifecycle": manifest.lifecycle,
             "storage_strategy": manifest.storage.strategy,
             "natural_key": list(manifest.schema.natural_key),
+            # Planning has no automatic create. None is unknown, never False.
+            **({"created_automatically": created_automatically(manifest, store_writer)} if semantic_profile == "records" else {}),
             **coverage,
         })
         if selection is not None:
@@ -2406,7 +2928,11 @@ _MAX_QUERY_NODES = 4_096
 
 
 def _withheld_query() -> dict[str, Any]:
-    return {"withheld": True, "reason": "invalid_record_query"}
+    return {
+        "withheld": True,
+        "reason": "invalid_record_query",
+        "message": "This query could not be run as written. Call this tool again with no collection to list the collections and their fields.",
+    }
 
 
 def _json_value(value: Any, *, depth: int = 0, nodes: list[int] | None = None) -> bool:
@@ -2682,11 +3208,15 @@ def _valid_source_versions(
     return tuple(projected) if found_manifest else None
 
 
+#: The renderings a query reply can carry: a closed protocol value of the query tools, not vocabulary.
+QueryOutputFormat = Literal["json", "markdown", "csv"]
+
+
 def project_query_result(
     result: record_formats.RecordQueryResult,
     manifest: collections.CollectionManifest,
     *,
-    output_format: str = "json",
+    output_format: str | None = "json",
     agent_history: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Default-deny wire envelope reconstructed from a typed query contract."""
@@ -2703,13 +3233,17 @@ def project_query_result(
         or result.returned != len(result.rows)
         or result.returned < 0
         or result.total_matched < result.returned
-        or output_format not in {"json", "markdown", "csv"}
+        or (output_format is not None and output_format not in get_args(QueryOutputFormat))
         or not isinstance(result.query, Mapping)
         or not _valid_query_descriptor(result.query, manifest)
         or result.derived is not True
         or not _valid_saved_view(result.view, manifest)
         or not _valid_agent_history(agent_history)
         or (result.continuation is not None and type(result.continuation) is not str)
+        or not isinstance(result.unresolved_links, tuple)
+        or not set(result.unresolved_links) <= set(_link_fields(manifest, result.query))
+        or not isinstance(result.links_without_page, tuple)
+        or not all(type(text) is str for text in result.links_without_page)
         or (
             isinstance(result.continuation, str)
             and not record_formats.validate_continuation(
@@ -2762,14 +3296,19 @@ def project_query_result(
         source_versions=source_versions,
         columns=columns,
         view=dict(result.view) if isinstance(result.view, Mapping) else None,
+        unresolved_links=result.unresolved_links,
+        links_without_page=result.links_without_page,
     )
-    try:
-        rendered = record_formats.render_query_result(typed, output_format=output_format)
-    except (collections.CollectionError, TypeError, ValueError):
-        return _withheld_query()
-    # Rebuilt output shares the producer's response bound, including valid long fields.
-    if len(rendered.encode("utf-8")) > query_data.MAX_RESPONSE_BYTES:
-        return _withheld_query()
+    rendered = None
+    if output_format is not None:
+        # An explicit export keeps its rendering; the default reply carries one copy of its rows.
+        try:
+            rendered = record_formats.render_query_result(typed, output_format=output_format)
+        except (collections.CollectionError, TypeError, ValueError):
+            return _withheld_query()
+        # Rebuilt output shares the producer's response bound, including valid long fields.
+        if len(rendered.encode("utf-8")) > query_data.MAX_RESPONSE_BYTES:
+            return _withheld_query()
     payload = _RecordEnvelope(
         {
             "collection_id": typed.collection_id,
@@ -2787,7 +3326,10 @@ def project_query_result(
             ],
             "view": typed.view,
             **({"agent_history": dict(agent_history)} if agent_history is not None else {}),
-            "rendered": rendered,
+            **({"unresolved_links": list(typed.unresolved_links)} if typed.unresolved_links else {}),
+            **({"links_without_page": links_without_page(typed.links_without_page)}
+               if typed.links_without_page else {}),
+            **({"rendered": rendered} if rendered is not None else {}),
         }
     )
     return egress.project(payload, egress.LEVEL_FULL, kind="record_query") or {}
@@ -3355,10 +3897,13 @@ def _require_mutation_visibility(
         raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
     if manifest.storage.strategy != "markdown-items":
         return
+    check = request_budget.current_checkpoint()
     if census is not None and _census_covers_collection(census, manifest.storage.source):
         candidates = 0
         for directory in census:
             for entry in directory.entries:
+                if check is not None:
+                    check()
                 candidates += 1
                 if candidates > _MAX_ITEM_ENTRIES:
                     raise collections.CollectionError(
@@ -3378,6 +3923,8 @@ def _require_mutation_visibility(
     while pending:
         directory = pending.pop()
         for entry in directory.entries:
+            if check is not None:
+                check()
             candidates += 1
             if candidates > _MAX_ITEM_ENTRIES:
                 raise collections.CollectionError(

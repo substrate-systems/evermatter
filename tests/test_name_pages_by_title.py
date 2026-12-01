@@ -131,7 +131,8 @@ def test_an_agent_names_pages_by_title_and_id_end_to_end(build) -> None:
             ambiguous = await _tool(client, "read_page", {"page": "Retry policy"})
             error = ambiguous["error"]
             assert error["code"] == "AMBIGUOUS_REFERENCE"
-            assert error["message"] == "2 pages are titled “Retry policy”."
+            assert "2 pages are titled “Retry policy”." in error["message"]
+            assert error["message"].endswith("Nothing was read or changed.")
             assert [set(row) for row in error["candidates"]] == [
                 {"title", "type", "date", "id"}
             ] * 2
@@ -221,7 +222,7 @@ def test_file_receipt_names_the_committed_crlf_title(vault) -> None:
     raw = b"---\r\ntitle: Panel shipment\r\n---\r\n\r\nFirst line\r\nSecond line\r\n"
     page.write_bytes(raw)
     result = {
-        "user_summary": f"Updated -> {path} (personal Exomem)",
+        "user_summary": f"Updated -> {path} (personal Evermatter)",
         "paths": [path],
         "item_key": "9a891855-83ed-4d53-958a-922c704a449b",
         "after_item_hash": vault_module.content_hash(raw.decode()),
@@ -229,7 +230,7 @@ def test_file_receipt_names_the_committed_crlf_title(vault) -> None:
 
     with request_scope(owner_principal()):
         filtered = egress.filter_withheld_entries(vault, result, _item_receipt=True)
-        assert filtered["user_summary"] == "Updated -> Panel shipment (personal Exomem)"
+        assert filtered["user_summary"] == "Updated -> Panel shipment (personal Evermatter)"
         page.write_bytes(raw.replace(b"Panel shipment", b"Moved on"))
         assert egress.filter_withheld_entries(vault, result, _item_receipt=True) == result
 
@@ -282,7 +283,7 @@ def test_replayed_file_receipt_uses_the_committed_recipe_until_access_is_configu
             with monkeypatch.context() as patch:
                 patch.setattr(egress, "_name_receipt_title", configure_access_after_formatting)
                 excluded = (await client.call_tool(*call, meta=meta)).structured_content
-            assert excluded["user_summary"].endswith(f"-> {path} (personal Exomem)")
+            assert excluded["user_summary"].endswith(f"-> {path} (personal Evermatter)")
             assert excluded["item_key"] == saved["item_key"]
             assert excluded["after_item_hash"] == saved["after_item_hash"]
 
@@ -305,7 +306,7 @@ def test_receipt_sharing_refusal_uses_one_attempt(vault, monkeypatch, refused_at
     raw = b"---\ntitle: Panel shipment\n---\n"
     page.write_bytes(raw)
     receipt = {
-        "user_summary": f"Saved -> {path} (personal Exomem)",
+        "user_summary": f"Saved -> {path} (personal Evermatter)",
         "paths": [path],
         "item_key": "9a891855-83ed-4d53-958a-922c704a449b",
         "after_item_hash": vault_module.content_hash(raw.decode()),
@@ -387,7 +388,7 @@ def test_receipt_does_not_wait_on_a_held_governance_lock(build, vault, monkeypat
     asyncio.run(run())
 
 
-def test_sqlite_write_keeps_its_receipt_summary(store_env, capsys, monkeypatch) -> None:  # noqa: F811
+def test_sqlite_write_names_its_row_and_collection(store_env, capsys, monkeypatch) -> None:  # noqa: F811
     from conftest import _drain_background_threads
     from test_collection_store_migration import WORK, legacy_vault, migrate, printed
 
@@ -406,8 +407,8 @@ def test_sqlite_write_keeps_its_receipt_summary(store_env, capsys, monkeypatch) 
                 "collection": WORK, "why": "Track dispatch", "item": {"title": "Panel shipment"},
             })
             assert saved["outcome"] == "committed"
-            assert saved["user_summary"].startswith(f"Saved -> {saved['paths'][0]} (")
-            assert saved["item_key"] and saved["after_item_hash"]
+            assert saved["user_summary"].startswith("Saved Panel shipment in Work (")
+            assert saved["paths"] and saved["item_key"] and saved["after_item_hash"]
 
     try:
         asyncio.run(run())

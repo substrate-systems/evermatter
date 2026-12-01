@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,6 +15,8 @@ from typing import Any
 
 from . import memory_refs, sidecar_store, state_paths
 from .governance import principal, raw_protection
+
+log = logging.getLogger(__name__)
 
 SIDECAR_NAME = ".served-context.sqlite"
 # Engineering bounds from the served-context-record contract, not vault vocabulary.
@@ -133,6 +137,27 @@ def metadata(packet: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _recorded_refs(values: dict[str, Any]) -> Iterator[str]:
+    """References that the row saved, using only its named identity fields."""
+    yield from values["stance_refs"]
+    yield from (item["ref"] for item in values["slice_refs"])
+    positions = values["positions"]
+    yield from positions.get("refs", ())
+    yield from positions.get("overflow_refs", ())
+    task = values["task_context"]
+    for item in (*task.get("candidates", ()), *((task.get("methods") or {}).get("items", ()))):
+        for key in ("ref", "source_ref", "read_ref"):
+            if key in item:
+                yield item[key]
+        for link in item.get("links", ()):
+            if isinstance(link.get("target_ref"), str):
+                yield link["target_ref"]
+    for item in values["upkeep"]:
+        for key in ("ref", "context_ref"):
+            if key in item:
+                yield item[key]
+
+
 def append(root: Path, packet: dict[str, Any], *, session: str | None = None, purpose: str | None = None) -> str | None:
     """One best-effort insert, no retries or propagated failures; retention runs elsewhere."""
     try:
@@ -155,9 +180,13 @@ def append(root: Path, packet: dict[str, Any], *, session: str | None = None, pu
                  values["next_action_state"], json.dumps(values["upkeep"]), json.dumps(values["task_context"]),
                  json.dumps(values["positions"])),
             )
-        return identifier
     except Exception:  # noqa: BLE001 - a private record must never fail a read or expose row fields in logs
         return None
+    from .vault_store import unit_anchors
+
+    unit_anchors.hand_off(root, _recorded_refs(values), who.with_purpose(purpose),
+                         expires_after=SERVED_CONTEXT_RETENTION_DAYS * 86400)
+    return identifier
 
 
 def finalize(root: Path, packet: dict[str, Any], *, session: str | None = None, purpose: str | None = None) -> None:
@@ -272,4 +301,16 @@ def read(root: Path, *, served_context_id: str | None = None) -> dict[str, Any]:
             "session_total": {"state": "unknown", "reason": f"{missing} retained rows lack usable conversation identity."}
             if missing or not row[0] else {"state": "known", "retained_distinct_keys": row[4]},
             "usage": _unknown_usage(),
+            "method_use": _method_use(root, path),
         }
+
+
+def _method_use(root: Path, path: Path) -> dict[str, Any]:
+    """Use evidence for each served method, joined only now that the owner asks; a failed join says so."""
+    from . import find, method_use
+
+    try:
+        return method_use.report(root, path, resolver_for=lambda: find.shared_resolver(root))
+    except Exception:  # noqa: BLE001 - the evidence is advisory: a failed join leaves the readout and says it failed
+        log.warning("method use evidence unavailable", exc_info=True)
+        return {"state": "unavailable", "reason": "The read or write logs or the retained rows could not be joined."}

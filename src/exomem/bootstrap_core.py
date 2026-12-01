@@ -38,8 +38,8 @@ SECTIONS: dict[str, tuple[tuple[str, ...], str]] = {
         "the live registries by use and what is new; vocabulary_workflow; entity, relation and source rules",
     ),
     "records_planning": (
-        ("records", "planning", "workflow_contracts"),
-        "an observed outcome, a plan item, or a workflow-contract question",
+        ("grounding", "records", "planning", "workflow_contracts"),
+        "an observed outcome, a plan item, a workflow-contract question, or what to check before recommending",
     ),
     "routing": (
         (
@@ -109,7 +109,8 @@ _PASSTHROUGH = ("due_state", "latency")
 #: Sections answered from live state rather than projected from the reference
 #: payload, so the index (a map of reference bytes) does not list them.
 ACTIVITY_SECTION = "activity"
-LIVE_SECTIONS = (ACTIVITY_SECTION,)
+WHATS_NEW_SECTION = "whats_new"
+LIVE_SECTIONS = (ACTIVITY_SECTION, WHATS_NEW_SECTION)
 
 
 def accepted_sections() -> tuple[str, ...]:

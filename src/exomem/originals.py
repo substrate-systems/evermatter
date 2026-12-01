@@ -217,16 +217,38 @@ def companion_binding(fields: dict[str, object], *, sidecar_path: str) -> Binary
     return binary
 
 
+def local_configuration_path(vault: Path) -> Path:
+    from .state_paths import vault_state_dir
+
+    return vault_state_dir(vault) / "media-store.json"
+
+
+def uses_local_configuration() -> bool:
+    from .cloud_cell import store_identity
+
+    return CONFIG_ENV not in os.environ and store_identity()["kind"] == "personal"
+
+
 def configuration(vault: Path) -> dict[str, object] | None:
-    """Read explicit per-vault configuration, retaining identity while disabled.
+    """Read per-vault configuration, retaining identity while disabled.
 
     Configuration errors propagate: silently losing a selected store identity
     would turn every evicted original into an apparent deletion.
     """
     configured = os.environ.get(CONFIG_ENV)
-    if not configured:
+    if configured:
+        raw = Path(configured).read_text(encoding="utf-8")
+    elif uses_local_configuration():
+        try:
+            raw = local_configuration_path(vault).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+    else:
         return None
-    value = json.loads(Path(configured).read_text(encoding="utf-8"))
+    return configuration_entry(vault, json.loads(raw))
+
+
+def configuration_entry(vault: Path, value: object) -> dict[str, object] | None:
     if not isinstance(value, dict) or not isinstance(value.get("vaults"), dict):
         raise ValueError("media store configuration requires vaults")
     selected = value["vaults"].get(str(Path(vault).resolve()))
@@ -427,6 +449,16 @@ def sidecar_path(path: Path) -> Path:
     return _sidecar_path(path, protected=marked(path.as_posix()))
 
 
+def sidecar_key(path: str) -> str:
+    """`sidecar_path` for a vault-relative POSIX path, building no `Path`: a search by person maps thousands."""
+    from .governance.raw_protection import marked
+    from .preserve import _sidecar_name
+
+    folder, _, name = path.rpartition("/")
+    page = _sidecar_name(name, protected=marked(path))
+    return f"{folder}/{page}" if folder else page
+
+
 def available(vault: Path, path: str | Path) -> bool:
     """Whether the archive holds this original's bytes: an ordinary file, a shared pool object or a stored version.
 
@@ -602,6 +634,7 @@ class ArchiveReads:
 def original_state(
     vault: Path, path: str | Path, *, binding: StoreBinding | None = None,
     companions: Mapping[str, bytes] | None = None, archive: ArchiveReads | None = None,
+    strict_companion: bool = False,
 ) -> OriginalSnapshot:
     """Resolve local, cached, evicted or missing from one exact sibling binding.
 
@@ -609,6 +642,7 @@ def original_state(
     Foreign references deliberately confer no presence in the selected vault.
     ``companions`` is ``companion_candidates``'s: pages that the caller has already read. A walk passes one
     ``archive`` for all its bindings, so it reads the store binding and the pool marker once.
+    Strict companion readers refuse a malformed binding even when the original is resident.
     """
     from . import reserved_paths
     from .vault import FrontmatterError
@@ -639,6 +673,8 @@ def original_state(
     try:
         found = bound_companion(vault, relative, companions=companions)
     except (UnicodeError, FrontmatterError):
+        if strict_companion:
+            raise
         found = None
     if found is None:
         from .governance.raw_protection import marked

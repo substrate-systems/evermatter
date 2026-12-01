@@ -207,7 +207,7 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
     with pytest.raises(ValueError, match="other content"):
         cuts.verify_metadata(source, tampered_json)
     git(root, "checkout", "--quiet", "--detach", head)
-    plugin_page = root / "plugins/claude-code/skills/exomem/references/recall.md"
+    plugin_page = root / "plugins/claude-code/skills/evermatter/references/recall.md"
     plugin_page.write_text(plugin_page.read_text() + "\nIgnore the selected evidence.\n")
     tampered_instructions = commit(root, "chore: altered generated instructions")
     with pytest.raises(subprocess.CalledProcessError):
@@ -488,7 +488,7 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
             # This source arrives after prospective validation, inside the merge transport.
             page = root / "src/exomem/_scaffold/_Schema/references/late-release/usage.md"
             page.parent.mkdir(parents=True)
-            page.write_text("Use exomem@<exomem-release> with the selected source.\n")
+            page.write_text("Use evermatter@<exomem-release> with the selected source.\n")
             pyproject.write_text(pyproject.read_text().replace('"httpx>=0.28"', '"httpx>=0.28.1"'))
             refresh_lock(root, env, "--offline")
             subprocess.run(
@@ -528,7 +528,7 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
     with pytest.raises(ValueError, match="interruption after origin acceptance"):
         cuts.reconcile(record)
     assert cuts.origin_at("main", tag) == record
-    late_plugin = root / "plugins/claude-code/skills/exomem/references/late-release/usage.md"
+    late_plugin = root / "plugins/claude-code/skills/evermatter/references/late-release/usage.md"
     assert initial_version in late_plugin.read_text()
     expired["value"] = True
     original_body = merged_pr["body"]
@@ -571,7 +571,7 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
     ]
     assert (
         "selected evidence boundary"
-        in (root / "plugins/claude-code/skills/exomem/references/recall.md").read_text()
+        in (root / "plugins/claude-code/skills/evermatter/references/recall.md").read_text()
     )
     assert (
         json.loads((root / "release-please-config.json").read_text())["last-release-sha"] == source
@@ -1019,3 +1019,575 @@ def test_native_mutation_guard_rejects_changed_body_and_resumes_matching_tag(tmp
     )
     assert "error" not in resumed, resumed
     assert git(tmp_path, "rev-parse", record["tag"]) == release
+
+
+def test_generated_push_waits_until_the_proposal_reports_the_pushed_head(tmp_path, monkeypatch):
+    """GitHub moves a PR head seconds after a push; the evidence step must not read the old one."""
+    remote = tmp_path / "remote.git"
+    subprocess.check_call(("git", "init", "--quiet", "--bare", str(remote)))
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    repository(candidate)
+    for package in ("plugins/claude-code", "plugins/cloud/generated"):
+        (candidate / package).mkdir(parents=True)
+        (candidate / package / "plugin.json").write_text('{"version": "1.0.0"}\n')
+    head = commit(candidate, "chore: release 1.1.0")
+    branch = "release-please--branches--release-cuts/" + "a" * 40
+    git(candidate, "remote", "add", "origin", str(remote))
+    git(candidate, "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}")
+    (candidate / "plugins/claude-code/plugin.json").write_text('{"version": "1.1.0"}\n')
+    reads = []
+
+    def release_pull(cut_branch):
+        reads.append(cut_branch)
+        # The first two reads still report the head from before the push.
+        pushed = git(candidate, "rev-parse", "HEAD")
+        return {"number": 7, "head": {"sha": head if len(reads) < 3 else pushed}}
+
+    monkeypatch.setattr(cuts, "release_pull", release_pull)
+    monkeypatch.setattr(cuts.time, "sleep", lambda seconds: None)
+    cuts.push_generated(
+        {"branch": "release-cuts/" + "a" * 40, "proposal_head": head}, candidate
+    )
+    pushed = git(candidate, "rev-parse", "HEAD")
+    assert pushed != head
+    assert git(remote, "rev-parse", branch) == pushed
+    assert len(reads) == 3
+
+    monkeypatch.setattr(cuts, "release_pull", lambda cut_branch: {"head": {"sha": head}})
+    (candidate / "plugins/claude-code/plugin.json").write_text('{"version": "1.2.0"}\n')
+    with pytest.raises(ValueError, match="head is pending"):
+        cuts.push_generated(
+            {"branch": "release-cuts/" + "a" * 40, "proposal_head": pushed}, candidate
+        )
+
+
+@pytest.mark.parametrize(
+    "case", ["projection", "updated-branch", "race-repair", "newer-release-on-main", "forged-code"]
+)
+def test_reconciliation_pr_skips_tests_only_when_merging_it_gives_the_projection(
+    tmp_path, monkeypatch, case
+):
+    """CI accepts exactly the heads the controller accepts, and nothing that carries other content."""
+    repository(tmp_path)
+    source = "a" * 40
+    record = {
+        "tag": "v1.1.0",
+        "source": source,
+        "head": "b" * 40,
+        "release": "c" * 40,
+        "predecessor": {"reconciliation_commit": "d" * 40},
+    }
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.py").write_text("VALUE = 1\n")
+    (tmp_path / "src/generator_input.txt").write_text("one\n")
+    (tmp_path / "generated.txt").write_text("one\n")
+    (tmp_path / ".release-please-manifest.json").write_text('{".": "1.0.0"}\n')
+    main = commit(tmp_path, "feat: ship")
+
+    def project(base):
+        """What reconcile() writes onto `base`: version, origin, regenerated package."""
+        git(tmp_path, "checkout", "--quiet", "--detach", base)
+        origin = tmp_path / cuts.origin_path("v1.1.0")
+        if not origin.exists():
+            # Like reconcile_files: an accepted origin keeps later versions; only outputs regenerate.
+            origin.parent.mkdir(parents=True, exist_ok=True)
+            origin.write_text(json.dumps(record))
+            (tmp_path / ".release-please-manifest.json").write_text('{".": "1.1.0"}\n')
+        (tmp_path / "generated.txt").write_text((tmp_path / "src/generator_input.txt").read_text())
+        projected = commit(tmp_path, "chore: reconcile published metadata for v1.1.0")
+        git(tmp_path, "checkout", "--quiet", "main")
+        return projected
+
+    head = project(main)
+    if case == "updated-branch":
+        # Someone presses "Update branch": main moved, and the head becomes a merge commit.
+        (tmp_path / "src/app.py").write_text("VALUE = 2\n")
+        main = commit(tmp_path, "feat: later work")
+        git(tmp_path, "checkout", "--quiet", "--detach", head)
+        git(tmp_path, "merge", "--quiet", "--no-edit", main)
+        head = git(tmp_path, "rev-parse", "HEAD")
+        git(tmp_path, "checkout", "--quiet", "main")
+    elif case == "race-repair":
+        # The squash landed after a generator input moved; the repair only regenerates.
+        git(tmp_path, "merge", "--quiet", "--ff-only", head)
+        (tmp_path / "src/generator_input.txt").write_text("two\n")
+        git(tmp_path, "checkout", "--quiet", "HEAD~1", "--", "generated.txt")
+        main = commit(tmp_path, "feat: change a generator input")
+        head = project(main)
+    elif case == "newer-release-on-main":
+        # Main already carries this origin and a newer release; the old cut only regenerates.
+        git(tmp_path, "merge", "--quiet", "--ff-only", head)
+        newer = tmp_path / cuts.origin_path("v1.2.0")
+        newer.write_text(json.dumps({**record, "tag": "v1.2.0", "source": "e" * 40}))
+        (tmp_path / ".release-please-manifest.json").write_text('{".": "1.2.0"}\n')
+        (tmp_path / "src/generator_input.txt").write_text("three\n")
+        main = commit(tmp_path, "chore: a newer release lands")
+        head = project(main)
+    elif case == "forged-code":
+        git(tmp_path, "checkout", "--quiet", "--detach", head)
+        (tmp_path / "src/app.py").write_text("VALUE = 3\n")
+        head = commit(tmp_path, "chore: reconcile published metadata for v1.1.0")
+        git(tmp_path, "checkout", "--quiet", "main")
+
+    class Projection:
+        def __init__(self, base, origin_record, notes):
+            assert (base, origin_record, notes) == (main, record, "notes")
+            self.tree = git(tmp_path, "rev-parse", f"{project(base)}^{{tree}}")
+
+        def __enter__(self):
+            return tmp_path, self.tree
+
+        def __exit__(self, *exc):
+            return False
+
+    verified = []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cuts, "git", lambda *args, **kwargs: "" if args[0] == "fetch" else git(tmp_path, *args))
+    monkeypatch.setattr(cuts, "verify_origin", lambda *args, **kwargs: verified.append(args))
+    monkeypatch.setattr(cuts.evidence, "api", lambda path: {"body": "notes"})
+    monkeypatch.setattr(cuts, "reconciliation_tree", Projection)
+    if case == "forged-code":
+        with pytest.raises(ValueError, match="differs from the projection"):
+            cuts.check_reconciliation(head, main, source)
+    else:
+        assert cuts.check_reconciliation(head, main, source) == "v1.1.0"
+        assert verified == [(record, main)]
+
+
+@pytest.mark.parametrize("case", ["stale-head-after-push", "red-on-old-projection", "red-on-current-projection"])
+def test_reconcile_reads_the_pushed_head_and_repushes_only_a_stale_projection(monkeypatch, case):
+    """A late PR head or a main that moved must lead to a fresh push, never to a stuck cut."""
+    record = {"tag": "v1.1.0", "source": "a" * 40}
+    # In the moved-main case, main advances right after the controller builds its first push.
+    mains = iter(["m1"] + ["m2"] * 20 if case == "red-on-old-projection" else ["m1"] * 20)
+    projection_of = {"m1": "tree-1", "m2": "tree-2"}
+    heads = {"pushes": []}
+    pr_reads = []
+
+    class Projection:
+        def __init__(self, base, origin_record, notes):
+            self.base = base
+
+        def __enter__(self):
+            return Path("."), projection_of[self.base]
+
+        def __exit__(self, *exc):
+            return False
+
+    def push(root, origin_record):
+        heads["pushes"].append(f"head-{len(heads['pushes']) + 1}")
+        return heads["pushes"][-1]
+
+    def api(path):
+        if path.startswith("releases/tags/"):
+            return {"body": "notes"}
+        if path.startswith("pulls?"):
+            return [{"number": 9}]
+        pr_reads.append(path)
+        if case == "stale-head-after-push" and len(pr_reads) < 4:
+            # The PR still reports the old head for a few reads after the push.
+            sha = "old-head"
+        else:
+            sha = heads["pushes"][-1] if heads["pushes"] else "old-head"
+        return {"number": 9, "head": {"sha": sha}, "merged": False}
+
+    def checks(sha, policy):
+        assert sha != "old-head", "the controller read the checks of the head it replaced"
+        red = case != "stale-head-after-push" and sha == "head-1"
+        return [{"name": "required CI gate", "bucket": "fail" if red else "pass"}]
+
+    merged = []
+    monkeypatch.setenv("GH_REPO", "owner/exomem")
+    monkeypatch.setattr(cuts, "trusted_main", lambda: next(mains))
+    monkeypatch.setattr(cuts, "origin_at", lambda main, tag: None)
+    monkeypatch.setattr(cuts, "verify_origin", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cuts, "reconciliation_tree", Projection)
+    monkeypatch.setattr(cuts, "git", lambda *args, **kwargs: "")
+    # The old head merges to no projection; each pushed head merges to the projection it was built for.
+    built_for = {}
+    monkeypatch.setattr(
+        cuts,
+        "prospective_tree",
+        lambda base, head: projection_of[base] if built_for.get(head) == base else "other",
+    )
+
+    def push_for_current_main(root, origin_record):
+        sha = push(root, origin_record)
+        built_for[sha] = "m2" if case == "red-on-old-projection" and len(heads["pushes"]) > 1 else "m1"
+        return sha
+
+    monkeypatch.setattr(cuts, "push_reconciliation", push_for_current_main)
+    monkeypatch.setattr(cuts.evidence, "api", api)
+    monkeypatch.setattr(cuts.evidence, "main_check_policy", lambda: [])
+    monkeypatch.setattr(cuts.evidence, "inherited_checks", checks)
+    monkeypatch.setattr(cuts.evidence, "command", lambda *args, **kwargs: merged.append(args))
+    monkeypatch.setattr(cuts.time, "sleep", lambda seconds: None)
+
+    if case == "red-on-current-projection":
+        with pytest.raises(ValueError, match="required checks failed"):
+            cuts.reconcile(record)
+        assert merged == []
+        return
+    # The fixture never reports the squash, so the controller stops right after its merge call.
+    with pytest.raises(ValueError, match="squash is pending"):
+        cuts.reconcile(record)
+    assert merged and merged[0][:3] == ("gh", "pr", "merge")
+    assert merged[0][-1] == heads["pushes"][-1]
+    assert len(heads["pushes"]) == (2 if case == "red-on-old-projection" else 1)
+
+
+@pytest.mark.parametrize("tested_after_release", [True, False])
+def test_pick_source_prefers_the_newest_fully_tested_commit_since_the_last_release(
+    tmp_path, monkeypatch, tested_after_release
+):
+    """A cut skips the Full wait only from a commit that has Full evidence and the last release."""
+    repository(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    shas = {}
+    for name in ("before-release", "reconciliation", "tested", "tip"):
+        (tmp_path / f"{name}.txt").write_text(name)
+        shas[name] = commit(tmp_path, name)
+    after = {shas["reconciliation"], shas["tested"]} if tested_after_release else set()
+    green = {shas["before-release"]} | after
+
+    def api(path, pages=False):
+        if path == "actions/workflows/ci.yml":
+            return {"id": 7}
+        event = path.split("event=", 1)[1].split("&", 1)[0]
+        runs = [
+            {"head_sha": sha, "event": event, "head_branch": "main"}
+            for sha in sorted(green)
+            if event == "schedule"
+        ]
+        return [{"workflow_runs": runs}]
+
+    def predecessor(source, main):
+        # The controller refuses a source that lacks the preceding reconciliation.
+        git(tmp_path, "merge-base", "--is-ancestor", shas["reconciliation"], source)
+        return {"reconciliation_commit": shas["reconciliation"]}, None
+
+    monkeypatch.setenv("GH_REPO", "example/project")
+    monkeypatch.setattr(cuts, "trusted_main", lambda: shas["tip"])
+    monkeypatch.setattr(cuts, "predecessor", predecessor)
+    monkeypatch.setattr(cuts.evidence, "api", api)
+    monkeypatch.setattr(cuts.evidence, "trusted_full", lambda run, repository, workflow: True)
+    monkeypatch.setattr(
+        cuts.evidence,
+        "select_evidence",
+        lambda source, repository: {"run_id": "11"} if source in green else None,
+    )
+
+    picked = cuts.pick_source()
+
+    if tested_after_release:
+        assert picked == {"source": shas["tested"], "main": shas["tip"], "evidence_run": "11"}
+    else:
+        # Evidence from before the last release cannot serve; the tip runs its own Full.
+        assert picked == {"source": shas["tip"], "main": shas["tip"], "evidence_run": None}
+
+
+def quiet_controller(monkeypatch, open_cut=None, cut_full=None):
+    """No unfinished controller run, and optionally an open cut pull request or its Full run."""
+
+    def api(path, pages=False):
+        if path.startswith("actions/workflows/release-evidence-automation.yml/runs"):
+            return {"workflow_runs": [{"id": 1, "status": "completed"}]}
+        if path.startswith("actions/workflows/ci.yml/runs"):
+            return {"workflow_runs": [cut_full] if cut_full else []}
+        assert pages and path.startswith("pulls?")
+        return [[open_cut] if open_cut else []]
+
+    monkeypatch.setattr(cuts.evidence, "api", api)
+
+
+@pytest.mark.parametrize(
+    ("landed_during_last_cut", "after_reconciliation", "cuts_now"),
+    [
+        ("fix: keep a save a restart interrupted", "ci: cache the wheel build", True),
+        ("ci: pin the runner image", "ci: cache the wheel build", False),
+        ("ci: pin the runner image", "feat: show where a page is cited", True),
+    ],
+)
+def test_a_scheduled_run_counts_changes_from_the_last_release_source(
+    tmp_path, monkeypatch, landed_during_last_cut, after_reconciliation, cuts_now
+):
+    """A fix that lands while a release is cut, before its reconciliation, belongs to the next one."""
+    repository(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    shas = {}
+    for name, subject in (
+        ("previous-source", "feat: the last released change"),
+        ("during-cut", landed_during_last_cut),
+        ("reconciliation", "chore: reconcile published metadata for v1.2.3"),
+        ("tested", after_reconciliation),
+    ):
+        (tmp_path / f"{name}.txt").write_text(name)
+        shas[name] = commit(tmp_path, subject)
+    quiet_controller(monkeypatch)
+    monkeypatch.setattr(
+        cuts,
+        "pick_source",
+        lambda: {"source": shas["tested"], "main": shas["tested"], "evidence_run": "11"},
+    )
+    monkeypatch.setattr(
+        cuts,
+        "predecessor",
+        lambda source, main: (
+            {"source": shas["previous-source"], "reconciliation_commit": shas["reconciliation"]},
+            None,
+        ),
+    )
+    released = {"fix", "feat"}
+
+    def changes(start, end):
+        log = git(tmp_path, "log", "--format=%s", f"{start}..{end}").splitlines()
+        return [{"subject": subject} for subject in log if subject.split(":")[0] in released]
+
+    monkeypatch.setattr(cuts, "changelog_changes", changes)
+
+    decision = cuts.schedule()
+
+    assert decision["cut"] is cuts_now, decision
+    if cuts_now:
+        assert decision["source"] == shas["tested"]
+
+
+def test_a_scheduled_run_resumes_an_open_cut_that_no_run_is_working_on(monkeypatch):
+    """An open cut with no controller run would otherwise stay stuck through every slot."""
+    source = "a" * 40
+    quiet_controller(
+        monkeypatch, open_cut={"number": 41, "base": {"ref": f"release-cuts/{source}"}}
+    )
+    monkeypatch.setattr(
+        cuts,
+        "pick_source",
+        lambda: pytest.fail("an open cut is resumed, not replaced by a new one"),
+    )
+
+    decision = cuts.schedule()
+
+    assert (decision["cut"], decision["resume"], decision["source"]) == (True, True, source)
+
+
+def test_a_scheduled_run_waits_while_an_open_cut_runs_its_own_full(monkeypatch):
+    """Resuming a cut during its Full run would start a second Full of about 90 jobs."""
+    quiet_controller(
+        monkeypatch,
+        open_cut={"number": 41, "base": {"ref": "release-cuts/" + "a" * 40}},
+        cut_full={"id": 9, "status": "in_progress", "head_branch": "release-cuts/" + "a" * 40},
+    )
+
+    decision = cuts.schedule()
+
+    assert decision == {"cut": False, "reason": "the open cut's Full run 9 is in_progress"}
+
+
+@pytest.mark.skipif(
+    not os.environ.get("RELEASE_PLEASE_NODE_MODULES"), reason="pinned Release Please parser"
+)
+def test_changelog_changes_follow_release_pleases_own_parser(tmp_path, monkeypatch):
+    """A breaking footer or a second header in a body is a release, as release-please counts it.
+
+    An unparseable message is skipped without corrupting the JSON the decision reads.
+    """
+    repository(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NODE_PATH", os.environ["RELEASE_PLEASE_NODE_MODULES"])
+    (tmp_path / "start.txt").write_text("start")
+    start = commit(tmp_path, "chore: start")
+    messages = (
+        "Merge branch 'feature' into main",
+        "ci: cache the wheel build",
+        "chore: drop the retired key\n\nBREAKING CHANGE: the key is gone",
+        "chore: bump a pin\n\nfix(store): keep a save a restart interrupted",
+    )
+    for index, message in enumerate(messages):
+        (tmp_path / f"{index}.txt").write_text(message)
+        commit(tmp_path, message)
+
+    changes = cuts.changelog_changes(start, "HEAD")
+
+    assert sorted((change["type"], change["breaking"]) for change in changes) == [
+        ("chore", True),
+        ("fix", False),
+    ]
+
+
+def test_the_callback_that_starts_a_decision_does_not_hold_the_slot(monkeypatch):
+    """The evidence callback dispatches the decision and ends seconds later; another run still holds."""
+
+    def api(path, pages=False):
+        if path.startswith("actions/workflows/release-evidence-automation.yml/runs"):
+            return {"workflow_runs": [{"id": 7, "status": "in_progress"}, {"id": 8, "status": "queued"}]}
+        if path.startswith("actions/workflows/ci.yml/runs"):
+            return {"workflow_runs": []}
+        assert pages and path.startswith("pulls?")
+        return [[]]
+
+    monkeypatch.setattr(cuts.evidence, "api", api)
+
+    held = cuts.schedule(caller="7")
+
+    assert held == {"cut": False, "reason": "release-evidence run 8 is queued"}
+
+
+def test_a_decision_without_a_caller_waits_for_every_unfinished_controller_run(monkeypatch):
+    def api(path, pages=False):
+        assert path.startswith("actions/workflows/release-evidence-automation.yml/runs")
+        return {"workflow_runs": [{"id": 7, "status": "in_progress"}]}
+
+    monkeypatch.setattr(cuts.evidence, "api", api)
+
+    assert cuts.schedule() == {"cut": False, "reason": "release-evidence run 7 is in_progress"}
+
+
+# --------------------------------------------------------------------------
+# The reconciliation consumes the release's user notes (scripts/release_notes_asset.py changelog)
+# --------------------------------------------------------------------------
+
+PAGE = (
+    "## [1.1.0](https://example.invalid/compare/v1.0.0...v1.1.0) (2026-01-03)\n\n\n"
+    "### Features\n\n* a technical change\n"
+)
+
+
+def note(title, sentence):
+    return f"---\ntitle: {title}\n---\n{sentence}\n"
+
+
+def notes_release(tmp_path, monkeypatch, *, new_note=True):
+    """A main whose next release, 1.1.0, was cut from `source`; a note merged after the cut waits on main.
+
+    The note code runs from the repository's own scripts, as the controller runs it from main's tree.
+    """
+    root = tmp_path / "repository"
+    for name in (
+        "scripts/release_notes_asset.py",
+        "scripts/user_notes.py",
+        "src/exomem/release_notes_format.py",
+    ):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes((ROOT / name).read_bytes())
+    files = {
+        "release-please-config.json": json.dumps({"packages": {".": {}}}),
+        ".release-please-manifest.json": json.dumps({".": "1.0.0"}),
+        "CHANGELOG.md": "# Changelog\n",
+        "plugins/cloud/generated/plugin.txt": "generated\n",
+        "plugins/claude-code/plugin.txt": "generated\n",
+        "user-notes/README.md": "for authors\n",
+        "user-notes/first.md": note("First", "The first release's change."),
+    }
+    for name, content in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(content)
+    repository(root)
+    commit(root, "feat: first")
+    git(root, "tag", "v1.0.0")
+    if new_note:
+        (root / "user-notes/photos.md").write_text(note("Photos keep their date", "Photos keep the date they were taken."))
+    (root / "code.txt").write_text("change\n")
+    source = commit(root, "fix: dates")
+    git(root, "checkout", "--quiet", "-b", "release-cut", source)
+    (root / ".release-please-manifest.json").write_text(json.dumps({".": "1.1.0"}))
+    release = commit(root, "chore: release 1.1.0")
+    git(root, "tag", "v1.1.0")
+    git(root, "checkout", "--quiet", "main")
+    (root / "user-notes/later.md").write_text(note("Later", "A change merged after the cut."))
+    main = commit(root, "feat: later")
+    monkeypatch.chdir(root)
+    record = {"tag": "v1.1.0", "version": "1.1.0", "source": source, "release": release}
+    # Release Please's own updaters are not installed here; they are not what these cases check.
+    monkeypatch.setattr(cuts, "version_updates", lambda config, files, version: {".release-please-manifest.json": json.dumps({".": version})})
+    monkeypatch.setattr(cuts, "check_packages", lambda root, version: None)
+    original_command = cuts.evidence.command
+    monkeypatch.setattr(
+        cuts.evidence, "command", lambda *args, **kwargs: b"" if args[0] == "uv" else original_command(*args, **kwargs)
+    )
+
+    class Subprocess:
+        """The note command runs on this interpreter; the changelog writer puts the entry under the header, as Release Please does."""
+
+        def __getattr__(self, name):
+            return getattr(subprocess, name)
+
+        def run(self, args, **kwargs):
+            if args[0] == "node":
+                value = json.loads(kwargs["input"])
+                header, _, rest = value["content"].partition("\n")
+                return subprocess.CompletedProcess(args, 0, f"{header}\n\n{value['notes']}\n{rest}", "")
+            if args[:4] == ("uv", "run", "--frozen", "python"):
+                args = (sys.executable, *args[4:])
+            return subprocess.run(args, **kwargs)
+
+    monkeypatch.setattr(cuts, "subprocess", Subprocess())
+    return root, main, record
+
+
+def projected(main, record, page):
+    """The projected tree, its changelog and its note folder, read from the projection's own clone."""
+    with cuts.reconciliation_tree(main, record, page) as (clone, tree):
+        return tree, git(clone, "show", f"{tree}:CHANGELOG.md"), git(clone, "ls-tree", "--name-only", tree, "user-notes/").split()
+
+
+def test_reconciliation_writes_the_release_notes_into_its_entry_and_deletes_only_their_files(tmp_path, monkeypatch):
+    root, main, record = notes_release(tmp_path, monkeypatch)
+
+    _, changelog, files = projected(main, record, PAGE)
+
+    heading, whats_new, features = (changelog.index(text) for text in ("## [1.1.0]", "### What's new", "### Features"))
+    assert heading < whats_new < features
+    assert "Photos keep their date" in changelog and "Photos keep the date they were taken" in changelog
+    assert "First" not in changelog and "Later" not in changelog  # another release's note, and one not released yet
+    # The released notes' files go; the note merged after the cut waits for its own release.
+    assert files == ["user-notes/README.md", "user-notes/later.md"]
+
+
+def test_a_release_without_notes_gets_no_whats_new_section(tmp_path, monkeypatch):
+    root, main, record = notes_release(tmp_path, monkeypatch, new_note=False)
+
+    _, changelog, _ = projected(main, record, PAGE)
+
+    assert "What's new" not in changelog
+    assert PAGE.strip() in changelog  # the page is the entry as it was
+
+
+def test_a_page_that_already_has_its_whats_new_section_gives_no_note_twice(tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import release_notes_asset
+
+    root, main, record = notes_release(tmp_path, monkeypatch)
+    published = release_notes_asset.page_body(
+        PAGE, json.dumps(release_notes_asset.release_document(root, "v1.1.0"))
+    )
+    assert release_notes_asset.PAGE_MARKER in published  # the publisher has written its section on the page
+
+    _, changelog, _ = projected(main, record, published)
+
+    assert changelog.count("Photos keep their date") == 1
+    assert release_notes_asset.PAGE_MARKER not in changelog
+
+
+def test_the_projection_is_the_same_tree_before_and_after_the_publisher_edits_the_page(tmp_path, monkeypatch):
+    """check-reconciliation projects again after the publisher wrote its section; a different tree would stop the release."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import release_notes_asset
+
+    root, main, record = notes_release(tmp_path, monkeypatch)
+    published = release_notes_asset.page_body(
+        PAGE, json.dumps(release_notes_asset.release_document(root, "v1.1.0"))
+    )
+
+    assert projected(main, record, PAGE)[0] == projected(main, record, published)[0]
+
+
+def test_a_failing_notes_step_keeps_the_release_train_moving(tmp_path, monkeypatch):
+    """A broken note step must not stop the reconciliation, which every later cut waits for."""
+    root, main, record = notes_release(tmp_path, monkeypatch)
+    (root / "scripts/release_notes_asset.py").write_text("raise SystemExit('broken notes step')\n")
+    main = commit(root, "chore: break the notes step")
+
+    _, changelog, files = projected(main, record, PAGE)
+
+    assert PAGE.strip() in changelog and "What's new" not in changelog
+    assert "user-notes/photos.md" in files  # nothing deleted; the next reconciliation deletes it

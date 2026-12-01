@@ -12,7 +12,7 @@ from datetime import date
 from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Protocol
 
 from . import call_spans, recall_timing, temporal
 
@@ -151,6 +151,16 @@ class ParsedPage:
         return str(ef) if ef else None
 
     @property
+    def capture_date_source(self) -> str | None:
+        """How this media sidecar's capture day was found, as a filter reads it; None for any other page."""
+        if self.media_type is None:
+            return None
+        from . import structured_filters
+
+        source = structured_filters.page_view(self).get("capture_date_source")
+        return source if isinstance(source, str) else None
+
+    @property
     def parent_media(self) -> str | None:
         pm = self.frontmatter.get("parent_media")
         return str(pm) if pm else None
@@ -271,6 +281,47 @@ def emitted_parent(parent_media: str | None, part_of: str | None) -> str | None:
     return parent_media + ".md" if parent_media else part_of
 
 
+class RankingInputs(Protocol):
+    """What ranking reads of one admitted page generation.
+
+    A `RankingPage` holds all of it. A stored row holds the fields that order a candidate and decodes
+    the page's text on first read, so a pool that is only ordered never pays for it.
+    """
+
+    @property
+    def frontmatter(self) -> Mapping[str, Any]: ...
+    @property
+    def page_type(self) -> str | None: ...
+    @property
+    def updated(self) -> str: ...
+    @property
+    def media_type(self) -> str | None: ...
+    @property
+    def parent_media(self) -> str | None: ...
+    @property
+    def media_file(self) -> str | None: ...
+    @property
+    def frame_ts(self) -> float | None: ...
+    @property
+    def title_norm(self) -> str: ...
+    @property
+    def body_norm(self) -> str: ...
+    @property
+    def stem_set(self) -> frozenset[str]: ...
+    @property
+    def letter_script(self) -> str | None: ...
+    @property
+    def outbound_targets(self) -> tuple[str, ...]: ...
+    @property
+    def title(self) -> str: ...
+    @property
+    def superseded_by(self) -> tuple[str, ...]: ...
+    @property
+    def part_of(self) -> str | None: ...
+    @property
+    def emitted_parent(self) -> str | None: ...
+
+
 @dataclass(frozen=True)
 class RankingPage:
     """Selection-free ranking inputs from one admitted page generation."""
@@ -356,6 +407,9 @@ class Hit:
     outside_kb: bool = False
     media_type: str | None = None
     media_file: str | None = None
+    #: A `capture-date-sources` key: how the page's capture day was found, so a caller can tell a stated
+    #: date from the day the source entered the vault. Unset for a page that is no photo or video sidecar.
+    capture_date_source: str | None = None
     clip_frame_ts: float | None = None
     scene_frame: str | None = field(default=None, metadata={"lent": LENT_FRAME})
     scene_frame_ts: float | None = field(default=None, metadata={"lent": LENT_FRAME})
@@ -456,6 +510,8 @@ class Hit:
             out["media_type"] = self.media_type
         if self.media_file:
             out["media_file"] = self.media_file
+        if self.capture_date_source:
+            out["capture_date_source"] = self.capture_date_source
         if self.clip_frame_ts is not None:
             out["clip_match_at"] = _format_timestamp(self.clip_frame_ts)
         if self.scene_frame:
@@ -530,6 +586,8 @@ class Hit:
             out["media_type"] = self.media_type
         if self.media_file:
             out["media_file"] = self.media_file
+        if self.capture_date_source:
+            out["capture_date_source"] = self.capture_date_source
         if self.clip_frame_ts is not None:
             out["clip_match_at"] = _format_timestamp(self.clip_frame_ts)
         if self.scene_frame:
@@ -609,6 +667,9 @@ class SemanticUnitHit:
     vector_rank: int | None = None
     vector_score: float | None = None
     mixed_units_truncated: int = 0
+    # Set when keyword ranking with `prefer_active` placed this unit after every active unit because
+    # its page is superseded. Private, like `snapshot_hash`: no serializer emits it.
+    demoted: bool = False
     # The requested dimension group that shows this unit in full, and its marks there
     # (`dimension_display.group_hits`). Both stay None outside a request for groups.
     dimension: str | None = None

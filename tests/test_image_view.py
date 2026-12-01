@@ -23,7 +23,9 @@ pytestmark = pytest.mark.frame_codecs
 pytest.importorskip("PIL")
 
 
-def _photo(width: int, height: int, *, orientation: int | None = None, taken: str | None = None) -> bytes:
+def _photo(
+    width: int, height: int, *, orientation: int | None = None, taken: str | None = None, comment: bytes = b"",
+) -> bytes:
     from PIL import Image
 
     image = Image.new("RGB", (width, height), (200, 30, 30))
@@ -35,7 +37,7 @@ def _photo(width: int, height: int, *, orientation: int | None = None, taken: st
     if taken is not None:
         exif.get_ifd(0x8769)[0x9003] = taken
     out = io.BytesIO()
-    image.save(out, format="JPEG", quality=90, exif=exif)
+    image.save(out, format="JPEG", quality=90, exif=exif, comment=comment)
     return out.getvalue()
 
 
@@ -513,3 +515,61 @@ def test_images_past_the_calls_byte_limit_are_listed_not_dropped(served, monkeyp
     assert [item["path"] for item in meta["images"]] == paths[:1]
     assert meta["not_shown"] == paths[1:]
     assert "2 more did not fit" in meta["outcome"]
+
+
+def test_an_agent_follows_a_picture_search_hit_to_the_picture(served):
+    """The 2026-11-29 incident: an agent found the photos by search but never learned how to show one."""
+    from exomem.governance.principal import owner_principal, request_scope
+
+    mcp, client = served
+    path = _upload(client, "harbour-sunset.jpg", _photo(800, 600), "image/jpeg")
+
+    async def follow():
+        found = await mcp.call_tool(
+            "search_memory", {"query": "harbour sunset", "file_types": ["image"]}, run_middleware=True,
+        )
+        move = found.structured_content["result"]["next_action"]
+        return move, await mcp.call_tool(move["tool"], move["args"], run_middleware=True)
+
+    with request_scope(owner_principal(surface="mcp")):
+        move, shown = asyncio.run(follow())
+
+    assert move["state"] == "media_view"
+    assert "download_files" in move["say"]
+    assert shown.structured_content["images"][0]["path"] == path
+    assert shown.content[-1].type == "image"
+
+
+def test_a_cloud_cell_move_names_only_the_calls_it_serves(monkeypatch):
+    """A Cloud cell withholds the image kind and, without the upload bridge, downloads.
+
+    A move that named either would invite a call that fails.
+    """
+    from exomem import capabilities, read_next_action
+    from exomem.public_surface import public_surface
+
+    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "frames")  # the cell serves video frames, not image decoding
+    served = commands.product_commands_for("mcp", cloud=True)
+    cell = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product-cloud", tier2_enabled=True, tool_shape="public",
+        product_commands=public_surface().listed_names(served), contributing_commands=served,
+    )
+    photo = {"path": "Photos/a.jpg.md", "media_type": "image", "media_file": "Photos/a.jpg"}
+    clip = {"path": "Clips/b.mp4.md", "media_type": "video", "media_file": "Clips/b.mp4"}
+
+    with capabilities.active_surface(cell):
+        assert read_next_action.move({"hits": [photo]}, search=True) is None
+        move = read_next_action.move({"hits": [photo, clip]}, search=True)
+
+    assert move["args"] == {"operation": "media.video", "arguments": {"path": "Clips/b.mp4"}}
+    assert "image" not in move["say"] and "download" not in move["say"]
+
+    # A default cell runs no frame engine and serves no media view at all.
+    monkeypatch.delenv("EXOMEM_MEDIA_ENGINES")
+    served = commands.product_commands_for("mcp", cloud=True)
+    default_cell = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product-cloud", tier2_enabled=True, tool_shape="public",
+        product_commands=public_surface().listed_names(served), contributing_commands=served,
+    )
+    with capabilities.active_surface(default_cell):
+        assert read_next_action.move({"hits": [photo, clip]}, search=True) is None

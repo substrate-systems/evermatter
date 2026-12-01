@@ -2,10 +2,10 @@
 
 # Epistemic Review Studio
 
-The Review Studio is Exomem's browser control plane for the daily epistemic
+The Review Studio is Evermatter's browser control plane for the daily epistemic
 loop: inspect the ranked Inbox, opt into corpus activation, understand why a
 signal surfaced, and make an explicit governed decision. It is packaged inside
-the Python distribution and served by the existing Exomem process. There is no
+the Python distribution and served by the existing Evermatter process. There is no
 CDN, Node runtime, frontend daemon, or separate database.
 
 ## Quickstart
@@ -13,18 +13,18 @@ CDN, Node runtime, frontend daemon, or separate database.
 Start the HTTP service as usual, then print the Studio URL:
 
 ```sh
-exomem --transport http
-exomem studio
+evermatter --transport http
+evermatter studio
 ```
 
-The default is `http://127.0.0.1:8765/studio/`. `exomem studio --open` opts into
+The default is `http://127.0.0.1:8765/studio/`. `evermatter studio --open` opts into
 opening the system browser; the plain command only prints the URL and is safe on
-headless hosts. `EXOMEM_BASE_URL` or `--url https://kb.example.test` selects a
+headless hosts. `EVERMATTER_BASE_URL` or `--url https://kb.example.test` selects a
 remote origin.
 
 The shell is public but inert: it contains no vault titles, paths, counts, note
 text, graph data, or review state. Vault data crosses the boundary only through
-same-origin `/api/*` commands. Set `EXOMEM_REST_API_KEY`, enter that personal key
+same-origin `/api/*` commands. Set `EVERMATTER_REST_API_KEY`, enter that personal key
 in the connection screen, and the browser retains it in memory or
 `sessionStorage` for the current tab session. It is never placed in a URL,
 rendered HTML, persistent cookie, or `localStorage`. On a Cloudflare Access
@@ -123,6 +123,6 @@ MCP, REST, CLI, favicon, retrieval, and service startup remain independent.
 This is not a generic notes editor or Basic Memory clone. The first release has
 no rich Markdown editor, file manager, canvas, cloud sync, multi-user workspace,
 CRDT collaboration, billing, public sharing, background agent, or automatic
-cleanup. Its job is narrower and more valuable: make Exomem's governed review,
+cleanup. Its job is narrower and more valuable: make Evermatter's governed review,
 provenance, activation, explicit decisions, and recorded belief evolution
 legible as one end-to-end product loop.

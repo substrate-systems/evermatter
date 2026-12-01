@@ -1,0 +1,304 @@
+"""A Planning item's `results` link it to the record or page where its outcome lives.
+
+The fixtures declare `results` on the store-backed Planning collection of the writer tests, beside the
+link-values log that holds the records the results name.
+"""
+
+import json
+
+import pytest
+from test_collection_link_values import (
+    ALPHA,
+    HIDDEN,
+    K1,
+    LOG,
+    _ready,
+    append,
+    log_text,
+    page,
+)
+from test_collection_row_references import path
+from test_collection_store_writer import CID as PLAN
+from test_collection_store_writer import KEY, OTHER, manifest_path, manifest_text
+from test_collection_store_writer import store as store  # noqa: F401
+from test_governance_egress import _external, write_rule, write_scope
+from test_page_citations import publish
+from test_records_bulk_upsert import EVIDENCE, _evidence
+
+from exomem import page_citations, planning, query_data, record_memory
+from exomem import structured_collections as collections
+from exomem.collection_store import connection
+from exomem.collection_store.governance import OperationAuthorization
+from exomem.collection_store.preview import preview_store
+from exomem.collection_store.types import CollectionTypeError
+from exomem.collection_store.writer import CollectionWriter
+from exomem.governance.principal import owner_principal, request_scope
+
+ALPHA_REF = f"exomem://memory/{ALPHA}"
+ROW_REF = f"exomem://record/{LOG}/{K1}"
+PLAN_REF = f"exomem://plan/{PLAN}/{KEY}"
+THIRD = "33333333-3333-4333-8333-333333333333"
+
+
+@pytest.fixture
+def world(store, monkeypatch, corpus_cache_on):
+    monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
+    page(store.root, "Notes/Alpha.md", "Alpha", ALPHA)
+    publish(store.root)
+    store.create_collection(path("Log"), log_text(), why="declare", scaffold=False)
+    declared = manifest_text("planning").replace(
+        "    area: {type: string}\n",
+        "    area: {type: string}\n    results: {type: array, items: {type: link}}\n"
+        "    motivation: {type: array, items: {type: link}}\n")
+    store.create_collection(manifest_path("planning"), declared, why="declare", scaffold=False)
+    append(store, {}, key=K1)
+    return store
+
+
+def plan_item(store, **item):
+    return store.append_record(PLAN, item={"title": "Ship it", "kind": "outcome", **item}, item_key=KEY, why="plan")
+
+
+def complete(store, added, **changes):
+    guards = store.inspect_collection(PLAN)["lifecycle_guards"]
+    return store.update_record(
+        PLAN, item_key=KEY, changes={"status": "completed", "commitment": "committed", "horizon": "week", **changes},
+        expected_item_version=added["after_item_hash"], expected_container_hash=guards["expected_container_hash"],
+        why="done")
+
+
+def _ready_both(store):
+    _ready(store, PLAN)
+    _ready(store, LOG)
+
+
+def stored_results(store):
+    return json.loads(store._item(PLAN, KEY)["values_json"]).get("results")
+
+
+def citations_of(store, ref):
+    with request_scope(owner_principal()):
+        return page_citations.inbound_citations(ref, store.root)
+
+
+def test_a_planning_query_shows_the_owner_a_result_that_names_no_page_and_names_its_field(world):
+    """A Planning reply has an exact key set, so a dropped or unvalidated mark would fail its egress check."""
+    plan_item(world, results=["Alpha", "Not written yet"])
+    with request_scope(owner_principal()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF, "Not written yet"]
+    assert result["links_without_page"]["values"] == ["Not written yet"]
+
+
+def test_a_long_saved_text_keeps_the_planning_reply_within_its_bound_and_is_listed_cut(world):
+    """The note is added after the page is sized, so listing a long value in full pushed the reply past its bound."""
+    long_text = "Outcome notes not written yet " * 800
+    plan_item(world, results=[long_text])
+    with request_scope(owner_principal()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [long_text]
+    listed = result["links_without_page"]
+    assert listed["count"] == 1
+    assert listed["values"] == [long_text[:120] + "…"]
+
+
+def test_a_full_records_page_leaves_room_for_the_saved_link_values_it_lists(world):
+    """The list was added after the page was sized to the reply's bound, so a full page passed the bound."""
+    _evidence(world.root)
+    guards = world.inspect_collection(LOG)["lifecycle_guards"]
+    rows = [{"item": {"label": f"{n:03d}", "page": f"Not written yet {n:03d} " + "x" * 560}} for n in range(150)]
+    with request_scope(owner_principal()):
+        world.bulk_upsert_records(LOG, rows=rows, why="import", source=EVIDENCE,
+                                  expected_container_hash=guards["expected_container_hash"])
+    with request_scope(owner_principal()), preview_store(world.root, world.handle):
+        reply = record_memory.record_memory(world.root, "query", collection=LOG, limit=1000)
+    assert reply["truncated"] and reply["links_without_page"]["count"] > 20  # a full page, listed at the most
+    listed = json.dumps({"links_without_page": reply["links_without_page"]}, ensure_ascii=False, separators=(",", ":"))
+    # `rendered` is the page as the bound measures it.
+    assert len(reply["rendered"].encode()) + len(listed.encode()) <= query_data.MAX_RESPONSE_BYTES
+
+
+def test_a_planning_query_links_the_owner_to_a_row_that_a_result_names(world):
+    """The flat query had no row lookup, so the ref of an existing record read as saved text that named nothing."""
+    plan_item(world, results=["Alpha", ROW_REF])
+    with request_scope(owner_principal()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF, ROW_REF]
+    assert result["links_without_page"] is None
+
+
+def test_a_planning_query_links_a_restricted_reader_to_a_row_it_may_read(world):
+    """Without a row lookup a restricted reader lost every row ref, even to a row it may read."""
+    plan_item(world, results=["Alpha", ROW_REF])
+    with request_scope(_external()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF, ROW_REF]
+
+
+def withhold_row(store, ref):
+    """Withhold the row that `ref` names from `_external()` readers."""
+    write_scope(store.root, paths="Unrelated/**")
+    scope = store.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
+    scope.write_text(scope.read_text() + f'refs: ["{ref}"]\n')
+    write_rule(store.root, ceiling=0)
+
+
+def test_a_planning_query_gives_a_restricted_reader_no_ref_to_a_row_withheld_from_them(world):
+    """The row lookup must decide each row as a session does, or a guest would read refs to every row."""
+    withhold_row(world, ROW_REF)
+    plan_item(world, results=["Alpha", ROW_REF])
+    with request_scope(_external()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF]
+    assert K1 not in json.dumps(result)
+
+
+def test_a_planning_query_reads_a_ref_to_a_collection_that_cannot_be_read_as_withheld(world, monkeypatch):
+    """Only a missing collection read as withheld, so one linked collection that could not be read failed the query."""
+    plan_item(world, results=["Alpha", ROW_REF])
+    read = CollectionWriter._collection_manifest
+
+    def broken(writer, row):
+        if row["collection_id"] == LOG:
+            raise CollectionTypeError("COLLECTION_TYPE_VERSION_MISMATCH", "collection type differs from release")
+        return read(writer, row)
+
+    monkeypatch.setattr(CollectionWriter, "_collection_manifest", broken)
+    with request_scope(_external()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF]
+
+
+def test_a_planning_query_decides_each_linked_row_when_they_cannot_be_decided_together(world, monkeypatch):
+    """A batch that stopped withheld every row it asked for, so a guest lost refs to rows it may read."""
+    plan_item(world, results=["Alpha", ROW_REF])
+    together = OperationAuthorization.released_rows
+
+    def stopped(operation, cid, row_ids):
+        if cid == LOG:
+            raise collections.CollectionError("RELEASE_LIMIT", "too many rows to decide together")
+        return together(operation, cid, row_ids)
+
+    monkeypatch.setattr(OperationAuthorization, "released_rows", stopped)
+    with request_scope(_external()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF, ROW_REF]
+
+
+def statements_of_a_planning_query(store, who):
+    """The statements of a second query in a row, so caches that the writes before it dropped are warm again."""
+    statements = []
+    for trace in (None, statements.append):
+        store.handle.connection.set_trace_callback(trace)
+        try:
+            with request_scope(who), preview_store(store.root, store.handle):
+                planning.query(store.root, PLAN)
+        finally:
+            store.handle.connection.set_trace_callback(None)
+    return len(statements)
+
+
+def test_a_planning_query_looks_up_the_rows_its_results_name_together(world):
+    """The columns were inferred one row at a time, so each ref that named no row the reader may read cost a lookup."""
+    withhold_row(world, ROW_REF)
+    missing = [f"exomem://record/{LOG}/00000000-0000-4000-8000-0000000000d{n}" for n in range(3)]
+    added = {KEY: plan_item(world, results=[ROW_REF, missing[0]])}
+    for key in (OTHER, THIRD):
+        added[key] = world.append_record(PLAN, item={"title": f"Ship {key[:2]}", "kind": "outcome"}, item_key=key,
+                                         why="plan")
+    one = statements_of_a_planning_query(world, _external())
+    for key, ref in zip((OTHER, THIRD), missing[1:], strict=True):
+        guards = world.inspect_collection(PLAN)["lifecycle_guards"]
+        world.update_record(PLAN, item_key=key, changes={"results": [ROW_REF, ref]},
+                            expected_item_version=added[key]["after_item_hash"],
+                            expected_container_hash=guards["expected_container_hash"], why="link")
+    assert statements_of_a_planning_query(world, _external()) == one
+
+
+def ancestors_of_a_child(store, who, **parent):
+    """A Planning query of one initiative under the outcome `plan_item` adds, with its ancestors, as `who`."""
+    plan_item(store, **parent)
+    store.append_record(PLAN, item={"title": "Build it", "kind": "initiative", "parent": PLAN_REF}, item_key=OTHER,
+                        why="plan")
+    with request_scope(who), preview_store(store.root, store.handle):
+        return planning.query(store.root, PLAN, filters=[{"column": "plan_id", "op": "eq", "value": OTHER}],
+                              hierarchy_mode="ancestors")
+
+
+def test_a_hierarchy_node_gives_a_restricted_reader_no_link_to_a_page_withheld_from_them(world):
+    """A node carried the stored values of each plan above the row, so a guest read the ref of a withheld page."""
+    page(world.root, "Private/Secret.md", "Secret", HIDDEN)
+    publish(world.root)
+    write_scope(world.root, paths="Private/**")
+    write_rule(world.root, ceiling=0)
+    result = ancestors_of_a_child(world, _external(), results=[f"exomem://memory/{HIDDEN}", "Alpha"])
+    nodes = {node["plan_id"]: node for node in result["hierarchy"]["nodes"]}
+    assert nodes[KEY]["results"] == [ALPHA_REF]
+    assert HIDDEN not in json.dumps(result)
+
+
+def test_a_hierarchy_node_lists_to_the_owner_a_result_that_names_no_page(world):
+    """Only the rows' texts were listed, so a node showed saved text that the reply did not name as such."""
+    result = ancestors_of_a_child(world, owner_principal(), results=["Not written yet"])
+    nodes = {node["plan_id"]: node for node in result["hierarchy"]["nodes"]}
+    assert nodes[KEY]["results"] == ["Not written yet"]
+    assert result["links_without_page"]["values"] == ["Not written yet"]
+
+
+def test_results_are_stored_as_refs_and_the_outcome_lists_the_plan_item(world):
+    plan_item(world, results=["Alpha", ROW_REF])
+    assert stored_results(world) == [ALPHA_REF, ROW_REF]
+    _ready_both(world)
+    expected = {"profile": "planning", "collection": PLAN, "collection_title": "Work", "label": "Ship it",
+                "ref": PLAN_REF, "field": "results"}
+    assert citations_of(world, ALPHA_REF)["items"] == [expected]
+    assert citations_of(world, ROW_REF)["items"] == [expected]
+
+
+def test_more_than_sixteen_results_are_refused_before_anything_is_stored(world):
+    refs = [f"exomem://memory/00000000-0000-4000-8000-{index:012d}" for index in range(17)]
+    with pytest.raises(collections.CollectionError, match="INVALID_PLAN.*16"):
+        plan_item(world, results=refs)
+    assert world._item(PLAN, KEY) is None
+
+
+def test_completing_an_item_without_a_result_commits_and_reports_no_result_linked(world):
+    added = plan_item(world)
+    done = complete(world, added)
+    assert done["outcome"] == "committed" and "no_result_linked" in done
+
+
+def test_completing_an_item_that_links_a_result_reports_nothing(world):
+    added = plan_item(world, results=["Alpha"])
+    assert "no_result_linked" not in complete(world, added)
+
+
+def test_a_status_that_the_registry_does_not_class_as_done_is_not_a_completion(world):
+    """`cancelled` is class `dropped`, so closing an item that way is not a missing result."""
+    added = plan_item(world)
+    guards = world.inspect_collection(PLAN)["lifecycle_guards"]
+    dropped = world.update_record(
+        PLAN, item_key=KEY, changes={"status": "cancelled"}, expected_item_version=added["after_item_hash"],
+        expected_container_hash=guards["expected_container_hash"], why="drop")
+    assert dropped["outcome"] == "committed" and "no_result_linked" not in dropped
+
+
+def test_motivation_declared_with_link_items_stays_memory_refs_only_and_is_cited(world):
+    """Write behaviour is unchanged: a title is refused as before. A memory ref is indexed like a link."""
+    with pytest.raises(collections.CollectionError, match="motivation reference is invalid"):
+        plan_item(world, motivation=["Alpha"])
+    plan_item(world, motivation=[ALPHA_REF])
+    _ready_both(world)
+    [cited] = citations_of(world, ALPHA_REF)["items"]
+    assert (cited["ref"], cited["field"]) == (PLAN_REF, "motivation")
+
+
+def test_an_update_that_names_the_stored_result_by_its_title_is_refused_as_no_change(world):
+    """The title becomes the ref already stored, so committing it would add a version that changes nothing."""
+    added = plan_item(world, results=[ALPHA_REF])
+    guards = world.inspect_collection(PLAN)["lifecycle_guards"]
+    with pytest.raises(collections.CollectionError, match="does not change authored state"):
+        world.update_record(
+            PLAN, item_key=KEY, changes={"results": ["Alpha"]}, expected_item_version=added["after_item_hash"],
+            expected_container_hash=guards["expected_container_hash"], why="same result")
+    assert world._item(PLAN, KEY)["row_version"] == 1

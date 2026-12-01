@@ -90,16 +90,19 @@ def run(writer, selector: str, raw, *, facade_profile: str,
     """Validate ``raw`` against the admitted collection and run it in its mode and profile.
 
     Link values pass the legacy query's own projector, so a link to a page the
-    caller cannot read is omitted, whoever the caller is. A link field may be
+    caller cannot read is omitted. A caller that nothing could be withheld from
+    instead gets a value that names no page back as saved, and the reply lists
+    it in ``links_without_page``. A link field may be
     selected, aggregated or grouped, which read projected values, but cannot
     filter, sort or join, which would evaluate the stored ones.
     """
-    from ..record_governance import _LinkProjector
+    from ..record_governance import LinkText, _LinkProjector, links_without_page
 
     with writer.read_collection(selector, facade_profile=facade_profile) as manifest:
         collection_id = manifest.collection_id
     limits = QueryLimits(profile=_profile(raw))
     with runtime.read_session(writer.root, writer.handle.path, limits=limits) as session:
+        session.link_text = LinkText(writer.root)
         # The session's own authorization snapshot decides links, as it decides rows.
         operation = session._authorization
         with session._manifest(collection_id) as (manifest, basis, _, uniform):
@@ -110,8 +113,10 @@ def run(writer, selector: str, raw, *, facade_profile: str,
         if links:
             # A bare-title or memory link may build the candidate index inside the query deadline;
             # a cold build that runs past it fails the query with QUERY_TIMEOUT, never drops the link.
-            session.project_with(_LinkProjector.create(writer.root, manifest, policy=operation.policy,
-                                                       authorize_path=operation.allows_file), fields=links)
+            session.project_with(_LinkProjector.create(
+                writer.root, manifest, policy=operation.policy, authorize_path=operation.allows_file,
+                row_label=reference_resolution.row_labeller(session),
+                link_text=session.link_text), fields=links)
         bound_refs: dict = {}
         bound_inverses: dict = {}
 
@@ -181,19 +186,22 @@ def run(writer, selector: str, raw, *, facade_profile: str,
                     "kind": "rows" if query.aggregate is None else "groups",
                     "fingerprint": cursors._hash(replace(query, page=replace(query.page, after=None))),
                     "execution_profile": limits.profile, "bounds": limits.bounds()}
-        if query.aggregate is not None:
-            if filtered_reduction:
-                return {**view_meta, **reference_rows.reduce(
-                    session, query, bound_refs, bound_inverses, basis=basis,
-                    uniform=uniform, manifest=manifest, as_of=query.as_of)}
-            return {**view_meta, **session.reduce(query, as_of=query.as_of)}
-        if named:
-            return {**view_meta, **reference_rows.run(
-                session, query, bound_refs, bound_inverses, basis=basis,
-                uniform=uniform, manifest=manifest, as_of=query.as_of)}
-        if query.mode == "execute":
-            return {**view_meta, **cursors.execute_page(session, query, as_of=query.as_of)}
-        return {**view_meta, **_admitted_rows(session, query, limits)}
+        if query.aggregate is not None and filtered_reduction:
+            reply = reference_rows.reduce(session, query, bound_refs, bound_inverses, basis=basis,
+                                          uniform=uniform, manifest=manifest, as_of=query.as_of)
+        elif query.aggregate is not None:
+            reply = session.reduce(query, as_of=query.as_of)
+        elif named:
+            reply = reference_rows.run(session, query, bound_refs, bound_inverses, basis=basis,
+                                       uniform=uniform, manifest=manifest, as_of=query.as_of)
+        elif query.mode == "execute":
+            reply = cursors.execute_page(session, query, as_of=query.as_of)
+        else:
+            reply = _admitted_rows(session, query, limits)
+        # The saved texts that the reply returns anywhere: rows, groups, aggregates, paths and related rows.
+        shown = session.link_text.shown_in(reply)
+        return {**view_meta, **reply,
+                **({"links_without_page": links_without_page(shown)} if shown else {})}
 
 
 def _admitted_rows(session, query, limits) -> dict:

@@ -89,6 +89,8 @@ def test_preserve_artifacts_has_openai_file_parameter_contract(
         "response_detail",
         "raw_protection",
         "archive",
+        "description",
+        "sensitivity",
     }
     vault_root = tmp_path / "vault"
     shutil.copytree(Path(__file__).resolve().parent / "fixtures", vault_root)
@@ -110,6 +112,8 @@ def test_preserve_artifacts_has_openai_file_parameter_contract(
         "file_id",
         "mime_type",
         "file_name",
+        "diarize",
+        "tracks",
     ]
     assert files["items"]["required"] == ["download_url", "file_id"]
     assert files["items"]["properties"]["file_id"]["minLength"] == 1

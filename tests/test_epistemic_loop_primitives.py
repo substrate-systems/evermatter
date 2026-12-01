@@ -24,6 +24,7 @@ from exomem import (
     semantic_language_registry,
     semantic_units,
     set_frontmatter_field,
+    workflow_skills,
 )
 from exomem import (
     find as find_module,
@@ -1009,14 +1010,16 @@ def test_the_shipped_help_states_the_reconstruction_asymmetry_truthfully() -> No
     )
     properties = schemas["edit_note"]["inputSchema"]["properties"]
 
-    assert "`verdict`, `check_by` and the unit id persist" in section
+    assert "`verdict`, `check_by` and `as_of` persist when you omit them" in section
     assert "`tags`, `context` and `links` are replace-on-omit" in section
     assert "never discards an authored metadata row" not in section
     for replaced in ("tags", "links"):
         assert "the full list" in properties[replaced]["description"]
-    # `edit_note` takes no governed row: an observation edit leaves each one as written, so the
-    # section's "persist" is true because no argument can clear one.
-    assert not set(properties) & set(semantic_units.GOVERNED_UNIT_METADATA_KEYS)
+    # Each governed row `edit_note` accepts is one the section names as persisting on omission, so
+    # its "persist" stays true: only an argument the caller sends changes the row.
+    assert set(properties) & set(semantic_units.GOVERNED_UNIT_METADATA_KEYS) <= {
+        "verdict", "check_by", "as_of",
+    }
 
 
 # --------------------------------------------------------------------------
@@ -1547,11 +1550,11 @@ _PLUGIN = (
     / "plugins"
     / "claude-code"
     / "skills"
-    / "exomem"
+    / workflow_skills.CORE_SKILL_NAME
 )
 
 
-@pytest.mark.parametrize("name", ["frontmatter.md", "page-types.md"])
+@pytest.mark.parametrize("name", ["page-types.md"])
 def test_scaffold_and_plugin_references_stay_byte_identical(name: str) -> None:
     scaffold = (_SCAFFOLD / "_Schema" / "references" / name).read_bytes()
     plugin = (_PLUGIN / "references" / name).read_bytes()
@@ -1559,8 +1562,8 @@ def test_scaffold_and_plugin_references_stay_byte_identical(name: str) -> None:
     assert scaffold == plugin
 
 
-def test_shipped_frontmatter_reference_teaches_the_loop_contract() -> None:
-    text = (_SCAFFOLD / "_Schema" / "references" / "frontmatter.md").read_text(
+def test_shipped_field_reference_teaches_the_loop_contract() -> None:
+    text = (_SCAFFOLD / "_Schema" / "references" / "page-types.md").read_text(
         encoding="utf-8"
     )
 
