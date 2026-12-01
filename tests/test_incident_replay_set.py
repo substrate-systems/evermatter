@@ -313,6 +313,25 @@ def test_a_second_admission_line_for_one_digest_is_refused(tmp_path: Path) -> No
         admission.load_admissions(record, {"c"})
 
 
+@pytest.mark.parametrize(
+    ("line", "problem"),
+    [
+        # A hand-written fix run typed as legacy would carry no counts and need no admission line.
+        ({"run": "fix", "kind": "legacy", "commit": "abc123"}, "run 'fix' goes with kind 'fix'"),
+        # A state line typed as fix would satisfy its own "an admission line exists" rule.
+        ({"run": "admission", "kind": "fix"}, "run 'fix' goes with kind 'fix'"),
+        ({"kind": "regression", "arms": {"main": {"passed": 3}}}, "names its run id"),
+    ],
+)
+def test_the_record_refuses_a_line_without_its_kinds_evidence(
+    tmp_path: Path, line: dict, problem: str
+) -> None:
+    record = tmp_path / "admissions.jsonl"
+    record.write_text(json.dumps(_line(line.pop("kind"), **line)) + "\n")
+    with pytest.raises(SystemExit, match=problem):
+        admission.load_admissions(record, {"c"})
+
+
 def test_a_fix_run_on_a_different_model_is_refused_before_sessions(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -422,7 +441,9 @@ def test_a_state_admission_runs_on_the_one_current_product_arm(tmp_path: Path) -
 
 def test_the_committed_record_admits_every_case() -> None:
     cases = incidents.load_cases(None)
-    digests = admission.admitted_digests(admission.load_admissions())
+    digests = admission.admitted_digests(
+        admission.load_admissions(case_ids={case["id"] for case in cases})
+    )
     unadmitted = [case["id"] for case in cases if case["digest"] not in digests]
     assert not unadmitted, f"cases with no admission line: {unadmitted}"
 

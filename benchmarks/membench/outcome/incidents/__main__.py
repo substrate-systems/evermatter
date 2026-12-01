@@ -1917,7 +1917,8 @@ def play_skills_client(
 
     The chat-app stand-in of ``membench.skills_client``: no plugin, no instruction block, hooks off,
     only ``ToolSearch,Skill`` built-ins, the mode's skills staged under ``work/.claude/skills``, and
-    the arm's server started through the instructionless launcher on either transport. The session
+    the arm's server started through the instructionless launcher on either transport. The work
+    directory holds no project ``CLAUDE.md``. The session
     proves nothing when its init event did not offer the core skill and the tool search.
     """
     http = record["transport"] == "http"

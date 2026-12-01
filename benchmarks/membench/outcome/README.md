@@ -356,7 +356,8 @@ PYTHONPATH=benchmarks:src bwsx-secret run --bindings ~/.config/bws/openai-agents
 The skills-only actors `deferred-skill` and `plugin-skills` stand in for claude.ai
 (`membench/skills_client.py`): no plugin, no instruction block, hooks off, only `ToolSearch,Skill`
 built-ins, the mode's skills staged in the work directory's `.claude/skills`, and the arm's server
-started through the instructionless launcher on the claude.ai surface, over either transport. A case
+started through the instructionless launcher on the claude.ai surface, over either transport. The
+seeded work directory gets no project `CLAUDE.md`, because a chat app has none. A case
 names its client class in `"client"` (`"claude"` when absent); `--actor` overrides it for the run, and
 every unit records its `client`. A skills-only client cannot attach files, so a `files` case keeps the
 `claude` class.

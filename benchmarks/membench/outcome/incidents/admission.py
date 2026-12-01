@@ -155,6 +155,12 @@ def load_admissions(path: Path = ADMISSIONS_FILE, case_ids: set[str] | None = No
             "a line needs a `case` id and a `digest`",
         )
         _require(line, line.get("run") in ("admission", "fix"), "run is 'admission' or 'fix'")
+        # A fix line's evidence rules hang on its kind: a fix run with another kind would skip them.
+        _require(
+            line,
+            (line["run"] == "fix") == (line.get("kind") == "fix"),
+            "run 'fix' goes with kind 'fix', and run 'admission' with any other kind",
+        )
         lines.append(line)
     # One state or legacy line per digest: a second one would leave the case's current state ambiguous.
     seen: set[str] = set()
