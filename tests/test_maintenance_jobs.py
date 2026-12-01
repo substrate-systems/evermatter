@@ -690,6 +690,28 @@ def test_a_write_that_fails_inside_a_batch_leaves_that_batch_outcome_unknown_in_
     assert {entry["path"] for entry in entries} <= set(preview["would_update"])
 
 
+def test_a_job_whose_write_may_still_commit_reads_interrupted_and_never_failed(server, vault, monkeypatch) -> None:
+    """A write that was accepted and not acknowledged in time may still commit, so the job did not fail."""
+
+    def still_executing(*_args, **_kwargs):
+        raise OpError(
+            "MUTATION_ACKNOWLEDGEMENT_PENDING",
+            "the accepted operation is still executing and may still commit",
+            details={"status": "uncertain", "committed": None},
+        )
+
+    monkeypatch.setattr(vault_module, "batch_atomic_write", still_executing)
+
+    async def scenario(client):
+        preview = await _preview(client)
+        handle = await _start(client, preview["plan_id"])
+        return await _until_terminal(client, handle["run_id"])
+
+    final = _session(server, scenario)
+
+    assert (final["state"], final["error_code"]) == ("interrupted", "MUTATION_ACKNOWLEDGEMENT_PENDING")
+
+
 def _plain_pages(vault: Path, count: int) -> list[tuple[str, Path, str]]:
     """`count` pages as `commit_pages` takes them: `(vault-relative path, file, content hash)`."""
     pages = []
