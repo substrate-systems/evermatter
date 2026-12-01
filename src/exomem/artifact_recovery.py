@@ -18,6 +18,7 @@ from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
 
 from . import (
     access,
+    context_refs,
     download_links,
     held_fs,
     media_store,
@@ -31,7 +32,16 @@ from . import (
 from .governance import companions, connector_boundary, egress, policy
 from .governance.principal import effective_principal, request_scope
 
-RESOURCE_PREFIX = "exomem://original/"
+RESOURCE_PATH = "original/"
+# Where a grant URI is emitted, and where one is read from in either scheme.
+RESOURCE_PREFIXES = tuple(f"{scheme}://{RESOURCE_PATH}" for scheme in context_refs.SCHEMES)
+RESOURCE_PREFIX = RESOURCE_PREFIXES[0]
+
+
+def grant_of(uri: str) -> str | None:
+    """The grant a stored-original resource URI carries in either scheme, else None."""
+    prefix = next((prefix for prefix in RESOURCE_PREFIXES if uri.startswith(prefix)), None)
+    return None if prefix is None else uri[len(prefix) :]
 
 
 @dataclass(slots=True, repr=False)
@@ -431,9 +441,10 @@ def claim(root: Path, capability: str, *, delivery: str):
 
 
 def native_principal(root: Path, uri: str, caller):
-    if not uri.startswith(RESOURCE_PREFIX):
+    grant = grant_of(uri)
+    if grant is None:
         raise RecoveryUnavailable
-    _, issuer, _ = claim(root, uri[len(RESOURCE_PREFIX) :], delivery=upload_tokens.ARTIFACT_NATIVE)
+    _, issuer, _ = claim(root, grant, delivery=upload_tokens.ARTIFACT_NATIVE)
     if (
         not caller.resolved
         or caller.audience_id != issuer.audience_id

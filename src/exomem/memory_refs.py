@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 from urllib.parse import unquote
 
-from . import call_spans, foreground_priority, reserved_paths, state_paths
+from . import call_spans, context_refs, foreground_priority, reserved_paths, state_paths
 from . import vault as vault_module
 from .kbdir import managed_join, managed_root, managed_split
 
@@ -31,9 +31,9 @@ SCHEMA_VERSION = 6
 IDENTITY_KEYS = ("exomem_id", "evermatter_id")  # nosemgrep: ep-word-set -- closed pair fixed by the rename-stored-identifiers-to-evermatter spec
 # The key the one writer emits. The next release of that rename moves this to "evermatter_id"; no reader changes then.
 ID_FIELD = IDENTITY_KEYS[0]
-# The two schemes a memory reference may carry. A closed pair that the same spec fixes, not vocabulary.
-REF_PREFIXES = ("exomem://memory/", "evermatter://memory/")  # nosemgrep: ep-word-set -- closed pair fixed by the rename-stored-identifiers-to-evermatter spec
-# The scheme every emitted reference carries. The next release of that rename moves this to "evermatter://memory/".
+# The prefix of a memory reference in each scheme a reference may carry, the emitted scheme first.
+REF_PREFIXES = tuple(f"{scheme}://memory/" for scheme in context_refs.SCHEMES)
+# The prefix every emitted memory reference carries: it follows `context_refs.SCHEME`, which the next release flips.
 REF_PREFIX = REF_PREFIXES[0]
 _REFERENCE_REBUILD_LOCK = threading.Lock()
 
@@ -136,12 +136,25 @@ def parse_memory_ref(value: str) -> str | None:
     return normalize_id(raw[len(prefix) :])
 
 
+def is_canonical_ref(value: object) -> bool:
+    """Whether `value` is a memory ref in either scheme with its id normalized and nothing around it."""
+    if not isinstance(value, str):
+        return False
+    identity = parse_memory_ref(value)
+    return identity is not None and value == f"{ref_prefix_of(value)}{identity}"
+
+
 def canonical_memory_ref(value: str) -> str:
     """`value` unchanged when it is already a canonical memory ref in either scheme; a ValueError otherwise."""
-    identity = parse_memory_ref(value)
-    if identity is None or value != f"{ref_prefix_of(value)}{identity}":
+    if not is_canonical_ref(value):
         raise ValueError("memory_ref_not_canonical")
     return value
+
+
+def names_reference(value: object) -> bool:
+    """Whether `value` is a product reference URL rather than a title or a path: any scheme this release reads."""
+    lowered = str(value or "").strip().lower()
+    return lowered.startswith(tuple(f"{scheme}://" for scheme in context_refs.SCHEMES))
 
 
 @dataclass(frozen=True)
@@ -206,9 +219,14 @@ def identity_entry(identity: str) -> tuple[str, str]:
     return ID_FIELD, identity
 
 
-def ref_from_markdown(markdown: str) -> str | None:
+def identity_from_markdown(markdown: str) -> str | None:
+    """The normalized identity a page's text holds, or None when it has none or a conflict."""
     fm, _, _ = vault_module.parse_frontmatter(markdown)
-    normalized = read_identity(fm).id
+    return read_identity(fm).id
+
+
+def ref_from_markdown(markdown: str) -> str | None:
+    normalized = identity_from_markdown(markdown)
     return memory_ref(normalized) if normalized else None
 
 

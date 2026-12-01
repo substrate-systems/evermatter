@@ -5491,6 +5491,7 @@ def _replacement_review_hash(
     predecessor_path: str,
     predecessor_hash: str,
 ) -> str:
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     payload = json.dumps(
         {
             "schema": "exomem.replacement-preview.v1",
@@ -9602,9 +9603,9 @@ def op_observe_memory(
         # wording, so the reply cannot tell it whether a page it cannot see exists.
         if egress_module.caller_restricted(vault_root):
             return None
-        if not raw_path.lower().startswith("exomem://"):
+        if not memory_refs_module.names_reference(raw_path):
             return raw_path
-        if raw_path.lower().startswith(memory_refs_module.REF_PREFIX):
+        if memory_refs_module.has_ref_prefix(raw_path):
             return memory_refs_module.owner_without_walk(vault_root, raw_path)
         decoded = memory_refs_module.resolve_identifier_read_only(vault_root, raw_path)
         return decoded if is_in_managed_root(decoded) else None
@@ -9629,14 +9630,12 @@ def op_observe_memory(
     )
     if early is not None:
         raise early.leaf_error()
-    if not raw_path.lower().startswith("exomem://"):
+    if not memory_refs_module.names_reference(raw_path):
         path = page_names_module.resolve_page(
             vault_root, path, prefer=page_names_module.prefer_editable, field="path"
         )
     try:
-        if raw_path.lower().startswith(
-            memory_refs_module.REF_PREFIX
-        ) and egress_module.caller_restricted(vault_root):
+        if memory_refs_module.has_ref_prefix(raw_path) and egress_module.caller_restricted(vault_root):
             # A reference only a page withheld from the caller holds resolves as
             # an unknown one, before anything is loaded or validated.
             resolved_path = egress_module.resolve_visible_identifier(vault_root, path)

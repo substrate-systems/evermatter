@@ -10,11 +10,17 @@ import hashlib
 import re
 from urllib.parse import quote
 
-SCHEME = "exomem"
+# The two schemes a reference may carry. A closed pair that the rename of stored identifiers fixes, not vocabulary.
+# nosemgrep: ep-word-set -- closed pair fixed by the rename-stored-identifiers-to-evermatter spec
+SCHEMES = ("exomem", "evermatter")
+# The scheme every new reference emits. The next release of that rename moves this to the second scheme; no reader changes then.
+SCHEME = SCHEMES[0]
 
 # Closed reference wrappers used in authored and returned text. Callers decide
 # whether a token in their text is a reference they can act on.
-ARTIFACT_REFERENCE_TOKEN = re.compile(r"\[\[[^\[\]]+\]\]|exomem://[^\s\"'<>)\]]+", re.IGNORECASE)
+ARTIFACT_REFERENCE_TOKEN = re.compile(
+    r"\[\[[^\[\]]+\]\]|(?:" + "|".join(SCHEMES) + r")://[^\s\"'<>)\]]+", re.IGNORECASE
+)
 
 
 def _clean_path(path: str) -> str:

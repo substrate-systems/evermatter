@@ -1442,12 +1442,14 @@ def reserved_preflight(command: object, kwargs: Mapping[str, object]) -> Reserve
     into an existence oracle.
     """
 
+    from . import memory_refs
+
     roles = getattr(command, "path_roles", ())
     for role in roles:
         if not isinstance(role, PathRole) or not role.preflight or role.argument not in kwargs:
             continue
         for value in _role_values(role, kwargs[role.argument]):
-            if isinstance(value, str) and value.casefold().startswith("exomem://"):
+            if isinstance(value, str) and memory_refs.names_reference(value):
                 continue
             classified = classify_logical(value)
             if classified.disposition is PathDisposition.RESERVED:

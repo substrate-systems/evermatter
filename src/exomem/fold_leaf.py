@@ -237,7 +237,7 @@ def listing_pages(vault_root: Path, path: str) -> list[str]:
 
 #: The closed form of a memory reference, as the reference scheme fixes it.
 # Sound under C6: it checks the shape of a protocol token (scheme prefix plus a UUID), not what anyone meant.
-MEMORY_REFERENCE = re.compile(re.escape(memory_refs.REF_PREFIX) + r"([0-9a-fA-F-]{36})")
+MEMORY_REFERENCE = re.compile("(?:" + "|".join(map(re.escape, memory_refs.REF_PREFIXES)) + r")([0-9a-fA-F-]{36})")
 
 
 #: What each vault page cited when it was last read, by page and the stat signature it was read at.

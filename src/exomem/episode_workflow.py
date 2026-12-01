@@ -585,7 +585,7 @@ def _home(vault_root: Path, target: Any, visible: Mapping[str, str]) -> str | No
     ref = _page_ref(target)
     if ref is not None:
         return visible.get(ref)
-    if not isinstance(target, str) or target.lower().startswith(memory_refs.REF_PREFIX):
+    if not isinstance(target, str) or memory_refs.has_ref_prefix(target):
         return None
     try:
         path = curation.normalize_target_path(target, field="target")

@@ -6772,11 +6772,11 @@ def _link_needs_resolver(vault_root: Path, value: str) -> bool:
     family untouched rather than count the row unlinked (determinism: the
     same row reads the same way in every context).
     """
-    from . import vault
+    from . import memory_refs, vault
 
     page, _anchor = vault.split_wikilink_target(str(value or ""))
     raw = page.strip()
-    if not raw or raw.lower().startswith("exomem://"):
+    if not raw or memory_refs.names_reference(raw):
         return False
     return "/" not in raw and not raw.endswith(".md")
 

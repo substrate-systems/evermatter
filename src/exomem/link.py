@@ -486,7 +486,7 @@ def _normalize_connections(
         if not c:
             continue
         target, anchor = split_wikilink_target(c)
-        if target.lower().startswith(memory_refs.REF_PREFIX):
+        if memory_refs.has_ref_prefix(target):
             try:
                 c = egress.resolve_visible_identifier(vault_root, target) + anchor
             except memory_refs.ReferenceError as exc:

@@ -1641,7 +1641,7 @@ def _normalize_sources(
         if cleaned.startswith("[[") and cleaned.endswith("]]"):
             cleaned = cleaned[2:-2].strip()
         cleaned = cleaned.split("|", 1)[0].strip()
-        if cleaned.lower().startswith(memory_refs.REF_PREFIX):
+        if memory_refs.has_ref_prefix(cleaned):
             try:
                 canonical = memory_refs.resolve_identifier_read_only(
                     vault_root,

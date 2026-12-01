@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlite3 import Connection, IntegrityError
 from urllib.parse import unquote
 
-from .. import semantic_units, vault
+from .. import memory_refs, semantic_units, vault
 from ..cli_ops import OpError
 from . import derive, projection, read
 
@@ -46,7 +46,7 @@ def _record(line: bytes) -> tuple[str, str, str, str, str | None]:
     reference, unit_id, path, anchor, parent = (row[name] for name in ("reference", "id", "path", "anchor", "parent_ref"))
     if not all(isinstance(value, str) and value and "\0" not in value for value in (reference, unit_id, path, anchor)):
         raise ValueError("invalid alias binding")
-    if parent is not None and (not isinstance(parent, str) or not parent.startswith("exomem://memory/")):
+    if parent is not None and (not isinstance(parent, str) or not memory_refs.has_ref_prefix(parent)):
         raise ValueError("invalid parent identity")
     if not reference.startswith("exomem://") or "#" not in reference or not semantic_units.is_unit_anchor_shaped(anchor):
         raise ValueError("invalid unit reference")

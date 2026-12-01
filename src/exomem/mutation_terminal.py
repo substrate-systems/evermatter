@@ -14,6 +14,7 @@ from . import (
     capabilities,
     cloud_cell,
     document_identity,
+    memory_refs,
     operation_entries,
     page_ids,
     relation_registry,
@@ -3259,8 +3260,8 @@ def _is_unit_receipt_ref(value: str) -> bool:
         or semantic_units._anchored_unit_ref(parent, anchor) != value
     ):
         return False
-    if parent.startswith("exomem://memory/"):
-        return _normalized_uuid(parent.removeprefix("exomem://memory/"))
+    if memory_refs.has_ref_prefix(parent):
+        return memory_refs.is_canonical_ref(parent)
     if not parent.startswith("exomem://vault/"):
         return False
     path = unquote(parent.removeprefix("exomem://vault/"))

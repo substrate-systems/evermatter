@@ -1628,7 +1628,7 @@ class _LinkProjector:
 
     def _decide(self, raw: str) -> bool:
         try:
-            if raw.lower().startswith(memory_refs.REF_PREFIX):
+            if memory_refs.has_ref_prefix(raw):
                 if not self._candidate_index_available():
                     return self._unchecked(raw)
                 identity = memory_refs.parse_memory_ref(raw)
@@ -3735,9 +3735,8 @@ def _opaque_plan_reference(reference: object) -> str | None:
     """Validate a manifest-authored Planning descriptor without resolving it."""
     if type(reference) is not str or not 1 <= len(reference.encode("utf-8")) <= 2_048:
         return None
-    stable_id = memory_refs.parse_memory_ref(reference)
-    if reference.startswith(memory_refs.REF_PREFIX):
-        return reference if stable_id and reference == memory_refs.memory_ref(stable_id) else None
+    if memory_refs.has_ref_prefix(reference):
+        return reference if memory_refs.is_canonical_ref(reference) else None
     for prefix in ("exomem://vault/", "exomem://source/"):
         if not reference.startswith(prefix):
             continue

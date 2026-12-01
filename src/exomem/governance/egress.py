@@ -2805,7 +2805,7 @@ def resolve_visible_identifier(
     vault_root = Path(vault_root)
     raw = str(value or "").strip()
     memory_id = memory_refs.parse_memory_ref(raw)
-    if not raw.lower().startswith(memory_refs.REF_PREFIX):
+    if not memory_refs.has_ref_prefix(raw):
         return memory_refs.resolve_identifier(vault_root, raw)
     if memory_id is None:
         raise memory_refs.ReferenceError(
@@ -8653,7 +8653,7 @@ class _ArtifactReferenceGate:
         if lifecycle.is_tombstoned_in(self.tombstones, token):
             return (token,)
         lowered = token.casefold()
-        if lowered.startswith(memory_refs.REF_PREFIX):
+        if memory_refs.has_ref_prefix(lowered):
             memory_id = memory_refs.parse_memory_ref(token)
             if memory_id is None:
                 return ()
