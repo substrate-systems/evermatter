@@ -226,6 +226,21 @@ def test_an_undecodable_item_still_reaches_its_owner_as_an_error(tmp_path: Path)
     assert raised.value.code == "INVALID_RECORD_ITEM"
 
 
+def test_an_item_with_malformed_frontmatter_still_reaches_its_owner_as_an_error(tmp_path: Path) -> None:
+    """Defect: under an identity scope an item whose frontmatter does not parse was silently left out of
+    its owner's collection instead of refused with its own error."""
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    _write_scope_and_ceiling_rule(tmp_path, 'refs: ["exomem://memory/0b9f3c2e-6a1d-4f7e-9c5b-2d8e1a7f4c3b"]')
+    item = sorted(path for path in fixture.rglob("*.md") if path.name != "_collection.md")[0]
+    item.write_text("---\ntitle: [unclosed\n---\n\nAn item.\n", encoding="utf-8")
+
+    with request_scope(owner_principal()), pytest.raises(collections.CollectionError) as raised:
+        record_governance.query_collection(tmp_path, manifest)
+
+    assert raised.value.code == "INVALID_FRONTMATTER"
+
+
 def test_a_part_whose_source_is_gone_stays_withheld_from_its_owner(tmp_path: Path) -> None:
     """Defect: the owner's keep for an undecodable item also released a readable page whose membership
     is undecided, which a page read withholds."""
