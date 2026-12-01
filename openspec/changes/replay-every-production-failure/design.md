@@ -59,7 +59,7 @@ An admission run is the one run that may play a case with no matching line, on t
 
 Two passes of at least three repeats admit a `regression` case; two failures admit a known-`open` one, and two or more unknowns admit nothing. Agent failures are random, so a rule of every repeat would refuse most real intermittent failures. A fix PR's line must show the open case failing on at least two of three repeats without the fix and passing with it, on the admission line's model. Where the counts are close, the README's rule applies: rerun with more repeats before the merge.
 
-A case that checks a fix does not over-correct, for example that a general question gets no lookup, is an ordinary regression case. The cases that predate this change (35 when it was designed, 44 when it merged) get legacy lines that name the commit that added them, because nobody recorded their pre-fix arms.
+A case that checks a fix does not over-correct, for example that a general question gets no lookup, is an ordinary regression case. The cases that predate this change (35 when it was designed, 51 when it merged) get legacy lines that name the commit that added them, because nobody recorded their pre-fix arms.
 
 ## Privacy
 
@@ -107,10 +107,10 @@ A run's size is its session count, and its cost follows from the model and the c
 | Run | Sessions |
 |---|---|
 | A fix with three targeted cases and no text change | 18 |
-| A change to the shipped skills, which nearly every case loads, plus three targeted cases | about 146 |
+| A change to the shipped skills, which nearly every case loads, plus three targeted cases | about 160 |
 | A change to one workflow skill that only some client classes load, plus three targeted cases | about 68 |
-| A model or judge change, every case on two arms | 128 |
-| The release run | 64 |
+| A model or judge change, every case on two arms | 142 |
+| The release run | 71 |
 
 The author states a run's cost before starting it, as the runner's README asks. Runs with the `openai` actor are metered and need agreement before they run.
 

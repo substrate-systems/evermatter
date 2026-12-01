@@ -13,7 +13,7 @@
 ## 2. Admission
 
 - [x] 2.1 Add the admission record and refuse a case whose digest has no line. Print the line at the end of a run.
-- [x] 2.2 Add legacy lines for the 44 cases that predate the set, each naming the commit that added it.
+- [x] 2.2 Add legacy lines for the 51 cases that predate the set, each naming the commit that added it.
 - [x] 2.3 Rewrite the README's steps and cost line: fresh rewrite from the mechanism, positive and guard admission, the admission line in the fix PR, selection by what a change reaches, the release run, and the measured session cost.
 
 ## 3. Port
