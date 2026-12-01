@@ -683,7 +683,12 @@ def _selected_method(
         for item in items:
             if "contract" in item:
                 # The follow text rides with the body it governs, so it is served with the contract and cut with it.
-                item["skill"] = skill_block.live(root, carrier["path"], str(source.public.get("body") or ""), caller=caller)
+                try:
+                    item["skill"] = skill_block.live(root, carrier["path"], str(source.public.get("body") or ""), caller=caller)
+                except TaskDeadline:
+                    raise
+                except Exception:  # noqa: BLE001 - a block that cannot be built costs the block, never the method it rides with
+                    log.warning("selected method skill block unavailable", exc_info=True)
         return items
     method = {
         "ref": skill_ref(source), "source_ref": carrier["path"], "source_version": source.version,
@@ -840,6 +845,9 @@ def compile_context(
                 if reach is not None:
                     reach.stop(_LANE_FAILED)
                 continue
+            if source.switched_off:
+                # A switched-off skill is not admitted as a candidate (design D4): no turn offers it, as a skill or as a lead.
+                continue
             item = {
                 **candidate, "source_version": source.version,
                 "reason": READ_ADVICE, "read_ref": candidate["source_ref"],
@@ -848,7 +856,7 @@ def compile_context(
                 item["ref"] = source.public.get("ref") or source.public["path"]
             if source.title:
                 item["title"] = source.title
-            if (skill := source.skill) and not source.switched_off:
+            if skill := source.skill:
                 # The catalogue arrives once per conversation, so a skill lead says what it is on every turn. Its
                 # description stays in the catalogue: a lead must stay cheap.
                 item["kind"], item["name"] = SKILL_KIND, skill.name
