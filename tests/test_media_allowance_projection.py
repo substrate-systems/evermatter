@@ -50,6 +50,7 @@ from exomem import (
     media_storage_record,
     media_store,
     media_version_counts,
+    media_worker,
     mutation_lock,
     original_pool,
     originals,
@@ -179,6 +180,14 @@ def run_media_child(stored, log_dir):
         capture_output=True, text=True, timeout=60, check=False,
     )
     assert result.returncode == 0, result.stderr
+    # A store-mode child cannot commit an offload, so it leaves the offload to the serving process, which this
+    # test process stands for. That process settles the job: the child's own answer is only the hand-off.
+    worker = media_worker.MediaWorker(stored, execution_mode="process")
+    worker._drain_parent_results()
+    handoff = worker._handoff_thread
+    assert handoff is not None, "the child must leave its offload to the serving process"
+    handoff.join(60)
+    assert not handoff.is_alive()
 
 
 def test_version_occurrences_correct_a_suffix_without_scanning_shared_filings(tmp_path):
@@ -833,7 +842,7 @@ def test_the_media_worker_refunds_the_attempt_while_the_projection_needs_rebuild
 
 def test_the_media_worker_reads_a_failed_rebuild_from_the_ledger(
         stored, selected_store, store_thread, monkeypatch, tmp_path):
-    """The worker sees the named failure even though it runs in another process."""
+    """The worker reads the named failure from the ledger, not from the process that recorded it."""
     assert media_bindings.recover(stored)
     path = stored_original(stored, store_thread)
     ledger = media_jobs.MediaJobStore(stored)
