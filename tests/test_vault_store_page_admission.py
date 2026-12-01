@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
 from contextlib import closing
 
 import pytest
@@ -504,7 +503,7 @@ def test_normalized_subject_has_a_versioned_stable_format(tmp_path):
         "path": "Knowledge Base/Notes/Example.md",
         "refs": ("exomem://memory/12345678-1234-4abc-8def-123456789abc",),
         "projects": ("coast", "harbour"), "tags": ("sea",), "types": ("note",), "classes": ("internal",),
-        "frontmatter_valid": True, "identity_valid": True,
+        "frontmatter_valid": True, "identity_valid": True, "sensitivity": None,
     }
 
 
