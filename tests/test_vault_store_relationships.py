@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+import time
 from dataclasses import replace
 
 import pytest
@@ -17,6 +18,7 @@ from exomem import (
     find,
     held_operation,
     observe_memory,
+    request_budget,
     reserved_paths,
     semantic_index,
     semantic_writes,
@@ -517,6 +519,36 @@ def test_supersede_refuses_a_relationship_that_lands_after_preflight(
     assert rows(served, "SELECT relation_type FROM store_relationships ORDER BY relation_type") == [
         ("supersedes",), ("supports",),
     ]
+
+
+def test_a_save_whose_call_deadline_the_preparation_spent_still_proves_its_relationships(
+    served, writer,  # noqa: F811
+):
+    """A corpus build can outlast the call's deadline before the relationship proof begins.
+
+    The proof then keeps its own window. Cut to the spent deadline it refused at once, after the
+    preparation, and nothing saved.
+    """
+    page = "Knowledge Base/Notes/Observations/Tide.md"
+    original = (
+        b"---\ntitle: Tide\ntype: insight\nstatus: active\nupdated: 2026-07-15\n"
+        b"exomem_id: 03b68654-8da6-433f-82fa-b8239668e43a\n---\n\n# Tide\n\n"
+        b"## Claim\n- category: rule\n- id: tide\n\nThe ferry arrives at nine.\n\n"
+        b"## Claim\n- category: rule\n- id: candidate\n\nThe ferry arrives at ten.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the timetable.", puts=(write.PagePut(page, original),),
+    ))
+    spent = request_budget.RequestBudget(seconds=50.0, entry=time.monotonic() - 600.0)
+    token = request_budget.set_current(spent)
+    try:
+        commands.op_observe_memory(
+            served, path=page, operation="assess", unit="candidate", reason="Record the corrected time.",
+            relations=[{"kind": "supports", "target": "[[#tide]]"}],
+        )
+    finally:
+        request_budget.reset_current(token)
+    assert rows(served, "SELECT relation_type FROM store_relationships") == [("supports",)]
 
 
 def test_personal_recall_omits_a_claim_replaced_by_a_stored_link(served, writer, monkeypatch):  # noqa: F811
