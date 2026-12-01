@@ -2482,23 +2482,48 @@ def _markdown_scopes(
     return scope_ids
 
 
-def page_scopes(vault_root: Path, rel_path: str, policy: Policy) -> tuple[frozenset[str], str] | None:
+def _item_page_bytes(vault_root: Path, rel_path: str) -> tuple[bytes, str]:
+    """The bytes and sha256 of a Records item page, read as the item adapter reads it.
+
+    One bounded read through `record_item_cache`, which the adapter's own read of the same item then
+    hits, so the verdict is made from the bytes the adapter serves and a settled item is read once. An
+    item that read refuses (over the adapter's limit, or a guard error) falls back to the whole-page
+    read, which keeps the verdict that read gives.
+    """
+    from .. import record_formats, record_item_cache
+
+    try:
+        raw, digest, _guard = record_item_cache.read_item(
+            vault_root, rel_path, limit=record_formats._MAX_ITEM_BYTES
+        )
+    except (vault.PathGuardError, OSError):
+        raw = _page_bytes(vault_root, rel_path)
+        digest = hashlib.sha256(raw).hexdigest()
+    return raw, digest
+
+
+def page_scopes(
+    vault_root: Path, rel_path: str, policy: Policy, *, item: bool = False,
+) -> tuple[frozenset[str], str] | None:
     """The scopes of the Markdown page at ``rel_path`` and the sha256 of the bytes they were read from.
 
     A read classifies a page from its own bytes, so a scope that selects by tag, project or type
     places it here exactly as it does for the read. None when ``rel_path`` names no Markdown page or
     its bytes cannot be read or decoded; raises ``membership.MembershipUnresolved`` when its
-    membership cannot be decided.
+    membership cannot be decided. `item` reads the page as a Records item reader does (`_item_page_bytes`).
     """
     if not _is_markdown_path(rel_path):
         return None
     full_path = vault_root / rel_path
     try:
         st = find_corpus.page_stat(full_path, vault_root)
-        raw = _page_bytes(vault_root, rel_path)
+        if item:
+            raw, digest = _item_page_bytes(vault_root, rel_path)
+        else:
+            raw = _page_bytes(vault_root, rel_path)
+            digest = hashlib.sha256(raw).hexdigest()
     except OSError:
         return None
-    digest = hashlib.sha256(raw).hexdigest()
     scope_ids = _markdown_scopes(vault_root, rel_path, policy, raw=raw, content_hash=digest, mtime=st.st_mtime)
     return None if scope_ids is None else (scope_ids, digest)
 
@@ -2510,8 +2535,8 @@ def _refused_by_its_reader(vault_root: Path, rel_path: str) -> bool:
     from .. import structured_collections as collections
 
     try:
-        raw = _page_bytes(vault_root, rel_path)
-        record_item_cache.parsed_frontmatter(hashlib.sha256(raw).hexdigest(), record_formats._decode_item_bytes(raw))
+        raw, digest = _item_page_bytes(vault_root, rel_path)
+        record_item_cache.parsed_frontmatter(digest, record_formats._decode_item_bytes(raw))
     except (OSError, collections.CollectionError, vault.FrontmatterError):
         return True
     return False
@@ -2526,17 +2551,19 @@ def _page_present(vault_root: Path, rel_path: str) -> bool:
     return True
 
 
-def file_scopes(vault_root: Path, rel_path: str, policy: Policy) -> tuple[frozenset[str], str | None]:
+def file_scopes(
+    vault_root: Path, rel_path: str, policy: Policy, *, item: bool = False,
+) -> tuple[frozenset[str], str | None]:
     """The scopes of the file at `rel_path`, and the sha256 of the bytes that placed it; None when its path did.
 
     A Markdown page's tags, type, identity and container claim are in its bytes, so under a policy with
     scopes its bytes decide, exactly as a page read does. Other files, and a deleted page whose history
     only its path can place, keep the path placement. Raises `membership.MembershipUnresolved` when the
-    file cannot be placed.
+    file cannot be placed. `item` places a page for a Records item reader (`page_scopes`).
     """
     if (_is_markdown_path(rel_path) and not policy.empty and bool(policy.scopes)
             and _page_present(vault_root, rel_path)):
-        found = page_scopes(vault_root, rel_path, policy)
+        found = page_scopes(vault_root, rel_path, policy, item=item)
         if found is None:
             raise membership_module.MembershipUnresolved("the page's bytes cannot be read or decoded")
         return found
@@ -8535,7 +8562,9 @@ def _release_level_for_path_only_snapshot(
     placed_digest: str | None = None
     try:
         if place_by_bytes and resolve_bytes:
-            scope_ids, placed_digest = file_scopes(vault_root, rel_path, policy)
+            scope_ids, placed_digest = file_scopes(
+                vault_root, rel_path, policy, item=keep_unreadable_for_owner
+            )
         else:
             scope_ids = membership_module.evaluate_path_only(
                 vault_root, rel_path, policy, resolve_bytes=resolve_bytes

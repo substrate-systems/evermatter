@@ -12,10 +12,11 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
-_recording: list[tuple[str, set[str]]] = []
+_recording: list[tuple[str, set[str], Counter[str]]] = []
 
 
 def _audit(event: str, args: tuple) -> None:
@@ -27,21 +28,33 @@ def _audit(event: str, args: tuple) -> None:
     path = os.path.realpath(os.fsdecode(target))
     if not path.endswith(".md"):
         return
-    for root, seen in _recording:
+    for root, seen, counts in _recording:
         if path.startswith(root):
-            seen.add(path[len(root):].replace(os.sep, "/"))
+            relative = path[len(root):].replace(os.sep, "/")
+            seen.add(relative)
+            counts[relative] += 1
 
 
 sys.addaudithook(_audit)
 
 
 @contextlib.contextmanager
-def pages_opened(vault: Path) -> Iterator[set[str]]:
-    """The vault-relative paths of the Markdown pages opened inside the block."""
-    seen: set[str] = set()
-    entry = (os.path.realpath(vault) + os.sep, seen)
+def page_open_counts(vault: Path) -> Iterator[Counter[str]]:
+    """How many times each vault-relative Markdown page was opened inside the block."""
+    entry = (os.path.realpath(vault) + os.sep, set(), Counter())
     _recording.append(entry)
     try:
-        yield seen
+        yield entry[2]
+    finally:
+        _recording.remove(entry)
+
+
+@contextlib.contextmanager
+def pages_opened(vault: Path) -> Iterator[set[str]]:
+    """The vault-relative paths of the Markdown pages opened inside the block."""
+    entry = (os.path.realpath(vault) + os.sep, set(), Counter())
+    _recording.append(entry)
+    try:
+        yield entry[1]
     finally:
         _recording.remove(entry)

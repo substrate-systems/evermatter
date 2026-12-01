@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from conftest import _drain_background_threads, held_link_index_warm
+from page_opens import page_open_counts
 from record_fixtures import (
     copy_dataset_fixture,
     copy_vehicle_maintenance_fixture,
@@ -209,6 +210,26 @@ def test_a_tag_scope_leaves_the_owner_their_file_mode_collection(tmp_path: Path)
         result = record_governance.query_collection(tmp_path, manifest)
 
     assert result.rows
+
+
+def test_a_file_mode_query_reads_each_settled_item_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: placing an item by its bytes read the whole file and hashed it, and the item reader then read
+    it again, so every query paid two reads per item (and read an oversized item whole) before the cap."""
+    from exomem import record_item_cache
+
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+    items = {
+        path.relative_to(tmp_path).as_posix() for path in fixture.rglob("*.md") if path.name != "_collection.md"
+    }
+    monkeypatch.setattr(record_item_cache, "RACY_WINDOW_NS", 0)  # the fresh files count as settled
+    record_item_cache.clear()
+
+    with request_scope(owner_principal()), page_open_counts(tmp_path) as opened:
+        record_governance.query_collection(tmp_path, manifest)
+
+    assert {path: opened[path] for path in items} == dict.fromkeys(items, 1)
 
 
 def test_an_undecodable_item_still_reaches_its_owner_as_an_error(tmp_path: Path) -> None:
