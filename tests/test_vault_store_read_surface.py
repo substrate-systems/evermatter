@@ -679,6 +679,7 @@ UNCONVERTED_READS = frozenset({
     "maintain_memory:convert-originals",
     "maintain_memory:curation:work-item",
     "maintain_memory:fix",
+    "maintain_memory:markdown-originals",
     "maintain_memory:path-variants",
     "maintain_memory:reconcile",
     "maintain_memory:tag-variants",
