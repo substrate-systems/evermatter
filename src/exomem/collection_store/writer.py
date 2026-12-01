@@ -538,18 +538,31 @@ class CollectionWriter:
             return StoreAdapter(self, manifest, None)._snapshot(manifest, items, self._container(row))
 
     def _allows_item(self, selector, key):
+        return key in self._allowed_item_keys(selector, (key,))
+
+    def _allowed_item_keys(self, selector, keys):
+        """Which of these item keys of one collection this operation may read.
+
+        One collection resolve and one catalog pass for the whole set, so a caller that asks about every
+        item of a collection pays for the collection once, not once per item.
+        """
         with self.read_snapshot():
             try:
                 _, manifest, declared = self._collection(selector)
             except collections.CollectionError:
-                return False
-            identity = f"exomem://{declared.item_type}/{manifest.collection_id}/{key}"
+                return frozenset()
+            prefix = f"exomem://{declared.item_type}/{manifest.collection_id}/"
             if manifest.view_mode == summary.SUMMARY:
-                found = governance.subjects(self.connection, manifest.collection_id,
-                                            self._operation.logical_vault_id, identity=identity)
-                return bool(found) and self._operation.decision(found[0]).level >= 6
-            return any(subject.basis.identity == identity and self._operation.decision(subject).level >= 6
-                       for subject in self._operation.catalog(manifest.collection_id)[1:])
+                return frozenset(
+                    subject.basis.identity.removeprefix(prefix)
+                    for subject in governance.iter_subjects(self.connection, manifest.collection_id,
+                                                            self._operation.logical_vault_id, item_keys=keys)
+                    if self._operation.decision(subject).level >= 6
+                )
+            wanted = {prefix + key for key in keys}
+            readable = {subject.basis.identity for subject in self._operation.catalog(manifest.collection_id)[1:]
+                        if subject.basis.identity in wanted and self._operation.decision(subject).level >= 6}
+            return frozenset(key for key in keys if prefix + key in readable)
 
     def admitted_item_metadata(self, cid, key, path):
         """Admit one complete current item from canonical metadata, without reading its payload."""
@@ -2227,12 +2240,12 @@ class CollectionWriter:
             return
         with self._mutation():
             accounted = index_migrations.AccountedWriter(self.connection, self._execute)
-            for collection_id, field in requested:
+            for collection_id, field, past_limit in requested:
                 try:
                     manifest = self._collection_manifest(self._collection_row(collection_id))[0]
                 except collections.CollectionError:
                     continue  # the collection went away; nothing to build
-                timeline_index.seed(accounted, manifest, field)
+                timeline_index.seed(accounted, manifest, field, past_limit=past_limit)
 
     def begin_folded_build(self, collection) -> bool:
         """Start the targeted build of a derived folded key that the collection's ready plan lacks; True when one began."""
@@ -2593,7 +2606,9 @@ class CollectionWriter:
             native = edit_back.dependency_inputs(self.root, [{"path": path, "kind": "item"}], limit=1,
                                                  byte_limit=record_formats._MAX_ITEM_BYTES)
             if not native.complete or len(native.values) != 1 or native.values[0].raw != raw:
-                raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "detached source changed during observation")
+                # Deferred like the errors below, so a refusal the resume checks first still takes precedence.
+                return record_inputs.DetachedResume(
+                    path=path, error=connection.basis_moved("detached source changed during observation"))
             return record_inputs.DetachedResume(path, raw, guard, native)
         except (collections.CollectionError, connection.CollectionStoreError, vault.PathGuardError, OSError) as error:
             return record_inputs.DetachedResume(path=path, error=error)
@@ -2608,7 +2623,7 @@ class CollectionWriter:
         native = edit_back.dependency_inputs(self.root, [{"path": path, "kind": "item"}], limit=1,
                                              byte_limit=record_formats._MAX_ITEM_BYTES)
         if native != observed.native:
-            raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "detached source changed after observation")
+            raise connection.basis_moved("detached source changed after observation")
         self._recheck_guard(guard)
         if raw != resumed["held_bytes"]:
             self._hold_detached(manifest, path, raw, edit_back.UNBOUND)
@@ -3087,9 +3102,10 @@ class CollectionWriter:
             current_hash = self._container(row)
             records._expect_hash(expected_container_hash, current_hash, "container")
             prepared = self._bulk_inputs
-            if (prepared is None or prepared.request_hash != digest or prepared.before_hash != current_hash
-                    or prepared.manifest.manifest_version != manifest.manifest_version):
-                raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "bulk candidate basis changed")
+            if prepared is None or prepared.request_hash != digest:
+                raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "bulk request identity changed")
+            if prepared.before_hash != current_hash or prepared.manifest.manifest_version != manifest.manifest_version:
+                raise connection.basis_moved("bulk candidate basis changed")
             is_log = manifest.storage.strategy == "markdown-log"
             plans, source_inputs = prepared.plans, prepared.source_inputs
             source_guards, result = prepared.source_guards, prepared.result

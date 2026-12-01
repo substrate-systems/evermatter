@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -1465,6 +1466,163 @@ def test_managed_upgrade_routes_without_stopping_or_mutating_launcher(tmp_path: 
     assert "managed operator -m exomem.service_upgrade" in trace
     assert "systemctl --user stop" not in trace
     assert "uv pip install" not in trace
+    assert "Managed serving version: 0.80.0" in result.stdout
+
+
+def _managed_install(tmp_path: Path, operator: str) -> tuple[dict[str, str], Path]:
+    """A managed unit whose launcher answers the private operator with ``operator``, a sh fragment.
+
+    Every other launcher call runs this interpreter, so the post-switch steps run for real.
+    """
+    env, service_root, _ = _fixture(tmp_path)
+    python = service_root / ".venv" / "bin" / "python"
+    _write_executable(
+        python,
+        "#!/bin/sh\n"
+        'if [ "$1" = -m ] && [ "$2" = exomem.service_upgrade ]; then\n'
+        '    echo "managed operator $*" >> "$TRACE_FILE"\n'
+        + textwrap.indent(textwrap.dedent(operator).strip(), "    ")
+        + "\nfi\n"
+        + f'exec "{sys.executable}" "$@"\n',
+    )
+    unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text(
+        f'ExecStart="{python}" -m exomem.service_manager serve --runtime-dir "{service_root / "managed"}" '
+        '--worker-python "/candidate/bin/python" --host 127.0.0.1 --port 8765 --unit-name exomem.service\n',
+        encoding="utf-8",
+    )
+    return env, unit
+
+
+@pytest.mark.parametrize(
+    ("status", "advice"),
+    [
+        (
+            {
+                "ok": True,
+                "phase": "ready",
+                "pending": None,
+                "last_transition": {
+                    "transition": "t1",
+                    "ok": False,
+                    "error": "active requests exceeded the drain budget; current worker is still serving",
+                    "handoff": {"drain": {"attempts": 3, "holders": [{"call": "POST /mcp search", "age_s": 52}]}},
+                },
+            },
+            "the current worker is still serving; retry the upgrade (the drain was held by POST /mcp search for 52s)",
+        ),
+        (
+            {
+                "ok": True,
+                "phase": "recovery-required",
+                "pending": {"phase": "failed", "failed_step": "migrating"},
+                "last_transition": {"transition": "t1", "ok": False, "error": "upgrade failed after shutdown"},
+            },
+            "the old worker is stopped after the migrating step failed; fix the cause, "
+            "then run: bash scripts/upgrade.sh --resume --profile lean --cli-sync never",
+        ),
+    ],
+)
+def test_a_failed_managed_upgrade_says_whether_the_service_still_serves(
+    tmp_path: Path, status: dict, advice: str
+) -> None:
+    """An operator told to resume a service that still serves meets "no transition to resume",
+    and one told to retry a stopped service waits on an upgrade that is refused until a resume."""
+    require_posix_executable_scripts()
+    env, _ = _managed_install(
+        tmp_path,
+        f"""
+        case "$*" in *--status*) printf '%s\\n' {shlex.quote(json.dumps(status))}; exit 0 ;; esac
+        echo "managed upgrade: the transition failed" >&2
+        exit 1
+        """,
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "upgrade.sh"), "--profile", "lean", "--cli-sync", "never"],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert f"upgrade: managed worker upgrade failed; {advice}\n" in result.stderr
+    assert "systemctl --user stop" not in Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
+
+
+def test_a_managed_resume_finishes_the_post_switch_steps_once(tmp_path: Path) -> None:
+    """A resume that only promoted the target would leave the install manifest, the CLI
+    and the diarizer sidecar on the release that failed to hand off."""
+    require_posix_executable_scripts()
+    active = tmp_path / "candidate-python"
+    _write_executable(
+        active,
+        """\
+        #!/bin/sh
+        echo "active python $*" >> "$TRACE_FILE"
+        """,
+    )
+    running = {"ok": True, "phase": "upgrading", "transition": "t2", "last_transition": None}
+    finished = {
+        "ok": True,
+        "phase": "ready",
+        "pending": None,
+        "active": {"python": str(active), "version": "0.80.0"},
+        "transition": "t2",
+        "last_transition": {"transition": "t2", "ok": True, "handoff": {"standby": "promoted_retained"}},
+    }
+    polls = tmp_path / "polls"
+    env, _ = _managed_install(
+        tmp_path,
+        f"""
+        case "$*" in
+            *--resume*)
+                printf '%s\\n' '{{"ok": true, "accepted": true, "transition": "t2", "phase": "recovery-required"}}'
+                exit 0 ;;
+            *--status*)
+                # The first read finds the resume still running.
+                if [ -e {shlex.quote(str(polls))} ]; then
+                    printf '%s\\n' {shlex.quote(json.dumps(finished))}
+                else
+                    : > {shlex.quote(str(polls))}
+                    printf '%s\\n' {shlex.quote(json.dumps(running))}
+                fi
+                exit 0 ;;
+        esac
+        exit 1
+        """,
+    )
+    bin_dir = tmp_path / "bin"
+    _write_executable(
+        bin_dir / "evermatter",
+        """\
+        #!/bin/sh
+        printf '%s\\n' '{"version": "0.80.0"}'
+        """,
+    )
+    # Only the fakes: a CLI installed on this machine would answer the verification instead.
+    env["PATH"] = f"{bin_dir}:/usr/bin:/bin"
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "upgrade.sh"), "--resume", "--cli-sync", "always"],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    trace = Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
+    assert trace.count("--resume") == 1
+    assert "systemctl --user stop" not in trace
+    manifest = json.loads(
+        (Path(env["XDG_CONFIG_HOME"]) / "exomem" / "managed-install.json").read_text(encoding="utf-8")
+    )
+    assert manifest["service_version"] == "0.80.0"
+    assert result.stdout.count("Managed install manifest:") == 1
+    assert trace.count("uv tool install --force evermatter==0.80.0") == 1
+    assert trace.count("active python -m exomem.diarizer_sidecar --if-enabled") == 1
+    assert "Handoff: standby=promoted_retained" in result.stdout
     assert "Managed serving version: 0.80.0" in result.stdout
 
 

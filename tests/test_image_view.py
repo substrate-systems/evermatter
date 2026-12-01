@@ -319,6 +319,22 @@ def test_a_full_signed_grant_still_downloads_from_a_process_without_short_links(
     assert downloaded.content == original
 
 
+def test_parallel_views_past_the_slots_answer_busy_not_missing(served, vault, monkeypatch):
+    """An agent that opens several pictures at once must learn to retry or batch, not that they are gone."""
+    import threading
+
+    from exomem import artifact_recovery
+    from exomem.governance.principal import owner_principal, request_scope
+
+    _mcp, client = served
+    path = _upload(client, "IMG_0005.jpg", _photo(400, 300), "image/jpeg")
+    monkeypatch.setattr(artifact_recovery, "_SLOTS", threading.BoundedSemaphore(1))
+    artifact_recovery._SLOTS.acquire()  # another view holds the only slot
+
+    with request_scope(owner_principal()), pytest.raises(ValueError, match="ORIGINAL_BUSY.*paths"):
+        commands.op_read_media(vault, media="image", path=path)
+
+
 def test_a_caller_below_full_disclosure_cannot_see_the_image(served, vault):
     """The image read must refuse wherever the original download refuses."""
     from test_governance_egress import _external, _reset_governance_caches, write_rule, write_scope

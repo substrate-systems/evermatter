@@ -45,6 +45,7 @@ from . import (
     page_citations,
     record_governance,
     structured_collections,
+    working_set,
     working_set_index,
 )
 from .collection_store import (
@@ -79,6 +80,12 @@ _NAMED = "exact_alias"
 #: A field's description is free text with no length bound, and every entry repeats it: a longer one is cut
 #: here, so it can never crowd an entry's sums out of the packet.
 MAX_DESCRIPTION_CHARS = 200
+#: The share of a packet's room that `reserve` holds back for the block when a ledger's claim is in the turn; room
+#: the block leaves unused, as on a turn that names nobody, is room the packet does not send.
+RESERVE_SHARE = 0.25
+#: The least `reserve` holds back: one entry's sums form with a description at `MAX_DESCRIPTION_CHARS` and the
+#: block's frame, for a ledger with two states and short titles.
+RESERVE_FLOOR = 1000
 
 # The reasons an entry gives instead of numbers. Each says what the agent can tell the person.
 _FIELD_WITHHELD = "A field these sums need is not readable by you, so no total is shown."
@@ -115,12 +122,15 @@ _declares_lock = threading.Lock()
 
 
 def for_packet(vault_root: Path, packet: dict[str, Any], turn: str | None,
-               leads: Sequence[Mapping[str, Any]]) -> dict[str, set[tuple[str, str]]]:
+               leads: Sequence[Mapping[str, Any]],
+               reads: runtime.SharedSnapshot | None = None) -> dict[str, set[tuple[str, str]]]:
     """Attach `subject_records` to a served packet, counted inside its `limit_chars`. Never raises.
 
     ``leads`` are the packet's page leads in turn-slice order; only those the turn names (`_NAMED`) are asked.
     The answer maps each anchor whose `ready` entry the packet carries with its `newest` rows to the
     (collection, link field) those rows cite it through: the entry stands for the anchor's citations from there.
+    ``reads`` is the request's shared snapshot (`runtime.SharedSnapshot`): the block then follows its reader slot
+    and deadline, and reads from the one snapshot the request's other blocks read. Without it the block opens its own.
     """
     try:
         if packet.get("abstained") or not str(turn or "").strip():
@@ -130,11 +140,37 @@ def for_packet(vault_root: Path, packet: dict[str, Any], turn: str | None,
                    and reference_index.link_match(lead["ref"]) is not None]
         if not anchors or not page_citations.applies(vault_root):
             return {}
-        block = summaries(Path(vault_root), anchors, turn)
+        block = summaries(Path(vault_root), anchors, turn, reads)
         return _attach(packet, block) if block is not None else {}
     except Exception:  # noqa: BLE001 - a ledger summary never breaks an activation
         log.debug("subject records: unavailable for this packet", exc_info=True)
         return {}
+
+
+def reserve(vault_root: Path, turn: str | None, room: int) -> int:
+    """The characters a packet holds back for its ledger entries before it is composed; 0 when no ledger's claim is in the turn.
+
+    The other lanes fill whatever room they are given, and the block is charged after them (`for_packet`), so
+    without this a dense vault leaves the turn's one answer no room. The leads are not resolved yet, so the reserve
+    is taken for any turn that holds a claim of a readable collection declaring `subject`, from the vault and the
+    turn alone, and never depends on a page. A reserve that would leave the rest below the smallest budget is not
+    taken. Never raises.
+    """
+    try:
+        held = max(int(room * RESERVE_SHARE), RESERVE_FLOOR)
+        if room - held < working_set.MIN_BUDGET_CHARS or not str(turn or "").strip():
+            return 0
+        root = Path(vault_root)
+        terms = collection_claims.normalize_terms(working_set_index.terms_of(turn))
+        if not terms or not page_citations.applies(root):
+            return 0
+        with runtime.read_session(root, connection.store_path(root),
+                                  limits=runtime.QueryLimits(profile="records")) as session:
+            reader = _Reader(session, root, terms)
+            return held if any(reader._candidate(collection_id) is not None for collection_id in reader._declaring()) else 0
+    except Exception:  # noqa: BLE001 - a reserve is advice to the composer, never a reason to fail recall
+        log.debug("subject records: no reserve for this turn", exc_info=True)
+        return 0
 
 
 def _attach(packet: dict[str, Any], block: Block) -> dict[str, set[tuple[str, str]]]:
@@ -194,7 +230,8 @@ def _size(entry: Mapping[str, Any]) -> int:
     return len(_compact(entry)) + 1
 
 
-def summaries(root: Path, anchors: Sequence[tuple[str, str]], turn: str) -> Block | None:
+def summaries(root: Path, anchors: Sequence[tuple[str, str]], turn: str,
+              reads: runtime.SharedSnapshot | None = None) -> Block | None:
     """The block for ``anchors`` (memory ref, title), from one read session; None when no ledger applies.
 
     The first `MAX_ENTRIES` pairs carry their numbers or the state that says why there are none; each later pair
@@ -209,9 +246,12 @@ def summaries(root: Path, anchors: Sequence[tuple[str, str]], turn: str) -> Bloc
     terms = collection_claims.normalize_terms(working_set_index.terms_of(turn))
     if not terms:
         return None
-    reader = None
+    reader, own = None, None
+    if reads is None:
+        limits = runtime.QueryLimits(profile="records")
+        reads = own = runtime.SharedSnapshot(store, limits=limits, deadline=runtime.Deadline(limits.timeout_ms), leave_free=0)
     try:
-        with runtime.read_session(root, store, limits=runtime.QueryLimits(profile="records")) as session:
+        with reads.session(root) as session:
             reader = _Reader(session, root, terms)
             return reader.block(anchors)
     except Exception:  # noqa: BLE001 - once a ledger applies, whatever fails is the block's state
@@ -219,6 +259,9 @@ def summaries(root: Path, anchors: Sequence[tuple[str, str]], turn: str) -> Bloc
             raise
         log.debug("subject records: the block could not be read", exc_info=True)
         return _UNREADABLE_BLOCK
+    finally:
+        if own is not None:
+            own.close()
 
 
 class _Reader:

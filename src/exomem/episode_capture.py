@@ -1,8 +1,8 @@
 """Pure construction of a bounded episode recap. No I/O, no model, no write.
 
 A recap is what the recording agent says a conversation did: what was worked
-on, what was decided, what was left open, and at most a few verbatim user
-statements. It is never the conversation. Every bound here is enforced after
+on, what was decided, what was left open, and at most a few things the person
+stated. It is never the conversation. Every bound here is enforced after
 normalisation and before anything is written, so a refusal leaves the vault
 exactly as it was.
 
@@ -342,7 +342,14 @@ def parse(body: str) -> ParsedRecap | None:
         statements = _lines(said, "said", count=MAX_SAID, maximum=MAX_SAID_CHARS)
     except EpisodeError:
         return None
-    if not any(sections.values()) or _render(sections, statements) != body:
+    # A later release lists `said` items instead of quoting them, because agents restate them.
+    # This release reads the list form already, so a rollback to it still reads those recaps.
+    quoted = _render(sections, statements)
+    listed = quoted.replace(
+        f"### {_SAID_HEADING}\n\n" + "\n\n".join(f"> {statement}" for statement in statements),
+        f"### {_SAID_HEADING}\n\n" + "\n".join(f"- {statement}" for statement in statements),
+    )
+    if not any(sections.values()) or body not in (quoted, listed):
         return None
     return ParsedRecap(sections, statements)
 

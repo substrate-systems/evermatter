@@ -481,7 +481,8 @@ def unresolved_effect_sql(row: str = "") -> str:
 def queues_again_sql(row: str = "") -> str:
     """A failed save that gave up with no effect, which a matching resend queues again under its reference.
 
-    Such a give-up keeps its retry binding until it is dismissed by an unbounded `origin_ttl`. The mark is
+    A partly stored Source batch that gave up qualifies too: its receipt names each file that it stored, and
+    the fresh attempt replays only the rest. Such a give-up keeps its retry binding until it is dismissed by an unbounded `origin_ttl`. The mark is
     receipt metadata, so the lookup reads no stored details, and `retry_deadline_sql` and the projection
     triggers that older stores already hold follow it unchanged.
     """
@@ -641,6 +642,7 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
                  "seq DESC) WHERE alias_scope IS NOT NULL")
     conn.execute("CREATE INDEX intake_alias_retry_sequence ON intake_scoped_receipts(origin, alias_scope, seq DESC) "
                  "WHERE alias_scope IS NOT NULL")
+    # No reader here uses it now; the previous release queries INDEXED BY it, so a rollback still opens this store.
     conn.execute("CREATE INDEX intake_receipt_notice ON intake_scoped_receipts(receipt_scope) "
                  "WHERE state = 'failed' AND named_at IS NULL")
     conn.execute("CREATE INDEX intake_applied_retention ON intake_scoped_receipts(finished_at, seq) WHERE state = 'applied'")

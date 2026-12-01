@@ -1061,3 +1061,44 @@ def test_local_wheel_operator_handoff_keeps_manager_target_closed(
     target = requests[1]["target"]
     assert set(target) == {"python", "version", "state_descriptors"}
     assert target["version"] == "9.9.9"
+
+
+@pytest.mark.parametrize("managed", [True, False], ids=["managed-unit", "no-unit"])
+def test_the_backup_command_meets_newer_state_with_one_line_naming_the_worker_interpreter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, managed: bool,
+) -> None:
+    """Run under the launcher, the backup command cannot read state a newer worker recorded.
+    It must say which interpreter can, in one line, instead of the generic offline-migration refusal."""
+    from exomem import state_migration, state_paths, vault_backup_cli
+    from exomem.service_manager import ReleaseRecords, private_directory
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    state_migration.require_vault_state_ready(vault)
+    manifest = state_migration._manifest_path(state_paths.vault_state_dir(vault))
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["descriptors"] = sorted([*payload["descriptors"], "sample-format-v9"])
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+
+    config = tmp_path / "config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    worker_python = tmp_path / "releases" / "abc" / "bin" / "python"
+    if managed:
+        runtime = private_directory(tmp_path / "service" / "managed")
+        ReleaseRecords(runtime)._write("active.json", {"python": str(worker_python), "version": "9.9.9"})
+        unit = config / "systemd" / "user" / "exomem.service"
+        unit.parent.mkdir(parents=True)
+        unit.write_text(
+            f'ExecStart="/launcher/bin/python" -m exomem.service_manager serve --runtime-dir "{runtime}" --port 8765\n',
+            encoding="utf-8",
+        )
+
+    with pytest.raises(SystemExit) as refused:
+        vault_backup_cli.main(["status", "--vault", str(vault)])
+
+    message = str(refused.value)
+    assert "\n" not in message
+    assert "sample-format-v9" in message
+    assert (str(worker_python) in message) is managed

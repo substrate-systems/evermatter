@@ -77,6 +77,7 @@ def test_a_title_nothing_could_check_says_so_instead_of_naming_no_page(world, mo
     [warning] = link_warnings(result)
     assert warning.startswith("LINK_UNRESOLVED") and "could not be checked now" in warning
     assert "names no page" not in warning
+    assert "links_without_page" not in result, "the reply's lead would say the value names no page"
     assert stored(world, K2)["page"] == COMMA
 
 
@@ -88,4 +89,5 @@ def test_a_path_to_a_page_whose_id_another_page_holds_is_stored_as_written_with_
     result = append(world, {"page": value}, key=K2)
     [warning] = link_warnings(result)
     assert warning.startswith("LINK_UNRESOLVED")
+    assert result["links_without_page"] == ["page"]
     assert stored(world, K2)["page"] == value
