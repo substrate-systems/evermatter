@@ -13,7 +13,7 @@ Tasks 4.9 and 4.10 are new in this change. Task 4.10 closes the evidence of task
   - add a tag ruleset that restricts creation, updates and deletion of `v*` tags, with the release App as its only bypass actor, never GitHub Actions;
   - no workflow falls back to the workflow token for tagging (`|| secrets.GITHUB_TOKEN`): met by the shipped code, where `git grep` finds no such fallback under `.github/workflows` on 2026-12-01;
   - move the App's private key into a protected environment that admits only `main`;
-  - make the release workflow check the tag's origin as the `software-release` requirement "Retain checked origins for isolated release tags" requires: met by the shipped `verify-tag` step of `.github/workflows/release-please.yml`;
+  - make the release workflow check the tag's origin as the `software-release` requirement "Retain checked origins for isolated release tags" requires: met by the shipped `verify-tag` subcommand of `scripts/release_cuts.py`, which `.github/workflows/release-please.yml` runs;
   - give the GitHub credentials that agents hold no repository administration permission.
 
   Evidence:
