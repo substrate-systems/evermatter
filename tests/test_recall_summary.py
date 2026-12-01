@@ -292,6 +292,30 @@ class TestLimits:
             "Records were not searched. Purchases may hold rows for this; read them with query_records before relying on this answer."
         ]
 
+    def test_a_collection_the_records_block_served_is_not_called_unsearched(self):
+        """The failure this catches: "Records were not searched" beside an entry that shows the collection's rows."""
+        packet = _packet(
+            skills={
+                "state": "ready",
+                "turn_items": [
+                    {"kind": "collection", "name": "Depot stock", "ref": "c1"},
+                    {"kind": "collection", "name": "Purchases", "ref": "c2"},
+                ],
+            },
+            records={
+                "state": "ready",
+                "entries": [
+                    {"collection": {"title": "Depot stock", "ref": "c1"}, "state": "ready"},
+                    {"collection": {"title": "Purchases", "ref": "c2"}, "state": "header"},
+                ],
+                "omitted": 0,
+            },
+        )
+        recall_summary.attach(packet)
+        assert packet["limits"] == [
+            "Records were not searched. Purchases may hold rows for this; read them with query_records before relying on this answer."
+        ]
+
     def test_collections_unavailable(self):
         packet = _packet(skills={"state": "unavailable", "items": []})
         recall_summary.attach(packet)
@@ -306,7 +330,7 @@ class TestLimits:
         )
         recall_summary.attach(packet)
         assert packet["limits"][-1] == (
-            "Recall never reads Records rows, and this recall was incomplete: "
+            "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: "
             "check query_records before saying what the person has, bought or planned."
         )
 
@@ -353,7 +377,7 @@ class TestLimits:
             "Memory ran out of time, so part of it was not searched.",
             "Part of memory could not be read this time (recorded positions and pages kept in Records).",
             "Recent changes may not be searchable yet.",
-            "Recall never reads Records rows, and this recall was incomplete: check query_records before saying what the person has, bought or planned.",
+            "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned.",
         ]
         assert packet["user_summary"] == (
             "Memory found 2 leads for this message, including A lead and Rosters. "
@@ -495,7 +519,7 @@ def test_skills_names_shape_built_through_skills_context():
         skills={"state": "ready", "items": [], "names": names},
     )
     recall_summary.attach(packet)
-    assert packet["limits"][-1].startswith("Recall never reads Records rows")
+    assert packet["limits"][-1].startswith("Recall serves only the newest rows")
 
 
 def test_unavailable_limit_dedupes_block_words():
@@ -540,6 +564,15 @@ def test_classification_pins_ambiguity_anchors_related_and_recent_context():
     compact = recall_summary.project(packet)
     assert "ambiguity" in compact and "anchors" in compact and "related" in compact
     assert "recent_context" not in compact
+
+
+def test_the_compact_reply_keeps_the_records_blocks():
+    """The compact reply drops a top-level key no list names, so an unlisted block never reaches an MCP agent."""
+    block = {"state": "ready", "entries": [], "omitted": 0}
+    packet = _packet(records=block, subject_records=block)
+    recall_summary.attach(packet)
+    compact = recall_summary.project(packet)
+    assert compact["records"] == block and compact["subject_records"] == block
 
 
 def test_expand_round_trips_scalar_and_none_blocks():

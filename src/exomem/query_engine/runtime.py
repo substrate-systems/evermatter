@@ -21,6 +21,8 @@ from .errors import QueryError, RecordVisitLimit
 
 _READERS_GUARD = threading.Lock()
 _READERS: dict[Path, int] = {}
+#: Reader slots one store offers at once (`connection.open_query_reader`).
+MAX_READERS = 2
 #: Analytics sessions per store. Each holds one of the store's two readers for up to two
 #: seconds, so at most one runs at a time and an interactive reader always remains.
 _ANALYTICS: dict[Path, int] = {}
@@ -134,6 +136,32 @@ class Deadline:
         if (time.monotonic() - self._wall) * 1000 >= self.wall_ms:
             return QueryError("QUERY_TIMEOUT", f"the query passed its {self.wall_ms} ms wall-clock bound")
         return None
+
+
+class WallDeadline(Deadline):
+    """A `Deadline` that also ends at a wall-clock instant, for a request's optional reads.
+
+    The instant bounds opening a reader and reading from it alike: a read that only waits (for a lock, for the GIL
+    behind a busy thread) is cut as surely as one that spends CPU. `Deadline`'s own CPU budget and backstop still hold.
+    """
+
+    __slots__ = ("_until",)
+
+    def __init__(self, seconds: float, cpu_ms: int) -> None:
+        super().__init__(cpu_ms)
+        self._until = time.monotonic() + max(0.0, seconds)
+
+    def expired(self) -> QueryError | None:
+        found = super().expired()
+        if found is not None:
+            return found
+        if time.monotonic() >= self._until:
+            return QueryError("QUERY_TIMEOUT", "the read passed its wall-clock bound")
+        return None
+
+    def seconds_left(self) -> float:
+        """Wall-clock seconds before the instant, for a read that holds no session (a file collection)."""
+        return max(0.0, self._until - time.monotonic())
 
 
 class _QueryCheckpoint(request_budget.ReadCheckpoint):
@@ -663,12 +691,17 @@ def _sqlite_refusal(error: sqlite3.Error) -> QueryError:
 @contextmanager
 def query_snapshot(
     store_path: Path, *, limits: QueryLimits, deadline: Deadline | None = None, wait_for_lock: bool = True,
+    leave_free: int = 0,
 ) -> Iterator[QuerySnapshot]:
-    """Own one reader slot and a transaction on a read-only main database."""
+    """Own one reader slot and a transaction on a read-only main database.
+
+    ``leave_free`` readers stay free for others: the slot is taken only while that many remain after it. The check
+    and the take are one step under the readers guard, so two requests cannot both take the last slots.
+    """
     target = Path(store_path).resolve()
     analytics = limits.profile == "analytics"
     with _READERS_GUARD:
-        if _READERS.get(target, 0) >= 2 or analytics and _ANALYTICS.get(target, 0) >= MAX_ANALYTICS_SESSIONS:
+        if _READERS.get(target, 0) >= MAX_READERS - leave_free or analytics and _ANALYTICS.get(target, 0) >= MAX_ANALYTICS_SESSIONS:
             raise QueryError("QUERY_BUSY", "the store's query readers are in use; retry shortly")
         _READERS[target] = _READERS.get(target, 0) + 1
         if analytics:
@@ -700,6 +733,55 @@ def query_snapshot(
                 _ANALYTICS[target] -= 1
                 if not _ANALYTICS[target]:
                     del _ANALYTICS[target]
+
+
+class SharedSnapshot:
+    """One reader slot, snapshot and deadline for the optional reads of one request, opened by the first of them.
+
+    Recall's blocks read the store one after another; each asks `session` for its own admission over this snapshot,
+    so the request holds one slot however many blocks read. The slot is taken only while ``leave_free`` readers stay
+    free for the caller's own queries, and the deadline that bounds opening and reading is shared. A refusal to open
+    is remembered, so a later block reports the same refusal without asking the store again. Close it when the
+    request ends; nothing is opened before the first read, so a request that reads nothing costs nothing.
+
+    Every engine query (`ReadSession.admit_query`) of the request must run inside one `session`: a query's temporary
+    tables are named by its ordinal within its session, and ending a session does not drop them, so a second session
+    that admits a query on the same snapshot would meet the first one's tables.
+    """
+
+    def __init__(self, store_path: Path, *, limits: QueryLimits, deadline: Deadline, leave_free: int = 1) -> None:
+        self._store, self._limits, self.deadline, self._leave_free = Path(store_path), limits, deadline, leave_free
+        self._stack = ExitStack()
+        self._snapshot: QuerySnapshot | None = None
+        self._refusal: QueryError | None = None
+
+    def __enter__(self) -> SharedSnapshot:
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._stack.close()
+
+    def _open(self) -> QuerySnapshot:
+        if self._refusal is not None:
+            raise self._refusal
+        if self._snapshot is None:
+            try:
+                self._snapshot = self._stack.enter_context(query_snapshot(
+                    self._store, limits=self._limits, deadline=self.deadline, leave_free=self._leave_free))
+            except QueryError as error:
+                self._refusal = error
+                raise
+        return self._snapshot
+
+    @contextmanager
+    def session(self, root: Path) -> Iterator[ReadSession]:
+        """A read session over the shared snapshot, bound to the shared deadline."""
+        with read_session(root, self._store, limits=self._limits, deadline=self.deadline,
+                          snapshot=self._open()) as session:
+            yield session
 
 
 @contextmanager
