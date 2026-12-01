@@ -4135,6 +4135,23 @@ def _vector_unit_candidates(
         return [], {"status": "failed", "reason": "search_failed", "model": model_name}, "kb"
 
 
+def _search_semantic_units_ending_at_deadline(vault_root: Path, query: str, **kwargs: Any):
+    """`lexstore.search_semantic_units`, with a search's deadline stop ending the search as the page lanes do.
+
+    The unit ranking is a needed read: a stop there ends the call with the deadline refusal
+    (`_raise_catalog_outcome`), and the budget names the lane.
+    """
+    from . import lexstore
+
+    try:
+        return lexstore.search_semantic_units(vault_root, query, **kwargs)
+    except lexstore.CatalogUnavailable as unavailable:
+        if lexstore.stopped_in_search(unavailable.readiness):
+            request_budget.note_truncated("semantic_units")
+        _raise_catalog_outcome(unavailable.readiness)
+        raise
+
+
 def _find_semantic_units(
     vault_root: Path,
     *,
@@ -4416,7 +4433,7 @@ def _find_semantic_units(
         # Keyword order is the scan's own order, so its stop matters only when it shortens the result.
         partial = lexical_capped and mode == "hybrid"
     else:
-        indexed = lexstore.search_semantic_units(
+        indexed = _search_semantic_units_ending_at_deadline(
             vault_root,
             query,
             k=candidate_limit + 1,
@@ -4670,7 +4687,7 @@ def _find_semantic_units(
         return finish([])
 
     if indexed is None:
-        indexed = lexstore.search_semantic_units(
+        indexed = _search_semantic_units_ending_at_deadline(
             vault_root,
             query,
             k=len(records),
