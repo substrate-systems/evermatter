@@ -34,21 +34,25 @@ from exomem import (
 )
 from exomem import find as find_module
 from exomem.governance import artifact_census, egress
+from exomem.governance.principal import owner_principal, request_scope
 
 ASK = next(command for command in commands.PRODUCT_COMMANDS if command.name == "ask_memory")
+FIND = next(command for command in commands.COMMANDS if command.name == "find")
 QUERY = "metabolism"
 #: The budget of each measured call. Each injected wait alone outlasts it and the delivery reserve.
 BUDGET_SECONDS = 2.0
 SLOW_SECONDS = 12.0
 
 
-def _ask(vault: Path, seconds: float | None, **arguments) -> tuple[object, request_budget.RequestBudget | None, float]:
-    """ask_memory through the dispatcher, as the service runs it, on a `seconds` budget or none."""
+def _ask(
+    vault: Path, seconds: float | None, *, command: commands.Command = ASK, **arguments
+) -> tuple[object, request_budget.RequestBudget | None, float]:
+    """ask_memory, or `command`, through the dispatcher, as the service runs it, on a `seconds` budget or none."""
     budget = None if seconds is None else request_budget.RequestBudget(seconds=seconds)
     token = request_budget.set_current(budget)
     started = time.monotonic()
     try:
-        result = writer_lease.invoke_command(ASK, vault, **{"query": QUERY, **arguments})
+        result = writer_lease.invoke_command(command, vault, **{"query": QUERY, **arguments})
     finally:
         request_budget.reset_current(token)
     return result, budget, time.monotonic() - started
@@ -204,6 +208,36 @@ def test_slow_dataset_reads_stop_card_by_card_at_the_deadline(
     assert 0 < len(reads) < 8
 
 
+def test_a_search_past_its_deadline_leaves_out_the_unit_vector_lane(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The unit vector lane loads its whole matrix on the request thread when the matrix is cold. A search
+    already past its deadline started that load. It now leaves the lane out, as it leaves out the page
+    vector lane, and its budget names the lane."""
+    find_module.find(managed_vault, query=QUERY, result_level="unit", limit=5)
+    find_module.clear_cache()
+    index = embeddings.get_embedding_index(managed_vault)
+    index.unload_cache()
+    full_load = index._load_unit_rows
+
+    def cold_load(*args):  # noqa: ANN002, ANN202
+        time.sleep(SLOW_SECONDS)
+        return full_load(*args)
+
+    monkeypatch.setattr(index, "_load_unit_rows", cold_load)
+    budget = request_budget.RequestBudget(seconds=0.0)
+    token = request_budget.set_current(budget)
+    started = time.monotonic()
+    try:
+        # Called as an in-process search calls it, so none of its own reads stops at the deadline.
+        hits = find_module.find(managed_vault, query=QUERY, result_level="unit", limit=5)
+    finally:
+        request_budget.reset_current(token)
+
+    _ends_within(budget, time.monotonic() - started)
+    assert "vector" in budget.skipped and hits
+
+
 def test_a_slow_census_walk_stops_at_the_deadline_and_withholds_what_it_could_not_check(
     managed_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -230,36 +264,31 @@ def test_a_slow_census_walk_stops_at_the_deadline_and_withholds_what_it_could_no
     assert refusal.code == "RETRIEVAL_INDEX_WARMING" and refusal.message == egress.WITHHELD_REFERENCE
 
 
-def test_a_cold_unit_matrix_loads_in_the_background_and_the_reply_says_it_is_warming(
-    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("command", [ASK, FIND], ids=lambda command: command.name)  # Each shapes its own reply.
+def test_a_reference_check_cut_at_the_deadline_is_named_in_the_reply(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch, command: commands.Command
 ) -> None:
-    """A managed service's request loaded the whole semantic-unit matrix on its own thread, which a cold
-    disk stretched past the deadline. The corpus matrix already loaded in the background; the unit matrix
-    now does too, and the reply says recall is warming until the load lands."""
-    _ask(managed_vault, None, result_level="mixed")
-    index = embeddings.get_embedding_index(managed_vault)
-    index.unload_cache()
-    index.all_vectors()  # Only the unit matrix is cold, as after an idle reap of it.
-    full_load = index._load_unit_rows
-    holding = threading.Event()
-    holding.set()
+    """The reference gate runs after the search has built its reply. When the deadline cut the gate's
+    census walk, the gate withheld the text it could not check and the reply gave no reason, so the
+    owner read the gaps as policy. The reply's budget now names the gate, and ask_memory says in words
+    that part of the search was skipped for time."""
+    write_scope(managed_vault)
+    write_rule(managed_vault, ceiling=0)
+    with request_scope(owner_principal()):
+        _ask(managed_vault, None, command=command)
+        artifact_census.clear()
+        listing = artifact_census._list_directory
 
-    def cold_load(*args):  # noqa: ANN002, ANN202
-        deadline = time.monotonic() + SLOW_SECONDS
-        while holding.is_set() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        return full_load(*args)
+        def cold_listing(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            time.sleep(SLOW_SECONDS / 40)
+            return listing(*args, **kwargs)
 
-    monkeypatch.setattr(index, "_load_unit_rows", cold_load)
-    try:
-        result, budget, elapsed = _ask(managed_vault, BUDGET_SECONDS, result_level="mixed")
-        _ends_within(budget, elapsed)
-        assert result["notice"]
-    finally:
-        holding.clear()
-    loader = index._unit_load
-    assert loader is not None, "no background load started"
-    loader.join(30)
+        monkeypatch.setattr(artifact_census, "_list_directory", cold_listing)
+        # The timings are text the gate must check, and the owner's hits pass without the census.
+        reply, budget, elapsed = _ask(managed_vault, BUDGET_SECONDS, command=command, include_timings=True)
 
-    after, _budget, _elapsed = _ask(managed_vault, BUDGET_SECONDS * 5, result_level="mixed")
-    assert index._unit_cache is not None and not after.get("notice")
+    _ends_within(budget, elapsed)
+    assert reply["hits"] and egress.WITHHELD_REFERENCE in json.dumps(reply["timings"])
+    assert reply["budget"]["truncated"] == [egress.ARTIFACT_GATE_STAGE]
+    if command is ASK:
+        assert "time limit" in reply["notice"]

@@ -441,6 +441,16 @@ def _find_cache_size() -> int:
         return _DEFAULT_FIND_CACHE_SIZE
 
 
+def _budget_yielded() -> bool:
+    """Whether the call's budget skipped or cut any stage, so its hits are this call's alone.
+
+    Such a result is never stored in the hot cache: a later call with the time to run every
+    stage would be handed the shorter answer, and nothing in it would say so.
+    """
+    budget = request_budget.current()
+    return budget is not None and budget.yielded()
+
+
 def _trim_find_cache(size: int) -> None:
     """Trim the hot cache and its delta-validation metadata together.
 
@@ -2436,7 +2446,10 @@ def find(
                 catalog_view=catalog_view,
             )
             _note_projection_lag()
-            if unit_cache_key is not None and not degraded and not failed and _publishable():
+            if (
+                unit_cache_key is not None and not degraded and not failed
+                and not _budget_yielded() and _publishable()
+            ):
                 with _FIND_CACHE_LOCK:
                     _FIND_CACHE[unit_cache_key] = (copy.deepcopy(verified), _dependency(), tuple(partial_coverage))
                     _FIND_CACHE_CHECKPOINTS.pop(unit_cache_key, None)
@@ -3189,10 +3202,8 @@ def find(
         # would keep serving the degraded ranking after the warm completes. A
         # post-warm lane FAILURE (`failed`) is skipped for the same reason: the
         # failure may be transient, so don't pin a BM25-only result in the cache.
-        # A budget-skipped rerank is specific to this request. Do not reuse its
-        # unreranked hits for a later call that can afford the requested stage.
-        active_budget = request_budget.current()
-        budget_skipped_rerank = active_budget is not None and "rerank" in active_budget.skipped
+        # A result whose budget skipped or cut a stage (`_budget_yielded`) is this request's
+        # alone, and is left out for the same reason.
         # A key computed while another reader's proof ran says "unproven", but the
         # proof may have landed before candidate collection and let the graph lane
         # run: never pin such a result under a key that claims the lane was absent.
@@ -3203,7 +3214,7 @@ def find(
             cache_key is not None
             and not degraded
             and not failed
-            and not budget_skipped_rerank
+            and not _budget_yielded()
             and not unproven_graph_key
             and _publishable()
         ):
@@ -4013,6 +4024,10 @@ def _vector_unit_candidates(
         if degraded_out is not None:
             degraded_out.append("embeddings")
         return [], {"status": "warming", "reason": "model_warming", "model": model_name}, "kb"
+    if request_budget.skipped_at_deadline("vector"):
+        # As the page vector lane (`find_candidates.collect_candidates`): with time left the lane runs whole,
+        # its matrix load included, and only a call already past its deadline leaves it out.
+        return [], {"status": "unavailable", "reason": "request_budget", "model": model_name}, "kb"
     from . import recall_migration
 
     if degraded_out is not None and (
@@ -4053,8 +4068,6 @@ def _vector_unit_candidates(
             validate=False,
             incomplete_out=incomplete,
             encoded_for=encoded_for,
-            # A long-running service never loads the whole unit matrix on a request thread.
-            defer_cold_load=readiness.runtime_managed(),
         )
         if incomplete and not hits:
             # Unproved coverage is never a proved miss. The status, reason and

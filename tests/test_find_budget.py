@@ -14,6 +14,7 @@ import pytest
 
 from exomem import commands, request_budget
 from exomem import context_pack as context_pack_module
+from exomem import find as find_module
 from exomem.governance.principal import library_scope
 
 
@@ -151,6 +152,27 @@ def test_skipped_rerank_does_not_cache_an_incomplete_result(
     cached = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
     assert calls == [QUERY]
     assert _paths(cached) == _paths(completed)
+
+
+@library_scope()
+@pytest.mark.parametrize("result_level", ["page", "unit"])  # Each level stores its results at its own site.
+def test_a_search_cut_at_the_deadline_does_not_cache_its_shorter_result(
+    vault: Path, bind_budget, result_level: str
+) -> None:
+    """A search past its deadline leaves out what it has no time for and still answers. The hot cache
+    kept that answer, so the next caller, with time for every stage, was served it with nothing said."""
+    search = {"query": QUERY, "limit": 10, "result_level": result_level, "include_timings": True}
+    uncut = commands.op_find(vault, **search)
+    find_module.clear_cache()
+
+    budget = bind_budget(0.0)  # At its deadline before the search starts.
+    cut = commands.op_find(vault, **search)
+    assert budget.yielded() and cut["budget"]
+
+    bind_budget(3600.0)
+    full = commands.op_find(vault, **search)
+    assert full["timings"]["cache"] == {"enabled": True, "hit": False}
+    assert "budget" not in full and full["hits"] == uncut["hits"]
 
 
 def test_a_warm_reranker_runs_inside_the_same_budget(
