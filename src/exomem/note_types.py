@@ -119,6 +119,10 @@ class NoteType:
     profile: bool = False
     #: The registered type this type was promoted under; "" for a root type.
     parent: str = ""
+    #: The registry entry's status: `active`, or `deprecated` once the owner retires the type.
+    status: str = "active"
+    #: The type that replaces a deprecated one; "" when the deprecation named none.
+    replaced_by: str = ""
     #: The statuses the typed writer accepts; the first is the write default. `_note_type` fills
     #: in the pack's `default_statuses` when the entry names none.
     statuses: tuple[str, ...] = ()
@@ -173,6 +177,8 @@ def _note_type(entry: registry.Entry) -> NoteType:
         index_row=str(attributes.get("index_row") or entry.key),
         profile=bool(attributes.get("profile", False)),
         parent=entry.parent or "",
+        status=entry.status,
+        replaced_by=entry.replaced_by or "",
         statuses=_strings(attributes, "statuses", default_statuses()),
         project_field=attributes.get("project_field"),
         fields=_strings(attributes, "fields"),
@@ -202,6 +208,11 @@ def ranks_as_compiled(note_type: NoteType) -> bool:
 def compiled(note_type: NoteType) -> bool:
     """Set B: destination-bound conclusions that carry the semantic-unit obligation."""
     return note_type.role == "compiled"
+
+
+def writable(note_type: NoteType) -> bool:
+    """A type a new typed page may use: a compiled type the owner has not deprecated."""
+    return compiled(note_type) and note_type.status != "deprecated"
 
 
 def entity_role(note_type: NoteType) -> bool:
@@ -583,8 +594,9 @@ SPEC = registry.RegistrySpec(
         {"label", "description", "status", "replaced_by", "attributes", "guidance", "parent"}
     ),
     # The note-type registry schema fixes these attribute names. A vault type takes `partition`
-    # and `stem` from its parent only, because the fields they file by come from the pack.
-    attributes=frozenset({"role", "folder", "time_bounded", "sources", "index_row"}),
+    # and `stem` from its parent only, because the fields they file by come from the pack, and
+    # counts in the notes-index row its own key names, so it never shares a shipped row.
+    attributes=frozenset({"role", "folder", "time_bounded", "sources"}),
     # Pages and derived rows already rely on a type's lineage, role, folder and period.
     immutable=frozenset(
         # The note-type registry schema fixes these attribute names.
@@ -832,12 +844,39 @@ class Basis:
         )
 
 
+def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> str | None:
+    """Why the typed writer refuses `value` for a new page, naming what to write instead.
+
+    None when the type is writable. A deprecated type refuses a new page only; a page that already
+    has the type keeps reading, ranking and updating as before.
+    """
+    if definition is not None and writable(definition):
+        return None
+    valid = list(basis.keys(writable))
+    if definition is None or not compiled(definition):
+        return f"note_type {value!r} is not supported. Valid: {valid}."
+    # The replacement first, else the parent; a replacement may itself be deprecated, and the
+    # registry makes every replacement chain end in an active type.
+    current, seen = definition, set()
+    while current.status == "deprecated" and current.key not in seen:
+        seen.add(current.key)
+        successor = basis.resolve(current.replaced_by or current.parent).note_type
+        if successor is None:
+            break
+        current = successor
+    if current is definition or not writable(current):
+        return f"note_type {value!r} is deprecated. Write new pages as one of {valid}."
+    named = "its replacement" if definition.replaced_by else "its parent type"
+    return f"note_type {value!r} is deprecated. Write new pages as {current.key!r}, {named}."
+
+
 def entity_hub(value: object) -> bool:
     """Whether a page's `type` value makes a page in `Entities/` an entity hub.
 
-    The shipped pack decides. No writer files a vault type's page in `Entities/`, because a type
-    promoted under `entity` owns no folder, and every hub reader must agree with the recurrence
-    index, which reads fact rows that carry no vault root.
+    The shipped pack decides, because every hub reader must agree with the recurrence index, which
+    reads fact rows that carry no vault root. `manage_memory_file create` can still file a page of
+    a type promoted under `entity` in `Entities/`. Such a page is no hub: hub lists, entity-type
+    counts and the recurrence index leave it out.
     """
     return Basis(None).selects(value, entity_role)
 

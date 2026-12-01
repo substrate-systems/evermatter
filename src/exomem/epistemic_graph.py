@@ -10345,10 +10345,12 @@ class EpistemicGraphIndex:
         )
         if page is None:
             return False
+        type_basis = type_basis or producer_type_basis(self.vault_root)
         state = semantic_index.current_parent_index_state(
             self.vault_root,
             path,
             source=raw,
+            owner_type_basis=type_basis,
         )
         rows = page_graph_rows(
             self.vault_root,
@@ -10357,7 +10359,7 @@ class EpistemicGraphIndex:
             page=page,
             state=state,
             resolver=resolver,
-            type_basis=type_basis or producer_type_basis(self.vault_root),
+            type_basis=type_basis,
             target_exists=_target_exists_on_disk(self.vault_root),
             landing=_landing_on_disk(self.vault_root),
         )
@@ -14994,7 +14996,7 @@ def _file_node(
     metadata: dict[str, Any] = {
         "page_type": page.page_type,
         "status": frontmatter.get("status") if isinstance(frontmatter.get("status"), str) else None,
-        "scope": page.scope,
+        "scope": page.scope_under(type_basis),
         "origin": "file",
         # One versioned structural summary; readers interpret it per operation.
         STRUCTURAL_METADATA: {
