@@ -612,6 +612,7 @@ def snapshot_from_census(
         stable = candidate.normalized_id is not None and counts[candidate.normalized_id] == 1
         pages.append(
             ActivationPage(
+                # Keeps its bytes: this kind label is stored in the manifest, and it names no frontmatter key.
                 identity_kind="exomem_id" if stable else "path_source_hash",
                 identity=(candidate.normalized_id if stable else candidate.rel_path),
                 path_at_activation=candidate.rel_path,

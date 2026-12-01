@@ -1727,6 +1727,7 @@ def _parse_page_state(
             continue
         seen_link_targets.add(key)
         body_links.append((target, line))
+    # Keeps its bytes: this kind label is stored in derived state, and it names no frontmatter key.
     identity_kind = "exomem_id" if normalized_id is not None else "path"
     identity = normalized_id or rel_path
     resolved_review_fingerprint = review_fingerprint
