@@ -1136,13 +1136,24 @@ def tcpdump_counts(pcap: Path) -> list[str]:
     return [line.strip() for line in lines if "packets" in line]
 
 
-def captured(link: Link, pcap: Path, filters: dict[str, str]) -> dict[str, list[str]]:
-    """The packets in `pcap` that each BPF filter matches, as tcpdump prints them."""
+def read_capture(link: Link, pcap: Path, *arguments: str) -> str:
+    mount = f"type=bind,source={pcap.parent},target=/captures,readonly"
+    return run(["docker", "run", "--rm", *link.labels, "--mount", mount, link.tools_image,
+                "tcpdump", "-nn", "-r", f"/captures/{pcap.name}", *arguments]).stdout
 
-    return {category: run(["docker", "run", "--rm", *link.labels,
-                           "--mount", f"type=bind,source={pcap.parent},target=/captures,readonly", link.tools_image,
-                           "tcpdump", "-nn", "-r", f"/captures/{pcap.name}", expression]).stdout.splitlines()
+
+def packet_counts(link: Link, pcap: Path, filters: dict[str, str]) -> dict[str, int]:
+    """How many packets in `pcap` each BPF filter matches, by tcpdump's own
+    count: tcpdump prints a VXLAN packet and the frame inside it on two lines."""
+
+    return {category: int(read_capture(link, pcap, "--count", expression).split()[0])
             for category, expression in filters.items()}
+
+
+def first_packets(link: Link, pcap: Path, expression: str) -> list[str]:
+    """The first five packets `expression` matches, as tcpdump prints them."""
+
+    return read_capture(link, pcap, "-c", "5", expression).splitlines()
 
 
 def link_filters(link: Link) -> dict[str, str]:
@@ -1199,14 +1210,15 @@ def cross_node_http(link: Link, record: StepRecord, backend: str) -> list[str]:
         body = in_pod(link, client, "curl", "-sS", "--max-time", "10", url)
         timed = in_pod(link, client, "sh", "-c", f"for i in $(seq {TIMED_REQUESTS}); do curl -sS --max-time 10 "
                                                  f'-o /dev/null -w "%{{http_code}} %{{time_total}}\\n" {url}; done')
-    matched = captured(link, pcap, link_filters(link))
-    packets = {category: len(lines) for category, lines in matched.items()}
+    filters = link_filters(link)
+    packets = packet_counts(link, pcap, filters)
     marker_seen = marker.encode() in pcap.read_bytes()
     answers = [line.split() for line in timed.stdout.splitlines() if line.strip()]
     seconds = [float(answer[1]) for answer in answers if answer[0] == "200"]
+    other_first = first_packets(link, pcap, filters["other"]) if packets["other"] else []
     record.evidence.update({
         "capture": {"interface": f"{AGENT_NAME} eth0", "filter": between_nodes, "packets_by_port": packets,
-                    "http_marker_in_clear": marker_seen, "other_packets_first": matched["other"][:5],
+                    "http_marker_in_clear": marker_seen, "other_packets_first": other_first,
                     "tcpdump": tcpdump_counts(pcap)},
         "http_body_is_the_marker": body.stdout == marker,
         "timed_requests_answered_200": f"{len(seconds)} of {TIMED_REQUESTS}",
@@ -1352,15 +1364,16 @@ async def check_wireguard_underlay(link: Link, record: StepRecord) -> None:
         pod_mtu = link.flannel(WIREGUARD)["pod_mtu"]
         with capture(link, link.agent, interface, "underlay", "ip") as pcap:
             at_pod_mtu, one_byte_larger = pod_df_pings(link, pod_mtu), pod_df_pings(link, pod_mtu + 1)
-        inside = captured(link, pcap, {"flannel WireGuard": f"udp port {flannel['port']}",
-                                       "fragments": "ip[6:2] & 0x3fff != 0"})
-        packets = {category: len(lines) for category, lines in inside.items()}
+        inside = {"flannel WireGuard": f"udp port {flannel['port']}", "fragments": "ip[6:2] & 0x3fff != 0"}
+        packets = packet_counts(link, pcap, inside)
+        fragments_first = first_packets(link, pcap, inside["fragments"]) if packets["fragments"] else []
         record.evidence.update({
             "underlay_mtu": underlay_mtu, "route_to_the_other_node_by_node": routes,
             "wireguard_listen_port_by_node": ports,
             "df_ping_passed_by_packet_bytes": {str(pod_mtu): at_pod_mtu, str(pod_mtu + 1): one_byte_larger},
             "capture": {"interface": f"{AGENT_NAME} {interface}", "packets": packets,
-                        "fragments_first": inside["fragments"][:5], "tcpdump": tcpdump_counts(pcap)},
+                        "fragments_first": fragments_first,
+                        "tcpdump": tcpdump_counts(pcap)},
         })
     finally:
         underlay_down(link)
