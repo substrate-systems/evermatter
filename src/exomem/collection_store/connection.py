@@ -98,6 +98,16 @@ def busy(message: str):
                    details={"status": "retryable", "committed": False})
 
 
+def basis_moved(message: str):
+    """Another write or a native edit moved what this call prepared: retryable, nothing committed.
+
+    A changed request or a replaced store stays COLLECTION_STORE_INPUT_CHANGED, which no retry fixes.
+    """
+    from ..cli_ops import OpError
+
+    return OpError("COLLECTION_STORE_BASIS_MOVED", message, details={"status": "retryable", "committed": False})
+
+
 def refuse_locked_release(error: BaseException) -> None:
     """Give SQLite busy and locked results one retryable release refusal."""
     primary = getattr(error, "sqlite_errorcode", 0) & 0xff

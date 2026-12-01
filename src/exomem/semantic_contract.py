@@ -279,6 +279,9 @@ class SemanticPageState:
     # (admits append-only Sources) and deliberately tracked separately, because
     # `eligible_governed_paths` gates the empty-corpus bootstrap disposition.
     connectable_target: bool = False
+    # A live collection manifest: a target only for a relation whose object endpoints name collections.
+    # Kept apart from `connectable_target`, so a prose link to a collection still connects nothing.
+    collection_target: bool = False
     # Compiled eligibility under the owner's note types, without the lifecycle
     # class: the source of the activation census.
     structurally_compiled: bool = False
@@ -1607,7 +1610,10 @@ def enrich_page_state(
     connectable = state.structurally_placed_connectable and type_basis.selects(
         page_type, note_types.connectable
     )
-    needed = governed or compiled or connectable
+    manifest = state.structurally_placed and type_basis.selects(
+        page_type, note_types.collection_manifest
+    )
+    needed = governed or compiled or connectable or manifest
     classification = (
         status_basis.classify(state.frontmatter.get("status"), path=state.path, frontmatter=state.frontmatter)
         if needed
@@ -1629,6 +1635,7 @@ def enrich_page_state(
         eligible_governed=governed and live,
         eligible_compiled=compiled and live,
         connectable_target=connectable and live,
+        collection_target=manifest and live,
         status_class=classification.lifecycle_class,
         status_unregistered=classification.unregistered,
         status_dependency=status_basis.dependency,
@@ -6017,6 +6024,7 @@ def _structural_relation_reasons(
     registry: relation_registry.RelationRegistry,
     corpus: SemanticCorpusContext,
     target_paths: frozenset[str],
+    manifest_targets: bool = False,
 ) -> tuple[list[str], Any]:
     """Checks both qualification lanes agree on, so they cannot drift apart.
 
@@ -6025,7 +6033,8 @@ def _structural_relation_reasons(
     target, not point at itself, and carry an active in-scope registry entry.
     Only family and origin policy differ between the lanes, and each applies its
     own on top of this. Both endpoints' eligibility depends on their lifecycle
-    class, so an endpoint without one refuses the qualification.
+    class, so an endpoint without one refuses the qualification. `manifest_targets` lets a live
+    collection manifest be the target of a relation whose object endpoints name collections.
     """
     require_page_status(corpus.pages.get(fact.logical_source_path))
     if fact.target_status == "resolved":
@@ -6059,7 +6068,11 @@ def _structural_relation_reasons(
     if fact.target_status == "resolved":
         if fact.logical_source_path not in corpus.eligible_governed_paths:
             reasons.append("ineligible_target")
-        if fact.logical_target_path not in target_paths and not mutual_supersession:
+        if (
+            fact.logical_target_path not in target_paths
+            and not mutual_supersession
+            and not (manifest_targets and _admits_manifest(registry, definition, target_page))
+        ):
             reasons.append("ineligible_target")
         source_endpoint = fact.logical_source_ref or fact.logical_source_path
         target_endpoint = fact.logical_target_ref or fact.logical_target_path
@@ -6088,6 +6101,23 @@ def _structural_relation_reasons(
     return reasons, definition
 
 
+def _admits_manifest(
+    registry: relation_registry.RelationRegistry,
+    definition: relation_registry.RelationDefinition | None,
+    target: SemanticPageState | None,
+) -> bool:
+    """Whether the relation's object endpoints, its own or its parent's, name collections and `target` is a live manifest.
+
+    This reads the declared endpoints and the page's note-type role; it compares no relation key.
+    """
+    if definition is None or target is None or not target.collection_target:
+        return False
+    endpoints = registry.endpoints_of(definition.key)
+    return endpoints is not None and relation_endpoints.names_role(
+        endpoints.object, note_types.PACK_ONLY_ROLE
+    )
+
+
 def qualify_relation(
     fact: RelationFact,
     *,
@@ -6097,10 +6127,15 @@ def qualify_relation(
     """Whether ``fact`` is a deliberate typed epistemic edge.
 
     Registry-marked generic associations and associative relations do not qualify.
-    Frontmatter only counts for a relation that replaces; targets must be eligible governed pages.
+    Frontmatter only counts for a relation that replaces; targets must be eligible governed pages,
+    or live collection manifests for a relation whose endpoints name collections.
     """
     reasons, definition = _structural_relation_reasons(
-        fact, registry=registry, corpus=corpus, target_paths=corpus.eligible_governed_paths
+        fact,
+        registry=registry,
+        corpus=corpus,
+        target_paths=corpus.eligible_governed_paths,
+        manifest_targets=True,
     )
     if definition is not None and registry.has(definition.key, "associative"):
         reasons.append("excluded_family")

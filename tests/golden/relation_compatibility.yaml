@@ -52,6 +52,7 @@ relations:
   precedes: {direction: directed, inverse: follows, origins: [semantic_relation]}
   produces: {direction: directed, inverse: made_by, origins: [semantic_relation]}
   raises_question: {direction: directed, origins: [semantic_relation]}
+  recorded_in: {direction: directed, origins: [semantic_relation]}
   refines: {direction: directed, origins: [semantic_relation]}
   relates_to: {direction: symmetric, generic: true, origins: [semantic_relation]}
   reports_to: {direction: directed, inverse: manages, origins: [semantic_relation]}
