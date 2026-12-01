@@ -528,6 +528,8 @@
     "too-long change/heal-skipped-release-publishing/release-publication :: Each release artifact is published once from the release tag",
     "too-long change/heal-skipped-release-publishing/release-publication :: Recovery preserves original publication evidence",
     "too-long change/hosted-human-capture-and-onboarding/command-surface :: Human Capture Is Served By The Capture Lane",
+    "too-long change/join-page-visibility-in-the-store/epistemic-graph :: Derived Epistemic Graph Sidecar",
+    "too-long change/join-page-visibility-in-the-store/governance-kernel :: Query-time scope membership",
     "too-long change/keep-derivation-out-of-media-holds/hosted-mutation-safety :: Media Work Uses Bounded Per-Artifact Commit Guards",
     "too-long change/keep-recall-available-during-pending-recovery/recall-read-path :: Optional reference projection preserves admitted material",
     "too-long change/keep-recall-available-during-pending-recovery/recall-read-path :: Published catalogue admission survives strict readiness demotion",

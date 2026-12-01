@@ -133,6 +133,10 @@ REMOTE_MAINTENANCE_REMEDIATION = (
 # set_take/set_frontmatter_field sub-modes) and `observe_memory` ->
 # `commit_existing`. `EXOMEM_WIDE_MUTATION_BOUNDARY` restores today's
 # wide-boundary behavior for every command in this set.
+#: The HTTP upload doors' commit operations, named once for the dispatcher and the doors.
+UPLOAD_PRESERVE = "upload_preserve"
+UPLOAD_CAPTURE = "upload_capture"
+UPLOAD_MANIFEST = "upload_manifest"
 _NARROW_BOUNDARY_COMMANDS = frozenset(
     {
         "remember",
@@ -142,6 +146,11 @@ _NARROW_BOUNDARY_COMMANDS = frozenset(
         "record_memory",
         "plan_memory",
         "preserve_artifacts",
+        # The HTTP upload doors' commits (`server_transfer._commit_on_writer`): each leaf takes the
+        # absorbing guard itself, so only its acquire waits and the commit body runs once.
+        UPLOAD_PRESERVE,
+        UPLOAD_CAPTURE,
+        UPLOAD_MANIFEST,
     }
 )
 _EXPLICIT_RETRY_TTL_SECONDS = 24 * 60 * 60.0
