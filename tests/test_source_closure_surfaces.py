@@ -61,7 +61,13 @@ def _mcp_error(vault: Path) -> dict:
     # The compact MCP refusal is the agent's own shape; `full` keeps the shared public block.
     assert result["diagnostics"]["success"] is False
     assert result["diagnostics"]["mutated"] is False
-    return result["diagnostics"]["error"]
+    error = dict(result["diagnostics"]["error"])
+    # The MCP door keeps a refused save's input and says so beside the public block; REST and the CLI
+    # carry the block alone, so the shared envelope is what is left once the kept fields are set aside.
+    assert error.pop("fate").startswith("Your input is kept as exomem://queued-write/")
+    assert error.pop("kept")["redeem"]
+    assert error.pop("kept_diagnostics")["kept_state"] == "kept"
+    return error
 
 
 def _rest_client(

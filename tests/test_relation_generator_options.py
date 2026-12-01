@@ -132,7 +132,9 @@ def test_accepting_without_naming_a_relation_is_refused_and_writes_nothing(
         *(o["key"] for o in item["options"][:4]),
         item["plain_link"],
     ]
-    assert refused["error"]["message"].endswith("Nothing was saved.")
+    # The refused accept is kept for a later redeem, so the reply says where the input is, not that nothing was kept.
+    assert refused["error"]["message"].startswith("Not saved:")
+    assert "Your input is kept as exomem://queued-write/" in refused["error"]["message"]
     assert (vault / person).read_bytes() == before
 
 
