@@ -15,7 +15,7 @@ The gateway, `cellctl`, the key custodian and the edge are all pinned to the ser
 Only the last is encrypted.
 
 Facts this design rests on, from primary sources for the pinned K3s v1.35:
-- Flannel options are set on servers only, and must be identical on every server. Every node, agents included, needs the WireGuard kernel module (K3s networking options).
+- `flannel-backend` is a server option and must be identical on every server. `flannel-conf` is an agent option, which each node reads from its own file (K3s `pkg/cli/cmds/agent.go`). Every node, agents included, needs the WireGuard kernel module (K3s networking options).
 - When `flannel-conf` names a file, K3s uses it as is and ignores `flannel-backend` (`ConfOverride` in K3s `pkg/agent/flannel/setup.go`). The role already renders that file whenever `k3s_flannel_mtu` is set.
 - Flannel's WireGuard backend has `Type: wireguard`. It listens on UDP 51820 by default (`ListenPort`), creates the interface `flannel-wg`, and subtracts a fixed 80-byte overhead from the MTU (flannel `pkg/backend/wireguard`). K3s's own generated configuration sets `PersistentKeepaliveInterval: 25`.
 - K3s documents no procedure to switch a running cluster from VXLAN to WireGuard. An earlier K3s migration (legacy WireGuard to `wireguard-native`) updated every server and rebooted all nodes, servers first, with a short outage.
@@ -40,7 +40,9 @@ The role gains `k3s_flannel_backend`, with `vxlan` as the default and `wireguard
 - `Backend.Type: wireguard`;
 - `ListenPort` from `k3s_flannel_wireguard_port` (D3);
 - `PersistentKeepaliveInterval: 25`;
-- `MTU` from the smallest link in use.
+- `MTU` from `k3s_flannel_mtu`, the role's one MTU input, which it already bounds by the smallest link in use.
+
+With `wireguard-native`, the role requires `k3s_flannel_mtu` and renders the file on every node, servers and agents. It also sets `flannel-backend: wireguard-native` on servers, so an agent without the file still runs WireGuard and not VXLAN. An assert refuses any backend value other than `vxlan` and `wireguard-native`.
 
 One backend applies to the whole cluster, because flannel runs one backend per cluster. Mixed backends are not a supported state and are never planned.
 
@@ -48,7 +50,7 @@ A preflight task refuses to configure K3s on a node where the WireGuard module c
 
 ### D2. No TLS from the gateway to a cell
 
-The hop is HTTPS-shaped in the request ("why not HTTPS?"), so the choice is recorded here.
+A reader may expect HTTPS on this hop, so the choice is recorded here.
 
 - **Across nodes**, D1 encrypts and authenticates every packet between the two nodes' WireGuard keys.
 - **On one node**, the packet goes from one pod's network namespace to another through the node's kernel bridge. It never reaches a wire. Only node root could capture it, and node root can read the cell's mounted volume and memory directly.
@@ -75,9 +77,11 @@ The default stays `vxlan`. A routine platform run therefore never restarts a pro
 4. Restart the workloads on the pod network, as in the MTU runbook's step 7.
 5. Check the outcome checks in the runbook.
 
+The signing cap of `make-cloud-cells-operator-resistant` (task 4.8) also restarts the server. When both are ready, it runs in the same window, so production pays for one restart.
+
 When the cluster has one server and no agent, only that server restarts and no pod traffic crosses a wire during the switch. That is the cheapest time to switch, so it happens before the first agent joins. A later agent joins with the backend already in force.
 
-**Rollback.** Revert the commit and restart in the same order. Delete `flannel-wg` and restart the pod-network workloads. The rehearsal (D5) runs the rollback as well as the switch.
+**Rollback.** Revert the commit that set the backend, and keep `k3s_flannel_mtu` set: the role then renders the same file with `Type: vxlan`, which its validation accepts. Restart in the same order, delete `flannel-wg` and restart the pod-network workloads. A role test runs this revert, and the rehearsal (D5) runs the rollback as well as the switch.
 
 ### D5. Rehearsal
 
@@ -87,20 +91,21 @@ The disposable K3s link job (`.github/workflows/cloud-k3s-link.yml`, `infra/clou
 3. Send don't-fragment probes at the pod MTU over a WireGuard underlay between the two nodes, to reproduce a `wgexomem` host. A probe one byte larger must fail.
 4. Roll back to VXLAN and repeat step 1.
 
-The job's nodes share one kernel. If that kernel cannot reproduce the underlay faithfully, the MTU probe moves to a disposable two-host run, which needs the operator's approval for its spend.
+The job's nodes share one kernel, and the job restarts K3s by restarting its container, which recreates the network namespace. As built, it therefore cannot exercise deleting `flannel.1` or `flannel-wg`, or pods that keep an old MTU. The rehearsal either restarts K3s in place, keeping the namespace, or moves those steps to a disposable two-host run. The MTU probe moves there too if the shared kernel cannot reproduce the underlay faithfully. A two-host run needs the operator's approval for its spend.
 
 ## Risks / Trade-offs
 
 - **A short outage in the window.** Pod networking restarts. Mitigation: switch while the cluster has one server, rehearse the steps, and announce the window through the fleet's maintenance procedure.
 - **CPU cost.** WireGuard encrypts in the kernel, and at cell traffic rates the cost is small. The rehearsal records the before and after request latency between nodes.
-- **No documented switch procedure upstream.** Mitigation: the rehearsal runs the exact production steps, including rollback, on the pinned K3s version.
+- **Authentication covers the link, not another node's root.** Flannel reads each node's WireGuard key and endpoint from Node annotations. The K3s controller credential, present on every node, can patch any Node's status. Root on one node can therefore redirect another node's pod traffic to itself. VXLAN has the same exposure. The security model states that the claim protects pod traffic on the link, not against root on a cluster node.
+- **No documented switch procedure upstream.** Mitigation: on the pinned K3s version, the rehearsal runs the production steps, including rollback, with the network namespace kept across restarts (D5).
 
 ## Migration Plan
 
 1. Merge the role, rehearsal and runbook with the default `vxlan`. No production effect.
 2. In an operator window, merge and run the commit that sets `wireguard-native`. Verify in the window.
-3. When the first agent joins, capture a cross-node request live and record it.
-4. Update `docs/cloud-security-model.md`. The privacy copy may then state that pod traffic between servers is encrypted, and that traffic within one server never leaves it.
+3. Update `docs/cloud-security-model.md` from the live configuration checks and the rehearsal's capture. The privacy copy may then state that pod traffic between servers is encrypted, and that traffic within one server never leaves it.
+4. When the first agent joins, capture a cross-node request live and record it.
 
 ## Open Questions
 

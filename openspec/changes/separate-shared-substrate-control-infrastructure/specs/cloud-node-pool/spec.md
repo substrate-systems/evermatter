@@ -10,7 +10,7 @@ The agent firewall SHALL declare these inbound rules:
 With no declared administrator CIDR, the agent firewall SHALL admit only TCP 443; routine administration uses the company NetBird. It MUST NOT declare any other inbound rule. K3s cluster traffic SHALL use only the private network. On every K3s node, the host firewall SHALL admit the following only from the other K3s nodes' declared private addresses, on the private interface:
 
 - the K3s API, on the server;
-- the Flannel VXLAN port;
+- the flannel backend's port;
 - the kubelet port.
 
 It SHALL converge those rules to the current inventory on every run.
