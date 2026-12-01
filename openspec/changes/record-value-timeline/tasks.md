@@ -93,7 +93,7 @@
 ## 7. Proof and closure
 
 - [ ] 7.1 Run the Records benchmark on the change branch with the cases of 1.1 and the bounds of 1.2, 3 repeats each.
-  - Check: each timeline bound holds at 5,000 and 100,000 rows, and each existing bound holds, as a per-case difference against the baseline with its 95% interval. The run files are kept, and this task records the results, the index size and the build time. If a bound fails, stop and report to the operator before release. The at-limit case is recorded against the same bounds. If an existing bound misses there, the limit's value goes back to the operator after the run.
+  - Check: each timeline bound holds at 5,000 and 100,000 rows, and each existing bound holds, as a per-case difference against the baseline with its 95% interval. The run files are kept, and this task records the results, the index size and the build time. If a bound fails, stop and report to the operator before release. The at-limit case is recorded against the same bounds; if an existing bound misses there, the limit's value goes back to the operator before release.
 - [ ] 7.2 Add one step to the installed-artifact Records release journey: record a late move, correct it and read the field's timeline by natural key through a real MCP transport.
   - Check: the release gate passes with the new step.
 - [x] 7.3 Rehearse migration 22 on a byte copy of a production store.

@@ -211,6 +211,21 @@ def test_a_tag_scope_leaves_the_owner_their_file_mode_collection(tmp_path: Path)
     assert result.rows
 
 
+def test_an_undecodable_item_still_reaches_its_owner_as_an_error(tmp_path: Path) -> None:
+    """Defect: an item whose bytes do not decode was placed by bytes it does not have and silently left out,
+    so the owner got a partial collection instead of the item's own error."""
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+    item = sorted(path for path in fixture.rglob("*.md") if path.name != "_collection.md")[0]
+    item.write_bytes(item.read_bytes() + b"\xff\xfe\xfa")
+
+    with request_scope(owner_principal()), pytest.raises(collections.CollectionError) as raised:
+        record_governance.query_collection(tmp_path, manifest)
+
+    assert raised.value.code == "INVALID_RECORD_ITEM"
+
+
 def test_log_and_dataset_source_require_full_release_before_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

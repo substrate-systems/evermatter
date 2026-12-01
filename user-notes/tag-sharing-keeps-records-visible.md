@@ -1,4 +1,4 @@
 ---
-title: Tag-based sharing keeps your records
+title: Shared notes keep records in the right hands
 ---
-If you share notes by tag, you now get your own record collections back, and the people you share with no longer see links to notes that are hidden from them.
+When you share notes by rules, your own record collections stay visible to you, and people you share with no longer see record items or links that your rules hide from them.

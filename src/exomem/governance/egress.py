@@ -2518,7 +2518,7 @@ def file_scopes(vault_root: Path, rel_path: str, policy: Policy) -> tuple[frozen
     A Markdown page's tags, type, identity and container claim are in its bytes, so under a policy with
     scopes its bytes decide, exactly as a page read does. Other files, and a deleted page whose history
     only its path can place, keep the path placement. Raises `membership.MembershipUnresolved` when the
-    file cannot be placed.
+    file cannot be placed, including a page whose bytes cannot be read or decoded.
     """
     if (_is_markdown_path(rel_path) and not policy.empty and bool(policy.scopes)
             and _page_present(vault_root, rel_path)):
@@ -8484,6 +8484,10 @@ def _release_level_for_path_only_snapshot(
                 vault_root, rel_path, policy, resolve_bytes=resolve_bytes
             ).require_classified()
     except membership_module.MembershipUnresolved:
+        if place_by_bytes and who.audience_id == OWNER_AUDIENCE and unrestricted_content_access(vault_root, who):
+            # As `unit_seed_parent_filter` does: an owner with unrestricted content authority keeps a file
+            # nothing can place, so its reader reports the file's own error instead of a silent gap.
+            return DISCLOSURE_MAX
         if receipt_decision is not None:
             _outcome_for_decision(
                 vault_root,
@@ -8500,8 +8504,8 @@ def _release_level_for_path_only_snapshot(
     if resolve_bytes and who.verified_authorization_session is not None:
         try:
             content_hash = (
-                placed_digest if placed_digest is not None
-                else hashlib.sha256(_page_bytes(vault_root, rel_path)).hexdigest()
+                (placed_digest if placed_digest is not None
+                 else hashlib.sha256(_page_bytes(vault_root, rel_path)).hexdigest())
                 if content_fingerprint is _CURRENT_PATH_FINGERPRINT else content_fingerprint
             )
         except OSError:
