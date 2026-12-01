@@ -878,27 +878,53 @@ exomem_sync_uv_cli() {
     local tool
     tool="$(exomem_uv_tool_name || echo evermatter)"
     echo "Aligning lean uv-tool CLI to $tool==$service_version..."
-    # `--force` also replaces an operator-owned launcher (a regular file, where
-    # uv would put a symlink) in uv's bin directory. Keep those and put them back.
-    local bin_dir saved name
+    # uv installs the entry points into a private directory, and this links them into uv's public bin
+    # directory. An entry point uv wrote into the public directory would replace a launcher the operator
+    # keeps there, and every later reinstall or uninstall deletes each path uv's receipt names.
+    local bin_dir private_dir saved name entry status=0
     bin_dir="$(uv tool dir --bin 2>/dev/null || true)"
+    private_dir="$(exomem_uv_cli_bin_dir)"
+    mkdir -p "$private_dir"
+    # The first install into the private directory deletes the entry points that the old receipt names
+    # in the public one, an operator launcher among them. Keep those and put them back.
     saved="$(mktemp -d)"
     for name in evermatter exomem kb; do
         if [[ -n "$bin_dir" && -f "$bin_dir/$name" && ! -L "$bin_dir/$name" ]]; then
             cp -p "$bin_dir/$name" "$saved/$name"
         fi
     done
-    local status=0
-    uv tool install --force "$tool==$service_version" --compile-bytecode || status=$?
+    UV_TOOL_BIN_DIR="$private_dir" uv tool install --force "$tool==$service_version" --compile-bytecode || status=$?
     for name in evermatter exomem kb; do
         if [[ -f "$saved/$name" ]]; then
             rm -f "$bin_dir/$name"
             mv "$saved/$name" "$bin_dir/$name"
-            echo "Kept the operator launcher $bin_dir/$name"
         fi
     done
     rmdir "$saved" 2>/dev/null || true
+    # Link through the private entry, so a later reinstall into the private directory needs no relink.
+    if [[ -n "$bin_dir" ]]; then
+        mkdir -p "$bin_dir"
+        for entry in "$private_dir"/*; do
+            [[ -e "$entry" ]] || continue
+            name="${entry##*/}"
+            if [[ -e "$bin_dir/$name" && ! -L "$bin_dir/$name" ]]; then
+                echo "Kept the operator launcher $bin_dir/$name"
+                continue
+            fi
+            ln -sfn "$entry" "$bin_dir/$name"
+        done
+    fi
     return "$status"
+}
+
+# The private directory that the managed CLI sync gives uv for the CLI's entry points.
+exomem_uv_cli_bin_dir() {
+    printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/evermatter/cli-bin"
+}
+
+# The repair command that a CLI verification failure names: the same install the sync runs.
+exomem_uv_cli_repair_command() {
+    printf "UV_TOOL_BIN_DIR='%s' uv tool install --force %s==%s" "$(exomem_uv_cli_bin_dir)" "$1" "$2"
 }
 
 exomem_managed_manifest_path() {
@@ -968,15 +994,15 @@ exomem_verify_visible_clis() {
             [[ -n "$executable" ]] || continue
             found=1
             if ! output="$("$executable" --version --json 2>&1)"; then
-                echo "CLI verification failed: $executable does not support --version --json. Repair with: uv tool install --force $tool==$expected" >&2
+                echo "CLI verification failed: $executable does not support --version --json. Repair with: $(exomem_uv_cli_repair_command "$tool" "$expected")" >&2
                 return 1
             fi
             if ! actual="$(printf '%s' "$output" | "$python" -c 'import json,sys; print(json.load(sys.stdin).get("version", ""))')"; then
-                echo "CLI verification failed: $executable returned invalid version JSON. Repair with: uv tool install --force $tool==$expected" >&2
+                echo "CLI verification failed: $executable returned invalid version JSON. Repair with: $(exomem_uv_cli_repair_command "$tool" "$expected")" >&2
                 return 1
             fi
             if [[ "$actual" != "$expected" ]]; then
-                echo "CLI/service split: $executable reports '$actual' while the live service reports '$expected'. Repair with: uv tool install --force $tool==$expected" >&2
+                echo "CLI/service split: $executable reports '$actual' while the live service reports '$expected'. Repair with: $(exomem_uv_cli_repair_command "$tool" "$expected")" >&2
                 return 1
             fi
             echo "Verified $executable -> exomem $actual"
