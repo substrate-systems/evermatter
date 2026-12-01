@@ -12411,11 +12411,20 @@ class LexicalStore:
         """
         from .vault import VaultLockError
 
+        def query(conn: sqlite3.Connection):
+            try:
+                return query_fn(conn)
+            except _CatalogueDeadline as stopped:
+                # A search's deadline stopped a catalogue row fill this query reads (`_bounded_fill`). The
+                # stop reaches the caller as a catalogue that cannot answer in time, as a recall-row read's
+                # does, never as a failed lane that the search would quietly answer without.
+                raise CatalogUnavailable(CatalogReadiness(DEADLINE_STATUS, False, backend())) from stopped
+
         if self._reads_store():
             with self._store_connection() as conn:
                 if conn is not None:
                     # The store's rows are current at its snapshot: nothing to reconcile.
-                    return query_fn(conn)
+                    return query(conn)
         view = _admitted_catalog_view(self.vault_root)
         if view is not None and view.store is self:
             ready = self._catalogue_view_status(view, scope)
@@ -12425,7 +12434,7 @@ class LexicalStore:
                 # A retired view schedules nothing: the eraser drops the rows from the catalogue itself.
                 return None
             # Legacy content lanes borrow A too; reconciliation would replace its proof.
-            return query_fn(view.connection)
+            return query(view.connection)
         try:
             with self._publication_lock():
                 conn = self._connect()
@@ -12439,7 +12448,7 @@ class LexicalStore:
                     ):
                         _schedule_repair(self.vault_root)
                         return None
-                    return query_fn(conn)
+                    return query(conn)
                 finally:
                     conn.close()
         except VaultLockError:

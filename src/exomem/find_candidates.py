@@ -777,7 +777,10 @@ def collect_candidates(
                             "caveat": "diagnostic; not comparable across backends or corpora",
                         },
                     }
-        except lexstore.CatalogUnavailable:
+        except lexstore.CatalogUnavailable as unavailable:
+            if lexstore.stopped_in_search(unavailable.readiness):
+                # The search ends with a retry, and its budget names the lane.
+                request_budget.note_truncated("bm25")
             raise
         except ImportError as e:
             if capture_trace:

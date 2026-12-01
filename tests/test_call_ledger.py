@@ -754,17 +754,16 @@ def test_a_budgeted_row_records_what_the_budget_did(
     monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "0.001")
     request_budget.reset_resolution_cache()
 
+    from exomem import find
+
     async def leaf(_context):
         return commands.op_ask_memory(vault, query="metabolism", rerank=True, limit=5)
 
-    _drive("ask_memory", {"query": "metabolism", "rerank": True}, leaf)
+    # A search whose budget is spent before its ranking read stops there and is refused.
+    with pytest.raises(find.SearchDeadlineReached):
+        _drive("ask_memory", {"query": "metabolism", "rerank": True}, leaf)
 
-    row = _rows(ledger_dir)[-1]
-    assert row["budget"] == {
-        "seconds": 0.001,
-        "remaining_ms": 0,
-        "skipped": ["rerank"],
-    }
+    assert _rows(ledger_dir)[-1]["budget"] == {"seconds": 0.001, "remaining_ms": 0, "skipped": []}
 
 
 def test_every_budgeted_row_records_the_budget_even_when_nothing_was_skipped(
