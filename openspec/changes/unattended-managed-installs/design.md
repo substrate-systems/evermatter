@@ -101,7 +101,7 @@ The supervisor's `serve()` keeps uvicorn's default signal capture. On SIGTERM, u
 `systemctl kill` creates no stop job, so `Restart=always` would start the unit again after `RestartSec`. So the stop runs these steps:
 
 1. Capture the unit's main PID.
-2. Signal only that process: `systemctl --user kill --kill-whom=main --signal=SIGTERM <unit>`.
+2. Signal only that process: `systemctl --user kill --kill-whom=main --signal=SIGTERM <unit>`. When that fails, signal the captured PID directly. When that fails too, stop nothing.
 3. Wait, bounded, until the captured PID has exited.
 4. Run `systemctl --user stop <unit>` at once, inside `RestartSec`, so no restart begins. This also covers a supervisor that outlived the bounded wait.
 

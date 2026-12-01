@@ -15,7 +15,7 @@ The upgrade script SHALL offer an unattended install, run as a transient user un
 #### Scenario: The serving release predates the matrix warm field
 
 - **WHEN** readiness after the maintenance restart reports no embedding matrix warm state
-- **THEN** the script waits for the lexical repair to finish, then for a settle window sized to the matrix load measured in a large-vault rehearsal, inside the cold-start budget
+- **THEN** the script waits for the lexical repair to finish, then for a settle window sized to the matrix load measured in a large-vault rehearsal, inside the supervisor's cold-start window
 - **AND** the report records the warm state as unknown
 
 #### Scenario: The serving release ships different supervisor code
@@ -75,6 +75,11 @@ Before a launcher refresh stops the unit, the script SHALL prove the opt-in, eac
 - **AND** once that process has exited, the script stops the unit before the unit's automatic restart begins
 - **AND** only a call that starts after the last read and outlasts that grace is cut, and its client retries
 
+#### Scenario: The stop cannot be signalled or proven
+
+- **WHEN** the unit's control group cannot be read before the stop, or no signal reaches the captured main process
+- **THEN** nothing stops, no transition receipt remains, and the report names the check and shows the unit unchanged
+
 #### Scenario: Ingress stays busy
 
 - **WHEN** active or queued requests remain throughout the bounded window
@@ -108,6 +113,18 @@ A launcher refresh SHALL record a transition receipt before the stop. A failed l
 - **THEN** the transient unit continues the install
 - **AND** a run that ends after the stop leaves a transition receipt from which an explicit resume of the refresh completes it
 
+#### Scenario: A signal ends the run
+
+- **WHEN** SIGTERM or SIGINT ends the run while one of its commands is in flight
+- **THEN** the run writes a failed report that names the step it reached, whatever status that command exits with
+- **AND** past the stop, the unit stays stopped and the report names the explicit resume of the refresh
+
+#### Scenario: A step fails after the handoff
+
+- **WHEN** the target handoff completes and a later step of the run fails
+- **THEN** the report shows that the new release serves and names that step
+- **AND** doctor does not describe the run as one that left the serving release unchanged
+
 ## MODIFIED Requirements
 
 ### Requirement: Upgrades retain operation ownership
@@ -137,6 +154,10 @@ A drain attempt that misses the drain budget SHALL resume admission and keep the
 #### Scenario: A long request is in flight when a drain attempt would start
 - **WHEN** a finite request older than the short threshold is in flight
 - **THEN** the supervisor waits within the patience window before it pauses ingress
+
+#### Scenario: The standby exits before the drain completes
+- **WHEN** the standby exits while an attempt waits for a long request, or while it pauses and drains ingress
+- **THEN** the supervisor stops no worker and promotes nothing, and the previous worker keeps serving in phase `ready`
 
 #### Scenario: A drain holder is recorded
 - **WHEN** a drain attempt fails
