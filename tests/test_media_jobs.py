@@ -2058,3 +2058,52 @@ def test_a_tool_caller_sees_the_machines_gpu_facts_on_a_personal_install_but_not
 
     assert personal["gpu_preflight"]["result"] == "failed"
     assert set(cloud).isdisjoint(media_jobs.MACHINE_STATUS_FIELDS)
+
+
+def _failed_offload(store: media_jobs.MediaJobStore, vault: Path, name: str) -> media_jobs.MediaJob:
+    """An offload row that its claim failed, as a store outage leaves it."""
+    processing = _job(vault, name=name, ocr=False)
+    store.enqueue(
+        media_jobs.MediaJob(
+            processing.binary_path, processing.sidecar_path, media_jobs.OFFLOAD_MEDIA_TYPE, do_ocr=False, do_offload=True
+        )
+    )
+    claimed = store.claim_next()
+    assert claimed is not None and claimed.do_offload
+    assert store.mark(claimed, media_jobs.FAILED, "StoreNotServed: no running service serves this vault's store")
+    return claimed
+
+
+def test_a_failed_offload_that_a_scan_arms_again_waits_while_other_stages_run(vault: Path, monkeypatch) -> None:
+    """Catches a failed offload that a scan re-arms with no wait: it is the first claim again at once,
+    so the stages behind it never run while offloads keep failing."""
+    store = media_jobs.MediaJobStore(vault)
+    failed = _failed_offload(store, vault, "failing.bin")
+    store.enqueue(_job(vault, name="waiting.mp4"))
+
+    assert store.rearm_offload(failed)
+    claimed = store.claim_next()
+
+    assert claimed is not None and not claimed.do_offload and claimed.binary_path.name == "waiting.mp4"
+    assert store.claim_next() is None  # the offload waits out its first return time
+    after_the_wait = time.time() + media_jobs.RETRY_FIRST_SECONDS + 1
+    monkeypatch.setattr(media_jobs.time, "time", lambda: after_the_wait)
+    later = store.claim_next()
+    assert later is not None and later.do_offload and later.binary_path.name == "failing.bin"
+
+
+def test_a_failed_offload_with_hundreds_of_attempts_arms_again_behind_a_wait_and_keeps_its_error(
+    vault: Path,
+) -> None:
+    """Catches an upgrade that strands the offloads which already failed hundreds of times on the old code:
+    each stays failed, and nothing arms it again."""
+    store = media_jobs.MediaJobStore(vault)
+    failed = _failed_offload(store, vault, "failing.bin")
+    with sqlite3.connect(store.path) as ledger:
+        ledger.execute("UPDATE jobs SET attempts = 300 WHERE id = ?", (failed.id,))
+
+    assert store.rearm_offload(failed)
+
+    waiting = store.get(failed.id)
+    assert waiting.state == media_jobs.PENDING and "StoreNotServed" in waiting.last_error
+    assert store.claim_next() is None

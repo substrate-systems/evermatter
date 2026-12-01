@@ -123,7 +123,7 @@ def test_rebaseline_refuses_withheld_declared_template_before_checkpointing(
     released = record_governance.full_release_filter
     monkeypatch.setattr(
         record_governance, "full_release_filter",
-        lambda root: lambda candidate: released(root)(candidate) and candidate != denied,
+        lambda root, **kw: lambda candidate: released(root, **kw)(candidate) and candidate != denied,
     )
 
     with __import__("pytest").raises(collections.CollectionError, match="COLLECTION_NOT_FOUND"):

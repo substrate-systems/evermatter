@@ -420,8 +420,9 @@ class ContextCatalogue:
     def skill_file_rows(self) -> list[tuple[str, str, str | None]]:
         """Each `SKILL.md` page's `(path, skill name, status class)`, by path; the name is empty for a page that is no skill.
 
-        One native filter over the stored paths reads no page. The count grows with the skills, so a page of findings
-        reads these rows and opens only the skill pages whose text it checks.
+        One native filter over the stored paths reads no page, but it scans every row of the catalogue once, because no
+        index serves the path pattern; the work grows with the catalogue, and the result with the skills. Only an audit
+        calls it, so no turn pays for it. Add an index only after a measured need.
         """
         conn = self._connect()
         if conn is None:

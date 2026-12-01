@@ -3124,14 +3124,6 @@ class OperationAuthorization:
             return all(self.decision(subject).level >= 6 for subject in targets)
         return self._allows_path_metadata(path)
 
-    def _page_present(self, path: str) -> bool:
-        """Whether `path` names a page that exists; a path that cannot be checked counts as present, so its bytes decide."""
-        try:
-            vault.resolve_under_vault(self.root, path, must_exist=True, must_be_file=True)
-        except vault.VaultPathError as error:
-            return error.code != "NOT_FOUND"
-        return True
-
     def _allows_path_metadata(
         self, path: str, content_sha256: str | Callable[[], str] | None = None, *, metadata=None,
     ) -> bool:
@@ -3155,25 +3147,13 @@ class OperationAuthorization:
             if metadata is not None:
                 scope_ids = membership.evaluate_metadata(metadata, self.policy)
             else:
-                # A Markdown page's tags, type, identity and container claim are in its bytes, so under a policy
-                # with scopes its bytes decide below, exactly as a page read does. Other files, and a deleted
-                # page whose history only its path can place, keep the path placement.
-                markdown = (egress._is_markdown_path(path) and not self.policy.empty and bool(self.policy.scopes)
-                            and self._page_present(path))
-                outcome = None if markdown else membership.evaluate_path_only(self.root, path, self.policy)
-                if outcome is not None and outcome.state == "classified":
-                    scope_ids = outcome.require_classified()
-                else:
-                    # A Markdown page is placed as a read of it places it, from its own bytes; anything else
-                    # that the path cannot place stays withheld. A caller's proof
-                    # must name the bytes classified here, or the caller would use other bytes.
-                    found = egress.page_scopes(self.root, path, self.policy)
-                    if found is None:
-                        return False
+                # A caller's proof must name the bytes classified here, or the caller would use other bytes.
+                scope_ids, placed = egress.file_scopes(self.root, path, self.policy)
+                if placed is not None:
                     proved = content_sha256() if callable(content_sha256) else content_sha256
-                    if proved is not None and proved != found[1]:
+                    if proved is not None and proved != placed:
                         return False
-                    scope_ids, content_sha256 = found
+                    content_sha256 = placed
             grants = list(self.policy.grants)
             if self.authority is not None and not self.policy.empty:
                 fingerprint = content_sha256

@@ -1235,6 +1235,7 @@ def enqueue_offload(vault: Path, path: Path) -> int:
 
 def _enqueue_offload(
     vault: Path, path: Path, *, usage: media_allowance.ReferenceUsage | None = None, census: bool = True,
+    explicit: bool = False,
 ) -> int:
     config = originals.configuration(vault)
     if config is None:
@@ -1249,7 +1250,7 @@ def _enqueue_offload(
     if current is not None and current.do_offload:
         # An outage or a disabled store fails the attempt but keeps its demand;
         # an enabled store returns it to the queue. A disabled one keeps it parked.
-        return int(config.get("enabled") is True and store.rearm_offload(current))
+        return int(config.get("enabled") is True and store.rearm_offload(current, explicit=explicit))
     # A separate row keeps offload runnable without changing extraction verdicts.
     store.enqueue(MediaJob(snapshot.path, snapshot.sidecar_path,
                            OFFLOAD_MEDIA_TYPE,
@@ -1290,7 +1291,8 @@ def enqueue_offloads(vault: Path) -> int:
             usage = (_projected_census(vault, config) if projected
                      else media_allowance.advisory_reference_usage(vault))
         for path in foreground_priority.yielding(_offload_candidates(vault)):
-            with get_manager().consistency_guard(vault, operation="media_offload_scan", holder_kind="background"):
+            # Its own name: a hold log then tells one original's enqueue from the scan's allowance read.
+            with get_manager().consistency_guard(vault, operation="media_offload_enqueue", holder_kind="background"):
                 queued += _enqueue_offload(vault, path, usage=usage, census=usage is not None)
     return queued
 
@@ -1414,6 +1416,12 @@ class OffloadBatch:
     member that reached `charge`: a refused member bound nothing, so the next one reuses the census.
     A stale census can wrongly refuse a member, which the next scan releases, because refusals are
     read again from a fresh census.
+
+    The census walks every note, so it runs with no boundary held (`prepare`), and the caller's short hold
+    confirms it (`usage`). A mutation that committed after the walk began, or a pointer that another batch
+    published since, makes the member return to the queue (`STORE_BUSY_CODE`) instead of admitting it
+    against the older count, and its next try reads the census again. A pointer that another batch publishes
+    during a member's upload also returns that member after the upload, and its retry uploads the object again.
     """
 
     def __init__(self, vault: Path, *, record_status: bool = True) -> None:
@@ -1422,21 +1430,60 @@ class OffloadBatch:
         self._usage: media_allowance.ReferenceUsage | None = None
         self._charged = False
         self._replacements: str | None = None
+        # Whether a hold confirmed the census, and the commit generation read before its walk (None: unreadable).
+        self._confirmed = False
+        self._generation: int | None = None
+
+    def prepare(self, ledger: MediaJobStore) -> None:
+        """Read the census now, with no boundary held, unless the batch keeps a current one."""
+        from .writer_lease import read_commit_generation
+
+        replacements = _readable_replacements(ledger)
+        if self._usage is not None and replacements is not None and replacements == self._replacements:
+            # A census that no hold has confirmed yet stays only while the generation that it began at stands.
+            if self._confirmed or (self._generation is not None
+                                   and read_commit_generation(self._vault) == self._generation):
+                return
+        # Both read before the walk, so that a change during the walk is seen when `usage` confirms it.
+        self._generation = read_commit_generation(self._vault)
+        self._replacements = replacements
+        self._usage = media_allowance.advisory_reference_usage(self._vault)
+        self._confirmed = False
 
     def usage(self, ledger: MediaJobStore) -> media_allowance.ReferenceUsage:
-        try:
-            replacements = _replacements_noted(ledger)
-        except _LEDGER_UNREADABLE:
-            replacements = None  # a marker that cannot be read may have changed: read the census again, as for any other change
-        if replacements is None or replacements != self._replacements:
-            self._usage = None
-        if self._usage is None:
-            # Read before the census, so that a replacement that lands during the walk is seen by the next call.
-            self._replacements = replacements
-            self._usage = media_allowance.reference_usage(self._vault)
-            if self._record_status:
-                _record_census(ledger, self._usage)
-        return self._usage
+        """The prepared census, confirmed under the caller's hold. It never walks the vault under that hold."""
+        from .writer_lease import read_commit_generation
+
+        reason = "the media census is no longer current; offload tries again"
+        if self._usage is not None and not self._confirmed:
+            generation = read_commit_generation(self._vault)
+            if self._generation is None or generation is None:
+                reason = "the vault's commit counter could not be read, so the media census is not confirmed; offload tries again"
+            elif generation == self._generation:
+                # Every pointer publication commits under the boundary, so an unchanged generation also rules them out.
+                self._confirmed = True
+                if self._record_status:
+                    _record_census(ledger, self._usage)
+                return self._usage
+            else:
+                reason = "the vault changed while the media census counted it; offload tries again"
+        elif self._usage is not None:
+            replacements = _readable_replacements(ledger)
+            if replacements is not None and replacements == self._replacements:
+                return self._usage
+        self.end()
+        # Each miss makes the member return to the queue and the next try walk the vault again, so a run of them is visible.
+        log.info("media offload census not confirmed (%s)", reason)
+        raise MediaStoreError(STORE_BUSY_CODE, reason)
+
+    def recount(self, ledger: MediaJobStore) -> None:
+        """Read the census again under the caller's hold, for a direct offload, which no batch census covers."""
+        # Read before the walk, as `prepare` does, so that a replacement that lands during it is seen by the next call.
+        self._replacements = _readable_replacements(ledger)
+        self._usage = media_allowance.reference_usage(self._vault)
+        self._confirmed = True
+        if self._record_status:
+            _record_census(ledger, self._usage)
 
     def begin(self) -> None:
         self._charged = False
@@ -1456,6 +1503,15 @@ class OffloadBatch:
 
     def end(self) -> None:
         self._usage = None
+        self._confirmed = False
+
+
+def _readable_replacements(ledger: MediaJobStore) -> str | None:
+    """The replacement marker, or None when it cannot be read: a marker that cannot be read may have changed."""
+    try:
+        return _replacements_noted(ledger)
+    except _LEDGER_UNREADABLE:
+        return None
 
 
 #: The `meta` key whose value changes before a publication binds a pointer.
@@ -2375,7 +2431,7 @@ def retry_offload(vault: Path, path: Path) -> int:
             conn.execute("DELETE FROM media_offload_refusals WHERE binary_rel = ?", (ledger._relative(path),))
     finally:
         conn.close()
-    return enqueue_offload(vault, path)
+    return _enqueue_offload(vault, path, explicit=True)
 
 
 @contextmanager
@@ -2613,6 +2669,7 @@ def _offload_member(vault: Path, path: Path, batch: OffloadBatch, *,
             usage = census(reuse=True)
             candidates, damaged = _reuse_candidates(vault, binary, usage, str(config["key_version"]))
         else:
+            batch.prepare(ledger)
             usage, candidates, damaged = _reuse_walk_inputs(vault, snapshot, census, str(config["key_version"]))
         reuse = None
         for candidate_path, candidate in candidates:
@@ -2682,8 +2739,9 @@ def _offload_member(vault: Path, path: Path, batch: OffloadBatch, *,
                 if original_state(vault, path) != snapshot:
                     raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the binding changed")
                 if direct and not projected:
-                    # A file restored outside the runtime can add a pointer without a ledger marker.
-                    batch.end()
+                    # A file restored outside the runtime can add a pointer without a ledger marker, so a direct
+                    # offload, which no batch census covers, counts again under this hold.
+                    batch.recount(ledger)
                 publishing_usage = census(reference, follow=False)
                 decision, _candidate = _offload_admission(
                     vault, snapshot, reference=reference, select_reuse=False, usage=publishing_usage,

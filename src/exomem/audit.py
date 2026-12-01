@@ -881,9 +881,11 @@ def audit(
         if run:
             from . import skill_findings
 
-            found, coverage = skill_findings.check(vault_root)
+            found, coverage, switched_off = skill_findings.check(vault_root)
             findings.extend(found)
             metadata.setdefault("coverage", {})[skill_findings.CATEGORY] = coverage
+            if switched_off is not None:
+                metadata[skill_findings.SWITCHED_OFF] = switched_off
     duplicate_categories = selected & set(DUPLICATE_CATEGORIES)
     with stage(duplicate_categories) as run:
         if run:

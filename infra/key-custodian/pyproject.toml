@@ -1,0 +1,41 @@
+[project]
+name = "evermatter-key-custodian"
+version = "0.1.0"
+description = "The Evermatter Cloud key custodian: the one process that creates object-store keys"
+requires-python = ">=3.11"
+dependencies = [
+    "cryptography>=48.0.1,<51",
+    "httpx>=0.28,<1",
+    "kubernetes>=35.0,<36",
+    # automate-cell-storage-deletion D1: the key custodian verifies deletion grants.
+    "pyjwt[crypto]>=2.8,<3",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8,<10",
+    "ruff>=0.12,<1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# cellctl installs a built copy of this package by path. These keys make uv rebuild that copy
+# when a source file changes, not only when this file does.
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/keycustodian"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "BLE"]
+ignore = ["E501"]

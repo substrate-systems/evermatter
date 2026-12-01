@@ -120,7 +120,7 @@ def test_release_builds_cloud_images_natively_without_discovery_tags() -> None:
         for step in native["steps"]
         if step.get("uses", "").startswith("docker/build-push-action")
     ]
-    assert {step["id"] for step in builds} == {"cloud-build", "cellctl-build"}
+    assert {step["id"] for step in builds} == {"cloud-build", "cellctl-build", "key-custodian-build"}
     for step in builds:
         role = step["id"].removesuffix("-build")
         assert f"fromJSON(env.IMAGES).{role}.publish" in step["if"]
@@ -187,7 +187,7 @@ def test_serialized_publisher_attests_every_role_built_elsewhere_after_recovery(
     assert "release-image-publication" in publisher["concurrency"]["group"]
     steps = {step["id"]: step for step in publisher["steps"] if "id" in step}
     assert "release_recovery.py images" in steps["recover"]["run"]
-    for role in ("cloud", "cellctl"):
+    for role in ("cloud", "cellctl", "key-custodian"):
         join = steps[f"{role}-build"]
         assert f'join-image --tag "$TAG" --image {role}' in join["run"]
         assert "env.DRY_RUN != 'true'" in join["if"]
@@ -432,6 +432,19 @@ def test_unix_upgrade_documents_why_it_skips_the_cuda_repair() -> None:
 
     assert "cu132" not in upgrade
     assert "CUDA" in upgrade and "Windows" in upgrade
+
+
+def test_cloud_python_images_share_one_pinned_base() -> None:
+    """A base-image bump in one Dockerfile must not leave the key custodian, which
+    holds the key-creating credential, on an older base."""
+    pinned = re.search(r"^PYTHON_SLIM_IMAGE=(\S+)$", _read("infra/tool-versions.env"), re.M)
+    assert pinned is not None
+
+    for dockerfile in ("infra/cellctl/Dockerfile", "infra/key-custodian/Dockerfile"):
+        assert f"ARG PYTHON_IMAGE={pinned.group(1)}\n" in _read(dockerfile), dockerfile
+    assert f'PYTHON_IMAGE = "{pinned.group(1)}"' in _read(
+        "infra/cloud-rehearsal/src/cloud_rehearsal/build.py"
+    )
 
 
 def test_cellctl_dockerfile_is_digest_pinned_nonroot_and_frozen() -> None:

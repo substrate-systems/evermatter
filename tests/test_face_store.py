@@ -85,6 +85,7 @@ def test_the_cell_backup_excludes_every_face_index_file_and_keeps_the_people_sto
 ) -> None:
     """Catches a Cloud cell backup that keeps face vectors."""
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "infra" / "cellctl" / "src"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "infra" / "key-custodian" / "src"))
     from cellctl.manifests import FACE_INDEX_BACKUP_EXCLUDES, CellManifestSpec, render_backup_job
 
     registry = {descriptor.id: descriptor for descriptor in reserved_paths.internal_state_registry()}

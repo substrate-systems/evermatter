@@ -218,7 +218,14 @@ Take the `cellctl.image` digest from the cellctl attestation asset of the releas
 The asset is named `exomem-image-cellctl-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Check the digest with
 `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-cellctl@sha256:<digest> --owner substrate-systems --source-ref refs/tags/v<version>`.
 A release cut before the repository moved published its image as `ghcr.io/artexis10/exomem-cellctl`; verify it with `--owner artexis10`.
-Use that one digest in both releases, because the key custodian runs the `cellctl` image.
+Use that one `cellctl.image` digest in both releases.
+
+A release has a key custodian image of its own when its assets include a file named
+`exomem-image-key-custodian-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Take the `keyCustodian.image` digest from that asset.
+Check the digest with
+`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest> --owner substrate-systems --source-ref refs/tags/v<version>`.
+A release without that asset runs the key custodian from the `cellctl` image, and its chart refuses the value `keyCustodian.image`.
+The key custodian Deployment has no image pull secret. Before a cluster first runs the key custodian image, set the `evermatter-key-custodian` package's visibility to public in the organisation's GitHub package settings.
 
 | Release | Content | `keyCustodian.enabled` |
 | --- | --- | --- |
@@ -270,6 +277,7 @@ each new cell. Run release B right after release A.
 19. If the file sets `cellStorage.local.maxCellGib`, set a whole number, never `null`. Helm deletes a `null` key, and the schema then refuses the render.
     If `cellStorage.maxCellGib` is also set, use the same number, or the render fails with `must agree`.
 20. Set `keyCustodian.enabled` to `false`.
+21. If the release has a key custodian image of its own, set `keyCustodian.image` to `ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest>`, the digest from "Choose the releases". The schema refuses the key custodian without it.
 
 Expected result: the private values file holds the keys above. Its render has no `key-custod` object.
 `helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "$EXOMEM_PLATFORM_VALUES" | grep -c key-custod`

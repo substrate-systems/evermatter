@@ -2342,6 +2342,9 @@ def _packet_lines(packet: dict) -> list[str]:
     # The sums for the pages this turn names come next, as `_format_map_with_slice` shows them after the slice.
     tally, unlisted = _subject_records_lines(packet.get("subject_records"))
     lines.extend([*tally, *([f"- … {unlisted} more not shown."] if tally and unlisted else [])])
+    # The current rows of the collections it reaches follow the sums, each collection on one line.
+    current, unlisted = _records_lines(packet.get("records"))
+    lines.extend([*current, *([f"- … {unlisted} more not shown."] if current and unlisted else [])])
     for unit in packet.get("units") or ():
         if not isinstance(unit, dict):
             continue
@@ -2724,13 +2727,13 @@ def _subject_records_lines(block: object) -> tuple[list[str], int]:
     return lines, max(0, omitted - sum(entry.get("state") == "omitted" for entry in entries))
 
 
-def _format_subject_records_block(block: object, max_chars: int) -> str:
-    """`_subject_records_lines` cut to whole lines under ``max_chars``, with a last line counting what none shows.
+def _cut_whole_lines(lines: list[str], unlisted: int, max_chars: int, *, leading: int, none_shown) -> str:
+    """``lines`` cut to whole lines under ``max_chars``, with a last line counting what none shows.
 
-    The server has already cut the block to its share of the packet; this cut is the hook's own render ceiling.
-    When no whole line fits, one short line still says how many tallies the packet holds.
+    ``unlisted`` counts the items the block holds that have no line at all, and ``leading`` how many of ``lines`` are
+    the block's own state rather than items. When no whole line fits, ``none_shown`` spells one short line that says
+    how many items there are (or "" for none).
     """
-    lines, unlisted = _subject_records_lines(block)
     marker_room = len(f"- … {len(lines) + unlisted} more not shown.") + 1
     kept, used = [], 0
     for line in lines:
@@ -2739,11 +2742,78 @@ def _format_subject_records_block(block: object, max_chars: int) -> str:
         used += len(line) + (1 if kept else 0)
         kept.append(line)
     if not kept:
-        pairs = len(lines) - (1 if isinstance(block, dict) and block.get("state") else 0) + unlisted
-        count = f"- {pairs} ledger {'tally' if pairs == 1 else 'tallies'} not shown."
-        return count if pairs and len(count) <= max_chars else ""
+        count = none_shown(len(lines) - leading + unlisted)
+        return count if count and len(count) <= max_chars else ""
     unseen = len(lines) - len(kept) + unlisted
     return "\n".join([*kept, *([f"- … {unseen} more not shown."] if unseen else [])])
+
+
+def _format_subject_records_block(block: object, max_chars: int) -> str:
+    """`_subject_records_lines` cut to whole lines under ``max_chars``, with a last line counting what none shows.
+
+    The server has already cut the block to its share of the packet; this cut is the hook's own render ceiling.
+    When no whole line fits, one short line still says how many tallies the packet holds.
+    """
+    lines, unlisted = _subject_records_lines(block)
+    state = 1 if isinstance(block, dict) and block.get("state") else 0
+    return _cut_whole_lines(
+        lines, unlisted, max_chars, leading=state,
+        none_shown=lambda pairs: f"- {pairs} ledger {'tally' if pairs == 1 else 'tallies'} not shown." if pairs else "")
+
+
+def _record_row_text(row: dict) -> str:
+    """One served row on one line: its key (quoted) or its record ref, then its values, every string quoted.
+
+    A value is the collection's own text, so a string is JSON-quoted and no value can read as part of the hook's
+    own lines; a number or a boolean stands as it is.
+    """
+    label = json.dumps(str(row["key"]), ensure_ascii=False) if row.get("key") else (
+        f"[{row['ref']}]" if row.get("ref") else "(no key)")
+    values = ", ".join(
+        f"{name}={json.dumps(value, ensure_ascii=False)}"
+        for name, value in (row["values"].items() if isinstance(row.get("values"), dict) else ()))
+    changed = f" (changed {row['changed']})" if row.get("changed") else ""
+    return f"{label}: {values}{changed}" if values else f"{label}{changed}"
+
+
+def _records_lines(block: object) -> tuple[list[str], int]:
+    """The packet's current rows, one whole line per collection, and the collections no line names.
+
+    A collection's line is its `summary` (how many rows, in what order, read when, and the call that reads the
+    rest) followed by its rows, so a cut that keeps whole lines never leaves a row count without its rows. The block's
+    own state leads when it carries a reason. `omitted` counts the stubs too, so only the collections with no entry at
+    all are returned as a count.
+    """
+    if not isinstance(block, dict):
+        return [], 0
+    lines = []
+    if block.get("reason"):
+        lines.append(_packet_line(f"records ({block.get('state')})", str(block["reason"]), ""))
+    entries = [entry for entry in block.get("entries") or () if isinstance(entry, dict)]
+    for entry in entries:
+        collection = entry["collection"] if isinstance(entry.get("collection"), dict) else {}
+        rows = [row for row in entry.get("rows") or () if isinstance(row, dict)]
+        text = str(entry.get("summary") or "")
+        if rows:
+            text += " Rows, newest first: " + " | ".join(_record_row_text(row) for row in rows) + "."
+        left = entry.get("left_out") if isinstance(entry.get("left_out"), dict) else {}
+        if left:
+            text += f" Not shown here: {left.get('rows', 0)} rows, {left.get('fields', 0)} fields."
+        state = str(entry.get("state") or "")
+        lines.append(_packet_line("records" if state == "ready" else f"records ({state})", text,
+                                  str(collection.get("ref") or "")))
+    omitted = block["omitted"] if type(block.get("omitted")) is int else 0
+    stubs = sum(entry.get("state") in ("omitted", "no_room") for entry in entries)
+    return lines, max(0, omitted - stubs)
+
+
+def _format_records_block(block: object, max_chars: int) -> str:
+    """`_records_lines` cut to whole collections under ``max_chars``, with a last line counting what none shows."""
+    lines, unlisted = _records_lines(block)
+    state = 1 if isinstance(block, dict) and block.get("reason") else 0
+    return _cut_whole_lines(
+        lines, unlisted, max_chars, leading=state,
+        none_shown=lambda n: f"- {n} {'collection' if n == 1 else 'collections'} with records not shown." if n else "")
 
 
 # Fixed protocol advice, separate from retrieved source text.
@@ -3182,6 +3252,9 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     # The sums hang off the slice's named pages, and the server charges them before the leads' citations.
     tally = _format_subject_records_block(packet.get("subject_records"), spare)
     spare = max(0, spare - len(tally) - (1 if tally else 0))
+    # The current rows come after the sums they sit beside, and take what room is left.
+    current = _format_records_block(packet.get("records"), spare)
+    spare = max(0, spare - len(current) - (1 if current else 0))
     task = _format_task_context(packet.get("task_context"), routes_cost + spare, packet.get("turn_slice"))
     skills_text = _format_skills_block(packet.get("skills"))
     profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
@@ -3189,7 +3262,7 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     # The positions lead, after the fixed protocol reset, as they lead the service's response. Replays of that response
     # on a leading yes/no question opened every first answer with the person's position when its block came first,
     # and in 1 of 8 when it came last. Do not move it back.
-    parts = (reset, positions_text, stance_text, upkeep, skills_text, profiles_text, text, task, turn, tally, action)
+    parts = (reset, positions_text, stance_text, upkeep, skills_text, profiles_text, text, task, turn, tally, current, action)
     return "\n".join(part for part in parts if part), complete, stance_complete, shown
 
 

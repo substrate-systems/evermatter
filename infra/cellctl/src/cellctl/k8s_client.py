@@ -18,6 +18,8 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
+from keycustodian.cells import NAMESPACE_PREFIX, cell_id_from_namespace
+from keycustodian.deletion_grant import DELETIONS_CONFIGMAP
 from kubernetes import client as k8s
 from kubernetes.client.rest import ApiException
 from kubernetes.dynamic import DynamicClient
@@ -37,7 +39,6 @@ from .capacity import (
     quantity,
 )
 from .cell_readiness import CELL_HEALTH_PORT, CELL_READINESS_PATH, CELL_TRAFFIC_HISTORY_PATH
-from .deletion_grant import DELETIONS_CONFIGMAP
 from .manifests import (
     BACKUP_FAMILY_ANNOTATION,
     BACKUP_JOB_NAME,
@@ -58,7 +59,6 @@ from .manifests import (
     JOB_KIND_LABEL,
     JOB_KIND_RESTIC_VERIFY,
     MEDIA_EDGE_ACCESS_LABEL,
-    NAMESPACE_PREFIX,
     PRE_UPGRADE_SNAPSHOT_ANNOTATION,
     PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION,
     PREVIOUS_IMAGE_ANNOTATION,
@@ -78,7 +78,6 @@ from .manifests import (
     UPGRADE_TARGET_ANNOTATION,
     UPGRADE_WINDOW_ANNOTATION,
     UPGRADE_WINDOW_AT_ANNOTATION,
-    cell_id_from_namespace,
     clone_claim_name,
     hold_job_name,
     is_restic_verification_pod_spec,

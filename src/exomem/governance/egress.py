@@ -2503,6 +2503,46 @@ def page_scopes(vault_root: Path, rel_path: str, policy: Policy) -> tuple[frozen
     return None if scope_ids is None else (scope_ids, digest)
 
 
+def _refused_by_its_reader(vault_root: Path, rel_path: str) -> bool:
+    """Whether the Records item reader refuses the page's own bytes: they cannot be read, fail its decode,
+    or fail its strict frontmatter parse. It asks the reader's own functions, so the two cannot drift."""
+    from .. import record_formats, record_item_cache
+    from .. import structured_collections as collections
+
+    try:
+        raw = _page_bytes(vault_root, rel_path)
+        record_item_cache.parsed_frontmatter(hashlib.sha256(raw).hexdigest(), record_formats._decode_item_bytes(raw))
+    except (OSError, collections.CollectionError, vault.FrontmatterError):
+        return True
+    return False
+
+
+def _page_present(vault_root: Path, rel_path: str) -> bool:
+    """Whether `rel_path` names a page that exists; a path that cannot be checked counts as present, so its bytes decide."""
+    try:
+        vault.resolve_under_vault(vault_root, rel_path, must_exist=True, must_be_file=True)
+    except vault.VaultPathError as error:
+        return error.code != "NOT_FOUND"
+    return True
+
+
+def file_scopes(vault_root: Path, rel_path: str, policy: Policy) -> tuple[frozenset[str], str | None]:
+    """The scopes of the file at `rel_path`, and the sha256 of the bytes that placed it; None when its path did.
+
+    A Markdown page's tags, type, identity and container claim are in its bytes, so under a policy with
+    scopes its bytes decide, exactly as a page read does. Other files, and a deleted page whose history
+    only its path can place, keep the path placement. Raises `membership.MembershipUnresolved` when the
+    file cannot be placed.
+    """
+    if (_is_markdown_path(rel_path) and not policy.empty and bool(policy.scopes)
+            and _page_present(vault_root, rel_path)):
+        found = page_scopes(vault_root, rel_path, policy)
+        if found is None:
+            raise membership_module.MembershipUnresolved("the page's bytes cannot be read or decoded")
+        return found
+    return membership_module.evaluate_path_only(vault_root, rel_path, policy).require_classified(), None
+
+
 def _decision_from_scopes(
     scope_ids: Iterable[str], *, policy: Policy, audience: str, purpose: str | None,
     active_grants: Iterable[policy_module.StandingGrant],
@@ -8333,7 +8373,10 @@ def release_level_for_path_only(
     """Decide an opaque candidate without parsing its bytes.
 
     A structured Record must be authorized before parsing. Scopes that need
-    the candidate's frontmatter therefore withhold it conservatively.
+    the candidate's frontmatter therefore withhold it conservatively. A caller
+    that may classify a page from its bytes, as a read does, asks
+    `release_level_for_file`; the Records adapter still never opens an item
+    before that verdict.
 
     `policy` lets a caller that classifies MANY paths under one pass load the
     policy once and hand it in, exactly as `release_walk_filter` already does
@@ -8355,6 +8398,70 @@ def release_level_for_path_only(
         receipt_decision=receipt_decision, policy=policy, tombstones=tombstones,
     )
 
+
+def release_level_for_file(
+    vault_root: Path,
+    rel_path: str,
+    *,
+    principal: RequestPrincipal | None = None,
+    purpose: str | None = None,
+    receipt_decision: str | None = None,
+    policy: Any | None = None,
+    tombstones: frozenset[str] | None = None,
+    keep_unreadable_for_owner: bool = False,
+) -> int:
+    """Decide a file as a read of it would: an existing Markdown page by its own bytes.
+
+    The parameters are those of `release_level_for_path_only`, which places a page by its path alone
+    and so releases a page that an identity or tag scope withholds, or withholds every page under a
+    tag scope. Other files and a deleted page keep the path placement.
+
+    `keep_unreadable_for_owner` is only for a Records item reader: an owner with unrestricted content
+    access then keeps a page whose own bytes that reader refuses, so it reports the page's error
+    instead of a silent gap. Every other caller withholds such a page, as a page read does.
+    """
+    return _release_level_for_path_only_snapshot(
+        vault_root, rel_path, principal=principal, purpose=purpose,
+        receipt_decision=receipt_decision, policy=policy, tombstones=tombstones, place_by_bytes=True,
+        keep_unreadable_for_owner=keep_unreadable_for_owner,
+    )
+
+
+def _is_folder(vault_root: Path, rel_path: str) -> bool:
+    """Whether `rel_path` names a folder of the vault; asked only once path-only membership cannot place it."""
+    try:
+        return (Path(vault_root) / rel_path).is_dir()
+    except OSError:
+        return False
+
+
+def _unplaced(
+    vault_root: Path, rel_path: str, *, who: RequestPrincipal, policy: Any, purpose: str | None,
+    receipt_decision: str | None, keep_unreadable_for_owner: bool,
+) -> int:
+    """The level of a file that nothing can place: withheld, except where a Records item reader keeps it.
+
+    For a Records item reader only (`keep_unreadable_for_owner`): an owner with unrestricted content
+    authority keeps a page whose own bytes that reader refuses, so it reports the page's error instead of
+    a silent gap and releases nothing. Links, walks and every other caller withhold it, as a page read
+    does. The bytes are read only here, never on the store route, which must not touch a page file.
+    """
+    if (keep_unreadable_for_owner
+            and who.audience_id == OWNER_AUDIENCE and unrestricted_content_access(vault_root, who)
+            and _is_markdown_path(rel_path) and _page_present(vault_root, rel_path)
+            and _refused_by_its_reader(vault_root, rel_path)):
+        if receipt_decision is not None:
+            _outcome_for_decision(
+                vault_root, rel_path, decision=None, policy=policy, audience=who.audience_id,
+                outcome=receipt_decision, purpose=purpose,
+            )
+        return DISCLOSURE_MAX
+    if receipt_decision is not None:
+        _outcome_for_decision(
+            vault_root, rel_path, decision=None, policy=policy, audience=who.audience_id,
+            outcome="withheld", purpose=purpose,
+        )
+    return DISCLOSURE_MIN
 
 _CURRENT_PATH_FINGERPRINT = object()
 
@@ -8381,11 +8488,15 @@ def _release_level_for_path_only_snapshot(
     tombstones: frozenset[str] | None = None,
     content_fingerprint: str | None | object = _CURRENT_PATH_FINGERPRINT,
     resolve_bytes: bool = True,
+    place_by_bytes: bool = False,
+    keep_unreadable_for_owner: bool = False,
 ) -> int:
     """Continue internal publication admission against its verified raw preimage.
 
     Ordinary callers always hash the current file. Only an operation-local
     registry witness supplies a captured fingerprint; canonical refusal wins.
+    `place_by_bytes` places an existing Markdown page by its bytes (`file_scopes`) and reuses the
+    digest of the bytes it read as the page's content hash.
     """
     vault_root = Path(vault_root)
     if tombstones is None:
@@ -8425,28 +8536,32 @@ def _release_level_for_path_only_snapshot(
         return DISCLOSURE_MAX
     if policy.blocked or not who.resolved:
         return DISCLOSURE_MIN
+    placed_digest: str | None = None
     try:
-        scope_ids = membership_module.evaluate_path_only(
-            vault_root, rel_path, policy, resolve_bytes=resolve_bytes
-        ).require_classified()
+        if place_by_bytes and resolve_bytes:
+            scope_ids, placed_digest = file_scopes(vault_root, rel_path, policy)
+        else:
+            scope_ids = membership_module.evaluate_path_only(
+                vault_root, rel_path, policy, resolve_bytes=resolve_bytes
+            ).require_classified()
     except membership_module.MembershipUnresolved:
-        if receipt_decision is not None:
-            _outcome_for_decision(
-                vault_root,
-                rel_path,
-                decision=None,
-                policy=policy,
-                audience=who.audience_id,
-                outcome="withheld",
-                purpose=purpose,
+        if place_by_bytes and _is_folder(vault_root, rel_path):
+            # A folder holds no metadata that a semantic selector could match, so its path alone places it
+            # (a Records collection's item folder, under a tag scope, would otherwise hide from its owner).
+            scope_ids = membership_module.evaluate_path_selectors(vault_root, rel_path, policy)
+        else:
+            return _unplaced(
+                vault_root, rel_path, who=who, policy=policy, purpose=purpose,
+                receipt_decision=receipt_decision,
+                keep_unreadable_for_owner=keep_unreadable_for_owner and place_by_bytes,
             )
-        return DISCLOSURE_MIN
     declared_purpose = _declared_purpose(vault_root, who, purpose)
     content_hash: str | None = None
     if resolve_bytes and who.verified_authorization_session is not None:
         try:
             content_hash = (
-                hashlib.sha256(_page_bytes(vault_root, rel_path)).hexdigest()
+                (placed_digest if placed_digest is not None
+                 else hashlib.sha256(_page_bytes(vault_root, rel_path)).hexdigest())
                 if content_fingerprint is _CURRENT_PATH_FINGERPRINT else content_fingerprint
             )
         except OSError:

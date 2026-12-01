@@ -55,7 +55,7 @@ def test_query_loads_release_policy_once_for_a_thousand_authorization_checks(
     expected_policy = policy
     monkeypatch.setattr(egress.policy_module, "load", load)
     monkeypatch.setattr(record_governance, "_resolve_released_collection", resolve)
-    monkeypatch.setattr(egress, "release_level_for_path_only", release)
+    monkeypatch.setattr(egress, "release_level_for_file", release)
     monkeypatch.setattr(record_governance.record_formats, "query_collection", query)
 
     record_governance.query_collection(tmp_path, "Knowledge Base/Records/_collection.md")

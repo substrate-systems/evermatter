@@ -453,6 +453,31 @@ wheels = [
 ]
 
 [[package]]
+name = "evermatter-key-custodian"
+version = "0.1.0"
+source = { directory = "../key-custodian" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "httpx" },
+    { name = "kubernetes" },
+    { name = "pyjwt", extra = ["crypto"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cryptography", specifier = ">=48.0.1,<51" },
+    { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "kubernetes", specifier = ">=35.0,<36" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8,<3" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8,<10" },
+    { name = "ruff", specifier = ">=0.12,<1" },
+]
+
+[[package]]
 name = "exomem-cellctl"
 version = "0.1.0"
 source = { directory = "../cellctl" }
@@ -460,6 +485,7 @@ dependencies = [
     { name = "asyncpg" },
     { name = "boto3" },
     { name = "cryptography" },
+    { name = "evermatter-key-custodian" },
     { name = "httpx" },
     { name = "kubernetes" },
     { name = "prometheus-client" },
@@ -471,6 +497,7 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.30,<1" },
     { name = "boto3", specifier = ">=1.43,<2" },
     { name = "cryptography", specifier = ">=48.0.1,<51" },
+    { name = "evermatter-key-custodian", directory = "../key-custodian" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "kubernetes", specifier = ">=35.0,<36" },
     { name = "prometheus-client", specifier = ">=0.26,<1" },
