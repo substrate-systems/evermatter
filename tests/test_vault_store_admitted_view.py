@@ -45,6 +45,7 @@ from exomem.governance.principal import (
 from exomem.query_engine import runtime as query_runtime
 from exomem.vault_store import governed_views, read, scope_pass
 from exomem.vault_store import mode as vault_store_mode
+from exomem.vocabulary import instances, registry_specs
 
 VIDEO = "Knowledge Base/Evidence/Video/clip.mp4.md"
 FRAME = "Knowledge Base/Evidence/Video/clip.mp4.frames/scene-001.jpg.md"
@@ -502,6 +503,58 @@ def test_a_worker_thread_takes_the_stale_route_without_the_requests_memo(stale, 
 
     assert worker[SECRET] == egress.LEVEL_FULL
     assert worker == {path: level for path, level in per_path.items() if path not in {FRAME}}
+
+
+def test_a_worker_thread_reads_the_registry_storage_once_for_its_request_and_not_for_each_stale_page(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: a stale route that asks the disk about the registry for every page, in a thread that holds no memo."""
+    _levelled_policy(stored)
+    (stored / "Knowledge Base" / "_Governance" / "scopes" / "rest.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC4\nresidual: true\n"
+    )
+    pages = [f"Knowledge Base/Notes/Plain {n}.md" for n in range(8)]
+    commit(writer, {path: page("title: Plain\ntype: note\n") for path in pages})
+    settle(stored, writer)
+    rewrite_scope(stored, "hidden", "secret", ["other"])  # the epoch moves and no pass runs
+
+    # A version-1 armed vault assigns no instance, so the residual completion asks the disk about the registry.
+    def unassigned(_root):
+        raise instances.AssignmentRequired("assign namespaces and pages through stopped connector-boundary arming")
+
+    monkeypatch.setattr(instances, "configuration", unassigned)
+    asked = {"requirement": 0, "disk": 0}
+    for owner, name, label in (
+        (connector_boundary, "_read_requirement", "requirement"), (instances, "_legacy_storage_on_disk", "disk"),
+    ):
+        real = getattr(owner, name)
+        monkeypatch.setattr(owner, name, lambda *args, _real=real, _label=label: (
+            asked.__setitem__(_label, asked[_label] + 1), _real(*args))[1])
+    route = {"pages": 0, "requirement": 0, "disk": 0}
+    stale_level = AdmittedView.stale_level
+
+    def counted(self, path, subject):
+        before = dict(asked)
+        try:
+            return stale_level(self, path, subject)
+        finally:
+            route["pages"] += 1
+            route["requirement"] += asked["requirement"] - before["requirement"]
+            route["disk"] += asked["disk"] - before["disk"]
+
+    monkeypatch.setattr(AdmittedView, "stale_level", counted)
+
+    def in_worker():
+        assert read.request_memo(stored) is None
+        with read.snapshot(stored) as snapshot:
+            return named(snapshot)
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            seen = pool.submit(copy_context().run, in_worker).result()
+
+    assert set(pages) <= set(seen)
+    assert route["pages"] >= len(pages)
+    assert route["requirement"] <= 1  # the host's arming record, read for the first stale page and kept
+    assert route["disk"] <= len(registry_specs())  # each storage lookup, for the first stale page and kept
 
 
 def test_a_tombstone_withholds_its_page_from_every_caller_by_the_chains_path_normalization(stored, writer, monkeypatch):  # noqa: F811

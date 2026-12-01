@@ -87,6 +87,8 @@ def install(conn: sqlite3.Connection) -> None:
     # An unfiltered or withheld caller (`fill` set) probes no row at all. A row that fails only the epoch check
     # (D3 without check 2) is the stale route's: its page's stored subject, from `page_admission`, reaches
     # `exomem_gv_stale`; a page whose row fails any other check, or that has none, is at level 0.
+    # Each statement parses `exomem_gv_sets()` and `exomem_gv_over()` again; their size is bounded by the distinct
+    # scope sets and the named exceptions, never by the number of pages.
     proof = scope_sets.proof_conditions("s", "p", None)
     conn.execute(f"""CREATE TEMP VIEW "{inner}" AS
         WITH ctl(epoch, fill) AS MATERIALIZED (SELECT exomem_gv_epoch(), exomem_gv_fill()),

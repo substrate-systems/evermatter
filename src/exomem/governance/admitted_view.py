@@ -28,7 +28,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .. import access
+from .. import access, state_paths
 from . import egress, lifecycle, page_admission, scope_sets
 
 if TYPE_CHECKING:
@@ -70,6 +70,7 @@ class AdmittedView:
         self._stale_levels: dict[frozenset[str], int] = {}
         self._indexable = None
         self._excluded: dict[str, bool] = {}
+        self._lookups: dict = {}
 
     @classmethod
     def system(cls, root: Path) -> AdmittedView:
@@ -144,6 +145,7 @@ class AdmittedView:
             self._sets = self._over = "{}"
             self._stale_levels = {}
             self._excluded = {}
+            self._lookups = {}
             self._indexable = None
 
     def require_built(self) -> None:
@@ -181,9 +183,12 @@ class AdmittedView:
         basis = self._basis
         if basis is None:
             raise AdmittedViewUnbuilt("the admitted view is not built for this request")
-        if self._header is None:
-            self._header = page_admission.scope_header(self._root, basis.policy)
-        scopes = page_admission.subject_scopes(self._root, basis.policy, self._header, path, subject)
+        # The host configuration and the registry storage lookups that the evaluation reads are kept for this view's
+        # request: a worker thread holds no request scope of its own, and would read them again for every page.
+        with state_paths.pinned_lookups(self._lookups):
+            if self._header is None:
+                self._header = page_admission.scope_header(self._root, basis.policy)
+            scopes = page_admission.subject_scopes(self._root, basis.policy, self._header, path, subject)
         if scopes is None:
             return egress.DISCLOSURE_MIN
         level = self._stale_levels.get(scopes)
