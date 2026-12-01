@@ -2,7 +2,7 @@
 
 ### Requirement: A Search Ends Its Catalogue Reads At The Request Deadline
 
-The request budget SHALL bound these reads of a search, as well as waiting and optional work: its catalogue queries (the lexical ranking, the keyword match and the recall projection), its catalogue row fills with the waits for another request's fill, and the dataset value lane between cards. A lane that has not started at the deadline SHALL be skipped and named. Before the deadline every read SHALL answer as it does without a budget.
+As the one exception to bounding only waiting and optional work, the request budget SHALL bound these reads of a search: its catalogue queries (the lexical ranking, the keyword match and the recall projection), its catalogue row fills with the waits for another request's fill, and the dataset value lane between cards. A lane that has not started at the deadline SHALL be skipped and named. Before the deadline every read SHALL answer as it does without a budget.
 
 #### Scenario: An optional lane is skipped at the deadline
 
@@ -18,7 +18,7 @@ The request budget SHALL bound these reads of a search, as well as waiting and o
 
 ### Requirement: A Needed Read Cut By The Deadline Ends The Call With A Retry
 
-A needed read is a read without which the search can neither rank nor admit any result: the lexical ranking and the recall projection. A stopped needed read SHALL end the call with the retryable refusal `SEARCH_DEADLINE_REACHED`. The refusal SHALL carry fixed text that says time ran out and tells the caller to narrow the search or retry, and a retry wait that does not invite an immediate repeat. Its `site` SHALL name the gate, and the call's budget SHALL name the stage as truncated.
+A needed read is one whose incomplete answer already refuses a search whose catalogue is not ready: the lexical ranking, the keyword match and the recall projection. A stopped needed read SHALL end the call with the retryable refusal `SEARCH_DEADLINE_REACHED`. Its fixed text SHALL say that time ran out and advise narrowing the search or retrying, with a retry wait that does not invite an immediate repeat. Its `site` SHALL name the gate, and the call's budget SHALL name the stage as truncated.
 
 #### Scenario: A needed read stops at the deadline
 
