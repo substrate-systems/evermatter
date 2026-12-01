@@ -36,7 +36,7 @@
 
 ## 4. Key custodian (D1, D2)
 
-- [x] 4.1 Add the backup purge to the custodian, with its own grant verifier, and move `pyjwt[crypto]` to `cellctl`'s runtime dependencies. The custodian deletes the cell's key once the namespace is gone. After `purge_after`, it mints the purge key, hides, deletes the purge key, and marks the cell done. Verify with fake B2 and a fake key store:
+- [x] 4.1 Add the backup purge to the custodian, with its own grant verifier, and move `pyjwt[crypto]` to `cellctl`'s runtime dependencies. (The custodian later moved to its own package, `infra/key-custodian`, which now holds the verifier and that dependency.) The custodian deletes the cell's key once the namespace is gone. After `purge_after`, it mints the purge key, hides, deletes the purge key, and marks the cell done. Verify with fake B2 and a fake key store:
   - the verifier passes the shared grant fixture;
   - a missing, forged or other-cell grant causes no action;
   - a malformed entry is skipped, a valid grant beside it acts, and a new cell namespace still gets its key;
