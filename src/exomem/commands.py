@@ -16481,14 +16481,6 @@ def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | N
     return None if error is None else error.leaf_error()
 
 
-def _note_type_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
-    # An omitted type takes the writer's default, or the superseded page's own type.
-    if (note_type := arguments.get("note_type")) is None:
-        return None
-    error = note_module.note_type_refusal(note_type)
-    return None if error is None else ValueError(_leaf_error_message(error))
-
-
 def _note_type_value_refusal(
     vault_root: Path, arguments: Mapping[str, Any], budget: Any
 ) -> Exception | None:
@@ -16506,7 +16498,7 @@ def _note_type_value_refusal(
         definition = resolution.require()
     except note_types.NoteTypeUnavailable as error:
         return error
-    if definition is not None:
+    if definition is not None and note_types.compiled(definition):
         return None
     valid = list(basis.keys(note_types.compiled))
     return ValueError(

@@ -1069,7 +1069,7 @@ def _definition_for_write(vault_root: Path, note_type: Any) -> note_types.NoteTy
     """
     resolution = note_types.Basis(vault_root).resolve(note_type)
     definition = resolution.require()
-    if definition is None:
+    if definition is None or not note_types.compiled(definition):
         raise NoteError(
             "INVALID_NOTE",
             ["note_type"],
@@ -1120,7 +1120,7 @@ def _validate(
 
     basis = basis or note_types.Basis(vault_root)
     resolution = basis.resolve(note_type)
-    if resolution.note_type is None:
+    if resolution.note_type is None or not resolution.selects(note_types.compiled):
         if not resolution.available:
             raise note_types.unavailable_error(unassigned=resolution.unassigned)
         return _Err(
