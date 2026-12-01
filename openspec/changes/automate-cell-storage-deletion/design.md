@@ -61,7 +61,7 @@ The grant is an Ed25519 JWT with exactly these claims:
 
 **Verification.** Each executor verifies a grant with a verifier in its own image. The custodian runs its own image, which holds no `exomem` package, so it cannot import `cloud_origin.signed_claims`.
 - The edge's verifier lives in `src/exomem`, beside `signed_claims`, which requires an `exp`.
-- The custodian's verifier lives in `cellctl`. `pyjwt[crypto]` moves from `cellctl`'s dev group to its runtime dependencies.
+- The custodian's verifier lives in the key custodian package (`keycustodian.deletion_grant`), which depends on `pyjwt[crypto]` at run time.
 - Each verifier checks the type, key, audience, exact claim set, integer `iat` and `purge_after`, and the format of `cell_id`.
 - One fixture of signed and refused grants keeps one claim definition. Both test suites read it, as the `COLLECTOR_AUDIENCE` cross-test keeps one audience in step.
 
