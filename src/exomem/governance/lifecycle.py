@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 from urllib.parse import unquote
 
 from .. import (
+    context_refs,
     find_corpus,
     foreground_priority,
     held_fs,
@@ -190,7 +191,9 @@ def _validated_operational_directory(
 
 
 def _normalize_rel(value: str) -> str:
-    return unquote(str(value or "")).replace("\\", "/").strip().strip("/")
+    # A tombstone names a page by path or by its stored reference, so a reference in either scheme
+    # finds the tombstone.
+    return unquote(context_refs.stored(str(value or "").strip())).replace("\\", "/").strip().strip("/")
 
 
 def protected_path(vault_root: Path, rel_path: str) -> bool:
@@ -223,12 +226,8 @@ def _memory_ref(raw: bytes, rel_path: str) -> str:
         except (UnicodeError, ValueError):
             frontmatter = {}
         if frontmatter:
-            candidate = frontmatter.get("exomem_id")
-            if isinstance(candidate, str):
-                try:
-                    return memory_refs.memory_ref(candidate)
-                except Exception:  # noqa: BLE001 - fallback is content identity
-                    pass
+            if (candidate := memory_refs.read_identity(frontmatter).id) is not None:
+                return context_refs.stored(memory_refs.memory_ref(candidate))
     return f"sha256:{hashlib.sha256(raw).hexdigest()}"
 
 

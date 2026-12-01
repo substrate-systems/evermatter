@@ -771,7 +771,9 @@ def _commit_in_chunks(vault_root: Path, kb: Path, rewrites: list[_Rewrite], repo
             lambda rel, _text: planned[rel],
         )
         maintenance_jobs.checkpoint("indexing", done=len(kept) + len(skipped), total=len(rewrites))
-        with maintenance_jobs.chunk_hold(root, "audit_fix_index"):
+
+        def refresh_indexes(_boundary: Any) -> tuple[list[str], BaseException | None]:
+            nonlocal index_started
             index_started = True
             failure = None
             # Planned under the hold from the pages as they now are, so its guards are current.
@@ -782,6 +784,9 @@ def _commit_in_chunks(vault_root: Path, kb: Path, rewrites: list[_Rewrite], repo
                     batch_atomic_write(refresh, vault_root=root)
                 except BaseException as error:  # noqa: BLE001 - recorded, then re-raised below
                     failure = error
+            return refreshed, failure
+
+        refreshed, failure = maintenance_jobs.in_hold(root, "audit_fix_index", refresh_indexes)
         maintenance_jobs.record_paths(refreshed, committed=failure is None)
         if failure is not None:
             raise failure

@@ -4,7 +4,7 @@
 
 Cloud cell backups SHALL live in a bucket with Object Lock in compliance mode and a default retention period. No running service and no single key SHALL be able to remove a backup version before its retention ends. A delete by a backup credential SHALL hide a version, not remove it.
 
-The platform SHALL keep every current version's lock at least 23 days in the future, so that a version hidden at any time remains for at least 23 days. The job that extends locks SHALL run outside the controller and outside every namespace the controller can write. It SHALL hold no capability that shortens or removes a lock, and an alert SHALL fire when a run is missed. It SHALL refuse to set a retention date more than the retention period plus one day ahead, because a compliance-mode extension cannot be undone. It SHALL check its clock against the object store's time before each run, and refuse when they disagree.
+The platform SHALL keep every current version's lock at least 23 days in the future, so that a version hidden at any time remains for at least 23 days. The job that extends locks SHALL run outside the controller and outside every namespace the controller can write. It SHALL hold no capability that shortens or removes a lock, and it SHALL reach every due version within its run window. A key watcher outside the cluster SHALL raise an alert when a current version has no compliance-mode lock, has a lock that ends sooner than the margin, or has a lock that ends more than the retention period plus one day ahead. That alert SHALL cover a missed, failed or partial run of the job. The job SHALL refuse to set a retention date more than the retention period plus one day ahead, because a compliance-mode extension cannot be undone. The job SHALL check its clock against the object store's time before each run, and refuse when they disagree.
 
 A lifecycle rule SHALL remove only hidden versions whose lock has expired, and never a current version.
 
@@ -28,6 +28,11 @@ A procedure SHALL restore a cell's backup repository from its hidden versions. A
 
 - **WHEN** a restic pack written 60 days ago is hidden today
 - **THEN** its version stays locked for at least 23 more days
+
+#### Scenario: The extender misses a run
+
+- **WHEN** the extender misses a run and a current version's lock falls below 23 days
+- **THEN** the key watcher raises an alert at its next run
 
 #### Scenario: The extender computes a wrong date
 

@@ -26,6 +26,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import cloud_cell, cloud_containment, cloud_origin
 
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 GRANT_AUDIENCE = "exomem-cell-operation"
 GRANT_PUBLIC_KEY_ENV = "EXOMEM_CLOUD_GRANT_PUBLIC_KEY"
 GRANT_KEY_INVALID = "CLOUD_GRANT_KEY_INVALID"

@@ -14,7 +14,7 @@ resource "b2_application_key" "cellctl_staging" {
 }
 
 # cellctl lists backup versions for bookkeeping only. listBuckets stays because S3-compatible
-# tools need it even on a restricted key (infra/cellctl/src/cellctl/storage/interface.py).
+# tools need it even on a restricted key (infra/key-custodian/src/keycustodian/storage/interface.py).
 resource "b2_application_key" "cellctl_backup_list" {
   key_name     = "exomem-cell-data-cellctl-backup-list"
   bucket_ids   = [b2_bucket.cell_backups.bucket_id]
@@ -23,10 +23,12 @@ resource "b2_application_key" "cellctl_backup_list" {
 
 # The out-of-cluster key watcher lists each deleted cell's backup prefix with this key
 # (automate-cell-storage-deletion D4). No in-cluster component holds it, so a compromised cluster
-# cannot blind the watcher's view of a purge.
+# cannot blind the watcher's view of a purge. It also reads each current version's lock end, to
+# alert when the lock extender misses a run (lock-cloud-backups-against-deletion D2).
 resource "b2_application_key" "key_watcher_backup_list" {
   key_name   = "exomem-cell-data-key-watcher-backup-list"
   bucket_ids = [b2_bucket.cell_backups.bucket_id]
-  # B2 capability names are protocol tokens: listFiles lists versions, start entries and hide markers.
-  capabilities = ["listFiles"]
+  # B2 capability names are protocol tokens: listFiles lists versions, start entries and hide markers,
+  # and readFileRetentions shows each version's lock end. Neither changes a file or a lock.
+  capabilities = ["listFiles", "readFileRetentions"]
 }

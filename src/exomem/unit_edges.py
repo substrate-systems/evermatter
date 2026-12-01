@@ -16,7 +16,7 @@ from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import date_precision, relation_registry
+from . import context_refs, date_precision, relation_registry
 from .vault_store import relationships
 
 if TYPE_CHECKING:
@@ -51,6 +51,10 @@ class End:
     path: str
     anchor: str | None
     parent_ref: str | None
+
+    def __post_init__(self) -> None:
+        # An end locates a stored unit or page target, so it carries the stored reference.
+        object.__setattr__(self, "parent_ref", context_refs.stored(self.parent_ref))
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +144,8 @@ def relationship_page(
                         return RelationshipPage(total=0)
                     source = _current_parent(snapshot, source_view, path)
                     unit_at = None if source is None else source.structure.resolve_fragment(anchor).index
-                    if (source is None or source.metadata.get("parent_ref") != identity.parent_ref
+                    if (source is None
+                            or context_refs.stored(source.metadata.get("parent_ref")) != identity.parent_ref
                             or unit_at is None):
                         return RelationshipPage(total=0)
                     registry = source.relations
@@ -230,7 +235,8 @@ class _RelationshipEndpoint:
         if reference is None:
             return cls(reference, frozenset(name for name, count in names.items() if count == 1))
         refs = Counter(unit.unit_ref for unit in described)
-        return cls(reference, frozenset(
+        # The endpoint is compared with stored edges; its units are bound with the page's own reference.
+        return cls(context_refs.stored(reference), frozenset(
             name for name, count in names.items()
             if count == 1 and refs[semantic_units._anchored_unit_ref(reference, name)] == 1
         ))
@@ -556,7 +562,8 @@ def _facts(
             target_unit = _bound_unit(target, target_identity, anchors)
             if target_unit is None:
                 continue
-        elif (reference := item.relationship.target_page_ref) and reference != target.document.parent_ref:
+        elif ((reference := item.relationship.target_page_ref)
+              and reference != context_refs.stored(target.document.parent_ref)):
             continue
         facts.append(semantic_contract.stored_relationship_fact(
             corpus, relationship_id=item.relationship.id, source=source, source_unit=source_unit,
@@ -570,7 +577,7 @@ def _bound_unit(
     identity: relationships.UnitIdentity,
     anchors: dict[str, dict[str, semantic_units.SemanticUnit | None]],
 ) -> semantic_units.SemanticUnit | None:
-    if identity.parent_ref is not None and identity.parent_ref != page.document.parent_ref:
+    if identity.parent_ref is not None and identity.parent_ref != context_refs.stored(page.document.parent_ref):
         return None
     if page.path not in anchors:
         captured: dict[str, semantic_units.SemanticUnit | None] = {}

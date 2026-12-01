@@ -42,7 +42,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from . import mode
+from . import context_refs, mode
 
 log = logging.getLogger(__name__)
 
@@ -171,7 +171,8 @@ DECIDER_PROTOCOL: tuple[str, ...] = (
 )
 
 _CONFIG_KEY = "envelope"
-ENVELOPE_PREFIX = "exomem://envelope/"
+ENVELOPE_NAMESPACE = "envelope/"
+ENVELOPE_PREFIX = f"{context_refs.SCHEME}://{ENVELOPE_NAMESPACE}"
 
 
 def _normalize_class(value: str | None) -> str:
@@ -188,15 +189,15 @@ def envelope_ref(action_class: str) -> str:
 
 
 def is_envelope_ref(value: str) -> bool:
-    return str(value or "").strip().lower().startswith(ENVELOPE_PREFIX)
+    return context_refs.parse_ref(str(value or "").strip(), ENVELOPE_NAMESPACE) is not None
 
 
 def parse_envelope_ref(value: str) -> str:
     """Return the addressed class; setters retain the canonical refusals."""
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(ENVELOPE_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), ENVELOPE_NAMESPACE)
+    if rest is None:
         raise ValueError(f"INVALID_ENVELOPE_REFERENCE: expected {ENVELOPE_PREFIX}<action-class>")
-    return _normalize_class(raw[len(ENVELOPE_PREFIX) :])
+    return _normalize_class(rest)
 
 
 def derive_envelope(

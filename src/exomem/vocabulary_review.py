@@ -311,7 +311,7 @@ def _read(vault_root: Path, item: Mapping[str, Any], ref: str) -> dict[str, Any]
         raw = get_page.get_page(vault_root, path=path)
     except (get_page.GetError, OSError) as exc:
         raise ValueError("VOCABULARY_EVIDENCE_UNAVAILABLE: refresh the canonical evidence") from exc
-    if ref.startswith(memory_refs.REF_PREFIX) and memory_refs.ref_from_markdown(raw.content) != ref:
+    if memory_refs.has_ref_prefix(ref) and memory_refs.identity_from_markdown(raw.content) != memory_refs.parse_memory_ref(ref):
         raise ValueError("VOCABULARY_EVIDENCE_UNAVAILABLE: canonical identity has changed")
     released = egress.annotate_page(vault_root, raw.as_dict(), snapshot_content=raw.content)
     if not released or "body" not in released or released.get("content_hash") != raw.content_hash:
@@ -526,7 +526,7 @@ def context(
             "content_hash": page["content_hash"],
             "frontmatter": {
                 key: str(page["frontmatter"][key])[:256]
-                for key in ("type", "title", "exomem_id")
+                for key in ("type", "title", *memory_refs.IDENTITY_KEYS)
                 if key in page["frontmatter"]
             },
             "body": page["body"][:max_body_chars],

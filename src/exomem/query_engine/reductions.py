@@ -500,6 +500,7 @@ def _binding(session, query, collection_id: str, manifest, shape: _Shape, unifor
         if admitted.visible_count + session._estimated_visits > session.limits.max_row_visits:
             raise QueryError("QUERY_COST_LIMIT")
         session._estimated_visits += admitted.visible_count
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         digest = hashlib.sha256(b"exomem.group-visible-dependencies.v1\0")
         with closing(session.connection.execute(
                 f"SELECT i.row_id,i.item_key FROM {admitted.items} i WHERE i.collection_id=? AND {admitted.membership_sql} "

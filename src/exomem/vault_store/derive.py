@@ -206,7 +206,8 @@ class _FragmentLanding:
             path = identity.parent_path
             parent_ref = unit_anchors.identity_parent(identity)
             # An alias binds a logical anchor. A physical block can reuse its spelling.
-            target = self(path, identity.anchor) if self.parent_reference(path) == parent_ref else None
+            target = (self(path, identity.anchor) if context_refs.stored(self.parent_reference(path))
+                      == context_refs.stored(parent_ref) else None)
             if target is not None and target[2].get("fragment_resolution") != "unit":
                 target = None
             for canonical, fragment in wanted[reference]:
@@ -706,8 +707,10 @@ class _Derivation:
         self, rel: str, page: _GraphPage,
     ) -> Iterator[tuple[epistemic_graph.GraphEdge, ...]]:
         """Stream only the active adjacency of current anchors during graph replacement."""
+        # Keyed like the stored unit identities, which hold the stored reference.
+        parent_ref = context_refs.stored(page.state.parent_ref)
         bound = {
-            (rel, unit.anchor, page.state.parent_ref): unit for unit in page.state.document.units
+            (rel, unit.anchor, parent_ref): unit for unit in page.state.document.units
             if unit.anchor is not None and unit.unit_ref is not None
         }
         if not bound:

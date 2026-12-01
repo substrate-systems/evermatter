@@ -300,8 +300,9 @@ def _convert_batch(vault: Path, filings: Sequence[_Filing], outcome: _Outcome) -
             return []
         held: list[_Filing] = []
         for attempt in range(3):
-            with maintenance_jobs.chunk_hold(vault, _OPERATION):
-                pinned, raced = _retire(vault, ready, outcome)
+            pinned, raced = maintenance_jobs.in_hold(
+                vault, _OPERATION, lambda _boundary, ready=ready: _retire(vault, ready, outcome)
+            )
             held.extend(pinned)
             if attempt == 2:
                 outcome.changed.extend(filing.original for filing, _prepared, _seen in raced)  # Still contended.
