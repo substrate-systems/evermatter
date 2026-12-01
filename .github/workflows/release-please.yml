@@ -32,14 +32,6 @@ concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref == format('refs/tags/{0}', inputs.tag) && format('release-publish-{0}', inputs.tag) || format('release-please-{0}', github.run_id) }}
   cancel-in-progress: false
 
-# Each Dockerfile target owns a cache; the default scope overwrites prior builds.
-env:
-  IMAGE_CACHE_LEAN: exomem-lean
-  IMAGE_CACHE_ML: exomem-ml
-  IMAGE_CACHE_CUDA: exomem-cuda
-  IMAGE_CACHE_CLOUD: exomem-cloud
-  IMAGE_CACHE_CELLCTL: cellctl
-
 jobs:
   # Every run finds the release it serves and checks which of its artifacts are
   # present. Only a run on the release tag publishes, so every attestation
@@ -776,6 +768,61 @@ jobs:
           python3 -m pip install --disable-pip-version-check "$(grep -o -m1 'markdown-it-py==[0-9.]*' pyproject.toml)" "pyyaml==$(python3 -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('uv.lock', 'rb'))['package'] if p['name'] == 'pyyaml'))")"
           python3 .release-tools/scripts/user_notes.py generate --version "$VERSION" --output src/exomem/user_release_notes.json
 
+      # The FFmpeg and PyAV stage rarely changes between releases, so each release keeps
+      # its BuildKit cache as a run artifact for the next one. Only a run of this workflow
+      # on a release tag's own commit may supply it (release_build_cache.py), so a branch
+      # or fork cannot put a layer into a release image. Cache trouble never fails a
+      # release: without a trusted artifact the stage builds from scratch.
+      - name: Find the FFmpeg and PyAV build cache of an earlier release
+        id: av-cache
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).cloud.publish }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          run=$(python3 .release-tools/infra/scripts/release_build_cache.py --repository "$GITHUB_REPOSITORY" --name "av-lgpl-cache-$ARCH" --current-run "$GITHUB_RUN_ID")
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - name: Download the FFmpeg and PyAV build cache
+        id: av-cache-download
+        if: ${{ !cancelled() && steps.av-cache.outputs.run != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: av-lgpl-cache-${{ matrix.arch }}
+          path: ${{ runner.temp }}/av-lgpl-cache-from
+          run-id: ${{ steps.av-cache.outputs.run }}
+          github-token: ${{ github.token }}
+
+      # The cloud build below runs on this builder and reuses the stage from its state.
+      - name: Build the FFmpeg and PyAV stage
+        id: av-lgpl-build
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).cloud.publish }}
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: av-lgpl
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          sbom: false
+          outputs: type=cacheonly
+          cache-from: ${{ steps.av-cache-download.outcome == 'success' && format('type=local,src={0}/av-lgpl-cache-from', runner.temp) || '' }}
+          cache-to: ${{ env.DRY_RUN != 'true' && format('type=local,dest={0}/av-lgpl-cache-to,mode=max', runner.temp) || '' }}
+
+      - name: Keep the FFmpeg and PyAV build cache for the next release
+        if: ${{ !cancelled() && env.DRY_RUN != 'true' && steps.av-lgpl-build.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: av-lgpl-cache-${{ matrix.arch }}
+          path: ${{ runner.temp }}/av-lgpl-cache-to
+          if-no-files-found: error
+          # The cache blobs are compressed already.
+          compression-level: 0
+          retention-days: 14
+
       - name: Build and push native cloud image
         id: cloud-build
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).cloud.publish }}
@@ -793,8 +840,6 @@ jobs:
             org.opencontainers.image.revision=${{ steps.meta.outputs.source_commit }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          cache-from: type=gha,scope=${{ env.IMAGE_CACHE_CLOUD }}-${{ matrix.arch }}
-          cache-to: ${{ env.DRY_RUN != 'true' && format('type=gha,mode=max,scope={0}-{1}', env.IMAGE_CACHE_CLOUD, matrix.arch) || '' }}
 
       - name: Build and push native cellctl image
         id: cellctl-build
@@ -812,8 +857,6 @@ jobs:
             org.opencontainers.image.revision=${{ steps.meta.outputs.source_commit }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          cache-from: type=gha,scope=${{ env.IMAGE_CACHE_CELLCTL }}-${{ matrix.arch }}
-          cache-to: ${{ env.DRY_RUN != 'true' && format('type=gha,mode=max,scope={0}-{1}', env.IMAGE_CACHE_CELLCTL, matrix.arch) || '' }}
 
       # An image that fails its licence check keeps no digest, so the publisher
       # cannot join, attest or tag it.
@@ -874,17 +917,10 @@ jobs:
         include:
           - image: lean
             platforms: linux/amd64,linux/arm64
-            cache: IMAGE_CACHE_LEAN
-            cache_export: true
           - image: ml
             platforms: linux/amd64,linux/arm64
-            cache: IMAGE_CACHE_ML
-            cache_export: true
           - image: cuda
             platforms: linux/amd64
-            cache: IMAGE_CACHE_CUDA
-            # Cache export added 27 minutes after the build and push took five minutes.
-            cache_export: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -963,8 +999,6 @@ jobs:
           outputs: type=image,name=ghcr.io/substrate-systems/evermatter,push-by-digest=true,push=${{ env.DRY_RUN != 'true' }}
           labels: |
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
-          cache-from: type=gha,scope=${{ env[matrix.cache] }}
-          cache-to: ${{ matrix.cache_export && env.DRY_RUN != 'true' && format('type=gha,mode=max,scope={0}', env[matrix.cache]) || '' }}
 
       # An image that fails its licence check keeps no digest, so the publisher
       # cannot attest or tag it.
