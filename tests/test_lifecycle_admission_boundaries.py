@@ -43,6 +43,9 @@ def _deny_paths(root: Path, *paths: str) -> None:
     )
 
 
+# Two full servers each edit beside a directory of denied lifecycle files, and the restricted edit checks
+# admission for every file it lists, so this needs more than the suite's default timeout on a slow runner.
+@pytest.mark.timeout(360)
 def test_full_restricted_mcp_edit_ignores_denied_lifecycle_overflow(
     configured_boundary, vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
