@@ -272,6 +272,7 @@ def _representation_transition_id(
         "target_path": target_path,
         "rendered_hash": rendered_hash,
     }
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return hashlib.sha256(
         b"exomem-structured-files-audit:v1\0"
         + json.dumps(

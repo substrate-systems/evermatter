@@ -201,6 +201,7 @@ _EPISODE_KEY_RE = re.compile(r"^ep-[0-9a-f]{32}$")
 _COVERAGE_STEPS = frozenset({"decide", "resume", "attest", "none"})
 #: The label the server derives the same key from (`episode_capture.hook_key`).
 _EPISODE_CLIENT_LABELS = {"claude": "claude-code", "codex": "codex"}
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _EPISODE_KEY_LABEL = "exomem-episode-key-v1"
 
 

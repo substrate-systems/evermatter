@@ -21,6 +21,7 @@ from .. import structured_collections as collections
 #: Rows one structured-files plan may cover and blockers it reports, in file and store mode alike.
 MAX_PLAN_ITEMS = 512
 MAX_BLOCKERS = 64
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _REQUEST_PREFIX = b"exomem-structured-files:v1\0"
 
 

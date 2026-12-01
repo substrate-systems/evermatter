@@ -119,19 +119,23 @@ def held_id(path: str, *, base: int | None = None, raw: bytes | None = None) -> 
     identity, so the same bytes displaced twice are held once.
     """
     if raw is not None:
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         material = b"exomem-view-displaced:v1\0" + path.encode() + b"\0" + raw
     else:
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         material = f"exomem-view-at-path:v1\0{path}\0{'' if base is None else base}".encode()
     return str(uuid.UUID(bytes=hashlib.sha256(material).digest()[:16], version=5))
 
 
 def request_id(path: str, base: int | None, digest: str) -> str:
     """The view edit's store request identity (design §4), so a replay of the same bytes is one transition."""
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return hashlib.sha256(f"exomem-view-edit:v1\0{path}\0{base}\0{digest}".encode()).hexdigest()
 
 
 def frame_request_id(path: str, stamp: dict, proposed: str) -> str:
     """Replay one frame edit independently of row commits from the same buffer."""
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return hashlib.sha256(b"exomem-view-frame:v1\0" + path.encode() + b"\0"
                           + records._canonical_json(stamp) + b"\0" + proposed.encode()).hexdigest()
 

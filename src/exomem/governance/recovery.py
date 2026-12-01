@@ -1221,6 +1221,7 @@ def _reconcile_orphan_reservations(vault_root: Path) -> tuple[int, bool]:
             legacy_rows.append(row)
             continue
         binding = payload.get("authority_binding") if isinstance(payload, dict) else None
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         if isinstance(binding, dict) and binding.get("schema") in {
             "exomem.governance-policy-proposal/v3",
             "exomem.governance-policy-proposal/v4",

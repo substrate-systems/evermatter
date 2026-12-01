@@ -936,6 +936,7 @@ class CollectionWriter:
         )
         # Refused candidates can contain non-JSON floats; the existing held codec
         # preserves them without making request identity lossy.
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         digest = hashlib.sha256(
             b"exomem-collection-request:v1\0"
             + _json(
@@ -1605,6 +1606,7 @@ class CollectionWriter:
                                          legacy_originals.checkpoint(self.connection, cid))
                 arguments = {"old_path": projection["path"], "path": path, "generation": row["generation"],
                              "version": item["row_version"], "digest": facts["digest"]}
+                # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
                 request = hashlib.sha256(b"exomem-view-move:v1\0" + _json(arguments).encode()).hexdigest()
                 request, digest, replay = self._identity("view_move", cid, arguments, request)
                 if replay is not None:

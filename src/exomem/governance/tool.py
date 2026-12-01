@@ -103,11 +103,13 @@ _LEXICAL_REBUILD_TEMP_RE = re.compile(
 _CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _ULID_RE = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _V4_POLICY_PROPOSAL_SCHEMA_V3 = "exomem.governance-policy-proposal/v3"
 _V4_POLICY_PROPOSAL_SCHEMA_V4 = "exomem.governance-policy-proposal/v4"
 _V4_POLICY_PROPOSAL_SCHEMA = "exomem.governance-policy-proposal/v5"
 _V4_POLICY_PUBLICATION_RECEIPT_SCHEMA = "exomem.governance-policy-publication-receipt/v1"
 _V4_POLICY_PUBLICATION_RECEIPT_OPERATION = "governance_policy_publication"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _V4_POLICY_MIRROR_SCHEMA = "exomem.governance-policy-workspace-mirror/v1"
 _V4_POLICY_MIRROR_OPERATION = "governance_policy_workspace_mirror"
 _V4_POLICY_MIRROR_OUTCOMES = frozenset({"complete", "diverged"})
@@ -348,6 +350,7 @@ def _policy_publication_identities(
         "created_at_ms": milliseconds,
         "review_digest": review_digest,
     }
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     entropy = hashlib.sha256(
         b"exomem.governance-policy-generation.v1\0"
         + _canonical_json(identity).encode("utf-8")
@@ -3519,6 +3522,7 @@ def _decoded_v4_authoring_snapshot(value: object) -> policy_module.AuthoringSnap
     conflict_digest = value["conflict_set_digest"]
     guard_generation = value["guard_generation"]
     compiled = policy_module.compile_documents(document_map)
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     if (
         not isinstance(source_fingerprint, str)
         or _SHA256_RE.fullmatch(source_fingerprint) is None
@@ -6133,6 +6137,7 @@ def _active_semantic_request_digest() -> str | None:
     request_id = writer_lease.active_mutation_request_id()
     if request_id is None:
         return None
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return hashlib.sha256(
         b"exomem.govern-memory-semantic-request.v1\0" + request_id.encode("utf-8")
     ).hexdigest()

@@ -49,6 +49,7 @@ _RICH_METADATA_RE = re.compile(
     r"^\s*[-*+]\s+(?P<key>[A-Za-z0-9 _-]+)\s*:", re.IGNORECASE
 )
 _TASK_LABELS = frozenset({"", " ", "x", "X", "-"})
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _IDENTITY_SCHEMA = "exomem.semantic-unit.identity.v1"
 # This version describes retained parser facts, independently of selected vocabulary.
 STRUCTURAL_FORMAT = 1

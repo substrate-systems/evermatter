@@ -1850,6 +1850,7 @@ class OperationAuthorization:
                 (cid, query.remaining_record_visits(limit) + 1),
             ).fetchone()[0]
             query.charge_record_visits(rows, limit)
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         visible = hashlib.sha256(b"exomem.collection-summary-visible.v1\0" + selection.manifest.basis.fingerprint.encode())
         if selection.uniform_rows_complete is not None:
             released = rows if selection.uniform_rows_complete else 0
@@ -2639,6 +2640,7 @@ class OperationAuthorization:
         if not connector_boundary.unrestricted(self.root, self.who):
             # Hidden SQL allocations and store history cannot change a limited
             # snapshot; canonical admitted identities own this projection.
+            # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
             return hashlib.sha256(b"exomem.collection-visible.v2\0" + _json([
                 cid, manifest.basis.subject.path, manifest.basis.version,
                 manifest.basis.payload_hash, manifest.basis.declaration_hash,
@@ -2654,6 +2656,7 @@ class OperationAuthorization:
                 "SELECT generation,audit_head FROM collections WHERE collection_id=?", (cid,),
             ).fetchone()
             return tokens.container_hash(cid, generation, audit_head)
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         return hashlib.sha256(b"exomem.collection-visible.v1\0" + _json([
             manifest.basis.fingerprint,
             [(subject.row_id, subject.basis.version) for subject in allowed if isinstance(subject.row_id, int)],

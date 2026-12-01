@@ -53,6 +53,7 @@ MAX_ABOUT = 3
 MAX_BODY_BYTES = 4096
 _SUBJECT_SLUG_CHARS = 40
 _FALLBACK_SLUG = "episode"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _DIGEST_LABEL = "exomem-episode-recap-v1"
 _HOOK_KEY_LABEL = "exomem-episode-key-v1"
 _ORDER_FORMAT = "%Y%m%dt%H%M%S%f"

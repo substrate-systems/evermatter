@@ -209,6 +209,7 @@ _WINDOWS_SECRET_ENVELOPE_HEADER_BYTES = 10
 _WINDOWS_SECRET_ENVELOPE_MAX_CIPHERTEXT = (
     _WINDOWS_SECRET_ENVELOPE_MAX_BYTES - _WINDOWS_SECRET_ENVELOPE_HEADER_BYTES
 )
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _WINDOWS_SECRET_ENTROPY_DOMAIN = b"exomem-graph-commit-receipt-dpapi:v1\0"
 logger = logging.getLogger(__name__)
 _mutation_logger = logging.getLogger("exomem.calls")

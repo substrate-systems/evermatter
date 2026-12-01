@@ -35,6 +35,7 @@ from .connection import checked_sql as checked_sql
 from .legacy import LegacyAuditProof, LegacyAuditSpool
 
 _WHY = "capture legacy state into unpublished staging"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _ENVELOPE_DOMAIN = b"exomem.collection-legacy-import-envelope:v1\0"
 
 
@@ -533,6 +534,7 @@ class LegacyMaterial:
     originals: tuple
 
     def digest(self, check=lambda: None):
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         digest = hashlib.sha256(b"exomem.legacy-material:v3\0")
 
         def frame(value):
@@ -1020,6 +1022,7 @@ def import_legacy_collection(
         count += 1
     if count != captured.audit_proof.reachable_count:
         _refuse("d", "captured reachable count differs")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     checkpoint_transition = _sha(
         b"exomem.collection-legacy-import-checkpoint:v1\0"
         + records._canonical_json(

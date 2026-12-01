@@ -29,6 +29,7 @@ _MAX_SQLITE_INTEGER: Final = (1 << 63) - 1
 _MAX_TEXT_BYTES: Final = 4096
 _MAX_BLOB_BYTES: Final = 64 * 1024 * 1024
 _HEX_DIGITS: Final = frozenset("0123456789abcdef")
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _ACTIVATION_DIGEST_DOMAIN: Final = b"exomem.activation-state.v1\0"
 
 
@@ -399,6 +400,7 @@ def _source_document_bytes(documents: tuple[tuple[str, bytes], ...]) -> bytes:
         raise SchemaV4Error("source_documents must be an ordered tuple")
     if len(documents) > 100_000:
         raise SchemaV4Error("source_documents exceeds the bounded catalog")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     encoded = bytearray(b"exomem.policy-source-map.v1\0")
     encoded.extend(len(documents).to_bytes(4, "big"))
     seen: set[str] = set()
@@ -414,6 +416,7 @@ def _source_document_bytes(documents: tuple[tuple[str, bytes], ...]) -> bytes:
         if path in seen:
             raise SchemaV4Error("source_documents contains a duplicate path")
         seen.add(path)
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         encoded.extend(_framed(b"exomem.policy-source-document.v1", path.encode(), content))
     if len(encoded) > _MAX_BLOB_BYTES:
         raise SchemaV4Error("source_documents exceeds the bounded byte map")
@@ -423,6 +426,7 @@ def _source_document_bytes(documents: tuple[tuple[str, bytes], ...]) -> bytes:
 def source_documents_digest(documents: tuple[tuple[str, bytes], ...]) -> str:
     """Bind one exact ordered policy-source byte map for an offline mirror proof."""
 
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return hashlib.sha256(
         _framed(
             b"exomem.governance-v3-workspace-mirror.v1",
@@ -434,6 +438,7 @@ def source_documents_digest(documents: tuple[tuple[str, bytes], ...]) -> str:
 def catalog_rebuild_digest(descriptor: bytes) -> str:
     """Bind the exact active catalog descriptor rebuilt by an offline rollback."""
 
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return hashlib.sha256(
         _framed(
             b"exomem.governance-v3-catalog-rebuild.v1",
@@ -444,6 +449,7 @@ def catalog_rebuild_digest(descriptor: bytes) -> str:
 
 def _decode_source_document_bytes(value: object) -> tuple[tuple[str, bytes], ...]:
     raw = _blob(value, "policy.source_documents")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     prefix = b"exomem.policy-source-map.v1\0"
     frame_prefix = b"exomem.policy-source-document.v1\0"
     if not raw.startswith(prefix) or len(raw) < len(prefix) + 4:
@@ -507,6 +513,7 @@ def _validate_policy(seed: PolicyGenerationSeed) -> tuple[bytes, str]:
     authoring_event_id = _text(seed.authoring_event_id, "policy.authoring_event_id")
     receipt_event_id = _text(seed.receipt_event_id, "policy.receipt_event_id")
     created_at = _integer(seed.created_at, "policy.created_at")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     row_digest = _framed_digest(
         b"exomem.compiled-policy-generation.v1",
         generation_id.encode(),
@@ -564,6 +571,7 @@ def _stored_policy_row_digest(row: tuple[object, ...]) -> str:
         _stored_digest,
         created_at,
     ) = row
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return _framed_digest(
         b"exomem.compiled-policy-generation.v1",
         _text(generation_id, "policy.generation_id").encode(),
@@ -645,6 +653,7 @@ def _seed_material(seed: MigrationSeed) -> _SeedMaterial:
         minimum=0,
     )
     catalog_created_at = _integer(seed.catalog.created_at, "catalog.created_at")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     catalog_descriptor_digest = _framed_digest(
         b"exomem.catalog-generation-descriptor.v1",
         _ascii_integer(catalog_generation),
@@ -657,6 +666,7 @@ def _seed_material(seed: MigrationSeed) -> _SeedMaterial:
     namespace_id = _text(seed.namespace.namespace_id, "namespace.namespace_id")
     evidence = _blob(seed.namespace.evidence, "namespace.evidence", allow_empty=True)
     ready_at = _integer(seed.namespace.ready_at, "namespace.ready_at")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     namespace_digest = _framed_digest(
         b"exomem.authorization-projection-namespace.v1",
         seed.policy.policy_fingerprint.encode("ascii"),
@@ -678,6 +688,7 @@ def _seed_material(seed: MigrationSeed) -> _SeedMaterial:
         catalog_descriptor_digest=catalog_descriptor_digest,
         projection_namespace_identity=namespace_digest,
     )
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     migration_seed_digest = _framed_digest(
         b"exomem.governance-schema-migration-seed.v1",
         activation_store_id.encode(),
@@ -1690,6 +1701,7 @@ def _downmigration_terminal(
     downmigrated_at: int,
     closed: tuple[int, int, int, int, int],
 ) -> tuple[str, str]:
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     value: dict[str, str | int] = {
         "schema": "exomem.governance-downmigration-terminal/v1",
         "recovery_event_id": event_id,
@@ -1720,6 +1732,7 @@ def _downmigration_terminal(
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     digest = _framed_digest(
         b"exomem.governance-downmigration-terminal.v1",
         encoded,
@@ -2070,6 +2083,7 @@ def load_active_state(
 
         descriptor = _blob(catalog[1], "catalog.descriptor", allow_empty=True)
         descriptor_digest = _digest(catalog[2], "catalog.descriptor_digest")
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         recomputed_descriptor_digest = _framed_digest(
             b"exomem.catalog-generation-descriptor.v1",
             _ascii_integer(_integer(catalog[0], "catalog.catalog_generation")),
@@ -2085,6 +2099,7 @@ def load_active_state(
 
         namespace_id = _text(namespace[3], "namespace.namespace_id")
         namespace_digest = _digest(namespace[4], "namespace.namespace_digest")
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         recomputed_namespace_digest = _framed_digest(
             b"exomem.authorization-projection-namespace.v1",
             _digest(namespace[0], "namespace.policy_fingerprint").encode("ascii"),
@@ -2674,6 +2689,7 @@ def publish_policy_generation(
             minimum=0,
         )
         catalog_created_at = _integer(catalog.created_at, "catalog.created_at")
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         catalog_descriptor_digest = _framed_digest(
             b"exomem.catalog-generation-descriptor.v1",
             _ascii_integer(target_catalog_generation),
@@ -2713,6 +2729,7 @@ def publish_policy_generation(
             catalog_descriptor_digest = _digest(
                 current_catalog[0], "catalog.descriptor_digest"
             )
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         namespace_digest = _framed_digest(
             b"exomem.authorization-projection-namespace.v1",
             policy.policy_fingerprint.encode("ascii"),
@@ -2986,6 +3003,7 @@ def preview_catalog_generation(
     if policy_row is None:
         raise SchemaV4Error("reviewed policy generation is unavailable")
     policy_row_digest = _digest(policy_row[0], "policy.immutable_row_digest")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     catalog_descriptor_digest = _framed_digest(
         b"exomem.catalog-generation-descriptor.v1",
         _ascii_integer(catalog_generation),

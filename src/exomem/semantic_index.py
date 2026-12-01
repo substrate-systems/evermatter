@@ -33,6 +33,7 @@ from .vocabulary import instances
 # v11 reads a fence behind repeated byte-order marks as ambiguous metadata, so a store that kept the
 # empty metadata of the earlier reading derives its page rows again.
 PARSER_VERSION = 11
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _GENERATION_SCHEMA = "exomem.semantic-unit.parent-generation.v5"
 _ACTIVE_PARENT_STATES: ContextVar[Mapping[str, SemanticParentIndexState] | None] = ContextVar(
     "exomem_semantic_parent_states", default=None

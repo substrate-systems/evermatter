@@ -11736,6 +11736,7 @@ def prepend_log_entry(
     if provenance is not None:
         # The fixed fence token versions the operation-log protocol, not vocabulary.
         encoded = json.dumps(provenance, ensure_ascii=False, sort_keys=True).replace("`", "\\u0060")
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         new_entry += f"\n```exomem-operation-v1\n{encoded}\n```\n"
     new_entry = with_newline(new_entry, newline)
     if new_entry in log_text:
@@ -11981,6 +11982,7 @@ def _operation_log_entries(text: str, parser: MarkdownIt) -> list[dict[str, Any]
         stop = sections[index + 1] if index + 1 < len(sections) else len(tokens)
         entry: dict[str, Any] = {"date": stamp, "op": op, "path": title}
         for token in tokens[at:stop]:
+            # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
             if token.type != "fence" or token.info != "exomem-operation-v1" or token.level != 0:
                 continue
             try:

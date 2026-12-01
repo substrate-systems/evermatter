@@ -35,6 +35,7 @@ _MAX_COLLECTION_BYTES = 8 * 1024 * 1024
 _MAX_TOKEN_PAYLOAD_BYTES = 4 * 1024
 _MAX_TOKEN_ENVELOPE_BYTES = 6 * 1024
 _CURSOR_VERSION = "v1"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _CURSOR_DOMAIN = b"exomem.record-continuation.v1\0"
 _CURSOR_CHUNK_CHARS = 24
 _MAX_HEADING_FIELDS = 8

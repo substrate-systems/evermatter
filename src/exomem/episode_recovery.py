@@ -99,6 +99,7 @@ class EpisodeInputOwner:
                     if self._matches_bound_evidence(resolved, evidence, identity, whole_parent=True):
                         resolved.guard.recheck(self.vault_root)
                         guard.recheck(self.vault_root)
+                        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
                         return EpisodeRootProof(
                             model._hash("exomem-episode-origin-v1", store.owner_audience_id, identity),
                             guard,
@@ -135,6 +136,7 @@ class EpisodeInputOwner:
             version = provenance.evidence_version(page.content) if material else page.content_hash
         except ValueError as error:
             raise _error("EPISODE_INPUT_UNAVAILABLE", "input is unavailable") from error
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         evidence = {
             "reference": unit_ref or canonical,
             "digest": (
@@ -365,6 +367,7 @@ class EpisodeInputOwner:
         except retained_inputs.RetainedInputError as error:
             raise _retained_error(error) from error
         page = snapshot.page
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         digest = model._hash("exomem-episode-input-page-v1", canonical, page.content_hash)
         version_scheme = (
             model.MATERIAL_EVIDENCE_SCHEME

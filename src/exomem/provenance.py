@@ -62,6 +62,7 @@ def evidence_version(content: str) -> str:
     try:
         frontmatter, body, _ = parse_frontmatter(content, strict=True)
         material = {key: value for key, value in frontmatter.items() if key != "ingested_into"}
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         encoded = _canonical_json(["exomem-evidence-v1", _canonical_value(material), body])
     except (
         FrontmatterError, TypeError, ValueError, OverflowError, RecursionError,

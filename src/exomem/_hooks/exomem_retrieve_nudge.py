@@ -1242,6 +1242,7 @@ def _session_context_packet(
 
 #: The label the server derives a session's episode key from, per hook client.
 _EPISODE_CLIENT_LABELS = {"claude": "claude-code", "codex": "codex"}
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _EPISODE_KEY_LABEL = "exomem-episode-key-v1"
 
 
@@ -1257,6 +1258,7 @@ def episode_key(client: str, session_id: str) -> str:
 
 #: The label the workspace key is derived under. Changing it re-keys every
 #: workspace, which costs each project its workspace thread once.
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _WORKSPACE_KEY_LABEL = "exomem-workspace-key-v1"
 _WORKSPACE_KEY_HEX = 24
 
