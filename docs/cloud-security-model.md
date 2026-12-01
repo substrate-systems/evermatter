@@ -273,7 +273,7 @@ refs/tags/v<version>`.
 [operator-deploy.yaml](../infra/helm/platform/templates/operator-deploy.yaml) is off by default.
 Substrate's admin token can set an image without the deploy check.
 
-**Changing.** `make-cloud-cells-operator-resistant` makes admission verify each image's attestation.
+**Changing.** `require-attested-cloud-deploys` makes admission verify each image's attestation.
 
 ## Secret-key leak detection
 

@@ -6,7 +6,7 @@ Another change, `adopt-fair-source-licence`, modifies that requirement. A MODIFI
 
 Two findings from reading the shipped code against the moved text:
 
-- The release mechanism has changed since the text was written. The release tag now points at an isolated release commit outside the ancestry of `main`, and a write-once origin record on trusted `main` binds the tag to its source. The moved sentences about the release ref now describe that mechanism.
+- The release mechanism has changed since the text was written. The release tag now points at an isolated release commit outside the ancestry of `main`, and a write-once origin record on trusted `main` binds the tag to its source. The moved sentences about the release ref now define it by its protection and its source, and cite the `software-release` requirements for the mechanism.
 - With the deploy tier on, the chart's native Job rule refuses three kinds of cellctl Job, because they run an image other than the cell StatefulSet's. This change records that as an open point and adds a task that settles it. It does not settle it here.
 
 ## What Changes

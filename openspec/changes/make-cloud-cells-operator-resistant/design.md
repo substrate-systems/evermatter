@@ -520,7 +520,7 @@ After deletion, a fresh retained-log login must read the owner's retained log an
 Healthy delivery must meet five minutes to storage and ten minutes to the tenant log; outages show gaps and recover without blocking cells.
 Admission permits the correct signed family and denies unsigned, cross-family and non-image changes.
 With registry access blocked, existing Pod restarts and Jobs under the admitted cell image still proceed.
-The signed family assertion, and these two admission checks, belong to the deploy tier that `require-attested-cloud-deploys` holds. Its tasks 4.1, 4.9 and 4.10 run the signed and denied cases; `tests/test_hosted_k3s_admission.py` already runs the case with registry access blocked.
+The signed family assertion, and these two admission checks, belong to the deploy tier that `require-attested-cloud-deploys` holds. Its tasks 4.1 and 4.10 run the signed and denied cases, and its task 4.9 the Job cases; `tests/test_hosted_k3s_admission.py` already runs the case with registry access blocked.
 Use CI or a disposable VM for kernel audit behavior; do not modify the WSL host's audit or service configuration.
 Run the full relevant suites on CI, followed by one exact-content independent security review and outcome verification.
 The operator-run packet names the live preconditions, undo and per-mode claim checks before any activation.
