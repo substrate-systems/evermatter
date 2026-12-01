@@ -4,7 +4,7 @@ Exomem fixes its customer note types in code. About twelve modules copy the six 
 
 The word "compiled" also hides four different sets. Ranking, claims and contradiction review use seven types, including `entity`. The semantic contract uses six. Graph endpoints use the six and `entity` for another purpose, and stale review uses five. One `compiled` flag cannot replace them without a change in behaviour.
 
-The vocabulary programme makes every category set a registry with a shipped pack and a vault overlay. This change delivers its note-type slices, S4a and S4b.
+The vocabulary programme makes every category set a registry with a shipped pack and a vault overlay. This change delivers its note-type slice S4a; `promote-vocabulary-with-domain-registers` delivers S4b.
 
 ## What Changes
 
@@ -18,7 +18,7 @@ S4a, the read side:
 - Bind parsed catalogue rows to the registry's effective digest, so a save or restore reaches the next operation.
 - Report a page whose type the registry does not define as unregistered debt, and never rewrite its bytes.
 
-S4b, the write side and promotion:
+S4b, the write side and promotion, which `promote-vocabulary-with-domain-registers` delivers:
 
 - Promote a type under a parent that supplies its role and flags.
 - Move the typed writer's folders, partitions, stems, required fields, statuses, sections and typed fields onto the registry. Create the index entry for a new folder.
@@ -30,7 +30,7 @@ S4b, the write side and promotion:
 
 ### New Capabilities
 
-- `note-type-registry`: governed note-type definitions, closed roles and attributes, consumer predicates, admission, ranking knobs, debt, published guidance, promotion and typed creation.
+- `note-type-registry`: governed note-type definitions, closed roles and attributes, consumer predicates, admission, ranking knobs, debt and published guidance. `promote-vocabulary-with-domain-registers` delivers promotion and typed creation.
 
 ### Modified Capabilities
 

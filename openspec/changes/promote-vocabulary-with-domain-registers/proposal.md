@@ -64,7 +64,7 @@ Capabilities:
 - `domain-profiles`: the maps response serves domain registers.
 - `relation-vocabulary-evolution`: a revert may deprecate a root vault relation without a replacement, and the menu order gains the domain tie.
 
-Dependency: this change builds on `name-every-relation` (open PR #3507), which adds the reviewed preview for weak relations. Task 4.3 and the `heard_of` scenario need that change merged first.
+Dependency: this change builds on `name-every-relation` (open PR #3507), which adds the reviewed preview for weak relations. Tasks 3.6 and 4.3 and the `heard_of` scenario need that change merged first.
 
 Related active changes:
 
@@ -72,7 +72,7 @@ Related active changes:
 - `add-vocabulary-registries`: this change delivers the work of its tasks 4.2, 4.3 and 5.1 and does not edit that change.
 - `activate-agent-led-vocabulary-evolution`: its line that forbids an agent to introduce semantic kinds does not carry into the canonical specs. This change does not edit that change.
 
-Additional capabilities touched: `note-type-contract` (the experiment outcome becomes a typed field) and `lifecycle-status-registry` (a caller who cannot admit the status overlay classifies against the shipped pack).
+Additional capabilities touched: `note-type-contract` (the experiment outcome becomes a typed field), `lifecycle-status-registry` (a caller who cannot admit the status overlay classifies against the shipped pack) and `sensitivity-classification` (a revert may deprecate a vault-added class, never a shipped one).
 
 Load: the store load drill's target (20,000 pages; `openspec/changes/make-vault-store-canonical/design.md`, D13).
 Ranking and register reads use the in-memory registry snapshots, bounded by each registry's cap.

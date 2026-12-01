@@ -2,7 +2,7 @@
 
 Tasks 1.x take over `add-note-type-registry` tasks 2.2-2.17 and `add-vocabulary-registries` tasks 4.2 and 4.3; task 2.x takes over `add-vocabulary-registries` task 5.1.
 
-Dependency: task 4.3 and the `heard_of` scenario need `name-every-relation` (open PR #3507) merged first.
+Dependency: tasks 3.6 and 4.3 and the `heard_of` scenario need `name-every-relation` (open PR #3507) merged first.
 
 ## 1. Promoted note types in the typed writer
 
@@ -28,7 +28,7 @@ Dependency: task 4.3 and the `heard_of` scenario need `name-every-relation` (ope
 
 - [ ] 3.1 Read saved kind and label sections through the shared contract; ship this reader one release before 3.2. Check: a registry with a saved kind section loads without an error.
 - [ ] 3.2 Save kinds and labels as deltas through `schema.save`, remove the leg that refuses an added kind, and record promotions. Ships with 3.6. Check: an added kind commits on an existing registry and parses its heading.
-- [ ] 3.3 Refuse a kind or alias that matches the relation-section heading the grammar declares; make a kind deprecated with no replacement capture no heading. Check: the alias `relations` is refused and names the heading; a reverted used kind leaves plain Markdown; a kind deprecated with a replacement still parses.
+- [ ] 3.3 Refuse a heading spelling (a kind's key, an alias or a language label) that matches the relation-section heading the grammar declares; make a kind deprecated with no replacement capture no heading. Check: a kind `relations`, the alias `relations` and a vault label `Relations` are each refused and name the heading; a reverted used kind leaves plain Markdown; a kind deprecated with a replacement still parses.
 - [ ] 3.4 Before 3.2 ships, measure on a generated vault at the load target the re-parse after a kind save and after a label save, with read and save latency while it runs. Record the result in the eval-runs collection. Check: reads and saves keep their budgets, or 3.5 runs first.
 - [ ] 3.5 Only if 3.4 fails: index each page's rich-heading spellings, so a kind save re-parses only the pages whose headings match the changed kind or its aliases. Check: 3.4 passes.
 - [ ] 3.6 Make every save that adds a heading spelling (a kind, an alias or a language label) return the takeover preview first: the count of pages whose heading it would take over, from `lexstore.heading_unit_counts`, and up to five paths. Commit only with `review` set to the preview's `review_token`. Check: saving `background` with `assertion` without `review` changes nothing and returns the count, paths and token; the same save with the token commits; a label save takes the same preview; a stale lexical store reports the count as unknown.

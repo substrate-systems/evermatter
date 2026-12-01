@@ -53,12 +53,17 @@ The save SHALL commit only when `review` holds that preview's `review_token`, as
 
 ### Requirement: A kind cannot take a reserved heading
 
-Validation SHALL refuse a kind or alias that matches a reserved heading, and SHALL name the heading.
+Validation SHALL refuse a heading spelling (a kind's key, an alias or a language label) that matches a reserved heading, and SHALL name the heading.
 The reserved heading SHALL be the relation-section heading that the markdown-relations grammar declares, because the relation parser consumes that section structurally.
 
 #### Scenario: A kind cannot capture the relations section
 
 - **WHEN** an agent saves a kind with the alias `relations`
+- **THEN** validation refuses it, names the heading `Relations`, and the registry is unchanged
+
+#### Scenario: A language label cannot capture the relations section
+
+- **WHEN** an agent saves the vault label `Relations` for an existing kind
 - **THEN** validation refuses it, names the heading `Relations`, and the registry is unchanged
 
 ### Requirement: A deprecated kind captures no heading

@@ -127,7 +127,7 @@ Entity-type resolution is an exact lookup and category offers are not ranked, so
 
 ### 11. Dependencies and archive order
 
-The weak-relation preview gate (`FALLBACK_RELATION_NEEDS_REVIEW`) comes from `name-every-relation` (open PR #3507), which this change builds on. Task 4.3 and the `heard_of` scenario wait for that change to merge.
+The weak-relation preview gate (`FALLBACK_RELATION_NEEDS_REVIEW`) comes from `name-every-relation` (open PR #3507), which this change builds on. Tasks 3.6 and 4.3 and the `heard_of` scenario wait for that change to merge.
 The requirement that a promoted relation may declare behaviours follows the recommendation in owner decision 2 and is withdrawn if the owner declines.
 
 This change takes over `add-note-type-registry` tasks 2.2 to 2.17 (S4b), and those tasks name this change as their owner.
