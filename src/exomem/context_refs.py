@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Container
+from typing import overload
 from urllib.parse import quote
 
 # The two schemes a reference may carry. A closed pair that the rename of stored identifiers
@@ -18,6 +18,9 @@ SCHEMES = ("exomem", "evermatter")
 # The scheme every new reference emits. The next release of that rename moves this to the second
 # scheme; every reader reads a reference through `parse_ref`, which takes both.
 SCHEME = SCHEMES[0]
+# The scheme of every reference a store keeps as a key or compares as text. Deliberately not
+# `SCHEME`: stored keys keep their bytes, so the release that flips `SCHEME` needs no data migration.
+STORED_SCHEME = SCHEMES[0]
 
 # The namespaces of the references that name a vault path: a file or folder, and a governed source.
 VAULT = "vault/"
@@ -67,13 +70,23 @@ def spellings(reference: str) -> tuple[str, ...]:
     return tuple(f"{scheme}://{rest}" for scheme in SCHEMES)
 
 
-def stored_key(reference: str, keys: Container[str]) -> str:
-    """The spelling of `reference` that `keys` holds, or `reference` itself when they hold none.
+@overload
+def stored(reference: str) -> str: ...
 
-    A store that keys its entries by an emitted reference looks a reference up through this, so a
-    reference in either scheme finds the entry that the other scheme wrote.
+
+@overload
+def stored(reference: None) -> None: ...
+
+
+def stored(reference: str | None) -> str | None:
+    """`reference` in the stored scheme; a value that is not a reference, such as a path, unchanged.
+
+    Every store, cache and comparison that keys or matches by reference text passes the reference
+    through this on write and on read, so a reference in either scheme finds the one stored entry.
+    Only the scheme changes: the rest of the reference keeps its bytes.
     """
-    return next((spelled for spelled in spellings(reference) if spelled in keys), reference)
+    rest = parse_ref(reference)
+    return reference if rest is None else f"{STORED_SCHEME}://{rest}"
 
 
 def encoded_path(value: object) -> str | None:

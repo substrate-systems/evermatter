@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 from sqlite3 import Connection, OperationalError
 from typing import TYPE_CHECKING
 
-from .. import memory_refs
+from .. import context_refs, memory_refs
 from ..cli_ops import OpError
 
 if TYPE_CHECKING:
@@ -25,6 +25,10 @@ class UnitIdentity:
     anchor: str
     parent_ref: str | None = None
 
+    def __post_init__(self) -> None:
+        # The store keys a unit by its page's stored reference, so either scheme finds one unit.
+        object.__setattr__(self, "parent_ref", context_refs.stored(self.parent_ref))
+
     @property
     def locator(self) -> UnitLocator:
         return self.parent_path, self.anchor, self.parent_ref
@@ -38,6 +42,9 @@ class Relationship:
     target_unit_id: str | None = None
     target_page_path: str | None = None
     target_page_ref: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "target_page_ref", context_refs.stored(self.target_page_ref))
 
     @property
     def key(self) -> RelationshipKey:
@@ -87,6 +94,9 @@ class SupersessionCheck:
     anchor: str
     source_anchors: tuple[str, ...]
     relation_types: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "parent_ref", context_refs.stored(self.parent_ref))
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,16 +168,21 @@ def bind_additions(tx: Connection, change: Change) -> tuple[BoundRelationship, .
 def identities_at(
     tx: Connection, locations: set[UnitLocator],
 ) -> dict[UnitLocator, UnitIdentity]:
-    """Find the units of these page identities even if the path has an older orphan."""
+    """Find the units of these page identities even if the path has an older orphan.
+
+    The result is keyed by the caller's locators, whichever scheme their references use.
+    """
+    keys = {location: (location[0], location[1], context_refs.stored(location[2]))
+            for location in locations}
     rows = tx.execute(
         "SELECT u.id,u.parent_path,u.anchor,u.parent_ref FROM json_each(?) AS location"
         " CROSS JOIN store_unit_ids AS u ON u.parent_path = json_extract(location.value,'$[0]')"
         " AND u.anchor = json_extract(location.value,'$[1]')"
         " AND COALESCE(u.parent_ref,'') = COALESCE(json_extract(location.value,'$[2]'),'')",
-        (json.dumps(sorted(locations, key=repr)),),
+        (json.dumps(sorted(set(keys.values()), key=repr)),),
     )
-    units = (UnitIdentity(*row) for row in rows)
-    return {unit.locator: unit for unit in units}
+    found = {unit.locator: unit for unit in (UnitIdentity(*row) for row in rows)}
+    return {location: found[key] for location, key in keys.items() if key in found}
 
 
 def units_on(tx: Connection, path: str) -> Iterator[UnitIdentity]:
@@ -441,7 +456,7 @@ def projection_groups(
         _AT_PAGE + "SELECT anchor,relation_type,incoming,COUNT(*) FROM edges"
         " GROUP BY anchor,relation_type,incoming"
         " ORDER BY COUNT(*) DESC,anchor,relation_type,incoming LIMIT ?2",
-        (path, limit, parent_ref),
+        (path, limit, context_refs.stored(parent_ref)),
     ).fetchall()
 
 
@@ -457,7 +472,7 @@ def projection_samples(
         " FROM sample CROSS JOIN store_relationships AS r ON r.id = sample.id"
         " JOIN store_unit_ids AS s ON s.id = r.source_unit_id"
         " LEFT JOIN store_unit_ids AS t ON t.id = r.target_unit_id",
-        (path, limit, parent_ref),
+        (path, limit, context_refs.stored(parent_ref)),
     ).fetchall()
 
 
@@ -564,13 +579,15 @@ def apply(
 
 
 def page_reference(frontmatter_json: str | None) -> str | None:
+    """The page's reference in the stored spelling that the unit and edge rows hold."""
     fields = json.loads(frontmatter_json) if frontmatter_json else {}
     identity = memory_refs.read_identity(fields).id
-    return memory_refs.memory_ref(identity) if identity is not None else None
+    return context_refs.stored(memory_refs.memory_ref(identity)) if identity is not None else None
 
 
 def move_page(tx: Connection, old: str, new: str, *, parent_ref: str | None) -> None:
     """Move the identity locators without changing the IDs of either their units or edges."""
+    parent_ref = context_refs.stored(parent_ref)
     tx.execute(
         "UPDATE store_unit_ids SET parent_path = ? WHERE parent_path = ? AND parent_ref IS ?",
         (new, old, parent_ref),

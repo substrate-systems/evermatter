@@ -16,7 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-from . import held_fs, reserved_paths, source_capture, source_custody, state_paths
+from . import context_refs, held_fs, reserved_paths, source_capture, source_custody, state_paths
 from .held_fs import FileVersion, HeldFile, StableIdentity
 
 OWNER = "source_native_custody"  # This native owner token addresses the closed copy-custody protocol.
@@ -426,6 +426,7 @@ class NativeCustody:
         source_capture.validate_sha256(expected_sha256)
         if type(expected_size) is not int or expected_size < 0 or type(removable) is not bool:
             raise ValueError("native allocation requires a nonnegative size and removal policy")
+        source_ref = context_refs.stored(source_ref)  # Bindings are keyed by the stored reference.
         for value in (source_ref, attempt_ticket, image_id, generated_copy_id, publication_id):
             if value is not None:
                 _opaque(value)
@@ -720,7 +721,7 @@ class NativeCustody:
         if cursor is not None:
             _id(cursor)
         clauses, arguments = ["physical_scope=?", "outcome IS NULL", "binding_id>?"] , [self._physical_scope, cursor or ""]
-        for name, value in (("source_ref", source_ref), ("attempt_ticket", attempt_ticket)):
+        for name, value in (("source_ref", context_refs.stored(source_ref)), ("attempt_ticket", attempt_ticket)):
             if value is not None:
                 clauses.append(f"{name}=?")
                 arguments.append(_opaque(value))

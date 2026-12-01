@@ -21,7 +21,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
-from . import context_refs, held_fs, memory_refs, reserved_paths, source_custody, state_paths, vault
+from . import held_fs, memory_refs, reserved_paths, source_custody, state_paths, vault
 from .source_capture import validate_sha256
 from .source_custody import OwnerLocator, ProducerBirth
 
@@ -841,11 +841,7 @@ class GeneratedFragmentStore:
     def begin_opaque_image(self, *, source_refs: Sequence[str], image_sha256: str,
                            image_size: int, unknown_through_epoch: int) -> ImageHeader:
         """Bind producer-declared members of exact opaque bytes without textual spans."""
-        # One member per page: two spellings of one page's ref are one member.
-        by_id: dict[str | None, str] = {}
-        for reference in sorted(source_refs):
-            by_id.setdefault(memory_refs.canonical_id(memory_refs.canonical_memory_ref(reference)), reference)
-        members = tuple(sorted(by_id.values()))
+        members = tuple(sorted({memory_refs.canonical_memory_ref(reference) for reference in source_refs}))
         return self._begin_image(opaque_source_refs=members, image_sha256=image_sha256,
                                  image_size=image_size, unknown_through_epoch=unknown_through_epoch)
 
@@ -1241,9 +1237,7 @@ class GeneratedFragmentStore:
                uncertainty_cursor: tuple[int, str] | None = None) -> Lookup:
         """One target join and indexed horizon reads; never reconcile or enumerate at lookup."""
         _boundary(self.root)
-        # Members keep the spelling their producer bound, so the page is looked up in each scheme.
-        spellings = context_refs.spellings(memory_refs.canonical_memory_ref(source_ref))
-        marks = ",".join("?" for _ in spellings)
+        source_ref = memory_refs.canonical_memory_ref(source_ref)
         _limit(limit)
         try:
             head = self.head()
@@ -1261,17 +1255,17 @@ class GeneratedFragmentStore:
             image_cursor, copy_cursor = cursor or ("", "")
             # Materialize one indexed image and a bounded copy slice before sorting the join.
             rows = conn.execute("WITH member AS MATERIALIZED (SELECT image_id FROM members "
-                                f"WHERE source_ref IN ({marks}) AND image_id>=? AND (image_id<>? OR ?<>'') "
+                                "WHERE source_ref=? AND image_id>=? AND (image_id<>? OR ?<>'') "
                                 "ORDER BY image_id LIMIT 1), bounded_copies AS MATERIALIZED ("
                                 "SELECT copy_id,data FROM copies WHERE image_id=(SELECT image_id FROM member) "
                                 "AND closed=0 AND copy_id>CASE WHEN (SELECT image_id FROM member)=? "
                                 "THEN ? ELSE '' END ORDER BY copy_id LIMIT ?) "
                                 "SELECT i.image_id,i.exact,i.horizon,c.copy_id,c.data,EXISTS("
-                                f"SELECT 1 FROM members WHERE source_ref IN ({marks}) AND image_id>i.image_id) AS more_images "
+                                "SELECT 1 FROM members WHERE source_ref=? AND image_id>i.image_id) AS more_images "
                                 "FROM member m JOIN images i ON i.image_id=m.image_id LEFT JOIN bounded_copies c "
                                 "ON 1 ORDER BY c.copy_id",
-                                (*spellings, image_cursor, image_cursor, copy_cursor, image_cursor,
-                                 copy_cursor, limit + 1, *spellings)).fetchall()
+                                (source_ref, image_cursor, image_cursor, copy_cursor, image_cursor,
+                                 copy_cursor, limit + 1, source_ref)).fetchall()
             uncertain, has_unknown = [], birth_qualified and self._global_horizon(head) >= birth.birth_epoch
             if birth_qualified:
                 uncertainty_after = uncertainty_cursor or (-1, "")

@@ -1990,8 +1990,7 @@ class OperationAuthorization:
                 path = _row_policy_path(contract, row[4])
                 place = tuple(test(path) for test in tests) if folder is not None and _below(folder, path) else path
                 inputs = (place, row[5],
-                          tuple(index for index, refs in enumerate(lists)
-                                if not refs.isdisjoint(context_refs.spellings(ref))),
+                          tuple(index for index, refs in enumerate(lists) if context_refs.stored(ref) in refs),
                           marked and lifecycle.is_tombstoned_in(self.tombstones, ref),
                           row[0] if ref in self.grants else None)
                 alike.setdefault(inputs, []).append(row)
@@ -2070,10 +2069,14 @@ class OperationAuthorization:
         return self._folder_tests[folder]
 
     def _ref_lists(self) -> tuple[frozenset[str], ...]:
-        """Every non-empty ``refs`` and ``exclude_refs`` list of the policy's scopes, in one fixed order."""
+        """Every non-empty ``refs`` and ``exclude_refs`` list of the policy's scopes, in one fixed order.
+
+        Each reference is in its stored spelling, so a policy may name a row in either scheme.
+        """
         if self._scope_ref_lists is None:
-            self._scope_ref_lists = tuple(frozenset(refs) for scope in self.policy.scopes.values()
-                                    for refs in (scope.refs, scope.exclude_refs) if refs)
+            self._scope_ref_lists = tuple(frozenset(map(context_refs.stored, refs))
+                                          for scope in self.policy.scopes.values()
+                                          for refs in (scope.refs, scope.exclude_refs) if refs)
         return self._scope_ref_lists
 
     def manifest_subject(self, cid: str) -> CanonicalSubject:

@@ -52,7 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from . import call_spans, derived_receipts, foreground_priority, freshness
+from . import call_spans, context_refs, derived_receipts, foreground_priority, freshness
 from .find_types import ParsedPage
 
 #: Bound content hydration, while the complete custody footprint stays available.
@@ -199,7 +199,10 @@ _EMPTY_OVERLAY: Final = PendingOverlay(
 
 @dataclass(frozen=True, slots=True)
 class ReferenceProjection:
-    """Pending stable-reference state consulted before the persistent sidecar."""
+    """Pending stable-reference state consulted before the persistent sidecar.
+
+    `paths_by_id` is keyed by each page's reference in the stored spelling (`context_refs.stored`).
+    """
 
     paths_by_id: Mapping[str, tuple[str, ...]]
     absent_paths: frozenset[str]
@@ -811,7 +814,8 @@ def reference_projection(vault_root: Path) -> ReferenceProjection | None:
             absent.add(row.rel_path)
             continue
         if row.stable_memory_ref:
-            paths_by_id.setdefault(row.stable_memory_ref, []).append(row.rel_path)
+            # Keyed by the stored reference, so a row written in either scheme is found.
+            paths_by_id.setdefault(context_refs.stored(row.stable_memory_ref), []).append(row.rel_path)
     return ReferenceProjection(
         paths_by_id={ref: tuple(sorted(paths)) for ref, paths in paths_by_id.items()},
         absent_paths=frozenset(absent),

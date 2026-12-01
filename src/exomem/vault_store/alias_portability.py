@@ -51,7 +51,8 @@ def _record(line: bytes) -> tuple[str, str, str, str, str | None]:
     if context_refs.parse_ref(reference) is None or "#" not in reference or not semantic_units.is_unit_anchor_shaped(anchor):
         raise ValueError("invalid unit reference")
     vault._safe_guard_target(path)
-    return reference, unit_id, path, anchor, parent
+    # An export written in either scheme restores the stored keys.
+    return context_refs.stored(reference), unit_id, path, anchor, context_refs.stored(parent)
 
 
 def restore(root: Path, tx: Connection, filename: Path) -> int:

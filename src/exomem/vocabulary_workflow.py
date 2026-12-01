@@ -531,7 +531,7 @@ def validate_decision(item: WorkItem, payload: Mapping[str, Any]) -> VocabularyD
     ):
         raise ValueError("VOCABULARY_DECISION_INVALID: unsupported outcome or invalid rationale")
     if (
-        payload["item_ref"] != item.ref
+        context_refs.stored(payload["item_ref"]) != context_refs.stored(item.ref)
         or payload["fingerprint"] != item.fingerprint
         or hashes != item.registry_hashes
         or versions != item.target_versions

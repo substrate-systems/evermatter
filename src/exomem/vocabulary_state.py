@@ -27,7 +27,7 @@ from .vocabulary_workflow import (
 
 
 def _key(item: WorkItem) -> str:
-    return f"{item.ref}:{item.fingerprint}"
+    return f"{context_refs.stored(item.ref)}:{item.fingerprint}"
 
 
 def _currency(item: Mapping[str, Any]) -> dict[str, Any]:
@@ -60,6 +60,8 @@ def _result_currency(item: WorkItem, versions: Mapping[str, str]) -> dict[str, A
 
 
 def _view(section: dict[str, Any], ref: str) -> dict[str, Any]:
+    # Items and decisions are keyed by the stored spelling, so a ref in either scheme finds them.
+    ref = context_refs.stored(ref)
     stored = section["items"].get(ref)
     if not isinstance(stored, dict):
         raise ValueError("VOCABULARY_ITEM_NOT_FOUND: refresh vocabulary review")
@@ -72,7 +74,7 @@ def _view(section: dict[str, Any], ref: str) -> dict[str, Any]:
         matches = [
             record
             for record in section["decisions"].values()
-            if record["item_ref"] == ref
+            if context_refs.stored(record["item_ref"]) == ref
             and record.get("application", {}).get("result_currency") == _currency(stored)
             and record["state"] in {"applying", "applied"}
         ]
@@ -83,7 +85,8 @@ def _view(section: dict[str, Any], ref: str) -> dict[str, Any]:
         historical = [
             record
             for record in section["decisions"].values()
-            if record["item_ref"] == ref and record.get("state") in {"applying", "applied"}
+            if context_refs.stored(record["item_ref"]) == ref
+            and record.get("state") in {"applying", "applied"}
         ]
         if historical:
             decision = max(
@@ -169,22 +172,21 @@ class VocabularyState:
         validator: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         def update(section):
-            section["items"][item.ref] = item.to_dict()
+            section["items"][context_refs.stored(item.ref)] = item.to_dict()
             return _view(section, item.ref)
 
         return self._update(update, validator=validator)
 
     def get(self, ref: str) -> dict[str, Any]:
-        section = self.store.load()["vocabulary"]
-        return _view(section, context_refs.stored_key(ref, section["items"]))
+        return _view(self.store.load()["vocabulary"], ref)
 
     def bound_operation(
         self, *, ref: str, fingerprint: str, operation_id: str
     ) -> dict[str, Any] | None:
         """Return the exact prior writer binding, without treating it as current."""
-        section = self.store.load()["vocabulary"]
-        ref = context_refs.stored_key(ref, section["items"])
-        record = section["decisions"].get(f"{ref}:{fingerprint}")
+        record = self.store.load()["vocabulary"]["decisions"].get(
+            f"{context_refs.stored(ref)}:{fingerprint}"
+        )
         if not isinstance(record, Mapping):
             return None
         application = record.get("application")
@@ -343,7 +345,7 @@ class VocabularyState:
             records = [
                 record
                 for record in section["decisions"].values()
-                if record["item_ref"] == item.ref
+                if context_refs.stored(record["item_ref"]) == context_refs.stored(item.ref)
                 and (
                     (record.get("application") or {}).get("request_id")
                     == terminal.get("request_id")

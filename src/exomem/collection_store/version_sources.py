@@ -9,14 +9,15 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from .. import memory_refs, record_source_custody, source_capture
+from .. import context_refs, memory_refs, record_source_custody, source_capture
 from . import tables
 
 
 def _reference(value: str) -> str:
     if not memory_refs.is_canonical_ref(value):
         raise ValueError("Source association requires a canonical incarnation")
-    return value
+    # Bindings are stored and matched by this text, so either scheme yields the one stored key.
+    return context_refs.stored(value)
 
 
 class Binding(BaseModel):

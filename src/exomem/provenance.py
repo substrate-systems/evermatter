@@ -404,10 +404,12 @@ def match_origin_scope(
             if document is None or document.parent_ref is None:
                 return OriginScopeMatch("unavailable")
             parent = document.parent_ref
+            # The owner's reference may be stored; compare it with the page's in the stored spelling.
+            stored_parent, stored_owner = context_refs.stored(parent), context_refs.stored(owner_ref)
             if document._record_profile is not None:  # noqa: SLF001
                 from . import structured_collections
 
-                if record_identity is None or owner_ref != parent or parent != structured_collections._profile_item_ref(document._record_profile, *record_identity):  # noqa: SLF001
+                if record_identity is None or stored_owner != stored_parent or stored_parent != context_refs.stored(structured_collections._profile_item_ref(document._record_profile, *record_identity)):  # noqa: SLF001
                     return OriginScopeMatch("unavailable")
             elif (encoded := context_refs.parse_ref(parent, context_refs.VAULT)) is not None:
                 # File Records already use the parser's path label, not a memory
@@ -415,14 +417,14 @@ def match_origin_scope(
                 path = unquote(encoded)
                 if (
                     record_identity is None
-                    or owner_ref != parent
+                    or stored_owner != stored_parent
                     or not path
-                    or parent not in context_refs.spellings(context_refs.vault_ref(path))
+                    or stored_parent != context_refs.stored(context_refs.vault_ref(path))
                 ):
                     return OriginScopeMatch("unavailable")
             else:
                 parent = _origin_reference(parent, allow_unit=False)
-            if owner_ref is not None and parent != owner_ref:
+            if owner_ref is not None and stored_parent != stored_owner:
                 return OriginScopeMatch("unavailable")
             resolution = document.resolve_unit(
                 parent + target["unit_ref"], expected_fingerprint=target.get(fingerprint)

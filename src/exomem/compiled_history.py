@@ -471,7 +471,8 @@ def _admitted_entry(
         if (
             not isinstance(entry, dict)
             or entry.get("version") != ENTRY_VERSION
-            or entry.get("parent_ref") != parent_ref
+            # The entry may hold the page's reference in either scheme.
+            or context_refs.stored(entry.get("parent_ref")) != context_refs.stored(parent_ref)
         ):
             return None
         historical_path = entry.get("path")

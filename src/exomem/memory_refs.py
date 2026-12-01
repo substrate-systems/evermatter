@@ -155,10 +155,11 @@ def is_canonical_ref(value: object) -> bool:
 
 
 def canonical_memory_ref(value: str) -> str:
-    """`value` unchanged when it is a canonical memory ref in either scheme; else a ValueError."""
+    """`value` in the stored spelling when it is a canonical memory ref in either scheme; else a
+    ValueError. A store keys a page by this, so a ref in either scheme finds one entry."""
     if not is_canonical_ref(value):
         raise ValueError("memory_ref_not_canonical")
-    return value
+    return context_refs.stored(value)
 
 
 def names_reference(value: object) -> bool:
@@ -1030,7 +1031,7 @@ def _apply_pending_identity(
             site="pending_visibility_incomplete", status="temporarily_unavailable"
         )
     surviving = [path for path in rows if path not in projection.refs_by_path]
-    pending_paths = projection.paths_by_id.get(memory_ref(exomem_id), ())
+    pending_paths = projection.paths_by_id.get(context_refs.stored(memory_ref(exomem_id)), ())
     for path in pending_paths:
         if path not in surviving:
             surviving.append(path)
@@ -1238,7 +1239,7 @@ def _settled_projection(
         ref = memory_ref(row[1]) if row is not None and row[4] == "valid" and row[1] else None
         refs_by_path[rel] = ref
         if ref is not None:
-            paths_by_id.setdefault(ref, []).append(rel)
+            paths_by_id.setdefault(context_refs.stored(ref), []).append(rel)
     return replace(
         projection,
         paths_by_id={ref: tuple(sorted(paths)) for ref, paths in paths_by_id.items()},

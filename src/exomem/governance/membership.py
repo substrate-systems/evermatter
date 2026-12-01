@@ -193,9 +193,9 @@ def _scope_matches(scope: Scope, subject: MetadataSubject) -> bool:
 
     def refs(values):
         # A policy may name a subject's reference in either scheme.
-        return bool(values) and (_matches_refs(values, subject.path) or any(
-            spelled in values for ref in subject.refs for spelled in context_refs.spellings(ref)
-        ))
+        return bool(values) and (_matches_refs(values, subject.path) or not {
+            context_refs.stored(value) for value in values
+        }.isdisjoint(map(context_refs.stored, subject.refs)))
 
     positive = (
         _matches_paths(scope.paths, subject.path)

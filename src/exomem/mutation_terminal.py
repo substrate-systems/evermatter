@@ -3268,7 +3268,7 @@ def _is_unit_receipt_ref(value: str) -> bool:
         vault._safe_guard_target(path)
     except vault.PathGuardError:
         return False
-    return path.lower().endswith(".md") and parent in context_refs.spellings(context_refs.vault_ref(path))
+    return path.lower().endswith(".md") and context_refs.stored(parent) == context_refs.stored(context_refs.vault_ref(path))
 
 
 def valid_record_receipt(value: Any) -> bool:

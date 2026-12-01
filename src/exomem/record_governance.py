@@ -1550,12 +1550,12 @@ class _LinkProjector:
         for raw in fresh:
             if collections.parse_row_ref(raw) is not None:
                 continue
-            if raw.lower().startswith(memory_refs.REF_PREFIX):
+            if memory_refs.has_ref_prefix(raw):
                 identity = memory_refs.parse_memory_ref(raw)
                 if identity is None or not self._lent_index():
                     continue
                 pages.update(dict.fromkeys(self.borrowed.reference_owners.get(identity, ())))
-            elif "/" in raw and not raw.startswith(("/", "\\", "exomem://")):
+            elif "/" in raw and not raw.startswith(("/", "\\")) and context_refs.parse_ref(raw) is None:
                 key = vault.wikilink_page_key(vault.split_wikilink_target(raw)[0])
                 if "/" in key:
                     pages.update(dict.fromkeys((f"{key}.md", f"{managed_join(key)}.md")))
@@ -1642,7 +1642,7 @@ class _LinkProjector:
                 # A canonical row ref names a row, not a page. It resolves under this reader's own visibility of
                 # that row, and a withheld row, a missing row and an unreadable collection answer alike.
                 canonical = collections._profile_item_ref(*row)  # noqa: SLF001
-                if self.row_label is None or raw not in context_refs.spellings(canonical):
+                if self.row_label is None or context_refs.stored(raw) != context_refs.stored(canonical):
                     return False
                 label = self.row_label(row)
                 if label is None:
