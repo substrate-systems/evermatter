@@ -40,7 +40,7 @@ from typing import Any
 
 import yaml
 
-from .. import held_fs, memory_refs, reserved_paths
+from .. import context_refs, held_fs, memory_refs, reserved_paths
 from ..kbdir import managed_join, managed_root, managed_split_parts
 from . import artifact_census
 from . import store as store_module
@@ -1932,7 +1932,7 @@ def _valid_constraint(value: object) -> bool:
     if not text or len(text) > _CONSTRAINT_MAX_CHARS or "\n" in text or "\r" in text:
         return False
     folded = text.casefold()
-    forbidden = ("[[", "]]", "exomem://", ".md", "\\")
+    forbidden = ("[[", "]]", ".md", "\\", *(f"{scheme}://" for scheme in context_refs.SCHEMES))
     # A constraint must not carry a path under the managed root.
     return not any(marker in folded for marker in forbidden) and managed_join("").casefold() not in folded
 

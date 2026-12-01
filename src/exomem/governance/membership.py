@@ -24,7 +24,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Literal
 
-from .. import document_containers, find_corpus, held_fs, memory_refs, originals, reserved_paths
+from .. import context_refs, document_containers, find_corpus, held_fs, memory_refs, originals, reserved_paths
 from ..find_types import ParsedPage
 from ..kbdir import managed_root_rel, managed_split_parts
 from . import companions
@@ -192,7 +192,10 @@ def _scope_matches(scope: Scope, subject: MetadataSubject) -> bool:
         return any(value.lower() in candidates for value in values)
 
     def refs(values):
-        return _matches_refs(values, subject.path) or any(ref in values for ref in subject.refs)
+        # A policy may name a subject's reference in either scheme.
+        return bool(values) and (_matches_refs(values, subject.path) or any(
+            spelled in values for ref in subject.refs for spelled in context_refs.spellings(ref)
+        ))
 
     positive = (
         _matches_paths(scope.paths, subject.path)
