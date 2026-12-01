@@ -135,6 +135,9 @@ def is_conflict_copy(name: str) -> bool:
 # compile with NO prior good compile to fall back on (a cold start) is a
 # fail-closed floor, not "no governance in effect". See `_blocked`.
 BLOCKED_FINGERPRINT = "blocked"
+# False until the store joins page visibility into every restricted read. Generated listings and link repair
+# after a rename still name a page that a class scope withholds, so a class-selecting policy stays refused.
+CLASS_SELECTORS_RELEASED = False
 
 # nosemgrep: ep-word-set -- the selector keys the governance scope schema fixes, not a vocabulary
 _SCOPE_METADATA_SELECTORS = ("paths", "projects", "tags", "types", "classes", "refs")
@@ -1539,6 +1542,11 @@ def _policy_for_vault(vault_root: Path, compiled: Policy) -> Policy:
         return _blocked((_finding(
             "SENSITIVITY_STORE_REQUIRED", compiled.sensitivity_scopes[0].source,
             "Set up the canonical vault store to use sensitivity selectors.",
+        ),))
+    if not CLASS_SELECTORS_RELEASED:
+        return _blocked((_finding(
+            "SENSITIVITY_STORE_PENDING", compiled.sensitivity_scopes[0].source,
+            "Sensitivity selectors are not available yet. Select these pages by path, project, tag or type instead.",
         ),))
     # The classes a vault registers are the policy's own input, whoever loads it, so the read skips the
     # caller's admission; an admitted read would decide the registry's release through this policy again.

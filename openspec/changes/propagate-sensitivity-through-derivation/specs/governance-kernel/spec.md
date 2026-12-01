@@ -28,6 +28,15 @@ A vault that does not run the vault store SHALL refuse to compile a policy with 
 - **WHEN** an owner writes a `sensitivity` scope on a vault in file mode
 - **THEN** the compile refuses, the previous policy stays in force, and the error names the vault store
 
+### Requirement: Class selection stays held until restricted reads join page visibility
+
+A vault that runs the vault store SHALL refuse to compile a policy with a scope that selects by `sensitivity` until the store joins page visibility into every restricted read. The error SHALL carry `SENSITIVITY_STORE_PENDING` and tell the owner to select the pages by path, project, tag or type instead.
+
+#### Scenario: A store vault before the release
+
+- **WHEN** an owner writes a `sensitivity` scope on a vault in store mode
+- **THEN** the compile refuses with `SENSITIVITY_STORE_PENDING`, the previous policy stays in force, and the error names the other selectors
+
 ### Requirement: Path selectors ignore letter case
 
 Path selectors and path exclusions SHALL match after casefolding both the pattern and the path.

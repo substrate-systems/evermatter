@@ -169,6 +169,8 @@ An unknown key is a compile error. A vault without the store refuses a policy th
 
 A binary from before this change refuses a policy that uses the selector. A process that is already running keeps enforcing its last good policy until it restarts, then blocks the policy.
 
+The selector ships held. `CLASS_SELECTORS_RELEASED` in `governance/policy.py` stays false, so a store vault also refuses a class-selecting policy with `SENSITIVITY_STORE_PENDING`. Two reads still name a page that a scope withholds: the generated activity log and indexes, and the link repair after an owner's rename, which writes the new title into pages a restricted reader can see. Path scopes share both gaps. `join-page-visibility-in-the-store` joins visibility into restricted reads; the hold lifts once those two reads are covered. Inheritance, the effective classes and the egress decision ship live, so classes are current when the selector is released.
+
 ### D8. Path selectors ignore case
 
 `membership._matches_paths` uses `fnmatchcase`, so a scope on `Health/**` misses `health/x.md`, which a case-insensitive file system treats as the same folder. Path selectors and exclusions match after casefolding both sides.

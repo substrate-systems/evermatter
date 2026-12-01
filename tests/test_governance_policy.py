@@ -75,6 +75,18 @@ def test_sensitivity_scope_round_trips_and_names_the_store_requirement(vault):
     assert "canonical vault store" in refused.findings[0]["detail"]
 
 
+@pytest.mark.class_selectors_held
+def test_a_store_vault_refuses_a_class_scope_until_selection_is_released(vault, monkeypatch):
+    from exomem.vault_store import mode
+
+    monkeypatch.setattr(mode, "store_mode_or_unreadable", lambda _root: (True, None))
+    _write(vault, "scopes", "class", "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nsensitivity: [health]\n")
+    refused = policy.load(vault)
+    assert refused.blocked
+    assert refused.findings[0]["code"] == "SENSITIVITY_STORE_PENDING"
+    assert "by path" in refused.findings[0]["detail"]
+
+
 def test_a_file_vault_keeps_its_previous_policy_when_a_class_scope_is_refused(vault):
     _write(vault, "scopes", "report", _SCOPE_A)
     original = policy.load(vault)

@@ -496,6 +496,15 @@ def _fresh_settings_conflict_record(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _class_selectors_released(request, monkeypatch):
+    """Class selection ships held; tests prove the store machinery behind it, unless marked `class_selectors_held`."""
+    if not request.node.get_closest_marker("class_selectors_held"):
+        from exomem.governance import policy
+
+        monkeypatch.setattr(policy, "CLASS_SELECTORS_RELEASED", True)
+
+
+@pytest.fixture(autouse=True)
 def _shipped_query_deadline(request, monkeypatch, _query_deadline_off_the_runner_clock):
     """A test marked `query_deadline` checks the shipped interactive and records profiles.
 

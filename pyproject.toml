@@ -306,6 +306,7 @@ markers = [
     "embeddings: loads live vector models; run only in the retrieval-eval job",
     "nli: loads the exact frozen stance-verifier model; run only in its dedicated job",
     "governance_timing_release: exact-capacity actual-wire governance timing characterization",
+    "class_selectors_held: keeps the shipped refusal of class-selecting policies instead of releasing them for the test",
     "query_deadline: keeps the shipped interactive and records query deadlines instead of the test-wide relaxed ones",
     # tests/repository_docs_reads.py fails a test that reads these paths unmarked.
     "reads_repository_docs: reads docs/, openspec/ or root Markdown; also runs on docs-only pull requests",

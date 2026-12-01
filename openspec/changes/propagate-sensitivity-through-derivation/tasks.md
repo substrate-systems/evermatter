@@ -45,6 +45,7 @@
 - [x] 4.3 Add the `sensitivity` selector: no other selector in the same scope, refused in `exclude`, never removing the residual scope, refused on a vault without the store.
 - [x] 4.4 Casefold path selectors and exclusions.
 - [x] 4.5 Test every registered read operation, MCP resource and prompt with the synthetic canaries. Include a fenced owner before derivation.
+- [x] 4.6 Hold class-selecting policies with `SENSITIVITY_STORE_PENDING` on a store vault until restricted reads join page visibility (D7).
 
 ## 5. Proof and delivery
 
