@@ -336,6 +336,20 @@ def producer_basis(vault_root: Path | None) -> note_types.Basis:
     return note_types.Basis(vault_root, owner_local=vault_root is not None)
 
 
+def _claim_identity(vault_root: Path) -> tuple[str, str]:
+    """The completeness identity of the claim store.
+
+    The note-type registry's effective digest rides inside the access fingerprint, so a
+    registry save or restore changes claim scope at the next claim read with no page
+    write or rebuild: the owner's producer basis records the digest it actually read.
+    """
+    from . import recall_policy
+
+    version, fingerprint = recall_policy.recall_policy_identity(vault_root)
+    _, digest = producer_basis(vault_root).loaded_dependency()
+    return version, f"{fingerprint}|note-types:{digest}"
+
+
 # Only compiled CONCLUSIONS carry a claim worth comparing — mirror the exact
 # scope `corpus_aware.detect_contradictions` and `audit` already use so a raw
 # source never enters the claim store.
@@ -731,9 +745,7 @@ class ClaimIndex:
             conn.close()
         if row is None:
             return False
-        from . import recall_policy
-
-        return bool(row[2]) and (str(row[0]), str(row[1])) == recall_policy.recall_policy_identity(
+        return bool(row[2]) and (str(row[0]), str(row[1])) == _claim_identity(
             self.vault_root
         )
 
@@ -792,8 +804,8 @@ class ClaimIndex:
 
         kb = managed_root(self.vault_root)
         if not kb.is_dir():
-            return (recall_policy.recall_policy_identity(self.vault_root), ())
-        identity = recall_policy.recall_policy_identity(self.vault_root)
+            return (_claim_identity(self.vault_root), ())
+        identity = _claim_identity(self.vault_root)
         entries: list[tuple[str, freshness.FileSignature]] = []
         for md in find_module._walk_md(kb):
             if not index_paths.is_embeddable_path(md):
@@ -807,7 +819,7 @@ class ClaimIndex:
                 entries.append((rel, freshness.stat_signature(md)))
             except OSError:
                 return None
-        if recall_policy.recall_policy_identity(self.vault_root) != identity:
+        if _claim_identity(self.vault_root) != identity:
             return None
         return identity, tuple(sorted(entries))
 
@@ -1100,7 +1112,7 @@ def upsert_claims_after_write(
         paths=[page.rel_path for page, _signature in pages.values()],
     )
     claim_types = _claim_types(type_basis or producer_basis(vault_root))
-    identity = recall_policy.recall_policy_identity(vault_root)
+    identity = _claim_identity(vault_root)
     language = shared_kinds(vault_root)
 
     pending: list[
@@ -1158,7 +1170,7 @@ def upsert_claims_after_write(
         md, signature, rel, *_rest = pending_row
         try:
             current = (
-                recall_policy.recall_policy_identity(vault_root) == identity
+                _claim_identity(vault_root) == identity
                 and freshness.stat_signature(md) == signature
                 and recall_policy.is_recall_candidate(vault_root, md)
             )
