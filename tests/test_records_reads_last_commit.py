@@ -212,3 +212,17 @@ def test_a_snapshot_of_another_store_than_the_routed_one_is_withheld(service, mo
         with pytest.raises(OpError) as refused:
             call(root, "record_memory", **QUERY)
     assert refused.value.code == "QUERY_RELEASE_CHANGED"
+
+
+def test_a_snapshot_read_borrows_nothing_that_a_sourced_append_needs(service, monkeypatch):
+    """Source metadata lends the idle store handle and refuses while any checkout borrows it (design D12)."""
+    root, server = service.root, runtime._server(service.root)
+    borrowed = []
+    store_ids = server._store_ids
+    # The read has opened its snapshot when it asks for the store's identity, and has not yet returned.
+    monkeypatch.setattr(server, "_store_ids", lambda snapshot: (
+        borrowed.append(dict(service.manager._store_borrowers)), store_ids(snapshot))[1])
+
+    reply = call(root, "record_memory", **QUERY)
+
+    assert reply["rows"] and borrowed == [{}], "a store read in flight borrowed the store"
