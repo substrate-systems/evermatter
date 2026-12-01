@@ -4,8 +4,8 @@ Tasks 1.x take over `add-note-type-registry` tasks 2.2-2.17 and `add-vocabulary-
 
 ## 1. Promoted note types in the typed writer
 
-- [ ] 1.1 Red first: promote `meeting-note` under `insight` with folder `Notes/Meetings`, create one through the typed writer, then restore it away with page bytes kept.
-- [ ] 1.2 Add promotion under a parent that supplies role, flags, partition and stem kinds; verify promotion, history and restore through `schema.save`.
+- [x] 1.1 Red first: promote `meeting-note` under `insight` with folder `Notes/Meetings`, create one through the typed writer, then restore it away with page bytes kept.
+- [x] 1.2 Add promotion under a parent that supplies role, flags, partition and stem kinds; verify promotion, history and restore through `schema.save`.
 - [ ] 1.3 Move folders, partitions, stems, required fields, statuses, sections, claim sections and typed fields onto the registry for `note.py`, `create_file`, `indexes`, `adoption_proposals`, `cloud_plugins` and `commands`. Check: the existing suites pass unchanged.
 - [ ] 1.4 Give the notes index an entry and count for a new compiled folder. Check: a promoted type's pages appear in `Notes/index.md`.
 - [ ] 1.5 Replace the sink exemption of `entity` and `production-log`, the experiment-only lifecycle, the experiment-owned `outcome` rule and the singular `project` finding for `pattern` with declared attributes or typed fields. Check: each affected report and finding is unchanged; `outcome` is refused at every frontmatter write boundary as before.
