@@ -706,6 +706,32 @@ def load_adapter(
     raise collections.CollectionError("UNSUPPORTED_STORAGE", "collection storage is unsupported")
 
 
+def read_served_snapshot(
+    vault_root: Path,
+    manifest: collections.CollectionManifest,
+    *,
+    authorize_path: Callable[[str], bool] | None = None,
+) -> AdapterSnapshot:
+    """`load_adapter(...).read()` for a pass that no request binds to the store (the due-state full pass).
+
+    A collection the store owns is read in one short slice of its own (`runtime.read_slice`) and returned as
+    rows in memory, so the caller groups and resolves their links after the store is released. A collection in
+    files reads as `load_adapter` reads it. A store that cannot answer raises `CollectionError`.
+    """
+    from .collection_store import ownership
+    from .collection_store import runtime as store_runtime
+    from .collection_store.preview import bound_writer
+
+    def read() -> AdapterSnapshot:
+        return load_adapter(vault_root, manifest, authorize_path=authorize_path).read()
+
+    # A request that binds the store reads through it, and a file collection needs no store read at all:
+    # borrowing the store for one would only make other callers wait.
+    if bound_writer(vault_root) is not None or ownership.current(vault_root).selected(vault_root, manifest) is None:
+        return read()
+    return store_runtime.read_slice(vault_root, read)
+
+
 def validate_storage_contract(manifest: collections.CollectionManifest) -> None:
     """Validate strategy-specific descriptor grammar without opening canonical data."""
     descriptor = manifest.storage.descriptor

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -1229,19 +1230,18 @@ def test_the_pointer_line_says_on_for_a_single_date() -> None:
     )
 
 
-def test_the_family_runs_on_a_store_backed_collection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """sqlite rows have no frontmatter file: the advisory computes facts from the
-    write's committed values, reconcile reads the store, and the view serves it."""
+@contextmanager
+def _served_incident_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A running service whose store keeps the bound incident collection; yields `(root, append)`.
+
+    `append(summary, occurred_on, links)` files one open incident through the real route and returns
+    its receipt.
+    """
     from test_collection_store_s1_gate import _until, coordinator
     from test_collection_store_service import ON, OPERATOR, Service, call, offline_create
 
     from exomem import state_migration, writer_lease
-    from exomem.collection_store import capability, custody, runtime
-    from exomem.governance.principal import owner_principal, request_scope
-
-    owner = owner_principal(surface="mcp")
+    from exomem.collection_store import capability, custody
 
     root = tmp_path / "vault"
     monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
@@ -1292,35 +1292,140 @@ def test_the_family_runs_on_a_store_backed_collection(
                 lambda: service.manager.status().get("collection_store", {}).get("status")
                 == "admitted"
             )
-            page = _note(root, "diagnosis-a")
-            for index in range(1, 4):
-                append(f"incident {index}", f"2026-09-0{index}", (page,))
-
-            server = runtime._server(root)  # noqa: SLF001 -- run inside the binding
-
-            def in_owner_scope(work):
-                def wrapped():
-                    with request_scope(owner):
-                        return work()
-
-                return server.call(wrapped, wake_maintenance=False)
-
-            in_owner_scope(lambda: due_state_module.reconcile(root))
-            findings = in_owner_scope(lambda: _findings(root))
-            assert [finding.category for finding in findings] == [FAMILY]
-
-            receipt = append("incident 4", "2026-09-04", (page,))
-            advisory = receipt.get("recurrence")
-            assert advisory is not None, "a store row's receipt carries the advisory"
-            assert advisory["kind"] == "joined_group"
-            assert advisory["group_path"] == page
-            assert advisory["position"] == 4
-
-            view = in_owner_scope(lambda: due_state_module.recurrence_view(root))
-            assert [group["collection"] for group in view] == [INCIDENTS_PATH]
-            assert view[0]["open_count"] == 4
+            yield root, append
         finally:
             service.stop()
+
+
+def test_the_family_runs_on_a_store_backed_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sqlite rows have no frontmatter file: the advisory computes facts from the
+    write's committed values, reconcile reads the store, and the view serves it."""
+    from exomem.collection_store import runtime
+    from exomem.governance.principal import owner_principal, request_scope
+
+    owner = owner_principal(surface="mcp")
+
+    with _served_incident_store(tmp_path, monkeypatch) as (root, append):
+        page = _note(root, "diagnosis-a")
+        for index in range(1, 4):
+            append(f"incident {index}", f"2026-09-0{index}", (page,))
+
+        server = runtime._server(root)  # noqa: SLF001 -- run inside the binding
+
+        def in_owner_scope(work):
+            def wrapped():
+                with request_scope(owner):
+                    return work()
+
+            return server.call(wrapped, wake_maintenance=False)
+
+        in_owner_scope(lambda: due_state_module.reconcile(root))
+        findings = in_owner_scope(lambda: _findings(root))
+        assert [finding.category for finding in findings] == [FAMILY]
+
+        receipt = append("incident 4", "2026-09-04", (page,))
+        advisory = receipt.get("recurrence")
+        assert advisory is not None, "a store row's receipt carries the advisory"
+        assert advisory["kind"] == "joined_group"
+        assert advisory["group_path"] == page
+        assert advisory["position"] == 4
+
+        view = in_owner_scope(lambda: due_state_module.recurrence_view(root))
+        assert [group["collection"] for group in view] == [INCIDENTS_PATH]
+        assert view[0]["open_count"] == 4
+
+
+def test_the_alarm_runs_on_the_route_a_service_call_takes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit and the reconcile command run off the store thread, so nothing binds a store
+    writer for them. The alarm still finds the group, also after the store released its writer
+    when idle, and a later append joins it."""
+    import time
+
+    from test_collection_store_service import call
+
+    from exomem.collection_store import runtime
+
+    with _served_incident_store(tmp_path, monkeypatch) as (root, append):
+        page = _note(root, "diagnosis-a")
+        for index in range(1, 4):
+            append(f"incident {index}", f"2026-09-0{index}", (page,))
+
+        report = call(root, "maintain_memory", mode="audit", categories=[FAMILY])
+        assert [finding["category"] for finding in report["findings"]] == [FAMILY], report
+        assert FAMILY not in (report.get("metadata") or {}), "the collection was evaluated"
+
+        manager = runtime._server(root).manager  # noqa: SLF001 -- the release an idle store makes
+        assert manager._release_collection_store(manager._fencing_token, deadline=time.monotonic() + 5)
+        assert not runtime.writer_admitted(root)
+        report = call(root, "maintain_memory", mode="audit", categories=[FAMILY])
+        assert [finding["category"] for finding in report["findings"]] == [FAMILY], report
+
+        call(root, "maintain_memory", mode="reconcile", dry_run=False)
+
+        claims = (due_state_module.load(root) or {}).get("claims", {}).get(INCIDENTS_PATH, {})
+        assert claims.get("complete") is True and len(claims["items"]) == 3, "the claims census read the rows"
+        advisory = append("incident 4", "2026-09-04", (page,)).get("recurrence")
+        assert advisory is not None, "the reconcile wrote the collection's recurrence index row"
+        assert advisory["kind"] == "joined_group"
+        assert advisory["group_path"] == page
+        assert advisory["position"] == 4
+
+
+def test_a_store_collection_the_alarm_cannot_read_is_unevaluated_never_clean(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store that cannot answer must read as unknown: a clean audit would hide a recurring failure."""
+    from test_collection_store_service import call
+
+    from exomem.collection_store import connection, runtime
+
+    served = runtime.StoreServer.read_beside
+
+    def refusing_after(allowed: int):
+        """Refuse every slice of the pass after the first `allowed`; other readers keep their store."""
+        taken: list[object] = []
+
+        def read_beside(self, work, **kwargs):
+            if kwargs.get("queue") is not True:
+                return served(self, work, **kwargs)
+            taken.append(work)
+            if len(taken) > allowed:
+                raise connection.busy("the store is busy")
+            return served(self, work, **kwargs)
+
+        return read_beside
+
+    def audit() -> dict:
+        return call(root, "maintain_memory", mode="audit", categories=[FAMILY])
+
+    with _served_incident_store(tmp_path, monkeypatch) as (root, append):
+        page = _note(root, "diagnosis-a")
+        for index in range(1, 4):
+            append(f"incident {index}", f"2026-09-0{index}", (page,))
+
+        # No slice is served, so the sweep cannot list the collection.
+        monkeypatch.setattr(runtime.StoreServer, "read_beside", refusing_after(0))
+        report = audit()
+        assert report["findings"] == []
+        entry = report["metadata"][FAMILY]["unevaluated"][0]
+        assert (entry["collection"], entry["reason"]) == (INCIDENTS_PATH, "unreadable_manifest")
+
+        # The sweep is served, then the collection's rows are not.
+        monkeypatch.setattr(runtime.StoreServer, "read_beside", refusing_after(1))
+        report = audit()
+        assert report["findings"] == []
+        entry = report["metadata"][FAMILY]["unevaluated"][0]
+        assert (entry["collection"], entry["reason"]) == (INCIDENTS_PATH, "unreadable_rows")
+
+        # A store that answers evaluates it.
+        monkeypatch.setattr(runtime.StoreServer, "read_beside", served)
+        report = audit()
+        assert [finding["category"] for finding in report["findings"]] == [FAMILY]
+        assert "unevaluated" not in (report.get("metadata") or {}).get(FAMILY, {})
 
 
 # --- review fixes, round 3 ---------------------------------------------------------

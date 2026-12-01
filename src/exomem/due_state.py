@@ -1399,7 +1399,7 @@ def _recompute_claims(
     from . import structured_collections as collections_module
 
     claims: dict[str, dict[str, Any]] = {}
-    discovered, _unreadable = collections_module.discover_collections_with_errors(
+    discovered, _unreadable = collections_module.discover_served(
         vault_root, authorize_path=authorize_path
     )
     for manifest in discovered:
@@ -1411,9 +1411,9 @@ def _recompute_claims(
         ):
             continue
         try:
-            snapshot = record_formats.load_adapter(
+            snapshot = record_formats.read_served_snapshot(
                 vault_root, manifest, authorize_path=authorize_path
-            ).read()
+            )
         except (collections_module.CollectionError, OSError, ValueError):
             snapshot = None
         claims[str(manifest.path)] = _claim_projection_row(manifest, snapshot)
