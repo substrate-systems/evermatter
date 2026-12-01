@@ -7557,6 +7557,16 @@ def op_activate_context(
                         capture_policy = capture_carrier_module.current(
                             continuity, room=requested_chars - read_next_action.MAX_CHARS
                         )
+                        # A ledger the turn touches holds back its own room the same way, so the packet's other
+                        # lanes cannot leave a named person's sums no room. Decided under the declared purpose,
+                        # as the block itself is.
+                        from . import subject_records
+
+                        with principal_module.declared_purpose_scope(purpose):
+                            ledger_reserve = subject_records.reserve(
+                                vault_root, turn, requested_chars - read_next_action.MAX_CHARS
+                                - (capture_policy.reserve if capture_policy else 0),
+                            )
                         packet = _op_activate_context_body(
                             vault_root,
                             turn,
@@ -7572,7 +7582,7 @@ def op_activate_context(
                             observation_timings=observation_timings,
                             trigger=trigger,
                             intent_resolution=intent_resolution,
-                            reserved_chars=(capture_policy.reserve if capture_policy else 0)
+                            reserved_chars=(capture_policy.reserve if capture_policy else 0) + ledger_reserve
                             + read_next_action.later_turns_reserve(continuity, requested_chars),
                             native_skills=vault_skills_module.bounded_native_names(native_skills),
                         )
@@ -7583,6 +7593,11 @@ def op_activate_context(
                         read_next_action.attach_later_turns(packet, continuity)
                         # Outside the packet cache, like `continuity`: the live disposition is read per request.
                         capture_carrier_module.for_packet(packet, capture_policy)
+                        # A named page's ledger rides its lead, so a starved task context cannot drop it, and it is
+                        # charged into its reserve before any carrier without one, so a full packet cannot either.
+                        # The sums are decided under the purpose the request declared, as its citations are.
+                        with principal_module.declared_purpose_scope(purpose):
+                            listed = subject_records.for_packet(vault_root, packet, turn, _packet_leads(packet))
                         # After the guard and outside the packet cache, like `continuity`:
                         # at a caller's session start, at most one upkeep item, and only in
                         # the process whose background worker proposed it. Never raises.
@@ -7599,11 +7614,6 @@ def op_activate_context(
                         sensed_model.for_packet(vault_root, packet)
                         # The citations are decided under the purpose the request declared, as its leads were.
                         with principal_module.declared_purpose_scope(purpose):
-                            # A named page's ledger rides its lead, so a starved task context cannot drop it,
-                            # and it is charged before the leads' citations, so a full packet cannot either.
-                            from . import subject_records
-
-                            listed = subject_records.for_packet(vault_root, packet, turn, _packet_leads(packet))
                             _cite_packet_leads(vault_root, packet, listed)
                         from . import due_state as due_state_module
 
