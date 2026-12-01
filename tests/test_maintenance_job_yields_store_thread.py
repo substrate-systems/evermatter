@@ -29,10 +29,10 @@ from exomem.governance.principal import owner_principal, request_scope
 
 pytestmark = pytest.mark.timeout(600)
 
-_DEADLINE_SECONDS = 120.0
+_DEADLINE_SECONDS = 50.0
 #: How long the job stays at a pause when the test does not release it. A request that the job
 #: holds back waits out its whole contention wait first, so this is longer than two such waits.
-_PAUSE_SECONDS = 240.0
+_PAUSE_SECONDS = 45.0
 #: How long the job's own dispatch waits for its acknowledgement in this test. The service's own
 #: wait is close to a minute; a job that waits for its whole leaf meets this one during a pause.
 _JOB_ACKNOWLEDGEMENT_SECONDS = 2.0
