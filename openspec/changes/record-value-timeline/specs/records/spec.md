@@ -212,7 +212,7 @@ In a window read for a caller whose hidden links merge, a span that began before
 - **THEN** the lamps come back in the same order both times
 
 ### Requirement: Timeline indexes build on demand and never pass as complete
-A selection whose rows hold more versions than the documented direct bound SHALL be answered from a per-field span index. The first such query on a field SHALL start the build, within the index limit, and be refused `TIMELINE_WARMING` with a retry hint and progress, never a partial list. A ready index SHALL answer every selection; without one, a smaller selection SHALL be answered from the versions. Writes SHALL keep a built index current, and a store copy SHALL rebuild it, never trust a copy.
+A selection whose rows hold more versions than the documented direct bound SHALL be answered from a per-field span index. The first such query on a field SHALL start the build, within the index limit, and be refused `TIMELINE_WARMING` with a retry hint and progress, never an empty or partial list. A ready index SHALL answer every selection; else a smaller selection SHALL answer from the versions. Writes SHALL keep a built index current, and a store copy SHALL rebuild it, never trust a copy.
 
 #### Scenario: The first large query warms
 - **WHEN** a caller asks for a `location` timeline on a 100,000-row collection whose `location` index has not been built, and the collection has room for another index
@@ -247,7 +247,7 @@ A large timeline query SHALL start its field's index for any caller who may read
 
 #### Scenario: Two guests race for the last place
 - **WHEN** two guests each ask for a large timeline on a different field while the collection has room for one more index
-- **THEN** the store builds only one of the two indexes
+- **THEN** the store builds only one of the two indexes, and the other guest, refused `TIMELINE_WARMING` the first time, is refused `TIMELINE_INDEX_LIMIT` when it asks again
 
 #### Scenario: The owner's indexes count toward the limit
 - **WHEN** the owner's own queries have built the limit of indexes, and a guest asks for a large `status` timeline
@@ -261,9 +261,13 @@ A large timeline query SHALL start its field's index for any caller who may read
 - **WHEN** a guest asks for a timeline whose selected rows hold at most the direct bound of versions, on a collection at the limit, and the read fits the Records budget
 - **THEN** the reply returns the spans from the versions
 
-#### Scenario: An index keeps its place until its field stops being a scalar
+#### Scenario: Removing a field frees its index's place
 - **WHEN** a field with an index is removed from the collection
-- **THEN** its index is dropped and the collection has room for another; a retype to another scalar type resets the index and keeps its place
+- **THEN** its index is dropped and the collection has room for another
+
+#### Scenario: A retype to another scalar type keeps the place
+- **WHEN** a field with an index is retyped from string to integer
+- **THEN** its index is reset and rebuilt, and it keeps its place toward the limit
 
 ### Requirement: Timeline facts are part of verified history
 Stated effective times, past points and corrections SHALL be append-only, written in the same transaction as their write, and covered by that transaction's event hash, so that history verification from the first transaction detects a changed or removed fact. Store schema 22 SHALL add them. A defaulted effective time SHALL NOT be stored, so history written before schema 22 reads with basis `written`.

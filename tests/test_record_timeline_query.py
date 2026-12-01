@@ -673,6 +673,7 @@ def test_filters_that_read_every_row_name_their_cause_when_the_budget_runs_out(m
     assert [guest.code, owner.code] == ["QUERY_TIMEOUT"] * 2
     assert "without filters" in guest.details["remediation"]
     assert "manual" in owner.details["remediation"] and "without filters" not in owner.details["remediation"]
+    assert "owner" in guest.details["remediation"] and "owner" not in owner.details["remediation"]
 
 
 def test_filters_on_a_link_name_the_cause_that_reads_every_row_first(tmp_path, monkeypatch):
@@ -686,6 +687,7 @@ def test_filters_on_a_link_name_the_cause_that_reads_every_row_first(tmp_path, m
 
     assert refused.code == "QUERY_TIMEOUT"
     assert "manual" not in refused.details["remediation"] and "without filters" in refused.details["remediation"]
+    assert "owner" not in refused.details["remediation"]
 
 
 def test_a_link_timeline_is_refused_while_the_link_index_is_coming(manual_lamps, monkeypatch):
@@ -931,8 +933,10 @@ def test_a_guest_request_that_finds_the_collection_full_when_seeded_starts_nothi
     pytest.raises(OpError, from_index, monkeypatch, typed_lamps, who=_external(), timeline={"field": "location"})
 
     build(typed_lamps)
+    retried = pytest.raises(OpError, from_index, monkeypatch, typed_lamps, who=GUEST, timeline={"field": "status"})
 
     assert indexed_fields(typed_lamps) == ["location"]
+    assert retried.value.code == "TIMELINE_INDEX_LIMIT"
 
 
 def test_the_owner_starts_an_index_past_the_limit(typed_lamps, monkeypatch):

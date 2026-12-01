@@ -31,7 +31,7 @@ _REQUEST_LIMIT = 64
 #: The most timeline indexes a collection keeps for any reader who may see the field. Past it, only the owner
 #: (`timeline_query._owner`) starts another: each index is kept current by every write to the collection.
 FIELD_LIMIT = 4
-#: Each store's pending (collection_id, field) requests, and whether a full reader asked past the limit.
+#: Each store's pending (collection_id, field) requests, and whether the owner asked past the limit.
 _requests: dict[str, dict[tuple[str, str], bool]] = {}
 _requests_guard = threading.Lock()
 

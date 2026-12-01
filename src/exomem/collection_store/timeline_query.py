@@ -259,8 +259,10 @@ _NARROW = ("This read checks access to every page its links name. Select fewer r
            "from and to.")
 #: Each cause, after the cause itself, of filters that read every row the caller may read (`_scanned`).
 _EVERY_ROW = ", so the filters read every row you may read to select rows. "
-_WITHOUT_FILTERS = ("Ask without filters, and narrow the spans with the timeline's value, from and to, or ask the "
-                    "collection's owner, whose filters select rows without reading each one.")
+_WITHOUT_FILTERS = "Ask without filters, and narrow the spans with the timeline's value, from and to."
+#: The remediation of an engine scan that ran out of the budget: the filters themselves cost too much.
+_SCAN_SPENT = ("The filters' scan used the Records budget. Use fewer or narrower filters, or ask without filters "
+               "and narrow the spans with the timeline's value, from and to.")
 
 
 def _within(deadline, remediation: str = _NARROW) -> None:
@@ -416,7 +418,8 @@ def _scanned(writer, manifest, filters, strings: frozenset[str]) -> tuple[list[i
         return None, "This collection has child tables" + _EVERY_ROW + _WITHOUT_FILTERS
     operation = writer._operation
     if not raw_protection.has_unrestricted_access(operation.root, operation.who):
-        return None, "You are not this collection's owner" + _EVERY_ROW + _WITHOUT_FILTERS
+        return None, ("You are not this collection's owner" + _EVERY_ROW + _WITHOUT_FILTERS
+                      + " Or ask the collection's owner.")
     # A link, list or object field is the last cause that `_selection_roots` meets, so it is named only alone.
     roots = record_formats._selection_reads(manifest, filters=filters, sort_by=None, date_column=None,
                                             date_from=None, date_to=None, aggregate=None, expand_children=False,
@@ -442,7 +445,10 @@ def _scanned(writer, manifest, filters, strings: frozenset[str]) -> tuple[list[i
                                                                          string_columns=strings)), ""
     except runtime.QueryError as error:
         if error.code in {"QUERY_TIMEOUT", "QUERY_CANCELLED"}:
-            raise runtime.records_refusal(error, adapter.deadline) from error
+            refusal = runtime.records_refusal(error, adapter.deadline)
+            if error.code == "QUERY_TIMEOUT":
+                refusal.details["remediation"] = _SCAN_SPENT
+            raise refusal from error
         # Busy readers, or a value past the decode cap: the rows as read decide, as query_records does.
         return None, busy if error.code == "QUERY_BUSY" else cannot
 
@@ -559,7 +565,7 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
     root = writer._operation.root
     with runtime.deadline_scope(deadline), state_paths.resolution_scope(), store_mode.read_mode_scope(root), \
             store_read.request_snapshot(root), ownership.read_scope(root, finalize=True), _remedied(_NARROW):
-        # A page decision's budget refusal names no remediation; every other refusal of the read names its own.
+        # A page decision's budget refusal names no remediation of its own, so it takes the read's.
         return _read(writer, readable, request, deadline, filters=filters, columns=columns, descending=descending,
                      limit=limit, continuation=continuation)
 
