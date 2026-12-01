@@ -110,7 +110,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `effective_at` on `add_record` and `edit_record`, `corrects` in `edit_record.options` and
 # `query_records.timeline` added 456 B (record-value-timeline). Merged with this file's own growth the
 # wire measures 36,006 B and query_records 1,322 B; the total and that ceiling round up to 10.
-TOTAL_BUDGET = 36_010
+# `query_records.options` names `detail`, and `more` tells the caller to resend the same query
+# (budget-record-query-responses); the total and the query_records ceiling round the new measurement up to 10.
+# Fragment reassembly
+# is told in the reply that carries a fragment, not here.
+TOTAL_BUDGET = 36_050
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -139,7 +143,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).
-    "query_records": 1330,
+    "query_records": 1380,
     "read_instructions": 780,
     "read_page": 800,
     "recall_context": 2930,

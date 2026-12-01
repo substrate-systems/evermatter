@@ -1,0 +1,334 @@
+"""A flat `query_records` reply over MCP stays inside one byte budget, whatever a row or a query holds.
+
+Each test drives the tool the way a host does and measures the complete MCP result that the host receives.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+import record_fixtures
+from test_agent_tool_surface import _call, _session
+from test_agent_tool_surface import build as build
+from test_collection_store_writer import store as store
+
+from exomem import command_surface
+from exomem.collection_store.preview import preview_store
+from exomem.governance.principal import owner_principal, request_scope
+
+BUDGET = 32 * 1024
+COLLECTION = "Publications ledger"
+#: The ledger collection with its long-text column declared, as a collection that shows summaries would.
+MANIFEST = record_fixtures.LEDGER_MANIFEST_TEXT.replace(
+    "---\n\nOne ordinary", "item_presentation:\n  version: 1\n  title: slug\n  long_text: [exact_text]\n---\n\nOne ordinary")
+#: Escapes, quotes, line breaks and characters outside the basic plane: what JSON escaping grows.
+AWKWARD = 'He said "stop" \\ and left.\nTab\u00e9 \u4e2d\u6587 \U0001f600 end. ' * 400
+
+
+PROSE = "Paragraph of prose. " * 1500
+
+
+def _entry(slug: str, text: str, **extra: object) -> dict[str, object]:
+    return record_fixtures.ledger_item(slug=slug, exact_text=text, **extra)
+
+
+def _wire_bytes(reply) -> int:
+    """The bytes of the MCP result that FastMCP builds from a leaf's `reply`, before the SDK stamps it."""
+    from fastmcp.tools.base import ToolResult
+    from mcp.types import CallToolResult
+
+    content, structured = ToolResult(structured_content=dict(reply)).to_mcp_result()
+    return len(CallToolResult(content=content, structuredContent=structured).model_dump_json(
+        by_alias=True, exclude_none=True).encode("utf-8"))
+
+
+async def _setup(client, entries):
+    created = await _call(client, "manage_memory", {"operation": "records.create", "arguments": {
+        "manifest_path": record_fixtures.LEDGER_COLLECTION_PATH, "manifest_text": MANIFEST,
+        "why": "Track published entries", "scaffold": True}})
+    assert "error" not in created, created
+    for entry in entries:
+        added = await _call(client, "add_record", {"collection": COLLECTION, "item": entry, "why": "Log an entry"})
+        assert "error" not in added, added
+
+
+async def _query(client, arguments):
+    """One call, with the size of the complete MCP result the host receives."""
+    result = await client.call_tool_mcp("query_records", {"collection": COLLECTION, **arguments})
+    wire = result.model_dump_json(by_alias=True, exclude_none=True).encode("utf-8")
+    return result.structured_content, len(wire)
+
+
+async def _read_all(client, arguments):
+    """Follow `more` to the end: the replies, each within budget, and the rows and fragments they carried."""
+    replies, more = [], None
+    while True:
+        reply, size = await _query(client, {**arguments, **({"more": more} if more else {})})
+        assert size <= BUDGET, (size, {key: reply.get(key) for key in ("returned", "total_matched", "error")})
+        assert "error" not in reply, reply
+        replies.append(reply)
+        more = reply.get("continuation")
+        if not more:
+            return replies
+
+
+def _joined(replies):
+    """The rows of a read in order, with each fragmented row rebuilt from its fragments."""
+    rows, pending = [], []
+    for reply in replies:
+        rows += reply["rows"]
+        if fragment := reply.get("fragment"):
+            assert fragment["start"] == sum(len(piece) for piece in pending)
+            pending.append(fragment["text"])
+            if fragment["end"] == fragment["total"]:
+                rows.append(json.loads("".join(pending))["row"])
+                pending = []
+    assert not pending
+    return rows
+
+
+def _entries() -> list[dict[str, object]]:
+    return [
+        _entry("small", "Short."),
+        _entry("awkward", AWKWARD, details={"nested": {"deep": ["a", {"b": "ü\"\\"}]}, "revision": 3}),
+        # One stored value holds at most 32 KiB, so a row past the old 64 KiB cap spreads over several values.
+        _entry("huge", PROSE, channels=[f"{n} {PROSE}" for n in range(3)]),
+        _entry("tail", "Last.", channels=["digest"]),
+    ]
+
+
+def test_a_full_read_follows_more_within_the_budget_and_returns_every_row_exactly(build) -> None:
+    entries = _entries()
+
+    async def scenario(client):
+        await _setup(client, entries)
+        predicate = [{"column": "slug", "op": "in", "value": [f"no-such-slug-{n:04d}" for n in range(300)] + [e["slug"] for e in entries]}]
+        return await _read_all(client, {"filters": predicate, "options": {"detail": "full"}, "limit": 100})
+
+    replies = _session(build(), scenario)
+
+    rows = {row["slug"]: row for row in _joined(replies)}
+    assert set(rows) == {entry["slug"] for entry in entries}
+    for entry in entries:
+        for name in ("exact_text", "details", "metrics", "channels", "word_count"):
+            assert rows[entry["slug"]][name] == entry[name], (entry["slug"], name)
+    assert any(reply.get("fragment") for reply in replies), "the oversized row must arrive as fragments"
+
+
+def test_a_plain_browse_omits_declared_long_text_and_every_other_selection_keeps_it(build) -> None:
+    entries = [_entry("small", "Short."), _entry("medium", "Some prose. " * 200), _entry("tail", "Last.")]
+
+    async def scenario(client):
+        await _setup(client, entries)
+        browse, _ = await _query(client, {})
+        full, _ = await _query(client, {"options": {"detail": "full"}})
+        named, _ = await _query(client, {"columns": ["slug", "exact_text"]})
+        filtered, _ = await _query(client, {"filters": [{"column": "slug", "op": "eq", "value": "tail"}]})
+        sorted_, _ = await _query(client, {"sort_by": "slug", "limit": 1})
+        return browse, full, named, filtered, sorted_
+
+    browse, full, named, filtered, sorted_ = _session(build(), scenario)
+
+    assert {row["slug"] for row in browse["rows"]} == {"small", "medium", "tail"}
+    assert all("exact_text" not in row for row in browse["rows"]) and "word_count" in browse["rows"][0]
+    assert browse["projection"]["omitted_columns"] == 1
+    assert {row["slug"]: row["exact_text"] for row in full["rows"]}["small"] == "Short."
+    assert {row["slug"]: row["exact_text"] for row in named["rows"]}["tail"] == "Last."
+    assert filtered["rows"][0]["exact_text"] == "Last." and filtered["projection"]["omitted_columns"] == 0
+    assert "exact_text" in sorted_["rows"][0]
+
+
+def test_a_continuation_is_refused_for_a_different_query_or_a_changed_source(build) -> None:
+    entries = [_entry(f"row-{n}", f"Text {n}.") for n in range(4)]
+
+    async def scenario(client):
+        await _setup(client, entries)
+        first, _ = await _query(client, {"limit": 2})
+        token = first["continuation"]
+        other_filter, _ = await _query(client, {"limit": 2, "more": token, "filters": [{"column": "slug", "op": "neq", "value": "x"}]})
+        other_projection, _ = await _query(client, {"limit": 2, "more": token, "options": {"detail": "full"}})
+        edited = await _call(client, "edit_record", {
+            "collection": COLLECTION, "record": first["rows"][0]["id"], "changes": {"word_count": 7}, "why": "Correct"})
+        assert "error" not in edited, edited
+        stale, _ = await _query(client, {"limit": 2, "more": token})
+        return first, other_filter, other_projection, stale
+
+    first, other_filter, other_projection, stale = _session(build(), scenario)
+
+    assert first["returned"] == 2 and first["continuation"]
+    for refused in (other_filter, other_projection):
+        assert refused["error"]["code"] == "INVALID_RECORD_CONTINUATION" and not refused.get("rows")
+    assert stale["error"]["code"] == "STALE_RECORD_SNAPSHOT" and not stale.get("rows")
+
+
+STORE_ID = "7c1d2a90-3b8e-4f55-9a4c-0d6e1f2b3a44"
+STORE_MANIFEST = f"""---
+type: collection
+exomem_id: {STORE_ID}
+title: Archive
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: sqlite
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [edition]
+  fields:
+    edition: {{type: string, required: true}}
+    notes: {{type: string}}
+    tags: {{type: array, items: {{type: string}}}}
+---
+"""
+
+
+def _serve_store(tmp_path, monkeypatch, scenario):
+    """Run `scenario` on an MCP client of a vault that serves one store-backed collection."""
+    from test_collection_store_service import _served_vault, coordinator, offline_create
+
+    from exomem import server, writer_lease
+
+    root = _served_vault(tmp_path, monkeypatch, STORE_MANIFEST)
+    scaffold = Path(server.__file__).with_name("_scaffold") / "_Schema"
+    shutil.copytree(scaffold, root / "Knowledge Base" / "_Schema", dirs_exist_ok=True)
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    with coordinator(tmp_path / "coordinator.sqlite"):
+        assert offline_create(root, tmp_path / "c.md", "Knowledge Base/Records/Archive/_collection.md",
+                              why="Start the archive") == 0
+        try:
+            return _session(server.build_server(require_auth=False), scenario)
+        finally:
+            writer_lease.reset_managers_for_tests()
+
+
+async def _add_store_rows(client, rows):
+    for row in rows:
+        added = await _call(client, "add_record", {"collection": "Archive", "item": row, "why": "Archive an item"})
+        assert "error" not in added, added
+
+
+def test_a_store_collection_page_stops_at_the_last_row_that_fits_and_reads_no_further(tmp_path, monkeypatch) -> None:
+    from exomem.collection_store import reader
+
+    rows = [{"edition": f"e{n:02d}", "notes": f"{n} " + "Archive prose with \"quotes\" and é. " * 300} for n in range(12)]
+    rows.append({"edition": "huge", "notes": PROSE, "tags": [f"{n} {PROSE}" for n in range(3)]})
+    hydrated: list[int] = []
+    original = reader._Selecting.records
+
+    def counting(self, row_ids):
+        hydrated.append(len(row_ids))
+        return original(self, row_ids)
+
+    async def scenario(client):
+        await _add_store_rows(client, rows)
+        monkeypatch.setattr(reader._Selecting, "records", counting)
+        # Naming the columns skips the default-column inference, which reads its own leading rows.
+        return await _read_all(client, {"collection": "Archive", "columns": ["edition", "notes", "tags"], "limit": 100})
+
+    replies = _serve_store(tmp_path, monkeypatch, scenario)
+
+    got = {row["edition"]: row for row in _joined(replies)}
+    assert set(got) == {row["edition"] for row in rows}
+    assert all(got[row["edition"]]["notes"] == row["notes"] for row in rows)
+    assert got["huge"]["tags"] == rows[-1]["tags"]
+    assert len(replies) > 3 and replies[0]["returned"] < len(rows)
+    # Each page reads the rows it returns and one more to see that the next does not fit.
+    delivered = sum(len(reply["rows"]) for reply in replies) + sum(1 for reply in replies if reply.get("fragment"))
+    assert len(rows) <= sum(hydrated) <= delivered + len(replies), (hydrated, delivered)
+
+
+# What a caller may not read, and a credential block that a fragment boundary could cut in half.
+HIDDEN = 7777777
+KEY_BLOCK = ("-----BEGIN RSA PRIVATE KEY-----\n"
+             + "\n".join(f"SECRETBODY{n:03d}" + "A" * 60 for n in range(25))
+             + "\n-----END RSA PRIVATE KEY-----")
+# One stored value holds at most 32 KiB, so the row spreads over several values.
+BIG_NOTES = [("Prose that fills the row. " * 300 + KEY_BLOCK) * 3 for _ in range(5)]
+
+
+@contextmanager
+def _row_over_the_budget(store):
+    """A store collection whose one row passes the budget, with a field only its owner may read."""
+    from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
+
+    text = manifest_text().replace(
+        "    count: {type: integer}", "    count: {type: integer, classification: location}\n    notes: {type: array, items: {type: string}}")
+    store.create_collection(manifest_path(), text, why="create")
+    receipt = store.append_record(
+        CID, item={"title": "Big", "count": HIDDEN, "notes": BIG_NOTES}, item_key=KEY, why="capture")
+    with preview_store(store.root, store.handle):
+        yield CID, KEY, receipt
+
+
+def _fragments(store, who, cid, token=None):
+    """One flat full-detail query as `who`; the reply, which carries one fragment of the oversized row."""
+    from test_governance_egress import _through_dispatcher
+
+    with request_scope(who), command_surface.rendering_scope("query_records"):
+        return _through_dispatcher(store.root, "record_memory", action="query", collection=cid,
+                                   detail="full", continuation=token)
+
+
+def test_a_fragment_never_carries_a_field_or_credential_the_caller_may_not_see(store) -> None:
+    from test_governance_egress import _external
+
+    with _row_over_the_budget(store) as (cid, _key, _receipt):
+        pieces, token = [], None
+        while True:
+            reply = _fragments(store, _external(), cid, token)
+            assert reply["fragment"]["start"] == sum(len(piece) for piece in pieces)
+            pieces.append(reply["fragment"]["text"])
+            assert _wire_bytes(reply) <= BUDGET
+            token = reply.get("continuation")
+            if not token:
+                break
+
+    assert len(pieces) > 1
+    text = "".join(pieces)
+    assert json.loads(text)["row"]["title"] == "Big" and "count" not in json.loads(text)["row"]
+    assert str(HIDDEN) not in text
+    # A key block that a boundary splits must not leak as two halves that each look harmless.
+    assert not any("SECRETBODY" in piece for piece in pieces)
+
+
+def _link_world(store):
+    """A collection whose one row links to a page and passes the budget."""
+    from test_collection_link_values import ALPHA, K1, LINKS, LOG, log_text, page
+
+    page(store.root, "Notes/Alpha.md", "Alpha", ALPHA)
+    store.create_collection("Knowledge Base/Records/Log/_collection.md", log_text(
+        LINKS + "    notes: {type: array, items: {type: string}}\n"), why="declare", scaffold=False)
+    store.append_record(LOG, item={"label": "big", "page": "Alpha", "notes": BIG_NOTES}, item_key=K1, why="record")
+    return LOG, store.root / "Knowledge Base/Notes/Alpha.md"
+
+
+def test_a_continuation_is_refused_when_a_link_in_the_row_shows_something_else(store) -> None:
+    """The row's stored values and snapshot stay the same, but the page it links to is gone, so its link reads differently."""
+    with preview_store(store.root, store.handle):
+        cid, linked = _link_world(store)
+        first = _fragments(store, owner_principal(), cid)
+        assert first["continuation"] and first["fragment"]["start"] == 0
+        linked.unlink()
+        with pytest.raises(Exception, match="INVALID_RECORD_CONTINUATION") as refused:
+            _fragments(store, owner_principal(), cid, first["continuation"])
+
+    assert "SECRETBODY" not in str(refused.value) and "Prose that fills" not in str(refused.value)
+
+
+def test_a_continuation_is_refused_when_the_source_changed_between_fragments(store) -> None:
+    with _row_over_the_budget(store) as (cid, key, receipt):
+        first = _fragments(store, owner_principal(), cid)
+        assert first["continuation"] and first["fragment"]["start"] == 0
+        store.update_record(cid, item_key=key, changes={"title": "Edited"}, why="correct",
+                            expected_container_hash=receipt["after_container_hash"],
+                            expected_item_version=receipt["after_item_hash"])
+        with pytest.raises(Exception, match="STALE_RECORD_SNAPSHOT") as refused:
+            _fragments(store, owner_principal(), cid, first["continuation"])
+
+    assert "SECRETBODY" not in str(refused.value) and "Prose that fills" not in str(refused.value)

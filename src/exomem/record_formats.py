@@ -18,7 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import call_spans, memory_refs, query_data, record_item_cache, request_budget, vault
+from . import call_spans, memory_refs, query_data, record_item_cache, record_page, request_budget, vault
 from .governance import egress
 from . import structured_collections as collections
 from .collection_profiles import profile_for
@@ -2021,6 +2021,8 @@ class RecordQueryResult:
     # The saved link values that the reply shows as text because they name no page the reader can open,
     # sorted; only a reader that nothing could be withheld from gets such a value back.
     links_without_page: tuple[str, ...] = ()
+    # Set only on a flat structured MCP page: its query fingerprint, projection and fragment progress.
+    page: record_page.PageInfo | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2630,6 +2632,51 @@ def _continuation_offset(
     return token["offset"]
 
 
+class _PageFill:
+    """Takes a flat page's rows in answer order, up to the byte room that the page leaves for rows.
+
+    A row is sized by its two copies in the final result, its `id` and the source versions it adds, so the
+    page is cut before any envelope exists; the caller's check of the whole candidate remains the guard.
+    `take` stops at the first row that does not fit, so a feed that reads rows lazily reads one row past the
+    page and no more. `first` keeps that row for a fragment when it is also the first of the page.
+    """
+
+    def __init__(
+        self, room_for: Callable[[Sequence[str], Sequence[str]], int], resume: record_page.FragmentRequest | None,
+    ) -> None:
+        self.room_for, self.resume = room_for, resume
+        self.rows: list[dict[str, Any]] = []
+        self.parts: list[Any] = []  # what the feed paired with each taken row, for the caller to merge
+        self.first: tuple[dict[str, Any], Any] | None = None
+        # Set by the caller once the page's columns are known, before `take`.
+        self.columns: list[str] = []
+        self.omitted: tuple[str, ...] = ()
+        self._room = 0
+        self._used = 0
+        self._paths: set[str] = set()
+
+    def take(self, feed: Iterable[tuple[dict[str, Any], Sequence[collections.SourceVersion], Any]]) -> None:
+        self._room = self.room_for(self.columns, self.omitted)
+        for row, sources, part in feed:
+            if self.first is None:
+                self.first = (row, part)
+            if self.resume is not None:
+                return  # a fragment resumes inside this one row
+            fresh = [version for version in sources if version.path not in self._paths]
+            cost = (record_page.copy_cost(row) + record_page.ROW_OVERHEAD_BYTES
+                    + sum(record_page.copy_cost({"path": v.path, "hash": v.hash}) + 2 for v in fresh))
+            if self._used + cost > self._room:
+                return
+            self._used += cost
+            self._paths.update(version.path for version in fresh)
+            self.rows.append(row)
+            self.parts.append(part)
+
+    def kept_parts(self) -> list[Any]:
+        """The feed's parts for the rows that a page or its fragment can hold."""
+        return self.parts or ([self.first[1]] if self.first is not None else [])
+
+
 def _selected_query(
     adapter: Any,
     manifest: collections.CollectionManifest,
@@ -2648,8 +2695,14 @@ def _selected_query(
     cursor_query: dict,
     staged_projector: Callable[[Mapping[str, Any]], dict[str, Any]] | None,
     item_id_property: str,
+    fill: _PageFill | None = None,
+    drop: Sequence[str] = (),
 ) -> tuple[AdapterSnapshot, int, query_data.QueryDataResult] | None:
     """Answer a store query by selecting its rows and rebuilding only the rows it returns.
+
+    A flat page passes `fill`: the rows are then hydrated and presented one at a time, and only as far as
+    the fill takes them, so a short byte page reads the rows it returns and at most one more. The `drop`
+    columns that the released rows carry leave each row, after selection has used their values.
 
     The selection decides every filter, sort and aggregate with the evaluator's own primitives over
     raw values, which `_selection_roots` proves projection leaves unchanged; the returned rows, the
@@ -2695,6 +2748,31 @@ def _selected_query(
                     row = rows_of((selection.latest_row_id,))[1][0]
                     result = {**result, "row": row if staged_projector is None else staged_projector(row)}
                 return parsed, offset, query_data.present_aggregate(result, columns=cols, **common)
+            if fill is not None:
+                fill.omitted = tuple(name for name in drop if name in (cols or ()))
+                fill.columns = list(columns) if columns else [name for name in cols or [] if name not in fill.omitted]
+
+                def feed():
+                    for position, row_id in enumerate(selection.row_ids):
+                        part, built = rows_of((row_id,))
+                        shown = query_data.present_rows(
+                            [(offset + position, built[0])], offset=offset + position, columns=columns,
+                            available=cols or [], project_values=staged_projector, bound_response=False,
+                            **{**common, "warnings": []}).rows[0]
+                        yield ({name: value for name, value in shown.items() if name not in fill.omitted},
+                               [part.records[0].source], part)
+
+                fill.take(feed())
+                parts = fill.kept_parts()
+                parsed = rows_of(())[0] if not parts else replace(
+                    parts[0],
+                    records=tuple(part.records[0] for part in parts),
+                    source_versions=tuple({v.path: v for part in parts for v in part.source_versions}.values()),
+                )
+                return parsed, offset, query_data.QueryDataResult(
+                    path=common["path"], format=common["format"], total_rows=common["total_rows"],
+                    total_matched=common["total_matched"], returned=len(fill.rows), columns=fill.columns,
+                    rows=fill.rows, aggregate=None, truncated=False, warnings=common["warnings"], provenance=None)
             parsed, rows = rows_of(selection.row_ids)
             return parsed, offset, query_data.present_rows(
                 list(zip(selection.row_ids, rows, strict=True)), offset=offset, columns=columns,
@@ -2844,6 +2922,132 @@ def _late_projected_result(
     )
 
 
+@dataclass(slots=True)
+class _FlatPlan:
+    """The projection, the fingerprint and the byte budget of one flat structured MCP page."""
+
+    manifest: collections.CollectionManifest
+    query: dict[str, Any]
+    request: record_page.PageRequest
+    fingerprint: str
+    mode: str
+    drop: tuple[str, ...]
+    limit: int | None
+    resume: record_page.FragmentRequest | None
+    fill: _PageFill = field(init=False)
+
+    @classmethod
+    def create(
+        cls,
+        manifest: collections.CollectionManifest,
+        query: dict[str, Any],
+        request: record_page.PageRequest,
+        continuation: str | None,
+        limit: int | None,
+    ) -> _FlatPlan:
+        shaped = any(query.get(name) for name in (
+            "filters", "sort_by", "descending", "date_from", "date_to", "date_column", "expand_children",
+            "expand_child"))
+        # The manifest declares which columns hold long text; no name is known to this code.
+        long_text = () if manifest.item_presentation is None else tuple(
+            item.field for item in manifest.item_presentation.long_text)
+        if query["columns"]:
+            mode = "columns"
+        elif request.detail == record_page.DETAIL_FULL:
+            mode = "full"
+        elif long_text and not shaped:
+            mode = "browse"
+        else:
+            mode = "default"
+        resume = flat_resume(continuation)
+        plan = cls(manifest, query, request, record_page.fingerprint(manifest.collection_id, query, mode), mode,
+                   long_text if mode == "browse" else (), 1 if resume is not None else limit, resume)
+        plan.fill = _PageFill(plan.room_for, resume)
+        return plan
+
+    def _result(
+        self, parsed: AdapterSnapshot, offset: int, total_matched: int, rows: list[dict[str, Any]],
+        fragment: record_page.FragmentRequest | None, item_id_property: str,
+    ) -> RecordQueryResult:
+        manifest = self.manifest
+        truncated = fragment is not None or offset + len(rows) < total_matched
+        # A fragment's continuation records its progress, so the release step mints it.
+        token = None
+        if truncated and fragment is None:
+            token = mint_flat_continuation(
+                manifest.collection_id, parsed.snapshot, self.fingerprint, offset + len(rows))
+        return RecordQueryResult(
+            collection_id=manifest.collection_id, snapshot=parsed.snapshot, rows=rows, returned=len(rows),
+            total_matched=total_matched, truncated=truncated, continuation=token, derived=True, rendered="",
+            query=self.query,
+            source_versions=_source_versions_for_returned_rows(
+                parsed, manifest, rows, item_id_property=item_id_property),
+            columns=tuple(self.fill.columns),
+            page=record_page.PageInfo(self.fingerprint, self.mode, offset, self.fill.omitted, fragment),
+        )
+
+    def room_for(self, columns: Sequence[str], omitted: Sequence[str]) -> int:
+        """The bytes left for rows once the reply around zero rows is counted."""
+        room = record_page.BUDGET_BYTES - self.request.reserve - self.request.rows_reserve
+        if self.request.measure is None:
+            return room
+        placeholder = "0" * 64
+        empty = RecordQueryResult(
+            collection_id=self.manifest.collection_id, snapshot=placeholder, rows=[], returned=0,
+            total_matched=10**6, truncated=True,
+            continuation=mint_flat_continuation(self.manifest.collection_id, placeholder, self.fingerprint, 10**6),
+            derived=True, rendered="", query=self.query, source_versions=(self.manifest.manifest_version,),
+            columns=tuple(columns),
+            page=record_page.PageInfo(self.fingerprint, self.mode, 0, tuple(omitted)),
+        )
+        return room - self.request.measure(empty)
+
+    def fill_from_read(
+        self, result: query_data.QueryDataResult, parsed: AdapterSnapshot, *, item_id_property: str,
+    ) -> None:
+        """Offer the rows of a whole read, which the evaluator already windowed, to the fill."""
+        fill = self.fill
+        fill.omitted = tuple(name for name in self.drop if name in result.columns)
+        fill.columns = [name for name in result.columns if name not in fill.omitted]
+        sources = {record.identity.key: record.source for record in parsed.records}
+
+        def feed():
+            for row in result.rows:
+                source = sources.get(str(row.get(item_id_property)))
+                yield ({name: value for name, value in row.items() if name not in fill.omitted},
+                       [] if source is None else [source], None)
+
+        fill.take(feed())
+
+    def finish(
+        self, parsed: AdapterSnapshot, offset: int, result: query_data.QueryDataResult, *, item_id_property: str,
+    ) -> RecordQueryResult:
+        """The page that fits the budget, or the one row that does not, marked for fragments.
+
+        The fill sized the rows by estimate. The check is the bytes of the candidate's released reply: a page
+        over budget loses rows, and a first row over budget stays alone for the release step to cut.
+        """
+        fill = self.fill
+
+        def build(rows: list[dict[str, Any]], fragment: record_page.FragmentRequest | None) -> RecordQueryResult:
+            return self._result(parsed, offset, result.total_matched, rows, fragment, item_id_property)
+
+        if self.resume is not None or not fill.rows:
+            if fill.first is None:
+                return build([], None)
+            return build([fill.first[0]], self.resume or record_page.FragmentRequest())
+        budget = record_page.BUDGET_BYTES - self.request.reserve
+        kept = fill.rows
+        while True:
+            response = build(kept, None)
+            size = 0 if self.request.measure is None else self.request.measure(response)
+            if size <= budget:
+                return response
+            if len(kept) == 1:
+                return build(kept, record_page.FragmentRequest())
+            kept = kept[: max(1, min(len(kept) - 1, len(kept) * budget // size))]
+
+
 def query_collection(
     vault_root: Path,
     manifest: collections.CollectionManifest,
@@ -2869,10 +3073,16 @@ def query_collection(
     stage_store_projection: bool = False,
     readable: collections.CollectionManifest | None = None,
     reserve: int = 0,
+    page: record_page.PageRequest | None = None,
 ) -> RecordQueryResult:
     """Query a fresh canonical adapter snapshot with a snapshot-bound cursor.
 
     The rendered page keeps `reserve` bytes of the response cap free for what the caller adds to the reply.
+
+    `page` marks a flat structured MCP query. Its page is sized by the bytes of the final MCP result, not by
+    a rendering; it omits the manifest's declared long-text columns on a plain browse; and its continuation
+    binds to a fingerprint of the query. A row that cannot fit an empty page comes back alone, marked for
+    fragments (`RecordQueryResult.page.fragment`), which the release step cuts.
 
     `readable` is `manifest` after the caller's field plan. A query that names a column or a
     child table may name only one of `readable`, so a withheld one refuses as an undeclared
@@ -2996,6 +3206,11 @@ def query_collection(
         query if view_provenance is None else {**query, "limit": limit, "view": view_provenance}
     )
     profile = profile_for(manifest.semantic_profile)
+    flat = None
+    if page is not None and view is None and aggregate is None:
+        flat = _FlatPlan.create(manifest, query, page, continuation, limit)
+        cursor_query = flat_cursor_query(flat.fingerprint)
+        limit = flat.limit
     string_columns = frozenset(name for name, spec in manifest.schema.fields.items() if spec.type == "string")
     effective_columns = columns
     if columns:
@@ -3016,6 +3231,7 @@ def query_collection(
             date_column=date_column, string_columns=string_columns, continuation=continuation,
             cursor_query=cursor_query, staged_projector=staged_projector,
             item_id_property=profile.item_id_property,
+            fill=None if flat is None else flat.fill, drop=() if flat is None else flat.drop,
         )
     if selected is not None:
         parsed, offset, result = selected
@@ -3047,7 +3263,7 @@ def query_collection(
             include_item_version=adapter.mutable,
             item_id_property=profile.item_id_property,
         )
-        if use_late_projection and project_values is not None:
+        if use_late_projection and project_values is not None and flat is None:
             result = _late_projected_result(
                 rows,
                 path=manifest.storage.source,
@@ -3080,7 +3296,12 @@ def query_collection(
                 date_column=date_column,
                 string_columns=string_columns,
                 project_values=staged_projector,
+                bound_response=flat is None,
             )
+        if flat is not None:
+            flat.fill_from_read(result, parsed, item_id_property=profile.item_id_property)
+    if flat is not None:
+        return flat.finish(parsed, offset, result, item_id_property=profile.item_id_property)
     if aggregate is None and result.truncated and result.returned == 0:
         raise collections.CollectionError(
             "RECORD_RESPONSE_TOO_LARGE", "first result row exceeds the response cap"
@@ -3987,6 +4208,50 @@ def _decode_continuation(value: str) -> dict[str, Any]:
     ):
         raise collections.CollectionError("INVALID_RECORD_CONTINUATION", "continuation is invalid")
     return payload
+
+
+def flat_cursor_query(fingerprint: str) -> dict[str, str]:
+    """The query identity that a flat page's continuation binds to: its fingerprint, never the raw query."""
+    return {"qfp": fingerprint}
+
+
+def mint_flat_continuation(
+    collection_id: str,
+    snapshot: str,
+    fingerprint: str,
+    offset: int,
+    fragment: tuple[int, str] | None = None,
+) -> str:
+    """The continuation of a flat page: the next row's offset, and a fragment's offset and row digest if one is mid-row."""
+    payload: dict[str, Any] = {
+        "collection_id": collection_id,
+        "snapshot": snapshot,
+        "query": flat_cursor_query(fingerprint),
+        "offset": offset,
+    }
+    if fragment is not None:
+        payload["frag"] = {"at": fragment[0], "sha256": fragment[1]}
+    return _encode_continuation(payload)
+
+
+def flat_resume(continuation: str | None) -> record_page.FragmentRequest | None:
+    """The fragment progress a flat continuation carries, or None when it resumes at a row boundary."""
+    if not continuation:
+        return None
+    fragment = _decode_continuation(continuation).get("frag")
+    if fragment is None:
+        return None
+    if (
+        not isinstance(fragment, Mapping)
+        or set(fragment) != {"at", "sha256"}
+        or type(fragment["at"]) is not int
+        or fragment["at"] < 0
+        or not isinstance(fragment["sha256"], str)
+        # A shape check of a SHA-256 hex digest (a fixed format), not a reading of any word.
+        or re.fullmatch(r"[0-9a-f]{64}", fragment["sha256"]) is None
+    ):
+        raise collections.CollectionError("INVALID_RECORD_CONTINUATION", "continuation is invalid")
+    return record_page.FragmentRequest(start=fragment["at"], digest=fragment["sha256"])
 
 
 def validate_continuation(

@@ -977,10 +977,10 @@ class QueryRecords(Wire):
     sort_by: str | None = None
     descending: bool | None = None
     limit: int | None = None
-    more: str | None = Field(default=None, description="Continuation token.")
+    more: str | None = Field(default=None, description="Continuation token. Resend the same query with it.")
     timeline: dict[str, Any] | None = Field(
         default=None, description="One field's values over effective time: {field, value?, at? or from?/to?, changes?}.")
-    options: dict[str, Any] | None = Field(default=None, description="Options: aggregate, date_from, date_to, view, output_format, query (typed v1).")
+    options: dict[str, Any] | None = Field(default=None, description='Options: detail ("full"), aggregate, date_from, date_to, view, output_format, query (typed v1).')
 
 
 def _query_collection(command: str, tool: str, key: str | None):

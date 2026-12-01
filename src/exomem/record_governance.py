@@ -28,6 +28,7 @@ from . import (
     query_compat,
     query_data,
     record_formats,
+    record_page,
     request_budget,
     state_paths,
     structure_promotion,
@@ -44,7 +45,7 @@ from .collection_store.preview import (
     require_file_collection,
     selected_writer,
 )
-from .governance import egress
+from .governance import egress, scrubber
 from .governance.principal import OWNER_AUDIENCE, effective_principal
 from .kbdir import managed_join, managed_split
 
@@ -963,6 +964,8 @@ egress.register_projector(
         "agent_history",
         "unresolved_links",
         "links_without_page",
+        "projection",
+        "fragment",
     ),
 )
 egress.register_projector(
@@ -1999,6 +2002,27 @@ def query_collection_and_links(
             reserve = (LINKS_WITHOUT_PAGE_MAX_BYTES
                        if collections.declared_links(readable.schema) and links.link_text is not None
                        and links.link_text.allowed() else 0)
+
+            def annotated(candidate: record_formats.RecordQueryResult) -> record_formats.RecordQueryResult:
+                """`candidate` with the link notes that its own rows earn."""
+                unchecked = _link_fields(readable, candidate.query, links.unchecked)
+                if unresolved := tuple(name for name in _returned_link_fields(candidate, readable)
+                                       if name in unchecked):
+                    candidate = replace(candidate, unresolved_links=unresolved)
+                if links.link_text is not None and (shown := links.link_text.shown_in(
+                        (candidate.rows, candidate.aggregate))):
+                    candidate = replace(candidate, links_without_page=shown)
+                return candidate
+
+            if (page := kwargs.get("page")) is not None:
+                # The reader sizes a flat page against the bytes of the reply released for it: the same
+                # envelope, notes and scrubbing that the caller returns. The notes that rows earn are
+                # counted by that check, and reserved from the estimate that picks the rows.
+                kwargs["page"] = replace(
+                    page, reserve=record_page.wrapper_reserve(),
+                    rows_reserve=2 * reserve,
+                    measure=lambda candidate: _released_page_bytes(manifest, annotated(candidate)),
+                )
             try:
                 result = record_formats.query_collection(
                     root,
@@ -2020,11 +2044,7 @@ def query_collection_and_links(
             unchecked = _link_fields(readable, result.query, links.unchecked)
             if lost := tuple(name for name in selected if name in unchecked):
                 raise _link_index_incomplete(lost)
-            returned = _returned_link_fields(result, readable)
-            if unresolved := tuple(name for name in returned if name in unchecked):
-                result = replace(result, unresolved_links=unresolved)
-            if links.link_text is not None and (shown := links.link_text.shown_in((result.rows, result.aggregate))):
-                result = replace(result, links_without_page=shown)
+            result = annotated(result)
         egress.emit_boundary_receipt(collector)
         return result, links
 
@@ -2047,6 +2067,17 @@ def _encoded_bytes(value: Any) -> int:
 LINKS_WITHOUT_PAGE_MAX_BYTES = (
     _encoded_bytes({"links_without_page": {"values": [], "count": 10 ** 18, "note": _LINKS_WITHOUT_PAGE_NOTE}})
     + _LISTED_TEXT_BYTES + record_formats._MAX_OBSERVED_VALUES - 1)
+
+
+def _released_page_bytes(manifest: collections.CollectionManifest, candidate: record_formats.RecordQueryResult) -> int:
+    """The bytes of the MCP result that a flat page `candidate` releases, with the row ids that a reply adds.
+
+    It runs the page through the release that the reply takes (the default-deny envelope and the terminal
+    scrubber), so the reader's check and the caller's reply count the same bytes.
+    """
+    reply = project_query_result(candidate, manifest, output_format=None)
+    cleaned, _blocked = scrubber.scrub_value(reply)
+    return record_page.mcp_bytes(cleaned) + record_page.ROW_ID_BYTES * len(candidate.rows)
 
 
 def links_without_page(values: Sequence[str]) -> dict[str, Any]:
@@ -3021,8 +3052,13 @@ def _withheld_query() -> dict[str, Any]:
     }
 
 
-def _json_value(value: Any, *, depth: int = 0, nodes: list[int] | None = None) -> bool:
-    """Accept only bounded JSON values; rendering must never coerce arbitrary objects."""
+def _json_value(
+    value: Any, *, depth: int = 0, nodes: list[int] | None = None, max_string: int = query_data.MAX_RESPONSE_BYTES,
+) -> bool:
+    """Accept only bounded JSON values; rendering must never coerce arbitrary objects.
+
+    A string keeps the legacy response cap unless the caller releases a stored row, which `max_string` bounds.
+    """
     nodes = [0] if nodes is None else nodes
     nodes[0] += 1
     if nodes[0] > _MAX_QUERY_NODES or depth > _MAX_QUERY_DEPTH:
@@ -3032,14 +3068,14 @@ def _json_value(value: Any, *, depth: int = 0, nodes: list[int] | None = None) -
     if type(value) is float:
         return value == value and value not in {float("inf"), float("-inf")}
     if type(value) is str:
-        return len(value.encode("utf-8")) <= query_data.MAX_RESPONSE_BYTES
+        return len(value.encode("utf-8")) <= max_string
     if isinstance(value, list):
-        return all(_json_value(item, depth=depth + 1, nodes=nodes) for item in value)
+        return all(_json_value(item, depth=depth + 1, nodes=nodes, max_string=max_string) for item in value)
     if isinstance(value, Mapping):
         return all(
             type(key) is str
             and len(key.encode("utf-8")) <= 512
-            and _json_value(item, depth=depth + 1, nodes=nodes)
+            and _json_value(item, depth=depth + 1, nodes=nodes, max_string=max_string)
             for key, item in value.items()
         )
     return False
@@ -3125,6 +3161,7 @@ def _valid_row(
     query: Mapping[str, Any],
     *,
     require_item_version: bool,
+    max_string: int = query_data.MAX_RESPONSE_BYTES,
 ) -> dict[str, Any] | None:
     query_fields = _query_value_fields(manifest)
     if not isinstance(row, dict) or set(row) - query_fields - _SYSTEM_FIELDS:
@@ -3170,10 +3207,10 @@ def _valid_row(
     except (collections.CollectionError, TypeError, ValueError):
         return None
     if any(
-        name not in manifest.schema.fields and not _json_value(value)
+        name not in manifest.schema.fields and not _json_value(value, max_string=max_string)
         for name, value in row.items()
         if name not in _SYSTEM_FIELDS
-    ) or not _json_value(row):
+    ) or not _json_value(row, max_string=max_string):
         return None
     return dict(row)
 
@@ -3320,6 +3357,12 @@ def project_query_result(
         or result.returned < 0
         or result.total_matched < result.returned
         or (output_format is not None and output_format not in get_args(QueryOutputFormat))
+        or (result.page is not None and (
+            # A flat page serves no rendering, and its fingerprint names exactly this query and projection.
+            output_format is not None
+            or not isinstance(result.query, Mapping)
+            or result.page.fingerprint != record_page.fingerprint(
+                result.collection_id, result.query, result.page.mode)))
         or not isinstance(result.query, Mapping)
         or not _valid_query_descriptor(result.query, manifest)
         or result.derived is not True
@@ -3350,8 +3393,10 @@ def project_query_result(
     ):
         return _withheld_query()
     require_item_version = manifest.storage.strategy != "dataset"
+    # A flat page releases a stored row up to the importer's row bound; its bytes are the page's, not the cap's.
+    max_string = query_data.MAX_RESPONSE_BYTES if result.page is None else record_page.max_row_bytes()
     rows = [
-        _valid_row(row, manifest, result.query, require_item_version=require_item_version)
+        _valid_row(row, manifest, result.query, require_item_version=require_item_version, max_string=max_string)
         for row in result.rows
     ]
     if any(row is None or set(row) - set(columns) for row in rows):
@@ -3384,6 +3429,7 @@ def project_query_result(
         view=dict(result.view) if isinstance(result.view, Mapping) else None,
         unresolved_links=result.unresolved_links,
         links_without_page=result.links_without_page,
+        page=result.page,
     )
     rendered = None
     if output_format is not None:
@@ -3406,7 +3452,8 @@ def project_query_result(
             "continuation": typed.continuation,
             "derived": typed.derived,
             "aggregate": typed.aggregate,
-            "query": typed.query,
+            # A flat page names its query by fingerprint: the raw query can outgrow the page it bounds.
+            "query": typed.query if typed.page is None else {"fingerprint": typed.page.fingerprint},
             "source_versions": [
                 {"path": version.path, "hash": version.hash} for version in typed.source_versions
             ],
@@ -3416,14 +3463,20 @@ def project_query_result(
             **({"links_without_page": links_without_page(typed.links_without_page)}
                if typed.links_without_page else {}),
             **({"rendered": rendered} if rendered is not None else {}),
+            **({} if typed.page is None else {"projection": _page_projection(typed.page)}),
         }
     )
-    return egress.project(payload, egress.LEVEL_FULL, kind="record_query") or {}
+    released = egress.project(payload, egress.LEVEL_FULL, kind="record_query") or {}
+    if typed.page is not None and typed.page.fragment is not None:
+        return _fragment_reply(released, typed, manifest)
+    return released
 
 
 def _cursor_query(
     result: record_formats.RecordQueryResult, manifest: collections.CollectionManifest
 ) -> Mapping[str, Any]:
+    if result.page is not None:
+        return record_formats.flat_cursor_query(result.page.fingerprint)
     if result.view is None:
         return result.query
     view = collections.resolve_saved_view(manifest, result.view["name"])
@@ -3434,6 +3487,84 @@ def _cursor_query(
         "limit": query.get("limit", query_data.DEFAULT_LIMIT),
         "view": dict(result.view),
     }
+
+
+#: What a browse tells the caller about the columns it left out. It names the options of `query_records`.
+_BROWSE_HINT = ('A browse leaves out the collection\'s long-text columns. Pass options.detail="full" to read every '
+                "column, or name the columns you want in columns.")
+
+
+#: What a fragment tells the caller about reassembling its row.
+_FRAGMENT_HINT = ("One row arrives in fragments. Resend the same query with more until continuation ends, join the "
+                  "text of the fragments in order of start, and parse the JSON; the row is its row member.")
+
+
+def _page_projection(page: record_page.PageInfo) -> dict[str, Any]:
+    """What a flat reply states about its projection: the mode, and the released columns it omitted."""
+    projection: dict[str, Any] = {"mode": page.mode, "omitted_columns": len(page.omitted_columns)}
+    if page.omitted_columns:
+        projection |= {"omitted": list(page.omitted_columns), "hint": _BROWSE_HINT}
+    return projection
+
+
+def _fragment_reply(
+    released: dict[str, Any], typed: record_formats.RecordQueryResult, manifest: collections.CollectionManifest,
+) -> dict[str, Any]:
+    """The reply that carries the next fragment of a row that does not fit a page.
+
+    `released` is the whole row's reply after the default-deny envelope. The row gets its id and passes the
+    terminal scrubber before any byte is cut from it, so no fragment boundary can hide a credential from
+    it. The fragments are cut from one deterministic text of the released row, its source versions and its
+    link notes. A continuation holds that text's digest, and a resumed fragment is released again and
+    compared with it first: a row that is released differently now, by any field or link, is refused.
+    """
+    from . import collection_refs
+
+    page = typed.page
+    assert page is not None and page.fragment is not None
+    rows = released.get("rows")
+    if not isinstance(rows, list) or len(rows) != 1 or "source_versions" not in released:
+        return released if released.get("withheld") else _withheld_query()
+    marked, _blocked = scrubber.scrub_value(collection_refs.mark_rows(released, profile=manifest.semantic_profile))
+    row = marked["rows"][0]
+    text = record_page.serialize_released({
+        "row": row,
+        "source_versions": marked["source_versions"],
+        **{name: marked[name] for name in ("unresolved_links", "links_without_page") if name in marked},
+    })
+    digest = record_page.digest(text)
+    start = page.fragment.start
+    if (page.fragment.digest is not None and page.fragment.digest != digest) or start >= len(text):
+        raise collections.CollectionError(
+            "INVALID_RECORD_CONTINUATION",
+            "the row is released differently than when this continuation was issued; query again from the start")
+    offset = page.offset
+    around = {name: value for name, value in marked.items()
+              if name not in {"rows", "unresolved_links", "links_without_page"}}
+
+    def frame(end: int) -> dict[str, Any]:
+        if end < len(text):
+            token = record_formats.mint_flat_continuation(
+                typed.collection_id, typed.snapshot, page.fingerprint, offset, (end, digest))
+        elif offset + 1 < typed.total_matched:
+            token = record_formats.mint_flat_continuation(
+                typed.collection_id, typed.snapshot, page.fingerprint, offset + 1)
+        else:
+            token = None
+        return {
+            **around, "rows": [], "returned": 0, "truncated": token is not None, "continuation": token,
+            "fragment": {"record_id": row["record_id"], "row_index": offset, "start": start, "end": end,
+                         "total": len(text), "sha256": digest, "join": _FRAGMENT_HINT, "text": text[start:end]},
+        }
+
+    budget = record_page.BUDGET_BYTES - record_page.wrapper_reserve()
+    length = record_page.longest_fit(
+        text, start,
+        lambda piece: record_page.mcp_bytes(scrubber.scrub_value(frame(start + len(piece)))[0]) <= budget)
+    if length == 0:
+        raise collections.CollectionError(
+            "RECORD_RESPONSE_TOO_LARGE", "the reply around one fragment exceeds the response budget")
+    return scrubber.scrub_value(frame(start + length))[0]
 
 
 def _valid_saved_view(value: Any, manifest: collections.CollectionManifest) -> bool:

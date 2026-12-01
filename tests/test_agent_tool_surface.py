@@ -489,7 +489,8 @@ def test_an_agent_adds_queries_and_edits_a_record_by_its_id(build, vault) -> Non
     assert "error" not in created and "error" not in added and "error" not in edited, (created, added, edited)
     assert rows["rows"][0]["slug"] == "quarterly-note" and rows["rows"][0]["id"]
     assert "rendered" not in rows, rows
-    assert {key: value for key, value in export.items() if key != "rendered"} == rows
+    # An export keeps the legacy reply; a flat page names its query by fingerprint instead of echoing it.
+    assert export["rows"] == rows["rows"] and export["snapshot"] == rows["snapshot"]
     assert "quarterly-note" in export["rendered"]
     assert stale.get("error", {}).get("code") == "STALE_ITEM", stale
     items = _item_files(vault, "Knowledge Base/Records/Publications")

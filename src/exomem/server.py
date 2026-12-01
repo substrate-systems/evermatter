@@ -39,6 +39,7 @@ from . import (
     edit_operations,
     guards,
     multi_edit,
+    record_page,
 )
 from . import commands as commands_module
 from .access_log import AccessLogMiddleware, WorkerRequestTimingMiddleware
@@ -1178,6 +1179,8 @@ def build_server(
     # the product name. FastMCP 4.0.3 forwards no `title` kwarg, so set it on the low-level
     # server the same way `_exomem_cell_traffic` is attached below.
     mcp._mcp_server.title = "Evermatter"
+    # The SDK stamps this identity on every tool result; a flat query page leaves room for it.
+    record_page.reserve_result_stamp(mcp._mcp_server.server_info_stamp)
     mcp.add_middleware(RefusalFloorMiddleware())
 
     upload_bridge = False

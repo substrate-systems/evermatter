@@ -388,7 +388,7 @@ HISTORY_SELECTORS = ("item_key", "item_id", "natural_key")
 _RECORD_QUERY_FIELDS = (
     "collection", "view", "filters", "columns", "sort_by", "descending", "limit",
     "aggregate", "date_from", "date_to", "date_column", "expand_children", "expand_child",
-    "continuation", "include_agent_history", "output_format", "query", "item_key", "timeline",
+    "continuation", "include_agent_history", "output_format", "detail", "query", "item_key", "timeline",
 )
 #: The field that carries a manifest's whole text. A save that sends it can change what a collection declares.
 MANIFEST_TEXT_FIELD = "manifest_text"

@@ -125,6 +125,25 @@ Read `rows` in a standard `query_records` reply. To include an export, pass a su
 | `discard` | Discard a held candidate with a reason. |
 | `describe` / `validate` | Read the contract or validate a proposed collection without committing it. |
 
+### Read a collection within the reply budget
+
+A flat `query_records` read through MCP returns at most 32 KiB per reply, counting the structured result and its text copy.
+A reply stops at the last complete row that fits and carries `continuation`. Send the same query with `more` set to it for
+the next page. The reply names the query by a `fingerprint` instead of echoing it, and a different query with the same `more`
+is refused.
+
+A plain browse of a Markdown collection (no filters, sort, `columns`, `options.detail`, view, aggregate or export format)
+leaves out the long-text columns that its `item_presentation.long_text` declares, and `projection.omitted_columns` says
+how many. Name `columns`, or pass `options={"detail": "full"}`, to read every released column exactly. Filters and sorts
+match and order on the stored values, not on what the browse shows.
+
+When one row alone is larger than a reply, the reply has an empty `rows` and a `fragment`: a piece of the row's released JSON
+(compact, sorted keys) with `record_id`, `row_index`, `start`, `end`, `total` and `sha256`. Follow `more` until the
+fragments end, then join their `text` in order of `start` and parse the result as JSON. The JSON holds the `row`, its
+`source_versions` and any link notes.
+A fragment release applies the same field and link rules as a page, and a change to the row's released form between
+fragments refuses the continuation. Exports, saved views, aggregates and typed `query` requests keep their own limits.
+
 ### Find a work by its exact title
 
 Pass `title` to `query_records` to find matching rows across native Records collections that declare a title field.

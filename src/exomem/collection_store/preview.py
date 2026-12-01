@@ -892,9 +892,15 @@ def dispatch(
                     projected = planning.query(vault_root, manifest, **args, **({"lifecycle": "all"} if key is not None else {}))
                 else:
                     include_history = args.pop("include_agent_history", False)
+                    from .. import record_page
                     from .history import agent_history
 
-                    result = record_governance.query_collection(vault_root, manifest, **args)
+                    detail = args.pop("detail", None)
+                    result = record_governance.query_collection(
+                        vault_root, manifest, **args,
+                        page=record_page.flat_request(
+                            detail=detail, aggregate=args.get("aggregate"),
+                            output_format=args.get("output_format"), include_agent_history=include_history))
                     output_format = args.get("output_format")
                     if output_format is None:
                         from .. import command_surface

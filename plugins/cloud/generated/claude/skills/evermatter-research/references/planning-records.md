@@ -41,6 +41,12 @@ Raw Records items do not appear in search.
    `edit_record(collection=..., record=<row id>, changes={...}, why=...)`. Copy the row `id` that `query_records`
    returned into `record`.
 
+A `query_records` reply holds at most 32 KiB. When it carries `continuation`, send the same query again with
+`more=<continuation>` until it is empty. A plain browse leaves out a collection's long-text columns and reports how many
+in `projection.omitted_columns`: name `columns` or pass `options={"detail": "full"}` to read them. A row too large for
+one reply arrives as a `fragment` with an empty `rows`: join the `text` of the fragments in order of `start`, then parse
+the JSON. The row is its `row` member.
+
 An empty ordinary search does not establish that no matching Record exists. If inspection or a query refuses,
 report that unavailable boundary, not absence. The server checks the row version and the collection state, and a
 stale id refuses with the current one. Preserve provenance and verify the updated row. Do not infer that a
