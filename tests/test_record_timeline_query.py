@@ -673,7 +673,7 @@ def test_filters_that_read_every_row_name_their_cause_when_the_budget_runs_out(m
     assert [guest.code, owner.code] == ["QUERY_TIMEOUT"] * 2
     assert "without filters" in guest.details["remediation"]
     assert "manual" in owner.details["remediation"] and "without filters" not in owner.details["remediation"]
-    assert "owner" in guest.details["remediation"] and "owner" not in owner.details["remediation"]
+    assert "ask the collection's owner" in guest.details["remediation"] and "owner" not in owner.details["remediation"]
 
 
 def test_filters_on_a_link_name_the_cause_that_reads_every_row_first(tmp_path, monkeypatch):

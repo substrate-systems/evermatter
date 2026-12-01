@@ -247,7 +247,7 @@ A large timeline query SHALL start its field's index for any caller who may read
 
 #### Scenario: Two guests race for the last place
 - **WHEN** two guests each ask for a large timeline on a different field while the collection has room for one more index
-- **THEN** the store builds only one of the two indexes, and the other guest, refused `TIMELINE_WARMING` the first time, is refused `TIMELINE_INDEX_LIMIT` when it asks again
+- **THEN** the store builds only one of the two indexes, and the other guest, refused `TIMELINE_WARMING` the first time, is refused `TIMELINE_INDEX_LIMIT` when it asks again after the store has seeded the winner
 
 #### Scenario: The owner's indexes count toward the limit
 - **WHEN** the owner's own queries have built the limit of indexes, and a guest asks for a large `status` timeline

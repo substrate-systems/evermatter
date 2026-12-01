@@ -2982,6 +2982,8 @@ class OperationAuthorization:
         return answers
 
     def _allows_simple_pages(self, paths: list[str]) -> dict[str, bool]:
+        # Debt: `egress._stored_admission_many` batches the same facts without the access-exclusion floor or this
+        # operation's `file_decisions`; one decider should serve both (record-value-timeline D8).
         """`allows_file`'s answer for each of `paths` that the request's stored facts prove a simple page."""
         from ..cli_ops import OpError
         from ..governance import page_admission

@@ -261,8 +261,7 @@ _NARROW = ("This read checks access to every page its links name. Select fewer r
 _EVERY_ROW = ", so the filters read every row you may read to select rows. "
 _WITHOUT_FILTERS = "Ask without filters, and narrow the spans with the timeline's value, from and to."
 #: The remediation of an engine scan that ran out of the budget: the filters themselves cost too much.
-_SCAN_SPENT = ("The filters' scan used the Records budget. Use fewer or narrower filters, or ask without filters "
-               "and narrow the spans with the timeline's value, from and to.")
+_SCAN_SPENT = "The filters' scan used the Records budget, and narrower filters scan the same rows. " + _WITHOUT_FILTERS
 
 
 def _within(deadline, remediation: str = _NARROW) -> None:
