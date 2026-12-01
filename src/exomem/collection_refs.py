@@ -30,7 +30,16 @@ _SCAN_LIMIT = 500
 #: They are this tool's own reply names, not data, so code fixes them.
 _ID_SLOTS = ("id", "row_id")
 #: Where a reply puts a row's id, said once for each message that sends a caller to it.
-_ID_SLOT_RULE = f"`{_ID_SLOTS[0]}` (`{_ID_SLOTS[1]}` where the collection declares its own `{_ID_SLOTS[0]}` field)"
+ID_SLOT_RULE = f"`{_ID_SLOTS[0]}` (`{_ID_SLOTS[1]}` where the collection declares its own `{_ID_SLOTS[0]}` field)"
+
+
+def is_record_key(value: str) -> bool:
+    """Whether `value` is a bare record key, which names no version of its row and so no edit's guard.
+
+    This reads the value's shape alone and no page. Any other string, a row id that no row carries
+    yet or a form that the commit binds, is left to the commit.
+    """
+    return memory_refs.normalize_id(value) is not None
 
 
 def names_a_manifest(selector: str) -> bool:
@@ -114,6 +123,18 @@ def mark_rows(result: Any, *, profile: str) -> Any:
     return result
 
 
+def mark_receipt(receipt: dict[str, Any], key: object, version: object) -> None:
+    """Put on a committed row write's reply the id that the next edit of the row takes, under `id`.
+
+    The id is the row's key at the version this write committed, which the reply already carries as
+    `item_key` and `after_item_hash`. A reply carries no collection columns, so `id` cannot collide
+    with one and `row_id` is never needed. A write that leaves no row at a version (a retraction) or
+    commits no single row names none.
+    """
+    if isinstance(key, str) and isinstance(version, str):
+        receipt[_ID_SLOTS[0]] = page_ids.part_id(key, version)
+
+
 def id_head(item_id: str) -> str:
     """The head that `item_id` asks for: a record id is a row's key, whose head is the key's own."""
     key = memory_refs.normalize_id(item_id)
@@ -138,7 +159,7 @@ def bound_row(
             raise OpError(
                 "ITEM_ID_IS_KEY",
                 f"{item_id} is the row's {label}. It names the row but no version of it, so it cannot guard an "
-                f"edit. Edit by the row's {_ID_SLOT_RULE}. A query returns it beside {label}, and it changes "
+                f"edit. Edit by the row's {ID_SLOT_RULE}. A query returns it beside {label}, and it changes "
                 "with each edit.",
             )
         matches = []

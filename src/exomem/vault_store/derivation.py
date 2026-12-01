@@ -891,7 +891,7 @@ def _derive_dependency_pass(
                 return True
             before = read.vault_triple(tx, mode_row[1])
             _, reserve_graph, settle = allocations.enter_context(write.derived_room(
-                writer, tx, [], (), graph_continuation=intent.metered,
+                writer, tx, [], (), graph_continuation=intent.path if intent.metered else None,
             ))
             completed = derive.resume_dependencies(
                 tx, root, before, cursor, limit=BATCH_PAGES, reserve_graph=reserve_graph,

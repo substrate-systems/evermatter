@@ -19,8 +19,10 @@ from dataclasses import dataclass, field
 from difflib import get_close_matches
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic_core import PydanticCustomError
 
+from . import prominence
 from .held_uploads import HOLD_MAX_COUNT
 from .query_compat import public_filter_annotation
 from .speech_tracks import MAX_TRACKS
@@ -185,6 +187,30 @@ def _links(links: list[dict[str, Any]] | None) -> list[dict[str, str]] | None:
 
 
 # --- Shared field types ---------------------------------------------------------------------
+
+
+def _not_a_record_key(written_by: str, queried_by: str) -> AfterValidator:
+    """Refuse a bare record key as a row id, before the call translates or queues.
+
+    A key names no version of its row, so no stale-edit check can guard an edit by it. The row id that
+    `written_by` returns, or that `queried_by` returns per row, carries the version the caller saw.
+    The check reads the value's shape only and no page; any other string is left to the commit.
+    """
+
+    def check(value: str) -> str:
+        # Deferred: collection_refs reads the whole Records stack.
+        from .collection_refs import ID_SLOT_RULE, is_record_key
+
+        if is_record_key(value):
+            raise PydanticCustomError(
+                "record_key",
+                "this looks like a record key or another memory id; pass the row `id` from the "
+                f"{written_by} reply, or the row's {ID_SLOT_RULE} from {queried_by}; nothing was saved",
+            )
+        return value
+
+    return AfterValidator(check)
+
 
 #: The id, title or path of one page, as the page tools take it.
 Page = Annotated[str, Field(description="Page title or id.")]
@@ -1049,7 +1075,8 @@ def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class EditRecord(Wire):
     collection: str
-    record: str = Field(description="The row id from query_records, or the row's own id when the collection has an id column.")
+    record: Annotated[str, _not_a_record_key("add_record or edit_record", "query_records")] = Field(
+        description="The row id from query_records, or the row's own id when the collection has an id column.")
     changes: dict[str, Any] = Field(description="Columns to change, by name.")
     why: str
     body: str | None = None
@@ -1099,7 +1126,8 @@ def _add_plan_item(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class EditPlanItem(Wire):
     collection: str
-    plan_item: str = Field(description="The item id that query_plan_items returned.")
+    plan_item: Annotated[str, _not_a_record_key("add_plan_item or edit_plan_item", "query_plan_items")] = Field(
+        description="The item id that query_plan_items returned.")
     why: str
     changes: dict[str, Any] | None = Field(default=None, description="Columns to change, by name.")
     status: str | None = Field(default=None, description="Move to this status; a refused move names the allowed ones.")
@@ -1208,9 +1236,8 @@ class MemorySettings(Wire):
         default=None,
         description='Settings to change, by name, such as {"involvement": "light"}. Only when the person asks.')
     reset: list[str] | None = Field(default=None, description="Settings to return to their defaults, by name.")
-    # Same order as prominence.CONTEXTS: typing caches a Literal union by its members, so a
-    # different order here would reorder the command parameter's choices on Python 3.11-3.13.
-    context: Literal["coding", "conversation"] | None = Field(
+    # prominence.CONTEXTS is the one list, so this field and configure_memory's cannot drift.
+    context: Literal[prominence.CONTEXTS] | None = Field(
         default=None,
         description="conversation or coding: change only that context's involvement; without it the change applies everywhere.")
     why: str | None = Field(default=None, description="Why the person wants it, in their words; kept with a notice change.")
@@ -1368,7 +1395,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("record_memory", when={"action": "update"}, inverse={"item_id": "record", "response_detail": "detail"},
                  bag="options", derived=frozenset({"item_key", "expected_item_version", "expected_container_hash"}))],
           destructive=True,
-          example={"collection": "Workouts", "record": "b3k9q2x.7mna", "changes": {"distance_km": 12.4}, "why": "Watch sync was wrong"},
+          example={"collection": "Workouts", "record": "b3k7q2x.7mna", "changes": {"distance_km": 12.4}, "why": "Watch sync was wrong"},
           claims=(("record_memory", "update"),),
           captures=True),
     _tool("query_plan_items", "Query plan items",
@@ -1389,7 +1416,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
                  derived=frozenset({"plan_id", "expected_item_version", "expected_container_hash"})),
            Route("plan_memory", when={"action": "triage"}, reverse=_spell_status_move)],
           destructive=True,
-          example={"collection": "Launch plan", "plan_item": "p3x9t2k.7mna", "why": "Draft finished", "status": "done"},
+          example={"collection": "Launch plan", "plan_item": "p3x7t2k.7mna", "why": "Draft finished", "status": "done"},
           claims=(("plan_memory", "update"), ("plan_memory", "triage")),
           captures=True),
     _tool("list_review_items", "List review items",
@@ -1404,7 +1431,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
            Route("connect_memory", when={"operation": "accept-relation"},
                  inverse={"item_id": "review_item", "requested_relation": "relation", "response_detail": "detail"},
                  add={"decision": "accept"})],
-          destructive=False, example={"review_item": "r5t2k8w.2pxa", "decision": "accept", "relation": "refines"},
+          destructive=False, example={"review_item": "r5t2k7w.2pxa", "decision": "accept", "relation": "refines"},
           claims=(("triage_memory", "decision"), ("connect_memory", "accept-relation")),
           # An accepted relation is a saved write; the capture hook counts this call only for `decision` accept.
           captures=True),

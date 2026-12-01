@@ -1684,6 +1684,7 @@ def test_the_all_profile_holds_every_core_family() -> None:
         "production",
         "question",
         "recap",
+        "recording",
         "refinement",
         "relation",
         "residence",

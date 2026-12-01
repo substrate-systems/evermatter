@@ -21,7 +21,7 @@ from typing import Any, Mapping, Protocol, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from exomem import mutation_terminal
+from exomem import mutation_terminal, page_ids
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _UTC_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
@@ -70,6 +70,9 @@ _COMPACT_MUTATION_OPTIONAL = frozenset(
         # nudge is one), `notice` when the result is partial, unknown or stale.
         "next_action",
         "notice",
+        # The id that the next edit of the row takes. A committed append or update of a row carries it;
+        # a create names no row, so it carries none.
+        "id",
     }
 )
 _COMPACT_V1_RECEIPT = frozenset(
@@ -836,6 +839,8 @@ def _validate_compact_records_mutation(action: str, response: Mapping[str, Any])
     _string(response["receipt_id"], f"{action} receipt id")
     if "idempotency_key" in response:
         _string(response["idempotency_key"], f"{action} idempotency key")
+    if "id" in response and not page_ids.is_page_id(response["id"]):
+        raise RecordsEvidenceError(f"{action} row id is invalid")
     if type(response["warnings_count"]) is not int or response["warnings_count"] < 0:
         raise RecordsEvidenceError(f"{action} warnings count is invalid")
     paths = response["paths"]

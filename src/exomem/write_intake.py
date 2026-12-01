@@ -79,8 +79,11 @@ _PENDING_REFS_CAP = 5
 _PENDING_READ_SECONDS = 0.05
 
 #: Refusals that prove nothing committed because the boundary or the store was
-#: busy. Closed protocol codes: only these turn into a queued receipt.
-ACCEPTED_REFUSALS = frozenset({"MUTATION_BUSY", "MUTATION_WARMING", "COLLECTION_STORE_BUSY"})  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
+#: busy, or because another write moved what the call prepared. Closed protocol
+#: codes: only these turn into a queued receipt.
+ACCEPTED_REFUSALS = frozenset({  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
+    "MUTATION_BUSY", "MUTATION_WARMING", "COLLECTION_STORE_BUSY", "COLLECTION_STORE_BASIS_MOVED",
+})
 #: Replay outcomes that are not final: the drainer tries the same identity again
 #: later. An outcome-unknown or acknowledgement-pending replay resolves on a
 #: same-identity retry, which the idempotency store answers.
@@ -93,6 +96,8 @@ RETRY_REFUSALS = ACCEPTED_REFUSALS | {  # nosemgrep: ep-word-set -- closed publi
 #: Retry outcomes whose work may still commit after the replay ends; their requeue marks the
 #: identity as reaching its commit, so a reclaim reuses it instead of replaying under a fresh one.
 UNCERTAIN_REFUSALS = frozenset(RETRY_REFUSALS - ACCEPTED_REFUSALS)
+#: An applied save whose reply names rows or files it did not apply: the save fails, with its arguments.
+INCOMPLETE_SAVE = "SAVE_INCOMPLETE"
 #: The login behind a save no longer vouches for it: the save fails, with its arguments.
 LOGIN_REVOKED = "INTAKE_LOGIN_REVOKED"
 #: The session store could not say whether the login still holds: the save waits and is retried.
@@ -110,6 +115,12 @@ _DEFAULT_INTAKE_WAIT_SECONDS = 2.0
 #: How long retryable refusals may hold the save at the head of the queue, and every save behind it, before it
 #: fails with its input kept (operator decision, 2026-11-30).
 _DEFAULT_HEAD_WAIT_SECONDS = 30 * 60.0
+#: What a receipt says of a file that the boundary refused in a partly stored batch: while the service retries it,
+#: after the head wait ended its retries, after a later pass failed without writing, and after one that may have.
+_RETRYING_FILE_REASON = "The boundary was busy; this file is not stored yet. The service retries it on this receipt."
+_GAVE_UP_FILE_REASON = "The boundary stayed busy; this file was not stored. Send the same save again to retry it."
+_UNSTORED_FILE_REASON = "This file was not stored; the failure above says why. Send it again in a new save."
+_UNCONFIRMED_FILE_REASON = "The service could not confirm whether this file was stored. Check it before sending it again."
 _DISMISS_RECLAIM_LOCK_SECONDS = 1.0
 _MAX_INTAKE_WAIT_SECONDS = 600.0
 _STORE_TIMEOUT_SECONDS = 5.0
@@ -387,9 +398,12 @@ def may_change_declaration(command: Any, arguments: Any) -> bool:
 #: NULL counts as may change: only a 0 that an acceptance wrote says that a save cannot.
 _DECLARATION_COLUMN = "declaration_change INTEGER"
 def _add_replay_key(conn: sqlite3.Connection) -> None:
-    """Add the column only an acknowledgement-pending acceptance writes; other stores never gain it."""
-    if "replay_key" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
+    """Add the columns only an acknowledgement-pending acceptance writes; other stores never gain them."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
+    if "replay_key" not in columns:
         conn.execute("ALTER TABLE intake ADD COLUMN replay_key TEXT")
+    if "replay_digest" not in columns:
+        conn.execute("ALTER TABLE intake ADD COLUMN replay_digest TEXT")
 
 
 #: A save's stored title is display text for the `unsettled_writes` block; it never needs more.
@@ -589,6 +603,12 @@ class _Claim:
     #: The dispatcher identity of an identical claim that was still executing when this save was accepted.
     #: The replay settles through it, so it returns that claim's terminal and never writes a second time.
     replay_key: str | None = None
+    #: That claim's argument digest. The receipt keeps a fetched Source without its signed links, so the replay
+    #: names the claim by this digest instead of one computed from the arguments it kept.
+    replay_digest: str | None = None
+    #: The reply of an earlier replay of this attached Source batch that stored some files while the boundary
+    #: refused others. The next replay commits only the refused files and carries the stored outcomes.
+    progress: dict[str, Any] | None = None
 
 
 @dataclass
@@ -1370,6 +1390,15 @@ def _decoded(
     return arguments, principal, surface, inputs
 
 
+def _progress(row: sqlite3.Row) -> dict[str, Any] | None:
+    # An open attached Source row keeps the files that an earlier replay stored in `outcome`; settlement overwrites it.
+    try:
+        progress = json.loads(row["outcome"]) if row["outcome"] else None
+    except ValueError:
+        return None
+    return progress if isinstance(progress, dict) else None
+
+
 def _unproved_replay_effect() -> OpError:
     return OpError(
         write_intake_access.UNKNOWN_EFFECT, "the service could not prove the queued save's commit outcome",
@@ -1446,6 +1475,8 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                     commit_reached=bool(row["commit_reached"]) and generation == row["generation"],
                     inputs=inputs,
                     replay_key=row["replay_key"] if "replay_key" in row.keys() else None,
+                    replay_digest=row["replay_digest"] if "replay_digest" in row.keys() else None,
+                    progress=_progress(row) if inputs is not None else None,
                 )
                 break
     except FileNotFoundError:
@@ -1477,14 +1508,134 @@ def _apply_in_context(
     vault_root: Path, claim: _Claim, stop: threading.Event | None = None, head_wait: _HeadWait | None = None,
 ) -> None:
     outcome = _replay(vault_root, claim, stop=stop)
-    if outcome[0] == APPLIED:
+    if outcome[0] == APPLIED and (busy := _busy_source_files(claim, outcome[1])):
+        progress = _source_progress(outcome[1], busy, _RETRYING_FILE_REASON)
+        if not _with_store_retry(lambda: _requeue_source_rest(vault_root, claim, progress, head_wait=head_wait)):
+            cause = outcome[1]["files"][busy[0]].get("code") or "MUTATION_BUSY"
+            _with_store_retry(lambda: _give_up_source_rest(vault_root, claim, outcome[1], busy, cause))
+    elif outcome[0] == APPLIED and (incomplete := _incomplete_save(claim, outcome[1])) is not None:
+        _with_store_retry(lambda: _finish_failed(vault_root, claim, INCOMPLETE_SAVE, incomplete, effect_proved=True))
+    elif outcome[0] == APPLIED:
         _with_store_retry(lambda: _finish_applied(vault_root, claim, outcome[1]))
         _prune_applied(vault_root)
     elif outcome[0] == QUEUED:
         if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], head_wait=head_wait)):
             _with_store_retry(lambda: _finish_gave_up(vault_root, claim, outcome[1]))
+    elif claim.progress is not None and not isinstance(outcome[2].get("files"), list):
+        _with_store_retry(lambda: _finish_failed_pass(vault_root, claim, outcome))
     else:
         _with_store_retry(lambda: _finish_failed(vault_root, claim, *outcome[1:]))
+
+
+def _finish_failed_pass(vault_root: Path, claim: _Claim, outcome: tuple[Any, ...]) -> None:
+    """Settle a later pass of a partly stored batch that failed as a whole, naming each file."""
+    status = write_intake_access.failure_commit_status(outcome[2])
+    # Earlier passes proved the files they stored. This pass wrote nothing when it rolled back, says it committed
+    # nothing, or recorded its own refusal without its commit gate marking it; a refusal that leaves `committed`
+    # out is common, so the gate's marker, not that field, decides.
+    proved = status is False or (len(outcome) > 3 and (
+        bool(outcome[3]) or (status is None and not _commit_marked(vault_root, claim))))
+    _finish_failed(vault_root, claim, *_failed_with_progress(claim, outcome[1], outcome[2], proved=proved),
+                   *outcome[3:], effect_proved=proved)
+
+
+def _commit_marked(vault_root: Path, claim: _Claim) -> bool:
+    """Whether the claim's current attempt reached its commit gate, from the marker the gate wrote.
+
+    The gate refuses to mark a closed replay, so once the replay returned the marker is final.
+    """
+    with _store(vault_root, mode="read") as conn:
+        marker = conn.execute("SELECT commit_reached FROM intake WHERE id = ? AND generation = ?",
+                              (claim.id, claim.generation)).fetchone()
+    return claim.commit_reached if marker is None else bool(marker["commit_reached"])
+
+
+def _busy_source_files(claim: _Claim, result: Any) -> list[int]:
+    """The positions of kept files that the boundary refused in a Source reply that names every requested file."""
+    if claim.inputs is None or not isinstance(result, Mapping):
+        return []
+    requested, files = claim.arguments.get("files"), result.get("files")
+    if not isinstance(requested, list) or not isinstance(files, list) or len(files) != len(requested) or not all(
+        isinstance(file, Mapping) for file in files
+    ):
+        return []
+    kept = {item.get("index") for item in claim.inputs.get("files", ()) if isinstance(item, Mapping)}
+    return [index for index, file in enumerate(files)
+            if index in kept and file.get("outcome") == "failed" and file.get("code") in ACCEPTED_REFUSALS]
+
+
+def _source_progress(
+    result: Mapping[str, Any], busy: Sequence[int], reason: str, code: str | None = None,
+) -> dict[str, Any]:
+    """The bounded Source reply whose busy files name what happens to them now."""
+    progress = _bounded_outcome(result, attached_source=True)
+    files = [dict(file) for file in progress["files"]]
+    for index in busy:
+        files[index]["reason"] = reason
+        if code is not None:
+            files[index]["code"] = code
+    return {**progress, "files": files}
+
+
+def _requeue_source_rest(
+    vault_root: Path, claim: _Claim, progress: Mapping[str, Any], *, head_wait: _HeadWait | None = None,
+) -> bool:
+    """Queue the busy files of a partly stored batch under a new identity; False once the head wait has passed.
+
+    The stored files' identity is settled and their outcomes ride on the row, so the next replay commits only the
+    refused files and never writes a second Source for a stored one. The head wait counts as `_requeue` counts it
+    and follows the save into the new generation, so the batch's partial passes share one wait.
+    """
+    if head_wait is not None and head_wait.held_for(claim) >= head_wait_seconds():
+        return False
+    delay = min(MAX_BACKOFF_SECONDS, FIRST_BACKOFF_SECONDS * 2 ** max(0, claim.attempts - 1))
+    now = time.time()
+    with _write(vault_root) as conn:
+        # A replay key named the identity that just settled; the rest replays under the row's own next identity.
+        settled_key = ", replay_key = NULL, replay_digest = NULL" if claim.replay_key is not None else ""
+        moved = conn.execute(
+            "UPDATE intake SET state = ?, owner = NULL, updated_at = ?, next_attempt_at = ?, error_code = ?, "
+            f"outcome = ?, generation = generation + 1, commit_reached = 0{settled_key} "
+            "WHERE id = ? AND state = ? AND generation = ?",
+            (QUEUED, now, now + delay, "MUTATION_BUSY", _report_json(dict(progress)), claim.id, APPLYING,
+             claim.generation),
+        ).rowcount
+    if moved and head_wait is not None:
+        head_wait.follow(claim, claim.generation + 1)
+    return True
+
+
+def _incomplete_save(claim: _Claim, result: Any) -> dict[str, Any] | None:
+    """The failure of an applied save whose reply names rows or files it did not apply, else None.
+
+    Such a save fails with its arguments kept; settling it `applied` would drop the content it did not save.
+    The reply's `unapplied` stays in the failure when the rest of the reply outgrows the receipt budget.
+    """
+    from .mutation_terminal import unapplied_projection
+
+    unapplied = unapplied_projection(result.get("unapplied")) if isinstance(result, Mapping) else None
+    if unapplied is None:
+        return None
+    outcome = _bounded_outcome(result, attached_source=claim.inputs is not None)
+    lost = unapplied["count"]
+    if (files := _stored_files(result)) is not None:
+        stored, total = files
+        kept = " Dismiss this receipt to free the copies it keeps." if claim.inputs is not None else ""
+        return {**outcome, "code": INCOMPLETE_SAVE,
+                "message": f"the service stored {stored} of {total} files; {lost} failed",
+                "remediation": f"Fix what each failed file's refusal names and send only those files again.{kept}",
+                "committed": stored > 0, "unapplied": unapplied}
+    rows = claim.arguments.get("rows")
+    total = len(rows) if isinstance(rows, list) else lost
+    left_out = f"{lost} of {total} rows {'was' if lost == 1 else 'were'} not saved"
+    if result.get("committed") is True:
+        return {**outcome, "code": INCOMPLETE_SAVE, "message": left_out,
+                "remediation": "Fix the rows that `unapplied` names, using each row's outcome, and send only those again.",
+                "committed": True, "unapplied": unapplied}
+    return {**outcome, "code": INCOMPLETE_SAVE, "message": f"nothing was saved; {left_out}",
+            "remediation": "Fix the rejected rows that `unapplied` names, using each row's outcome, and send the save again.",
+            "committed": result.get("committed") if type(result.get("committed")) is bool else None,
+            "unapplied": unapplied}
 
 
 def _all_source_files_failed(claim: _Claim, result: Any) -> bool:
@@ -1525,6 +1676,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
                 "code": LOGIN_REVOKED,
                 "message": "the login that sent this save has ended, so the service did not apply it",
                 "remediation": "Sign in again and send the save again with its arguments below.",
+                "committed": False,
             })
         descriptor = restore_surface(claim.surface, command.name)
         if command.needs_schema:
@@ -1534,9 +1686,9 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         else:
             injected = (vault_root,)
         if claim.inputs is not None:
-            from .write_intake_inputs import source_attempt
+            from .write_intake_inputs import remaining_attempt, source_attempt
 
-            stack.enter_context(source_attempt(vault_root, claim.inputs))
+            stack.enter_context(source_attempt(vault_root, remaining_attempt(claim.inputs, claim.progress)))
         try:
             replay.conn = stack.enter_context(_store(vault_root, mode="write"))
         except Exception:  # noqa: BLE001 - without its marker connection the replay waits for the next pass
@@ -1655,6 +1807,14 @@ class _HeadWait:
             self._held = (key, now)
         return now - self._held[1]
 
+    def follow(self, claim: _Claim, generation: int) -> None:
+        """Keep the wait running when the save's own partial retry moves it to `generation`.
+
+        A resend that queues a gave-up save at the tail also takes a new generation, and there the wait starts again.
+        """
+        if self._held is not None and self._held[0] == (claim.id, claim.generation):
+            self._held = ((claim.id, generation), self._held[1])
+
 
 def _requeue(vault_root: Path, claim: _Claim, code: str, *, head_wait: _HeadWait | None = None) -> bool:
     """Queue the claim again after a retryable refusal; False, leaving it applying, once the head wait has passed.
@@ -1677,13 +1837,16 @@ def _requeue(vault_root: Path, claim: _Claim, code: str, *, head_wait: _HeadWait
 
 def _finish_gave_up(vault_root: Path, claim: _Claim, code: str) -> None:
     """Record a give-up from the commit marker as the attempt left it; the attempt can set it after the claim."""
-    with _store(vault_root, mode="read") as conn:
-        marker = conn.execute("SELECT commit_reached FROM intake WHERE id = ? AND generation = ?",
-                              (claim.id, claim.generation)).fetchone()
-    reached = claim.commit_reached if marker is None else bool(marker["commit_reached"])
-    if reached or code in UNCERTAIN_REFUSALS:
+    if _commit_marked(vault_root, claim) or code in UNCERTAIN_REFUSALS:
         unknown = _unproved_replay_effect()
-        _finish_failed(vault_root, claim, unknown.code, unknown.as_public_dict())
+        failure = unknown.code, unknown.as_public_dict()
+        if claim.progress is not None:
+            failure = _failed_with_progress(claim, *failure, proved=False)
+        _finish_failed(vault_root, claim, *failure)
+        return
+    if claim.progress is not None:
+        # The retry wrote nothing, so the earlier replay's reply is still each file's outcome.
+        _give_up_source_rest(vault_root, claim, claim.progress, _busy_source_files(claim, claim.progress), code)
         return
     # With no effect, the retry binding stays open until the owner dismisses the save, so the text holds after any wait.
     _finish_failed(vault_root, claim, code, _gave_up(code), keep_binding=True)
@@ -1691,14 +1854,92 @@ def _finish_gave_up(vault_root: Path, claim: _Claim, code: str) -> None:
 
 def _gave_up(code: str) -> dict[str, Any]:
     """The failure of a save with no effect that retryable refusals held at the head of the queue past the head wait."""
-    wait = head_wait_seconds()
-    held_for = f"{round(wait / 60)} minute(s)" if wait >= 120 else f"{round(wait)} second(s)"
     return {
         "code": code,
-        "message": f"the service retried this save for {held_for} and gave up so the saves behind it can run",
+        "message": f"the service retried this save for {_head_wait_text()} and gave up so the saves behind it can run",
         "remediation": "Send the same save again once the service is available. It queues again under this reference.",
         "committed": False,
     }
+
+
+def _head_wait_text() -> str:
+    wait = head_wait_seconds()
+    return f"{round(wait / 60)} minute(s)" if wait >= 120 else f"{round(wait)} second(s)"
+
+
+def _give_up_source_rest(
+    vault_root: Path, claim: _Claim, result: Mapping[str, Any], busy: Sequence[int], cause: str,
+) -> None:
+    """Fail a partly stored batch at the end of its head wait, naming each file.
+
+    The row keeps the reply as its progress and its retry binding until it is dismissed, so a matching resend
+    queues the batch again and replays only the files that no attempt stored.
+    """
+    progress = _source_progress(result, busy, _RETRYING_FILE_REASON)
+    _finish_failed(vault_root, claim, *_gave_up_source_rest(result, busy, cause), keep_binding=True,
+                   effect_proved=True, progress=progress)
+
+
+def _gave_up_source_rest(result: Mapping[str, Any], busy: Sequence[int], cause: str) -> tuple[str, dict[str, Any]]:
+    """The failure of a partly stored batch whose busy files the boundary still refused at the end of the head wait."""
+    return _incomplete_batch(
+        cause, _source_progress(result, busy, _GAVE_UP_FILE_REASON),
+        f"it retried the rest for {_head_wait_text()} and gave up so the saves behind it can run",
+        "Send the same save again to retry the files that failed on this receipt, "
+        "or dismiss this receipt to free the copies it keeps.",
+    )
+
+
+def _failed_with_progress(
+    claim: _Claim, code: str, refusal: Mapping[str, Any], *, proved: bool,
+) -> tuple[str, dict[str, Any]]:
+    """A later pass's failure of a partly stored batch, naming each file, with the pass's own code as its cause.
+
+    The files that earlier passes stored stay named. The rest were not stored when this pass `proved` that it
+    wrote nothing; otherwise every file this pass sent again has an unconfirmed outcome.
+    """
+    earlier = claim.progress or {}
+    if proved:
+        return _incomplete_batch(
+            code, _source_progress(earlier, _busy_source_files(claim, earlier), _UNSTORED_FILE_REASON),
+            f"the rest failed: {refusal.get('message')}",
+            (f"{refusal.get('remediation') or ''} Name only the files that failed when you send them "
+             "again, and dismiss this receipt to free the copies it keeps.").strip(),
+        )
+    from .write_intake_inputs import retried_positions
+
+    # The pass retried every kept file that no earlier pass stored, not only the ones the boundary refused.
+    retried = retried_positions(claim.inputs, earlier) if claim.inputs is not None else []
+    return _incomplete_batch(
+        code, _source_progress(earlier, retried, _UNCONFIRMED_FILE_REASON, write_intake_access.UNKNOWN_EFFECT),
+        "it could not confirm the rest", "Check the files that the service could not confirm before sending them again.",
+        unconfirmed=retried,
+    )
+
+
+def _incomplete_batch(
+    cause: str, progress: Mapping[str, Any], rest: str, remediation: str, *, unconfirmed: Sequence[int] = (),
+) -> tuple[str, dict[str, Any]]:
+    """The failure of a partly stored batch: `SAVE_INCOMPLETE` with each file's outcome, the files that no attempt
+    stored in `unapplied`, the files the last pass may have stored in `unconfirmed`, and the code of the refusal
+    that ended it in `cause`."""
+    from .client_artifacts import unapplied_files
+    from .mutation_terminal import unapplied_parts
+
+    stored, total = _stored_files(progress) or (0, 0)
+    failure = {key: value for key, value in progress.items() if key != "unapplied"}
+    failure.update(code=INCOMPLETE_SAVE, cause=cause, message=f"the service stored {stored} of {total} files; {rest}",
+                   remediation=remediation, committed=stored > 0)
+    failed = unapplied_files(progress["files"])
+    # An earlier pass's `unapplied` named the files the last pass sent again as not stored; that pass may have
+    # stored them, so they move to `unconfirmed` and `unapplied` keeps only the files that no attempt stored.
+    sent_again = set(unconfirmed)
+    unstored = [index for index in (failed["positions"] if failed is not None else ()) if index not in sent_again]
+    if (unapplied := unapplied_parts(unstored)) is not None:
+        failure["unapplied"] = unapplied
+    if (maybe := unapplied_parts(unconfirmed)) is not None:
+        failure["unconfirmed"] = maybe
+    return INCOMPLETE_SAVE, failure
 
 
 def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str, Any]:
@@ -1711,12 +1952,17 @@ def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str,
         from .write_intake_inputs import compact_source_outcome
 
         return compact_source_outcome(result)
-    # A large reply keeps its top-level scalars: the summary, state, title and ids.
-    return {
+    from .mutation_terminal import unapplied_projection
+
+    # A large reply keeps its top-level scalars (the summary, state, title and ids) and the parts it did not apply.
+    bounded = {
         key: value
         for key, value in result.items()
         if isinstance(value, (str, int, float, bool)) or value is None
     }
+    if (unapplied := unapplied_projection(result.get("unapplied"))) is not None:
+        bounded["unapplied"] = unapplied
+    return bounded
 
 
 def _finish_applied(vault_root: Path, claim: _Claim, result: Any) -> None:
@@ -1762,19 +2008,27 @@ def _prune_applied(vault_root: Path) -> None:
 
 def _finish_failed(
     vault_root: Path, claim: _Claim, code: str, refusal: Mapping[str, Any], rolled_back: bool = False,
-    confirmed_cleanup: bool = False, keep_binding: bool = False,
+    confirmed_cleanup: bool = False, keep_binding: bool = False, *, effect_proved: bool = False,
+    progress: Mapping[str, Any] | None = None,
 ) -> None:
+    """Fail the claim. `rolled_back` and `effect_proved` each say the refusal states the whole effect.
+
+    `progress` replaces a partly stored batch's progress, which a resend that queues the batch again starts from.
+    """
     now = time.time()
     stored_code = write_intake_access.CONFIRMED_CLEANUP if confirmed_cleanup else code
+    # A partly stored batch whose last pass has an unknown effect keeps it unresolved, as `UNKNOWN_EFFECT` does.
+    unknown = code == INCOMPLETE_SAVE and refusal.get("cause") == write_intake_access.UNKNOWN_EFFECT
     with _write(vault_root) as conn:
-        # `keep_binding` marks a give-up with no effect: see `write_intake_access.queues_again_sql`.
+        # `keep_binding` marks a give-up whose receipt states its effect: see `write_intake_access.queues_again_sql`.
         finished = conn.execute(
             "UPDATE intake SET state = ?, owner = NULL, error_code = ?, error = ?, updated_at = ?, "
-            "commit_reached = CASE WHEN ? THEN 0 ELSE commit_reached END, "
+            "commit_reached = CASE WHEN ? THEN 0 WHEN ? THEN 1 ELSE commit_reached END, outcome = COALESCE(?, outcome), "
             "origin_ttl = CASE WHEN ? AND origin IS NOT NULL THEN 1e999 ELSE origin_ttl END, "
             "finished_at = ? WHERE id = ? AND state = ? AND generation = ? "
             f"RETURNING {write_intake_access.retry_deadline_sql()}",
-            (FAILED, stored_code, _report_json(dict(refusal)), now, rolled_back, keep_binding, now, claim.id, APPLYING,
+            (FAILED, stored_code, _report_json(dict(refusal)), now, rolled_back or effect_proved, unknown,
+             None if progress is None else _report_json(dict(progress)), keep_binding, now, claim.id, APPLYING,
              claim.generation),
         ).fetchone()
     if finished is None:
@@ -1941,7 +2195,7 @@ class Admission:
                         if error.code != "MUTATION_ACKNOWLEDGEMENT_PENDING" or not self.drainer.running:
                             raise
                         # The identical claim may still commit: the receipt settles through it, never a second write.
-                        return self._accept(reason=error.code, started=started, replay_key=self.early_origin.key)
+                        return self._accept(reason=error.code, started=started, settles_through=self.early_origin)
                 if not self.drainer.running:
                     raise _scoped_retry_unavailable()
                 refusal = self.certain_refusal()
@@ -2207,12 +2461,13 @@ class Admission:
             return _index_answer(intake_id, APPLIED)
         return {**result, "queued_write": {"ref": ref_for(intake_id), "state": APPLIED, "status": COMMITTED}}
 
-    def _accept(self, *, reason: str, started: float, replay_key: str | None = None) -> dict[str, Any]:
+    def _accept(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None) -> dict[str, Any]:
         from .governance.principal import effective_principal
 
         principal = effective_principal()
         _check_admission_authority(principal, accepted=False)
-        receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started, replay_key=replay_key))
+        receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started,
+                                                                     settles_through=settles_through))
         _release_admission(principal)
         return receipt
 
@@ -2351,16 +2606,16 @@ class Admission:
             _journal_queued(self, intake_id, "before_dispatch", started)
         return self._source_receipt(winner, accepted=inserted)
 
-    def _accept_once(self, *, reason: str, started: float, replay_key: str | None = None) -> dict[str, Any]:
+    def _accept_once(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None) -> dict[str, Any]:
         # `run` holds this send in flight, so no resend runs between the insert and the index entry;
         # the insert count keeps a later save behind it in the same gap.
         self.drainer.begin_insert()
         try:
             try:
-                receipt, inserted = self._insert(reason, create=False, replay_key=replay_key)
+                receipt, inserted = self._insert(reason, create=False, settles_through=settles_through)
             except FileNotFoundError:
                 # The first acceptance on this vault creates the store.
-                receipt, inserted = self._insert(reason, create=True, replay_key=replay_key)
+                receipt, inserted = self._insert(reason, create=True, settles_through=settles_through)
             if inserted is not None:
                 self.drainer.note_accepted(
                     self.origin, inserted, legacy_alias=write_intake_access.may_need_alias(self.principal),
@@ -2384,7 +2639,7 @@ class Admission:
         return receipt
 
     def _insert(
-        self, reason: str, *, create: bool, replay_key: str | None = None,
+        self, reason: str, *, create: bool, settles_through: ReplayOrigin | None = None,
     ) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
         intake_id = uuid.uuid4().hex
         now = time.time()
@@ -2398,7 +2653,7 @@ class Admission:
                 if not write_intake_access.row_matches(row, self.receipt_scopes):
                     raise _receipt_unavailable()
                 return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes)), None
-            claimed = self._insert_row(conn, intake_id, now, reason, encoded=self.encoded,
+            claimed = self._insert_row(conn, intake_id, now, reason, encoded=self._stored_arguments(settles_through),
                                        title=_stored_title(self.arguments))
             if claimed is not None:
                 try:
@@ -2412,13 +2667,26 @@ class Admission:
                     raise _scoped_retry_unavailable()
                 return _RetainedClaim(retained["id"], retained["state"], now), None
             self._enforce_capacity(conn)
-            if replay_key is not None:
+            if settles_through is not None:
                 _add_replay_key(conn)
                 # The identical claim may already have written, so the receipt starts as commit unconfirmed.
-                conn.execute("UPDATE intake SET replay_key = ?, commit_reached = 1 WHERE id = ?", (replay_key, intake_id))
+                conn.execute("UPDATE intake SET replay_key = ?, replay_digest = ?, commit_reached = 1 WHERE id = ?",
+                             (settles_through.key, settles_through.digest, intake_id))
             row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
             position = _position(conn, row["seq"], self.receipt_scopes) if self.early_origin is None else None
             return _receipt(row, position=position), intake_id
+
+    def _stored_arguments(self, settles_through: ReplayOrigin | None) -> str:
+        """The arguments the receipt keeps; a fetched Source that settles through its identical claim drops its links.
+
+        Its replay names that claim by the claim's own digest, and the commit-unconfirmed start lets it only read
+        the claim's outcome, so it never runs the capture or fetches a link.
+        """
+        if settles_through is None or self.source_schema is None:
+            return self.encoded
+        from .write_intake_inputs import without_download_links
+
+        return _json(without_download_links(self.arguments))
 
     def _enforce_capacity(self, conn: sqlite3.Connection) -> None:
         from . import write_intake_capacity
@@ -2933,12 +3201,12 @@ def _plural(count: int, one: str, many: str) -> str:
     return one if count == 1 else many
 
 
-def _untitled_name(command: str) -> str:
-    """An untitled save, named by the tool that the serving surface lists for it, never the internal command."""
+def _listed_tool(command: str) -> str:
+    """The tool that the serving surface lists for a command, never the internal command name."""
     from . import capabilities
 
     tools = capabilities.active_tools(command, "write")
-    return f"untitled ({tools[0] if tools else capabilities.NO_LISTED_TOOL})"
+    return tools[0] if tools else capabilities.NO_LISTED_TOOL
 
 
 def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int, unmatched: int) -> str:
@@ -3057,10 +3325,10 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     rows = (sorted(failed_rows, key=lambda row: -row["seq"]) + sorted(queued_rows, key=lambda row: row["seq"]))
     saves = [{"ref": ref_for(row["id"]), "state": row["state"],
               **({"title": row["title"]} if isinstance(row["title"], str) and row["title"].strip()
-                 else {"command": row["command"]})} for row in rows[:_UNSETTLED_LIMIT]]
+                 else {"command": _listed_tool(row["command"])})} for row in rows[:_UNSETTLED_LIMIT]]
     block: dict[str, Any] = {
         "state": "ready",
-        "summary": _unsettled_sentence([save.get("title") or _untitled_name(save["command"]) for save in saves], own,
+        "summary": _unsettled_sentence([save.get("title") or f"untitled ({save['command']})" for save in saves], own,
                                        own_failed, others, older_unresolved),
         "saves": saves,
         "queued": own_queued,
@@ -3170,7 +3438,11 @@ def stored_receipt_details_admitted(root: Path, who: RequestPrincipal) -> bool:
 def _receipt_columns(*, full: bool, details: bool) -> str:
     columns = ("intake.id, intake.seq, intake.principal, intake.command, intake.state, intake.attempts, "
                "intake.accepted_at, intake.error_code, intake.finished_at, intake.commit_reached, "
-               f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved_effect")
+               f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved_effect, "
+               f"{write_intake_access.queues_again_sql('intake')} AS queues_again, "
+               # The cause of a partly stored batch's failure is a refusal code, which a restricted view keeps.
+               f"(CASE WHEN intake.error_code = '{INCOMPLETE_SAVE}' AND json_valid(intake.error) "
+               "THEN json_extract(intake.error, '$.cause') END) AS incomplete_cause")
     if details:
         columns += ", intake.error"
         if full:
@@ -3205,16 +3477,26 @@ def _view(
         view["position"] = position
         if row["error_code"]:
             view["last_wait_reason"] = row["error_code"]
+        if full and details and row["outcome"] is not None:
+            # A partly stored Source batch: the files stored so far, and the ones the service still retries.
+            view["outcome"] = json.loads(row["outcome"])
     if row["state"] == FAILED:
         if row["unresolved_effect"]:
             unknown = row["error_code"] == write_intake_access.UNKNOWN_EFFECT
-            view["committed"] = None
-            view["error"] = (
-                {"code": write_intake_access.UNKNOWN_EFFECT}
-                if unknown and not details else _unproved_replay_effect().as_public_dict()
-            )
-            if local_recovery and details and row["error"]:
-                recorded = json.loads(row["error"])
+            recorded = json.loads(row["error"]) if details and row["error"] else None
+            if row["error_code"] == INCOMPLETE_SAVE:
+                # A partly stored batch: earlier passes proved the files they stored, and its own failure names the
+                # files whose outcome the last pass left unconfirmed. Its cause is a code, not content, so a login
+                # without the details still reads why it ended.
+                view["committed"] = True
+                view["error"] = recorded if recorded is not None else _restricted_error(row)
+            else:
+                view["committed"] = None
+                view["error"] = (
+                    {"code": write_intake_access.UNKNOWN_EFFECT}
+                    if unknown and not details else _unproved_replay_effect().as_public_dict()
+                )
+            if local_recovery and recorded is not None:
                 if unknown and "diagnostics" in recorded:
                     view["diagnostics"] = recorded["diagnostics"]
                 elif recorded != view["error"]:
@@ -3224,7 +3506,7 @@ def _view(
         elif row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
             view["error"] = {"code": write_intake_access.COMMITTED_FAILURE_CODE, "outcome": {"committed": True}}
         else:
-            view["error"] = {"code": row["error_code"]}
+            view["error"] = _restricted_error(row)
     if row["state"] == APPLIED:
         view["finished_at"] = _iso(row["finished_at"])
         if full and details:
@@ -3232,6 +3514,23 @@ def _view(
     if full and details and row["arguments"] is not None:
         view["arguments"] = json.loads(row["arguments"])
     return view
+
+
+def _restricted_error(row: sqlite3.Row) -> dict[str, Any]:
+    """A failed save's refusal for a login without its details: its code, and the code of a partly stored
+    batch's cause, which names no content."""
+    cause = row["incomplete_cause"]
+    return {"code": row["error_code"], **({"cause": cause} if isinstance(cause, str) else {})}
+
+
+def _stored_files(outcome: Any) -> tuple[int, int] | None:
+    """How many of a Source reply's files are stored, and of how many, when the reply names each file."""
+    from .write_intake_inputs import STORED_OUTCOMES
+
+    files = outcome.get("files") if isinstance(outcome, Mapping) else None
+    if not isinstance(files, list) or not all(isinstance(file, Mapping) for file in files):
+        return None
+    return sum(1 for file in files if file.get("outcome") in STORED_OUTCOMES), len(files)
 
 
 def _summary_line(state_counts: Mapping[str, int]) -> str:
@@ -3696,17 +3995,42 @@ def read(
         summary = summaries[view["state"]]
         if view["state"] == QUEUED and row["commit_reached"]:
             summary = "Accepted. The commit is unconfirmed."
+        progress = _stored_files(view.get("outcome") if view["state"] != FAILED else view.get("error"))
+        if progress is not None and view["state"] in _OPEN_STATES:
+            summary = f"Partly saved: {progress[0]} of {progress[1]} files are stored. The service retries the rest."
+        elif progress is not None and view["state"] == FAILED and row["queues_again"]:
+            summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. Send the same save again to "
+                       "retry the rest, or dismiss this receipt to free the copies it keeps.")
+        elif progress is not None and view["state"] == FAILED and view.get("error", {}).get("committed") is True:
+            summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. "
+                       "Send the failed files again; dismiss this receipt to free the copies it keeps.")
         outcome = view.get("outcome")
+        unresolved = outcome.get("links_without_page") if view["state"] == APPLIED and isinstance(outcome, dict) else None
+        if isinstance(unresolved, list) and unresolved and isinstance(unresolved[0], str):
+            # The agent repeats the lead to the user, so a link value that is not yet a link comes first.
+            summary = f"Saved. {unresolved[0]} names no page yet, so it is stored as text and links once a page with that name exists."
+            if len(unresolved) > 1:
+                summary += " Its outcome lists the other link values like it."
         if view["state"] == APPLIED and isinstance(outcome, dict) and outcome.get("mutated") is False:
             summary = "The queued save completed without making a new change. Check its result below."
             if outcome.get("capture_outcome") == "reused":
                 summary = "This source was already saved. The queued save made no new change."
-        if view["state"] == FAILED and view.get("error", {}).get("code") == "MUTATION_OUTCOME_UNKNOWN":
+        if view["state"] == FAILED and view.get("error", {}).get("cause") == write_intake_access.UNKNOWN_EFFECT and (
+            progress is not None and progress[0]
+        ):
+            summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. "
+                       "The service could not confirm the rest. Check them before sending them again.")
+        elif view["state"] == FAILED and view.get("error", {}).get("code") == "MUTATION_OUTCOME_UNKNOWN":
             summary = "The commit is unconfirmed. The save may have landed."
             summary += (" Check the page before sending it again; its arguments are below." if details
                         else " Check the page before sending it again.")
         elif view["state"] == FAILED and row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
             summary = "Saved: the queued save was applied. Its follow-up failed."
+        elif view["state"] == FAILED and row["error_code"] == INCOMPLETE_SAVE and progress is None and details:
+            error = view.get("error") or {}
+            summary = (f"Partly saved: {error.get('message')}. Fix the rows that the refusal below names and send "
+                       "only those again." if error.get("committed") is True else
+                       "Nothing was saved. Fix the rejected rows that the refusal below names and send the save again.")
         elif view["state"] == FAILED and not details:
             summary = "The queued save failed. Its details are unavailable under the current access policy."
         if verified_at_transport:
