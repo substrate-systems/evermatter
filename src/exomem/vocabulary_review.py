@@ -12,6 +12,7 @@ from . import (
     entity_types,
     get_page,
     memory_refs,
+    note_types,
     relation_registry,
     topic_carrier_considerations,
     vault,
@@ -233,7 +234,7 @@ def _validate_live_choice(vault_root: Path, item: WorkItem, decision: Mapping[st
         page = _read(vault_root, item.to_dict(), canonical)
         frontmatter = page.get("frontmatter", {})
         if (
-            frontmatter.get("type") != "entity"
+            not note_types.entity_hub(frontmatter.get("type"))
             or frontmatter.get("status") in {"deprecated", "archived", "deleted"}
             or entity_types.load_entity_types(vault_root).resolve(
                 frontmatter.get("entity_type", "")

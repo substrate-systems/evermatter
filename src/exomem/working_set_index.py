@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import find_corpus, foreground_priority, freshness, sidecar_store, vault
+from . import find_corpus, foreground_priority, freshness, note_types, sidecar_store, vault
 from .collection_store.preview import (
     QUERY_RECEIPT_BOUNDARY,
     bound_writer,
@@ -1614,15 +1614,16 @@ def _page_anchor_kind(
     and `hub` membership; the one caller (`_walk_page_entries`) loads it once
     per build and passes it here for every page, so the effective registry
     is never re-read per page. `entity` stays keyed on the hardcoded
-    `Entities` folder plus a `type: entity` frontmatter value — that kind is
-    not configurable through this registry (design.md decision 3).
+    `Entities` folder plus a `type` value that `note_types.entity_hub`
+    selects — that kind is not configurable through this registry (design.md
+    decision 3).
     """
     from . import activation_conventions, vault
 
     inside = rel.removeprefix(f"{kb}/")
     head = inside.split("/", 1)[0]
     if head == "Entities":
-        return "entity" if normalize(frontmatter.get("type")) == "entity" else None
+        return "entity" if note_types.entity_hub(frontmatter.get("type")) else None
     # Append-only raw material (`Sources/`, `Evidence/`) and the governance
     # trees (`_Schema`, `_Governance`, `_Adoption`) are never an anchor,
     # whatever their tags or type — a captured article or a preserved receipt

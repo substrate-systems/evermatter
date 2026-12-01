@@ -489,7 +489,7 @@ def refuse_identity_preparation(leaf_result: object) -> None:
 
 def _resulting_versions(vault_root, binding: ApplicationBinding, terminal: Mapping[str, Any]) -> dict[str, str]:
     """Read the canonical postcondition; never trust caller result fields."""
-    from . import get_page, relation_registry, vocabulary_review
+    from . import get_page, note_types, relation_registry, vocabulary_review
 
     queued = vocabulary_review.registry_proposal(vault_root, binding.item.to_dict())
     if queued is not None:
@@ -532,7 +532,7 @@ def _resulting_versions(vault_root, binding: ApplicationBinding, terminal: Mappi
     page = get_page.get_page(vault_root, path=path)
     definition = binding.choice["definition"]
     if (
-        page.frontmatter.get("type") != "entity"
+        not note_types.entity_hub(page.frontmatter.get("type"))
         or page.frontmatter.get("entity_type") != definition["entity_type"]
         or page.frontmatter.get("title") != definition["name"]
     ):

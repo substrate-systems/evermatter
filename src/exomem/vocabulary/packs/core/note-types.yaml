@@ -15,16 +15,17 @@
 #
 # The typed writer reads the rest of its behaviour from these pack-only attributes, and a
 # promoted type inherits them from its parent: `statuses` (the first is the write default;
-# a plain type takes active and draft), `project_field` (`project` stores one key, `projects` a
-# list), `fields` (the writer fields a page carries, in render order), `required_fields` (the
-# ones a write must name), `field_values` (a field's accepted values), `claim_sections` (the
-# H2 sections that carry the conclusion, lower-cased, in priority order) and `outline` (the
-# headings of a draft scaffold). `required_frontmatter` lists the fields the audit expects on
+# a type that names none takes `default_statuses`), `project_field` (`single` stores one
+# `project` key, `list` a `projects` list), `fields` (the writer fields a page carries, in
+# render order), `required_fields` (the ones a write must name), `field_values` (a field's
+# accepted values), `claim_sections` (the H2 sections that carry the conclusion, lower-cased,
+# in priority order) and `outline` (the headings of a draft scaffold). `required_frontmatter` lists the fields the audit expects on
 # every page of the type; `projects_only` marks a type whose pages store the plural `projects`
 # only; `sink_exempt` marks a type whose pages legitimately gather many candidates; and
 # `trial: true` marks a type whose pages record one bounded trial.
 schema_version: 1
 registry: note-types
+default_statuses: [active, draft]
 entries:
   research-note:
     label: Research note

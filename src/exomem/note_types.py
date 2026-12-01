@@ -75,8 +75,12 @@ WRITER_FIELDS: Mapping[str, str] = MappingProxyType(
         "pattern_type": "tail",
     }
 )
-#: The status a typed write takes when the caller names none, and the one a plain type accepts.
-DEFAULT_STATUSES = ("active", "draft")
+
+
+@cache
+def default_statuses() -> tuple[str, ...]:
+    """The statuses a type takes when its entry names none, from the shipped pack."""
+    return tuple(yaml.safe_load(registry.pack_text(PACK))["default_statuses"])
 
 
 def registry_path(root: Path) -> Path:
@@ -115,8 +119,9 @@ class NoteType:
     profile: bool = False
     #: The registered type this type was promoted under; "" for a root type.
     parent: str = ""
-    #: The statuses the typed writer accepts; the first is the write default.
-    statuses: tuple[str, ...] = DEFAULT_STATUSES
+    #: The statuses the typed writer accepts; the first is the write default. `_note_type` fills
+    #: in the pack's `default_statuses` when the entry names none.
+    statuses: tuple[str, ...] = ()
     #: How pages record their projects: `project` (one key), `projects` (a list) or neither.
     project_field: str | None = None
     #: The writer fields the type's pages carry, in render order, and the ones a write must name.
@@ -168,7 +173,7 @@ def _note_type(entry: registry.Entry) -> NoteType:
         index_row=str(attributes.get("index_row") or entry.key),
         profile=bool(attributes.get("profile", False)),
         parent=entry.parent or "",
-        statuses=_strings(attributes, "statuses", DEFAULT_STATUSES),
+        statuses=_strings(attributes, "statuses", default_statuses()),
         project_field=attributes.get("project_field"),
         fields=_strings(attributes, "fields"),
         required_fields=_strings(attributes, "required_fields"),
@@ -432,8 +437,17 @@ def _index(entries: Mapping[str, registry.Entry]) -> tuple[dict[str, NoteType], 
     return types, folders
 
 
-def _registry(entries: Mapping[str, registry.Entry], findings: tuple = ()) -> NoteTypeRegistry:
-    types, folders = _index(entries)
+def _registry(
+    entries: Mapping[str, registry.Entry],
+    findings: tuple = (),
+    resolved: Mapping[str, registry.Entry] | None = None,
+) -> NoteTypeRegistry:
+    """The registry over its raw entries, typed from each entry with its parent's attributes.
+
+    `entries` stays as the overlay wrote it, so a later save patches the vault's own row and
+    never writes an inherited pack-only attribute back.
+    """
+    types, folders = _index(entries if resolved is None else resolved)
     return NoteTypeRegistry(
         MappingProxyType(dict(entries)),
         findings,
@@ -501,6 +515,7 @@ class _Adapter:
             entries[raw_key] = entry
             overlay_keys.append(raw_key)
         findings: list[Mapping[str, Any]] = []
+        resolved = dict(entries)
         for key in overlay_keys:
             entry = entries[key]
             parent = entries.get(entry.parent) if entry.parent else None
@@ -521,12 +536,12 @@ class _Adapter:
                     }
                 )
             else:
-                entries[key] = _resolved_entry(entry, entries)
-            _check_attributes(entries[key])
+                resolved[key] = _resolved_entry(entry, entries)
+            _check_attributes(resolved[key])
         registry.validate_replacements(SPEC, entries)
-        typed = _registry(entries, tuple(findings))
+        typed = _registry(entries, tuple(findings), resolved)
         for key in overlay_keys:
-            _check_routable(entries[key])
+            _check_routable(resolved[key])
         return typed
 
     def entries(self, typed: NoteTypeRegistry) -> Mapping[str, registry.Entry]:
@@ -567,10 +582,9 @@ SPEC = registry.RegistrySpec(
     fields=frozenset(
         {"label", "description", "status", "replaced_by", "attributes", "guidance", "parent"}
     ),
-    # The note-type registry schema fixes these attribute names.
-    attributes=frozenset(
-        {"role", "folder", "time_bounded", "sources", "partition", "stem", "index_row"}
-    ),
+    # The note-type registry schema fixes these attribute names. A vault type takes `partition`
+    # and `stem` from its parent only, because the fields they file by come from the pack.
+    attributes=frozenset({"role", "folder", "time_bounded", "sources", "index_row"}),
     # Pages and derived rows already rely on a type's lineage, role, folder and period.
     immutable=frozenset(
         # The note-type registry schema fixes these attribute names.
@@ -816,3 +830,18 @@ class Basis:
             and not self._snapshot.findings
             and dependency == self.dependency
         )
+
+
+def entity_hub(value: object) -> bool:
+    """Whether a page's `type` value makes a page in `Entities/` an entity hub.
+
+    The shipped pack decides. No writer files a vault type's page in `Entities/`, because a type
+    promoted under `entity` owns no folder, and every hub reader must agree with the recurrence
+    index, which reads fact rows that carry no vault root.
+    """
+    return Basis(None).selects(value, entity_role)
+
+
+def entity_hub_keys() -> tuple[str, ...]:
+    """The `type` keys `entity_hub` selects, for a query over stored type keys."""
+    return Basis(None).keys(entity_role)

@@ -352,6 +352,9 @@ def classify_proposed_sibling(artifact_path: str, *, artifact_sha256: str,
 
 
 def _dataset_cards(vault_root, artifact_path: str):
+    from .. import note_types
+
+    type_basis = note_types.Basis(vault_root)
     try:
         entries = reserved_paths.list_generic_tree(vault_root, managed_root_rel(), recursive=True)
     except reserved_paths.ReservedPathLeafError as error:
@@ -372,7 +375,7 @@ def _dataset_cards(vault_root, artifact_path: str):
             and (
                 frontmatter.get("type") == "dataset"
                 or (
-                    frontmatter.get("type") == "source"
+                    type_basis.selects(frontmatter.get("type"), note_types.captured_source)
                     and frontmatter.get("source_type") == "dataset-export"
                 )
             )

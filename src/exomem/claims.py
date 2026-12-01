@@ -123,7 +123,7 @@ def _claim_sections(
     page_type: str | None, entity_type: str | None, basis: note_types.Basis
 ) -> tuple[str, ...]:
     """The H2 sections that carry a page's conclusion, from its type's registry entry."""
-    if page_type == "entity" and (entity_type or "").lower() == "decision":
+    if note_types.entity_hub(page_type) and (entity_type or "").lower() == "decision":
         return _DECISION_CLAIM_SECTIONS
     definition = basis.resolve(page_type).note_type
     return definition.claim_sections if definition is not None else ()

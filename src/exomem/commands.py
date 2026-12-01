@@ -16587,8 +16587,8 @@ _DECLARED_VALUE_REFUSALS = MappingProxyType({
     operation_entries.RECORDS.command: record_memory_module.value_refusal,
     operation_entries.PLANS.command: plan_memory_module.value_refusal,
     # The registry's own command names whose `note_type` argument the declared check resolves.
-    "remember": _note_type_value_refusal,  # nosemgrep: ep-word-dict
-    "replace_memory": _note_type_value_refusal,  # nosemgrep: ep-word-dict
+    "remember": _note_type_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
+    "replace_memory": _note_type_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
 })
 
 

@@ -251,7 +251,11 @@ def _as_iso_date(value: object) -> str | None:
 
 
 def _backfill_value(
-    page_type: str, field: str, fm: dict, today_iso: str
+    page_type: str,
+    definition: note_types.NoteType | None,
+    field: str,
+    fm: dict,
+    today_iso: str,
 ) -> tuple[object | None, str | None]:
     """Return (inferred_value, why) or (None, None) if not safely inferable.
 
@@ -298,7 +302,7 @@ def _backfill_value(
                             f"computed from started:{started} to concluded:{concluded}",
                         )
             return None, None
-    if page_type == "source":
+    if definition is not None and note_types.captured_source(definition):
         if field == "captured":
             created = _as_iso_date(fm.get("created"))
             if created:
@@ -593,7 +597,7 @@ def _plan_content(vault_root: Path, report: AuditFixReport, today_iso: str) -> l
             for req_field in required:
                 if fm.get(req_field):
                     continue
-                inferred, why = _backfill_value(page_type, req_field, fm, today_iso)
+                inferred, why = _backfill_value(page_type, definition, req_field, fm, today_iso)
                 if inferred is None:
                     continue
                 new_fm_text, changed = _apply_frontmatter_fix(

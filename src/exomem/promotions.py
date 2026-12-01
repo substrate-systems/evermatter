@@ -238,9 +238,9 @@ def authored_edges(
 
 
 def _is_entity(frontmatter: Mapping[str, Any]) -> bool:
-    # The entity page type is the structural role the entity writer fixes, not a
-    # vocabulary the vault defines (see `note_types` role "entity").
-    return str(frontmatter.get("type") or "") == "entity"
+    from . import note_types
+
+    return note_types.entity_hub(frontmatter.get("type"))
 
 
 @call_spans.timed("post_commit.promotions")

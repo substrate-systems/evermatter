@@ -1061,6 +1061,7 @@ def _capture_owned_shape_is_valid(frontmatter: dict[str, object]) -> bool:
     source_type = frontmatter.get("source_type")
     tags = frontmatter.get("tags")
     return (
+        # The media capture writes its page as `type: source`; this checks that record.
         frontmatter.get("type") == "source"
         and memory_refs.normalize_id(frontmatter.get("exomem_id")) is not None
         and isinstance(title, str)
@@ -1143,6 +1144,7 @@ def _is_completed_transcript_shape(
 ) -> bool:
     engine = str(frontmatter.get("extracted_by", "")).strip()
     return (
+        # The media capture writes its page as `type: source`; this checks that record.
         frontmatter.get("type") == "source"
         and frontmatter.get("media_type") == media_type
         and frontmatter.get("processing_state") in (None, "completed")

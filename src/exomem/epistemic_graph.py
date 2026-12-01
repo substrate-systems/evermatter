@@ -15003,7 +15003,9 @@ def _file_node(
             "body_wikilinks": len(activation.find_body_wikilinks(state.body)),
         },
     }
-    if type_basis.selects(page.page_type, note_types.entity_role) and frontmatter.get("entity_type"):
+    if type_basis.selects(page.page_type, note_types.entity_role) and frontmatter.get(
+        "entity_type"
+    ):
         # The authored label only; each reader resolves it with its own definitions.
         metadata["entity_type_raw"] = str(frontmatter["entity_type"])
     return GraphNode(
@@ -16994,7 +16996,7 @@ class GraphView:
             return row
         metadata = dict(row.get("metadata") or {})
         served = {**row, "metadata": metadata}
-        if metadata.get("page_type") != "entity":
+        if not note_types.entity_hub(metadata.get("page_type")):
             return served
         parent = self.parent(path)
         if parent is None or parent.definitions is None:

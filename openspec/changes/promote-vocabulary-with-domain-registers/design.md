@@ -24,12 +24,12 @@ A change to that hash re-parses every page (`semantic_contract.py:5385-5392`) an
 
 This change delivers S4b, the write side that `add-note-type-registry` planned. That change's recorded S4b decisions hold:
 
-- Partition kinds (`project`, `domain`, `medium`, `none`) and stem kinds (`slug`, `dated`) are closed values that code implements. The shipped pack reproduces today's layout.
+- Partition kinds (`project`, `domain`, `medium`, `none`) and stem kinds (`slug`, `dated`, `started`) are closed values that code implements. The shipped pack reproduces today's layout.
 - A promoted type names a registered parent. It inherits as the `note-type-registry` requirement "Promoted note types inherit their parent's attributes" states: every attribute except `folder`, `index_row` and `profile`. A compiled type declares its own folder.
 - The typed writer reads folders, partitions, stems, required fields, statuses, sections, claim sections and typed fields from the registry.
 - The notes index counts each compiled folder, including a new one.
 - The generic `fields` tool parameter stays deferred until a vault type declares typed fields of its own.
-- Single-key comparisons on `entity`, `source`, `evidence` and `collection` become role or attribute predicates.
+- Single-key comparisons on `entity`, `source`, `evidence` and `collection` that classify a vault page's type become role or attribute predicates. A recorder that checks a page it writes itself keeps its literal with a reason.
 
 ### 2. Entity-type behaviour as registry data
 

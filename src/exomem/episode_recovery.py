@@ -80,6 +80,7 @@ class EpisodeInputOwner:
     def prove_original(self, resolved: retained_inputs.RetainedInput) -> EpisodeRootProof | None:
         """Prove a recap's whole parent against only this audience's journal."""
         page = resolved.page
+        # The episode recorder writes its recap as `type: source`; this checks that record.
         if (
             resolved.released is None
             or resolved.guard is None
@@ -196,6 +197,7 @@ class EpisodeInputOwner:
     @staticmethod
     def _is_recap_of(page: GetResult, identity: str) -> bool:
         try:
+            # The episode recorder writes its recap as `type: source`; this checks that record.
             return (
                 str(page.frontmatter.get("type") or "").casefold() == "source"
                 and str(page.frontmatter.get("source_type") or "").casefold() == "episode"

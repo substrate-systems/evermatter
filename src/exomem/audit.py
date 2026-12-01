@@ -4644,10 +4644,10 @@ def _check_relationship_orphans(vault_root: Path) -> Iterator[AuditFinding]:
 # ---------------- check: missing_sources ----------------
 
 # A note type's `sources: required` attribute marks the pages that must cite
-# provenance. Deliberately NOT expressed through `_REQUIRED_FIELDS_BY_TYPE`:
-# that table is `warn` severity (overstating a chronic, often-honest condition),
-# it would swamp `frontmatter_compliance` — whose job is structural integrity —
-# with hundreds of findings, and `audit_fix` iterates it to backfill inferable
+# provenance. Deliberately NOT expressed through a type's `required_frontmatter`:
+# those fields are `warn` severity (overstating a chronic, often-honest condition),
+# they would swamp `frontmatter_compliance` — whose job is structural integrity —
+# with hundreds of findings, and `audit_fix` iterates them to backfill inferable
 # values. Provenance is exactly the field that must never be inferred.
 
 

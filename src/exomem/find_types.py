@@ -77,6 +77,16 @@ class ParsedPage:
         t = self.frontmatter.get("type")
         return str(t) if t else None
 
+    def _selects(self, predicate: Any) -> bool:
+        """Whether the page's type has the note-type role or attribute a predicate selects.
+
+        A fresh basis per call: a parsed page is shared across callers, and each admits the
+        overlay for itself. A shipped type resolves without reading the overlay.
+        """
+        from . import note_types
+
+        return note_types.Basis(self.vault_root).selects(self.page_type, predicate)
+
     @property
     def scope(self) -> str | None:
         """Per-type scope used by the public search result shape."""
@@ -96,9 +106,11 @@ class ParsedPage:
             return str(fm["medium"]) if fm.get("medium") else None
         if t == "experiment":
             return str(fm["domain"]) if fm.get("domain") else None
-        if t == "entity":
+        from . import note_types
+
+        if self._selects(note_types.entity_role):
             return str(fm["entity_type"]) if fm.get("entity_type") else None
-        if t == "source":
+        if self._selects(note_types.captured_source):
             return str(fm["source_type"]) if fm.get("source_type") else None
         if t in ("research-note", "pattern", "insight", "failure"):
             return _project_or_projects()
@@ -193,8 +205,10 @@ class ParsedPage:
     def is_dataset_card(self) -> bool:
         # The structured-source-preservation spec fixes this card shape: `data_file` on a
         # `dataset-export` source (the older `dataset` type has no source kind).
+        from . import note_types
+
         return self.page_type == "dataset" or (
-            self.page_type == "source"
+            self._selects(note_types.captured_source)
             and self.frontmatter.get("source_type") == "dataset-export"
             and bool(self.frontmatter.get("data_file"))
         )

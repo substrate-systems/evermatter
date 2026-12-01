@@ -170,3 +170,66 @@ def test_a_promoted_type_keeps_its_own_index_row_and_is_never_a_profile(vault: P
         profiles = note_types.Basis(vault, owner_local=True).keys(note_types.profile)
         assert "profile" in profiles
         assert "diet-profile" not in profiles
+
+
+def test_a_used_promoted_type_takes_guidance_deprecation_and_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save that touches a promoted type writes only the vault's own row, never inherited ones."""
+    import yaml
+    from test_registry_remove import _save as _served_save
+    from test_vocabulary_registries import _served
+
+    from exomem import graph_sync, note_types
+
+    vault, call = _served(tmp_path, monkeypatch)
+    standup = {
+        **MEETING_TYPE,
+        "label": "Standup note",
+        "description": "What the crew agreed at one standup.",
+        "attributes": {"folder": "Notes/Standups"},
+    }
+    promoted = _served_save(
+        call,
+        "note-types",
+        {"upsert": {"meeting-note": MEETING_TYPE, "standup-note": standup}},
+        "meetings and standups are conclusions",
+    )
+    assert promoted["valid"]
+    for note_type, title in (("meeting-note", "Quillwort sync"), ("standup-note", "Tide standup")):
+        call(
+            "create_note",
+            {
+                "note_type": note_type,
+                "title": title,
+                "status": "draft",
+                "content": "## Observations\n\n- [agreement] The crew agreed the tide schedule.\n",
+                "response_detail": "full",
+            },
+        )
+    assert graph_sync.drain_active_rebuilds(timeout=60)
+
+    guided = _served_save(
+        call,
+        "note-types",
+        {"upsert": {"meeting-note": {"guidance": "Record the agreed outcome, not the minutes."}}},
+        "say what a meeting page holds",
+    )
+    assert guided["valid"]
+    deprecated = _served_save(
+        call, "note-types", {"deprecate": {"standup-note": None}}, "standups fold into meetings"
+    )
+    assert deprecated["valid"]
+    removed = _served_save(
+        call, "note-types", {"remove": ["meeting-note"]}, "the owner undid the promotion"
+    )
+    # The type has a page, so the remove keeps it as deprecated instead of dropping it.
+    assert removed["removal"]["meeting-note"]["action"] == "deprecated"
+
+    rows = yaml.safe_load(note_types.overlay_path(vault).read_text(encoding="utf-8"))
+    assert rows["entries"]["meeting-note"]["attributes"] == {"folder": "Notes/Meetings"}
+    assert rows["entries"]["standup-note"]["attributes"] == {"folder": "Notes/Standups"}
+    assert {key: row["status"] for key, row in rows["entries"].items()} == {
+        "meeting-note": "deprecated",
+        "standup-note": "deprecated",
+    }

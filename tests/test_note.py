@@ -44,6 +44,23 @@ def test_note_writes_caller_h1_verbatim_no_duplicate(vault: Path) -> None:
     assert body.lstrip().startswith("# A note about retrieval pipelines")
 
 
+def test_a_project_partitioned_type_refuses_a_projects_list_without_project(vault: Path) -> None:
+    """The type files by the one `project`; a `projects` list never stands in for it."""
+    with pytest.raises(note_module.NoteError) as refused:
+        note_module.note(
+            vault,
+            content="## Findings\n\nThe bench run held its temperature.\n",
+            note_type="research-note",
+            title="Bench run",
+            projects=["project-alpha"],
+            status="draft",
+            today=TODAY,
+        )
+    assert refused.value.code == "INVALID_NOTE"
+    assert "project" in refused.value.missing
+    assert refused.value.reason.startswith("project is required for research-note")
+
+
 def test_note_renders_links_for_kb_rooted_obsidian_vault(vault: Path) -> None:
     (vault / "Knowledge Base" / ".obsidian").mkdir()
     source = "Knowledge Base/Sources/Articles/2026-05-04-best-egcg-supplements"

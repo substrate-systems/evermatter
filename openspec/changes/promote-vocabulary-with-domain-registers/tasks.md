@@ -12,7 +12,7 @@ Dependency: tasks 3.6 and 4.3 and the `heard_of` scenario need `name-every-relat
 - [x] 1.4 Give the notes index an entry and count for a new compiled folder. Check: a promoted type's pages appear in `Notes/index.md`.
 - [x] 1.5 Replace the sink exemption of `entity` and `production-log`, the experiment-only lifecycle, the experiment-owned `outcome` rule and the singular `project` finding for `pattern` with declared attributes or typed fields. Check: each affected report and finding is unchanged; `outcome` is refused at every frontmatter write boundary as before.
 - [x] 1.6 Derive the knowledge-pack primitives from the registry. Check: every shipped pack still loads.
-- [x] 1.7 Move each single-key comparison on `entity`, `source`, `evidence` and `collection` to a role or attribute predicate. Check: the affected suites pass.
+- [x] 1.7 Move each single-key comparison on `entity`, `source`, `evidence` and `collection` that classifies a vault page's type to a role or attribute predicate. Readers of `Entities/` hubs select through the shipped pack's entity role. A recorder that checks a page it writes itself keeps its literal, with a one-line reason in the code. Check: the affected suites pass.
 - [x] 1.8 Bind the claim store to the note-type registry's effective digest. Check: a save and a restore change claim scope at the next claim read, without a page write or rebuild.
 - [x] 1.9 Align statuses with the note-type admission rule: a caller who cannot admit the status overlay classifies against the shipped pack. Check: the denied-caller indistinguishability tests.
 - [x] 1.11 Unify note-type normalisation: every site case-folds and strips before the lookup. Check: `type: Insight ` resolves as `insight` at every predicate site.

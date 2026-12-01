@@ -2260,6 +2260,7 @@ def _manifest_from_frontmatter(
     manifest_stable_hash: str = "",
     records_reader_version: int = RECORDS_READER_VERSION,
 ) -> CollectionManifest:
+    # The manifest grammar fixes `type: collection`, which the collection writer records.
     if frontmatter.get("type") != "collection":
         raise CollectionError(
             "INVALID_COLLECTION_MANIFEST",

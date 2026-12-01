@@ -166,7 +166,7 @@ def is_retired_revision(path: str, frontmatter: dict[str, Any], *, audience: str
     key = frontmatter.get("episode")
     digest = frontmatter.get("episode_digest")
     parts = filename_parts(path)
-    # Source/episode/superseded are fixed tokens of this recorder protocol.
+    # This recorder writes these Source, episode and superseded tokens itself.
     return (
         frontmatter.get("type") == "source"
         and frontmatter.get("source_type") == "episode"

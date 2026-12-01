@@ -109,7 +109,10 @@ def propose_compilation(
         limit=6,
         scope="kb",
     )
-    connections = [s.path for s in suggestions if s.type != "source"][:5]
+    type_basis = note_types.Basis(vault_root)
+    connections = [
+        s.path for s in suggestions if not type_basis.selects(s.type, note_types.captured_source)
+    ][:5]
 
     out = {
         "suggested_note_type": note_type,
