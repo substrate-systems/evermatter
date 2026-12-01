@@ -7444,10 +7444,10 @@ def op_activate_context(
     response_detail: Literal["compact", "full"] = "compact",
     pending_write_refs: list[str] | None = None,
 ) -> dict:
-    """Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.
+    """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.
 
     Args:
-        turn: The user's message, word for word; never a summary.
+        turn: The current request to find context for, not the conversation.
         max_chars: Text to return, 500 to 8,000 characters.
         purpose: Why you recall, when the user's sharing rules depend on it.
         continuity: Your last recall's continuity value, unchanged; omit in a new conversation.
@@ -10249,7 +10249,7 @@ def op_episode_memory(
         worked_on: Max 5 items, 200 characters each.
         decided: Max 5 items, 200 characters each.
         open: Max 5 items, 200 characters each. One of the three lists is required.
-        said: Max 3 verbatim user statements, 300 characters.
+        said: Max 3 facts the person stated, 300 characters.
         about: Max 3 `exomem://` refs.
         sensitivity: `record` only: sensitivity classes you judge the recap to carry. A later revision keeps them.
         candidate: Your stable key for one change.
@@ -15733,7 +15733,7 @@ def op_record_memory(
     Args:
         collection: Vault-relative manifest path, collection UUID or memory reference.
             Omit for inventory or new-manifest validate/create.
-        title: Exact work title for find_title. Omit collection to search eligible Records collections.
+        title: The full title as stored, for find_title. Omit collection to search eligible Records collections.
         manifest_text: Manifest for validate/create/revise.
         expand_child: Exact declared child container.
         refresh_presentation: Rebuild managed Markdown with guards.
