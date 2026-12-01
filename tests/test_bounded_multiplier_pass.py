@@ -14,10 +14,12 @@ tie-break order — not just the path set.
 
 from __future__ import annotations
 
+import itertools
 import random
 from dataclasses import replace
 
 from exomem import find_policy
+from exomem.find_candidates import RankedCandidates, RankingRows
 from exomem.ranking_config import DEFAULT_RANKING
 
 COMPILED = "insight"  # gets compiled_boost
@@ -116,6 +118,53 @@ def test_the_bounded_pass_actually_stops_early() -> None:
     _full, _bounded, loaded = _both_passes(fused, pages, top_n=50)
 
     assert len(loaded) < 200, f"loaded {len(loaded)} of {len(fused)}"
+
+
+def _ranked(fused, pages, depth, read):
+    """Store-mode ranking: rows read in batches as the bounded pass and its reader reach them."""
+
+    def fetch(paths):
+        read.extend(paths)
+        return {path: pages[path] for path in paths}
+
+    rows = RankingRows(fetch)
+    return RankedCandidates(
+        lambda n: find_policy.apply_post_rrf_multipliers(
+            list(fused), "topic", DEFAULT_RANKING, prefer_compiled=True, prefer_active=True,
+            temporal=True, page_of=rows.get, top_n=n, prefetch=rows.ensure,
+        ),
+        depth,
+        len(fused),
+        rows,
+    )
+
+
+def test_a_reader_that_walks_past_the_ranked_depth_reads_the_full_order() -> None:
+    """A reader that skips candidates walks past the depth ranked first; whatever depth it
+    reaches, it reads the full pass's exact order, scores and tie-breaks included."""
+    rng = random.Random(20261130)
+    for trial in range(40):
+        size = rng.choice([60, 200, 600])
+        depth = rng.choice([5, 10, 50])
+        fused, pages = _corpus(rng, size)
+        full, _bounded, _ = _both_passes(fused, pages, top_n=None)
+        reads = rng.choice([1, depth + 1, size // 3, size])
+
+        walked = list(itertools.islice(_ranked(fused, pages, depth, []), reads))
+
+        assert walked == full[:reads], f"trial {trial} size={size} depth={depth} reads={reads}"
+
+
+def test_a_reader_of_the_first_hits_reads_rows_for_a_fraction_of_the_pool() -> None:
+    """The point of ranking by depth: rows for the pool's tail are never read."""
+    rng = random.Random(13)
+    fused, pages = _corpus(rng, 600)
+    read: list[str] = []
+
+    list(itertools.islice(_ranked(fused, pages, 50, read), 15))
+
+    assert len(read) == len(set(read)), "a row is read once"
+    assert len(read) < 300, f"read {len(read)} rows of {len(fused)}"
 
 
 def test_a_superseded_tail_candidate_cannot_be_promoted_past_the_cutoff() -> None:

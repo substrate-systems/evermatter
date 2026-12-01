@@ -4536,6 +4536,12 @@ class _PageRow(NamedTuple):
     #: admitted corpus fingerprint hashes it. Both are None for a page with no full-text row.
     identity: bytes | None
     framed: bytes | None
+    #: The row's id, which keys the page's rows in both full-text tables (`_FTS_PAGES`). A write
+    #: that gives a path another row is a page write, which moves the generation and the journal,
+    #: so a kept state never holds an old id.
+    rowid: int
+    updated: str
+    is_nav: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -4577,7 +4583,7 @@ def _read_catalogue_rows(
     )
     found = conn.execute(
         "SELECT p.path, p.title, p.emitted_parent_path, p.in_vault, p.in_kb, "
-        f"(1{raw_clause}), p.content_hash, {has_text} FROM {pages_from}",
+        f"(1{raw_clause}), p.content_hash, {has_text}, p.rowid, p.updated, p.is_nav FROM {pages_from}",
         (*raw_params, *wanted),
     ).fetchall()
     # A page with no content hash is an unparseable one, whose text is its identity (`_page_identity`).
@@ -4588,11 +4594,12 @@ def _read_catalogue_rows(
         (json.dumps(unparsed, ensure_ascii=False),),
     )) if unparsed else {}
     pages: dict[str, _PageRow] = {}
-    for path, title, parent, in_vault, in_kb, carried, content_hash, has_row in found:
+    for path, title, parent, in_vault, in_kb, carried, content_hash, has_row, rowid, updated, is_nav in found:
         identity = _page_identity(key, content_hash, texts.get(path)) if has_row else None
         pages[path] = _PageRow(
             title, parent, in_vault, in_kb, carried, identity,
             _framed(path, identity) if identity is not None else None,
+            rowid, updated, is_nav,
         )
     revisions_from = (
         "unit_revisions" if paths is None
@@ -12889,6 +12896,26 @@ class LexicalStore:
                 if self._catalogue_row_fills.get(key) is fill:
                     del self._catalogue_row_fills[key]
 
+    def _stored_page_rows(self, conn: sqlite3.Connection) -> Mapping[str, _PageRow] | None:
+        """Every page row at `conn`'s pinned snapshot, when the catalogue is the store's own rows.
+
+        A reader that a caller narrows to a set of paths takes each path's row from these kept
+        rows, so it joins no page row again for a path that every step of the request names. None
+        for a file-built sidecar, whose readers keep their own queries, and outside a transaction,
+        where a later statement could read rows that these no longer describe.
+        """
+        if not self._reads_store() or not conn.in_transaction:
+            return None
+        generation = self._snapshot_generation(conn)
+        # Every write to a page row or its full-text row moves the generation (the frequency
+        # revision's triggers), so a state kept at this generation holds these rows, wherever the
+        # journal stands. A request that finds one reads no journal row.
+        with self._term_frequency_cache_lock:
+            for state in reversed(self._catalogue_row_states.values()):
+                if state.generation == generation:
+                    return state.pages
+        return self._catalogue_rows(conn, generation).pages
+
     @staticmethod
     def _read_catalogue_state(
         conn: sqlite3.Connection, generation: tuple, position: _JournalPosition | None,
@@ -13529,6 +13556,22 @@ class LexicalStore:
                         ),
                     )
                 )
+                pages = None if postings is None or excluded_clause else self._stored_page_rows(conn)
+                if pages is not None:
+                    # The pool holds admitted pages alone, so no other page's row can match.
+                    pool = self._pool_rowids(
+                        pages, col,
+                        admitted_paths if allowed_paths is None
+                        else (path for path in allowed_paths if path in admitted_paths),
+                    )
+                    paths = [
+                        pool[rowid]
+                        for rowid, _rank in self._pool_matches(conn, ranking_params[0], pool, ranked=False)
+                    ]
+                    call_spans.measure(call_spans.CANDIDATES, len(paths))
+                    return admitted.score_counts(
+                        admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
+                    )
                 columns = "p.path, fts.stemmed" if postings is None else "p.path"
                 rows = conn.execute("SELECT " + columns + " " + ranked_rows, ranking_params)
                 try:
@@ -13565,6 +13608,16 @@ class LexicalStore:
                 params[corroboration_at:corroboration_end],
                 k,
             )
+        pages = None if allowed_paths is None or excluded_clause else self._stored_page_rows(conn)
+        if pages is not None:
+            # The statement below, for a store's pool of paths: its rows, scores and order. The
+            # rank is the same MATCH's bm25 over the catalogue, and ties order by path, whose
+            # binary collation is Python's string order.
+            pool = self._pool_rowids(pages, col, allowed_paths)
+            ranked = sorted(
+                (rank, pool[rowid]) for rowid, rank in self._pool_matches(conn, match, pool, ranked=True)
+            )
+            return [(path, -float(rank)) for rank, path in (ranked if k < 0 else ranked[:k])]
         params.append(k)
         rows = conn.execute(
             "SELECT p.path, -bm25(fts) AS score "
@@ -13574,6 +13627,32 @@ class LexicalStore:
             params,
         ).fetchall()
         return [(p, float(s)) for p, s in rows]
+
+    @staticmethod
+    def _pool_rowids(pages: Mapping[str, _PageRow], col: str, paths: Iterable[str]) -> dict[int, str]:
+        """The row id of each of `paths` that the kept rows hold in the scope `col` names, with its path."""
+        in_scope = operator.attrgetter(col)
+        return {
+            row.rowid: path for path in paths
+            if (row := pages.get(path)) is not None and in_scope(row) == 1
+        }
+
+    @staticmethod
+    def _pool_matches(
+        conn: sqlite3.Connection, match: str, pool: Mapping[int, str], *, ranked: bool,
+    ) -> list[tuple[int, float | None]]:
+        """`(row id, bm25)` for each row of `fts` that `match` selects and `pool` names.
+
+        The pool is a store's kept page rows by row id (`_pool_rowids`), so this reads the
+        full-text index alone and joins no page row. On `+fts.rowid`, which keeps the pool test
+        out of the full-text cursor: pushed into it, each row of the pool runs the MATCH again.
+        A reader that scores the rows itself passes `ranked=False` and gets None for each bm25.
+        """
+        return conn.execute(
+            f"SELECT fts.rowid, {'bm25(fts)' if ranked else 'NULL'} FROM fts "
+            "WHERE fts MATCH ? AND +fts.rowid IN (SELECT value FROM json_each(?))",
+            (match, json.dumps(list(pool))),
+        ).fetchall()
 
     @staticmethod
     def _corroborated_in_rank_order(
@@ -15466,6 +15545,13 @@ class LexicalStore:
         the whole JSON array for each, so a few hundred candidates cost ~0.2 s.
         """
         col = "in_vault" if scope == "vault" else "in_kb"
+        pages = self._stored_page_rows(conn)
+        if pages is not None:
+            in_scope = operator.attrgetter(col)
+            return {
+                path: row.emitted_parent for path in paths
+                if (row := pages.get(path)) is not None and in_scope(row) == 1
+            }
         rows = conn.execute(
             "SELECT p.path, p.emitted_parent_path FROM json_each(?) requested "
             "CROSS JOIN pages p ON p.path = requested.value "
@@ -15616,11 +15702,15 @@ class LexicalStore:
 
     @staticmethod
     def _substring_predicate(
-        tokens: list[str], scope: str,
+        tokens: list[str], scope: str, *, page_filters: bool = True,
     ) -> tuple[list[str], list[object]]:
-        """The shared trigram accelerator and exact all-token substring predicate."""
+        """The shared trigram accelerator and exact all-token substring predicate.
+
+        `page_filters=False` leaves the scope and navigation tests out, for a reader that applies
+        them to its paths before the query and reads `tri` alone.
+        """
         col = "in_vault" if scope == "vault" else "in_kb"
-        clauses: list[str] = [f"p.{col} = 1", "p.is_nav = 0"]
+        clauses: list[str] = [f"p.{col} = 1", "p.is_nav = 0"] if page_filters else []
         params: list[object] = []
         long_tokens = [t for t in tokens if len(t) >= 3]
         if long_tokens:
@@ -15658,6 +15748,9 @@ class LexicalStore:
         allowed_paths: set[str] | None = None,
     ) -> list[str]:
         """Return the recency-ordered exact substring matches, capped after ordering."""
+        pages = None if allowed_paths is None else self._stored_page_rows(conn)
+        if pages is not None:
+            return self._pool_substring_query(conn, tokens, scope, k, allowed_paths, pages)
         if allowed_paths is None:
             clauses, params = self._substring_predicate(tokens, scope)
             source = "FROM tri JOIN pages p ON p.rowid = tri.rowid WHERE " + " AND ".join(clauses)
@@ -15676,6 +15769,40 @@ class LexicalStore:
             params,
         ).fetchall()
         return [r[0] for r in rows]
+
+    def _pool_substring_query(
+        self, conn: sqlite3.Connection, tokens: list[str], scope: str, k: int | None,
+        allowed_paths: Set[str], pages: Mapping[str, _PageRow],
+    ) -> list[str]:
+        """`_substring_query` for a store's pool of paths: the same matches, in the same order.
+
+        The kept rows decide scope and navigation and name each page's row id, so the query tests
+        only the pool's rows of `tri` and joins no page row. The kept `updated` values order the
+        matches as `ORDER BY p.updated DESC, p.path DESC` does: both columns are text, and the
+        binary collation of text is Python's string order.
+        """
+        in_scope = operator.attrgetter("in_vault" if scope == "vault" else "in_kb")
+        pool = {
+            row.rowid: (row.updated, path) for path in allowed_paths
+            if (row := pages.get(path)) is not None and in_scope(row) == 1 and row.is_nav == 0
+        }
+        clauses, params = self._substring_predicate(tokens, scope, page_filters=False)
+        matches = bool(clauses) and clauses[0] == "tri MATCH ?"
+        # MATCH stays first, as above. The unary plus keeps the pool test out of the full-text
+        # cursor, which would otherwise run the MATCH again for each row of the pool. Without a
+        # MATCH the pool leads, and each of its rows is one probe by row id.
+        clauses.insert(int(matches), ("+" if matches else "") + "tri.rowid IN (SELECT value FROM json_each(?))")
+        params.insert(int(matches), json.dumps(list(pool)))
+        rows = conn.execute("SELECT tri.rowid FROM tri WHERE " + " AND ".join(clauses), params)
+        matched: list[tuple[str, str]] = []
+        try:
+            while batch := rows.fetchmany(request_budget.CHECKPOINT_EVERY):
+                request_budget.checkpoint()
+                matched.extend(pool[rowid] for (rowid,) in batch)
+        finally:
+            rows.close()
+        matched.sort(reverse=True)
+        return [path for _updated, path in (matched if k is None else matched[:max(0, int(k))])]
 
     def _keyword_groups_query(
         self, conn: sqlite3.Connection, tokens: list[str], scope: str, limit: int,
