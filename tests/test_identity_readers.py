@@ -12,7 +12,7 @@ from urllib.parse import quote
 import pytest
 
 from exomem import audit, context_refs, memory_refs, source_custody
-from exomem.governance import egress, membership, policy
+from exomem.governance import egress, lifecycle, membership, policy
 
 NOTES = "Knowledge Base/Notes"
 
@@ -154,16 +154,21 @@ def test_a_policy_scope_selects_a_page_that_it_names_in_either_scheme(scheme: st
     assert membership._scope_matches(scope, page)
 
 
+def flip_the_emitted_scheme(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Emit references in the new scheme, as the release that flips the writer will."""
+    new_scheme = context_refs.SCHEMES[1]
+    monkeypatch.setattr(context_refs, "SCHEME", new_scheme)
+    monkeypatch.setattr(memory_refs, "REF_PREFIX", f"{new_scheme}://{memory_refs.NAMESPACE}")
+
+
 def test_after_the_scheme_flips_readers_still_read_stored_old_scheme_references(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     identity = memory_refs.new_id()
     vault, path = _vault_with_page(tmp_path, identity)
-    new_scheme = context_refs.SCHEMES[1]
-    monkeypatch.setattr(context_refs, "SCHEME", new_scheme)
-    monkeypatch.setattr(memory_refs, "REF_PREFIX", f"{new_scheme}://{memory_refs.NAMESPACE}")
-    assert memory_refs.memory_ref(identity).startswith(f"{new_scheme}://")
-    assert context_refs.vault_ref(path).startswith(f"{new_scheme}://")
+    flip_the_emitted_scheme(monkeypatch)
+    assert memory_refs.memory_ref(identity).startswith(f"{context_refs.SCHEMES[1]}://")
+    assert context_refs.vault_ref(path).startswith(f"{context_refs.SCHEMES[1]}://")
 
     stored_page = f"exomem://memory/{identity}"
     stored_path = f"exomem://vault/{quote(path)}"
@@ -171,6 +176,31 @@ def test_after_the_scheme_flips_readers_still_read_stored_old_scheme_references(
     assert memory_refs.resolve_identifier_read_only(vault, stored_page) == path
     assert memory_refs.resolve_identifier_read_only(vault, stored_path) == path
     assert egress._names_withheld(stored_path, frozenset({path}))
+
+
+def test_a_page_deleted_before_the_scheme_flips_stays_forgotten_in_either_scheme(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identity = memory_refs.new_id()
+    vault, path = _vault_with_page(tmp_path, identity)
+    governance = vault / "Knowledge Base/_Governance"
+    (governance / "scopes").mkdir(parents=True)
+    (governance / "rules").mkdir()
+    # A restricting rule governs the deletion, so it leaves the tombstone that readers check.
+    (governance / "scopes/notes.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Notes\npaths: ["Notes/**"]\n'
+    )
+    (governance / "rules/notes-external.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n"
+        'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\naudience: external\nceiling: 0\n'
+    )
+    lifecycle.begin_deletion(vault, source_rel=path, trash_rel="Knowledge Base/_trash/page.md")
+
+    flip_the_emitted_scheme(monkeypatch)
+    tombstones = lifecycle.tombstoned_paths(vault)
+
+    for scheme in context_refs.SCHEMES:
+        assert lifecycle.is_tombstoned_in(tombstones, f"{scheme}://memory/{identity}")
 
 
 def test_the_id_backfill_skips_a_note_whose_identity_key_is_empty(tmp_path: Path) -> None:
