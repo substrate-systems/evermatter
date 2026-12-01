@@ -399,11 +399,20 @@ def _check_routable(entry: registry.Entry) -> None:
 def _resolved_entry(
     entry: registry.Entry, entries: Mapping[str, registry.Entry]
 ) -> registry.Entry:
-    """The entry with its parent's attributes underneath its own; a folder never inherits."""
+    """The entry with its parent's attributes underneath its own, except three that never inherit.
+
+    A promoted type files in its own folder, counts in its own notes-index row and is never a
+    preference profile, so `folder`, `index_row` and `profile` stay with the parent.
+    """
     parent = entries.get(entry.parent) if entry.parent else None
     if parent is None:
         return entry
-    inherited = {key: value for key, value in parent.attributes.items() if key != "folder"}
+    inherited = {
+        key: value
+        for key, value in parent.attributes.items()
+        # nosemgrep: ep-word-set -- The note-type registry schema fixes these attribute names.
+        if key not in {"folder", "index_row", "profile"}
+    }
     return replace(entry, attributes={**inherited, **entry.attributes})
 
 

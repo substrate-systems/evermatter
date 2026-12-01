@@ -122,3 +122,51 @@ def test_a_promoted_type_writes_counts_and_restores(
                 content="The crew met again.",
                 slug="another-sync",
             )
+
+
+def test_a_promoted_type_keeps_its_own_index_row_and_is_never_a_profile(vault: Path) -> None:
+    from exomem import note_types
+    from exomem.governance.principal import library_scope
+
+    notes = vault / "Knowledge Base" / "Notes"
+    with library_scope():
+        before = indexes._count_notes(notes, home_set=homes.load(vault), vault_root=vault)
+        saved = _save(
+            vault,
+            {
+                "upsert": {
+                    "lab-note": {
+                        "label": "Lab note",
+                        "description": "One bench run and its result.",
+                        "parent": "research-note",
+                        "attributes": {"folder": "Notes/Lab"},
+                    },
+                    "diet-profile": {
+                        "label": "Diet profile",
+                        "description": "Notes about meals and their effects.",
+                        "parent": "profile",
+                        "attributes": {"folder": "Notes/Diet"},
+                    },
+                }
+            },
+            "bench runs and diet notes get their own folders",
+        )
+        assert saved["valid"] and saved["saved"]
+        written = commands.op_remember(
+            vault,
+            title="Bench run",
+            note_type="lab-note",
+            project="project-alpha",
+            content="## Observations\n\n- [finding] The bench run held its temperature.\n",
+            status="draft",
+        )
+        assert written["path"].startswith("Knowledge Base/Notes/Lab/")
+
+        counts = indexes._count_notes(notes, home_set=homes.load(vault), vault_root=vault)
+        # `research-note` writes the `research` row; its child counts in a row of its own.
+        assert counts["lab-note"] == 1
+        assert counts["research"] == before["research"]
+        # A child of `profile` is not served as a preference profile.
+        profiles = note_types.Basis(vault, owner_local=True).keys(note_types.profile)
+        assert "profile" in profiles
+        assert "diet-profile" not in profiles
