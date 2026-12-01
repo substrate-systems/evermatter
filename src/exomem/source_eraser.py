@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from . import (
+    context_refs,
     generated_fragment_store,
     graph_drain,
     index_sync,
@@ -193,7 +194,9 @@ class _Eraser:
             fields, _body, _raw = vault.parse_frontmatter(text)
         except (OSError, ValueError):
             return "canonical_page_unavailable"
-        if memory_refs.ref_from_markdown(text) != self.reference or vault.content_hash(text) != self.fence.source_hash:
+        # `self.reference` is in the stored spelling; the page emits its own.
+        page_ref = context_refs.stored(memory_refs.ref_from_markdown(text))
+        if page_ref != self.reference or vault.content_hash(text) != self.fence.source_hash:
             raise self._stale()
         try:
             stored = dict(source_capture.validate_identity(fields.get("source_identity")))
@@ -330,7 +333,9 @@ class _Eraser:
             text = None
         except (OSError, ValueError):
             return {"state": "unknown", "owners": owners, "reason": "page_unreadable"}
-        if text is not None and memory_refs.ref_from_markdown(text) == self.reference:
+        if text is not None and context_refs.stored(
+            memory_refs.ref_from_markdown(text)
+        ) == self.reference:
             return {"state": "pending", "owners": owners}
         reused = text is not None
         if not owners or set(owners.values()) & _REFAN:

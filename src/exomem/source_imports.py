@@ -13,7 +13,15 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ValidationError
 
-from . import duplicates, memory_refs, private_state, reserved_paths, source_capture, vault
+from . import (
+    context_refs,
+    duplicates,
+    memory_refs,
+    private_state,
+    reserved_paths,
+    source_capture,
+    vault,
+)
 from .governance.principal import effective_principal, owner_local_producer
 
 if TYPE_CHECKING:
@@ -203,7 +211,8 @@ class ImportCapture:
 
         payload = duplicates.readable_page(root, receipt.page)
         if (
-            payload is None or payload.ref != receipt.ref or payload.artifact_path != receipt.artifact
+            payload is None or context_refs.stored(payload.ref) != context_refs.stored(receipt.ref)
+            or payload.artifact_path != receipt.artifact
             or payload.sha256 != self.original_sha256 or payload.protected != self.protected
         ):
             raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}")
@@ -246,7 +255,8 @@ class ImportCapture:
             protected=self.protected, keeps_original=True,
         )
         if (
-            duplicate is None or duplicate.ref != receipt.ref
+            duplicate is None
+            or context_refs.stored(duplicate.ref) != context_refs.stored(receipt.ref)
             or duplicate.payload.artifact_path != receipt.artifact
         ):
             raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}")
@@ -533,7 +543,8 @@ def validate_bound_receipt(root: Path, path: str, body: bytes, *, page: str, sou
         not is_receipt_path(root, path) or (root / path).stem != receipt.key
         or hashlib.sha256(source).hexdigest() != receipt.source_hash
         or receipt.page != page or not isinstance(fields, dict)
-        or receipt.ref != memory_refs.ref_from_markdown(source.decode("utf-8"))
+        or context_refs.stored(receipt.ref)
+        != context_refs.stored(memory_refs.ref_from_markdown(source.decode("utf-8")))
         or receipt.original_sha256 != fields.get("binary_sha256")
         or receipt.artifact != fields.get("evidence_file")
     ):
