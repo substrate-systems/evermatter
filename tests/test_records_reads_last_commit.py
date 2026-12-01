@@ -266,6 +266,10 @@ def test_a_read_that_reruns_beside_the_store_spends_one_row_visit_allowance(serv
 
     root = service.root
     expected = call(root, "record_memory", **QUERY)
+    charged = []
+    charge = query_runtime.Deadline.charge_record_visits
+    monkeypatch.setattr(query_runtime.Deadline, "charge_record_visits",
+                        lambda deadline, count, limit: (charged.append(count), charge(deadline, count, limit))[1])
 
     def one_overwide_packet(database, *_args, **_kwargs):
         database.execute("SELECT hex(zeroblob(524289))").fetchone()  # SQLite rejects the packed result
@@ -273,7 +277,9 @@ def test_a_read_that_reruns_beside_the_store_spends_one_row_visit_allowance(serv
     with monkeypatch.context() as bounded:
         bounded.setattr(packed, "rows", one_overwide_packet)
         assert call(root, "record_memory", **QUERY)["rows"] == expected["rows"], "the rerun answers within the allowance"
-        bounded.setitem(query_runtime.PROFILES["records"], "max_row_visits", 1)
+        both_attempts = sum(charged)
+        # One visit short of what the two attempts charge together: the first fits, the rerun does not.
+        bounded.setitem(query_runtime.PROFILES["records"], "max_row_visits", both_attempts - 1)
         with pytest.raises(OpError) as spent:
             call(root, "record_memory", **QUERY)
-    assert spent.value.code in {"QUERY_COST_LIMIT", "QUERY_TIMEOUT"}
+    assert spent.value.code == "QUERY_COST_LIMIT"
