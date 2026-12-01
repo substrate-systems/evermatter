@@ -15,6 +15,7 @@ import pytest
 from exomem import commands, homes, indexes
 
 MEETING_PAGE = "Knowledge Base/Notes/Meetings/quillwort-sync.md"
+NOTES_INDEX = "Knowledge Base/Notes/index.md"
 MEETING_TYPE = {
     "label": "Meeting note",
     "description": "The agreed outcome of one meeting.",
@@ -58,6 +59,13 @@ def test_a_promoted_type_writes_counts_and_restores(
         from exomem import claims
 
         claim_identity = claims._claim_identity(vault)
+        # A vault that keeps a notes index sees the new folder's section appear with the write.
+        commands.op_manage_memory_file(
+            vault,
+            operation="create",
+            path=NOTES_INDEX,
+            content="# Notes — Index\n\n## By type\n\n### Insights — distilled lessons (0)\n",
+        )
         saved = _save(
             vault, {"upsert": {"meeting-note": MEETING_TYPE}}, "meetings are conclusions"
         )
@@ -87,7 +95,7 @@ def test_a_promoted_type_writes_counts_and_restores(
             vault_root=vault,
         )
         assert counts["meeting-note"] == 1
-        notes_index = (vault / "Knowledge Base" / "Notes" / "index.md").read_text(encoding="utf-8")
+        notes_index = (vault / NOTES_INDEX).read_text(encoding="utf-8")
         assert "### Meetings — The agreed outcome of one meeting. (1)" in notes_index
         assert MEETING_PAGE not in _debt(vault)
         original = page.read_bytes()
