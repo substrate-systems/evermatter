@@ -84,6 +84,8 @@ class NoteType:
     index_row: str = ""
     #: Whether the type's pages are the owner's preference profiles. Only the shipped pack sets it.
     profile: bool = False
+    #: The registered type this type was promoted under; "" for a root type.
+    parent: str = ""
 
 
 def _note_type(entry: registry.Entry) -> NoteType:
@@ -105,6 +107,7 @@ def _note_type(entry: registry.Entry) -> NoteType:
         stem=stem,
         index_row=str(attributes.get("index_row") or entry.key),
         profile=bool(attributes.get("profile", False)),
+        parent=entry.parent or "",
     )
 
 
@@ -233,6 +236,21 @@ def _check_attributes(entry: registry.Entry) -> None:
         raise registry.RegistryError(
             f"INVALID_NOTE_TYPE_ATTRIBUTE: {entry.key} sources must be required or optional"
         )
+    if attributes.get("partition", "none") not in PARTITIONS or attributes.get(
+        "stem", "slug"
+    ) not in STEMS:
+        raise registry.RegistryError(
+            f"INVALID_NOTE_TYPE_ATTRIBUTE: {entry.key} has partition "
+            f"{attributes.get('partition')!r} or stem {attributes.get('stem')!r} "
+            "that the typed writer does not implement"
+        )
+    index_row = attributes.get("index_row")
+    if index_row is not None and (
+        not isinstance(index_row, str) or registry.token(index_row) != index_row
+    ):
+        raise registry.RegistryError(
+            f"INVALID_NOTE_TYPE_ATTRIBUTE: {entry.key} index_row must be a token"
+        )
     if (role == "compiled") != ("folder" in attributes):
         raise registry.RegistryError(
             f"INVALID_NOTE_TYPE_FOLDER: {entry.key} declares a folder exactly when its "
@@ -251,6 +269,17 @@ def _check_routable(entry: registry.Entry) -> None:
             f"NOTE_TYPE_FOLDER_RESERVED: the write gate never routes {folder}, so no "
             f"{entry.key} page could be written there"
         )
+
+
+def _resolved_entry(
+    entry: registry.Entry, entries: Mapping[str, registry.Entry]
+) -> registry.Entry:
+    """The entry with its parent's attributes underneath its own; a folder never inherits."""
+    parent = entries.get(entry.parent) if entry.parent else None
+    if parent is None:
+        return entry
+    inherited = {key: value for key, value in parent.attributes.items() if key != "folder"}
+    return replace(entry, attributes={**inherited, **entry.attributes})
 
 
 def _index(entries: Mapping[str, registry.Entry]) -> tuple[dict[str, NoteType], dict[str, str]]:
@@ -326,6 +355,7 @@ class _Adapter:
 
     def parse_document(self, document: Mapping[str, Any]) -> NoteTypeRegistry:
         entries = {entry.key: entry for entry in registry.pack_entries(PACK)}
+        overlay_keys: list[str] = []
         for raw_key, row in document["entries"].items():
             if not isinstance(raw_key, str) or self.normalize_key(raw_key) != raw_key:
                 raise registry.RegistryError("INVALID_REGISTRY_KEY: note-type key is not canonical")
@@ -334,11 +364,34 @@ class _Adapter:
                     "PACK_ENTRY_FIXED: shipped note types cannot be overridden"
                 )
             entry = registry._patch(SPEC, raw_key, row, None)
-            _check_attributes(entry)
             entries[raw_key] = entry
+            overlay_keys.append(raw_key)
+        findings: list[Mapping[str, Any]] = []
+        for key in overlay_keys:
+            entry = entries[key]
+            parent = entries.get(entry.parent) if entry.parent else None
+            if entry.parent and (
+                parent is None
+                or parent.parent
+                or (parent.status or "active") != "active"
+            ):
+                findings.append(
+                    {
+                        "code": "invalid_parent",
+                        "path": key,
+                        "severity": "error",
+                        "detail": (
+                            f"{key} names parent {entry.parent!r}; a parent must be a "
+                            "registered type with no parent of its own"
+                        ),
+                    }
+                )
+            else:
+                entries[key] = _resolved_entry(entry, entries)
+            _check_attributes(entries[key])
         registry.validate_replacements(SPEC, entries)
-        typed = _registry(entries)
-        for key in document["entries"]:
+        typed = _registry(entries, tuple(findings))
+        for key in overlay_keys:
             _check_routable(entries[key])
         return typed
 
@@ -377,13 +430,17 @@ SPEC = registry.RegistrySpec(
     stem="note-types",
     overlay=registry_path,
     adapter=_Adapter(),
-    fields=frozenset({"label", "description", "status", "replaced_by", "attributes", "guidance"}),
+    fields=frozenset(
+        {"label", "description", "status", "replaced_by", "attributes", "guidance", "parent"}
+    ),
     # The note-type registry schema fixes these attribute names.
-    attributes=frozenset({"role", "folder", "time_bounded", "sources"}),
-    # Pages and derived rows already rely on a type's role, folder and period.
+    attributes=frozenset(
+        {"role", "folder", "time_bounded", "sources", "partition", "stem", "index_row"}
+    ),
+    # Pages and derived rows already rely on a type's lineage, role, folder and period.
     immutable=frozenset(
         # The note-type registry schema fixes these attribute names.
-        {"attributes.role", "attributes.folder", "attributes.time_bounded"}
+        {"parent", "attributes.role", "attributes.folder", "attributes.time_bounded"}
     ),
     usage=_usage,
     # The authoring contract and search guidance already list the shipped keys.
@@ -552,13 +609,15 @@ class Basis:
     def resolve(self, value: object) -> Resolution:
         if not isinstance(value, str) or not value:
             return _UNTYPED
-        shipped_type = shipped_registry().types.get(value)
+        # Every lookup case-folds and strips; `type: Insight ` resolves to `insight`.
+        key = value.strip().casefold()
+        shipped_type = shipped_registry().types.get(key)
         if shipped_type is not None:
             return Resolution(shipped_type)
         extension = self._extension()
         if extension is None:
             return self._withheld()
-        note_type = extension.types.get(value)
+        note_type = extension.types.get(key)
         return Resolution(note_type) if note_type is not None else _UNREGISTERED
 
     def selects(self, value: object, predicate: Predicate) -> bool:
