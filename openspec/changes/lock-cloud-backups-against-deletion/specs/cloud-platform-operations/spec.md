@@ -4,9 +4,11 @@
 
 Cloud cell backups SHALL live in a bucket with Object Lock in compliance mode and a default retention period. No running service and no single key SHALL be able to remove a backup version before its retention ends. A delete by a backup credential SHALL hide a version, not remove it.
 
-The platform SHALL keep every current version's lock at least 23 days in the future, so that a version hidden at any time remains for at least 23 days. The job that extends locks SHALL run outside the controller and outside every namespace the controller can write. It SHALL hold no capability that shortens or removes a lock, and it SHALL reach every due version within its run window. A key watcher outside the cluster SHALL raise an alert when a current version has no compliance-mode lock, has a lock that ends sooner than the margin, or has a lock that ends more than the retention period plus one day ahead. That alert SHALL cover a missed, failed or partial run of the job. The job SHALL refuse to set a retention date more than the retention period plus one day ahead, because a compliance-mode extension cannot be undone. The job SHALL check its clock against the object store's time before each run, and refuse when they disagree.
+After the extender's first complete pass, the platform SHALL keep every current version locked for at least 23 more days while scheduled runs reach due versions within their windows. A version hidden while the margin holds SHALL remain locked for at least 23 days. The job that extends locks SHALL run outside the controller and outside every namespace the controller can write. It SHALL hold no capability that shortens or removes a lock, and it SHALL reach every due version within its run window. A key watcher outside the cluster SHALL raise one alert when a current version has no lock or a governance-mode lock (`BACKUP_LOCK_MISSING`), another when its compliance-mode lock ends sooner than the margin (`BACKUP_LOCK_SHORT`), and another when its lock ends more than the retention period plus one day ahead (`BACKUP_LOCK_LONG`). These alerts SHALL cover the effects of a missed, refused, failed or partial run of the job. The job SHALL refuse to set a retention date more than the retention period plus one day ahead, because a compliance-mode extension cannot be undone. The job SHALL check its clock against the object store's time before each run, and refuse when they disagree. The job SHALL refuse to run when its configured retention period is longer than the bucket's default retention, or when it cannot read that retention.
 
 A lifecycle rule SHALL remove only hidden versions whose lock has expired, and never a current version.
+
+The extender SHALL stay disabled until live admission enforces `contain-cloud-controller-compromise` D3 for every workload allowed to hold a writer key for the locked backup bucket. Older Jobs and Pods that held those keys outside D3 SHALL drain before activation. Each writer key for this bucket reachable outside D3 SHALL be retired, and write authorizations that it issued SHALL be invalid or expired.
 
 No in-cluster component other than the key custodian SHALL hold a key that can create keys or change the locked bucket's settings. A key watcher outside the cluster SHALL raise an alert when the bucket's Object Lock, default retention, lifecycle rules or bucket type differ from their pinned values.
 
@@ -16,17 +18,17 @@ A procedure SHALL restore a cell's backup repository from its hidden versions. A
 
 #### Scenario: The controller deletes every backup
 
-- **WHEN** an identity holding everything the controller holds deletes every object under every cell's backup prefix
+- **WHEN** an identity holding everything the controller holds deletes every object under every cell's backup prefix while the scheduled runs keep the lock margin
 - **THEN** every version remains for at least 23 days, including packs written long before, and the recovery procedure restores each repository
 
 #### Scenario: A minted key removes the default retention
 
 - **WHEN** a key removes the locked bucket's default retention
-- **THEN** the key watcher raises an alert at its next run, and every version locked before the change stays locked for at least 23 days
+- **THEN** the key watcher raises an alert at its next run, and existing locks keep their recorded deadlines
 
 #### Scenario: An old pack is hidden
 
-- **WHEN** a restic pack written 60 days ago is hidden today
+- **WHEN** a restic pack written 60 days ago is hidden today while the scheduled runs keep the lock margin
 - **THEN** its version stays locked for at least 23 more days
 
 #### Scenario: The extender misses a run
@@ -37,12 +39,17 @@ A procedure SHALL restore a cell's backup repository from its hidden versions. A
 #### Scenario: The extender computes a wrong date
 
 - **WHEN** the extender computes a retention date more than the retention period plus one day ahead
-- **THEN** it applies no extension and raises an alert
+- **THEN** it sends no update with that date, stops pending work, and reports a partial run with the confirmed extensions. The key watcher raises an alert at its next run after a current version's lock falls below 23 days.
 
 #### Scenario: The extender's clock runs fast
 
 - **WHEN** the extender's local clock is a year ahead of the object store's time
-- **THEN** it applies no extension and raises an alert
+- **THEN** it applies no extension, its run fails, and the key watcher raises an alert at its next run after a current version's lock falls below 23 days
+
+#### Scenario: The extender's retention exceeds the bucket's
+
+- **WHEN** the extender's configured retention period is longer than the bucket's default retention, or the provider withholds that retention
+- **THEN** it applies no extension and its run fails
 
 #### Scenario: Restic prunes
 
