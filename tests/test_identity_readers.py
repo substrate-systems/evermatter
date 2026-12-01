@@ -16,13 +16,17 @@ from exomem import (
     compiled_history,
     context_refs,
     memory_refs,
+    retained_inputs,
     review_state,
     source_custody,
     vocabulary_notifications,
     vocabulary_workflow,
 )
+from exomem.episode_recovery import EpisodeInputOwner
+from exomem.get_page import GetResult
 from exomem.governance import egress, lifecycle, membership, policy
 from exomem.governance.principal import owner_principal, request_scope
+from exomem.vault import content_hash
 from exomem.vocabulary_state import VocabularyState
 
 NOTES = "Knowledge Base/Notes"
@@ -276,6 +280,31 @@ def test_after_the_scheme_flips_a_vocabulary_item_keeps_one_key(
     assert flipped.fingerprint == observed.fingerprint
     items = review_state.ReviewStateStore(tmp_path).load()["vocabulary"]["items"]
     assert list(items) == [observed.ref]
+
+
+def test_after_the_scheme_flips_an_episode_input_recorded_before_it_reads_and_digests_the_same(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = "---\ntype: source\n---\n\n# Recap\n"
+    page = GetResult(
+        "Sources/recap.md", {"type": "source"}, "# Recap\n", text, content_hash(text), 0.0
+    )
+    recorded_page = memory_refs.memory_ref(memory_refs.new_id())
+    recorded_unit = f"{recorded_page}#unit-1"
+
+    def digests() -> tuple[str, str]:
+        canonical, _ = retained_inputs.parse_reference(recorded_page)
+        parent, unit_ref = retained_inputs.parse_reference(recorded_unit)
+        whole = EpisodeInputOwner._page_evidence(page, canonical, None)
+        unit = EpisodeInputOwner._page_evidence(
+            page, parent, None, unit_ref=unit_ref, unit_fingerprint="fingerprint-1"
+        )
+        return whole["digest"], unit["digest"]
+
+    before = digests()
+    flip_the_emitted_scheme(monkeypatch)
+
+    assert digests() == before
 
 
 def test_the_id_backfill_skips_a_note_whose_identity_key_is_empty(tmp_path: Path) -> None:
