@@ -305,14 +305,18 @@ def drain(
     from .. import embeddings, foreground_priority
 
     with (
-        foreground_priority.cancellable(stop),
+        foreground_priority.bulk(stop=stop),
         runtime_resources.model_work("bulk", cancel_event=stop),
     ):
-        blocked = embeddings.backend_unavailable()
+        blocked = embeddings.backend_disabled()
         if blocked is not None:
             return Drained(blocked=blocked)
         index = embeddings.get_embedding_index(vault_root)
         plan = _plan(vault_root, index, audit_rows)
+        # The model loads only for pages to embed: an idle poll must not reload one that the reaper unloaded.
+        blocked = embeddings.backend_unavailable() if plan.work else None
+        if blocked is not None:
+            return Drained(blocked=blocked)
         return _carry_out(vault_root, index, plan, stop, pages, publication)
 
 
@@ -392,6 +396,8 @@ def _carry_out(
     pages: int,
     publication: int,
 ) -> Drained:
+    from .. import foreground_priority
+
     embedded = owed = 0
     batch: list[tuple[str, StoreStamp, ParentRows]] = []
     handled = 0
@@ -417,7 +423,7 @@ def _carry_out(
         batch.clear()
 
     gone: list[str] = []
-    for rel in plan.work:
+    for rel in foreground_priority.yielding_in_bulk(plan.work):  # a request runs ahead of each page
         if handled >= pages or (stop is not None and stop.is_set()):
             break
         handled += 1

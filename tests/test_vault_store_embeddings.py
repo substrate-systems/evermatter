@@ -14,6 +14,7 @@ import logging
 import multiprocessing
 import os
 import sqlite3
+import threading
 import time
 import zlib
 from contextlib import closing
@@ -33,6 +34,7 @@ from exomem import (
     embeddings,
     find,
     find_candidates,
+    foreground_priority,
     freshness,
     index_paths,
     lexstore,
@@ -821,6 +823,40 @@ def test_a_committed_write_wakes_the_idle_drain_instead_of_waiting_for_its_poll(
         )
     finally:
         drain.stop()
+
+
+def test_an_idle_drain_turn_leaves_the_model_unloaded(stored, encoder, monkeypatch):
+    """A drain that loads the encoder before it knows there is work: every idle poll reloads the model
+    that the reaper unloaded, so the model never leaves memory."""
+    catch_up(stored)
+
+    def load():
+        raise AssertionError("an idle drain turn loaded the model")
+
+    monkeypatch.setattr(embeddings, "backend_unavailable", load)
+    drained = vectors.drain(stored)
+
+    assert drained.blocked is None and not drained.progressed and not drained.more
+
+
+def test_a_drain_turn_waits_while_a_request_is_in_flight(stored, writer, encoder):
+    """A drain that encodes beside a foreground request: under the GIL every stage of that request
+    runs several times slower."""
+    catch_up(stored)
+    commit(writer, HARBOUR)
+    current = hashlib.sha256(HARBOUR).hexdigest()
+
+    def stamped() -> bool:
+        stamp = index_of(stored).store_stamps([ALPHA]).get(ALPHA)
+        return stamp is not None and stamp.sha256 == current
+
+    with foreground_priority.foreground():
+        worker = threading.Thread(target=vectors.drain, args=(stored,))
+        worker.start()
+        time.sleep(0.5)  # well inside the bulk pass's first grace wait
+        assert not stamped()
+    worker.join(timeout=20)
+    assert stamped()
 
 
 def test_a_workstation_service_keeps_a_store_mode_vaults_vectors_level_with_the_store(served, encoder, monkeypatch):
