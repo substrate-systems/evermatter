@@ -217,15 +217,21 @@ def test_a_snapshot_of_another_store_than_the_routed_one_is_withheld(service, mo
 def test_a_snapshot_read_borrows_nothing_that_a_sourced_append_needs(service, monkeypatch):
     """Source metadata lends the idle store handle and refuses while any checkout borrows it (design D12)."""
     root, server = service.root, runtime._server(service.root)
-    borrowed = []
+    caller, borrowed = threading.get_ident(), []
     store_ids = server._store_ids
-    # The read has opened its snapshot when it asks for the store's identity, and has not yet returned.
-    monkeypatch.setattr(server, "_store_ids", lambda snapshot: (
-        borrowed.append(dict(service.manager._store_borrowers)), store_ids(snapshot))[1])
+
+    def spy(snapshot):
+        # The read has opened its snapshot when it asks for the store's identity, and has not yet returned.
+        # The store thread asks too, in a checkout of its own, so only the caller's own borrow counts.
+        if threading.get_ident() == caller:
+            borrowed.append(caller in service.manager._store_borrowers)
+        return store_ids(snapshot)
+
+    monkeypatch.setattr(server, "_store_ids", spy)
 
     reply = call(root, "record_memory", **QUERY)
 
-    assert reply["rows"] and borrowed == [{}], "a store read in flight borrowed the store"
+    assert reply["rows"] and borrowed == [False], "a store read in flight borrowed the store"
 
 
 def test_a_move_of_the_lease_during_a_read_answers_retryable_busy(service, monkeypatch):
