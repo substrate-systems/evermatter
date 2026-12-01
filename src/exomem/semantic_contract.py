@@ -2587,7 +2587,9 @@ def borrow_link_snapshot(
     must not queue behind that. An outside edit the watcher has seen but not yet
     published does not decline the borrow; the lender's answer is the last
     published generation, and the caller decides each page's existence and
-    visibility live.
+    visibility live. In a store-mode vault the stored pages are proved current by the store's
+    revision; the files that the store does not own are as of the last build or the last
+    outside-change commit that moved it.
 
     The reason is the first one this borrow declined on, which `link_corpus_coming` reads.
     `declined` receives the same reason as one closed `declined_<reason>` counter, for telemetry.
@@ -2603,7 +2605,11 @@ def borrow_link_snapshot(
     if _store_census_owns(root) is not None:
         # A store-mode vault keeps no freshness registry live and drops the corpus event caption at
         # each commit on purpose, so the file-mode proof below can never hold. The store-mode proof
-        # is the configuration census (it holds the store revision) and needs no walk or lock.
+        # is the configuration census (it holds the store revision) and needs no walk or lock. It
+        # proves the stored pages. The files that the store does not own are lent as of the last
+        # build, like the pending outside edits that the file-mode borrow tolerates: the watcher's
+        # importer commits each outside change to one (`StoreChange.refresh`), and that commit moves
+        # this corpus (`advance_corpus_for_store_commit`); every corpus build proves them by a walk.
         published = borrow_published_corpus(root)
         if published is None:
             decline(CORPUS_ABSENT)

@@ -531,3 +531,30 @@ def test_a_store_vault_lends_its_link_snapshot_after_a_cold_start_and_after_each
     with request_scope(owner_principal()):
         reply = page_citations.inbound_citations(f"exomem://memory/{TARGET_ID}", served)
     assert (reply["state"], reply["count"]) == ("ready", 1)
+
+
+@pytest.mark.parametrize("outside", ["created", "deleted"])
+def test_the_link_snapshot_follows_an_outside_change_to_a_file_the_store_does_not_own(served, writer, corpus_cache_on, outside):  # noqa: F811
+    """Defect that this guards: the borrow lends the files that the store does not own as of the last build.
+    That holds only while the commit that the watcher's importer makes for an outside change moves the corpus,
+    so a new file is lent and a deleted one is dropped with no build between: a link to a new reference page
+    would read as missing, and a deleted twin would make a bare title ambiguous, until some reader built."""
+    page = "Reference/Lonely Lantern.md"
+    if outside == "deleted":
+        keep_file(served, page, "---\ntitle: Lonely Lantern\n---\n# Lonely Lantern\n")
+    semantic_contract.build_corpus_context(served)
+    stem = page.removesuffix(".md")
+    lent, _ = semantic_contract.borrow_link_snapshot(served)
+    assert (stem in lent.resolver.full_paths) is (outside == "deleted")
+
+    if outside == "created":
+        keep_file(served, page, "---\ntitle: Lonely Lantern\n---\n# Lonely Lantern\n")
+    else:
+        (served / page).unlink()
+    # What the importer commits for an outside change to a file that the store does not own.
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "an outside change to a file that the store does not own", refresh=(page,),
+    ))
+    lent, declined = semantic_contract.borrow_link_snapshot(served)
+    assert declined is None and lent is not None
+    assert (stem in lent.resolver.full_paths) is (outside == "created")
