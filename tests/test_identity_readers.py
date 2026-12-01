@@ -11,8 +11,19 @@ from urllib.parse import quote
 
 import pytest
 
-from exomem import audit, context_refs, memory_refs, source_custody
+from exomem import (
+    audit,
+    compiled_history,
+    context_refs,
+    memory_refs,
+    review_state,
+    source_custody,
+    vocabulary_notifications,
+    vocabulary_workflow,
+)
 from exomem.governance import egress, lifecycle, membership, policy
+from exomem.governance.principal import owner_principal, request_scope
+from exomem.vocabulary_state import VocabularyState
 
 NOTES = "Knowledge Base/Notes"
 
@@ -159,6 +170,12 @@ def flip_the_emitted_scheme(monkeypatch: pytest.MonkeyPatch) -> None:
     new_scheme = context_refs.SCHEMES[1]
     monkeypatch.setattr(context_refs, "SCHEME", new_scheme)
     monkeypatch.setattr(memory_refs, "REF_PREFIX", f"{new_scheme}://{memory_refs.NAMESPACE}")
+    # Set at import from `SCHEME`, so the flip of `SCHEME` above does not reach it.
+    monkeypatch.setattr(
+        vocabulary_workflow,
+        "REVIEW_PREFIX",
+        f"{new_scheme}://{vocabulary_workflow.REVIEW_NAMESPACE}",
+    )
 
 
 def test_after_the_scheme_flips_readers_still_read_stored_old_scheme_references(
@@ -201,6 +218,64 @@ def test_a_page_deleted_before_the_scheme_flips_stays_forgotten_in_either_scheme
 
     for scheme in context_refs.SCHEMES:
         assert lifecycle.is_tombstoned_in(tombstones, f"{scheme}://memory/{identity}")
+
+
+def test_after_the_scheme_flips_a_page_keeps_its_history_and_its_review_decisions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page, related = memory_refs.new_id(), memory_refs.new_id()
+
+    def keys() -> tuple[str, ...]:
+        target = memory_refs.memory_ref(page)
+        return (
+            target,
+            compiled_history.history_dir(target),
+            review_state.item_id(target),
+            review_state.item_id(target, partition="unit"),
+            review_state.fingerprint(
+                target_ref=target,
+                categories=["stale"],
+                reasons=[],
+                related_refs=[memory_refs.memory_ref(related)],
+            ),
+        )
+
+    before = keys()
+    flip_the_emitted_scheme(monkeypatch)
+    after = keys()
+
+    assert after[0] != before[0]
+    assert after[1:] == before[1:]
+
+
+def test_after_the_scheme_flips_a_vocabulary_item_keeps_one_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = memory_refs.new_id()
+
+    def item() -> vocabulary_workflow.WorkItem:
+        target = memory_refs.memory_ref(page)
+        return vocabulary_workflow.make_item(
+            family="relation-type/v1",
+            signal="generic-pair",
+            targets={target: "a1"},
+            evidence=[vocabulary_workflow.Evidence(target, "a1", "origin:1")],
+            registry_hashes={"relations": "r1"},
+            projection_status="current",
+        )
+
+    observed = item()
+    VocabularyState(tmp_path).observe(observed)
+    flip_the_emitted_scheme(monkeypatch)
+    flipped = item()
+    session = owner_principal(surface="library").with_authorization_session("conversation")
+    with request_scope(session):
+        vocabulary_notifications.take_advisory(tmp_path, [flipped])
+
+    assert flipped.ref != observed.ref
+    assert flipped.fingerprint == observed.fingerprint
+    items = review_state.ReviewStateStore(tmp_path).load()["vocabulary"]["items"]
+    assert list(items) == [observed.ref]
 
 
 def test_the_id_backfill_skips_a_note_whose_identity_key_is_empty(tmp_path: Path) -> None:
