@@ -129,6 +129,7 @@ from . import page_names as page_names_module
 from . import plan_memory as plan_memory_module
 from . import plan_progress as plan_progress_module
 from . import procedure_approval_operation as procedure_approval_operation_module
+from . import prominence as prominence_module
 from . import promotions as promotions_module
 from . import provenance as provenance_module
 from . import public_tools as public_tools_module
@@ -802,7 +803,7 @@ def op_configure_memory(
     action: Literal["inspect", "set", "clear"] = "inspect",
     prominence: str | None = None,
     expected_revision: str | None = None,
-    context: Literal["coding", "conversation"] | None = None,
+    context: Literal[prominence_module.CONTEXTS] | None = None,
 ) -> dict:
     """Inspect or change saved Evermatter engagement for this vault.
 
@@ -852,7 +853,7 @@ def op_configure_memory(
 
             writer_lease.mark_active_mutation_committed()
     engagement = prominence_module.resolved()
-    engagement["change_with"] = prominence_module.configuration_route()
+    engagement["change_with"] = prominence_module.configuration_route(plain_settings=False)
     # The gate this request already resolved, not the level. Under the
     # unreadable-record floor the level says `balanced` while capture is
     # withheld, and an envelope derived from the level alone would hand the

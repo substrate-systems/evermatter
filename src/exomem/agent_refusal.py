@@ -17,7 +17,8 @@ waits) rides beside it under `diagnostics`.
 
 A producer states its next call and its outcome in its own details, in command terms, so that this
 module keeps no knowledge of any producer: `retry_with` (arguments to change on the call that was
-refused), `retry_call` (the whole of a different call) and `fate` (what happened to the data).
+refused), `retry_call` (the whole of a different call) and `fate` (what happened to the data). A typed
+tool refuses a call before any command exists and states no next call: it names what to fix in `message`.
 """
 
 from __future__ import annotations
