@@ -94,6 +94,16 @@ def test_unclosed_headers_never_look_like_absent_frontmatter(raw: bytes):
         vault_module.read_frontmatter_header(io.BytesIO(raw), 16384)
 
 
+def test_header_reader_refuses_a_fence_behind_repeated_byte_order_marks():
+    """The grammar skips one byte-order mark: a fence behind more is unreadable metadata, never no metadata."""
+    raw = b"\xef\xbb\xbf\xef\xbb\xbf---\nkey: value\n---\nbody"
+    with pytest.raises(vault_module.FrontmatterError) as error:
+        vault_module.read_frontmatter_header(io.BytesIO(raw), 16384)
+    assert error.value.code == "INVALID_FRONTMATTER"
+    assert "byte-order mark" in error.value.reason
+    assert vault_module.read_frontmatter_header(io.BytesIO(b"\xef\xbb\xbf\xef\xbb\xbfplain note"), 16384) == b""
+
+
 def test_allowance_counts_large_transcripts_once_with_bounded_body_prefetch(custody, monkeypatch):
     vault, page, header = custody
     header = header.replace(b"binary_size:", b"description: " + b"x" * 9000 + b"\nbinary_size:")
