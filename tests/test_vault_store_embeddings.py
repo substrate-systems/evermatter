@@ -14,6 +14,7 @@ import logging
 import multiprocessing
 import os
 import sqlite3
+import threading
 import time
 import zlib
 from contextlib import closing
@@ -33,10 +34,12 @@ from exomem import (
     embeddings,
     find,
     find_candidates,
+    foreground_priority,
     freshness,
     index_paths,
     lexstore,
     memory_refs,
+    picture_terms,
     readiness,
     recall_space,
     semantic_drain,
@@ -561,6 +564,33 @@ def test_a_cursor_beyond_the_audit_trail_makes_the_drain_compare_every_page(stor
     assert index.store_cursor() == cursor
 
 
+def test_picture_rows_cut_with_older_picture_terms_are_withheld_then_recut_alone(
+    stored, writer, encoder, monkeypatch
+):
+    """An upgrade that moves the picture terms: a store-mode sidecar would keep serving picture
+    chunks without the new terms, because the cursor shows the drain no changed page."""
+    picture = "Knowledge Base/Notes/Harbour photo.jpg.md"
+    commit(
+        writer,
+        b'---\ntitle: "Harbour photo.jpg"\nmedia_type: image\nmedia_file: "Notes/Harbour photo.jpg"\n'
+        b'imported_from: "/import/Summer trip/Day 2/Harbour photo.jpg"\nimport_collection: "Summer trip"\n'
+        b'collection_path: "Day 2/Harbour photo.jpg"\n---\n# Harbour photo.jpg\n',
+        picture,
+    )
+    catch_up(stored)
+    assert any("Summer trip" in text for text in chunk_texts(stored, picture))
+    monkeypatch.setattr(picture_terms, "PICTURE_TERMS_VERSION", picture_terms.PICTURE_TERMS_VERSION + 1)
+
+    assert picture not in hit_paths(stored, "summer trip day")
+    assert ALPHA in hit_paths(stored, "lighthouse keeper tide"), "pages that are not pictures stay"
+    recut = catch_up(stored)
+    again = catch_up(stored)
+
+    assert recut.embedded == 1, "only the picture page is cut again"
+    assert picture in hit_paths(stored, "summer trip day")
+    assert again.embedded == 0
+
+
 def test_a_page_that_keeps_failing_does_not_keep_the_pages_behind_it_owed(stored, writer, encoder):
     """A retry that takes the same four owed pages each turn: pages that fail for good, ahead of a
     page that would succeed, keep it owed (and withheld) for ever."""
@@ -782,6 +812,63 @@ def test_a_committed_write_wakes_the_idle_drain_instead_of_waiting_for_its_poll(
     try:
         wait_until(lambda: turns and not turns[-1].more)  # the first pass is done: it sleeps now
         # No fan-out, so the wake is the commit's own and not a receipt's.
+        vault_module.batch_atomic_write(
+            [write_path.planned(served, ALPHA, HARBOUR.decode())],
+            vault_root=served,
+            post_commit_fanout=False,
+        )
+        wait_until(
+            lambda: (stamp := index_of(served).store_stamps([ALPHA]).get(ALPHA)) is not None
+            and stamp.sha256 == hashlib.sha256(HARBOUR).hexdigest()
+        )
+    finally:
+        drain.stop()
+
+
+def test_an_idle_drain_turn_leaves_the_model_unloaded(stored, encoder, monkeypatch):
+    """A drain that loads the encoder before it knows there is work: every idle poll reloads the model
+    that the reaper unloaded, so the model never leaves memory."""
+    catch_up(stored)
+
+    def load():
+        raise AssertionError("an idle drain turn loaded the model")
+
+    monkeypatch.setattr(embeddings, "backend_unavailable", load)
+    drained = vectors.drain(stored)
+
+    assert drained.blocked is None and not drained.progressed and not drained.more
+
+
+def test_a_drain_turn_waits_while_a_request_is_in_flight(stored, writer, encoder):
+    """A drain that encodes beside a foreground request: under the GIL every stage of that request
+    runs several times slower."""
+    catch_up(stored)
+    commit(writer, HARBOUR)
+    current = hashlib.sha256(HARBOUR).hexdigest()
+
+    def stamped() -> bool:
+        stamp = index_of(stored).store_stamps([ALPHA]).get(ALPHA)
+        return stamp is not None and stamp.sha256 == current
+
+    with foreground_priority.foreground():
+        worker = threading.Thread(target=vectors.drain, args=(stored,))
+        worker.start()
+        time.sleep(0.5)  # well inside the bulk pass's first grace wait
+        assert not stamped()
+    worker.join(timeout=20)
+    assert stamped()
+
+
+def test_a_workstation_service_keeps_a_store_mode_vaults_vectors_level_with_the_store(served, encoder, monkeypatch):
+    """A workstation service that starts no vector catch-up for a store-mode vault: no page is ever
+    stamped, so the vector lane withholds every store page and each read compares them all again."""
+    assert not semantic_drain.mode.service_profile_enabled()
+    monkeypatch.setattr(semantic_drain, "IDLE_POLL_SECONDS", 600.0)
+    drain = semantic_drain.start(served)
+    assert drain is not None
+    try:
+        wait_until(lambda: index_of(served).store_cursor() is not None)
+        assert not vectors.withheld(served, index_of(served)).paths
         vault_module.batch_atomic_write(
             [write_path.planned(served, ALPHA, HARBOUR.decode())],
             vault_root=served,

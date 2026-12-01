@@ -1228,7 +1228,9 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
             groups = transcript_passages.chunks(body)
             if groups:
                 return [chunk for group in groups for chunk in chunk_text(page.title, group)]
-        return chunk_text(page.title, body)
+        # A picture's metadata terms are a paragraph of their own (`picture_terms.PICTURE_TERMS_VERSION`).
+        terms = getattr(page, "metadata_terms", "")
+        return chunk_text(page.title, f"{body}\n\n{terms}" if terms else body)
     body = page.body or ""
     idx = body.find("## Extracted text")
     if idx == -1:
@@ -2089,6 +2091,13 @@ class EmbeddingSyncStatus:
         }
 
 
+def _picture_terms_versions(paths: Iterable[str]) -> dict[str, int]:
+    """The picture-terms version that the chunks of each of these picture pages were just cut with."""
+    from . import picture_terms
+
+    return dict.fromkeys(paths, picture_terms.PICTURE_TERMS_VERSION)
+
+
 def upsert_after_write_status(
     vault_root: Path,
     written_paths: list[Path],
@@ -2212,11 +2221,16 @@ def backend_unavailable() -> str | None:
     The checks a write makes before it encodes, in the order it makes them, for a caller that has no
     file to write: the store-mode drain.
     """
+    return backend_disabled() or _load_model()
+
+
+def backend_disabled() -> str | None:
+    """Why no vector can ever be encoded in this process (a status code), without loading the model."""
     if os.environ.get("EXOMEM_DISABLE_EMBEDDINGS"):
         return "embeddings_disabled"
     if _IMPORT_FAILED:
         return "embeddings_import_unavailable"
-    return _load_model()
+    return None
 
 
 def _upsert_after_write_status(
@@ -2396,8 +2410,10 @@ def _upsert_after_write_status(
             )
         )
 
-    from . import semantic_index
+    from . import picture_terms, semantic_index
 
+    # The picture pages of this batch: their chunks carry picture terms, so the upsert records the version.
+    pictures = {page.rel_path for _md, page, *_rest in per_file if picture_terms.is_picture(page.frontmatter)}
     published_paths: list[Path] = []
     prepared: list[tuple] = []
     prepared_count = 0
@@ -2423,11 +2439,13 @@ def _upsert_after_write_status(
             try:
                 publish = getattr(index, "upsert_batch", None)
                 if callable(publish):
+                    versions = _picture_terms_versions(item[1][0] for item in current if item[1][0] in pictures)
                     publication_token = publish(
                         [item[1] for item in current],
                         [item[2] for item in current if item[2] is not None],
                         identity=batch_identity,
                         validate=lambda: all(item[3]() for item in current),
+                        **({"picture_terms": versions} if versions else {}),
                     )
                     if preparation is not None and len(current) == 1 and publication_token is not None:
                         _md, replacement, unit, _validator = current[0]
@@ -3075,7 +3093,7 @@ def index_incremental(
     selection `rebuild_all` uses — so the two agree on WHICH files belong in the index.
     Returns a small stats dict (also the CLI's machine-readable output).
     """
-    from . import access, semantic_index, transcript_passages
+    from . import access, picture_terms, semantic_index, transcript_passages
     from . import find as find_module
 
     scope = index_paths.index_scope()
@@ -3086,6 +3104,7 @@ def index_incremental(
     pending: list[tuple[str, list[str], float]] = []
     legacy_batch: list[tuple[str, list[str], float]] = []
     transcript_paths: set[str] = set()
+    picture_paths: set[str] = set()
     pending_units: list[tuple[semantic_index.SemanticParentIndexState, float]] = []
     seen_on_disk: set[str] = set()
     unit_seen_on_disk: set[str] = set()
@@ -3125,10 +3144,17 @@ def index_incremental(
             continue
         scanned += 1
         seen_on_disk.add(page.rel_path)
-        prior, verified_layout = row_states.get(page.rel_path, (None, False))
+        prior, verified_layout, terms_version = row_states.get(page.rel_path, (None, False, None))
         row = (page.rel_path, chunks, page.mtime)
         timed = transcript_passages.is_source(page.rel_path) and transcript_passages.is_transcript(page.search_body)
+        picture = picture_terms.is_picture(page.frontmatter)
+        if picture:
+            picture_paths.add(page.rel_path)
         if prior is not None and page.mtime <= prior + 1.0:
+            # Same-mtime pictures can hold chunks cut before the current picture terms.
+            if picture and terms_version != picture_terms.PICTURE_TERMS_VERSION:
+                pending.append(row)
+                continue
             # Same-mtime Sources can still have legacy paragraph chunks.
             if timed and not verified_layout:
                 legacy_batch.append(row)
@@ -3187,7 +3213,10 @@ def index_incremental(
             n = len(chs)
             replacements.append((rp, chs, vectors[offset : offset + n], m))
             offset += n
-        index.upsert_batch(replacements, identity=producer, transcript_layout=transcript_paths)
+        index.upsert_batch(
+            replacements, identity=producer, transcript_layout=transcript_paths,
+            picture_terms=_picture_terms_versions(rp for rp, _chs, _m in group if rp in picture_paths),
+        )
         done_files += len(group)
         stats["chunks_embedded"] += len(flat)
         log_fn(

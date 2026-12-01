@@ -292,6 +292,20 @@ def test_a_rendered_recap_parses_back_to_its_fields() -> None:
     assert parsed.said == ("I want the brass one, not the chrome.",)
 
 
+def test_a_recap_that_lists_what_the_person_stated_still_parses() -> None:
+    """A later release lists `said` items instead of quoting them. After a rollback to this
+    release, coverage must still read the Decided lines of a recap that release wrote."""
+    recap = _prepare(said=["Wants the brass lamp.", "Delivery before Friday."])
+    listed = recap.body.replace("> Wants the brass lamp.\n\n> Delivery before Friday.", "- Wants the brass lamp.\n- Delivery before Friday.")
+    assert listed != recap.body
+
+    parsed = capture.parse(listed)
+
+    assert parsed is not None
+    assert parsed.sections["decided"] == ("Buy the brass Harbor Lamp",)
+    assert parsed.said == ("Wants the brass lamp.", "Delivery before Friday.")
+
+
 @pytest.mark.parametrize(
     "edit",
     [

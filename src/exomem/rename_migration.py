@@ -228,6 +228,8 @@ def _migrate_bindings(*, client: str, home: Path, print_fn, report) -> None:
         return
     if result.get("backup"):
         print_fn(f"  backup: {result['backup']}")
+    if warning := hook_module.stamp_warning(result):
+        report(step, f"[warning: {warning}]")
     report(step, f"[done] bound {', '.join(bindings[len(prior['bindings']) :])}")
 
 

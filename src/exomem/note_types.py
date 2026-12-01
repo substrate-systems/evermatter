@@ -18,6 +18,8 @@ code fixed before the registry existed:
 - H, raw and append-only pages: `raw`.
 - I, captured Sources whose compilation the attention queue tracks: `captured_source`.
 - J, pages whose file name follows their frontmatter title: `titled_name`.
+- L, a collection's manifest page, a relation target only where the relation names collections:
+  `collection_manifest`.
 
 The lookup is exact. Each call site keeps its own normalisation of the
 authored value before the lookup, and the lookup adds none.
@@ -40,8 +42,11 @@ from .vault import kb_root
 from .vocabulary import registry
 
 PACK = "note-types.yaml"
-# nosemgrep: ep-word-set -- The note-type registry schema fixes these four closed roles.
-ROLES = frozenset({"compiled", "entity", "source", "evidence"})
+# nosemgrep: ep-word-set -- The note-type registry schema fixes these five closed roles.
+ROLES = frozenset({"compiled", "entity", "source", "evidence", "collection"})
+#: The role only the shipped pack declares, like the `profile` attribute: it marks a collection's
+#: manifest page, and only the product writes one.
+PACK_ONLY_ROLE = "collection"
 # The note-type registry schema fixes the two `sources` values.
 SOURCES_VALUES = frozenset({"required", "optional"})
 # nosemgrep: ep-word-set -- The typed writer implements these partition kinds; a pack entry picks one.
@@ -131,8 +136,6 @@ class NoteType:
     sink_exempt: bool = False
     #: Pages that record one bounded trial: a start, a window and an outcome.
     trial: bool = False
-    #: The page is a structured collection's manifest, whose frontmatter carries the item schema.
-    collection_manifest: bool = False
 
     def values_of(self, field_name: str) -> tuple[str, ...] | None:
         """The values the type accepts for a field, or None when it takes any."""
@@ -177,7 +180,6 @@ def _note_type(entry: registry.Entry) -> NoteType:
         required_frontmatter=_strings(attributes, "required_frontmatter"),
         projects_only=bool(attributes.get("projects_only", False)),
         sink_exempt=bool(attributes.get("sink_exempt", False)),
-        collection_manifest=bool(attributes.get("collection_manifest", False)),
         trial=bool(attributes.get("trial", False)),
     )
 
@@ -256,11 +258,6 @@ def sink_exempt(note_type: NoteType) -> bool:
     return note_type.sink_exempt
 
 
-def collection_manifest(note_type: NoteType) -> bool:
-    """Pages that are a structured collection's manifest."""
-    return note_type.collection_manifest
-
-
 def trial(note_type: NoteType) -> bool:
     """Pages that record one bounded trial, whose window can close without an outcome."""
     return note_type.trial
@@ -273,6 +270,11 @@ def titled_name(note_type: NoteType) -> bool:
     both stay out. The root layout re-derives the names of this set and keeps every other name.
     """
     return note_type.role == "compiled" or note_type.role == "entity" or note_type.role == "source"
+
+
+def collection_manifest(note_type: NoteType) -> bool:
+    """Set L: a structured collection's manifest page, which no other role predicate selects."""
+    return note_type.role == PACK_ONLY_ROLE
 
 
 Predicate = Callable[[NoteType], bool]
@@ -302,13 +304,13 @@ def _folder_name(folder: object, key: str) -> str:
     return parts[1].casefold()
 
 
-def _check_attributes(entry: registry.Entry) -> None:
+def _check_attributes(entry: registry.Entry, *, shipped: bool = False) -> None:
     attributes = entry.attributes
     role = attributes.get("role")
-    if role is not None and role not in ROLES:
+    if role is not None and (role not in ROLES or (role == PACK_ONLY_ROLE and not shipped)):
         raise registry.RegistryError(
             f"INVALID_NOTE_TYPE_ROLE: {entry.key} has note-type role {role!r}; "
-            f"a role is one of {', '.join(sorted(ROLES))}"
+            f"a role is one of {', '.join(sorted(ROLES - {PACK_ONLY_ROLE}))}"
         )
     if not isinstance(attributes.get("time_bounded", False), bool):
         raise registry.RegistryError(
@@ -352,7 +354,7 @@ def _check_writer_shape(entry: registry.Entry) -> None:
     def refuse(detail: str) -> registry.RegistryError:
         return registry.RegistryError(f"INVALID_NOTE_TYPE_ATTRIBUTE: {entry.key} {detail}")
 
-    for name in ("projects_only", "sink_exempt", "trial", "collection_manifest"):
+    for name in ("projects_only", "sink_exempt", "trial"):
         if not isinstance(attributes.get(name, False), bool):
             raise refuse(f"{name} must be true or false")
     for name in (
@@ -576,7 +578,7 @@ def shipped_registry() -> NoteTypeRegistry:
     """The shipped pack alone; a malformed pack is a build defect and raises."""
     entries = {entry.key: entry for entry in registry.pack_entries(PACK)}
     for entry in entries.values():
-        _check_attributes(entry)
+        _check_attributes(entry, shipped=True)
     return _registry(entries)
 
 

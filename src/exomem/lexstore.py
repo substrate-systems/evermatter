@@ -1355,7 +1355,9 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
 #: `capture_day` now holds the source-date fallback of a media sidecar that records no evidence date. A v18
 #: catalogue is rebuilt from canonical pages, which also derives both for every sidecar that exists.
 #: 20: `unit_row_keys` projects authored governed key presence; `title_fts` indexes title contact without BM25 statistics.
-SCHEMA_VERSION = 20
+#: 21: a picture's stemmed text also holds its metadata terms (`ParsedPage.metadata_terms`). A v20 catalogue
+#: is rebuilt from canonical pages, which also derives the terms of every picture that exists.
+SCHEMA_VERSION = 21
 
 #: FTS5 tokenizer for every pre-stemmed full-text column. Tokens arrive
 #: already NFKC-casefolded and stemmed; unicode61 must store each one verbatim:
@@ -1823,6 +1825,8 @@ _OCCURRENCE_COLUMNS = (
 #: Occurrence rows interpreted per batch. Batches are transport: a row the
 #: selected interpretation rejects never counts toward a result or a cap.
 _OCCURRENCE_TRANSPORT_BATCH = 256
+#: Paths bound in one `IN (...)` lookup: under SQLite's smallest default host-parameter limit.
+_PATH_BATCH = 500
 
 
 def _unit_hit(row: tuple, unit: Any, score: float | None) -> SemanticUnitLexicalHit:
@@ -4175,7 +4179,7 @@ def _page_identity(context: bytes, content_hash: str | None, text: str | None) -
     """What stands for a page's stemmed text, a fixed 17 bytes: change the text and the identity changes.
 
     `_insert_page` writes `fts.stemmed` and `pages.content_hash` from one parse of one byte string. The text is
-    `tokenize(title + search_body)`, and the title, the body and the origin-carrier rule read only those bytes,
+    `tokenize(ParsedPage.lexical_text)`, and the title, the body, the metadata terms and the origin-carrier rule read only those bytes,
     the page path and the KB folder name. So, with `context` keying it, the hash of the bytes names the text
     without reading it. A page with no hash is an unparseable one, whose text is its identity.
     """
@@ -4532,6 +4536,12 @@ class _PageRow(NamedTuple):
     #: admitted corpus fingerprint hashes it. Both are None for a page with no full-text row.
     identity: bytes | None
     framed: bytes | None
+    #: The row's id, which keys the page's rows in both full-text tables (`_FTS_PAGES`). A write
+    #: that gives a path another row is a page write, which moves the generation and the journal,
+    #: so a kept state never holds an old id.
+    rowid: int
+    updated: str
+    is_nav: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -4573,7 +4583,7 @@ def _read_catalogue_rows(
     )
     found = conn.execute(
         "SELECT p.path, p.title, p.emitted_parent_path, p.in_vault, p.in_kb, "
-        f"(1{raw_clause}), p.content_hash, {has_text} FROM {pages_from}",
+        f"(1{raw_clause}), p.content_hash, {has_text}, p.rowid, p.updated, p.is_nav FROM {pages_from}",
         (*raw_params, *wanted),
     ).fetchall()
     # A page with no content hash is an unparseable one, whose text is its identity (`_page_identity`).
@@ -4584,11 +4594,12 @@ def _read_catalogue_rows(
         (json.dumps(unparsed, ensure_ascii=False),),
     )) if unparsed else {}
     pages: dict[str, _PageRow] = {}
-    for path, title, parent, in_vault, in_kb, carried, content_hash, has_row in found:
+    for path, title, parent, in_vault, in_kb, carried, content_hash, has_row, rowid, updated, is_nav in found:
         identity = _page_identity(key, content_hash, texts.get(path)) if has_row else None
         pages[path] = _PageRow(
             title, parent, in_vault, in_kb, carried, identity,
             _framed(path, identity) if identity is not None else None,
+            rowid, updated, is_nav,
         )
     revisions_from = (
         "unit_revisions" if paths is None
@@ -6321,6 +6332,31 @@ def record_payload_commit(vault_root: Path, rel_paths: Iterable[str]) -> bool:
     return get_store(vault_root).record_payload_commit(wanted)
 
 
+def page_file_types(vault_root: Path, rel_paths: Iterable[str]) -> dict[str, str]:
+    """The stored `pages.file_type` of each path that has a row, in one query; a path without a row is left out.
+
+    An unusable or absent catalogue answers nothing, so a caller that only enriches its answer
+    leaves the enrichment out.
+    """
+    wanted = list(dict.fromkeys(str(rel) for rel in rel_paths))
+    if not wanted or not _custody_catalogue_live(vault_root):
+        return {}
+    return get_store(vault_root).page_file_types(wanted)
+
+
+def paths_of_file_type(vault_root: Path, file_type: str, *, after: str = "", limit: int) -> list[str] | None:
+    """One page of catalogued paths whose `pages.file_type` is `file_type`, in path order after `after`.
+
+    The caller pages by keyset, so no listing grows with the library. None while the catalogue cannot say.
+
+    None (absent, unusable, unreadable or mid-rebuild) is not "no such pages": a caller that must
+    see every page waits for a catalogue that can answer.
+    """
+    if not _custody_catalogue_live(vault_root):
+        return None
+    return get_store(vault_root).paths_of_file_type(file_type, after=after, limit=limit)
+
+
 def page_eligibility_rows(
     vault_root: Path, rel_paths: Iterable[str]
 ) -> dict[str, tuple[str | None, ...] | None]:
@@ -6791,7 +6827,7 @@ def page_rows(
         title = page.title
         title_lower = page.title_norm if title else ""
         body_lower = page.body_norm
-        stemmed = " ".join(bm25_module.tokenize((title or "") + " " + page.search_body))
+        stemmed = " ".join(bm25_module.tokenize(page.lexical_text))
         updated = page.updated or UNDATED
         # Scene-frame children carry the parent video they collapse into;
         # unparseable rows (page is None) stay NULL like ordinary pages.
@@ -12860,6 +12896,26 @@ class LexicalStore:
                 if self._catalogue_row_fills.get(key) is fill:
                     del self._catalogue_row_fills[key]
 
+    def _stored_page_rows(self, conn: sqlite3.Connection) -> Mapping[str, _PageRow] | None:
+        """Every page row at `conn`'s pinned snapshot, when the catalogue is the store's own rows.
+
+        A reader that a caller narrows to a set of paths takes each path's row from these kept
+        rows, so it joins no page row again for a path that every step of the request names. None
+        for a file-built sidecar, whose readers keep their own queries, and outside a transaction,
+        where a later statement could read rows that these no longer describe.
+        """
+        if not self._reads_store() or not conn.in_transaction:
+            return None
+        generation = self._snapshot_generation(conn)
+        # Every write to a page row or its full-text row moves the generation (the frequency
+        # revision's triggers), so a state kept at this generation holds these rows, wherever the
+        # journal stands. A request that finds one reads no journal row.
+        with self._term_frequency_cache_lock:
+            for state in reversed(self._catalogue_row_states.values()):
+                if state.generation == generation:
+                    return state.pages
+        return self._catalogue_rows(conn, generation).pages
+
     @staticmethod
     def _read_catalogue_state(
         conn: sqlite3.Connection, generation: tuple, position: _JournalPosition | None,
@@ -13500,6 +13556,22 @@ class LexicalStore:
                         ),
                     )
                 )
+                pages = None if postings is None or excluded_clause else self._stored_page_rows(conn)
+                if pages is not None:
+                    # The pool holds admitted pages alone, so no other page's row can match.
+                    pool = self._pool_rowids(
+                        pages, col,
+                        admitted_paths if allowed_paths is None
+                        else (path for path in allowed_paths if path in admitted_paths),
+                    )
+                    paths = [
+                        pool[rowid]
+                        for rowid, _rank in self._pool_matches(conn, ranking_params[0], pool, ranked=False)
+                    ]
+                    call_spans.measure(call_spans.CANDIDATES, len(paths))
+                    return admitted.score_counts(
+                        admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
+                    )
                 columns = "p.path, fts.stemmed" if postings is None else "p.path"
                 rows = conn.execute("SELECT " + columns + " " + ranked_rows, ranking_params)
                 try:
@@ -13536,6 +13608,16 @@ class LexicalStore:
                 params[corroboration_at:corroboration_end],
                 k,
             )
+        pages = None if allowed_paths is None or excluded_clause else self._stored_page_rows(conn)
+        if pages is not None:
+            # The statement below, for a store's pool of paths: its rows, scores and order. The
+            # rank is the same MATCH's bm25 over the catalogue, and ties order by path, whose
+            # binary collation is Python's string order.
+            pool = self._pool_rowids(pages, col, allowed_paths)
+            ranked = sorted(
+                (rank, pool[rowid]) for rowid, rank in self._pool_matches(conn, match, pool, ranked=True)
+            )
+            return [(path, -float(rank)) for rank, path in (ranked if k < 0 else ranked[:k])]
         params.append(k)
         rows = conn.execute(
             "SELECT p.path, -bm25(fts) AS score "
@@ -13545,6 +13627,32 @@ class LexicalStore:
             params,
         ).fetchall()
         return [(p, float(s)) for p, s in rows]
+
+    @staticmethod
+    def _pool_rowids(pages: Mapping[str, _PageRow], col: str, paths: Iterable[str]) -> dict[int, str]:
+        """The row id of each of `paths` that the kept rows hold in the scope `col` names, with its path."""
+        in_scope = operator.attrgetter(col)
+        return {
+            row.rowid: path for path in paths
+            if (row := pages.get(path)) is not None and in_scope(row) == 1
+        }
+
+    @staticmethod
+    def _pool_matches(
+        conn: sqlite3.Connection, match: str, pool: Mapping[int, str], *, ranked: bool,
+    ) -> list[tuple[int, float | None]]:
+        """`(row id, bm25)` for each row of `fts` that `match` selects and `pool` names.
+
+        The pool is a store's kept page rows by row id (`_pool_rowids`), so this reads the
+        full-text index alone and joins no page row. On `+fts.rowid`, which keeps the pool test
+        out of the full-text cursor: pushed into it, each row of the pool runs the MATCH again.
+        A reader that scores the rows itself passes `ranked=False` and gets None for each bm25.
+        """
+        return conn.execute(
+            f"SELECT fts.rowid, {'bm25(fts)' if ranked else 'NULL'} FROM fts "
+            "WHERE fts MATCH ? AND +fts.rowid IN (SELECT value FROM json_each(?))",
+            (match, json.dumps(list(pool))),
+        ).fetchall()
 
     @staticmethod
     def _corroborated_in_rank_order(
@@ -13851,6 +13959,48 @@ class LexicalStore:
             for rel, row in rows.items()
         }
 
+    def page_file_types(self, rel_paths: list[str]) -> dict[str, str]:
+        """Stored `pages.file_type` per path that has a row and a file type: one query per batch of paths."""
+        found: dict[str, str] = {}
+        if self._sidecar_unreadable():
+            return found
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return found
+                for start in range(0, len(rel_paths), _PATH_BATCH):
+                    batch = rel_paths[start : start + _PATH_BATCH]
+                    marks = ", ".join("?" for _path in batch)
+                    for path, file_type in conn.execute(
+                        f"SELECT path, file_type FROM pages WHERE path IN ({marks})",  # noqa: S608 - placeholders only
+                        batch,
+                    ):
+                        if file_type is not None:
+                            found[str(path)] = str(file_type)
+                return found
+        except sqlite3.Error as error:
+            self._note_query_failure(error, "lexical file-type probe declined (%s)")
+            return {}
+
+    def paths_of_file_type(self, file_type: str, *, after: str, limit: int) -> list[str] | None:
+        """Up to `limit` paths after `after` whose stored `pages.file_type` is `file_type`; None when this catalogue cannot answer."""
+        if self._sidecar_unreadable():
+            return None
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return None
+                return [
+                    str(path)
+                    for (path,) in conn.execute(
+                        "SELECT path FROM pages WHERE path > ? AND file_type = ? ORDER BY path LIMIT ?",
+                        (after, file_type, int(limit)),
+                    )
+                ]
+        except sqlite3.Error as error:
+            self._note_query_failure(error, "lexical file-type listing declined (%s)")
+            return None
+
     def page_eligibility_rows(
         self, rel_paths: list[str]
     ) -> dict[str, tuple[str | None, ...] | None]:
@@ -13960,6 +14110,10 @@ class LexicalStore:
         """
         from . import duplicates
 
+        if self._reads_store():
+            # The commit derived these rows in its own transaction. Reading a page file that store mode
+            # never wrote would flag the catalogue stale, and the next lookup would walk the whole vault.
+            return True
         if self._failed:
             self._payload_stale = True
             return False
@@ -15391,6 +15545,13 @@ class LexicalStore:
         the whole JSON array for each, so a few hundred candidates cost ~0.2 s.
         """
         col = "in_vault" if scope == "vault" else "in_kb"
+        pages = self._stored_page_rows(conn)
+        if pages is not None:
+            in_scope = operator.attrgetter(col)
+            return {
+                path: row.emitted_parent for path in paths
+                if (row := pages.get(path)) is not None and in_scope(row) == 1
+            }
         rows = conn.execute(
             "SELECT p.path, p.emitted_parent_path FROM json_each(?) requested "
             "CROSS JOIN pages p ON p.path = requested.value "
@@ -15541,11 +15702,15 @@ class LexicalStore:
 
     @staticmethod
     def _substring_predicate(
-        tokens: list[str], scope: str,
+        tokens: list[str], scope: str, *, page_filters: bool = True,
     ) -> tuple[list[str], list[object]]:
-        """The shared trigram accelerator and exact all-token substring predicate."""
+        """The shared trigram accelerator and exact all-token substring predicate.
+
+        `page_filters=False` leaves the scope and navigation tests out, for a reader that applies
+        them to its paths before the query and reads `tri` alone.
+        """
         col = "in_vault" if scope == "vault" else "in_kb"
-        clauses: list[str] = [f"p.{col} = 1", "p.is_nav = 0"]
+        clauses: list[str] = [f"p.{col} = 1", "p.is_nav = 0"] if page_filters else []
         params: list[object] = []
         long_tokens = [t for t in tokens if len(t) >= 3]
         if long_tokens:
@@ -15583,6 +15748,9 @@ class LexicalStore:
         allowed_paths: set[str] | None = None,
     ) -> list[str]:
         """Return the recency-ordered exact substring matches, capped after ordering."""
+        pages = None if allowed_paths is None else self._stored_page_rows(conn)
+        if pages is not None:
+            return self._pool_substring_query(conn, tokens, scope, k, allowed_paths, pages)
         if allowed_paths is None:
             clauses, params = self._substring_predicate(tokens, scope)
             source = "FROM tri JOIN pages p ON p.rowid = tri.rowid WHERE " + " AND ".join(clauses)
@@ -15601,6 +15769,40 @@ class LexicalStore:
             params,
         ).fetchall()
         return [r[0] for r in rows]
+
+    def _pool_substring_query(
+        self, conn: sqlite3.Connection, tokens: list[str], scope: str, k: int | None,
+        allowed_paths: Set[str], pages: Mapping[str, _PageRow],
+    ) -> list[str]:
+        """`_substring_query` for a store's pool of paths: the same matches, in the same order.
+
+        The kept rows decide scope and navigation and name each page's row id, so the query tests
+        only the pool's rows of `tri` and joins no page row. The kept `updated` values order the
+        matches as `ORDER BY p.updated DESC, p.path DESC` does: both columns are text, and the
+        binary collation of text is Python's string order.
+        """
+        in_scope = operator.attrgetter("in_vault" if scope == "vault" else "in_kb")
+        pool = {
+            row.rowid: (row.updated, path) for path in allowed_paths
+            if (row := pages.get(path)) is not None and in_scope(row) == 1 and row.is_nav == 0
+        }
+        clauses, params = self._substring_predicate(tokens, scope, page_filters=False)
+        matches = bool(clauses) and clauses[0] == "tri MATCH ?"
+        # MATCH stays first, as above. The unary plus keeps the pool test out of the full-text
+        # cursor, which would otherwise run the MATCH again for each row of the pool. Without a
+        # MATCH the pool leads, and each of its rows is one probe by row id.
+        clauses.insert(int(matches), ("+" if matches else "") + "tri.rowid IN (SELECT value FROM json_each(?))")
+        params.insert(int(matches), json.dumps(list(pool)))
+        rows = conn.execute("SELECT tri.rowid FROM tri WHERE " + " AND ".join(clauses), params)
+        matched: list[tuple[str, str]] = []
+        try:
+            while batch := rows.fetchmany(request_budget.CHECKPOINT_EVERY):
+                request_budget.checkpoint()
+                matched.extend(pool[rowid] for (rowid,) in batch)
+        finally:
+            rows.close()
+        matched.sort(reverse=True)
+        return [path for _updated, path in (matched if k is None else matched[:max(0, int(k))])]
 
     def _keyword_groups_query(
         self, conn: sqlite3.Connection, tokens: list[str], scope: str, limit: int,
