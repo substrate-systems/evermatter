@@ -1,13 +1,14 @@
 """`exomem-cloud-rehearsal k3s-link`: the private-link rehearsal of
-move-cloud-cells-to-local-storage tasks 6.5, 5.7 and 5.8, on a K3s server and
-one agent with no cell images. It takes about ten minutes and needs no sudo.
+move-cloud-cells-to-local-storage tasks 6.5, 5.7 and 5.8, and the flannel
+backend switch of encrypt-cloud-pod-traffic task 1.2, on a K3s server and one
+agent with no cell images. It needs no sudo.
 
 What runs:
 - the pinned K3s image as a server with embedded etcd and as one agent. Each
   is a privileged container on a Docker network at the Hetzner Cloud network's
   1450-byte MTU, and the agent lowers its own interface to a vSwitch's 1400;
-- the k3s role's flannel configuration on both nodes, rendered by the pinned
-  ansible-core from the role's own template and defaults;
+- the k3s role's flannel configuration for each backend on both nodes,
+  rendered by the pinned ansible-core from the role's own template and defaults;
 - the k3s role's bootstrap re-save helper on the server;
 - the k3s role's client-CA rotation helper, against the server.
 
@@ -15,21 +16,26 @@ The checks are listed in infra/cloud-rehearsal/README.md. Each names the
 failure it exists to catch, and every value in the report says where it was
 read. A failed 6.5 check does not block the 5.7 checks, which use the cluster
 but not its MTU. A failed 5.7 check blocks the 5.8 checks, which rotate the
-client CA on the agent token 5.7 leaves, as the runbook requires.
+client CA on the agent token 5.7 leaves, as the runbook requires. A failed 6.5
+check blocks the 1.2 checks, which start from its link and pod MTU.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import json
+import math
 import os
 import secrets
 import shutil
 import ssl
+import statistics
 import subprocess
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -38,7 +44,7 @@ import httpx
 import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, x25519
 
 from . import images, infra
 from .drill import DrillReport
@@ -74,22 +80,80 @@ RESAVE = "/usr/local/sbin/exomem-k3s-resave-bootstrap"
 ROTATE_CLIENT_CA_SOURCE = ROLE / "files/exomem-k3s-rotate-client-ca.sh"
 ROTATE_CLIENT_CA = "/usr/local/sbin/exomem-k3s-rotate-client-ca"
 # A check of one task also stops when a check of the task it builds on failed.
-BUILDS_ON = {"5.8": "5.7"}
+BUILDS_ON = {"5.8": "5.7", "1.2": "6.5"}
 # K3s's fatal message when a file on disk is newer than its bootstrap copy in
 # etcd (ReconcileBootstrapData in pkg/cluster/bootstrap.go, pinned version).
 NEWER_THAN_DATASTORE = "newer than datastore"
+# The backends the 1.2 checks switch between (encrypt-cloud-pod-traffic D4).
+# K3s's own names, which key the role's k3s_flannel_backends.
+VXLAN, WIREGUARD = "vxlan", "wireguard-native"
+# Flannel sets this on each Node to its backend's Type (BackendType in
+# flannel's backends), under the prefix K3s gives flannel.
+BACKEND_TYPE_ANNOTATION = "flannel.alpha.coreos.com/backend-type"
+# The host-network ports the nodes use between them here: the K3s supervisor
+# and API, and the kubelet. The role's inter-node firewall admits them, and the
+# encryption claim leaves them out (encrypt-cloud-pod-traffic, Non-Goals).
+HOST_NETWORK_FILTER = "tcp port 6443 or tcp port 10250"
+# Where each ping pod serves HTTP for the cross-node request, and how many
+# sequential requests time the hop on each backend.
+HTTP_PORT, TIMED_REQUESTS = 8080, 20
+# A Docker network that carries the WireGuard underlay, apart from the node
+# network, at the MTU the role's k3s_wireguard_mtu assumes.
+UNDERLAY_SUBNET, UNDERLAY_DYNAMIC_RANGE = "172.29.85.0/24", "172.29.85.128/25"
+UNDERLAY_IPS = {SERVER_NAME: "172.29.85.10", AGENT_NAME: "172.29.85.11"}
+# How the underlay takes all traffic between the node addresses, as wg-quick
+# routes a tunnel: a table that sends the other node's address into it, and a
+# mark on the tunnel's own packets that keeps them out of that table.
+UNDERLAY_TABLE, UNDERLAY_MARK, UNDERLAY_PRIORITY = 51820, "0xca6c", 100
 # Busybox ping cannot forbid fragmentation; iputils can (-M do). openssl runs
-# the k3s role's client-CA helper, which the K3s image cannot run.
-TOOLS_DOCKERFILE = "FROM {alpine}\nRUN apk add --no-cache iputils-ping openssl\n"
+# the k3s role's client-CA helper, which the K3s image cannot run. The 1.2
+# checks serve HTTP with busybox-extras' httpd and time it with curl, capture
+# with tcpdump, and read and build WireGuard devices with wg and iproute2.
+TOOLS_DOCKERFILE = (
+    "FROM {alpine}\n"
+    "RUN apk add --no-cache iputils-ping openssl busybox-extras curl tcpdump iproute2 wireguard-tools-wg\n"
+)
+# Restarts K3s in place (encrypt-cloud-pod-traffic D5): stopped from outside
+# while HELD exists, K3s starts again once it is gone.
+HELD, K3S_PID = "/run/exomem-rehearsal-k3s-held", "/run/exomem-rehearsal-k3s.pid"
 ADAPTATIONS = [
     "both nodes run in privileged containers on one runner; the agent's eth0 is lowered to 1400 bytes to "
     "model a vSwitch, and the Docker network's 1450 models the Hetzner Cloud network",
-    "a K3s restart is a container restart, which also recreates the node's network namespace and pods",
-    "the server takes its token and agent token from a bind-mounted config.yaml, which the checks rewrite",
+    "a 5.7 or 5.8 K3s restart is a container restart, which also recreates the node's network namespace and "
+    "pods; a 1.2 restart stops and starts K3s under a shell that stays the container's first process, which "
+    "keeps both, as systemd's KillMode=process does on a host",
+    "the server takes its token, agent token and flannel backend from a bind-mounted config.yaml, which the "
+    "checks rewrite",
     "the K3s image has no openssl, so the client-CA helper runs in the tools image, in the server's network "
     "namespace, on the server's data volume and with the server's own k3s binary",
     "the lost disk is a copy of the agent's kubelet client certificate, key and node password, taken while it runs",
+    "the 1.2 switch runs the steps of the role's handler that recreates the flannel device, with the role's "
+    "device names, not Ansible itself; the inter-node firewall is not modelled, and the role's contract tests "
+    "cover its rules",
+    "the WireGuard underlay of a host outside the provider's network is a WireGuard interface in each node's "
+    "namespace over a second Docker network, with all traffic between the node addresses routed into it",
 ]
+
+
+def supervisor_script(held: str, pidfile: str) -> str:
+    """The first process of a node container, given K3s's command as its
+    arguments. K3s stopping on its own stops the container with K3s's status,
+    so a reconcile fatal still reads as an exited server (5.7). A container
+    stop ends K3s and the container. K3s stopped while `held` exists starts
+    again once it is gone, in the same container, network namespace and pods."""
+
+    return f"""rm -f {held}
+trap 'kill -TERM "$pid" 2>/dev/null; wait "$pid"; exit 143' TERM INT
+while :; do
+  while [ -e {held} ]; do sleep 1; done
+  "$@" &
+  pid=$!
+  echo "$pid" > {pidfile}
+  wait "$pid"
+  status=$?
+  [ -e {held} ] || exit "$status"
+done
+"""
 
 
 def _now() -> dt.datetime:
@@ -104,6 +168,9 @@ class Node:
     config: Path
     # Docker volume name -> the path it is mounted on.
     volumes: dict[str, str]
+    # The node's own flannel configuration file, bind-mounted, and the backend it names.
+    flannel_conf: Path
+    backend: str = VXLAN
 
     @property
     def k3s(self) -> infra.K3s:
@@ -118,18 +185,28 @@ class Link:
     report: DrillReport
     stack: infra.Stack
     labels: list[str]
-    # The role's values as ansible-core evaluated them, and its rendered flannel configuration.
+    # The role's values as ansible-core evaluated them, and its flannel configuration by backend.
     role: dict[str, Any] = field(default_factory=dict)
-    conf: Path | None = None
+    confs: dict[str, Path] = field(default_factory=dict)
     tools_image: str = ""
     server: Node | None = None
     agent: Node | None = None
     server_token: str = ""
     agent_tokens: dict[str, str] = field(default_factory=dict)
+    # The agent token the server's configuration holds: A, then B after 5.7.
+    agent_token: str = "A"
     ca_hash: str = ""
     volumes: list[str] = field(default_factory=list)
     # The copy of the agent's kubelet credentials that stands for a lost disk.
     lost_disk: Path | None = None
+    # The Docker network of the WireGuard underlay while it exists.
+    underlay: str = ""
+
+    def flannel(self, backend: str) -> dict[str, Any]:
+        """What the role derives for `backend`: its Type, device, port, the
+        devices of the other backends, its overhead and the pod MTU."""
+
+        return self.role["backends"][backend]
 
 
 def tool_version(name: str) -> str:
@@ -140,37 +217,49 @@ def tool_version(name: str) -> str:
     raise RuntimeError(f"{name} is not pinned in {TOOL_VERSIONS}")
 
 
-def render_role(workdir: Path) -> tuple[dict[str, Any], Path]:
-    """The k3s role's flannel configuration and the values the checks expect,
-    rendered by the pinned ansible-core from the role's template and defaults,
-    so that no MTU or CIDR in this module is a copy of the role's.
+def render_role(workdir: Path) -> tuple[dict[str, Any], dict[str, Path]]:
+    """The k3s role's flannel configuration for each backend and the values
+    the checks expect, rendered by the pinned ansible-core from the role's
+    template and defaults, so that no MTU, port, device or CIDR in this module
+    is a copy of the role's.
 
     The rehearsal uses the role's k3s_flannel_mtu once it is set. While it is
     unset, before the rollout commit, it uses the smallest dedicated link the
     role declares, which is the value that commit sets."""
 
-    conf, values, play = workdir / "flannel-net-conf.json", workdir / "role-values.json", workdir / "render-role.yml"
+    values, play = workdir / "role-values.json", workdir / "render-role.yml"
+    confs = {backend: workdir / f"flannel-net-conf-{backend}.json" for backend in (VXLAN, WIREGUARD)}
+    for_each_backend = {"loop": list(confs), "vars": {"k3s_flannel_backend": "{{ item }}"}}
     play.write_text(yaml.safe_dump([{
         "hosts": "localhost", "gather_facts": False,
         "vars": {"ansible_python_interpreter": "{{ ansible_playbook_python }}"},
+        # Below task vars, so that each backend's task names its own backend.
+        "vars_files": [str(ROLE / "defaults/main.yml")],
         "tasks": [
-            {"ansible.builtin.include_vars": {"file": str(ROLE / "defaults/main.yml")}},
             {"ansible.builtin.set_fact": {"k3s_role_default_flannel_mtu": "{{ k3s_flannel_mtu }}"}},
             {"ansible.builtin.set_fact": {"k3s_flannel_mtu": (
                 "{{ k3s_role_default_flannel_mtu if k3s_role_default_flannel_mtu is not none"
                 " else [k3s_vswitch_mtu, k3s_wireguard_mtu] | min }}")}},
             {"ansible.builtin.template": {"src": str(ROLE / "templates/flannel-net-conf.json.j2"),
-                                          "dest": str(conf), "mode": "0644"}},
+                                          "dest": str(workdir / "flannel-net-conf-{{ item }}.json"),
+                                          "mode": "0644"}, **for_each_backend},
+            {"ansible.builtin.set_fact": {"k3s_rehearsal_backends": (
+                "{{ k3s_rehearsal_backends | default({}) | combine({item: {"
+                "'type': k3s_flannel_backends[item].type, 'device': k3s_flannel_device,"
+                " 'other_devices': k3s_flannel_other_devices, 'port': k3s_flannel_port | int,"
+                " 'overhead': k3s_flannel_backends[item].overhead | int,"
+                " 'pod_mtu': k3s_flannel_pod_mtu | int}}) }}")}, **for_each_backend},
             {"ansible.builtin.copy": {"dest": str(values), "mode": "0644", "content": (
                 "{{ {'k3s_version': k3s_version, 'cluster_cidr': k3s_cluster_cidr,"
                 " 'role_default_flannel_mtu': k3s_role_default_flannel_mtu,"
-                " 'flannel_mtu': k3s_flannel_mtu | int, 'pod_mtu': k3s_flannel_pod_mtu | int,"
-                " 'conf_path': k3s_flannel_conf_path} | to_json }}")}},
+                " 'flannel_mtu': k3s_flannel_mtu | int, 'conf_path': k3s_flannel_conf_path,"
+                " 'wireguard_interface': k3s_wireguard_interface, 'wireguard_port': k3s_wireguard_port | int,"
+                " 'wireguard_mtu': k3s_wireguard_mtu | int, 'backends': k3s_rehearsal_backends} | to_json }}")}},
         ],
     }]), encoding="utf-8")
     run(["uvx", "--from", f"ansible-core=={tool_version('ANSIBLE_CORE_VERSION')}", "ansible-playbook",
          "-i", "localhost,", "-c", "local", str(play)], cwd=workdir, timeout=600)
-    return json.loads(values.read_text(encoding="utf-8")), conf
+    return json.loads(values.read_text(encoding="utf-8")), confs
 
 
 def image_k3s_version(labels: list[str]) -> str:
@@ -221,14 +310,27 @@ def node_volumes(link: Link, node: str) -> dict[str, str]:
 
 
 def node_mounts(link: Link, node: Node) -> list[str]:
-    assert link.conf is not None
     mounts = ["--mount", infra.containerd_mount(link.stack)]
     for name, path in node.volumes.items():
         mounts += ["--mount", f"type=volume,src={name},dst={path}"]
     return mounts + [
         "--mount", f"type=bind,source={node.config},target=/etc/rancher/k3s/config.yaml,readonly",
-        "--mount", f"type=bind,source={link.conf},target={link.role['conf_path']},readonly",
+        "--mount", f"type=bind,source={node.flannel_conf},target={link.role['conf_path']},readonly",
     ]
+
+
+def write_flannel_conf(link: Link, node: Node, backend: str) -> None:
+    # In place, as write_config: the running container holds this inode.
+    node.flannel_conf.write_text(link.confs[backend].read_text(encoding="utf-8"), encoding="utf-8")
+    node.backend = backend
+
+
+def node_command(k3s: list[str], before: str = "") -> list[str]:
+    """The container's entrypoint and arguments: `before`, then K3s under the
+    shell that restarts it in place (supervisor_script)."""
+
+    return ["--entrypoint", "/bin/sh", images.K3S,
+            "-c", before + supervisor_script(HELD, K3S_PID), "k3s-node", "/bin/k3s", *k3s]
 
 
 def flannel_args(link: Link) -> list[str]:
@@ -243,7 +345,12 @@ def write_config(path: Path, settings: dict[str, str]) -> None:
 
 def write_server_config(link: Link, agent_token: str) -> None:
     assert link.server is not None
-    write_config(link.server.config, {"token": link.server_token, "agent-token": link.agent_tokens[agent_token]})
+    settings = {"token": link.server_token, "agent-token": link.agent_tokens[agent_token]}
+    # As the role's config.yaml.j2: the backend only when it is not K3s's default.
+    if link.server.backend != VXLAN:
+        settings["flannel-backend"] = link.server.backend
+    write_config(link.server.config, settings)
+    link.agent_token = agent_token
 
 
 def write_agent_config(link: Link, agent_token: str) -> None:
@@ -256,7 +363,9 @@ def write_agent_config(link: Link, agent_token: str) -> None:
 def start_server(link: Link) -> None:
     stack = link.stack
     container = f"exo-link-server-{stack.run_id}"
-    link.server = Node(SERVER_NAME, SERVER_IP, container, stack.workdir / "server-config.yaml", node_volumes(link, "server"))
+    link.server = Node(SERVER_NAME, SERVER_IP, container, stack.workdir / "server-config.yaml",
+                       node_volumes(link, "server"), stack.workdir / "server-flannel-net-conf.json")
+    write_flannel_conf(link, link.server, VXLAN)
     link.server_token = secrets.token_hex(24)
     link.agent_tokens = {"A": secrets.token_hex(24), "B": secrets.token_hex(24)}
     write_server_config(link, "A")
@@ -264,10 +373,12 @@ def start_server(link: Link) -> None:
         "docker", "run", "--privileged", "--detach", "--name", container, "--hostname", SERVER_NAME, *link.labels,
         "--network", stack.network, "--ip", SERVER_IP, *node_mounts(link, link.server),
         "--mount", f"type=bind,source={RESAVE_SOURCE},target={RESAVE},readonly",
-        images.K3S, "server", "--cluster-init", f"--node-name={SERVER_NAME}", f"--tls-san={SERVER_IP}",
-        "--disable=traefik", "--disable=servicelb", "--disable=metrics-server", "--disable=local-storage",
-        "--write-kubeconfig-mode=600", f"--cluster-cidr={link.role['cluster_cidr']}",
-        *flannel_args(link), *infra.node_args(stack),
+        *node_command([
+            "server", "--cluster-init", f"--node-name={SERVER_NAME}", f"--tls-san={SERVER_IP}",
+            "--disable=traefik", "--disable=servicelb", "--disable=metrics-server", "--disable=local-storage",
+            "--write-kubeconfig-mode=600", f"--cluster-cidr={link.role['cluster_cidr']}",
+            *flannel_args(link), *infra.node_args(stack),
+        ]),
     ])
     stack.containers.append(container)
     stack.k3s = link.server.k3s
@@ -281,15 +392,16 @@ def start_server(link: Link) -> None:
 def start_agent(link: Link) -> None:
     stack = link.stack
     container = f"exo-link-agent-{stack.run_id}"
-    link.agent = Node(AGENT_NAME, AGENT_IP, container, stack.workdir / "agent-config.yaml", node_volumes(link, "agent"))
+    link.agent = Node(AGENT_NAME, AGENT_IP, container, stack.workdir / "agent-config.yaml",
+                      node_volumes(link, "agent"), stack.workdir / "agent-flannel-net-conf.json")
+    write_flannel_conf(link, link.agent, VXLAN)
     write_agent_config(link, "A")
     run([
         "docker", "run", "--privileged", "--detach", "--name", container, "--hostname", AGENT_NAME, *link.labels,
         "--network", stack.network, "--ip", AGENT_IP, *node_mounts(link, link.agent),
-        # Every start, before K3s: the container's interface returns at 1450.
-        "--entrypoint", "/bin/sh", images.K3S,
-        "-c", f'ip link set dev eth0 mtu {VSWITCH_MTU} && exec /bin/k3s agent "$@"', "k3s-agent",
-        f"--node-name={AGENT_NAME}", *flannel_args(link), *infra.node_args(stack),
+        # Every container start, before K3s: the container's interface returns at 1450.
+        *node_command(["agent", f"--node-name={AGENT_NAME}", *flannel_args(link), *infra.node_args(stack)],
+                      before=f"ip link set dev eth0 mtu {VSWITCH_MTU} || exit 1\n"),
     ])
     stack.containers.append(container)
     wait_ready(link, link.agent)
@@ -349,6 +461,27 @@ def restart(node: Node) -> str:
     return since
 
 
+def stop_k3s(node: Node) -> None:
+    """Stop K3s and keep its container, network namespace and pods, as
+    `systemctl stop` does with KillMode=process."""
+
+    run(["docker", "exec", node.container, "sh", "-c", f'touch {HELD} && kill -TERM "$(cat {K3S_PID})"'])
+
+    def stopped() -> bool | None:
+        alive = run(["docker", "exec", node.container, "sh", "-c", f'kill -0 "$(cat {K3S_PID})"'], check=False)
+        return alive.returncode != 0 or None
+
+    wait_for(stopped, timeout=120, interval=1, description=f"K3s on {node.name} to stop")
+
+
+def start_k3s(node: Node) -> dt.datetime:
+    """Start K3s again after stop_k3s; returns when it was started."""
+
+    started = _now()
+    run(["docker", "exec", node.container, "rm", "-f", HELD])
+    return started
+
+
 def ping_from_node(link: Link, node: Node, address: str, packet_bytes: int) -> bool:
     """A ping of exactly `packet_bytes` with fragmentation forbidden, sent
     from the node's own network namespace."""
@@ -359,11 +492,11 @@ def ping_from_node(link: Link, node: Node, address: str, packet_bytes: int) -> b
     return result.returncode == 0
 
 
-def flannel_state(node: Node) -> dict[str, int] | None:
-    """flannel.1's MTU and the FLANNEL_MTU K3s's CNI gives new pods, read where
-    the k3s role's handler reads them."""
+def flannel_state(node: Node, device: str) -> dict[str, int] | None:
+    """The flannel device's MTU and the FLANNEL_MTU K3s's CNI gives new pods,
+    read where the k3s role's handler reads them."""
 
-    result = run(["docker", "exec", node.container, "cat", "/sys/class/net/flannel.1/mtu", "/run/flannel/subnet.env"],
+    result = run(["docker", "exec", node.container, "cat", f"/sys/class/net/{device}/mtu", "/run/flannel/subnet.env"],
                  check=False)
     lines = result.stdout.splitlines()
     if result.returncode != 0 or not lines:
@@ -371,14 +504,16 @@ def flannel_state(node: Node) -> dict[str, int] | None:
     subnet_env = dict(line.split("=", 1) for line in lines[1:] if "=" in line)
     if "FLANNEL_MTU" not in subnet_env:
         return None
-    return {"flannel.1": int(lines[0]), "FLANNEL_MTU": int(subnet_env["FLANNEL_MTU"])}
+    return {device: int(lines[0]), "FLANNEL_MTU": int(subnet_env["FLANNEL_MTU"])}
 
 
 def ping_pod(name: str, node: str, image: str) -> dict[str, Any]:
+    # Serves /www over HTTP for the 1.2 cross-node requests.
+    serve = f"mkdir -p /www && busybox-extras httpd -p {HTTP_PORT} -h /www && exec sleep 86400"
     return {
         "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": "default"},
         "spec": {"nodeName": node, "terminationGracePeriodSeconds": 0, "containers": [{
-            "name": "ping", "image": image, "imagePullPolicy": "Never", "command": ["sleep", "86400"],
+            "name": "ping", "image": image, "imagePullPolicy": "Never", "command": ["sh", "-c", serve],
         }]},
     }
 
@@ -436,9 +571,10 @@ async def check_flannel_devices(link: Link, record: StepRecord) -> None:
     configuration and runs flannel at its interface's MTU."""
 
     assert link.server is not None and link.agent is not None
-    expected = {"flannel.1": link.role["pod_mtu"], "FLANNEL_MTU": link.role["pod_mtu"]}
+    flannel = link.flannel(VXLAN)
+    expected = {flannel["device"]: flannel["pod_mtu"], "FLANNEL_MTU": flannel["pod_mtu"]}
     observed = {
-        node.name: wait_for(lambda node=node: flannel_state(node), timeout=180, interval=3,
+        node.name: wait_for(lambda node=node: flannel_state(node, flannel["device"]), timeout=180, interval=3,
                             description=f"flannel on {node.name}")
         for node in (link.server, link.agent)
     }
@@ -446,7 +582,53 @@ async def check_flannel_devices(link: Link, record: StepRecord) -> None:
     record.evidence["expected_from_role"] = expected
     wrong = {name: state for name, state in observed.items() if state != expected}
     if wrong:
-        raise StepFailure(f"flannel is not at the role's pod MTU {link.role['pod_mtu']}: {wrong}")
+        raise StepFailure(f"flannel is not at the role's pod MTU {flannel['pod_mtu']}: {wrong}")
+
+
+def ping_pods(link: Link) -> dict[str, str]:
+    """The pod each node runs for the cross-node checks, by node name."""
+
+    return {name: f"link-ping-{name}" for name in (SERVER_NAME, AGENT_NAME)}
+
+
+def start_ping_pods(link: Link) -> None:
+    assert link.server is not None
+    manifest = {"apiVersion": "v1", "kind": "List", "items": [
+        ping_pod(pod, node, link.tools_image) for node, pod in ping_pods(link).items()]}
+    link.server.k3s.kubectl("apply", "-f", "-", input_text=json.dumps(manifest))
+    for pod in ping_pods(link).values():
+        link.server.k3s.kubectl("wait", "--namespace", "default", "--for=condition=Ready", f"pod/{pod}", "--timeout=180s")
+
+
+def in_pod(link: Link, pod: str, *command: str) -> subprocess.CompletedProcess[str]:
+    assert link.server is not None
+    return link.server.k3s.kubectl("exec", "--namespace", "default", pod, "--", *command, check=False)
+
+
+def pod_df_pings(link: Link, packet_bytes: int) -> dict[str, bool]:
+    """Whether a ping of exactly `packet_bytes`, fragmentation forbidden,
+    crosses from each ping pod to the other."""
+
+    first, second = ping_pods(link).values()
+    addresses = {pod: pod_status(link, pod)["podIP"] for pod in (first, second)}
+    return {
+        f"{source} -> {target}": in_pod(link, source, "ping", "-M", "do", "-c", "3", "-W", "2",
+                                        "-s", str(packet_bytes - IP_ICMP_HEADERS), addresses[target]).returncode == 0
+        for source, target in ((first, second), (second, first))
+    }
+
+
+def require_pod_traffic(link: Link, record: StepRecord, pod_mtu: int) -> None:
+    """Each ping pod's eth0 is at `pod_mtu`, and a ping of that full size with
+    fragmentation forbidden crosses between the nodes both ways."""
+
+    mtus = {pod: in_pod(link, pod, "cat", "/sys/class/net/eth0/mtu").stdout.strip()
+            for pod in ping_pods(link).values()}
+    pings = pod_df_pings(link, pod_mtu)
+    record.evidence.update({"pod_eth0_mtu": mtus, "df_ping_packet_bytes": pod_mtu, "df_ping_passed": pings})
+    if set(mtus.values()) != {str(pod_mtu)} or not all(pings.values()):
+        raise StepFailure(f"pods are not at the role's pod MTU {pod_mtu}, or full-size traffic does not "
+                          f"cross the link: mtu {mtus}, ping {pings}")
 
 
 async def check_pods(link: Link, record: StepRecord) -> None:
@@ -454,30 +636,8 @@ async def check_pods(link: Link, record: StepRecord) -> None:
     full size with fragmentation forbidden crosses the 1400-byte link both
     ways. Catches pod traffic whose VXLAN packets overflow the private link."""
 
-    assert link.server is not None and link.agent is not None
-    pods = {node.name: f"link-ping-{node.name}" for node in (link.server, link.agent)}
-    manifest = {"apiVersion": "v1", "kind": "List", "items": [
-        ping_pod(pod, node, link.tools_image) for node, pod in pods.items()]}
-    link.server.k3s.kubectl("apply", "-f", "-", input_text=json.dumps(manifest))
-    for pod in pods.values():
-        link.server.k3s.kubectl("wait", "--namespace", "default", "--for=condition=Ready", f"pod/{pod}", "--timeout=180s")
-    addresses = {pod: pod_status(link, pod)["podIP"] for pod in pods.values()}
-    mtus = {
-        pod: int(link.server.k3s.kubectl("exec", "--namespace", "default", pod, "--",
-                                         "cat", "/sys/class/net/eth0/mtu").stdout.strip())
-        for pod in pods.values()
-    }
-    payload = link.role["pod_mtu"] - IP_ICMP_HEADERS
-    first, second = pods.values()
-    pings = {}
-    for source, target in ((first, second), (second, first)):
-        result = link.server.k3s.kubectl("exec", "--namespace", "default", source, "--", "ping", "-M", "do", "-c", "3",
-                                         "-W", "2", "-s", str(payload), addresses[target], check=False)
-        pings[f"{source} -> {target}"] = result.returncode == 0
-    record.evidence.update({"pod_eth0_mtu": mtus, "df_ping_packet_bytes": link.role["pod_mtu"], "df_ping_passed": pings})
-    if set(mtus.values()) != {link.role["pod_mtu"]} or not all(pings.values()):
-        raise StepFailure(f"pods are not at the role's pod MTU {link.role['pod_mtu']}, or full-size "
-                          f"traffic does not cross the link: mtu {mtus}, ping {pings}")
+    start_ping_pods(link)
+    require_pod_traffic(link, record, link.flannel(VXLAN)["pod_mtu"])
 
 
 # --- 5.7 ------------------------------------------------------------------
@@ -802,6 +962,411 @@ async def check_workload_after_rotation(link: Link, record: StepRecord) -> None:
         raise StepFailure(f"a new pod on the agent did not run or could not be reached: {record.evidence}")
 
 
+# --- 1.2 ------------------------------------------------------------------
+
+
+def device_exists(node: Node, device: str) -> bool:
+    return run(["docker", "exec", node.container, "test", "-e", f"/sys/class/net/{device}"], check=False).returncode == 0
+
+
+def in_namespace(link: Link, node: Node, script: str, input_text: str | None = None,
+                 check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Runs `script` in the node's network namespace with the tools image's
+    iproute2 and wg, which the K3s image lacks."""
+
+    return run(["docker", "run", "--rm", "--interactive", *link.labels, "--network", f"container:{node.container}",
+                "--cap-add", "NET_ADMIN", link.tools_image, "sh", "-c", script],
+               input_text=input_text, check=check, timeout=60)
+
+
+def switch_backend(link: Link, backend: str) -> dict[str, Any]:
+    """The runbook's switch or rollback to `backend`: the server first, then
+    the agent, each by the steps of the role's handler that recreates the
+    flannel device. Returns what each node showed and how long its K3s was
+    out."""
+
+    assert link.server is not None and link.agent is not None
+    flannel = link.flannel(backend)
+    expected = {flannel["device"]: flannel["pod_mtu"], "FLANNEL_MTU": flannel["pod_mtu"]}
+    shown: dict[str, Any] = {}
+    for node in (link.server, link.agent):
+        write_flannel_conf(link, node, backend)
+        if node is link.server:
+            write_server_config(link, link.agent_token)
+        since = f"{time.time():.3f}"
+        stop_k3s(node)
+        deleted = [device for device in [flannel["device"], *flannel["other_devices"]] if device_exists(node, device)]
+        for device in deleted:
+            run(["docker", "exec", node.container, "ip", "link", "delete", device])
+        started = start_k3s(node)
+        if node is link.server and server_outcome(link) != "ready":
+            raise StepFailure(f"the server did not start on {backend}: "
+                              f"{fatal_line(node, since) or 'its log is in the diagnostics'}")
+        try:
+            wait_for(lambda node=node, started=started: flannel_state(node, flannel["device"]) == expected
+                     and renewed_lease_since(link, node, started), timeout=300, interval=3,
+                     description=f"{node.name} to run flannel on {backend} on a renewed lease")
+        except TimeoutError as error:
+            raise StepFailure(f"{node.name} does not run flannel on {backend} at {expected}: read "
+                              f"{flannel_state(node, flannel['device'])}") from error
+        left = [device for device in flannel["other_devices"] if device_exists(node, device)]
+        shown[node.name] = {"devices_deleted": deleted, "flannel": expected, "other_backend_devices_left": left,
+                            "seconds_from_k3s_stop_to_a_renewed_lease": round(time.time() - float(since), 1)}
+        if left:
+            raise StepFailure(f"{node.name} still has {left} after the switch to {backend}")
+    return shown
+
+
+def backend_annotations(link: Link) -> dict[str, str | None]:
+    assert link.server is not None
+    items = json.loads(link.server.k3s.kubectl("get", "nodes", "--output=json").stdout)["items"]
+    return {item["metadata"]["name"]: (item["metadata"].get("annotations") or {}).get(BACKEND_TYPE_ANNOTATION)
+            for item in items}
+
+
+def wireguard_device(link: Link, node: Node, device: str) -> dict[str, Any]:
+    """`wg show` for the device: the port it listens on and its peers' endpoints."""
+
+    port = in_namespace(link, node, f"wg show {device} listen-port").stdout.strip()
+    # wg prints one line per peer: its public key, a tab and its endpoint.
+    endpoints = in_namespace(link, node, f"wg show {device} endpoints").stdout.split()[1::2]
+    return {"listen_port": int(port), "endpoints": sorted(endpoints)}
+
+
+def require_backend(link: Link, record: StepRecord, backend: str) -> None:
+    """The runbook's outcome checks: every Node's flannel annotation names the
+    backend's Type, and on WireGuard each node's flannel device listens on the
+    role's port with the other node as its one peer."""
+
+    assert link.server is not None and link.agent is not None
+    flannel = link.flannel(backend)
+    annotated = {SERVER_NAME: flannel["type"], AGENT_NAME: flannel["type"]}
+    try:
+        wait_for(lambda: backend_annotations(link) == annotated, timeout=120, interval=3,
+                 description=f"every Node's {BACKEND_TYPE_ANNOTATION} to read {flannel['type']}")
+    except TimeoutError as error:
+        raise StepFailure(f"the Nodes' {BACKEND_TYPE_ANNOTATION} is not {flannel['type']}: "
+                          f"{backend_annotations(link)}") from error
+    record.evidence["backend_annotation_by_node"] = annotated
+    if backend != WIREGUARD:
+        return
+    port = flannel["port"]
+    peered = {link.server.name: {"listen_port": port, "endpoints": [f"{AGENT_IP}:{port}"]},
+              link.agent.name: {"listen_port": port, "endpoints": [f"{SERVER_IP}:{port}"]}}
+
+    def shown() -> dict[str, Any]:
+        return {node.name: wireguard_device(link, node, flannel["device"]) for node in (link.server, link.agent)}
+
+    try:
+        wait_for(lambda: shown() == peered, timeout=120, interval=3,
+                 description=f"each {flannel['device']} to peer with the other node")
+    except TimeoutError as error:
+        raise StepFailure(f"{flannel['device']} does not listen on {port} with the other node as its peer: "
+                          f"{shown()}") from error
+    record.evidence["wg_show_by_node"] = peered
+
+
+def ping_pod_containers(link: Link) -> dict[str, list[str | None]]:
+    return {pod: [status.get("containerID") for status in pod_status(link, pod).get("containerStatuses") or []]
+            for pod in ping_pods(link).values()}
+
+
+def restart_ping_pods(link: Link) -> None:
+    """The runbook's restart of the workloads on the pod network, for the ping pods."""
+
+    assert link.server is not None
+    link.server.k3s.kubectl("delete", "pod", "--namespace", "default", "--wait=true", "--timeout=120s",
+                            *ping_pods(link).values())
+    start_ping_pods(link)
+
+
+@contextmanager
+def capture(link: Link, node: Node, interface: str, name: str, expression: str) -> Iterator[Path]:
+    """Captures the packets `expression` matches on the node's `interface`
+    while the block runs, with tcpdump in the node's network namespace."""
+
+    directory = link.stack.workdir / "captures"
+    directory.mkdir(exist_ok=True)
+    container = f"exo-link-capture-{link.stack.run_id}-{name}"
+    run(["docker", "run", "--detach", "--name", container, *link.labels, "--network", f"container:{node.container}",
+         "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "--mount", f"type=bind,source={directory},target=/captures",
+         link.tools_image, "tcpdump", "-i", interface, "-nn", "-U", "-Z", "root", "-w", f"/captures/{name}.pcap",
+         expression])
+    try:
+        def listening() -> bool:
+            logs = run(["docker", "logs", container], check=False)
+            # tcpdump's own notice once it captures.
+            return "listening on" in logs.stdout + logs.stderr
+
+        try:
+            wait_for(listening, timeout=30, interval=1, description=f"tcpdump on {node.name} {interface}")
+        except TimeoutError as error:
+            logs = run(["docker", "logs", container], check=False)
+            raise StepFailure(f"tcpdump did not start on {node.name} {interface}: "
+                              f"{(logs.stdout + logs.stderr)[-400:]}") from error
+        yield directory / f"{name}.pcap"
+    finally:
+        run(["docker", "stop", "--time", "10", container], check=False, timeout=60)
+        run(["docker", "rm", "--force", container], check=False, timeout=60)
+
+
+def captured(link: Link, pcap: Path, filters: dict[str, str]) -> dict[str, list[str]]:
+    """The packets in `pcap` that each BPF filter matches, as tcpdump prints them."""
+
+    return {category: run(["docker", "run", "--rm", *link.labels,
+                           "--mount", f"type=bind,source={pcap.parent},target=/captures,readonly", link.tools_image,
+                           "tcpdump", "-nn", "-r", f"/captures/{pcap.name}", expression]).stdout.splitlines()
+            for category, expression in filters.items()}
+
+
+def link_filters(link: Link) -> dict[str, str]:
+    """Each flannel backend's port, the host network's and everything else."""
+
+    vxlan, wireguard = (f"udp port {link.flannel(backend)['port']}" for backend in (VXLAN, WIREGUARD))
+    return {VXLAN: vxlan, WIREGUARD: wireguard, "host network": HOST_NETWORK_FILTER,
+            "other": f"not ({vxlan} or {wireguard} or {HOST_NETWORK_FILTER})"}
+
+
+def capture_findings(packets: dict[str, int], marker_seen: bool, backend: str) -> list[str]:
+    """What a capture on the link during a cross-node HTTP exchange shows
+    wrong for pods on `backend`. On VXLAN the response must cross in clear,
+    which proves the capture sees pod traffic at all. On WireGuard it must
+    cross only inside flannel's WireGuard."""
+
+    other_backend = WIREGUARD if backend == VXLAN else VXLAN
+    findings = []
+    if not packets[backend]:
+        findings.append(f"no {backend} packet, so the capture did not see the pod traffic")
+    if packets[other_backend]:
+        findings.append(f"{packets[other_backend]} {other_backend} packets")
+    if backend == VXLAN and not marker_seen:
+        findings.append("the HTTP response is not in clear inside VXLAN, so this capture would miss a leak")
+    if backend == WIREGUARD and marker_seen:
+        findings.append("the HTTP response crossed the link in clear")
+    if backend == WIREGUARD and packets["other"]:
+        findings.append(f"{packets['other']} packets outside flannel's WireGuard and the host network")
+    return findings
+
+
+def latency_summary(seconds: list[float]) -> dict[str, float | int]:
+    ordered = sorted(seconds)
+    return {"requests": len(ordered), "median_ms": round(statistics.median(ordered) * 1000, 2),
+            "p95_ms": round(ordered[math.ceil(0.95 * len(ordered)) - 1] * 1000, 2)}
+
+
+def cross_node_http(link: Link, record: StepRecord, backend: str) -> list[str]:
+    """Captures on the agent's link while the server's ping pod fetches a
+    random marker from the agent's over HTTP, once for the body and
+    TIMED_REQUESTS times for the latency. Records the capture summary and the
+    timings, and returns the capture's findings."""
+
+    assert link.agent is not None
+    pods = ping_pods(link)
+    client, served = pods[SERVER_NAME], pods[AGENT_NAME]
+    start_ping_pods(link)
+    marker = secrets.token_hex(16)
+    if in_pod(link, served, "sh", "-c", f"printf %s {marker} > /www/probe").returncode != 0:
+        raise StepFailure(f"could not write the marker in {served}")
+    url = f"http://{pod_status(link, served)['podIP']}:{HTTP_PORT}/probe"
+    between_nodes = f"ip and host {SERVER_IP} and host {AGENT_IP}"
+    with capture(link, link.agent, "eth0", f"http-{backend}", between_nodes) as pcap:
+        body = in_pod(link, client, "curl", "-sS", "--max-time", "10", url)
+        timed = in_pod(link, client, "sh", "-c", f"for i in $(seq {TIMED_REQUESTS}); do curl -sS --max-time 10 "
+                                                 f'-o /dev/null -w "%{{http_code}} %{{time_total}}\\n" {url}; done')
+    matched = captured(link, pcap, link_filters(link))
+    packets = {category: len(lines) for category, lines in matched.items()}
+    marker_seen = marker.encode() in pcap.read_bytes()
+    answers = [line.split() for line in timed.stdout.splitlines() if line.strip()]
+    seconds = [float(answer[1]) for answer in answers if answer[0] == "200"]
+    record.evidence.update({
+        "capture": {"interface": f"{AGENT_NAME} eth0", "filter": between_nodes, "packets_by_port": packets,
+                    "http_marker_in_clear": marker_seen, "other_packets_first": matched["other"][:5]},
+        "http_body_is_the_marker": body.stdout == marker,
+        "timed_requests_answered_200": f"{len(seconds)} of {TIMED_REQUESTS}",
+    })
+    if body.stdout != marker or len(seconds) != TIMED_REQUESTS:
+        raise StepFailure(f"the HTTP request between the pods failed: {body.stderr.strip()[-300:]} "
+                          f"{timed.stderr.strip()[-300:]}")
+    latency = link.report.measurements.setdefault("cross_node_http_request", {
+        "source": f"curl time_total of {TIMED_REQUESTS} sequential requests from {client} to {served}",
+        "scope": "both nodes share one runner's kernel and CPU: compares the backends on this runner, "
+                 "not a production figure",
+    })
+    latency[backend] = {"check": record.number, **latency_summary(seconds)}
+    return capture_findings(packets, marker_seen, backend)
+
+
+async def check_vxlan_capture(link: Link, record: StepRecord) -> None:
+    """On VXLAN, a capture on the agent's link holds the cross-node HTTP
+    response in clear inside VXLAN, and times the requests before the switch.
+    Catches a capture that cannot see pod traffic, on which the WireGuard
+    capture would pass and prove nothing."""
+
+    findings = cross_node_http(link, record, VXLAN)
+    if findings:
+        raise StepFailure("; ".join(findings))
+
+
+async def check_switch_to_wireguard(link: Link, record: StepRecord) -> None:
+    """The runbook's switch, server first: each node runs flannel-wg at the
+    role's WireGuard pod MTU with no flannel.1, every Node's annotation names
+    WireGuard, and each flannel-wg listens on the role's port with the other
+    node as its one peer. The ping pods run on, at their old MTU, until the
+    workload restart. Catches a switch that leaves a node on VXLAN or on
+    flannel.1's routes, and a K3s restart that recreates pods, which would
+    hide why the runbook restarts the workloads."""
+
+    before = ping_pod_containers(link)
+    record.evidence["nodes"] = switch_backend(link, WIREGUARD)
+    require_backend(link, record, WIREGUARD)
+    kept = ping_pod_containers(link) == before
+    record.evidence.update({
+        "ping_pods_kept_their_containers": kept,
+        "ping_pod_eth0_mtu_before_the_workload_restart": {
+            pod: in_pod(link, pod, "cat", "/sys/class/net/eth0/mtu").stdout.strip() for pod in ping_pods(link).values()},
+    })
+    if not kept:
+        raise StepFailure("the K3s restarts recreated the ping pods, so the rehearsal does not keep pods on "
+                          "their old MTU as a host does")
+
+
+async def check_wireguard_pods(link: Link, record: StepRecord) -> None:
+    """After the runbook's workload restart, a pod on each node has eth0 at
+    the role's WireGuard pod MTU, and a ping of that full size with
+    fragmentation forbidden crosses between the nodes both ways. Catches pod
+    traffic between the nodes that flannel-wg drops."""
+
+    restart_ping_pods(link)
+    require_pod_traffic(link, record, link.flannel(WIREGUARD)["pod_mtu"])
+
+
+async def check_wireguard_capture(link: Link, record: StepRecord) -> None:
+    """A capture on the agent's link while the pods exchange HTTP holds
+    flannel's WireGuard UDP and host-network traffic only: no VXLAN packet,
+    no other packet and no HTTP in clear. Times the requests after the
+    switch. Catches pod traffic that leaves a node unencrypted."""
+
+    findings = cross_node_http(link, record, WIREGUARD)
+    if findings:
+        raise StepFailure("; ".join(findings))
+
+
+def underlay_up(link: Link, node: Node, peer: Node, private_key: str, peer_public_key: str) -> None:
+    """The role's private-link WireGuard interface in the node's namespace,
+    peered with `peer` over the underlay, and every packet to the peer's node
+    address routed into it."""
+
+    interface, port = link.role["wireguard_interface"], link.role["wireguard_port"]
+    in_namespace(link, node, "\n".join([
+        "set -e",
+        f"ip link add {interface} type wireguard",
+        f"wg set {interface} listen-port {port} fwmark {UNDERLAY_MARK} private-key /dev/stdin peer "
+        f"{peer_public_key} endpoint {UNDERLAY_IPS[peer.name]}:{port} allowed-ips {peer.ip}/32",
+        f"ip link set dev {interface} mtu {link.role['wireguard_mtu']} up",
+        f"ip route add {peer.ip}/32 dev {interface} src {node.ip} table {UNDERLAY_TABLE}",
+        f"ip rule add not fwmark {UNDERLAY_MARK} table {UNDERLAY_TABLE} priority {UNDERLAY_PRIORITY}",
+    ]), input_text=private_key + "\n")
+
+
+def underlay_down(link: Link) -> None:
+    interface = link.role["wireguard_interface"]
+    for node in (link.server, link.agent):
+        if node is None:
+            continue
+        in_namespace(link, node, f"ip rule del not fwmark {UNDERLAY_MARK} table {UNDERLAY_TABLE} "
+                                 f"priority {UNDERLAY_PRIORITY}; ip link delete {interface}", check=False)
+        run(["docker", "network", "disconnect", "--force", link.underlay, node.container], check=False)
+    run(["docker", "network", "rm", link.underlay], check=False)
+    link.underlay = ""
+
+
+def wireguard_keys() -> tuple[str, str]:
+    """A private key and its public key, base64 as wg reads them."""
+
+    key = x25519.X25519PrivateKey.generate()
+    private = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                                serialization.NoEncryption())
+    public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return base64.b64encode(private).decode(), base64.b64encode(public).decode()
+
+
+async def check_wireguard_underlay(link: Link, record: StepRecord) -> None:
+    """With every packet between the node addresses inside a WireGuard
+    private link at the role's port and MTU, as on a host outside the
+    provider's network: both WireGuard devices listen in one namespace, a pod
+    ping at the pod MTU with fragmentation forbidden crosses both layers both
+    ways, one a byte larger is refused, and no packet inside the private link
+    is fragmented. Catches a flannel port that collides with the private
+    link's, and a pod MTU that leaves no room for flannel's WireGuard inside
+    the private link's."""
+
+    assert link.server is not None and link.agent is not None
+    flannel, interface = link.flannel(WIREGUARD), link.role["wireguard_interface"]
+    # WireGuard's default MTU is the Internet's 1500 less its own worst-case
+    # overhead, the same kernel WireGuard's 80 bytes flannel's backend allows.
+    underlay_mtu = link.role["wireguard_mtu"] + flannel["overhead"]
+    keys = {node.name: wireguard_keys() for node in (link.server, link.agent)}
+    # Internal: no gateway, so the nodes keep their default route.
+    link.underlay = f"{link.stack.network}-wg"
+    run(["docker", "network", "create", *link.labels, "--internal", "--subnet", UNDERLAY_SUBNET,
+         "--ip-range", UNDERLAY_DYNAMIC_RANGE, "--opt", f"com.docker.network.driver.mtu={underlay_mtu}",
+         link.underlay])
+    try:
+        pairs = ((link.server, link.agent), (link.agent, link.server))
+        for node, _ in pairs:
+            run(["docker", "network", "connect", "--ip", UNDERLAY_IPS[node.name], link.underlay, node.container])
+        for node, peer in pairs:
+            underlay_up(link, node, peer, keys[node.name][0], keys[peer.name][1])
+        routes = {node.name: json.loads(in_namespace(link, node, f"ip -json route get {peer.ip}").stdout)[0]["dev"]
+                  for node, peer in pairs}
+        # wg prints one line per device: its name, a tab and its port.
+        ports = {node.name: dict(line.split() for line in in_namespace(
+                     link, node, "wg show all listen-port").stdout.splitlines()) for node, _ in pairs}
+        pod_mtu = link.flannel(WIREGUARD)["pod_mtu"]
+        with capture(link, link.agent, interface, "underlay", "ip") as pcap:
+            at_pod_mtu, one_byte_larger = pod_df_pings(link, pod_mtu), pod_df_pings(link, pod_mtu + 1)
+        inside = captured(link, pcap, {"flannel WireGuard": f"udp port {flannel['port']}",
+                                       "fragments": "ip[6:2] & 0x3fff != 0"})
+        packets = {category: len(lines) for category, lines in inside.items()}
+        record.evidence.update({
+            "underlay_mtu": underlay_mtu, "route_to_the_other_node_by_node": routes,
+            "wireguard_listen_port_by_node": ports,
+            "df_ping_passed_by_packet_bytes": {str(pod_mtu): at_pod_mtu, str(pod_mtu + 1): one_byte_larger},
+            "capture": {"interface": f"{AGENT_NAME} {interface}", "packets": packets,
+                        "fragments_first": inside["fragments"][:5]},
+        })
+    finally:
+        underlay_down(link)
+    expected_ports = {flannel["device"]: str(flannel["port"]), interface: str(link.role["wireguard_port"])}
+    findings = [f"{name} routes the other node through {device}" for name, device in routes.items()
+                if device != interface]
+    findings += [f"{name} listens on {shown}, not {expected_ports}" for name, shown in ports.items()
+                 if shown != expected_ports]
+    if not all(at_pod_mtu.values()):
+        findings.append(f"a {pod_mtu}-byte pod ping did not cross both layers: {at_pod_mtu}")
+    if any(one_byte_larger.values()):
+        findings.append(f"a {pod_mtu + 1}-byte pod ping crossed: {one_byte_larger}")
+    if not packets["flannel WireGuard"]:
+        findings.append("no flannel WireGuard packet inside the private link, so the pings did not cross it")
+    if packets["fragments"]:
+        findings.append(f"{packets['fragments']} fragmented packets inside the private link")
+    if findings:
+        raise StepFailure("; ".join(findings))
+
+
+async def check_rollback(link: Link, record: StepRecord) -> None:
+    """The runbook's rollback by the same steps: each node runs flannel.1 at
+    the role's VXLAN pod MTU with no flannel-wg, every Node's annotation names
+    VXLAN, and after the workload restart a full-size pod ping crosses both
+    ways. Catches a rollback that leaves a node on WireGuard or on
+    flannel-wg's routes, which would cut pod traffic between the nodes."""
+
+    record.evidence["nodes"] = switch_backend(link, VXLAN)
+    require_backend(link, record, VXLAN)
+    restart_ping_pods(link)
+    require_pod_traffic(link, record, link.flannel(VXLAN)["pod_mtu"])
+
+
 CHECKS: list[tuple[str, str, Callable[[Link, StepRecord], Awaitable[None]]]] = [
     ("6.5", "the agent's link carries 1400 bytes and drops 1450", check_link),
     ("6.5", "flannel.1 and FLANNEL_MTU at the role's pod MTU on both nodes", check_flannel_devices),
@@ -817,6 +1382,13 @@ CHECKS: list[tuple[str, str, Callable[[Link, StepRecord], Awaitable[None]]]] = [
      check_lost_disk_refused),
     ("5.8", "a new pod schedules on the agent, and the API server execs into it",
      check_workload_after_rotation),
+    ("1.2", "on VXLAN, a capture on the link holds pod HTTP in clear", check_vxlan_capture),
+    ("1.2", "the switch to wireguard-native, server first, keeps the pods", check_switch_to_wireguard),
+    ("1.2", "after the workload restart, full-MTU pod traffic crosses", check_wireguard_pods),
+    ("1.2", "a capture on the link holds only flannel's WireGuard", check_wireguard_capture),
+    ("1.2", "inside a WireGuard link, pod-MTU probes cross, one byte more refused",
+     check_wireguard_underlay),
+    ("1.2", "the rollback to VXLAN, and full-MTU pod traffic crosses again", check_rollback),
 ]
 
 
@@ -864,13 +1436,14 @@ async def run_link(args: argparse.Namespace) -> int:
     code = 2
     try:
         with stage(report, "inputs"):
-            link.role, link.conf = render_role(workdir)
+            link.role, link.confs = render_role(workdir)
             version = image_k3s_version(labels)
             report.inputs.update({
                 "k3s_image_version": version, "role_values": link.role,
                 "role_values_source": "infra/ansible/roles/k3s/defaults/main.yml, evaluated by ansible-core "
                                       + tool_version("ANSIBLE_CORE_VERSION"),
-                "flannel_conf": json.loads(link.conf.read_text(encoding="utf-8")),
+                "flannel_conf": {backend: json.loads(conf.read_text(encoding="utf-8"))
+                                 for backend, conf in link.confs.items()},
             })
             require_role_k3s_version(version, link.role["k3s_version"])
         with stage(report, "images"):
@@ -906,6 +1479,8 @@ async def run_link(args: argparse.Namespace) -> int:
 
 
 def teardown(link: Link) -> None:
+    if link.underlay:
+        underlay_down(link)
     infra.teardown(link.stack if link.stack.network else None, keep=False)
     for volume in link.volumes:
         run(["docker", "volume", "rm", "--force", volume], check=False)
