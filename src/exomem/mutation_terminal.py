@@ -2440,6 +2440,42 @@ def _lead(head: str, names: Sequence[str], *, of: int | None = None) -> str:
     return f"{head} {count} files -> {names[0]}{more}"
 
 
+def unapplied_parts(positions: Sequence[int]) -> dict[str, Any] | None:
+    """The `unapplied` key of a batch reply: how many of its parts (rows or files) it did not apply, and their
+    positions in the request. None when it applied every part."""
+    ordered = sorted(positions)
+    return {"count": len(ordered), "positions": ordered} if ordered else None
+
+
+def unapplied_projection(value: Any) -> dict[str, Any] | None:
+    """A well-formed `unapplied` value that names at least one part, else None."""
+    if not isinstance(value, Mapping):
+        return None
+    count, positions = value.get("count"), value.get("positions")
+    if (
+        type(count) is not int
+        or count < 1
+        or not isinstance(positions, list)
+        or len(positions) != count
+        or not all(type(position) is int and position >= 0 for position in positions)
+    ):
+        return None
+    return {"count": count, "positions": list(positions)}
+
+
+def _unapplied_rows_summary(verb: OutcomeVerb | None, leaf: Any) -> str | None:
+    """The sentence for a bulk upsert that left rows out, so a row that was not saved is never reported as saved."""
+    if verb is None or not isinstance(leaf, Mapping) or leaf.get("operation") != "bulk_upsert":
+        return None
+    unapplied, rows = unapplied_projection(leaf.get("unapplied")), leaf.get("rows")
+    if unapplied is None or not isinstance(rows, list):
+        return None
+    lost, total = unapplied["count"], len(rows)
+    if leaf.get("committed") is True:
+        return f"{verb.capitalize()} {total - lost} of {total} rows; {lost} could not be {verb}"
+    return f"Nothing {verb}; {lost} of {total} rows could not be {verb}"
+
+
 def _partial_batch_summary(
     verb: OutcomeVerb, rows: Sequence[tuple[str, str]], *, stored_clause: str = ""
 ) -> str | None:
@@ -2694,6 +2730,8 @@ def project_terminal(
     stated_outcome = _stated_outcome(leaf)
     if user_summary is not None and stated_outcome is not None:
         user_summary = stated_outcome
+    if user_summary is not None and (left_out := _unapplied_rows_summary(outcome_verb, leaf)) is not None:
+        user_summary = left_out
     records_routing = _records_routing_projection(leaf)
     if user_summary is not None:
         # Named at render time from the deployment, so a replay of the stored terminal reads the
@@ -2867,6 +2905,12 @@ def project_terminal(
             compact["skipped_duplicates"] = apply_result["skipped_duplicates"]
     compact.update(artifact_receipt)
     source_result_attribution.carry(artifact_receipt, compact)
+    if isinstance(leaf, Mapping) and (unapplied := unapplied_projection(leaf.get("unapplied"))) is not None:
+        # A batch that left parts out names them, so neither the agent nor a queued receipt reads it as whole.
+        compact["unapplied"] = unapplied
+        if leaf.get("operation") == "bulk_upsert":
+            # Each row's outcome says why it was left out, and `committed` whether the other rows landed.
+            compact.update({key: leaf[key] for key in ("committed", "rows") if key in leaf})
     if isinstance(leaf, Mapping) and leaf.get("state") == "already_stored":
         # A file handed over alone has no row; its outcome names the earlier copy and what it did not take.
         compact.update(_duplicate_outcome_projection(leaf) or {})
@@ -2956,6 +3000,10 @@ def project_terminal(
     related_pages = _related_pages_projection(leaf)
     if related_pages is not None:
         compact["related_pages"] = related_pages
+    links_without_page = leaf.get("links_without_page") if isinstance(leaf, Mapping) else None
+    if isinstance(links_without_page, list) and links_without_page and all(isinstance(name, str) for name in links_without_page):
+        # The writer bounds the list; a queued save's read-back leads with it, so the owner knows the value is not yet a link.
+        compact["links_without_page"] = links_without_page
     entity_candidate = _entity_candidate_projection(leaf)
     if entity_candidate is not None:
         compact["entity_candidate"] = entity_candidate

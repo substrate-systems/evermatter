@@ -52,6 +52,8 @@ _PENDING_CODE = "MUTATION_ACKNOWLEDGEMENT_PENDING"
 #: `retry.after_s` the seam defaults to when the producer gave no wait.
 _COMPOSED_REFUSALS = {
     "COLLECTION_STORE_BUSY": ("Records are busy with other work right now.", 5),
+    # No wait: the change that moved the save's basis has already landed, so a resend can run now.
+    "COLLECTION_STORE_BASIS_MOVED": ("Records changed while this save was being prepared.", None),
     "MUTATION_BUSY": ("Memory is busy with another change right now.", 5),
     "MUTATION_WARMING": ("Memory is still starting up.", 10),
     _PENDING_CODE: ("The change was sent, but memory has not confirmed it yet.", None),
