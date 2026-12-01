@@ -394,7 +394,8 @@ def test_query_only_refuses_ddl_after_the_views_exist_and_each_predicate_runs_on
             name for (name,) in reader.execute("SELECT name FROM sqlite_temp_master WHERE type = 'view'")
         }
         for statement in ("CREATE TEMP VIEW late AS SELECT 1", "DROP VIEW temp.released_pages", "CREATE TABLE late(x)"):
-            with pytest.raises(sqlite3.OperationalError):
+            # The reader's authorizer refuses DDL first (`DatabaseError`), and `query_only` refuses it behind that.
+            with pytest.raises(sqlite3.DatabaseError):
                 reader.execute(statement)
 
     calls = dict.fromkeys(("epoch", "fill", "set_levels", "overrides", "stale_level"), 0)

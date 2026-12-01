@@ -801,12 +801,14 @@ def recorded_schema(path: Path) -> int | None:
 
 
 def _open_read_only(
-    path: Path, busy_timeout_ms: int, *, checkpoint=None, governed: bool = False,
+    path: Path, busy_timeout_ms: int, *, checkpoint=None, governed: bool = False, settled_busy_ms: int | None = None,
 ) -> tuple[sqlite3.Connection, int]:
     """An existing store opened read-only at any schema up to the current one, with that schema.
 
     A ``governed`` reader, one that serves store-mode page reads, gets the governed page views
-    (``vault_store.governed_views``). They are created before ``query_only`` refuses DDL.
+    (``vault_store.governed_views``). They are created before ``query_only`` refuses DDL. Its authorizer
+    (``vault_store.store_guard``) comes last, after the opening reads, and refuses a PRAGMA that writes: a reader
+    that keeps another busy timeout once open names it as ``settled_busy_ms``.
     """
     if type(busy_timeout_ms) is not int or busy_timeout_ms < 0:
         raise ValueError("busy_timeout_ms must be a non-negative integer")
@@ -834,6 +836,12 @@ def _open_read_only(
             raise CollectionStoreError("COLLECTION_STORE_SCHEMA_INVALID", str(error)) from error
         except schema.SchemaVersionError as error:
             raise CollectionStoreError("COLLECTION_STORE_SCHEMA_NEWER", str(error)) from error
+        if settled_busy_ms is not None:
+            conn.execute(f"PRAGMA busy_timeout={settled_busy_ms}")
+        if governed:
+            from ..vault_store import store_guard
+
+            store_guard.install(conn)
     except BaseException:
         conn.close()
         raise
@@ -848,10 +856,10 @@ def _budgeted_reader(path, *, head: bool, oldest: int, checkpoint):
     # the last one checkpointing as it closes. A Records read waits it out within its allowance.
     allowance = max(0.0, min(BUSY_TIMEOUT_MS / 1000, checkpoint.remaining()))
     wait_ms = int(allowance * 1000) if checkpoint.waits_for_store_locks else 0
-    conn, version = _open_read_only(path, wait_ms, checkpoint=checkpoint, governed=not head)
+    conn, version = _open_read_only(
+        path, wait_ms, checkpoint=checkpoint, governed=not head, settled_busy_ms=0 if wait_ms else None,
+    )
     with closing(conn), checked_sql(conn, checkpoint, on_steps=checkpoint.store_sql_progress):
-        if wait_ms:
-            conn.execute("PRAGMA busy_timeout=0")
         if version < oldest:
             raise CollectionStoreError(
                 "COLLECTION_STORE_SCHEMA_PENDING", "the collection store has not been migrated by its writer yet")

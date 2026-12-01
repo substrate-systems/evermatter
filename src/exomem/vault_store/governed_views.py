@@ -29,6 +29,18 @@ from typing import Protocol
 META_COLUMNS = "path, revision, sha256, size, mtime_ns, frontmatter_json"
 #: The covering index that serves them without reading the body.
 META_INDEX = "store_pages_meta"
+#: The public views: each one's columns and its cut by level (`{named}`, `{released}`, `{full}` are the level floors).
+#: A public view reads only the connection's inner view, never a table: the store guard relies on that.
+_PUBLIC = {
+    "named_pages": ("path, level", "level >= {named}"),
+    "released_pages": (META_COLUMNS, "level >= {released}"),
+    "full_pages": (META_COLUMNS, "level = {full}"),
+    "notice_pages": ("path, level", "level >= {named} AND level < {released}"),
+}
+PUBLIC_VIEWS = frozenset(_PUBLIC)
+#: The tables that a trusted view lets governance kernel reads and background builders read whole. A table joins when
+#: a reader that no governed view can serve needs it; each view costs a statement at every connection open.
+TRUSTED_TABLES = ("store_pages",)
 
 
 class GovernedViewUnbound(RuntimeError):
@@ -49,12 +61,15 @@ class Admitted(Protocol):
 
 
 class Slot:
-    """The binding of one connection: the admitted view that the request holding it has bound, or None."""
+    """What one connection keeps of its governed views: the admitted view that the request holding it has bound (or
+    None), the name of its inner view and the names of its trusted views, by table."""
 
-    __slots__ = ("admitted",)
+    __slots__ = ("admitted", "inner", "trusted")
 
-    def __init__(self) -> None:
+    def __init__(self, inner: str, trusted: dict[str, str]) -> None:
         self.admitted: Admitted | None = None
+        self.inner = inner
+        self.trusted = trusted
 
 
 def install(conn: sqlite3.Connection) -> None:
@@ -62,7 +77,8 @@ def install(conn: sqlite3.Connection) -> None:
     from ..governance import page_admission, scope_sets
     from ..governance.egress import LEVEL_FULL, LEVEL_NOTICE, RELEASE_FLOOR
 
-    slot = Slot()
+    inner = f"gv_{secrets.token_hex(8)}_pages"
+    slot = Slot(inner, {table: f"tv_{secrets.token_hex(8)}_{table}" for table in TRUSTED_TABLES})
 
     def bound() -> Admitted:
         admitted = slot.admitted
@@ -81,7 +97,6 @@ def install(conn: sqlite3.Connection) -> None:
     conn.create_function("exomem_gv_over", 0, lambda: bound().overrides())
     conn.create_function("exomem_gv_stale", 2, lambda path, subject: bound().stale_level(path, subject))
     conn.create_function("exomem_recall_excluded", 1, lambda path: int(bound().recall_excluded(path)))
-    inner = f"gv_{secrets.token_hex(8)}_pages"
     # `ctl`, `lv` and `ov` are materialized once for each statement, and the joins to them are index probes (an
     # automatic index with a bloom filter), so a page that no override names and whose row answers runs no Python.
     # An unfiltered or withheld caller (`fill` set) probes no row at all. A row that fails only the epoch check
@@ -110,15 +125,11 @@ def install(conn: sqlite3.Connection) -> None:
           ON s.epoch <> (SELECT epoch FROM ctl) AND f.path = p.path AND f.sha256 = p.sha256
          AND f.facts_version = {page_admission.FACTS_VERSION} AND f.simple = 1
         WHERE (SELECT exomem_gv_open())""")
-    conn.execute(f'CREATE TEMP VIEW named_pages AS SELECT path, level FROM "{inner}" WHERE level >= {LEVEL_NOTICE}')
-    conn.execute(
-        f'CREATE TEMP VIEW released_pages AS SELECT {META_COLUMNS} FROM "{inner}" WHERE level >= {RELEASE_FLOOR}'
-    )
-    conn.execute(f'CREATE TEMP VIEW full_pages AS SELECT {META_COLUMNS} FROM "{inner}" WHERE level = {LEVEL_FULL}')
-    conn.execute(
-        f'CREATE TEMP VIEW notice_pages AS SELECT path, level FROM "{inner}" '
-        f"WHERE level >= {LEVEL_NOTICE} AND level < {RELEASE_FLOOR}"
-    )
+    levels = {"named": LEVEL_NOTICE, "released": RELEASE_FLOOR, "full": LEVEL_FULL}
+    for name, (columns, cut) in _PUBLIC.items():
+        conn.execute(f'CREATE TEMP VIEW {name} AS SELECT {columns} FROM "{inner}" WHERE {cut.format(**levels)}')
+    for table, name in slot.trusted.items():
+        conn.execute(f'CREATE TEMP VIEW "{name}" AS SELECT * FROM {table}')
     conn.governed_slot = slot  # type: ignore[attr-defined] - a store connection class carries the slot
 
 
