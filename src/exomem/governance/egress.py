@@ -2503,6 +2503,20 @@ def page_scopes(vault_root: Path, rel_path: str, policy: Policy) -> tuple[frozen
     return None if scope_ids is None else (scope_ids, digest)
 
 
+def _refused_by_its_reader(vault_root: Path, rel_path: str) -> bool:
+    """Whether a reader refuses the page's own bytes: they cannot be read, do not decode as UTF-8 after
+    one byte-order mark, or fail the strict frontmatter parse that the Records item reader applies."""
+    bom = b"\xef\xbb\xbf"
+    try:
+        raw = _page_bytes(vault_root, rel_path)
+        if raw.startswith(bom + bom):
+            return True
+        vault.parse_frontmatter(raw.removeprefix(bom).decode("utf-8"), strict=True)
+    except (OSError, UnicodeDecodeError, vault.FrontmatterError):
+        return True
+    return False
+
+
 def _page_present(vault_root: Path, rel_path: str) -> bool:
     """Whether `rel_path` names a page that exists; a path that cannot be checked counts as present, so its bytes decide."""
     try:
@@ -2518,14 +2532,21 @@ def file_scopes(vault_root: Path, rel_path: str, policy: Policy) -> tuple[frozen
     A Markdown page's tags, type, identity and container claim are in its bytes, so under a policy with
     scopes its bytes decide, exactly as a page read does. Other files, and a deleted page whose history
     only its path can place, keep the path placement. Raises `membership.MembershipUnresolved` when the
-    file cannot be placed, and its subclass `PageUnparseable` when a page's bytes cannot be read or decoded.
+    file cannot be placed, and its subclass `PageUnparseable` only when a reader refuses the page's own bytes.
     """
     if (_is_markdown_path(rel_path) and not policy.empty and bool(policy.scopes)
             and _page_present(vault_root, rel_path)):
-        found = page_scopes(vault_root, rel_path, policy)
-        if found is None:
+        try:
+            found = page_scopes(vault_root, rel_path, policy)
+        except membership_module.MembershipUnresolved as unresolved:
+            if _refused_by_its_reader(vault_root, rel_path):
+                raise membership_module.PageUnparseable(str(unresolved)) from unresolved
+            raise
+        if found is not None:
+            return found
+        if _refused_by_its_reader(vault_root, rel_path):
             raise membership_module.PageUnparseable("the page's bytes cannot be read or decoded")
-        return found
+        raise membership_module.MembershipUnresolved("the page cannot be classified")
     return membership_module.evaluate_path_only(vault_root, rel_path, policy).require_classified(), None
 
 
@@ -8390,16 +8411,22 @@ def release_level_for_file(
     receipt_decision: str | None = None,
     policy: Any | None = None,
     tombstones: frozenset[str] | None = None,
+    keep_unreadable_for_owner: bool = False,
 ) -> int:
     """Decide a file as a read of it would: an existing Markdown page by its own bytes.
 
     The parameters are those of `release_level_for_path_only`, which places a page by its path alone
     and so releases a page that an identity or tag scope withholds, or withholds every page under a
     tag scope. Other files and a deleted page keep the path placement.
+
+    `keep_unreadable_for_owner` is only for a Records item reader: an owner with unrestricted content
+    access then keeps a page whose own bytes that reader refuses, so it reports the page's error
+    instead of a silent gap. Every other caller withholds such a page, as a page read does.
     """
     return _release_level_for_path_only_snapshot(
         vault_root, rel_path, principal=principal, purpose=purpose,
         receipt_decision=receipt_decision, policy=policy, tombstones=tombstones, place_by_bytes=True,
+        keep_unreadable_for_owner=keep_unreadable_for_owner,
     )
 
 
@@ -8429,6 +8456,7 @@ def _release_level_for_path_only_snapshot(
     content_fingerprint: str | None | object = _CURRENT_PATH_FINGERPRINT,
     resolve_bytes: bool = True,
     place_by_bytes: bool = False,
+    keep_unreadable_for_owner: bool = False,
 ) -> int:
     """Continue internal publication admission against its verified raw preimage.
 
@@ -8484,11 +8512,11 @@ def _release_level_for_path_only_snapshot(
                 vault_root, rel_path, policy, resolve_bytes=resolve_bytes
             ).require_classified()
     except membership_module.MembershipUnresolved as unresolved:
-        if (isinstance(unresolved, membership_module.PageUnparseable)
+        if (keep_unreadable_for_owner and isinstance(unresolved, membership_module.PageUnparseable)
                 and who.audience_id == OWNER_AUDIENCE and unrestricted_content_access(vault_root, who)):
-            # An owner with unrestricted content authority keeps a page whose bytes do not decode or parse,
-            # so its reader refuses it with the page's own error instead of leaving a silent gap. The reader
-            # releases nothing from such bytes; a page whose membership is otherwise undecided stays withheld.
+            # For a Records item reader only: an owner with unrestricted content authority keeps a page whose
+            # own bytes that reader refuses, so it reports the page's error instead of a silent gap and
+            # releases nothing. Links, walks and every other caller withhold it, as a page read does.
             if receipt_decision is not None:
                 _outcome_for_decision(
                     vault_root, rel_path, decision=None, policy=policy, audience=who.audience_id,

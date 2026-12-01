@@ -56,9 +56,8 @@ class MembershipUnresolved(Exception):
 
 
 class PageUnparseable(MembershipUnresolved):
-    """A page whose own bytes cannot be read, decoded or parsed, so nothing in them can place it.
-
-    A reader of such a page refuses it with its own error and releases nothing from it.
+    """A page whose own bytes a reader refuses: they cannot be read, do not decode, or fail the strict
+    frontmatter parse. Nothing in them can place the page, and a reader releases nothing from them.
     """
 
 
@@ -370,12 +369,12 @@ def _evaluate_markdown_scopes(subject: MarkdownSubject, policy: Policy) -> froze
             continue
         if any(memory_refs.parse_memory_ref(ref) is not None
                for ref in (*scope.refs, *scope.exclude_refs)):
-            raise PageUnparseable("malformed frontmatter leaves canonical identity unresolved")
+            raise MembershipUnresolved("malformed frontmatter leaves canonical identity unresolved")
         if _path_ref_matches(scope, subject.path):
             matched.add(scope_id)
             continue
         if _needs_frontmatter(scope):
-            raise PageUnparseable(
+            raise MembershipUnresolved(
                 f"malformed frontmatter leaves scope membership unresolved for {subject.path!r}"
             )
     return frozenset(matched)

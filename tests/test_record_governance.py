@@ -241,16 +241,34 @@ def test_an_item_with_malformed_frontmatter_still_reaches_its_owner_as_an_error(
     assert raised.value.code == "INVALID_FRONTMATTER"
 
 
-def test_a_part_whose_source_is_gone_stays_withheld_from_its_owner(tmp_path: Path) -> None:
-    """Defect: the owner's keep for an undecodable item also released a readable page whose membership
-    is undecided, which a page read withholds."""
-    part = "Knowledge Base/Notes/.Doc.parts/part-0001.md"
-    (tmp_path / part).parent.mkdir(parents=True, exist_ok=True)
-    (tmp_path / part).write_text('---\npart_of: "[[Doc]]"\n---\n\nExtracted text.\n', encoding="utf-8")
+def test_a_page_its_reader_refuses_stays_withheld_from_the_owners_link_checks(tmp_path: Path) -> None:
+    """Defect: the owner's keep for an item that its reader refuses also released the page to link checks,
+    so a link to a page that a page read withholds read as a page the owner can open."""
+    page = "Knowledge Base/Notes/Hidden Plan.md"
+    (tmp_path / page).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / page).write_text("---\ntitle: [Hidden Plan\ntags: [secret]\n---\n\nA plan.\n", encoding="utf-8")
     _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
 
     with request_scope(owner_principal()):
-        assert record_governance._authorize(tmp_path, part) is False
+        assert record_governance._authorize(tmp_path, page) is False
+        assert record_governance.full_release_filter(tmp_path)(page) is False
+
+
+def test_a_readable_part_with_an_undecided_source_stays_withheld_from_its_owner(tmp_path: Path) -> None:
+    """Defect: the owner's keep for an item its reader refuses also released a readable part whose source
+    page is gone or does not parse, which a page read withholds."""
+    orphan = "Knowledge Base/Notes/.Gone.parts/part-0001.md"
+    of_malformed = "Knowledge Base/Notes/.Doc.parts/part-0001.md"
+    for part, source in ((orphan, "Gone"), (of_malformed, "Doc")):
+        (tmp_path / part).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / part).write_text(f'---\npart_of: "[[{source}]]"\n---\n\nExtracted text.\n', encoding="utf-8")
+    (tmp_path / "Knowledge Base/Notes/Doc.md").write_text("---\ntitle: [unclosed\n---\n\nA source.\n", encoding="utf-8")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+
+    with request_scope(owner_principal()):
+        assert {part: record_governance._authorize(tmp_path, part) for part in (orphan, of_malformed)} == {
+            orphan: False, of_malformed: False,
+        }
 
 
 def test_log_and_dataset_source_require_full_release_before_read(
@@ -1153,8 +1171,8 @@ def test_inspection_guard_reload_does_not_read_withheld_item_or_expose_its_path(
     monkeypatch.setattr(
         record_governance,
         "_authorize",
-        lambda root, path, *, receipt, policy=None: path != hidden_rel
-        and authorize(root, path, receipt=receipt, policy=policy),
+        lambda root, path, *, receipt, policy=None, item=False: path != hidden_rel
+        and authorize(root, path, receipt=receipt, policy=policy, item=item),
     )
 
     inspection = record_governance.inspect_collection(tmp_path, manifest)
@@ -1179,8 +1197,8 @@ def test_withheld_template_omits_inspection_lifecycle_guards(tmp_path: Path, mon
     monkeypatch.setattr(
         record_governance,
         "_authorize",
-        lambda root, path, *, receipt, policy=None: path != template_rel
-        and authorize(root, path, receipt=receipt, policy=policy),
+        lambda root, path, *, receipt, policy=None, item=False: path != template_rel
+        and authorize(root, path, receipt=receipt, policy=policy, item=item),
     )
 
     inspection = record_governance.inspect_collection(tmp_path, manifest)
