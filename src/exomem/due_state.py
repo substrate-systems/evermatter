@@ -2438,13 +2438,16 @@ def apply_write_deltas(
         categories = dict(current.get("categories") or {})
         role_index = current.get("role_state")
         if isinstance(role_index, dict):
-            from . import artifact_role_review, artifact_role_state
+            from . import artifact_role_review, artifact_role_state, note_types
             enabled = set(PAGE_DELTA_CATEGORIES) & set(artifact_role_review.FAMILIES)
             if enabled:
+                trial_basis = note_types.Basis(vault_root, owner_local=True)
                 for rel, page in page_of.items():
                     try:
                         artifact_role_state.apply_delta(vault_root, rel, page, families=enabled)
-                        if page is not None and page.page_type == "experiment":
+                        if page is not None and trial_basis.selects(
+                            page.page_type, note_types.trial
+                        ):
                             role_index = {**role_index, "has_origins": True}
                     except Exception:  # noqa: BLE001 - committed mutation retains its receipt
                         log.debug("artifact role delta unavailable", exc_info=True)

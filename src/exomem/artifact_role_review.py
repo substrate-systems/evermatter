@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from . import semantic_language_registry
+from . import note_types, semantic_language_registry
 
 FAMILIES = ("artifact_role_promotion", "transient_state_review")
 PREDICATE_VERSION = 1
@@ -202,17 +202,25 @@ def detect(
     superseded_refs: frozenset[str] = frozenset(),
     candidate_limit: int | None = MAX_CANDIDATES,
     kinds: Any = None,
+    trial: bool | None = None,
 ) -> Detection:
     """Classify immutable parsed units and already-resolved, audience-readable links.
 
     `kinds` answers `has(kind, trait)` for the page's own registry; core kinds when omitted.
+    `trial` says whether the page's note type records a bounded trial; a caller without the
+    vault's registry leaves it out and the shipped types decide.
     """
+    is_trial = (
+        trial
+        if trial is not None
+        else note_types.Basis(None).selects(page.page_type, note_types.trial)
+    )
     if kinds is None:
         kinds = semantic_language_registry.core_registry()
     coverage = dict.fromkeys(FAMILIES, "complete")
     if (
         not page.eligible_compiled
-        or page.page_type != "experiment"
+        or not is_trial
     ):
         return Detection((), coverage)
     all_units = page.document.units
