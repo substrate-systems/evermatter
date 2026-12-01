@@ -52,11 +52,13 @@ def run_in_fresh_process(request, directory: Path) -> bool:
         return False
     report = directory / "memory-measurement.xml"
     # The parent's thread-mode timeout ends the whole worker process, so the child must end inside
-    # the parent's budget: it runs without the timeout plugin, dumps its stacks 30 s before that
-    # budget, and the parent stops it 10 s before, failing this test instead of the worker.
+    # the parent's budget: it runs without the timeout plugin, dumps its stacks 20 s before the parent
+    # stops it, and the parent stops it early enough to leave its own setup and teardown a sixth of
+    # the budget (10 s at least), failing this test instead of the worker.
     # pytest-timeout's own resolver applies its marker, option, environment and ini precedence.
     budget = pytest_timeout._get_item_settings(request.node).timeout or None
-    stack_dump = ["-o", f"faulthandler_timeout={max(budget - 30, 1)}"] if budget else []
+    stop = max(budget - max(budget / 6, 10), 1) if budget else None
+    stack_dump = ["-o", f"faulthandler_timeout={max(stop - 20, 1)}"] if stop else []
     # Earlier tests can make an intern-table resize contaminate the traced peak.
     try:
         completed = subprocess.run(
@@ -76,7 +78,7 @@ def run_in_fresh_process(request, directory: Path) -> bool:
             ],
             capture_output=True,
             text=True,
-            timeout=max(budget - 10, 1) if budget else None,
+            timeout=stop,
             env={**os.environ, _CHILD_NODE: request.node.nodeid},
             cwd=directory,
             check=False,
@@ -87,7 +89,7 @@ def run_in_fresh_process(request, directory: Path) -> bool:
             for part in (expired.stdout, expired.stderr)
         ]
         pytest.fail(
-            f"The fresh child did not finish within this test's {budget} s timeout.\n{output[0][-4000:]}{output[1][-4000:]}"
+            f"The fresh child did not finish within {stop:.0f} s of this test's {budget} s timeout.\n{output[0][-4000:]}{output[1][-4000:]}"
         )
     assert completed.returncode == 0, completed.stdout[-4000:] + completed.stderr[-2000:]
     # Exit zero also covers skips; the report must identify the one measured case.

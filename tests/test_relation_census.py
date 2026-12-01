@@ -977,8 +977,8 @@ def test_doctor_census_line_reports_an_unavailable_graph(tmp_path: Path) -> None
     assert "unavailable" in check.message
 
 
-# The census over 120,000 edges under tracemalloc is the measured workload; on a shared runner it
-# needs more than the suite's default timeout.
+# The census over this synthetic edge set under tracemalloc is the measured workload. It checks the
+# parser state on every edge it reads, so this needs more than the suite's default timeout.
 @pytest.mark.timeout(480)
 def test_census_streams_edges_instead_of_holding_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
