@@ -107,27 +107,31 @@ into the cell.
 
 ## What operators can do day to day
 
-**Claim.** Everyday operator access cannot read your data or its keys. It cannot open a session inside
-your cell.
+**Claim.** Nobody reaches your content by accident; reaching it is a deliberate act. The privacy page
+makes no claim that everyday operator access is limited: administrator access to the server that runs
+your cell can reach your data and its keys.
 
-**Enforced.** [operator-access.yaml](../infra/helm/platform/templates/operator-access.yaml#L8-L33)
-grants read access to workload status and logs, with no Secrets and no exec, attach or port-forward. The
-admission policy `exomem-cell-connect-guard`
+**Enforced.** The chart defines a read-only everyday role in
+[operator-access.yaml](../infra/helm/platform/templates/operator-access.yaml#L8-L33), with no Secrets
+and no exec, attach or port-forward. The admission policy `exomem-cell-connect-guard`
 ([L74-L102](../infra/helm/platform/templates/operator-access.yaml#L74-L102)) refuses those operations in
-cell namespaces outside the break-glass group.
+cell namespaces outside the break-glass group. Both limit only requests to the cluster API; server
+administrator access sits outside them.
 
 **Check.** Run `helm template` on `infra/helm/platform` and read both objects.
 
-**Limits.** The everyday role reads every pod's logs, so this claim depends on content-free logging. A
-cluster administrator can delete the admission policy, so the policy stops accidents, not intent.
+**Limits.** Root on the server can read what a running cell holds, including its open volume, and the
+cluster audit log records only requests to the cluster API. A cluster administrator can delete the
+admission policy, so the policy stops accidents, not intent.
 
 **Changing.** [`make-cloud-cells-operator-resistant`](../openspec/changes/make-cloud-cells-operator-resistant/)
-adds an opt-in tenant lock under the owner's own key.
+adds a routine cluster access with no route into a cell, and an opt-in tenant lock under the owner's
+own key.
 
 ## Break-glass
 
-**Claim.** Reaching your content needs an emergency credential that the procedure issues for at most an
-hour, or administrator access to the server. The cluster does not yet enforce that limit.
+**Claim.** Reaching your content takes administrator access to the server, or an emergency credential
+that the procedure issues for at most an hour. The cluster does not yet enforce that limit.
 
 **Enforced.** The group `exomem:break-glass` maps to `cluster-admin`
 ([L51-L62](../infra/helm/platform/templates/operator-access.yaml#L51-L62)), and no standing credential
