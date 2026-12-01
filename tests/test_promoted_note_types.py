@@ -127,20 +127,36 @@ def test_a_promoted_type_writes_counts_and_restores(
 def test_a_promoted_type_keeps_its_own_index_row_and_is_never_a_profile(vault: Path) -> None:
     from exomem import note_types
     from exomem.governance.principal import library_scope
+    from exomem.vocabulary import registry
 
     notes = vault / "Knowledge Base" / "Notes"
+    lab_note = {
+        "label": "Lab note",
+        "description": "One bench run and its result.",
+        "parent": "research-note",
+        "attributes": {"folder": "Notes/Lab"},
+    }
     with library_scope():
         before = indexes._count_notes(notes, home_set=homes.load(vault), vault_root=vault)
+        # A vault type's row is its own key, so it can never take over a shipped row's count.
+        with pytest.raises(registry.RegistryError, match="does not take: index_row"):
+            _save(
+                vault,
+                {
+                    "upsert": {
+                        "lab-note": {
+                            **lab_note,
+                            "attributes": {"folder": "Notes/Lab", "index_row": "research"},
+                        }
+                    }
+                },
+                "count bench runs with research",
+            )
         saved = _save(
             vault,
             {
                 "upsert": {
-                    "lab-note": {
-                        "label": "Lab note",
-                        "description": "One bench run and its result.",
-                        "parent": "research-note",
-                        "attributes": {"folder": "Notes/Lab"},
-                    },
+                    "lab-note": lab_note,
                     "diet-profile": {
                         "label": "Diet profile",
                         "description": "Notes about meals and their effects.",
@@ -152,24 +168,80 @@ def test_a_promoted_type_keeps_its_own_index_row_and_is_never_a_profile(vault: P
             "bench runs and diet notes get their own folders",
         )
         assert saved["valid"] and saved["saved"]
-        written = commands.op_remember(
-            vault,
-            title="Bench run",
-            note_type="lab-note",
-            project="project-alpha",
-            content="## Observations\n\n- [finding] The bench run held its temperature.\n",
-            status="draft",
-        )
-        assert written["path"].startswith("Knowledge Base/Notes/Lab/")
+        for title in ("Bench run", "Second bench run"):
+            written = commands.op_remember(
+                vault,
+                title=title,
+                note_type="lab-note",
+                project="project-alpha",
+                content="## Observations\n\n- [finding] The bench run held its temperature.\n",
+                status="draft",
+            )
+            assert written["path"].startswith("Knowledge Base/Notes/Lab/")
 
         counts = indexes._count_notes(notes, home_set=homes.load(vault), vault_root=vault)
         # `research-note` writes the `research` row; its child counts in a row of its own.
-        assert counts["lab-note"] == 1
+        assert counts["lab-note"] == 2
         assert counts["research"] == before["research"]
         # A child of `profile` is not served as a preference profile.
         profiles = note_types.Basis(vault, owner_local=True).keys(note_types.profile)
         assert "profile" in profiles
         assert "diet-profile" not in profiles
+
+
+def test_a_graph_build_and_a_filtered_search_load_the_overlay_a_fixed_number_of_times(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each build or search loads the note-type overlay a fixed number of times, not once per page.
+
+    Four times as many pages of a vault type never take more overlay loads.
+    """
+    from exomem import epistemic_graph, note_types
+    from exomem import find as find_module
+    from exomem.governance.principal import library_scope
+
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    loads: list[Path | None] = []
+    load = note_types.Basis._load
+
+    def counted_load(basis: note_types.Basis) -> None:
+        loads.append(basis.root)
+        load(basis)
+
+    monkeypatch.setattr(note_types.Basis, "_load", counted_load)
+    meetings = vault / "Knowledge Base" / "Notes" / "Meetings"
+
+    def loads_over(pages: int) -> tuple[int, int, int]:
+        meetings.mkdir(parents=True, exist_ok=True)
+        for n in range(pages):
+            (meetings / f"bench-sync-{n}.md").write_text(
+                f"---\ntype: meeting-note\nproject: project-alpha\nupdated: 2026-11-0{n + 1}\n---\n"
+                f"# Bench sync {n}\n\nThe team agreed to keep the bench rig at temperature.\n",
+                encoding="utf-8",
+            )
+        counts = []
+        loads.clear()
+        report = epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+        counts.append(len(loads))
+        assert report["indexed_files"] >= pages
+        search = {"query": "bench rig", "mode": "keyword", "graph": False, "limit": 50}
+        loads.clear()
+        by_kind = find_module.find(vault, file_types=["note"], **search)
+        counts.append(len(loads))
+        loads.clear()
+        by_type = find_module.find(vault, filters={"page.type": {"$in": ["meeting-note"]}}, **search)
+        counts.append(len(loads))
+        assert sum(hit.type == "meeting-note" for hit in by_kind) == pages
+        assert sum(hit.type == "meeting-note" for hit in by_type) == pages
+        return counts[0], counts[1], counts[2]
+
+    with library_scope():
+        saved = _save(vault, {"upsert": {"meeting-note": MEETING_TYPE}}, "meetings get a folder")
+        assert saved["valid"] and saved["saved"]
+        loads_over(1)  # A first build and search fill the caches that later ones reuse.
+        two = loads_over(2)
+        eight = loads_over(8)
+    assert all(more <= fewer for more, fewer in zip(eight, two, strict=True)), (two, eight)
 
 
 def test_a_used_promoted_type_takes_guidance_deprecation_and_removal(
@@ -233,3 +305,57 @@ def test_a_used_promoted_type_takes_guidance_deprecation_and_removal(
         "meeting-note": "deprecated",
         "standup-note": "deprecated",
     }
+
+
+@pytest.mark.parametrize(
+    ("deprecation", "instead"),
+    [
+        ({"standup-note": None}, "'insight', its parent type"),
+        ({"standup-note": "meeting-note"}, "'meeting-note', its replacement"),
+    ],
+)
+def test_a_deprecated_type_refuses_a_new_page_and_names_what_to_write(
+    vault: Path, deprecation: dict, instead: str
+) -> None:
+    from exomem.governance.principal import library_scope
+
+    notes = vault / "Knowledge Base" / "Notes"
+    standup = {
+        "label": "Standup note",
+        "description": "What the crew agreed at one standup.",
+        "parent": "insight",
+        "attributes": {"folder": "Notes/Standups"},
+    }
+    with library_scope():
+        saved = _save(
+            vault,
+            {"upsert": {"meeting-note": MEETING_TYPE, "standup-note": standup}},
+            "meetings and standups are conclusions",
+        )
+        assert saved["valid"] and saved["saved"]
+        written = commands.op_remember(
+            vault,
+            title="Tide standup",
+            note_type="standup-note",
+            project="project-alpha",
+            content="## Observations\n\n- [agreement] The crew agreed the tide schedule.\n",
+            status="draft",
+        )
+        assert written["path"].startswith("Knowledge Base/Notes/Standups/")
+
+        deprecated = _save(vault, {"deprecate": deprecation}, "standups fold into meetings")
+        assert deprecated["valid"] and deprecated["saved"]
+        with pytest.raises(Exception, match=f"deprecated. Write new pages as {instead}"):
+            commands.op_remember(
+                vault,
+                title="Second tide standup",
+                note_type="standup-note",
+                project="project-alpha",
+                content="## Observations\n\n- [agreement] The crew moved the tide schedule.\n",
+                status="draft",
+            )
+
+        # The page written before the deprecation keeps its type and its row in the notes index.
+        assert (vault / written["path"]).exists()
+        counts = indexes._count_notes(notes, home_set=homes.load(vault), vault_root=vault)
+        assert counts["standup-note"] == 1

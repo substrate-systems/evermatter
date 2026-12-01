@@ -1015,17 +1015,14 @@ def _definition_for_write(vault_root: Path, note_type: Any) -> note_types.NoteTy
     """The type's admitted definition for a write, or the refusal an unknown type gets.
 
     Reads the vault's note-type registry, so a promoted type resolves where the shipped
-    list alone would refuse it; an unregistered or withheld value is refused the same way.
+    list alone would refuse it; an unregistered or withheld value is refused the same way,
+    and a deprecated type's refusal names the type to write instead.
     """
     basis = note_types.Basis(vault_root)
     definition = basis.resolve(note_type).require()
-    if definition is None or not note_types.compiled(definition):
-        raise NoteError(
-            "INVALID_NOTE",
-            ["note_type"],
-            f"note_type {note_type!r} is not supported. "
-            f"Valid: {list(basis.keys(note_types.compiled))}.",
-        )
+    reason = note_types.write_refusal(basis, note_type, definition)
+    if reason is not None or definition is None:
+        raise NoteError("INVALID_NOTE", ["note_type"], reason or "")
     return definition
 
 
@@ -1062,17 +1059,11 @@ def _validate(
 
     basis = basis or note_types.Basis(vault_root)
     resolution = basis.resolve(note_type)
-    if resolution.note_type is None or not resolution.selects(note_types.compiled):
-        if not resolution.available:
-            raise note_types.unavailable_error(unassigned=resolution.unassigned)
-        return _Err(
-            code="INVALID_NOTE",
-            missing=["note_type"],
-            reason=(
-                f"note_type {note_type!r} is not supported. "
-                f"Valid: {list(basis.keys(note_types.compiled))}."
-            ),
-        )
+    if not resolution.available:
+        raise note_types.unavailable_error(unassigned=resolution.unassigned)
+    refusal = note_types.write_refusal(basis, note_type, resolution.note_type)
+    if refusal is not None:
+        return _Err(code="INVALID_NOTE", missing=["note_type"], reason=refusal)
     definition = resolution.note_type
     if not content or not content.strip():
         missing.append("content")

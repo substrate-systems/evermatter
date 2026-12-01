@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from exomem import note_types
 from exomem.structured_filters import (
     FilterShortcuts,
     compile_filter,
@@ -24,10 +25,14 @@ from exomem.structured_filters import (
     page_view,
 )
 
+# These pages carry no note type, so the shipped pack classifies them.
+SHIPPED_TYPES = note_types.Basis(None)
+
 
 def _page(frontmatter_line: str) -> dict:
     return page_view(
-        SimpleNamespace(frontmatter=yaml.safe_load(frontmatter_line), file_kind="note")
+        SimpleNamespace(frontmatter=yaml.safe_load(frontmatter_line), file_kind_under=lambda _: "note"),
+        SHIPPED_TYPES,
     )
 
 
@@ -139,7 +144,10 @@ def test_recency_days_stays_day_scoped() -> None:
 
 def test_a_page_without_a_recorded_date_is_excluded_not_marked() -> None:
     """Absent is not ambiguous: there is nothing to be uncertain between."""
-    page = page_view(SimpleNamespace(frontmatter={}, file_kind="note"))
+    page = page_view(
+        SimpleNamespace(frontmatter={}, file_kind_under=lambda _: "note"),
+        SHIPPED_TYPES,
+    )
     plan = compile_filter(None, shortcuts=FilterShortcuts(updated_after=BOUND))
     assert not evaluate_filter(plan, page=page)
     assert indeterminate_bounds(page, shortcuts=FilterShortcuts(updated_after=BOUND)) == ()

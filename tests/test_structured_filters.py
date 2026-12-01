@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from exomem import note_types
 from exomem.structured_filters import (
     FilterError,
     FilterShortcuts,
@@ -18,6 +19,9 @@ from exomem.structured_filters import (
     page_view,
     resolve_result_level,
 )
+
+# These pages carry no note type, so the shipped pack classifies them.
+SHIPPED_TYPES = note_types.Basis(None)
 
 
 def _page(**overrides: object) -> dict[str, object]:
@@ -585,7 +589,10 @@ def test_shortcut_errors_keep_stable_paths_and_bound_recency_overflow() -> None:
     ],
 )
 def test_declared_empty_project_metadata_is_present(frontmatter: object) -> None:
-    page = page_view(SimpleNamespace(frontmatter=frontmatter, file_kind="note"))
+    page = page_view(
+        SimpleNamespace(frontmatter=frontmatter, file_kind_under=lambda _: "note"),
+        SHIPPED_TYPES,
+    )
     exists = compile_filter({"page.project": {"$exists": True}})
     contains = compile_filter({"page.project": {"$contains": "alpha"}})
     assert evaluate_filter(exists, page=page)
@@ -593,7 +600,10 @@ def test_declared_empty_project_metadata_is_present(frontmatter: object) -> None
 
 
 def test_absent_project_metadata_remains_missing() -> None:
-    page = page_view(SimpleNamespace(frontmatter={}, file_kind="note"))
+    page = page_view(
+        SimpleNamespace(frontmatter={}, file_kind_under=lambda _: "note"),
+        SHIPPED_TYPES,
+    )
     assert evaluate_filter(
         compile_filter({"page.project": {"$exists": False}}),
         page=page,
@@ -636,7 +646,8 @@ def test_every_written_date_form_reaches_date_filters(
     `recency_days` / `updated_after` / `updated_before` with no warning.
     """
     page = page_view(
-        SimpleNamespace(frontmatter=yaml.safe_load(frontmatter_line), file_kind="note")
+        SimpleNamespace(frontmatter=yaml.safe_load(frontmatter_line), file_kind_under=lambda _: "note"),
+        SHIPPED_TYPES,
     )
     assert evaluate_filter(compile_filter({"page.updated": {"$gte": "2026-01-01"}}), page=page)
     assert evaluate_filter(compile_filter({"page.updated": {"$lte": "2026-02-01"}}), page=page)
@@ -649,13 +660,19 @@ def test_recency_shortcut_keeps_timestamped_pages() -> None:
     """The end-to-end shape of the bug: a fresh note must survive `recency_days`."""
     plan = compile_filter(None, shortcuts=FilterShortcuts(recency_days=3650))
     for line in ("updated: 2026-01-15", 'updated: "2026-01-15"', "updated: 2026-01-15T09:12:33Z"):
-        page = page_view(SimpleNamespace(frontmatter=yaml.safe_load(line), file_kind="note"))
+        page = page_view(
+            SimpleNamespace(frontmatter=yaml.safe_load(line), file_kind_under=lambda _: "note"),
+            SHIPPED_TYPES,
+        )
         assert evaluate_filter(plan, page=page), line
 
 
 def test_unparseable_updated_still_fails_date_filters() -> None:
     """Normalizing must not invent a day for a value that has none."""
-    page = page_view(SimpleNamespace(frontmatter={"updated": "someday"}, file_kind="note"))
+    page = page_view(
+        SimpleNamespace(frontmatter={"updated": "someday"}, file_kind_under=lambda _: "note"),
+        SHIPPED_TYPES,
+    )
     assert not evaluate_filter(
         compile_filter({"page.updated": {"$gte": "2026-01-01"}}), page=page
     )

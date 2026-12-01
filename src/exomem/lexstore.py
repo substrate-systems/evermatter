@@ -100,6 +100,7 @@ from .log_events import log_event
 from .published_admission import Admission, admission_of, deciding
 
 if TYPE_CHECKING:
+    from . import note_types
     from . import unit_rows as unit_rows_module
     from .semantic_index import SemanticParentIndexState
 
@@ -745,7 +746,9 @@ def _day_members(value: object, *, present: bool) -> str | None:
     return "[]"
 
 
-def _eligibility_columns(page: object) -> tuple[str | float | None, ...]:
+def _eligibility_columns(
+    page: object, type_basis: note_types.Basis
+) -> tuple[str | float | None, ...]:
     """The eligibility row for one parsed page, in `_ELIGIBILITY_COLUMNS` order.
 
     Derived from `structured_filters.page_view` rather than from raw
@@ -756,7 +759,7 @@ def _eligibility_columns(page: object) -> tuple[str | float | None, ...]:
     """
     from . import structured_filters
 
-    view = structured_filters.page_view(page)
+    view = structured_filters.page_view(page, type_basis)
     recorded = view.get("updated")
     row: list[str | float | None] = []
     for axis, key in (
@@ -820,12 +823,12 @@ def _decode_filter_value(encoded: list[Any]) -> Any:
     raise ValueError("unknown eligibility metadata value kind")
 
 
-def _eligibility_view_json(page: Any) -> str:
+def _eligibility_view_json(page: Any, type_basis: note_types.Basis) -> str:
     from . import structured_filters
 
     # Arbitrary frontmatter pointers are not supported by the managed planner.
     # Persist only its public axes, not a second copy of the whole document.
-    view = structured_filters.page_view(page)
+    view = structured_filters.page_view(page, type_basis)
     return json.dumps(
         {
             "view": {
@@ -2488,6 +2491,17 @@ def _remove_lexical_rebuild_artifact(
 _CATALOG_IDENTITY_SCHEMA = "exomem.semantic-catalog.row-identity.v5"
 
 
+def catalogue_type_basis(vault_root: Path) -> note_types.Basis:
+    """The note-type basis the catalogue classifies under: the owner's, as its identity binds.
+
+    The catalogue is shared by every audience. One indexing pass builds one basis and hands it to
+    every page it derives, so the overlay loads once per pass, never once per page.
+    """
+    from . import note_types
+
+    return note_types.Basis(Path(vault_root), owner_local=True)
+
+
 def catalog_semantic_identity(vault_root: Path) -> str:
     """Identify structural catalog rows independently of selected extension definitions.
 
@@ -2498,7 +2512,7 @@ def catalog_semantic_identity(vault_root: Path) -> str:
     meaning. Recall policy and access membership do not participate:
     ``RecallFreshnessCheckpoint`` attests that independent boundary.
     """
-    from . import note_types, semantic_authoring, semantic_index
+    from . import semantic_authoring, semantic_index
 
     contract = semantic_authoring.get_semantic_authoring_contract()
     payload = {
@@ -2509,9 +2523,7 @@ def catalog_semantic_identity(vault_root: Path) -> str:
         "authoring_contract_version": contract.version,
         "authoring_contract_digest": contract.content_digest,
         # The catalogue is shared by every audience, so it binds the owner's meaning.
-        "note_type_registry": list(
-            note_types.Basis(Path(vault_root), owner_local=True).loaded_dependency()
-        ),
+        "note_type_registry": list(catalogue_type_basis(vault_root).loaded_dependency()),
     }
     canonical = json.dumps(
         payload,
@@ -6441,7 +6453,9 @@ def _custody_file_digest(
         return None
 
 
-def _expected_eligibility_row(vault_root: Path, rel: str) -> tuple[str | None, ...] | None:
+def _expected_eligibility_row(
+    vault_root: Path, rel: str, type_basis: note_types.Basis
+) -> tuple[str | None, ...] | None:
     """The row this catalogue owes for one path, derived from the page itself.
 
     `None` means the catalogue owes no row (not indexable, or unparseable).
@@ -6457,7 +6471,7 @@ def _expected_eligibility_row(vault_root: Path, rel: str) -> tuple[str | None, .
     page = find_corpus.CACHE.get(target, vault_root)
     if page is None:
         return None
-    return _eligibility_columns(page)
+    return _eligibility_columns(page, type_basis)
 
 
 def _custody_apply(
@@ -6479,11 +6493,12 @@ def _custody_apply(
     # naming a hundred paths must not cost a hundred connections to the store
     # it is keeping current.
     held = page_eligibility_rows(vault_root, [*changed, *deleted])
+    type_basis = catalogue_type_basis(vault_root)
     stale = [
         rel
         for rel in changed
         if _custody_indexable(vault_root, rel)
-        and held.get(rel) != _stored_row_for(vault_root, rel, digests)
+        and held.get(rel) != _stored_row_for(vault_root, rel, digests, type_basis)
     ]
     retired = [
         rel
@@ -6508,7 +6523,10 @@ _STORED_ROW_LOCK = threading.Lock()
 
 
 def _stored_row_for(
-    vault_root: Path, rel: str, digests: Mapping[str, str | None] | None
+    vault_root: Path,
+    rel: str,
+    digests: Mapping[str, str | None] | None,
+    type_basis: note_types.Basis,
 ) -> tuple[str | None, ...] | None:
     """`_expected_eligibility_row` plus the content hash, in stored order."""
     digest = _custody_file_digest(vault_root, rel, digests)
@@ -6518,7 +6536,7 @@ def _stored_row_for(
     with _STORED_ROW_LOCK:
         if key in _stored_row_memo:
             return _stored_row_memo[key]
-    expected = _expected_eligibility_row(vault_root, rel)
+    expected = _expected_eligibility_row(vault_root, rel, type_basis)
     row = None if expected is None else (*expected, digest)
     with _STORED_ROW_LOCK:
         if len(_stored_row_memo) >= _STORED_ROW_MEMO_LIMIT:
@@ -6568,10 +6586,11 @@ def _catalogue_custody_verify(
     if not _custody_catalogue_live(vault_root):
         return ()
     held = page_eligibility_rows(vault_root, list(rel_paths))
+    type_basis = catalogue_type_basis(vault_root)
     return tuple(
         rel
         for rel in rel_paths
-        if held.get(rel) != _stored_row_for(vault_root, rel, digests)
+        if held.get(rel) != _stored_row_for(vault_root, rel, digests, type_basis)
     )
 
 
@@ -6805,6 +6824,7 @@ def page_rows(
     mtime_ns: int,
     in_kb: bool,
     in_vault: bool,
+    owner_type_basis: note_types.Basis | None = None,
 ) -> PageRows | None:
     """The catalogue rows of one page, derived from ``raw`` and nothing on disk.
 
@@ -6814,7 +6834,8 @@ def page_rows(
     ``semantic_index.current_parent_index_state(vault_root, rel, source=<raw decoded>)``. It is None
     when it could not be derived, which leaves the page without unit rows. Returns None when recall
     policy does not admit ``raw`` at ``rel``: such a page has no rows. The caller proves the
-    destination file itself.
+    destination file itself. A pass over many pages shares one ``owner_type_basis``
+    (`catalogue_type_basis`).
     """
     from . import bm25 as bm25_module
     from . import recall_policy
@@ -6832,8 +6853,9 @@ def page_rows(
         # Scene-frame children carry the parent video they collapse into;
         # unparseable rows (page is None) stay NULL like ordinary pages.
         emitted_parent_path = page.emitted_parent
-        eligibility = _eligibility_columns(page)
-        eligibility_view = _eligibility_view_json(page)
+        type_basis = owner_type_basis or catalogue_type_basis(vault_root)
+        eligibility = _eligibility_columns(page, type_basis)
+        eligibility_view = _eligibility_view_json(page, type_basis)
         content_hash = getattr(page, "snapshot_hash", None)
         ranking = _ranking_metadata_json(page)
     else:
@@ -9137,8 +9159,9 @@ class LexicalStore:
 
     def _insert_members(self, conn: sqlite3.Connection, members, signatures) -> None:
         """Insert a page row, with its full-text and unit rows, for each walked file (caller owns the txn)."""
+        type_basis = catalogue_type_basis(self.vault_root)
         for path, (in_kb, in_vault) in members.items():
-            self._insert_page(conn, path, signatures[path][0], in_kb, in_vault)
+            self._insert_page(conn, path, signatures[path][0], in_kb, in_vault, type_basis)
 
     def _delta_source(self):
         """`(members, signatures)` for the heal's diff — from the live freshness
@@ -9203,10 +9226,11 @@ class LexicalStore:
                 w = walk.get(rel)
                 if w is None or (w[1][0], w[2], w[3]) != (mtime_ns, in_kb, in_vault):
                     self._delete_rowid(conn, rowid)  # removed, or replaced below
+            type_basis = catalogue_type_basis(self.vault_root)
             for rel, (path, signature, in_kb, in_vault) in walk.items():
                 s = stored.get(rel)
                 if s is None or (s[1], s[2], s[3]) != (signature[0], in_kb, in_vault):
-                    self._insert_page(conn, path, signature[0], in_kb, in_vault)
+                    self._insert_page(conn, path, signature[0], in_kb, in_vault, type_basis)
         self._witnessed.clear()
         if any(
             freshness_module.recall_checkpoint(self.vault_root, scope) != target
@@ -9224,6 +9248,7 @@ class LexicalStore:
         mtime_ns: int,
         in_kb: bool,
         in_vault: bool,
+        type_basis: note_types.Basis,
     ) -> None:
         """Insert one page row + its fts/tri rows (caller owns the txn).
 
@@ -9256,7 +9281,7 @@ class LexicalStore:
         if page is not None:
             try:
                 state = semantic_index.current_parent_index_state(
-                    self.vault_root, rel, source=raw.decode("utf-8")
+                    self.vault_root, rel, source=raw.decode("utf-8"), owner_type_basis=type_basis
                 )
             except (OSError, UnicodeError, ValueError):
                 state = None
@@ -9272,6 +9297,7 @@ class LexicalStore:
             mtime_ns=mtime_ns,
             in_kb=in_kb,
             in_vault=in_vault,
+            owner_type_basis=type_basis,
         )
         if rows is not None:
             write_page_rows(conn, rows)
@@ -9878,6 +9904,7 @@ class LexicalStore:
                         self._delete_rowid(conn, row[0])
                     else:
                         self._delete_semantic_units(conn, rel)
+                type_basis = catalogue_type_basis(self.vault_root)
                 for path, rel, signature, in_kb, in_vault in prepared:
                     row = conn.execute("SELECT rowid FROM pages WHERE path = ?", (rel,)).fetchone()
                     if row is not None:
@@ -9886,7 +9913,7 @@ class LexicalStore:
                         self._delete_semantic_units(conn, rel)
                     if not (in_kb or in_vault):
                         continue
-                    self._insert_page(conn, path, signature[0], in_kb, in_vault)
+                    self._insert_page(conn, path, signature[0], in_kb, in_vault, type_basis)
                 # `_insert_page` parses file bytes. Prove each prepared source is
                 # still exactly that snapshot before commit; a disappearance or
                 # edit rolls the transaction back rather than false-emptying the
@@ -10954,12 +10981,13 @@ class LexicalStore:
                 # file, lock or boundary.
                 if counts is None:
                     pages = foreground_priority.yielding_in_bulk(members.items())
+                    type_basis = catalogue_type_basis(self.vault_root)
                     for path, (in_kb, in_vault) in (
                         self._watching_space(pages, temp_path) if watch_space else pages
                     ):
                         if cancel is not None and cancel.is_set():
                             raise _DetachedBuildCancelled
-                        self._insert_page(conn, path, signatures[path][0], in_kb, in_vault)
+                        self._insert_page(conn, path, signatures[path][0], in_kb, in_vault, type_basis)
                 self._stamp_whole_build(conn)
             _log_catalogue_materialized(
                 "reconciled" if counts is not None else "rebuilt",
@@ -11234,12 +11262,13 @@ class LexicalStore:
             # Only the temp family is open here: a pause holds no live file,
             # lock or boundary.
             pages = foreground_priority.yielding_in_bulk(walk.items())
+            type_basis = catalogue_type_basis(self.vault_root)
             for rel, (path, mtime_ns, in_kb, in_vault) in (
                 self._watching_space(pages, watch_temp) if watch_temp is not None else pages
             ):
                 row = stored.get(rel)
                 if row is None:
-                    self._insert_page(conn, path, mtime_ns, in_kb, in_vault)
+                    self._insert_page(conn, path, mtime_ns, in_kb, in_vault, type_basis)
                     inserted += 1
                     continue
                 rowid, inputs = row
@@ -11254,7 +11283,7 @@ class LexicalStore:
                     unchanged += 1
                     continue
                 self._delete_rowid(conn, rowid)
-                self._insert_page(conn, path, mtime_ns, in_kb, in_vault)
+                self._insert_page(conn, path, mtime_ns, in_kb, in_vault, type_basis)
                 reparsed += 1
         return reparsed, removed, inserted, unchanged
 
@@ -11657,9 +11686,10 @@ class LexicalStore:
                     now = current.get(rel)
                     if now is None or reference.get(rel) != now[1]:
                         self._delete_rowid(conn, rowid)
+                type_basis = catalogue_type_basis(self.vault_root)
                 for rel, (path, state) in current.items():
                     if rel not in stored or reference.get(rel) != state:
-                        self._insert_page(conn, path, state[0][0], state[1], state[2])
+                        self._insert_page(conn, path, state[0][0], state[1], state[2], type_basis)
                         reparsed += 1
             self._witnessed.clear()
             if all(
@@ -12334,6 +12364,7 @@ class LexicalStore:
                 self._delete_rowid(conn, row[0])
             else:
                 self._delete_semantic_units(conn, rel)
+        type_basis = catalogue_type_basis(self.vault_root)
         for sp in delta.changed:
             path = Path(sp)
             if self._rel(path) is None:
@@ -12348,7 +12379,7 @@ class LexicalStore:
             in_kb, in_vault = self._membership(path)
             if not (in_kb or in_vault):
                 continue
-            self._insert_page(conn, path, mtime_ns, in_kb, in_vault)
+            self._insert_page(conn, path, mtime_ns, in_kb, in_vault, type_basis)
 
     # -------------------------------------------------------------- search
 
@@ -13889,6 +13920,7 @@ class LexicalStore:
         try:
             if not self._schema_is_current(conn):
                 return answers
+            type_basis = catalogue_type_basis(self.vault_root)
             for rel, digest in expected.items():
                 row = conn.execute(
                     "SELECT p.rowid, p.title, p.updated, p.emitted_parent_path, "  # noqa: S608 - fixed names
@@ -13921,7 +13953,7 @@ class LexicalStore:
                     row[1] != expected_title
                     or str(row[2]) != (page.updated or "0000-00-00")
                     or row[3] != expected_parent
-                    or stored_eligibility != (*_eligibility_columns(page), digest)
+                    or stored_eligibility != (*_eligibility_columns(page, type_basis), digest)
                     or row[-2] is None
                     or tuple(json.loads(row[-2])) != vault.wikilink_keys(rel, expected_title)
                 ):

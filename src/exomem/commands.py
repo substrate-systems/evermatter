@@ -16534,12 +16534,8 @@ def _note_type_value_refusal(
         definition = resolution.require()
     except note_types.NoteTypeUnavailable as error:
         return error
-    if definition is not None and note_types.compiled(definition):
-        return None
-    valid = list(basis.keys(note_types.compiled))
-    return ValueError(
-        f"INVALID_NOTE: note_type {note_type!r} is not supported. Valid: {valid}."
-    )
+    refusal = note_types.write_refusal(basis, note_type, definition)
+    return None if refusal is None else ValueError(f"INVALID_NOTE: {refusal}")
 
 
 #: The request-only check of each command whose own arguments can condemn a save before it queues. The keys
