@@ -45,6 +45,7 @@ from . import (
     page_citations,
     record_governance,
     structured_collections,
+    working_set,
     working_set_index,
 )
 from .collection_store import (
@@ -79,6 +80,12 @@ _NAMED = "exact_alias"
 #: A field's description is free text with no length bound, and every entry repeats it: a longer one is cut
 #: here, so it can never crowd an entry's sums out of the packet.
 MAX_DESCRIPTION_CHARS = 200
+#: The share of a packet's room that `reserve` holds back for the block when a ledger's claim is in the turn; room
+#: the block leaves unused, as on a turn that names nobody, is room the packet does not send.
+RESERVE_SHARE = 0.25
+#: The least `reserve` holds back: one entry's sums form with a description at `MAX_DESCRIPTION_CHARS` and the
+#: block's frame, for a ledger with two states and short titles.
+RESERVE_FLOOR = 1000
 
 # The reasons an entry gives instead of numbers. Each says what the agent can tell the person.
 _FIELD_WITHHELD = "A field these sums need is not readable by you, so no total is shown."
@@ -138,6 +145,32 @@ def for_packet(vault_root: Path, packet: dict[str, Any], turn: str | None,
     except Exception:  # noqa: BLE001 - a ledger summary never breaks an activation
         log.debug("subject records: unavailable for this packet", exc_info=True)
         return {}
+
+
+def reserve(vault_root: Path, turn: str | None, room: int) -> int:
+    """The characters a packet holds back for its ledger entries before it is composed; 0 when no ledger's claim is in the turn.
+
+    The other lanes fill whatever room they are given, and the block is charged after them (`for_packet`), so
+    without this a dense vault leaves the turn's one answer no room. The leads are not resolved yet, so the reserve
+    is taken for any turn that holds a claim of a readable collection declaring `subject`, from the vault and the
+    turn alone, and never depends on a page. A reserve that would leave the rest below the smallest budget is not
+    taken. Never raises.
+    """
+    try:
+        held = max(int(room * RESERVE_SHARE), RESERVE_FLOOR)
+        if room - held < working_set.MIN_BUDGET_CHARS or not str(turn or "").strip():
+            return 0
+        root = Path(vault_root)
+        terms = collection_claims.normalize_terms(working_set_index.terms_of(turn))
+        if not terms or not page_citations.applies(root):
+            return 0
+        with runtime.read_session(root, connection.store_path(root),
+                                  limits=runtime.QueryLimits(profile="records")) as session:
+            reader = _Reader(session, root, terms)
+            return held if any(reader._candidate(collection_id) is not None for collection_id in reader._declaring()) else 0
+    except Exception:  # noqa: BLE001 - a reserve is advice to the composer, never a reason to fail recall
+        log.debug("subject records: no reserve for this turn", exc_info=True)
+        return 0
 
 
 def _attach(packet: dict[str, Any], block: Block) -> dict[str, set[tuple[str, str]]]:

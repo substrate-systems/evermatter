@@ -2,8 +2,9 @@
 # A vault adds its own types in `_Schema/note-types.yaml`; it never edits this
 # pack, and an overlay never changes a type defined here.
 #
-# `role` is the note-type role: compiled, entity, source or evidence. A type
-# without a role matches no role predicate. A compiled type declares its one
+# `role` is the note-type role: compiled, entity, source, evidence or collection. A type
+# without a role matches no role predicate. Only this pack declares `collection`, on the
+# type of a structured collection's manifest page. A compiled type declares its one
 # `Notes/<Name>` folder. `time_bounded` marks a compiled type whose pages
 # record one bounded period; `sources: required` marks a type whose pages
 # must cite their sources. `partition` names what splits the type's folder into
@@ -70,6 +71,7 @@ entries:
   collection:
     label: Collection
     description: A structured collection's manifest page.
+    attributes: {role: collection}
   collection-summary:
     label: Collection summary
     description: The generated summary page of a structured collection.

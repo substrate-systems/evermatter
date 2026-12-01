@@ -130,6 +130,26 @@ def test_change_and_reset_together_are_refused(principal, vault):
         assert prominence_preferences.inspect(vault)["stored"] is None
 
 
+def test_an_empty_reset_with_a_why_is_the_show_refusal_not_the_reset_refusal(principal, vault):
+    with request_scope(principal):
+        with pytest.raises(OpError) as error:
+            _invoke(vault, reset=[], why="x")
+    assert error.value.code == "INVALID_SETTINGS_ARGUMENTS"
+    assert "not a show" in error.value.message
+
+
+def test_a_coding_client_is_told_what_the_nudge_hooks_read_and_a_chat_client_is_not(
+    principal, vault, monkeypatch
+):
+    with request_scope(principal):
+        coding = _invoke(vault, change={"involvement": "light"})
+    assert coding["hook_cadence"]["saved_preference_reaches_hooks"] is False
+    monkeypatch.setenv("EXOMEM_SURFACE", "claude-ai")
+    with request_scope(principal):
+        conversation = _invoke(vault, change={"involvement": "off"})
+    assert "hook_cadence" not in conversation
+
+
 def test_a_stale_change_is_refused_with_the_current_values_and_a_retry(principal, vault, monkeypatch):
     monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-a")
     with request_scope(principal):

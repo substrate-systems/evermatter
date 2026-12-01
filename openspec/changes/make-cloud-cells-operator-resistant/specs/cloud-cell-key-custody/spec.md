@@ -63,7 +63,9 @@ Any remaining or unknown retained copy SHALL prevent a finite destruction or com
 
 When a cell is deleted, the platform SHALL destroy every live copy of its cell root key, of the content keys under it and of any infrastructure key. That covers control-database rows, Secrets and the tenant's wraps.
 
-Copies inside platform backups SHALL expire with those backups' retention. Platform backups include control-database backups, cluster datastore snapshots and backup object versions. The deletion record SHALL retain each deployed policy's source, window and observation time. It SHALL set `keys_expire_at` only after the last live key copy is absent and every retention window is known. The date SHALL start at the last live copy's destruction, plus the longest retention window. Unknown retention or absence SHALL remain unknown. The platform SHALL report the cell's keys destroyed only after the proven date. Until then, the platform SHALL say which platform backups can still hold copies.
+Copies inside platform backups SHALL expire with those backups' retention. Platform backups include control-database backups, cluster datastore snapshots and backup object versions. The deletion record SHALL retain each deployed policy's source, window and observation time. It SHALL set `keys_expire_at` only after the last live key copy is absent and every retention window is known. The date SHALL be the latest end among the stores' windows, each counted as the paragraph below sets. Unknown retention or absence SHALL remain unknown. The date is a forecast: the platform SHALL report the cell's keys destroyed only after it has passed and the confirmation below holds. Until then, the platform SHALL say which platform backups can still hold copies.
+
+A stated `keys_expire_at` SHALL rest only on bounds that hold when the platform's own jobs stop, and on effects the platform has already observed. A provider's lifecycle or lock setting, or a time-based retention with a bucket rule that bounds it, SHALL count from the cell's last live key. A store whose copies leave only through a platform job, such as a purge or a count-based rotation, SHALL count only from that job's observed effect, and the date SHALL stay unknown until then. The backup-object window SHALL come from the source declared for the cell's own backup store. A store with no declared source SHALL keep the date unknown. The deployment SHALL render the windows from the configuration that sets them, with the time of the readback that observed them. A source observed longer ago than the configured maximum age SHALL make the date unknown. The platform SHALL report the keys destroyed only once a listing of every file version under the cell's backup prefix, hidden versions included, finds none.
 
 Database retirement SHALL precede Kubernetes and provider probes. The controller SHALL delete the cell's child Secret independently of provider cleanup. A running or terminating workload SHALL prevent a claim that all live copies are absent. A legacy shared passphrase or a retained old volume SHALL prevent a finite destruction claim without its own evidence.
 
@@ -81,12 +83,32 @@ Database retirement SHALL precede Kubernetes and provider probes. The controller
 #### Scenario: Live copies at deletion
 
 - **WHEN** cellctl deletes a cell
-- **THEN** the live control database and the cluster hold no copy of its cell root key, content keys or infrastructure key, and the deletion record shows `keys_expire_at`
+- **THEN** the live control database and the cluster hold no copy of its cell root key, content keys or infrastructure key, and the deletion record shows `keys_expire_at`, or names each store whose window is not yet known
 
 #### Scenario: Keys reported destroyed
 
 - **WHEN** a deleted cell's status is read before `keys_expire_at`
 - **THEN** it names the platform backups that still hold copies, and does not report the keys destroyed
+
+#### Scenario: A cell in a store with no bounded retention
+
+- **WHEN** a deleted cell's backups live in a bucket that never deletes hidden versions
+- **THEN** its `keys_expire_at` stays unknown
+
+#### Scenario: A locked-bucket cell before its purge
+
+- **WHEN** a deleted cell's backups live in the locked bucket, and no hide of its prefix has been observed, because the purge has not run or the cell is held
+- **THEN** its `keys_expire_at` stays unknown, and once the hide is observed the date counts from the observed hide time
+
+#### Scenario: A stale retention observation
+
+- **WHEN** a declared source was observed longer ago than the configured maximum age
+- **THEN** a deletion records no `keys_expire_at`, and says which source is stale
+
+#### Scenario: The date passes, but a backup remains
+
+- **WHEN** `keys_expire_at` has passed and the listing still finds a file version under the cell's backup prefix, hidden or not
+- **THEN** the platform does not report the keys destroyed, and names the store that still holds copies
 
 ### Requirement: A tenant can lock their cell with their own key
 

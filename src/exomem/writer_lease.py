@@ -270,7 +270,9 @@ _MUTATION_REQUEST_BUDGET_SECONDS = 60.0
 _TERMINAL_DELIVERY_RESERVE_SECONDS = 5.0
 
 
-def acknowledgement_budget_deadline(entry: float | None = None) -> float:
+def acknowledgement_budget_deadline(
+    entry: float | None = None, budget: request_budget.RequestBudget | None = None
+) -> float:
     """When the derived acknowledgement must stop waiting, on the monotonic clock.
 
     Two bounds, and the earlier one wins. The entry-based value is the lease's
@@ -284,12 +286,16 @@ def acknowledgement_budget_deadline(entry: float | None = None) -> float:
     interrupted by either bound; what expiry changes is that the terminal is
     reported with `derived_sync` still pending, rather than held back until
     everything derived has been proven.
+
+    ``budget`` is the request's own, bound at the connector (`request_budget.current`). A caller
+    at a door that binds none passes the budget it paces itself by (`curation._call_budget`).
     """
     started = _fast_ack_monotonic() if entry is None else float(entry)
     deadline = (
         started + _MUTATION_REQUEST_BUDGET_SECONDS - _TERMINAL_DELIVERY_RESERVE_SECONDS
     )
-    budget = request_budget.current()
+    if budget is None:
+        budget = request_budget.current()
     if budget is None:
         return deadline
     return min(deadline, budget.deadline - request_budget.DELIVERY_RESERVE_SECONDS)
@@ -6608,8 +6614,10 @@ class LeaseManager:
                 intake_replay=intake_replay is not None,
             )
             if key is not None and intake_replay is not None and intake_replay.claim.replay_key is not None:
-                # Accepted while an identical claim still executed: settle through that claim's identity.
+                # Accepted while an identical claim still executed: settle through that claim's identity. A receipt
+                # that keeps its arguments without signed links names the claim by the claim's own digest.
                 key = intake_replay.claim.replay_key
+                digest = intake_replay.claim.replay_digest or digest
             elif key is not None and intake_replay is not None and intake_replay.commit_reached:
                 if not self.idempotency.has_identity(key):
                     # Old drainer attempts hashed the same inputs in the public explicit namespace.
@@ -9608,6 +9616,39 @@ def _collection_store_thread(func):
     return wrapped
 
 
+def _continuing_call_outcome(func):
+    """Tell the caller of an unconfirmed continuing call that the same call made again goes on.
+
+    The one place both routes of an unconfirmed outcome pass through, with the action's name known:
+    an in-process write raises it out of `LeaseManager.invoke`, a store-routed write from the
+    request thread's wait on the store thread (`CollectionStoreRuntime._call`).
+    """
+
+    @wraps(func)
+    def wrapped(command, *injected, **kwargs):
+        try:
+            return func(command, *injected, **kwargs)
+        except OpError as error:
+            if (
+                error.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
+                and injected
+                and isinstance(injected[0], (str, os.PathLike))
+            ):
+                try:
+                    kept = curation_module.progress_is_kept(Path(injected[0]), command.name, kwargs)
+                except Exception:  # noqa: BLE001 - this text never replaces the pending outcome it annotates
+                    kept = False
+                if kept:
+                    # Its caller holds no replay identity (each call has its own request id).
+                    error.remediation = curation_module.CONTINUES_WHEN_REPEATED_REMEDIATION
+                    error.details.update(
+                        fate=curation_module.CONTINUES_WHEN_REPEATED_FATE, retryable=True
+                    )
+            raise
+
+    return wrapped
+
+
 def _foreground_priority_request(func):
     """Run every dispatched command, read or write, ahead of in-process bulk work.
 
@@ -9634,6 +9675,7 @@ def _foreground_priority_request(func):
 @_fixed_projected_command_completion
 @_restricted_refusal_floor
 @_request_prominence_context
+@_continuing_call_outcome
 @_collection_store_thread
 @_foreground_priority_request
 def invoke_command(
@@ -9773,12 +9815,8 @@ def invoke_command(
         # stored handle for 600 s after a cancel would hand back a dead job.
         implicit_idempotency_scope = None
         dispatch_command = replace(command, leaf=maintenance_jobs.start_leaf(command, injected, kwargs))
-    if (
-        implicit_idempotency_scope is not None
-        and command.name == "maintain_memory"
-        and kwargs.get("mode") == "curation"
-        and isinstance(kwargs.get("curation_action"), str)
-        and kwargs["curation_action"] in curation_module.CONTINUING_ACTIONS
+    if implicit_idempotency_scope is not None and curation_module.continues_when_repeated(
+        command.name, kwargs
     ):
         # A continuing action (resume, relocate) advances as far as one call's budget allows, and
         # every call carries the same arguments, so the call's own request id joins the scope: a

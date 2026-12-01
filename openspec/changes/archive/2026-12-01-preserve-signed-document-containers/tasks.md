@@ -16,7 +16,7 @@
 
 ## 3. Integrated delivery
 
-- [ ] 3.1 Run the isolated public capture, complete-text search and intact-download workflow, scoped regressions, privacy checks and required full CI.
-- [ ] 3.2 Obtain independent adversarial review of the exact batch, including archive security, inherited access, stored bytes and diff weight.
-- [ ] 3.3 Synchronize and archive this completed delta through OpenSpec, validate all specs strictly, and deliver the reviewed PR and ordinary qualified release.
-- [ ] 3.4 Verify the installed outcome through authorized personal-service APIs, record private custody and search proof outside Git, and report any exact external blocker.
+- [x] 3.1 Run the isolated public capture, complete-text search and intact-download workflow, scoped regressions, privacy checks and required full CI.
+- [x] 3.2 Obtain independent adversarial review of the exact batch, including archive security, inherited access, stored bytes and diff weight.
+- [x] 3.3 Synchronize and archive this completed delta through OpenSpec, validate all specs strictly, and deliver the reviewed PR and ordinary qualified release.
+- [x] 3.4 Verify the installed outcome through authorized personal-service APIs, record private custody and search proof outside Git, and report any exact external blocker.

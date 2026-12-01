@@ -974,6 +974,21 @@ def _migrator_outcome(output: bytes) -> dict[str, str]:
     return {"outcome": UNRECOGNIZED_REASON}
 
 
+def show_properties(output: str) -> dict[str, str]:
+    """`systemctl show` output as one value per property.
+
+    systemd prints a property once per entry when a unit declares several, as it does for
+    `EnvironmentFiles=`; the entries are joined with a space, the form one line uses for many.
+    """
+    properties: dict[str, str] = {}
+    for line in output.splitlines():
+        name, separator, value = line.partition("=")
+        if not separator:
+            continue
+        properties[name] = f"{properties[name]} {value}" if name in properties else value
+    return properties
+
+
 def verify_systemd_identity(
     unit: str,
     *,
@@ -1004,7 +1019,7 @@ def verify_systemd_identity(
             timeout=5,
             check=True,
         )
-        properties = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        properties = show_properties(result.stdout)
     if properties.get("MainPID") != str(os.getpid()):
         raise RuntimeError("managed serve must be the selected systemd unit MainPID")
     if (
