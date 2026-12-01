@@ -90,7 +90,7 @@
     "cellctl": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "image", "cellImageRepositories", "namespace", "replicas", "b2BucketName", "b2BucketId", "b2Endpoint", "initDeadlineMinutes", "upgradeReadyDeadlineMinutes", "upgradeConcurrencyPerNode", "upgradePrepareEnabled", "upgradeWindow", "exportDeadlineMinutes", "exportPauseCopyFloorMiB", "exportConcurrencyPerNode", "exportTtlHours", "databaseDsnSecretName", "databaseDsnSecretKey", "cellTokenKeySecretName", "backupMasterKeySecretName", "cellDataStagingSecretName", "cellDataBackupListSecretName", "hetznerReadTokenSecretName", "databaseEgressCidrs", "cellResources", "resources"],
+      "required": ["enabled", "image", "keyRetentionMaxAge", "cellImageRepositories", "namespace", "replicas", "b2BucketName", "b2BucketId", "b2Endpoint", "initDeadlineMinutes", "upgradeReadyDeadlineMinutes", "upgradeConcurrencyPerNode", "upgradePrepareEnabled", "upgradeWindow", "exportDeadlineMinutes", "exportPauseCopyFloorMiB", "exportConcurrencyPerNode", "exportTtlHours", "databaseDsnSecretName", "databaseDsnSecretKey", "cellTokenKeySecretName", "backupMasterKeySecretName", "cellDataStagingSecretName", "cellDataBackupListSecretName", "hetznerReadTokenSecretName", "databaseEgressCidrs", "cellResources", "resources"],
       "properties": {
         "accessRecord": {
           "type": "object", "additionalProperties": false,
@@ -102,17 +102,27 @@
           "if": {"properties": {"enabled": {"const": true}}},
           "then": {"properties": {"readerSecretName": {"minLength": 1}}}
         },
+        "keyRetentionMaxAge": {"type": "integer", "minimum": 1},
         "keyRetentionSources": {
           "type": "array",
           "items": {
             "type": "object", "additionalProperties": false,
-            "required": ["kind", "source", "retention_seconds", "observed_at"],
+            "required": ["kind", "source", "starts", "retention_seconds", "observed_at"],
             "properties": {
               "kind": {"enum": ["control_database", "cluster_datastore", "object_versions"]},
               "source": {"type": "string", "minLength": 1},
+              "starts": {"enum": ["last_live_key", "observed_hide"]},
+              "bucket": {"enum": ["cell_data", "legacy"]},
               "retention_seconds": {"type": ["integer", "null"], "minimum": 0},
               "observed_at": {"type": ["string", "null"]}
-            }
+            },
+            "allOf": [
+              {
+                "if": {"properties": {"kind": {"const": "object_versions"}}},
+                "then": {"required": ["bucket"]},
+                "else": {"properties": {"starts": {"const": "last_live_key"}}, "not": {"required": ["bucket"]}}
+              }
+            ]
           }
         },
         "sharedWorker": {

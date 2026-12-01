@@ -96,6 +96,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "events"]
     verbs: ["get", "list"]
+  # make-cloud-cells-operator-resistant D2: which node-local datastore snapshots still exist, to date a deleted
+  # cell's key copies. Read-only, and K3s's own records name no key.
+  - apiGroups: ["k3s.cattle.io"]
+    resources: ["etcdsnapshotfiles"]
+    verbs: ["list"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create", "patch", "delete"]
@@ -439,6 +444,8 @@ spec:
             # Shared cap and optional local classes (_cell-storage.tpl).
             - name: CELLCTL_KEY_RETENTION_SOURCES
               value: {{ .Values.cellctl.keyRetentionSources | toJson | quote }}
+            - name: CELLCTL_KEY_RETENTION_MAX_AGE
+              value: {{ int64 .Values.cellctl.keyRetentionMaxAge | quote }}
             - name: CELLCTL_CELL_STORAGE
               value: {{ $storage | toJson | quote }}
             {{- if .Values.artifactBroker.enabled }}
