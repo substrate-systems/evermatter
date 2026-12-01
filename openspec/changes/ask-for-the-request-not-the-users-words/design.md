@@ -45,7 +45,7 @@ Fresh headless Claude Code sessions (Sonnet, one draw) ran against an isolated s
 
 Each multi-turn case is one prompt that shows the earlier messages and then the new message. Each recorded call is scored as sent, `turn` with its `conversation`, under the benchmark arm that matches what the agent sent. A missed gold anchor, a served poison or a false resolution counts as a loss; a mismatch in the `origin` label alone is counted apart, because the new surface changes labels by design (D4). The arms are compared case by case on the cases that only one arm loses.
 
-The check passed. The run record, with its case counts, is kept outside this repository.
+The check passed: in each configuration, the new surface lost no more cases than the old one. The run record, with its case counts, is kept outside this repository.
 
 Limits: one draw, Claude only, English only. The `said` wording, the main skill's description and seven skill lines changed after the recall runs; one of those lines says when to pass `conversation`. Multi-turn context is shown in one prompt, not as live turns. Server and scorer ran without embeddings. ChatGPT agents see the same fields and were not tested. Alias learning is not measured.
 
