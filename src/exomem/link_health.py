@@ -54,8 +54,6 @@ FORWARD_REFERENCE_TOP = 25
 #: Edge origins whose target a wikilink resolution chose, so the dependency table names their spelling.
 #: Frontmatter and collection-link edges name their target outright.
 _SPELLED_ORIGINS = frozenset({"wikilink", "markdown_relation", "semantic_relation"})
-#: The indexer's own `derived_from` edges from a unit or block to its page: structure, never a link.
-_STRUCTURAL_ORIGINS = ("semantic_unit", "semantic_block")
 _FILE_PREFIX = "file:"
 _NO_ROLE = "no_role"
 _NO_ANCHOR = "none"
@@ -250,13 +248,13 @@ def _by_source(
         connection.execute(
             "SELECT source_path, dst_page_key, origin, raw_target FROM graph_edges "
             "WHERE origin NOT IN (?, ?) ORDER BY source_path",
-            _STRUCTURAL_ORIGINS,
+            relation_registry.STRUCTURAL_ORIGINS,
         ),
         key=operator.itemgetter(0),
     )
     dependencies = itertools.groupby(
         connection.execute(
-            "SELECT DISTINCT source_path, raw_target FROM graph_dependencies ORDER BY source_path"
+            "SELECT source_path, raw_target FROM graph_dependencies ORDER BY source_path"
         ),
         key=operator.itemgetter(0),
     )

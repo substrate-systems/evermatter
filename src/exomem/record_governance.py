@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 import stat
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -1230,13 +1229,6 @@ class _LinkProjector:
     # one a row ref is withheld, as it was before rows resolved.
     row_label: Callable[[tuple[str, str, str]], Callable[[], str] | None] | None = None
     named_rows: dict[str, Callable[[], str]] = dataclass_field(default_factory=dict)
-    # Whether a bare title that no borrowed corpus answers is looked up in the stored page-name index
-    # (`working_set_index.page_names`) before any walk. Only a writer asks: a query keeps its own routes.
-    name_index: bool = False
-    # The pages the stored page-name index lists for each normalised name already asked, and whether that
-    # index could not answer at all (not built, or unreadable), so a later name skips it.
-    page_names: dict[str, tuple[str, ...]] = dataclass_field(default_factory=dict)
-    names_unavailable: bool = False
 
     @classmethod
     def create(
@@ -1250,7 +1242,6 @@ class _LinkProjector:
         visible_path: Callable[[str], bool] | None = None,
         row_label: Callable[[tuple[str, str, str]], Callable[[], str] | None] | None = None,
         link_text: LinkText | None = None,
-        name_index: bool = False,
     ) -> _LinkProjector:
         # Keep the common numeric/event query path independent of vault-wide
         # link lookup. Even link-bearing collections defer that lookup until a
@@ -1269,7 +1260,7 @@ class _LinkProjector:
         # authorized as today.
         empty = vault.WikilinkResolver.from_entries(root, ())
         return cls(root, manifest, empty, {}, {}, None, {}, {}, policy, authorize_path,
-                   visible_path, cold_index, row_label=row_label, name_index=name_index,
+                   visible_path, cold_index, row_label=row_label,
                    link_text=LinkText(root) if link_text is None else link_text)
 
     def _borrow_index(self) -> None:
@@ -1331,86 +1322,20 @@ class _LinkProjector:
         return self.corpus_coming
 
     def holds_identity(self, identity: str, relative: str) -> bool:
-        """Whether `identity` names the page `relative` for this reader, without a walk.
+        """Whether `identity` names the page `relative` for this reader.
 
-        With an index this projector holds already (a borrowed corpus, or a walk that finished), exactly that page
-        must hold the identity, so a duplicate identity names no page. Without one the page's own identity is
-        accepted: a value that resolved by its path or by the page-name index is stored as its ref.
+        When a complete index can be had (a borrowed corpus, or a walk within this projector's bounds that finishes),
+        exactly that page must hold the identity, so a duplicate identity names no page. When none can (the walk
+        stopped short, or this projector may not walk) the page's own identity is accepted: a path names its page
+        by itself, and the check that could not run is not a finding.
         """
-        self._borrow_index()
-        if self.candidate_index_complete:
+        if self._candidate_index_available():
             return self._memory_target(identity) == relative
         return True
 
     def withheld_unchecked(self, value: str) -> bool:
         """Whether `value` was withheld for want of an index, so that "it names no page" was never found."""
         return value.strip() in self.unchecked_values
-
-    def prime_names(self, values: Iterable[str]) -> None:
-        """Look up, in one batch, the bare wikilink titles among `values` that the stored page-name index may answer.
-
-        It does nothing unless the projector reads that index and no borrowed corpus or finished walk answers instead.
-        """
-        if not self.name_index:
-            return
-        titles = [
-            parts[1] for value in values
-            if (parts := _wikilink_parts(value.strip())) is not None and parts[1] and "/" not in parts[1]
-        ]
-        if not titles:
-            return
-        self._borrow_index()
-        if not self.candidate_index_complete:
-            self._lookup_names(titles)
-
-    def _lookup_names(self, names: Iterable[str]) -> None:
-        """Ask the stored page-name index, once, for every name in `names` not asked yet."""
-        # Lazy: the activation index imports modules that import this one.
-        from . import working_set_index
-
-        wanted = [name for name in names if working_set_index.normalize(name) not in self.page_names]
-        if not wanted or self.names_unavailable:
-            return
-        index = working_set_index.WorkingSetIndex(self.root)
-        try:
-            # An index nothing has built is silent about every name: that is no answer, not "no page".
-            found = index.resolve_names(wanted) if index.names_built() else None
-        except (working_set_index.WorkingSetIndexUnavailable, sqlite3.Error, OSError):
-            found = None
-        finally:
-            index.close()
-        if found is None:
-            self.names_unavailable = True
-            return
-        for name in wanted:
-            key = working_set_index.normalize(name)
-            self.page_names[key] = found.get(key, ())
-
-    def _page_by_name(self, name: str) -> str | None:
-        """The one page this reader may see that the stored page-name index lists for `name`, else None.
-
-        Only a projector made with `name_index` asks, and only while no borrowed corpus or finished walk can answer.
-        The index also lists a page under its aliases and folded spellings, which the warm resolver does not key, and
-        it is read as stored. So the one page it lists is read again, and it counts only when the resolver would find
-        it for `name` by its current path, stem or title (`vault.wikilink_names_page`).
-        """
-        if not self.name_index:
-            return None
-        self._borrow_index()
-        if self.candidate_index_complete:
-            return None
-        from . import working_set_index
-
-        self._lookup_names([name])
-        visible = [path for path in self.page_names.get(working_set_index.normalize(name), ()) if self._visible(path)]
-        if len(visible) != 1:
-            return None
-        page = find_corpus.CACHE.get(self.root / visible[0], self.root)
-        if page is None:
-            return None
-        frontmatter = page.frontmatter if isinstance(page.frontmatter, dict) else {}
-        title = vault.resolve_display_title(frontmatter, page.body, visible[0])
-        return visible[0] if vault.wikilink_names_page(name, visible[0], title) else None
 
     def page_with_identity(self, identity: str) -> str | None:
         """The one page this reader may see holding the memory identity, else None.
@@ -1679,21 +1604,42 @@ class _LinkProjector:
                 return True
             elif raw.lower().startswith(("exomem://vault/", "exomem://source/")):
                 target = memory_refs.resolve_identifier_read_only(self.root, raw)
-            elif (parts := _wikilink_parts(raw)) is not None:
-                inner, target_text = parts
+            elif (match := re.fullmatch(r"\[\[([^\[\]]+)\]\]", raw)) is not None:
+                inner = match.group(1).strip()
                 if not inner or inner.count("|") > 1:
                     return False
+                target_text = inner.split("|", 1)[0].strip().split("#", 1)[0].strip()
                 bare = "/" not in target_text
-                named = self._page_by_name(target_text) if bare else None
-                if named is None:
-                    if bare and not self._candidate_index_available():
-                        return self._unchecked(raw)
-                    canonical = self._wikilink_target(inner.split("|", 1)[0].strip(), raw, bare)
-                    if canonical is None:
-                        return False
-                    target = canonical.split("#", 1)[0] + ".md"
-                else:
-                    target = named
+                if bare and not self._candidate_index_available():
+                    return self._unchecked(raw)
+                # A bare title resolves over the borrowed generation filtered to the pages
+                # this reader may see. A path-shaped link never reads the borrowed index, so
+                # its verdict does not depend on which value came first; the pages that claim
+                # its path through their lineage count only when this reader may see them.
+                lend = self.borrowed is not None and bare
+                resolver = self.borrowed.resolver if lend else self.resolver
+                visible = self._visible if lend or not bare else None
+                try:
+                    canonical, _warning = vault.normalize_wikilink(
+                        inner.split("|", 1)[0].strip(),
+                        self.root,
+                        resolver=resolver,
+                        targeted_namespace_contains=self._names_file,
+                        strict=True,
+                        visible=visible,
+                    )
+                except vault.UnresolvedWikilinkError:
+                    canonical, _warning = vault.normalize_wikilink(
+                        inner.split("|", 1)[0].strip(), self.root, resolver=resolver,
+                        targeted_namespace_contains=self._names_file,
+                        visible=visible, retired=self._retired_target,
+                    )
+                except vault.AmbiguousWikilinkError as error:
+                    self.ambiguous_pages[raw] = error.candidates
+                    return False
+                except vault.WikilinkError:
+                    return False
+                target = canonical.split("#", 1)[0] + ".md"
             elif "/" in raw and not raw.startswith(("/", "\\")):
                 canonical, _warning = vault.normalize_wikilink(
                     raw, self.root, resolver=self.resolver,
@@ -1745,37 +1691,6 @@ class _LinkProjector:
             self.named_pages[raw] = relative
         return allowed
 
-    def _wikilink_target(self, link: str, raw: str, bare: bool) -> str | None:
-        """The page key that the wikilink text `link` names for this reader, else None; an ambiguous title is noted."""
-        # A bare title resolves over the borrowed generation filtered to the pages
-        # this reader may see. A path-shaped link never reads the borrowed index, so
-        # its verdict does not depend on which value came first; the pages that claim
-        # its path through their lineage count only when this reader may see them.
-        lend = self.borrowed is not None and bare
-        resolver = self.borrowed.resolver if lend else self.resolver
-        visible = self._visible if lend or not bare else None
-        try:
-            canonical, _warning = vault.normalize_wikilink(
-                link,
-                self.root,
-                resolver=resolver,
-                targeted_namespace_contains=self._names_file,
-                strict=True,
-                visible=visible,
-            )
-        except vault.UnresolvedWikilinkError:
-            canonical, _warning = vault.normalize_wikilink(
-                link, self.root, resolver=resolver,
-                targeted_namespace_contains=self._names_file,
-                visible=visible, retired=self._retired_target,
-            )
-        except vault.AmbiguousWikilinkError as error:
-            self.ambiguous_pages[raw] = error.candidates
-            return None
-        except vault.WikilinkError:
-            return None
-        return canonical
-
     def _as_wikilink(self, raw: str) -> bool:
         """Decide a bare value as the wikilink `[[raw]]`, as a write does, so a title saved before its page
         existed, or while two pages shared it, links once exactly one page this reader may see matches it."""
@@ -1814,18 +1729,6 @@ class _LinkProjector:
             return self.verdicts[target]
         self.verdicts[target] = allowed
         return allowed
-
-
-def _wikilink_parts(raw: str) -> tuple[str, str] | None:
-    """`(link text, target)` of a value written as one wikilink, else None; the target drops any `|label` and `#anchor`.
-
-    The pattern reads a wikilink's brackets, a closed syntax.
-    """
-    match = re.fullmatch(r"\[\[([^\[\]]+)\]\]", raw)
-    if match is None:
-        return None
-    inner = match.group(1).strip()
-    return inner, inner.split("|", 1)[0].strip().split("#", 1)[0].strip()
 
 
 def _link_index_limits() -> tuple[int, int, int]:

@@ -64,10 +64,7 @@ AUDIENCE_RESTRICTED = "audience_restricted"
 POLICY_BLOCKED = "policy_blocked"
 
 _AUTHORED_ORIGINS = relation_registry.AUTHORED_ORIGINS
-# The indexer mints a `derived_from` edge from every unit or block to its own
-# page. That is structure, not an authored relation, and it never connects a
-# page to anything else.
-_STRUCTURAL_ORIGINS = ("semantic_unit", "semantic_block")
+_STRUCTURAL_ORIGINS = relation_registry.STRUCTURAL_ORIGINS
 _BODY_LINK_ORIGINS = frozenset({"wikilink", "markdown_relation", "semantic_relation"})
 _STATUS_KEYS = (
     "core_specific",
@@ -641,7 +638,8 @@ def _new_edge_cohort(vault_root: Path, reader: Any) -> dict[str, Any]:
 
 def generic_share_review(vault_root: Path) -> tuple[list[audit.AuditFinding], dict[str, Any]]:
     """Expose the census's configured review signal through the existing audit surface."""
-    result = census(vault_root)
+    # The review reads the new-edge cohort only; the `links` section would cost a scan it never uses.
+    result = census(vault_root, links=False)
     if not result["available"]:
         return [], {"status": "unavailable", "reason": result["reason"]}
     cohort = result["new_edges"]
@@ -696,9 +694,11 @@ def census(
     date_from: str | None = None,
     date_to: str | None = None,
     duplicate_facts: bool = False,
+    links: bool = True,
 ) -> dict[str, Any]:
     """Return the relation-quality census of the caller's view of the graph.
 
+    `links=False` leaves out the `links` section, for a caller that never reads it.
     `duplicate_facts` also scans the collection store for the `links` section's duplicate-fact count.
     The scan reads the store once per batch of linked pages, and once more for each page a row cites.
     Only a report that wants it asks.
@@ -721,6 +721,7 @@ def census(
             date_from=date_from,
             date_to=date_to,
             duplicate_facts=duplicate_facts,
+            links=links,
         )
 
 
@@ -1283,6 +1284,7 @@ def _census_payload(
     date_from: str | None,
     date_to: str | None,
     duplicate_facts: bool,
+    links: bool,
 ) -> dict[str, Any]:
     from .memory_schema import _normalize_indexed_relation
 
@@ -1509,15 +1511,21 @@ def _census_payload(
             "outside_scope": outside,
         },
         "metrics": metrics,
-        "links": link_health.measure(
-            vault_root,
-            reader.connection,
-            reader.pages,
-            author_ok=reader.author_ok,
-            generation=reader.generation if whole else None,
-            detail=detail,
-            duplicate_facts=duplicate_facts,
-            whole=whole,
+        **(
+            {
+                "links": link_health.measure(
+                    vault_root,
+                    reader.connection,
+                    reader.pages,
+                    author_ok=reader.author_ok,
+                    generation=reader.generation if whole else None,
+                    detail=detail,
+                    duplicate_facts=duplicate_facts,
+                    whole=whole,
+                )
+            }
+            if links
+            else {}
         ),
         "new_edges": _new_edge_cohort(vault_root, reader),
         "checks": {

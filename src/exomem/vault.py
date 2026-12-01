@@ -10410,22 +10410,6 @@ def select_wikilink(
     return WikilinkResolution("missing")
 
 
-def wikilink_names_page(target: str, path: str, title: str | None) -> bool:
-    """Whether the resolver finds the page at `path`, titled `title`, for `target` when that page is the only one.
-
-    It runs `select_wikilink` over that page's own `wikilink_keys`, so another index's candidate is accepted only by
-    the resolver's keys (path, stem, title), never by an alias or a folded spelling. Ambiguity among pages stays the
-    caller's to decide.
-    """
-    path_key, stem, keyed_title = wikilink_keys(path, title)
-    candidate = WikilinkCandidate(path, keyed_title, title)
-    # The axes are `wikilink_lookup_stages`' closed protocol: path, stem and title.
-    own = {("path", path_key), ("stem", stem), ("title", keyed_title)}
-    return select_wikilink(
-        target, lambda axis, key: WikilinkMatches((candidate,) if (axis, key) in own else (), True),
-    ).status == "resolved"
-
-
 def wikilink_candidates(
     candidates_by_key: Mapping[str, Iterable[WikilinkCandidate]],
     keys: Iterable[str],

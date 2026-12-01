@@ -9,14 +9,13 @@ never fails on a link. A page the writer may not read answers exactly as a missi
 The writer resolves through the projector that reads use, with the writer's own visibility, so a stored
 ref and a later read cannot disagree. A path names its page by itself and needs no index. A bare title
 resolves over the published corpus generation, which the projector borrows and never builds; with none to
-borrow, over the stored page-name index of the activation sidecar, and only then by a walk of the vault
-within the projector's bounds. A title that nothing could check completely is stored as written with a
-warning that says so, never that it names no page.
+borrow, by a walk of the vault within the projector's bounds. A title that no index could check completely
+is stored as written with a warning that says so, never that it names no page.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from itertools import islice
 from typing import Any
 
@@ -56,20 +55,11 @@ class LinkValues:
 
     def apply(self, values: Mapping[str, Any], *, written=None) -> dict[str, Any]:
         """``values`` with each link value of the ``written`` fields (every field when None) made canonical."""
-        self.prime([values], written=written)
         stored = dict(values)
         for name in self._fields:
             if name in stored and (written is None or name in written):
                 stored[name] = self._convert(name, stored[name])
         return stored
-
-    def prime(self, rows: Iterable[Mapping[str, Any]], *, written=None) -> None:
-        """Look up the bare titles among the link values of ``rows`` in one batch, before ``apply`` resolves each."""
-        probes = [probe for values in rows for name in self._fields
-                  if name in values and (written is None or name in written)
-                  for value in _strings(values[name]) if (probe := _title_probe(value)) is not None]
-        if probes:
-            self._projector_for_write().prime_names(probes)
 
     def warnings(self) -> list[str]:
         """The warnings of the values that did not resolve, in the order met, bounded."""
@@ -103,25 +93,22 @@ class LinkValues:
             self._changed.setdefault((name, value), stored)
         return stored
 
-    def _projector_for_write(self) -> _LinkProjector:
-        if self._projector is None:
-            self._projector = _LinkProjector.create(
-                self._root, self._manifest, policy=self._operation.policy,
-                authorize_path=self._operation.allows_file, name_index=True)
-        return self._projector
-
     def _resolve(self, value: str) -> tuple[str, str | None, tuple[str, ...], str | None]:
         raw = value.strip()
         # A canonical ref names its row or page already; the writer keeps it, as a read does for a ref it can follow.
         if not raw or memory_refs.parse_memory_ref(raw) is not None or collections.parse_row_ref(raw) is not None:
             return value, None, (), None
-        projector = self._projector_for_write()
+        if self._projector is None:
+            self._projector = _LinkProjector.create(
+                self._root, self._manifest, policy=self._operation.policy,
+                authorize_path=self._operation.allows_file)
+        projector = self._projector
         found = projector.resolve(raw)
         probe = raw
         # A read takes a bare value as a wikilink only when it holds no wikilink or path syntax. A write also tries
         # one with an alias or a backslash, so `Alpha|x` stores Alpha's ref and drops the alias.
-        if found.kind == "none" and (bracketed := _title_probe(raw)) is not None and bracketed != raw:
-            probe = bracketed
+        if found.kind == "none" and "/" not in raw and "[[" not in raw:
+            probe = f"[[{raw}]]"
             found = projector.resolve(probe)
         if found.kind == "ambiguous":
             return value, AMBIGUOUS, found.candidates[:_CANDIDATES], None
@@ -162,25 +149,6 @@ def with_notes(result: dict[str, Any], *requests: Mapping[str, Any]) -> dict[str
         if notes.get("warnings"):
             merged["warnings"] = [*merged.get("warnings", ()), *notes["warnings"]]
     return merged
-
-
-def _title_probe(value: Any) -> str | None:
-    """The form in which the projector resolves ``value`` as a bare title: a wikilink as written, and a value with no
-    path or brackets wrapped in them, because a read withholds a bare title that is not written as a wikilink. A path,
-    a URI or a ref answers None: it needs no title lookup."""
-    if type(value) is not str:
-        return None
-    raw = value.strip()
-    if not raw or memory_refs.parse_memory_ref(raw) is not None or collections.parse_row_ref(raw) is not None:
-        return None
-    if raw.startswith("[["):
-        return raw
-    return f"[[{raw}]]" if "/" not in raw and "[[" not in raw else None
-
-
-def _strings(value: Any) -> list[Any]:
-    """The single values of a link field's value, which is one value or a list of them."""
-    return list(value) if isinstance(value, list | tuple) else [value]
 
 
 def _warning(name: str, value: str, code: str, candidates: tuple[str, ...], why: str | None = None) -> str:

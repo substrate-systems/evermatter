@@ -1223,8 +1223,20 @@ def _page_key(
     )
 
 
-def _page_spellings(path: Path, rel: str, page: Any, *, kb: str) -> tuple[str, tuple[str, ...]]:
-    """One page's display title and every normalised name spelling `page_names` holds for it, first-seen order."""
+def _page_entry(
+    path: Path,
+    rel: str,
+    page: Any,
+    *,
+    kb: str,
+    conventions: Any,
+    filler: frozenset[str],
+    stored: freshness.FileSignature | None = None,
+) -> _PageEntry:
+    """Derive one walked page's `_PageEntry` from its parsed form; `stored` is the signature of a
+    page that the store holds."""
+    from . import provenance
+
     frontmatter = page.frontmatter if isinstance(page.frontmatter, dict) else {}
     title = str(frontmatter.get("title") or page.title or path.stem).strip()
     # Every spelling this vault resolves for the page. Frontmatter `aliases`
@@ -1249,25 +1261,6 @@ def _page_spellings(path: Path, rel: str, page: Any, *, kb: str) -> tuple[str, t
             if key
         )
     )
-    return title, spellings
-
-
-def _page_entry(
-    path: Path,
-    rel: str,
-    page: Any,
-    *,
-    kb: str,
-    conventions: Any,
-    filler: frozenset[str],
-    stored: freshness.FileSignature | None = None,
-) -> _PageEntry:
-    """Derive one walked page's `_PageEntry` from its parsed form; `stored` is the signature of a
-    page that the store holds."""
-    from . import provenance
-
-    frontmatter = page.frontmatter if isinstance(page.frontmatter, dict) else {}
-    title, spellings = _page_spellings(path, rel, page, kb=kb)
     # A carrier is attribution, not a link (`provenance.without_carriers`),
     # exactly as in the inbound-link index: its links are never an edge.
     links = tuple(

@@ -268,14 +268,9 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
         derived = collections.derived_item_key(manifest, values)
         candidate.key = records._validate_item_key(derived or str(uuid.uuid4()))
         candidate.natural_key = _natural_key(manifest, values)
-        candidate.values, candidate.body, candidate.source = values, body, resolved
+        candidate.values, candidate.body, candidate.source = (
+            values if links is None else links.apply(values)), body, resolved
         candidate.derived = derived is not None
-    if links is not None:
-        # The request's link titles are looked up in one batch, then each row's link values are made canonical.
-        accepted = [candidate for candidate in candidates if candidate.error is None]
-        links.prime([candidate.values for candidate in accepted])
-        for candidate in accepted:
-            candidate.values = links.apply(candidate.values)
     _current(writer, manifest.collection_id, candidates)
     return candidates
 
