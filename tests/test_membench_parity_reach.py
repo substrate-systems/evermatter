@@ -223,6 +223,25 @@ def test_a_record_key_counts_a_served_row_of_its_collection_and_a_linked_manifes
     }
 
 
+def test_a_record_key_that_names_its_row_is_served_only_by_that_row(tmp_path: Path, snapshot: Path) -> None:
+    # A packet that shows a collection's newest rows has not served the row the answer needs.
+    collections = {ORDERS_ID: MANIFEST}
+    decisive = {"ref": "records:Orders:order-1", "collection_id": ORDERS_ID, "item_key": "order-1"}
+    cases = [
+        {"id": "exact", "turn": "t", "decisive_refs": [decisive]},
+        {"id": "sibling", "turn": "t", "decisive_refs": [decisive]},
+    ]
+    exact = _packet(slice_refs=[structured_collections.record_ref(ORDERS_ID, "order-1")])
+    sibling = _packet(slice_refs=[structured_collections.record_ref(ORDERS_ID, "order-9")])
+    rows = [_row("exact", exact, []), _row("sibling", sibling, [])]
+
+    report = _score(tmp_path, snapshot, cases, rows, rows, collections=collections)
+
+    by_case = {row["case_id"]: row["base"] for row in report["per_case"]}
+    assert (by_case["exact"]["recall_a"], by_case["exact"]["recall_ab"]) == (1.0, 1.0)
+    assert (by_case["sibling"]["recall_a"], by_case["sibling"]["recall_ab"]) == (0.0, 1.0)
+
+
 def test_paired_differences_skip_ambiguous_cases_and_report_an_interval(
     tmp_path: Path, snapshot: Path
 ) -> None:
