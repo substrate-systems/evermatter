@@ -388,8 +388,9 @@ def census(conn: sqlite3.Connection, root: Path, epoch: str) -> dict:
     `other_epoch_rows` are the rows that an older epoch left for the pass. `distinct_scope_sets` counts
     the sets that resolved rows at `epoch` name. A page with no row is a named exception, counted by
     the reason that the derivation gives it (`page_admission.scope_reading`), or `raw_marked`, or
-    `multi_level_inheritance` for a child whose parent is no plain page, or `awaiting_derivation` when
-    nothing but the pass is missing. `pages` is `rows` plus `other_epoch_rows` plus the exceptions.
+    `parent_not_simple` for a part or a frame whose parent's facts say it is no plain page, whatever
+    makes it so, or `awaiting_derivation` when nothing but the pass is missing. `pages` is `rows` plus
+    `other_epoch_rows` plus the exceptions.
 
     It reads each exception page once, so it belongs to a measurement run and never to a request.
     """
@@ -411,7 +412,7 @@ def census(conn: sqlite3.Connection, root: Path, epoch: str) -> dict:
         elif raw_protection.marked(path):
             exceptions["raw_marked"] += 1
         elif parents and parents[0] in not_plain:
-            exceptions["multi_level_inheritance"] += 1
+            exceptions["parent_not_simple"] += 1
         else:
             exceptions["awaiting_derivation"] += 1
     return {
