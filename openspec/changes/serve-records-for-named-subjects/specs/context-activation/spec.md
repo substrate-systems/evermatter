@@ -144,6 +144,20 @@ The block SHALL hold `entries` and `omitted`, and SHALL count in `budget.used_ch
 - **WHEN** the ledger declares `recent` 0, so its `ready` entry carries no `newest`
 - **THEN** the lead's `cited_by` keeps the ledger's citations
 
+### Requirement: A ledger whose claim is in the turn holds back its room
+
+When a readable `subject` collection holds a claim of the turn, the activation SHALL hold back a quarter of the packet's room, at least 1,000 characters, before it composes the other lanes, unless the rest would fall below the smallest budget. Room the block does not use SHALL go unsent. The block SHALL be charged before carriers that hold back no room.
+
+#### Scenario: Lanes that spend all their room leave the sums their room
+
+- **WHEN** a ledger's claim is in the turn, the turn names a person its rows cite, the other lanes spend every character they are given, and the packet's room exceeds 1,000 characters plus the smallest budget
+- **THEN** the packet carries that person's entry with its sums, at least without `newest`
+
+#### Scenario: A turn that touches no ledger keeps its whole room
+
+- **WHEN** no readable collection that declares `subject` holds a claim of the turn
+- **THEN** the activation holds back no room for the block
+
 ### Requirement: A block that cannot be read says so
 
 Once a ledger applies, the block SHALL say what it could not read. A read session spent or cancelled in an admission or a proof and a page index that cannot be read SHALL each make the block `unavailable`, led by a `reason`, with no entries and `omitted` 0. A ledger whose `subject.field` index is still building SHALL make the block `warming`, beside the entries other ledgers prove. Neither state SHALL name a page, and whether a ledger applies SHALL NOT depend on the page asked about.

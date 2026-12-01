@@ -166,6 +166,8 @@ def test_a_saved_type_keeps_its_role_folder_and_period(vault: Path) -> None:
     ("delta", "code"),
     [
         ({"memo": {"attributes": {"role": "summary"}}}, "INVALID_NOTE_TYPE_ROLE"),
+        # Only the shipped pack declares the role of a collection's manifest page.
+        ({"memo": {"attributes": {"role": "collection"}}}, "INVALID_NOTE_TYPE_ROLE"),
         (
             {"minutes": {"attributes": {"role": "compiled", "folder": "Notes/Meetings"}}},
             "NOTE_TYPE_FOLDER_TAKEN",
@@ -259,6 +261,8 @@ def test_the_shipped_pack_reproduces_each_former_type_set() -> None:
         note_types.raw: {"source", "evidence"},
         note_types.profile: {"profile"},
         note_types.titled_name: compiled | {"entity", "source"},
+        # A manifest page has this role and no other, so no predicate above selects it.
+        note_types.collection_manifest: {"collection"},
     }
     for predicate, members in former_sets.items():
         assert {note_type.key for note_type in note_types.shipped(predicate)} == members, predicate

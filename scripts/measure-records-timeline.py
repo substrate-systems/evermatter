@@ -31,6 +31,14 @@ Every case records wall time, the invoking thread's CPU time, the SQL statement 
    collection with an indexed `location`, each batch with its boundary hold. The difference between the two
    is the index's share of the hold.
 
+The link case (``--cases link``) measures a guest's read of a link timeline, apart from the cases above. It
+writes ``--link-pages`` invented manual pages, puts ``--link-withheld-share`` of them in a folder that a
+governance rule withholds from guests, and publishes the corpus as a running service does. A typed collection
+of ``--link-rows`` rows then links each row to a page in each of ``--link-versions`` rounds, so a window over
+the rounds names every page. With the `manual` index built, the owner and the guest each read the whole
+history, a window over every round and one instant. A guest's read decides which linked pages it may open,
+so it shows what those decisions cost as the pages grow.
+
 The child imports `exomem` from the interpreter's environment, and each run record names the
 ``exomem_file`` it imported. To measure another tree, such as `main`, run this script with that tree's
 interpreter, from its worktree. A tree without the timeline still runs the plain edit and the import: the
@@ -39,6 +47,7 @@ every timeline case under ``skipped``. That gives the edit and import bounds a b
 instrument.
 
     uv run python scripts/measure-records-timeline.py --rows 5000,100000 --out records-timeline.json
+    uv run python scripts/measure-records-timeline.py --cases link --link-pages 2000,7500 --out links.json
     cd ../exomem-main && uv run python ../exomem-timeline/scripts/measure-records-timeline.py --out main.json
 
 Nothing here touches a live service or a real state root.
@@ -478,6 +487,159 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
     return result
 
 
+LINK_CID = "6a0f3e9b-2c41-4d7a-8e55-1b9c7d3f0a26"
+LINK_TITLE = "Lent equipment"
+LINK_MANIFEST = """---
+type: collection
+exomem_id: {cid}
+title: {title}
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+view_mode: summary
+storage:
+  strategy: sqlite
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [asset_tag]
+  fields:
+    asset_tag: {{type: string, required: true}}
+    manual: {{type: link}}
+---
+
+Invented equipment, each row linking the manual it was lent with.
+"""
+#: The folder that the guest rule withholds, and the governance files that withhold it from the guest audience.
+WITHHELD_FOLDER = "Manuals/Withheld"
+GUEST_AUDIENCE = "external"
+GUEST_SCOPE = """governance_version: 1
+id: 01ARZ3NDEKTSV4RRFFQ69G5FAV
+name: Withheld manuals
+paths: ["{folder}/**"]
+"""
+GUEST_RULE = """governance_version: 1
+id: 01ARZ3NDEKTSV4RRFFQ69G5FB0
+scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]
+audience: {audience}
+ceiling: 0
+"""
+
+
+def _link_child(args: argparse.Namespace) -> dict[str, object]:
+    """A guest's and the owner's link timeline reads over `args.link_page_count` pages; see the module text."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _records_measurement_env import clear_inherited, isolate
+
+    clear_inherited()
+    tmp = Path(args.work_dir)
+    vault = tmp / "vault"
+    isolate(tmp, vault)
+    base = vault / "Knowledge Base"
+    base.mkdir(parents=True)
+    (base / "log.md").write_text("# Activity\n", encoding="utf-8")
+    (vault / EVIDENCE).parent.mkdir(parents=True)
+    (vault / EVIDENCE).write_text("---\ntype: evidence\n---\n\nInvented stock counts.\n", encoding="utf-8")
+    pages, rows, rounds = args.link_page_count, args.link_rows, args.link_versions
+    # A page whose last digit falls in the first `share` tenths is withheld, so hidden pages spread through each window.
+    withheld = [number % 10 < round(args.link_withheld_share * 10) for number in range(pages)]
+    identities = [str(uuid.uuid5(uuid.UUID(LINK_CID), f"manual-{number}")) for number in range(pages)]
+    for number, identity in enumerate(identities):
+        folder = WITHHELD_FOLDER if withheld[number] else "Manuals/Open"
+        page = base / folder / f"Manual {number:05d}.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(f"---\nexomem_id: {identity}\ntitle: Manual {number:05d}\n---\n# Manual {number:05d}\n",
+                        encoding="utf-8")
+
+    import exomem
+    from exomem import freshness, semantic_contract
+    from exomem import structured_collections as collections
+    from exomem.cli_ops import OpError
+    from exomem.collection_store import connection, runtime, timeline_index
+    from exomem.collection_store.preview import _mutate, preview_store
+    from exomem.collection_store.writer import CollectionWriter
+    from exomem.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
+    from exomem.record_memory import record_memory
+    from exomem.vault import walk_vault_md
+
+    # The corpus a running service keeps published, which a guest's link decisions borrow to find pages.
+    freshness.seed(vault, "vault", ((str(found), freshness.stat_signature(found)) for found in walk_vault_md(vault)))
+    semantic_contract.build_corpus_context(vault)
+    result: dict[str, object] = {"pages": pages, "rows": rows, "rounds": rounds, "seed": args.seed,
+                                 "withheld_pages": sum(withheld), "exomem_file": str(Path(exomem.__file__).resolve()),
+                                 "cases": {}}
+    store_path = tmp / "collections.sqlite"
+    with connection.open_writer(store_path, lease_check=lambda: True) as handle, library_scope():
+        store = CollectionWriter(vault, handle)
+        with request_scope(owner_principal()):
+            store.create_collection(f"Knowledge Base/Records/{LINK_TITLE}/_collection.md",
+                                    LINK_MANIFEST.format(cid=LINK_CID, title=LINK_TITLE), why="measure",
+                                    scaffold=False)
+            started = time.perf_counter()
+            # Round k links row r to page (r + k * rows) mod pages, so the rounds name every page when they can.
+            for round_number in range(rounds):
+                for start in range(0, rows, BATCH):
+                    guard = store.inspect_collection(LINK_CID)["lifecycle_guards"]["expected_container_hash"]
+                    batch = [{"item": {"asset_tag": f"EQ-{number:06d}", "manual": "exomem://memory/"
+                              + identities[(number + round_number * rows) % pages]}}
+                             for number in range(start, min(rows, start + BATCH))]
+                    store.bulk_upsert_records(LINK_CID, rows=batch, why="lend", source=EVIDENCE,
+                                              expected_container_hash=guard, effective_at=_day(round_number))
+            result["seed_s"] = round(time.perf_counter() - started, 1)
+        governance = base / "_Governance"
+        (governance / "scopes").mkdir(parents=True)
+        (governance / "rules").mkdir(parents=True)
+        (governance / "scopes" / "withheld.yaml").write_text(GUEST_SCOPE.format(folder=WITHHELD_FOLDER),
+                                                              encoding="utf-8")
+        (governance / "rules" / "withheld-guest.yaml").write_text(GUEST_RULE.format(audience=GUEST_AUDIENCE),
+                                                                  encoding="utf-8")
+        with preview_store(vault, handle) as writer:
+            timeline_index.request(handle.path, LINK_CID, "manual")
+            _mutate(vault, writer.seed_timeline_indexes)
+            while timeline_index.due(handle.connection, LINK_CID):
+                _mutate(vault, writer.backfill_derived, LINK_CID, limit=runtime.BACKFILL_BATCH_ROWS,
+                        projection=False, rollup=False, references=False)
+        found = timeline_index.state(handle.connection, LINK_CID, "manual")
+        result["index_ready"] = found is not None and bool(found[3])
+        statements = [0]
+
+        def count(_sql):
+            statements[0] += 1
+
+        readers = {"owner": owner_principal(surface="mcp"),
+                   "guest": RequestPrincipal(audience_id=GUEST_AUDIENCE, surface="mcp")}
+        window = {"from": _day(0), "to": _day(rounds - 1)}
+        timelines = {"whole": {"field": "manual"}, "window": {"field": "manual", **window},
+                     "at": {"field": "manual", "at": _day(min(1, rounds - 1))}}
+
+        def ask(who, timeline):
+            with request_scope(readers[who]), preview_store(vault, handle):
+                handle.connection.set_trace_callback(count)
+                statements[0] = 0
+                wall, cpu = time.perf_counter(), time.thread_time()
+                reply = error = None
+                try:
+                    reply = record_memory(vault, "query", collection=LINK_CID, timeline=timeline)
+                except (OpError, collections.CollectionError) as raised:
+                    error = raised
+                finally:
+                    handle.connection.set_trace_callback(None)
+                sample = {"wall_ms": round((time.perf_counter() - wall) * 1000, 1),
+                          "thread_cpu_ms": round((time.thread_time() - cpu) * 1000, 1), "statements": statements[0]}
+            if error is not None:
+                return {**sample, "outcome": getattr(error, "code", type(error).__name__), "message": str(error)[:200]}
+            return {**sample, "outcome": "ok", "source": reply["timeline"]["source"],
+                    "total_matched": reply["total_matched"], "returned": reply["returned"]}
+
+        for who in readers:
+            for name, timeline in timelines.items():
+                ask(who, timeline)  # warm imports and caches, as a running service has them
+                result["cases"][f"link/{name}/{who}"] = [ask(who, timeline) for _ in range(args.repeats)]
+    result["peak_rss_mib"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+    return result
+
+
 def _nearest_rank(values: list[float], share: float) -> float | None:
     """The nearest-rank percentile at `share`, such as 0.99, or None for no values."""
     ordered = sorted(values)
@@ -511,13 +673,13 @@ def _summary(result: dict) -> dict[str, object]:
             found[name]["sources"] = sorted({sample["source"] for sample in samples if "source" in sample})
             found[name]["total_matched"] = sorted({sample["total_matched"] for sample in samples
                                                    if "total_matched" in sample})
-    for field, built in result["index_build"].items():
+    for field, built in result.get("index_build", {}).items():
         found[f"index_build/{field}"] = {
             "build_s": built["build_s"], "ready": built["ready"], "spans": built["spans"],
             "span_bytes_after_total": built["span_bytes_after_total"],
             "seed_hold_ms": built["seed"]["boundary_hold_ms"],
             **_holds(built["batches"])}
-    for entry in result["imports"]:
+    for entry in result.get("imports", ()):
         found[f"import_{IMPORT_ROWS}/{entry['arm']}/{entry['repeat']}"] = {
             "indexed_fields": entry["indexed_fields"], "import_s": entry["import_s"], "final": entry["final"],
             "stored_rows": entry["stored_rows"], **_holds(entry["batches"])}
@@ -526,26 +688,40 @@ def _summary(result: dict) -> dict[str, object]:
 
 def _parent(args: argparse.Namespace) -> int:
     report: dict[str, object] = {"python": sys.executable, "repeats": args.repeats, "runs": {}}
-    for rows in (int(part) for part in args.rows.split(",")):
-        for encoding in args.encodings.split(","):
-            print(f"== rows {rows} {encoding} ==", file=sys.stderr, flush=True)
-            with tempfile.TemporaryDirectory(prefix="exomem-timeline-measure-", ignore_cleanup_errors=True) as work:
-                completed = subprocess.run(
-                    [sys.executable, __file__, "--child", "--work-dir", work, "--row-count", str(rows),
-                     "--encoding", encoding, "--repeats", str(args.repeats),
-                     "--bound-versions", args.bound_versions, "--bound-repeats", str(args.bound_repeats),
-                     "--seed", str(args.seed)],
-                    capture_output=True, text=True, check=False,
-                )
-            if completed.returncode:
-                sys.stderr.write(completed.stderr)
-                return completed.returncode
-            line = next(row for row in reversed(completed.stdout.splitlines()) if row.startswith("RESULT-JSON:"))
-            result = json.loads(line.removeprefix("RESULT-JSON:"))
-            report["runs"][f"{rows}/{encoding}"] = {"summary": _summary(result), "run": result}
-            Path(args.out).write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    cases = args.cases.split(",")
+    runs = [(f"{rows}/{encoding}", ["--row-count", str(rows), "--encoding", encoding])
+            for rows in (int(part) for part in args.rows.split(",")) for encoding in args.encodings.split(",")
+            if "main" in cases]
+    runs += [(f"link/{pages}", ["--link-page-count", str(pages), "--link-rows", str(args.link_rows),
+                                "--link-versions", str(args.link_versions),
+                                "--link-withheld-share", str(args.link_withheld_share)])
+             for pages in (int(part) for part in args.link_pages.split(",")) if "link" in cases]
+    for name, arguments in runs:
+        print(f"== {name} ==", file=sys.stderr, flush=True)
+        with tempfile.TemporaryDirectory(prefix="exomem-timeline-measure-", ignore_cleanup_errors=True) as work:
+            completed = subprocess.run(
+                [sys.executable, __file__, "--child", "--work-dir", work, *arguments, "--repeats", str(args.repeats),
+                 "--bound-versions", args.bound_versions, "--bound-repeats", str(args.bound_repeats),
+                 "--seed", str(args.seed)],
+                capture_output=True, text=True, check=False,
+            )
+        if completed.returncode:
+            sys.stderr.write(completed.stderr)
+            return completed.returncode
+        line = next(row for row in reversed(completed.stdout.splitlines()) if row.startswith("RESULT-JSON:"))
+        result = json.loads(line.removeprefix("RESULT-JSON:"))
+        report["runs"][name] = {"summary": _summary(result), "run": result}
+        Path(args.out).write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     for run, entry in report["runs"].items():
         print(f"{run} exomem_file={entry['run']['exomem_file']}", file=sys.stderr)
+        if "pages" in entry["run"]:
+            print(f"{run} pages={entry['run']['pages']} withheld={entry['run']['withheld_pages']} "
+                  f"rows={entry['run']['rows']} rounds={entry['run']['rounds']} seed_s={entry['run']['seed_s']} "
+                  f"index_ready={entry['run']['index_ready']} peak_rss_mib={entry['run']['peak_rss_mib']}",
+                  file=sys.stderr)
+            for name, summary in entry["summary"].items():
+                print(f"{run} {name} {json.dumps(summary)}", file=sys.stderr)
+            continue
         print(f"{run} timeline={entry['run']['timeline']} stored_encoding={entry['run']['stored_encoding']} "
               f"seed_s={entry['run']['seed_s']} versions={entry['run']['seeded_versions']} "
               f"common_status_span_share={entry['run']['common_status_span_share']} "
@@ -568,15 +744,22 @@ def main() -> int:
                         help="comma-separated selection sizes, in versions, for the direct bound's cases")
     parser.add_argument("--bound-repeats", type=int, default=20, help="samples per direct bound case")
     parser.add_argument("--seed", type=int, default=20260307, help="the fixture's random seed")
+    parser.add_argument("--cases", default="main,link", help="comma-separated: main, link")
+    parser.add_argument("--link-pages", default="2000,7500", help="comma-separated page counts for the link case")
+    parser.add_argument("--link-rows", type=int, default=5000, help="rows of the link case's collection")
+    parser.add_argument("--link-versions", type=int, default=3, help="versions per row in the link case")
+    parser.add_argument("--link-withheld-share", type=float, default=0.5,
+                        help="share of the link case's pages that the guest rule withholds, in tenths")
     parser.add_argument("--out", default="records-timeline.json")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--work-dir", help=argparse.SUPPRESS)
     parser.add_argument("--row-count", type=int, default=0, help=argparse.SUPPRESS)
     parser.add_argument("--encoding", default="json-v1", help=argparse.SUPPRESS)
+    parser.add_argument("--link-page-count", type=int, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child:
         args.rows = args.row_count
-        print("RESULT-JSON:" + json.dumps(_child(args)))
+        print("RESULT-JSON:" + json.dumps(_link_child(args) if args.link_page_count else _child(args)))
         return 0
     return _parent(args)
 

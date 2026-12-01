@@ -175,6 +175,12 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     "STALE_PLAN_SNAPSHOT": "Re-run the Planning query against the current snapshot.",
     "PLAN_RESPONSE_TOO_LARGE": "Narrow the Planning query or request fewer rows.",
     "STALE_RECORD": "Re-read the record and retry with its current versions.",
+    "COLLECTION_STORE_INPUT_CHANGED": (
+        "Send the same call again: the request or the store it read changed while this save was being prepared."
+    ),
+    "COLLECTION_STORE_BASIS_MOVED": (
+        "Send the same call again: another change landed while this save was being prepared."
+    ),
     "STALE_RECORD_SNAPSHOT": "Re-run the query against the current collection snapshot.",
     "RECORD_RECOVERY_REQUIRED": (
         "Have the cell operator inspect and quarantine stale private transaction residue, "

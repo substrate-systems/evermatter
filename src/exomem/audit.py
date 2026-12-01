@@ -222,6 +222,8 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "source_identity_conflict",
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
+    # A skill that is broken or hidden still lists in the catalogue, so only the owner's audit says it is not served as written.
+    "skill_findings",
 )
 # The two exact-duplicate checks (`duplicate_audit`). Selectable through `audit` and `attention`, and out of the default union.
 DUPLICATE_CATEGORIES: tuple[str, ...] = ("duplicate_content", "duplicate_source_url")
@@ -604,7 +606,7 @@ def audit(
     kb = kb_root(vault_root)
     # These read the catalogue's columns and re-read their own members, so none parses the corpus first.
     projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {
-        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN,
+        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "skill_findings",
     } | set(DUPLICATE_CATEGORIES)
     sense_scope = None
     release = _AUDIT_RELEASE_DEFAULT
@@ -865,6 +867,13 @@ def audit(
     with stage('path_variants') as run:
         if run:
             findings.extend(_check_path_variants(vault_root))
+    with stage('skill_findings') as run:
+        if run:
+            from . import skill_findings
+
+            found, coverage = skill_findings.check(vault_root)
+            findings.extend(found)
+            metadata.setdefault("coverage", {})[skill_findings.CATEGORY] = coverage
     duplicate_categories = selected & set(DUPLICATE_CATEGORIES)
     with stage(duplicate_categories) as run:
         if run:
@@ -2636,7 +2645,8 @@ def _custody_marked(content: bytes) -> bool:
         return False
     fm_match = find_module.FRONTMATTER_PATTERN.match(text)
     if fm_match is None:
-        return False
+        # A fence the grammar did not accept is undecided, as the bounded reader treats it.
+        return vault_module.opens_frontmatter_fence(text)
     try:
         frontmatter = vault_module.yaml_safe_load(fm_match.group(1)) or {}
     except vault_module.MALFORMED_FRONTMATTER_ERRORS + (yaml.YAMLError,):

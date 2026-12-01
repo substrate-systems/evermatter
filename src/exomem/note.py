@@ -2515,7 +2515,7 @@ def note(
             )
     except (semantic_writes.SemanticWriteError, relation_review.RelationReviewError) as error:
         raise _note_error(error) from error
-    warnings.extend(committed.review_field_warnings())
+    warnings.extend(committed.receipt_warnings())
     return _finish_note(
         root,
         finish,

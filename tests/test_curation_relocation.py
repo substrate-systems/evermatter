@@ -508,6 +508,39 @@ def test_a_rename_that_raised_in_this_process_is_retried_by_the_resume(
     assert _lineage(vault, _moved(NOTES[0])) == [NOTES[0]]
 
 
+def test_a_move_whose_intent_record_could_not_be_written_is_retried_by_the_resume(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure caught: a step that stopped uncertain with no intent record was reconciled as a move
+    that had landed without its witness, so the resume of a page that never moved failed for good
+    and `status` offered no resume, where it once retried the step and completed the run."""
+    proposed = _propose(vault, _move_step(NOTES[0]))
+    publish = curation.CurationStore.create_rename_intent
+    refused: list[str] = []
+
+    def fail_once(self, run_identity, intent):  # noqa: ANN001, ANN202
+        if not refused:
+            refused.append(intent["operation_id"])
+            raise curation._error(  # noqa: SLF001
+                "CURATION_OUTCOME_UNCERTAIN", "the move's intent record could not be published"
+            )
+        return publish(self, run_identity, intent)
+
+    monkeypatch.setattr(curation.CurationStore, "create_rename_intent", fail_once)
+    with pytest.raises(curation.CurationError, match="CURATION_OUTCOME_UNCERTAIN"):
+        _run(vault, proposed)
+    assert (vault / NOTES[0]).exists() and not (vault / _moved(NOTES[0])).exists()
+    inspected = curation.status(vault, run_id=proposed["run_id"])
+
+    result = _run_resume(vault, proposed)
+
+    assert inspected["phase"] == "blocked" and inspected["next_action"] == "resume"
+    assert result["phase"] == "completed"
+    assert (vault / _moved(NOTES[0])).exists() and not (vault / NOTES[0]).exists()
+    receipts = curation.status(vault, run_id=proposed["run_id"])["receipts"]
+    assert [receipt["outcome"] for receipt in receipts] == ["committed"]
+
+
 def test_a_link_rewrite_commits_under_the_vault_boundary(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A link rewrite takes no guard of its own. Curation must hold the vault boundary across its
     batch itself, whichever dispatcher called it, or the rewrite races other writers."""
@@ -517,9 +550,9 @@ def test_a_link_rewrite_commits_under_the_vault_boundary(vault: Path, monkeypatc
     held_in_batch: dict[str, bool] = {}
     real_finalize = curation._finalize_witness_batch
 
-    def observe_the_batch(vault_root, step, binding, writes, content):  # noqa: ANN001, ANN202
+    def observe_the_batch(vault_root, step, binding, writes, content, landed):  # noqa: ANN001, ANN202
         held_in_batch[step["kind"]] = writer_lease.active_manager().holds_mutation_boundary(vault_root)
-        return real_finalize(vault_root, step, binding, writes, content)
+        return real_finalize(vault_root, step, binding, writes, content, landed)
 
     monkeypatch.setattr(curation, "_finalize_witness_batch", observe_the_batch)
 

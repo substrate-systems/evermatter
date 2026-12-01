@@ -42,7 +42,7 @@ from .. import (
     vault,
 )
 from ..find_types import ParsedPage
-from ..governance import page_admission
+from ..governance import page_admission, scope_sets
 from ..semantic_index import SemanticParentIndexState
 from . import (
     block_names,
@@ -382,6 +382,10 @@ class _Derivation:
         self.admission = tx.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'page_admission'"
         ).fetchone() is not None
+        # The scope-set tables arrive with the owner pass as well; a store without them writes no row.
+        self.scope_sets = self.admission and set(scope_sets.TABLES) <= self.projections
+        self._scope_basis: scope_sets.Basis | None = None
+        self._scope_basis_read = False
         # Likewise the prior-path index: the registry pass creates it and derives every page's rows.
         self.priors = tx.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prior_paths'"
@@ -394,6 +398,12 @@ class _Derivation:
         # One basis for the commit, so that the registry loads once and not once per page parse.
         self.type_basis = epistemic_graph.producer_type_basis(root)
         self.fragment_landing = _FragmentLanding(tx, root, self.page_bytes, indexed_names=self.unit_names)
+
+    def _replace_scope_set(self, rel: str, raw: bytes | None, page: ParsedPage | None) -> None:
+        """Replace the page's stored scope set, reading the policy and the epoch once for this derivation."""
+        if raw is not None and not self._scope_basis_read:
+            self._scope_basis, self._scope_basis_read = scope_sets.current_basis(self.root), True
+        scope_sets.replace_row(self.tx, self.root, rel, raw, page, self._scope_basis)
 
     def relayout(self) -> object:
         """The relayout record as this transaction sees it, read once per commit."""
@@ -545,6 +555,8 @@ class _Derivation:
             self._replace_priors(rel, None)
             if self.admission:
                 page_admission.replace_row(self.tx, rel, None)
+            if self.scope_sets:
+                self._replace_scope_set(rel, None, None)
         derived: dict[str, tuple[str | None, bool]] = {}
         for rel in (*self.written, *self.refreshed):
             found = self.source(rel)
@@ -556,6 +568,8 @@ class _Derivation:
                 self._replace_priors(rel, None)
                 if self.admission:
                     page_admission.replace_row(self.tx, rel, None)
+                if self.scope_sets:
+                    self._replace_scope_set(rel, None, None)
                 derived[rel] = (None, False)
                 continue
             raw, mtime_ns = found
@@ -577,6 +591,8 @@ class _Derivation:
                         self.root / rel, mtime_ns / 1e9, self.root, content=raw, resolved_relative=rel,
                     )
                 page_admission.replace_row(self.tx, rel, raw, page)
+                if self.scope_sets:
+                    self._replace_scope_set(rel, raw, page)
             identity = memory_refs.identity_row(self.root, rel, raw)
             memory_refs.replace_identity_row(self.tx, rel, identity)
             self._replace_priors(rel, raw if identity is not None else None)

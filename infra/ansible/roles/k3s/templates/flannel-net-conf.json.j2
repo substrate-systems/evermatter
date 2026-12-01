@@ -1,4 +1,9 @@
-{#- Managed by the k3s role (move-cloud-cells-to-local-storage task 6.5). The keys
-    K3s writes itself, plus the VXLAN MTU; K3s uses a flannel-conf file as is. -#}
+{#- Managed by the k3s role (move-cloud-cells-to-local-storage task 6.5,
+    encrypt-cloud-pod-traffic D2). The keys K3s writes itself, plus the MTU and,
+    for WireGuard, flannel's port; K3s uses a flannel-conf file as is, so this
+    file names the backend. The 25-second keepalive is the one K3s writes. -#}
+{%- set backend = k3s_flannel_backends[k3s_flannel_backend] -%}
+{%- set wireguard = {"ListenPort": k3s_flannel_wireguard_port | int, "PersistentKeepaliveInterval": 25}
+      if backend.type == "wireguard" else {} -%}
 {{ {"Network": k3s_cluster_cidr, "EnableIPv4": true, "EnableIPv6": false, "IPv6Network": "::/0",
-    "Backend": {"Type": "vxlan", "MTU": k3s_flannel_mtu | int}} | to_nice_json }}
+    "Backend": {"Type": backend.type, "MTU": k3s_flannel_mtu | int} | combine(wireguard)} | to_nice_json }}

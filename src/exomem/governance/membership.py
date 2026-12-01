@@ -639,6 +639,23 @@ def inheritance_edge(
     return None
 
 
+def inheriting_folders(parent: str) -> tuple[str, ...]:
+    """The store folders whose pages `inheritance_edge` can give the page at `parent` as their parent; pure.
+
+    A frame sits directly in its video's frames folder, which this builds with the same
+    `frames_dir_for` that `inheritance_edge` compares against. A page there inherits only when its
+    own facts say so, which `inheritance_edge` decides. No parts folder is named: an unmarked
+    Source's parts folder is dot-named, which the store does not own, and a RAW-marked Source's
+    parts are RAW-marked, which hold no scope-set row.
+    """
+    from .. import scene_frames
+
+    # A page named ".md" alone names no video, as `inheritance_edge` reads it.
+    if not parent.endswith(".md") or not (video := Path(parent.removesuffix(".md"))).name:
+        return ()
+    return (scene_frames.frames_dir_for(video).as_posix(),)
+
+
 def _edge_of(page: ParsedPage) -> InheritanceEdge | None:
     return inheritance_edge(
         page.rel_path, part_of="part_of" in page.frontmatter, parent_media=page.parent_media

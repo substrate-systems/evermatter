@@ -28,6 +28,7 @@ from types import SimpleNamespace
 import pytest
 import test_media_store as media_store_suite
 import test_vault_store_read_write as read_write
+from test_evidence_custody_default import LABEL, _send, upload_env  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_media_store import _offload, _volume
 from test_scene_frames import _FakeImg, _scene
@@ -2293,3 +2294,46 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
     timeout = get_manager()._mutation_timeout_seconds
     assert max(max(times) for times in holds.values()) < timeout / 4
     assert max(b_busy) < timeout / 4 and max(q_busy) < timeout / 4
+
+
+def test_an_http_upload_commits_on_the_store_thread(stored, upload_env, monkeypatch):  # noqa: F811
+    """A request worker that took the vault boundary itself was refused VAULT_STORE_OFF_THREAD.
+
+    The refusal reached both doors: a ticket that saves on arrival answered `held` with a failed save, and
+    the plain upload answered 400. MCP's save_evidence stored the same file, because it commits through the
+    dispatcher that hops to the store thread.
+    """
+    import httpx
+    from fastmcp import FastMCP
+
+    from exomem import server_transfer
+    from exomem.governance import principal
+
+    root, who, app = upload_env
+    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "sekret")
+    plain = FastMCP("plain-upload")
+    server_transfer.register_transfer_routes(plain, vault_root=root, media_worker=None)
+
+    async def post_plain():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=plain.http_app()), base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={"Authorization": "Bearer sekret"},
+                files={"file": ("receipt.png", LABEL + b" receipt", "image/png")},
+                data={"scope": "northwind-hp7", "category": "receipts"},
+            )
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            ticket = commands.op_transfer_artifact(
+                root, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
+            )
+        arrived = _send(app, ticket["token"])
+        posted = asyncio.run(post_plain())
+
+    assert arrived.status_code == 201, arrived.text
+    assert arrived.json()["state"] == "stored", arrived.json()
+    assert arrived.json()["hash"] == hashlib.sha256(LABEL).hexdigest()
+    assert posted.status_code == 201, posted.text
+    assert posted.json()["hash"] == hashlib.sha256(LABEL + b" receipt").hexdigest()

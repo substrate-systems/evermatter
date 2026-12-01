@@ -16,7 +16,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from itertools import islice
@@ -617,6 +617,10 @@ def _head(view) -> int:
     return view.connection.execute("SELECT COALESCE(MAX(seq), 0) FROM store_audit").fetchone()[0]
 
 
+#: How the store's WAL bound names this module's snapshots (`connection.pinned_read`).
+_SNAPSHOT_HOLDER = "media allowance"
+
+
 @contextmanager
 def _source_snapshot(vault: Path) -> Iterator[tuple[StoreSnapshot, tuple[int, int]]]:
     """Pin the audit and the store file's device and inode, and detect a replacement file.
@@ -631,7 +635,7 @@ def _source_snapshot(vault: Path) -> Iterator[tuple[StoreSnapshot, tuple[int, in
 
     path = store_connection.store_path(vault)
     before = path.stat()
-    with read.snapshot(vault, join_request=False) as view:
+    with read.snapshot(vault, join_request=False, holder=_SNAPSHOT_HOLDER) as view:
         after = path.stat()
         if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
             raise OSError("the store file changed while opening its audit snapshot")
@@ -1578,7 +1582,7 @@ def follow_until(vault: Path, *, lag: int = 0, rounds: int | None = None) -> Fol
     """
     from .vault_store import read
 
-    with read.snapshot(Path(vault).resolve(), join_request=False) as view:
+    with read.snapshot(Path(vault).resolve(), join_request=False, holder=_SNAPSHOT_HOLDER) as view:
         target = _head(view)
     count = 0
     while True:
@@ -1730,7 +1734,7 @@ def source_checkpoint(vault: Path) -> tuple[int | None, int | None]:
 
     if not mode.store_mode_for_reads(vault):
         return None, None
-    with read.snapshot(vault, join_request=False) as view:
+    with read.snapshot(vault, join_request=False, holder=_SNAPSHOT_HOLDER) as view:
         return view.revision, view.connection.execute("SELECT COALESCE(MAX(seq), 0) FROM store_audit").fetchone()[0]
 
 
@@ -2367,8 +2371,10 @@ def _rebuild_store(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
     staged = published = False
     try:
         policy, selected = policy_key(vault), basis(vault)
-        with (_source_snapshot(vault) as (view, source), read.pinned(vault, view),
-              (closing(ledger._connect()) if drain is None else nullcontext(drain.connection)) as conn):
+        with ((closing(ledger._connect()) if drain is None else nullcontext(drain.connection)) as conn,
+              ExitStack() as census):
+            view, source = census.enter_context(_source_snapshot(vault))
+            census.enter_context(read.pinned(vault, view))
             head = _head(view)
             reached = _audit_row(view.connection, head, source)
             # Claim the staging slot and install the build journal before the census reads any live cache row.
@@ -2446,10 +2452,14 @@ def _rebuild_store(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
                 conn.execute("DELETE FROM binding_census WHERE binary_rel = ?", (binary,))
             placements.require_current()
             conn.commit()
+            revision = view.revision
+            # Staging and publication read only the ledger; a store snapshot held through them would keep every
+            # later store commit in the WAL.
+            census.close()
             _fill_staged(conn)
             _stage_cache(conn)
             used, conflicts = _stage_counts(conn)
-            state = Checkpoint(generation, True, view.revision, head, policy,
+            state = Checkpoint(generation, True, revision, head, policy,
                                policy_projection=selected.policy_projection)
             for _attempt in range(3):  # Retry late cache clocks without walking the vault again.
                 if not _journal_refresh(conn):
