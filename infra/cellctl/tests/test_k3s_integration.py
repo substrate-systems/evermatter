@@ -31,8 +31,8 @@ report:
   (written under the real key custodian service account, not by cellctl),
   the cell's backup key -- MinIO plays the network protocol, not B2's
   per-key security model. The custodian's own B2 key calls are covered by
-  test_custodian.py; cellctl's one B2 call, the locked bucket's listing, is
-  not made here.
+  infra/key-custodian/tests/test_custodian.py; cellctl's one B2 call, the
+  locked bucket's listing, is not made here.
 - Hetzner volumes: the already-tested in-process FakeHetznerVolumeProvider
   (no real Hetzner account is ever contacted).
 - StorageClass: the platform chart's rendered `exomem-cloud-encrypted`

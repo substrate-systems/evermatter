@@ -10,7 +10,8 @@
 # venv on PATH provides.
 #
 # Both stages use the same digest-pinned base, so the venv's interpreter
-# symlinks resolve in the runtime stage. Bump the digest deliberately.
+# symlinks resolve in the runtime stage. PYTHON_SLIM_IMAGE in infra/tool-versions.env
+# holds the same value; bump both together.
 ARG PYTHON_IMAGE=python:3.12-slim@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9
 
 FROM ${PYTHON_IMAGE} AS build
