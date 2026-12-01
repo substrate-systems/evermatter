@@ -1422,6 +1422,17 @@ def artifact_location(relative_path: str) -> tuple[str, str, str]:
     The fallback for a path in neither tree is unchanged, because there is no
     better answer and a caller that reaches it has already lost the labels.
     """
+    placed = _artifact_placement(relative_path)
+    if placed is None:
+        return "Evidence", "evidence", "uncategorized"
+    tree, folders = placed
+    scope = folders[0] if folders else tree.lower()
+    category = folders[1] if len(folders) > 1 else "uncategorized"
+    return tree, scope, category
+
+
+def _artifact_placement(relative_path: str) -> tuple[str, tuple[str, ...]] | None:
+    """The artifact tree a vault-relative path sits in and the folders below it, or None outside both trees."""
     parts = Path(relative_path).parts
     index = next(
         (i for i, part in enumerate(parts) if part.casefold() in
@@ -1429,14 +1440,23 @@ def artifact_location(relative_path: str) -> tuple[str, str, str]:
         None,
     )
     if index is None:
-        return "Evidence", "evidence", "uncategorized"
+        return None
     tree = next(
         name for name in _ARTIFACT_TREES if name.casefold() == parts[index].casefold()
     )
-    folders = parts[index + 1 : -1]
-    scope = folders[0] if folders else tree.lower()
-    category = folders[1] if len(folders) > 1 else "uncategorized"
-    return tree, scope, category
+    return tree, tuple(parts[index + 1 : -1])
+
+
+def artifact_folders(relative_path: str) -> tuple[str, ...]:
+    """The folders an artifact was filed under below its tree (its scope, then its category); none outside both trees."""
+    placed = _artifact_placement(relative_path)
+    return () if placed is None else placed[1]
+
+
+def artifact_tree_label(relative_path: str) -> str | None:
+    """The singular label of the tree an artifact sits in, as its page names it; None outside both trees."""
+    placed = _artifact_placement(relative_path)
+    return None if placed is None else _ARTIFACT_TREE_LABELS[placed[0]]
 
 
 def _sidecar_kind(inspection: Inspection | None) -> str:

@@ -204,29 +204,39 @@ def test_cli_sync_keeps_an_operator_owned_launcher(tmp_path: Path) -> None:
     launcher = bin_dir / "exomem"
     launcher.write_text("#!/bin/sh\n# operator launcher\n", encoding="utf-8")
     launcher.chmod(0o755)
+    # An older sync left uv's receipt naming the public directory, launcher included.
+    receipt = tmp_path / "receipt"
+    receipt.write_text(f"{bin_dir}/exomem\n{bin_dir}/kb\n", encoding="utf-8")
     fakes = tmp_path / "fakes"
     fakes.mkdir()
     uv = fakes / "uv"
+    # Like uv 0.11: a reinstall deletes every path the receipt names, regular files too, then writes
+    # the entry points into UV_TOOL_BIN_DIR, or the public directory, and names them in the receipt.
     uv.write_text(
         "#!/bin/sh\n"
         'case "$1 $2" in\n'
         "  'tool list') echo 'exomem v0.1.0' ;;\n"
         f"  'tool dir') echo '{bin_dir}' ;;\n"
         "  'tool install')\n"
-        f"    for n in exomem kb; do touch '{tool_env}'/$n; ln -sf '{tool_env}'/$n '{bin_dir}'/$n; done ;;\n"
+        f"    while read -r p; do rm -f \"$p\"; done < '{receipt}'\n"
+        f"    out=\"${{UV_TOOL_BIN_DIR:-{bin_dir}}}\"; mkdir -p \"$out\"; : > '{receipt}'\n"
+        f"    for n in exomem kb; do touch '{tool_env}'/$n; ln -sf '{tool_env}'/$n \"$out\"/$n;"
+        f" echo \"$out/$n\" >> '{receipt}'; done ;;\n"
         "esac\n",
         encoding="utf-8",
     )
     uv.chmod(0o755)
     env["PATH"] = f"{fakes}{os.pathsep}{env['PATH']}"
 
-    result = _bash("exomem_sync_uv_cli auto 1.2.3", env)
-
-    assert result.returncode == 0, result.stderr
-    assert not launcher.is_symlink()
-    assert "operator launcher" in launcher.read_text(encoding="utf-8")
-    assert os.access(launcher, os.X_OK)
-    assert (bin_dir / "kb").is_symlink(), "a uv-owned entry point is still uv's to replace"
+    for _ in range(2):
+        result = _bash("exomem_sync_uv_cli auto 1.2.3", env)
+        assert result.returncode == 0, result.stderr
+        assert not launcher.is_symlink()
+        assert "operator launcher" in launcher.read_text(encoding="utf-8")
+        assert os.access(launcher, os.X_OK)
+        assert (bin_dir / "kb").resolve() == (tool_env / "kb").resolve()
+    # A later uninstall or a hand-run reinstall deletes only what the receipt names.
+    assert str(bin_dir) not in receipt.read_text(encoding="utf-8")
 
 
 def _run_upgrade(

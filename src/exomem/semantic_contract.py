@@ -4969,6 +4969,10 @@ def _build_corpus_context_uncached(
         if rel_path != candidate_path:
             eligible[rel_path] = disk_path
 
+    # One basis for the whole build: a basis for each page would load the note-type registry once a page.
+    # The census that captions the build holds the overlay, so a build that stands read one overlay.
+    owner_type_basis = note_types.Basis(root, owner_local=True)
+
     def consume(rel_path: str, source: str) -> None:
         if capture_inventory.raw_path(root, rel_path):
             raw_inputs[rel_path] = capture_inventory.input_from_bytes(root, rel_path, source.encode("utf-8"))
@@ -4979,6 +4983,7 @@ def _build_corpus_context_uncached(
                 source,
                 relation_registry=relation_definitions,
                 language_registry=language,
+                owner_type_basis=owner_type_basis,
                 retain_candidates=False,
             )
 

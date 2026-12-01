@@ -191,6 +191,31 @@ def test_unterminated_frontmatter_is_unresolved_for_semantic_scope(
         )
 
 
+def test_frontmatter_behind_repeated_byte_order_marks_is_unresolved_for_semantic_scope(
+    vault: Path,
+) -> None:
+    """Defect: the grammar allows one byte-order mark, so a page that starts with two read as having no
+    frontmatter, and a tag scope released it whole to a reader it withholds it from."""
+    _write_scope(
+        vault,
+        "confidential",
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB1\ntags: ["confidential"]\n',
+    )
+    pol = policy.load(vault)
+    page = vault / "Knowledge Base" / "Notes" / "marked.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("\ufeff\ufeff---\ntags: [confidential]\n---\n\nprivate body\n", encoding="utf-8")
+    parsed = _parse(vault, "Knowledge Base/Notes/marked.md")
+    assert parsed is not None
+
+    with pytest.raises(membership.MembershipUnresolved):
+        membership.evaluate_snapshot(
+            parsed,
+            pol,
+            content_hash=hashlib.sha256(page.read_bytes()).hexdigest(),
+        )
+
+
 def test_type_selector_resolves_membership(vault: Path) -> None:
     _write_scope(
         vault,

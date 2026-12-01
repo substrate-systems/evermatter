@@ -204,7 +204,7 @@ LEARNING_INSTRUCTION = (
 #: non-ASCII dash costs six JSON bytes) and inside 220.
 ACTIVATION_CARRIER_LINE = (
     "Before a substantive turn with no prior context, call `recall_context` "
-    "with the turn verbatim. Follow `next_action` when present."
+    "with the request. Follow `next_action` when present."
 )
 
 

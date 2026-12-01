@@ -67,7 +67,23 @@
   no_log: true
   when: k3s_node_role == 'agent'
 
-# Before any restart. Prevents: VXLAN packets larger than a link in use, which
+# Prevents: a mistyped duration reaching the controller manager, which then
+# does not start when the server restarts. Fires wrongly: for a duration in
+# other units (ms, fractions), which a certificate lifetime does not need.
+- name: Validate the certificate signing cap
+  ansible.builtin.assert:
+    that:
+      - k3s_cluster_signing_duration is string
+      - k3s_cluster_signing_duration == '' or k3s_cluster_signing_duration is match('^([1-9][0-9]*[hms])+$')
+    fail_msg: >-
+      k3s_cluster_signing_duration must be empty or a duration such as 1h or 90m.
+      It is {{ k3s_cluster_signing_duration | to_json }}.
+  when: k3s_node_role == 'server'
+
+- name: Check what the flannel backend needs
+  ansible.builtin.import_tasks: flannel_backend.yml
+
+# Before any restart. Prevents: flannel packets larger than a link in use, which
 # that link drops while every node stays Ready, and a dedicated host joining
 # before the MTU is set. Fires wrongly: never for an MTU that fits every link.
 - name: Validate the flannel MTU against the links in use

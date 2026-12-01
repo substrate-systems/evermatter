@@ -27,6 +27,7 @@ from pathlib import Path
 from sqlite3 import Connection
 
 from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
+from ..governance import scope_sets
 from ..kbdir import managed_join
 from . import block_names, derive, mode, page_lifetimes, page_sensitivity, referrer_review
 
@@ -38,6 +39,8 @@ _log = logging.getLogger(__name__)
 OVERLAY_REVISION = "vault_store_overlay_revision"
 REGISTRY_REVISION = "vault_store_registry_revision"
 PASS = "vault_store_registry_pass"
+#: The scope-set pass's own cursor (``scope_pass``): its epoch, phase and watermark. Rollback clears it with the rest.
+SCOPE_PASS = "vault_store_scope_pass"
 #: The version of the owners' objects (tables and indexes outside the collection schema) whose rows
 #: the store holds, and this build's version. A store that an older build set up lacks an object
 #: that this build derives; its pass creates the objects and derives every page, and only then
@@ -45,7 +48,9 @@ PASS = "vault_store_registry_pass"
 #: version 3 adds payload hashes for legacy Evidence pages; version 4 adds lineage prior paths;
 #: version 5 adds authored unit row keys and title contact, version 6 adds unit links,
 #: version 7 adds deferred unit anchors and aliases, version 8 indexes block names,
-#: and version 9 retains referrers that lose a binding or use a moved unit alias.
+#: version 9 retains referrers that lose a binding or use a moved unit alias, version 10 keeps block-name
+#: conflicts, version 11 adds the stored scope sets of page visibility, version 12 adds page lifetimes,
+#: and version 13 adds each page's effective sensitivity classes.
 OWNER_SCHEMA = "vault_store_owner_schema"
 # These generations are the closed introduction versions of the owners' derived projections.
 INBOUND_LINKS_OWNER_VERSION = 1
@@ -62,12 +67,13 @@ UNIT_ANCHORS_OWNER_VERSION = 7
 BLOCK_NAMES_OWNER_VERSION = 8
 REFERRER_REVIEW_OWNER_VERSION = 9
 BLOCK_CONFLICTS_OWNER_VERSION = 10
-PAGE_LIFETIME_OWNER_VERSION = 11
-PAGE_SENSITIVITY_OWNER_VERSION = 12
+SCOPE_SETS_OWNER_VERSION = 11
+PAGE_LIFETIME_OWNER_VERSION = 12
+PAGE_SENSITIVITY_OWNER_VERSION = 13
 OWNER_SCHEMA_VERSION = PAGE_SENSITIVITY_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
-KEYS = (OVERLAY_REVISION, REGISTRY_REVISION, PASS, OWNER_SCHEMA, PARSER_VERSION)
+KEYS = (OVERLAY_REVISION, REGISTRY_REVISION, PASS, SCOPE_PASS, OWNER_SCHEMA, PARSER_VERSION)
 
 #: The states that status reports: the closed set of this module's own states. ``unknown`` is
 #: ``mode.UNKNOWN``.
@@ -348,8 +354,8 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     # These are schema tables an earlier pass may not have created.
     if created.keys() & {
         "page_admission", "prior_paths", "graph_unit_links",
-        block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, page_lifetimes.TABLE,
-        page_sensitivity.TABLE,
+        block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, *scope_sets.TABLES,
+        page_lifetimes.TABLE, page_sensitivity.TABLE,
     }:
         # Earlier batches wrote no rows for a new table, so the cursor cannot skip those pages.
         tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))

@@ -2,7 +2,7 @@
 
 ### Requirement: A stored page has a scope-set row in its own derived table
 
-In store mode, the derivation of each stored page SHALL write that page's scope set in a derived table that is separate from the page admission facts. The row SHALL hold the path, the page hash, the membership epoch, a state of resolved or unresolved, a reference to a deduplicated set of scope ids. No recall-exclusion value SHALL be stored. A part or a frame SHALL also hold its parent's path and the hash of the parent bytes that the evaluation read.
+In store mode, the derivation of each stored page SHALL write that page's scope set in a derived table that is separate from the page admission facts. The row SHALL hold the path, the page hash, the membership epoch, a state of resolved or unresolved, a reference to a deduplicated set of scope ids. No recall-exclusion value SHALL be stored. A part or a frame SHALL also hold its parent's path and the hash of the parent bytes it read, if any.
 
 #### Scenario: A commit stores the scope set with the page
 
@@ -51,13 +51,19 @@ The derivation SHALL compute the scope set with the unchanged membership evaluat
 
 ### Requirement: A scope set answers only under its currency proof
 
-A row SHALL answer a request only while its path and hash match the page at the request's snapshot, its epoch equals the request's epoch, its parent hash matches the parent's current hash, and its path is not in the scope-set queue. Under a policy with a sensitivity selector, the further requirement on sensitivity proofs SHALL also hold. A stale row SHALL never answer.
+A row SHALL answer a request only while its path and hash match the page at the request's snapshot, its epoch equals the request's epoch, which the request takes from the same basis that wrote the rows, over the resolved vault root, its parent hash matches the parent's current hash, and its path is not in the scope-set queue. Under a policy with a sensitivity selector, the further requirement on sensitivity proofs SHALL also hold. A stale row SHALL never answer.
 
 #### Scenario: A parent change re-derives its children
 
 - **WHEN** a commit changes the bytes of a parent that a part or frame inherits scope from
 - **THEN** the parent's derivation adds the children's paths to the scope-set queue and queues no derivation intent
 - **AND** a filtering caller finds the children absent until the scope-set pass re-derives their rows
+
+#### Scenario: A parent derived again from unchanged bytes keeps its children answering
+
+- **WHEN** a registry, owner or parser pass derives a parent again and the parent's bytes did not change
+- **THEN** the parent's derivation adds no child whose row was derived against those bytes to the scope-set queue
+- **AND** each child's row answers as it did before the pass
 
 ### Requirement: A row under a sensitivity policy also proves its generation
 
@@ -100,14 +106,21 @@ The stale route SHALL apply only to a simple page, one whose admission fact `sim
 #### Scenario: A blocked or unresolved row is retried
 
 - **WHEN** a page was derived under a blocked policy, or holds an unresolved row, or was derived before its parent
-- **THEN** the scope-set pass derives it again, an unresolved row on a doubling delay that stops at ten minutes and resets on a queue entry or an epoch move
-- **AND** the page stays absent until a row resolves, and does not wait for an edit
+- **THEN** the scope-set pass derives it again, an unresolved row on one doubling delay for the vault that stops at ten minutes and resets on a queue entry for any page or an epoch move
+- **AND** the page stays absent until a row resolves, and a transient cause does not wait for an edit
+- **AND** a cause that does not clear keeps the page absent until the page changes or the epoch moves
 
 #### Scenario: A page with no row by design is visited once for each epoch
 
 - **WHEN** the scope-set pass visits a page that gets no row by design
 - **THEN** the pass records the page as visited under the watermark of that epoch
-- **AND** the pass does not visit it again until the epoch moves or the page changes
+- **AND** the pass does not visit it again until the epoch moves, the page changes, or the parent that a part or frame would inherit from becomes a simple page or is removed
+
+#### Scenario: A part or frame without a row gets one when its parent becomes simple
+
+- **WHEN** a part or frame holds no row because its parent is not a simple page, and a commit makes that parent a simple page
+- **THEN** the parent's derivation adds the child's path to the scope-set queue
+- **AND** the scope-set pass derives the row that the membership evaluation gives the child
 
 #### Scenario: A page in pending lineage is absent on every route
 
@@ -141,7 +154,7 @@ A page that the stale route does not cover SHALL be a named exception, decided b
 
 - **WHEN** a filtering caller reads a page that is a named exception
 - **THEN** the per-path chain decides it
-- **AND** the named exceptions are bridges, paths that an active session grant names, RAW-marked paths for a caller with RAW authority or a release grant that names the path, container children, collection layers, payload trees, frontmatter disagreements, multi-level inheritance, any other page whose facts are not simple, and failed intents. A non-Markdown artifact SHALL be decided by the per-path chain only when a caller names it.
+- **AND** the named exceptions are bridges, paths that an active session grant names, RAW-marked paths for a caller with RAW authority or a release grant that names the path, container children, collection layers, payload trees, frontmatter disagreements, a part or frame whose parent is not a simple page for any reason, any other page whose facts are not simple except a single-level part or frame whose parent is simple, and failed intents. A non-Markdown artifact SHALL be decided by the per-path chain only when a caller names it.
 
 #### Scenario: A page with a pending derivation is absent
 
@@ -149,9 +162,9 @@ A page that the stale route does not cover SHALL be a named exception, decided b
 - **THEN** the page is absent until it is derived
 - **AND** its absence depends on no other page's state
 
-#### Scenario: Multi-level inheritance is an exception
+#### Scenario: A child of a parent that is not simple is an exception
 
-- **WHEN** a child's parent itself inherits scope from another page
+- **WHEN** a part's or frame's parent is not a simple page, for example because it itself inherits scope from another page or is a collection layer
 - **THEN** the child has no answering row and is decided by the per-path chain
 - **AND** the chain evaluates the parent as it does today
 

@@ -406,6 +406,25 @@ def test_unproven_facts_take_the_scalar_chain(stored, writer, monkeypatch, damag
         assert CLAIM in decided
 
 
+def test_facts_stored_by_an_earlier_release_never_release_a_page_behind_repeated_marks(stored, writer):  # noqa: F811
+    """Defect: an earlier release stored empty metadata for a page whose fence sits behind two
+    byte-order marks, and the batched decision kept trusting that row, releasing a tagged page."""
+    restrict_external(stored, 'tags: ["secret"]')
+    marks = "\ufeff\ufeff"
+    write.commit(writer, put(CLAIM, (marks + PAGES[CLAIM].replace("type: insight", "type: insight\ntags: [secret]", 1)).encode()))
+    with writer.handle.transaction() as tx:
+        subject = json.loads(tx.execute("SELECT subject FROM page_admission WHERE path = ?", (CLAIM,)).fetchone()[0])
+        # What release facts version 1 stored: the page read as valid, with no tags.
+        subject.update(frontmatter_valid=True, tags=[])
+        tx.execute(
+            "UPDATE page_admission SET facts_version = 1, simple = 1, subject = ? WHERE path = ?",
+            (json.dumps(subject, sort_keys=True, separators=(",", ":")), CLAIM),
+        )
+    with request_scope(EXTERNAL), read.request_snapshot(stored):
+        keep = egress.edge_view(stored, egress.content_admission(stored, EXTERNAL))
+        assert published_admission.admission_of(keep).decide_many([CLAIM])[CLAIM][0] is False
+
+
 def test_a_request_never_uses_facts_from_a_newer_commit(stored, writer):  # noqa: F811
     """A concurrent retag must neither widen the next request nor mix newer facts into an older snapshot."""
     restrict_external(stored, 'tags: ["secret"]')
@@ -470,19 +489,21 @@ def test_an_armed_binding_prepares_its_storage_once_per_store_request(stored, mo
 
 def test_normalized_subject_has_a_versioned_stable_format(tmp_path):
     """Changing facts without changing their version must not let old stores supply a new kernel's inputs."""
-    path = "Knowledge Base/Notes/Example.md"
-    raw = (b"---\nexomem_id: 12345678-1234-4abc-8def-123456789abc\ntype: Note\nproject: Coast\n"
-           b"projects: [Harbour]\ntags: [Sea]\nclasses: [Internal]\n---\n# Example\n")
-    page = find_corpus.parse_page(tmp_path / path, 0, tmp_path, content=raw, resolved_relative=path)
-    with closing(sqlite3.connect(":memory:")) as conn:
-        page_admission.create_schema(conn)
-        page_admission.replace_row(conn, path, raw, page)
-        version, encoded = conn.execute("SELECT facts_version, subject FROM page_admission").fetchone()
-    assert version == 1
-    assert json.loads(encoded) == {
-        "path": path,
-        "refs": ["exomem://memory/12345678-1234-4abc-8def-123456789abc"],
-        "projects": ["coast", "harbour"], "tags": ["sea"], "types": ["note"], "classes": ["internal"],
+    from dataclasses import asdict
+
+    from exomem.find_types import ParsedPage
+    from exomem.governance import membership, page_admission
+
+    page = ParsedPage(
+        path=tmp_path / "Example.md", rel_path="Knowledge Base/Notes/Example.md", body="", title="", mtime=0,
+        frontmatter={"exomem_id": "12345678-1234-4abc-8def-123456789abc", "type": "Note",
+                     "project": "Coast", "projects": ["Harbour"], "tags": ["Sea"], "classes": ["Internal"]},
+    )
+    assert page_admission.FACTS_VERSION == 2
+    assert asdict(membership.markdown_subject(page)) == {
+        "path": "Knowledge Base/Notes/Example.md",
+        "refs": ("exomem://memory/12345678-1234-4abc-8def-123456789abc",),
+        "projects": ("coast", "harbour"), "tags": ("sea",), "types": ("note",), "classes": ("internal",),
         "frontmatter_valid": True, "identity_valid": True,
     }
 

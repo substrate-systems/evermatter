@@ -36,7 +36,7 @@ from .. import (
 )
 from ..cli_ops import OpError
 from ..collection_store import admission, authority, capability, connection
-from ..governance import page_admission
+from ..governance import page_admission, scope_sets
 from . import (
     alias_portability,
     availability,
@@ -161,6 +161,7 @@ def create_owner_schema(
     unit_anchors.create_schema(conn)
     block_names.create_schema(conn)
     referrer_review.create_schema(conn)
+    scope_sets.create_schema(conn)
     page_lifetimes.create_schema(conn)
     lineage_receipts.create_schema(conn)
     lineage_pending.create_schema(conn)
@@ -193,7 +194,7 @@ def stage(
     staged.refs_tables = [n for n, t in refs.items() if t in ("table", "virtual")]
     staged.link_tables = [n for n, t in links.items() if t in ("table", "virtual")]
     staged.derived_link_tables = _tables_created_by(
-        vault.create_inbound_schema, page_admission.create_schema
+        vault.create_inbound_schema, page_admission.create_schema, scope_sets.create_schema
     )
     _load_files(vault_root, conn, staged, revision)
     staged.timings["load_files_s"] = time.perf_counter() - started

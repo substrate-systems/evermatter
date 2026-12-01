@@ -64,13 +64,17 @@ class PageFact:
     container_member: bool = False
 
 
-def _frontmatter_valid(frontmatter: dict, block: str | None) -> bool:
+def _frontmatter_valid(frontmatter: dict, block: str | None, text: str) -> bool:
     """Whether the page's frontmatter block parsed as a mapping, as the page parser of search judges it.
+
+    No block with a fence still open on the page is ambiguous metadata, so it is not valid.
 
     An empty mapping from a non-empty block is a block of comments only, or a block that did not
     parse; the block is read again to tell them apart, which costs nothing for a page with fields.
     """
-    if frontmatter or block is None or not block.strip():
+    if block is None:
+        return not vault.opens_frontmatter_fence(text)
+    if frontmatter or not block.strip():
         return True
     try:
         return isinstance(vault.yaml_safe_load(block) or {}, dict)
@@ -87,9 +91,8 @@ def read_fact(path: str, data: bytes | None) -> PageFact:
     except UnicodeDecodeError:
         return PageFact(path)
     # A text-mode read translates newlines before it parses; the bytes path parses the same text.
-    frontmatter, body, block = vault.parse_frontmatter(
-        text.replace("\r\n", "\n").replace("\r", "\n")
-    )
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    frontmatter, body, block = vault.parse_frontmatter(text)
     pointers: list[tuple[str, str]] = []
     for key in originals.SCALAR_POINTERS:
         value = frontmatter.get(key)
@@ -117,7 +120,7 @@ def read_fact(path: str, data: bytes | None) -> PageFact:
         body="",
         title="",
         mtime=0,
-        frontmatter_valid=_frontmatter_valid(frontmatter, block),
+        frontmatter_valid=_frontmatter_valid(frontmatter, block, text),
     )
     subject = membership.markdown_subject(parsed)
     return PageFact(

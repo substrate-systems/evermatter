@@ -104,8 +104,8 @@ _OWED: dict[Path, float] = {}
 def scope(root: Path) -> Iterator[None]:
     """Let the store's lease check accept derived-row work on ``root`` without the vault boundary.
 
-    Only this module and the registry job (``rederive.settle``) enter it, and both write derived rows
-    only: ``write.commit`` refuses inside it, so a canonical commit still needs the boundary.
+    Only this module and the two jobs that re-derive rows (``rederive.settle`` and ``scope_pass.settle``) enter it,
+    and each writes derived rows only: ``write.commit`` refuses inside it, so a canonical commit still needs the boundary.
     """
     token = _SCOPE.set(Path(root).resolve())
     try:
