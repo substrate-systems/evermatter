@@ -88,9 +88,9 @@ one window, and the arm of a unit is recorded only in ``results.jsonl``.
 hooks: the client class of a chat client that has MCP tools and the skill text but no hook surface (see
 ``openai_actor.py``). Its unit records token usage and the spend receipt of ``harness openai-credits``.
 
-``--surface mcp`` runs the Claude actor with no plugin dir at all: no hooks, no skill and no pasted
-instruction block, only the arm's MCP server, so the agent sees the server instructions and tool
-descriptions alone. The login is the subscription login, as for the default actor. The manifest's
+``--surface mcp`` runs the Claude actor with no plugin dir at all: no hooks, no skill, no pasted
+instruction block and no ``CLAUDE.md`` learning instruction, only the arm's MCP server, so the agent sees
+the server instructions and tool descriptions alone. The login is the subscription login, as for the default actor. The manifest's
 ``actor.surface`` and each unit's ``surface`` record the mode.
 
 A unit passes (true), fails (false) or is unknown (null): a harness fault, a seeding error or a
@@ -121,8 +121,8 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping
-from decimal import Decimal
 from contextlib import nullcontext
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 
@@ -1164,6 +1164,7 @@ def seed_unit(
     root: Path,
     arm_env: Mapping[str, str] | None = None,
     store: StoreUnit | None = None,
+    instruction: bool = True,
 ) -> tuple[dict | list[dict] | None, dict, Path]:
     """Seed the arm's vault, whoever plays the session. Returns (seeded note or notes, unit record, work directory).
 
@@ -1189,7 +1190,10 @@ def seed_unit(
     if "capture_disposition" in case:
         # After the prominence, so the owner's explicit capture setting is the one in force.
         record["capture_disposition"] = arm_side("capture_disposition", case["capture_disposition"])
-    seeded = arm_side("seed", str(vault), str(work), stdin=json.dumps(case.get("seed")))
+    record["learning_instruction"] = instruction
+    seeded = arm_side(
+        "seed", str(vault), str(work), *(() if instruction else ("--no-instruction",)), stdin=json.dumps(case.get("seed"))
+    )
     if case.get("seed_sources"):
         arm_side("seed_sources", str(vault), str(work), stdin=json.dumps(case["seed_sources"]))
     if case.get("seed_collections"):
@@ -1387,7 +1391,8 @@ def play_claude(
                     break
             if any(turn["fault"] for turn in results[number]):
                 break
-    record["claude_md_sha256"] = hashlib.sha256((work / "CLAUDE.md").read_bytes()).hexdigest()
+    claude_md = work / "CLAUDE.md"
+    record["claude_md_sha256"] = hashlib.sha256(claude_md.read_bytes()).hexdigest() if claude_md.exists() else None
     first = results[0][0]
     init = first["init"]
     record |= {
@@ -1537,7 +1542,8 @@ def play_unit(
     **session,
 ) -> dict:
     """Seed the unit's vault, play its session and score it (``run_unit``, once its coordinator runs)."""
-    seeded, record, work = seed_unit(case, arm, root, arm_env, store)
+    # The bare `mcp` surface measures the server's own instructions, so the session gets no CLAUDE.md either.
+    seeded, record, work = seed_unit(case, arm, root, arm_env, store, instruction=session.get("surface") != "mcp")
     if store:
         # Every process of the unit from here serves or reads the store, so each carries the lease settings.
         arm_env = store.environment(arm_env)
