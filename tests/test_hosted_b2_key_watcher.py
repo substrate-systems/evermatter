@@ -1299,7 +1299,9 @@ def lock_alerts(fake: FakeTransport) -> dict[str, bool | None]:
     backup_version("data/unlocked", "upload", LOCK_NOW - timedelta(days=7)),
     backup_version("data/governance", "upload", LOCK_NOW - timedelta(days=7),
                    retain_until=LOCK_NOW + timedelta(days=29), mode="governance"),
-], ids=["a lock that ends inside the margin", "a version with no lock", "a governance lock, which a bypass key can lift"])
+    {**locked_until(5), "fileName": "outside-the-cell-prefixes"},
+], ids=["a lock that ends inside the margin", "a version with no lock", "a governance lock, which a bypass key can lift",
+        "a short lock outside every cell prefix"])
 def test_a_current_version_that_is_not_locked_for_the_margin_alerts_short(short: dict[str, Any]) -> None:
     """Defect: the lock extender skipped a version, or a run failed, and nobody learns that a mass
     deletion would now leave less than the margin to recover."""
@@ -1309,9 +1311,9 @@ def test_a_current_version_that_is_not_locked_for_the_margin_alerts_short(short:
 
     assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_SHORT": True}
     assert code == 1
-    assert "backup lock: 1 short, 0 long" in out
-    # The public log shows no total, and names no cell, file or time.
-    assert [text for text in ("current", DELETED, "fixture-file-", "data/") if text in out] == []
+    assert "backup lock: BACKUP_LOCK_SHORT\n" in out
+    # The public log shows no count, and names no cell, file or time.
+    assert [text for text in ("current", DELETED, "fixture-file-", "data/", "outside-") if text in out] == []
 
 
 def test_a_current_version_locked_beyond_the_retention_period_alerts_long() -> None:
@@ -1322,7 +1324,7 @@ def test_a_current_version_locked_beyond_the_retention_period_alerts_long() -> N
 
     assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_LONG": True}
     assert code == 1
-    assert "backup lock: 0 short, 1 long" in out
+    assert "backup lock: BACKUP_LOCK_LONG\n" in out
 
 
 def test_a_governance_lock_beyond_the_retention_period_alerts_short_and_not_long() -> None:
@@ -1334,7 +1336,7 @@ def test_a_governance_lock_beyond_the_retention_period_alerts_short_and_not_long
     fake, _, out = platform.run(LOCK_NOW)
 
     assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_SHORT": True}
-    assert "backup lock: 1 short, 0 long" in out
+    assert "backup lock: BACKUP_LOCK_SHORT\n" in out
 
 
 def test_locks_from_the_margin_to_the_retention_period_plus_a_day_raise_no_lock_alert() -> None:
@@ -1345,7 +1347,7 @@ def test_locks_from_the_margin_to_the_retention_period_plus_a_day_raise_no_lock_
 
     assert lock_alerts(fake) == LOCK_CLEAR
     assert code == 0
-    assert "backup lock: 0 short, 0 long" in out
+    assert "backup lock: clear\n" in out
 
 
 def test_a_name_whose_newest_version_is_a_hide_marker_has_no_current_version() -> None:
@@ -1360,7 +1362,7 @@ def test_a_name_whose_newest_version_is_a_hide_marker_has_no_current_version() -
 
     assert lock_alerts(fake) == LOCK_CLEAR
     assert code == 0
-    assert "backup lock: 0 short, 0 long" in out
+    assert "backup lock: clear\n" in out
 
 
 def test_a_lock_listing_of_several_pages_is_read_in_full() -> None:
@@ -1373,8 +1375,8 @@ def test_a_lock_listing_of_several_pages_is_read_in_full() -> None:
 
     assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_SHORT": True}
     pages = [json.loads(raw) for name, _, raw in fake.sent if name == "b2_list_file_names"]
-    assert [sorted(page) for page in pages] == [["bucketId", "maxFileCount", "prefix"],
-                                                ["bucketId", "maxFileCount", "prefix", "startFileName"]]
+    assert [sorted(page) for page in pages] == [["bucketId", "maxFileCount"],
+                                                ["bucketId", "maxFileCount", "startFileName"]]
 
 
 def _retention_unreadable(platform: Platform) -> None:
@@ -1404,7 +1406,7 @@ def test_a_lock_watch_that_could_not_read_everything_alerts_unknown_and_reports_
 
     assert lock_alerts(fake) == {"BACKUP_LOCK_SHORT": None, "BACKUP_LOCK_LONG": None, "BACKUP_LOCK_UNKNOWN": True}
     assert code == 1
-    assert "backup lock: unknown" in out
+    assert "backup lock: BACKUP_LOCK_UNKNOWN\n" in out
 
 
 def test_a_pinned_set_without_a_backup_lock_lists_no_locks_and_sends_no_lock_token() -> None:
@@ -1425,7 +1427,9 @@ def test_a_pinned_set_without_a_backup_lock_lists_no_locks_and_sends_no_lock_tok
     {"margin_days": 23.5},
     {"margin_days": True},
     {"margin_days": 23, "run_hours": 6},
-], ids=["no margin_days", "a zero margin", "a fractional margin", "a boolean margin", "the run window, which the watcher no longer takes"])
+    {"margin_days": 29},
+], ids=["no margin_days", "a zero margin", "a fractional margin", "a boolean margin", "the run window, which the watcher no longer takes",
+        "a margin within a day of the 30-day retention"])
 def test_a_backup_lock_that_is_not_a_whole_margin_in_days_fails_loudly(backup_lock: dict[str, Any]) -> None:
     """Defect: a pinned set whose margin is missing or out of range starts a watcher that judges every
     version wrongly, instead of failing the run; or a run window that nothing reads gives false comfort."""

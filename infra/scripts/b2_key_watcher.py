@@ -27,7 +27,7 @@ prints account labels, reason tokens and counts only, because CI logs are public
 goes only into an alert name that the receiver gets, never into the log.
 
 Exit status: 0 when no alert is active and every delivery succeeded; 1 when a
-drift alert or a deletion anomaly is active or a delivery failed (a pending or hidden
+drift alert, a deletion anomaly or a backup lock alert is active or a delivery failed (a pending or hidden
 deletion is the normal course and keeps the run green); 2 when the configuration is invalid;
 3 on an unexpected error. Exit 2 and 3 send no heartbeat, and neither does a run with a
 failed check delivery, so the receiver also reports a run that did not finish reporting.
@@ -406,15 +406,21 @@ def _parse_deletions(value: Any, accounts: list[Account]) -> DeletionWatch:
         backup_bucket_id=account.per_cell.bucket_id,
         retention_days=retention,
         media_grace_days=grace,
-        backup_lock=_parse_backup_lock(item["backup_lock"], f"{path}.backup_lock") if "backup_lock" in item else None,
+        backup_lock=(_parse_backup_lock(item["backup_lock"], retention, f"{path}.backup_lock")
+                     if "backup_lock" in item else None),
     )
 
 
-def _parse_backup_lock(value: Any, path: str) -> BackupLock:
+def _parse_backup_lock(value: Any, retention_days: int, path: str) -> BackupLock:
     item = _exact_object(value, {"margin_days"}, path)
-    if type(item["margin_days"]) is not int or item["margin_days"] < 1:
+    margin = item["margin_days"]
+    if type(margin) is not int or margin < 1:
         raise ConfigError(f"{path}.margin_days: expected a whole number of days, one or more")
-    return BackupLock(item["margin_days"])
+    # A margin within a day of the retention keeps every version short, since the extender's threshold
+    # (margin, plus a day, plus its run window) must stay below the retention (lock design D2).
+    if margin + 1 >= retention_days:
+        raise ConfigError(f"{path}.margin_days: must be less than the bucket's retention less one day")
+    return BackupLock(margin)
 
 
 def receiver_capability(url: str) -> str:
@@ -902,11 +908,10 @@ def check_backup_lock(
     environ: Mapping[str, str],
     opener: Opener,
     now: datetime,
-) -> tuple[dict[str, bool], tuple[int, int] | None]:
-    """The lock tokens whose check ran, and the number of short and of long current versions, None
-    when the check is unknown.
+) -> dict[str, bool]:
+    """The state of each lock token whose check ran.
 
-    A lock is short when it is not compliance-mode or ends before now plus the margin, and long when it
+    The check covers every name in the bucket, the scope that the extender extends. A lock is short when it is not compliance-mode or ends before now plus the margin, and long when it
     ends after now plus the retention period and a day: the extender refuses to set one that far ahead,
     and a compliance lock cannot be shortened. A listing that failed or reached its page cap, a refused
     key, or a current version whose lock B2 withholds makes the whole check unknown, and an unknown check
@@ -917,25 +922,24 @@ def check_backup_lock(
     now_ms = int(now.timestamp() * 1000)
     short_before = now_ms + lock.margin_days * DAY_SECONDS * 1000
     long_after = now_ms + (watch.retention_days + 1) * DAY_SECONDS * 1000
-    shorts = longs = 0
+    short = long = False
     try:
         if not key_id or not key:
             raise ApiError("credential missing")
         session = authorize(opener, key_id, key)
-        for entry in iter_current_files(opener, session, watch.backup_bucket_id, "cells/"):
+        for entry in iter_current_files(opener, session, watch.backup_bucket_id):
             # An unfinished large file is an upload in progress with no lock to judge yet. B2's names
             # listing should leave it out; if it lists one, skip it so a running backup cannot flap UNKNOWN.
             if entry["action"] == START_ACTION:
                 continue
             flags = _lock_flags(entry, short_before, long_after)
             if flags is None:
-                return {BACKUP_LOCK_UNKNOWN: True}, None
-            shorts += flags[0]
-            longs += flags[1]
+                return {BACKUP_LOCK_UNKNOWN: True}
+            short = short or flags[0]
+            long = long or flags[1]
     except ApiError:
-        return {BACKUP_LOCK_UNKNOWN: True}, None
-    states = {BACKUP_LOCK_UNKNOWN: False, BACKUP_LOCK_SHORT: shorts > 0, BACKUP_LOCK_LONG: longs > 0}
-    return states, (shorts, longs)
+        return {BACKUP_LOCK_UNKNOWN: True}
+    return {BACKUP_LOCK_UNKNOWN: False, BACKUP_LOCK_SHORT: short, BACKUP_LOCK_LONG: long}
 
 
 def cell_states(
@@ -1150,17 +1154,15 @@ def run(
     if watch is not None and watch.backup_lock is not None:
         # The lock listing is the one that can outlast the job's timeout, so it runs after every other
         # transition is delivered: a timeout then loses only the lock tokens and the heartbeat.
-        lock_states, lock_counts = check_backup_lock(watch, watch.backup_lock, environ, opener, utc)
+        lock_states = check_backup_lock(watch, watch.backup_lock, environ, opener, utc)
         active_total += sum(lock_states.values())
         late = [(token, active, hour if active else day) for token, active in lock_states.items()]
         delivered += sum(deliver(opener, url, *delivery) for delivery in late)
         deliveries += late
-        # Counts of short and long versions only: the total is the fleet's size, and no cell, file name,
-        # file ID or time goes to a public log.
-        if lock_counts is None:
-            print(f"backup lock: unknown ({BACKUP_LOCK_UNKNOWN})", file=out)
-        else:
-            print(f"backup lock: {lock_counts[0]} short, {lock_counts[1]} long", file=out)
+        # The active tokens only, no count: with the extender down, the short count nears the fleet's size,
+        # and no cell, file name, file ID or time goes to a public log.
+        print(f"backup lock: {', '.join(token for token, active in lock_states.items() if active) or 'clear'}",
+              file=out)
     # The heartbeat vouches that every account was evaluated and reported. After a failed
     # delivery it would hide a transition that never arrived, so it is withheld and the
     # receiver's missing-heartbeat alert fires instead.

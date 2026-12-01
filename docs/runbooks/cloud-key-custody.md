@@ -177,18 +177,19 @@ Do this only after the lock extender has finished its first complete run. Before
 than 7 days is short, and the alert stays on.
 
 1. Open your copy of the current pinned set.
-2. In the `deletions` object, add `backup_lock` with the extender's margin in days:
+2. In the `deletions` object, add `backup_lock` with the extender's margin in days.
+   The watcher refuses a margin within a day of the bucket's retention:
    `"backup_lock": {"margin_days": 23}`
 3. Parse the file with the watcher before you write it: run the command of step 9 above. Expect no output.
 4. Write the value back: `gh secret set KEY_WATCHER_PINNED_SET --env key-watcher < <your file>`
 5. Keep the written file as your current copy, and the copy before it for undo.
 6. Run the watcher once: `gh workflow run b2-key-watcher.yml`. Read the run's duration.
-   Expect `0 active` for both accounts and a line `backup lock: 0 short, 0 long`.
+   Expect `0 active` for both accounts and a line `backup lock: clear`.
 7. If the run takes more than 15 minutes, raise `timeout-minutes` in `.github/workflows/b2-key-watcher.yml`, which stops a run at 20.
    A run that the timeout stops sends no heartbeat.
 
 Expected result: the receiver holds `BACKUP_LOCK_SHORT`, `BACKUP_LOCK_LONG` and `BACKUP_LOCK_UNKNOWN` inactive.
-The log shows the counts of short and long versions, and never the number of current versions.
+The log names only the active lock tokens, never a count of versions.
 
 `margin_days` must equal the margin in the lock extender's chart. Raise one without the other and the check
 runs under the extender's margin: the watcher stays quiet about a lock that the extender would extend later.
