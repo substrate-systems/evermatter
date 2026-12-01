@@ -308,7 +308,13 @@ def _prime_links(shown: _Shown, pairs: list[tuple[int, str]]) -> None:
     values = list(found)
     for start in range(0, len(values), _SELECT_BATCH):
         _within(shown.deadline)
-        shown.links.prime_links(values[start:start + _SELECT_BATCH])
+        try:
+            shown.links.prime_links(values[start:start + _SELECT_BATCH])
+        except collections.CollectionError as refusal:
+            # The batch checks the budget too, and its refusal names no remediation of its own.
+            if "timeout_ms" in refusal.details and not refusal.details.get("remediation"):
+                refusal.details["remediation"] = _NARROW
+            raise
 
 
 def _runs(spans: list[tuple[int, timeline.Span]], shown: _Shown) -> dict[tuple[int, int, int], tuple[bool, timeline.Span]]:
@@ -471,32 +477,33 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
     return kept, False
 
 
-def _reads_whole(operation) -> bool:
-    """Whether the caller is the owner with unrestricted access, on a connection that no connector boundary limits."""
-    from ..governance import connector_boundary, raw_protection
+def _owner(operation) -> bool:
+    """Whether the caller is the collection's owner. A connector boundary limits what the owner reads, not what the
+    owner's store keeps, so it does not take away the owner's place past the index limit."""
+    from ..governance import raw_protection
 
-    return (raw_protection.has_unrestricted_access(operation.root, operation.who)
-            and connector_boundary.unrestricted(operation.root, operation.who))
+    return raw_protection.has_unrestricted_access(operation.root, operation.who)
 
 
 def _warming(writer, manifest, field: str) -> collections.CollectionError:
     """The refusal of a large selection before its field's index is ready, which asks the store to build it.
 
     Any reader who may name the field starts its index while the collection keeps fewer than
-    `timeline_index.FIELD_LIMIT`; past that, only a full reader does, and anyone else is told what still answers.
+    `timeline_index.FIELD_LIMIT`; past that, only the owner does, and anyone else is told to ask the owner.
     """
     conn, cid = writer.connection, manifest.collection_id
-    whole = _reads_whole(writer._operation)
-    if (not whole and timeline_index.state(conn, cid, field) is None
+    owner = _owner(writer._operation)
+    if (not owner and timeline_index.state(conn, cid, field) is None
             and timeline_index.held(conn, cid) >= timeline_index.FIELD_LIMIT):
         return collections.CollectionError(
             "TIMELINE_INDEX_LIMIT",
             f"this collection already keeps its maximum of {timeline_index.FIELD_LIMIT} timeline indexes",
             {"limit": timeline_index.FIELD_LIMIT,
-             "remediation": "Select fewer rows with filters: a selection whose rows hold up to "
-                            f"{DIRECT_BOUND} versions is read directly, without an index. Or ask the "
-                            "collection's owner to index this field."})
-    timeline_index.request(writer.handle.path, cid, field, past_limit=whole)
+             "remediation": "Ask the collection's owner to read this timeline or to index this field. A "
+                            f"selection whose rows hold up to {DIRECT_BOUND} versions is read without an index, "
+                            "but your filters read every row you may read, so on a large collection they can "
+                            "run out of the Records budget too."})
+    timeline_index.request(writer.handle.path, cid, field, past_limit=owner)
     return collections.CollectionError(
         "TIMELINE_WARMING", f"the {field} timeline index is building for this selection",
         {"retry_after_ms": RETRY_AFTER_MS,

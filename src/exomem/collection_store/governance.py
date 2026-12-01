@@ -2966,9 +2966,20 @@ class OperationAuthorization:
         scope set once. Every other path takes `allows_file`, and so does every path under an authorization session or
         outside a store request. Each answer is the one `allows_file` gives in this operation.
         """
+        from ..query_engine import runtime
+
         wanted = list(dict.fromkeys(paths))
         found = self._allows_simple_pages(wanted)
-        return {path: found[path] if path in found else self.allows_file(path) for path in wanted}
+        deadline = runtime.current_deadline()
+        answers: dict[str, bool] = {}
+        for path in wanted:
+            if path not in found:
+                # Each page decided alone spends the read's budget, as a batch of simple pages does.
+                if deadline is not None and (expired := deadline.expired()) is not None:
+                    raise runtime.records_refusal(expired, deadline)
+                found[path] = self.allows_file(path)
+            answers[path] = found[path]
+        return answers
 
     def _allows_simple_pages(self, paths: list[str]) -> dict[str, bool]:
         """`allows_file`'s answer for each of `paths` that the request's stored facts prove a simple page."""

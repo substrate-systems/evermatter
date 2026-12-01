@@ -28,8 +28,8 @@ UNKEYED_TAG = 255
 SEEK_LIMIT = 256
 #: How many requests the in-memory set holds; a full set takes no new one until the next seed drains it.
 _REQUEST_LIMIT = 64
-#: The most timeline indexes a collection keeps for any reader who may see the field. Past it, only a full reader
-#: (`timeline_query._reads_whole`) starts another: each index is kept current by every write to the collection.
+#: The most timeline indexes a collection keeps for any reader who may see the field. Past it, only the owner
+#: (`timeline_query._owner`) starts another: each index is kept current by every write to the collection.
 FIELD_LIMIT = 4
 #: Each store's pending (collection_id, field) requests, and whether a full reader asked past the limit.
 _requests: dict[str, dict[tuple[str, str], bool]] = {}

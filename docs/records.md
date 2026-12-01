@@ -220,9 +220,9 @@ worked example.
 - A selection whose rows hold more versions than the bound that `describe`
   names reads the field's span index. The first such query starts the build and
   answers `TIMELINE_WARMING` with `retry_after_ms` and its progress. It never
-  answers with a partial list. A caller other than the owner starts at most
-  four indexes per collection; past that it gets `TIMELINE_INDEX_LIMIT`, and a
-  smaller selection still answers.
+  answers with a partial list. Once a collection keeps four indexes, whoever
+  started them, only its owner starts another. Anyone else gets
+  `TIMELINE_INDEX_LIMIT` and is told to ask the owner.
   `inspect` lists each built index under `timeline_indexes` with its state.
 
 File-canonical, dataset and derived collections keep no timeline. They refuse

@@ -212,10 +212,10 @@ In a window read for a caller whose hidden links merge, a span that began before
 - **THEN** the lamps come back in the same order both times
 
 ### Requirement: Timeline indexes build on demand and never pass as complete
-A selection whose rows hold more versions than the documented direct bound SHALL be answered from a per-field span index. The first such query on a field SHALL start the build and be refused `TIMELINE_WARMING` with a retry hint and progress, never an empty or partial list. A ready index SHALL answer every selection; without one, a smaller selection SHALL be answered from the versions. Writes SHALL keep a built index current, and a store copy SHALL rebuild it rather than trust a copied one.
+A selection whose rows hold more versions than the documented direct bound SHALL be answered from a per-field span index. The first such query on a field SHALL start the build, within the index limit of the next requirement, and be refused `TIMELINE_WARMING` with a retry hint and progress, never an empty or partial list. A ready index SHALL answer every selection; without one, a smaller selection SHALL be answered from the versions. Writes SHALL keep a built index current, and a store copy SHALL rebuild it rather than trust a copied one.
 
 #### Scenario: The first large query warms
-- **WHEN** a caller asks for a `location` timeline on a 100,000-row collection whose `location` index has not been built
+- **WHEN** a caller asks for a `location` timeline on a 100,000-row collection whose `location` index has not been built, and the collection has room for another index
 - **THEN** the query is refused `TIMELINE_WARMING` with a retry hint and progress, and a later query after the build returns the spans
 
 #### Scenario: The index answers as the versions do
@@ -235,22 +235,26 @@ A selection whose rows hold more versions than the documented direct bound SHALL
 - **THEN** its span indexes start empty, and a large timeline query warms rather than reads a copied index
 
 ### Requirement: A reader other than the owner starts a limited number of timeline indexes
-A large timeline query SHALL start its field's index for any caller who may read the field while the collection keeps fewer indexes, built or building, than one configured limit. At the limit, only the owner with unrestricted access SHALL start another, and any other caller SHALL be refused `TIMELINE_INDEX_LIMIT` with what still answers. A selection that the direct path answers SHALL be answered whatever the limit.
+A large timeline query SHALL start its field's index for any caller who may read the field while the collection keeps fewer indexes, built or building and started by anyone, the owner included, than a limit that the store fixes. At the limit, only the collection's owner SHALL start another, whatever connector boundary limits the owner's connection. Any other caller SHALL be refused `TIMELINE_INDEX_LIMIT` with the limit and a remediation that names asking the owner first. A selection that the direct path answers within the Records budget SHALL be answered whatever the limit. An index SHALL keep its place until its field is removed or retyped.
 
 #### Scenario: A guest starts an index while the collection has room
 - **WHEN** a guest asks for a large `status` timeline on a collection that keeps fewer indexes than the limit
 - **THEN** the query is refused `TIMELINE_WARMING`, and a later query after the build returns the spans from the index
 
-#### Scenario: A guest at the limit is told what still answers
+#### Scenario: A guest at the limit is told to ask the owner
 - **WHEN** a guest asks for a large `status` timeline on a collection that already keeps the limit of indexes, none of them on `status`
-- **THEN** the query is refused `TIMELINE_INDEX_LIMIT` with the limit and a remediation that names selecting fewer rows and asking the owner, and no index of `status` is built
+- **THEN** the query is refused `TIMELINE_INDEX_LIMIT` with the limit and a remediation that names asking the owner, and no index of `status` is built
+
+#### Scenario: Two guests race for the last place
+- **WHEN** two guests each ask for a large timeline on a different field while the collection has room for one more index
+- **THEN** the store builds only one of the two indexes
 
 #### Scenario: The owner starts an index past the limit
 - **WHEN** the owner asks for that large `status` timeline
 - **THEN** the query is refused `TIMELINE_WARMING`, and the store builds the `status` index
 
 #### Scenario: A small selection at the limit answers directly
-- **WHEN** a guest asks for a timeline whose selected rows hold at most the direct bound of versions, on a collection at the limit
+- **WHEN** a guest asks for a timeline whose selected rows hold at most the direct bound of versions, on a collection at the limit, and the read fits the Records budget
 - **THEN** the reply returns the spans from the versions
 
 ### Requirement: Timeline facts are part of verified history
