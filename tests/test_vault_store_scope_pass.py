@@ -36,7 +36,7 @@ from exomem.governance import (
     scope_sets,
 )
 from exomem.governance.principal import RequestPrincipal, request_scope
-from exomem.vault_store import projector, read, rederive, scope_pass, verify
+from exomem.vault_store import projector, read, rederive, scope_pass, verify, write
 
 RAW = "Knowledge Base/Notes/__exomem_raw_v1__original.md"
 FRAME_BODY = page("title: Frame\ntype: source\nparent_media: Knowledge Base/Evidence/Video/clip.mp4\n")
@@ -308,8 +308,9 @@ def test_an_unresolved_row_is_retried_on_a_doubling_delay_that_a_queue_entry_or_
     assert scope_pass.pending(writer.connection, stored, retry, now=now + 3600) == rederive.IDLE
 
 
-def test_a_registry_pass_leaves_the_epoch_alone_and_owes_only_the_children_of_the_parents_it_derived(stored, writer):  # noqa: F811
-    """Defect: an epoch that moves with the registry pass, which would make every overlay edit re-derive the vault twice."""
+def test_a_registry_pass_leaves_the_epoch_alone_and_every_child_answering(stored, writer):  # noqa: F811
+    """Defect: an epoch that moves with the registry pass, which would make every overlay edit re-derive the vault twice,
+    or a registry pass that takes every frame out of the answers because it derived their parents again."""
     restrict_external(stored, 'tags: ["secret"]')
     commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n"), VIDEO: VIDEO_BODY})
     commit(writer, {FRAME: FRAME_BODY})
@@ -323,13 +324,62 @@ def test_a_registry_pass_leaves_the_epoch_alone_and_owes_only_the_children_of_th
     settle_to_the_end(stored, writer)
 
     assert epoch(stored) == before
-    # The registry pass derived the parent again and queued its child, as every derivation of a parent does.
-    assert set(answering(stored, writer, [SECRET, VIDEO, FRAME])) == {SECRET, VIDEO}
-    # The pass owes that queue and nothing else: one batch, with no walk over the pages.
-    assert scope_pass.pending(writer.connection, stored, retry) == rederive.READY
-    assert scope_pass.settle(stored, writer, retry) == rederive.ADVANCED
+    # The registry pass derived the parent again from the bytes its child was derived against: the child still answers.
     assert set(answering(stored, writer, [SECRET, VIDEO, FRAME])) == {SECRET, VIDEO, FRAME}
     assert scope_pass.pending(writer.connection, stored, retry) == rederive.IDLE
+
+
+MEMBER_VIDEO_BODY = page("title: Video\ntype: source\ntags: [secret]\ncontainer_member: null\n")
+
+
+def test_a_frame_without_a_row_is_derived_again_when_its_parent_becomes_plain_or_is_removed(stored, writer):  # noqa: F811
+    """Defect: a frame that got no row while its parent was no plain page, which nothing derives once the parent
+    is plain or gone: no row names it as that parent's child, and the pass has visited it for this epoch."""
+    restrict_external(stored, 'tags: ["secret"]')
+    conn = writer.connection
+    retry = scope_pass.Retry()
+    commit(writer, {VIDEO: MEMBER_VIDEO_BODY})
+    commit(writer, {FRAME: FRAME_BODY})
+    assert run_pass(stored, writer, retry)[-1] == rederive.DONE
+    assert FRAME not in stored_rows(conn)
+
+    commit(writer, {VIDEO: VIDEO_BODY})
+    assert {path for (path,) in conn.execute("SELECT path FROM scope_set_queue")} == {FRAME}
+    run_pass(stored, writer, retry)
+
+    assert set(answering(stored, writer, [VIDEO, FRAME])) == {VIDEO, FRAME}
+    assert stored_rows(conn)[FRAME][1] == kernel_set(stored, FRAME, FRAME_BODY) != frozenset()
+
+    # A parent that is removed while its frame holds no row leaves the frame the row of a child without its parent.
+    commit(writer, {VIDEO: MEMBER_VIDEO_BODY})
+    run_pass(stored, writer, retry)
+    assert FRAME not in stored_rows(conn)
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "retire", deletes=(write.PageDelete(VIDEO),)))
+    run_pass(stored, writer, retry)
+    assert stored_rows(conn)[FRAME] == (scope_sets.UNRESOLVED, None, VIDEO)
+
+
+def test_a_frame_committed_with_its_parent_is_not_derived_against_the_facts_of_the_bytes_the_commit_replaced(stored, writer):  # noqa: F811
+    """Defect: a frame derived before its parent in one commit, which reads from the old facts that the parent is
+    plain and keeps that row: the row already names the parent's new hash, so the parent's derivation does not queue it.
+    The store derives the pages of one commit in path order, so the frame comes first."""
+    restrict_external(stored, 'tags: ["secret"]')
+    conn = writer.connection
+    retry = scope_pass.Retry()
+    commit(writer, {VIDEO: VIDEO_BODY})
+    commit(writer, {FRAME: FRAME_BODY})
+    run_pass(stored, writer, retry)
+    assert set(answering(stored, writer, [VIDEO, FRAME])) == {VIDEO, FRAME}
+
+    # A part claim without its edge makes the parent no plain page, and the kernel still reads it as one.
+    claiming = page("title: Video\ntype: source\ntags: [secret]\npart_of: elsewhere\n")
+    commit(writer, {VIDEO: claiming, FRAME: FRAME_BODY + b"A second line.\n"})
+    assert answering(stored, writer, [FRAME]) == {}
+    run_pass(stored, writer, retry)
+
+    # The parent is no plain page now, so its frame is a named exception and holds no row.
+    assert FRAME not in stored_rows(conn)
+    assert not conn.execute("SELECT 1 FROM scope_set_queue").fetchone()
 
 
 def test_the_stored_rows_equal_one_derivation_from_the_files_after_migration_a_pass_and_an_owner_pass(stored, writer, tmp_path):  # noqa: F811

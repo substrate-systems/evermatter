@@ -59,6 +59,12 @@ A row SHALL answer a request only while its path and hash match the page at the 
 - **THEN** the parent's derivation adds the children's paths to the scope-set queue and queues no derivation intent
 - **AND** a filtering caller finds the children absent until the scope-set pass re-derives their rows
 
+#### Scenario: A parent derived again from unchanged bytes keeps its children answering
+
+- **WHEN** a registry, owner or parser pass derives a parent again and the parent's bytes did not change
+- **THEN** the parent's derivation adds none of its children to the scope-set queue
+- **AND** each child's row answers as it did before the pass
+
 ### Requirement: A row under a sensitivity policy also proves its generation
 
 Under a policy with a sensitivity selector, a row SHALL answer only while its sensitivity generation equals the page's published generation and the page lies outside the pending lineage set.
@@ -107,7 +113,13 @@ The stale route SHALL apply only to a simple page, one whose admission fact `sim
 
 - **WHEN** the scope-set pass visits a page that gets no row by design
 - **THEN** the pass records the page as visited under the watermark of that epoch
-- **AND** the pass does not visit it again until the epoch moves or the page changes
+- **AND** the pass does not visit it again until the epoch moves, the page changes, or the parent that a part or frame would inherit from becomes a simple page or is removed
+
+#### Scenario: A part or frame without a row gets one when its parent becomes simple
+
+- **WHEN** a part or frame holds no row because its parent is not a simple page, and a commit makes that parent a simple page
+- **THEN** the parent's derivation adds the child's path to the scope-set queue
+- **AND** the scope-set pass derives the row that the membership evaluation gives the child
 
 #### Scenario: A page in pending lineage is absent on every route
 
