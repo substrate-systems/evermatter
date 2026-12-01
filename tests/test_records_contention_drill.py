@@ -1,0 +1,266 @@
+"""The contended Records cell of the store load drill.
+
+OpenSpec serve-records-reads-from-the-last-commit, design Proof. One service holds a Records collection at each
+size while a synthetic maintenance job runs units back to back, some longer than the mutation timeout, saves
+arrive at the vault rate, and several clients read without pause, one of them restricted. Two arms alternate,
+with readers and without, so that readers' cost to a save shows as a paired difference. An idle cell reads the
+same bars with no job and no saves. The test reports measurements; it asserts none, so a bar that a stage has
+not reached yet reads as its "before". Dispatched through `.github/workflows/store-load-drill.yml`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import statistics
+import threading
+import time
+from collections import Counter
+from pathlib import Path
+
+import pytest
+from test_collection_store_importer import ndjson, write_source
+from test_collection_store_service import CID, MAPPING, OWNER, SOURCE, call, imported, runtime
+from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
+
+from exomem import access, call_spans
+from exomem.cli_ops import OpError
+from exomem.collection_store.connection import CollectionStoreError
+from exomem.governance.principal import RequestPrincipal, request_scope
+
+pytestmark = pytest.mark.skipif(not os.environ.get("EXOMEM_RECORDS_DRILL_REPORT"), reason="Explicit load drill")
+
+RESTRICTED = RequestPrincipal(audience_id="drill-restricted-caller", surface="mcp")
+NOT_MEASURED = {"status": "not_measured"}
+
+
+def setting(name, default):
+    return type(default)(os.environ.get(f"EXOMEM_RECORDS_DRILL_{name}", default))
+
+
+def load_rows(root, have, want):
+    """Import rows `have`..`want` of the generated collection, and wait for the import to finish."""
+    write_source(root, ndjson({"title": f"Drill row {i}", "count": i} for i in range(have, want)), SOURCE)
+    job = imported(root, mode="start", source_ref=SOURCE, format="ndjson", mapping=MAPPING)
+    while imported(root, mode="status", continuation=job["continuation"])["state"] == "running":
+        time.sleep(0.5)
+
+
+def percentile(values, share):
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int(share * len(ordered)))] if ordered else None
+
+
+def paired_interval(readers, without, *, resamples=2000, seed=0):
+    """The mean per-case difference between two arms' saves, paired by order, with a bootstrap 95% interval."""
+    pairs = [a - b for a, b in zip(readers, without, strict=False)]
+    if len(pairs) < 3:
+        return {"status": "too_few_pairs", "pairs": len(pairs)}
+    pick = random.Random(seed)
+    means = sorted(statistics.fmean(pick.choices(pairs, k=len(pairs))) for _ in range(resamples))
+    low, high = means[int(0.025 * resamples)], means[int(0.975 * resamples)]
+    return {"status": "measured", "pairs": len(pairs), "mean_ms": statistics.fmean(pairs),
+            "low_ms": low, "high_ms": high, "includes_zero": low <= 0 <= high}
+
+
+def traced(work):
+    """``work``'s result or error with the spans it recorded, so that a refused read still shows its route and exit."""
+    token = f"records-drill-{threading.get_ident()}"
+    handle = call_spans.MCP_CALL_TOKEN.set(token)
+    result = error = None
+    try:
+        result = work()
+    except Exception as raised:  # noqa: BLE001 - every outcome is a measurement
+        error = raised
+    finally:
+        spans = call_spans.pop_call_spans(token)
+        call_spans.MCP_CALL_TOKEN.reset(handle)
+    return result, error, spans
+
+
+def outcome(error):
+    if isinstance(error, (OpError, CollectionStoreError)):
+        return error.code
+    return type(error).__name__
+
+
+class Cell:
+    """One timed cell: the clients, the saver and the maintenance job, and what each recorded."""
+
+    def __init__(self, service, rows, *, contended, readers, seconds, clients, saves_per_second):
+        self.root, self.server = service.root, runtime._server(service.root)
+        self.manager = service.manager
+        self.rows, self.contended, self.readers = rows, contended, readers
+        self.seconds, self.clients, self.rate = seconds, clients, saves_per_second
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.reads, self.saves, self.units = [], [], []
+        self.policy_changed_at = None
+        self.refusal_examples = {}  # the first message of each refusal code, so a count can be read as a cause
+
+    def query(self, principal):
+        if principal is RESTRICTED:
+            # A restricted caller's safe projection offers neither `title` nor `count`.
+            return dict(action="query", collection=CID, columns=["record_id"], limit=100)
+        return dict(action="query", collection=CID, columns=["title"], limit=100,
+                    filters=[{"column": "count", "op": "gte", "value": max(0, self.rows - 90)}])
+
+    def read(self, principal):
+        started = time.monotonic()
+        reply, error, spans = traced(lambda: call_as(self.root, principal, self.query(principal)))
+        code, returned = ("ok", len(reply.get("rows", ()))) if error is None else (outcome(error), 0)
+        names = [span["name"].split("@", 1)[0] for span in spans]
+        beside = next((span for span in spans if span["name"].split("@", 1)[0] == "store.read_beside"), None)
+        with self.lock:
+            self.reads.append({
+                "client": "restricted" if principal is RESTRICTED else "owner",
+                "ms": (time.monotonic() - started) * 1000, "outcome": code, "rows": returned,
+                "route": "snapshot" if beside is not None and beside["fields"].get("served") else "queue",
+                "exits": sorted(name.removeprefix("store.read_exit.") for name in names
+                                if name.startswith("store.read_exit.")),
+                "after_policy_change": self.policy_changed_at is not None,
+            })
+            if error is not None:
+                self.refusal_examples.setdefault(code, str(error)[:240])
+
+    def client(self, principal):
+        while not self.stop.is_set():
+            self.read(principal)
+
+    def saver(self):
+        interval, next_at, number = 1 / self.rate, time.monotonic(), 0
+        while not self.stop.is_set():
+            number += 1
+            started = time.monotonic()
+            try:
+                call(self.root, "record_memory", action="append", collection=CID, why="drill save",
+                     item={"title": f"Drill save {id(self)}-{number}", "count": self.rows + number})
+                code = "ok"
+            except Exception as error:  # noqa: BLE001 - every outcome is a measurement
+                code = outcome(error)
+            with self.lock:
+                self.saves.append({"ms": (time.monotonic() - started) * 1000, "outcome": code})
+            next_at += interval
+            self.stop.wait(max(0.0, next_at - time.monotonic()))
+
+    def job(self):
+        """Units back to back: most short, every fifth one longer than the mutation timeout."""
+        longer = self.manager._mutation_timeout_seconds * 1.5
+        number = 0
+        while not self.stop.is_set():
+            number += 1
+            length = longer if number % 5 == 0 else 0.05
+            try:
+                self.server.call(lambda length=length: time.sleep(length), wake_maintenance=False)
+            except Exception as error:  # noqa: BLE001 - a unit the service refused is a measurement
+                with self.lock:
+                    self.units.append({"refused": outcome(error)})
+                continue
+            with self.lock:
+                self.units.append({"seconds": length})
+
+    def run(self):
+        # One of the clients is restricted; the others read as the owner.
+        principals = [OWNER] * (self.clients - 1) + [RESTRICTED] if self.readers else []
+        threads = [threading.Thread(target=self.client, args=(principal,)) for principal in principals]
+        if self.contended:
+            threads += [threading.Thread(target=self.saver), threading.Thread(target=self.job)]
+        for thread in threads:
+            thread.start()
+        try:
+            self.stop.wait(self.seconds / 2)
+            if self.contended:
+                # A policy change lands mid-cell: an Access exclusion that names nothing the reads touch.
+                access.access_config_path(self.root).write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
+                self.policy_changed_at = time.monotonic()
+            self.stop.wait(self.seconds / 2)
+        finally:
+            self.stop.set()
+            for thread in threads:
+                thread.join(timeout=self.seconds + 120)
+            access.access_config_path(self.root).unlink(missing_ok=True)
+
+    def summary(self):
+        filtered = [read["ms"] for read in self.reads if read["outcome"] == "ok"]
+        exits = Counter(exit for read in self.reads if read["route"] == "queue" for exit in read["exits"] or ["none"])
+        return {
+            "rows": self.rows, "cell": "contended" if self.contended else "idle",
+            "arm": "readers" if self.readers else "no readers", "seconds": self.seconds,
+            "reads": len(self.reads), "reads_by_outcome": dict(Counter(read["outcome"] for read in self.reads)),
+            # A refusal by the store thread's queue wait, the bar that must read zero.
+            "reads_refused_collection_store_busy": sum(read["outcome"] == "COLLECTION_STORE_BUSY" for read in self.reads),
+            "reads_by_route": dict(Counter(read["route"] for read in self.reads)),
+            "queued_reads_by_exit_reason": dict(exits),
+            "queued_reads_by_exit_reason_after_policy_change": dict(Counter(
+                exit for read in self.reads if read["route"] == "queue" and read["after_policy_change"]
+                for exit in read["exits"] or ["none"])),
+            "query_release_changed": sum(read["outcome"] == "QUERY_RELEASE_CHANGED" for read in self.reads),
+            "query_busy": sum(read["outcome"] == "QUERY_BUSY" for read in self.reads),
+            "refusal_examples": self.refusal_examples,
+            "filtered_page_ms": {"p50": percentile(filtered, 0.5), "p95": percentile(filtered, 0.95),
+                                 "max": max(filtered, default=None), "samples": len(filtered)},
+            "saves": len(self.saves), "saves_by_outcome": dict(Counter(save["outcome"] for save in self.saves)),
+            "save_ms": {"p50": percentile([s["ms"] for s in self.saves], 0.5),
+                        "p95": percentile([s["ms"] for s in self.saves], 0.95)},
+            "units": len(self.units), "units_refused": sum("refused" in unit for unit in self.units),
+            # These need the reader gate and the WAL bound that sections 3 of the change builds.
+            "reader_gate_wait_ms_p95": {**NOT_MEASURED, "reason": "the reader gate lands with section 3"},
+            "wal_frames_held_by_snapshots": {**NOT_MEASURED, "reason": "the WAL bound lands with section 3"},
+            "sourced_append_refusals": {**NOT_MEASURED, "reason": "the cell saves no sourced append"},
+        }
+
+
+def call_as(root, principal, arguments):
+    from exomem import commands, writer_lease
+
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == "record_memory")
+    with request_scope(principal):
+        return writer_lease.invoke_command(command, root, **arguments)
+
+
+def serialised_coordinator(monkeypatch):
+    """Let several reader threads reach the fixture's coordinator, whose test transport takes one request at a time.
+
+    Without it a concurrent status call fails inside the transport, and the drill would count that as a refusal.
+    """
+    import urllib.request
+
+    transport, lock = urllib.request.urlopen, threading.Lock()
+
+    def urlopen(request, timeout):
+        with lock:
+            return transport(request, timeout)
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+
+
+def test_records_contention_drill(service, monkeypatch):  # noqa: F811
+    serialised_coordinator(monkeypatch)
+    report_path = Path(os.environ["EXOMEM_RECORDS_DRILL_REPORT"])
+    sizes = [int(size) for size in os.environ.get("EXOMEM_RECORDS_DRILL_ROWS", "5000,100000").split(",")]
+    options = dict(seconds=setting("SECONDS", 60.0), clients=setting("CLIENTS", 8),
+                   saves_per_second=setting("SAVES_PER_SECOND", 2.4))
+    repeats = setting("REPEATS", 3)
+    report = {"sizes": sizes, "options": options, "repeats": repeats, "cells": [], "paired_save_latency": {}}
+    have = 1  # the fixture's first row
+    for rows in sizes:
+        loading = time.monotonic()
+        load_rows(service.root, have, rows)
+        have = rows
+        report["cells"].append({"rows": rows, "cell": "load", "seconds": time.monotonic() - loading})
+        saves = {"readers": [], "no readers": []}
+        for _ in range(repeats):
+            for readers in (True, False):  # interleaved, so a load swing reaches both arms alike
+                cell = Cell(service, rows, contended=True, readers=readers, **options)
+                cell.run()
+                report["cells"].append(cell.summary())
+                saves["readers" if readers else "no readers"] += [save["ms"] for save in cell.saves]
+                have += len(cell.saves)
+        report["paired_save_latency"][str(rows)] = paired_interval(saves["readers"], saves["no readers"])
+        for _ in range(repeats):
+            idle = Cell(service, rows, contended=False, readers=True, **options)
+            idle.run()
+            report["cells"].append(idle.summary())
+        report_path.write_text(json.dumps(report, indent=2, default=str))
+    assert report["cells"], "the drill measured nothing"

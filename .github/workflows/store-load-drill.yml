@@ -7,6 +7,11 @@
 # and no release. It fails when a budgeted cell is over its bar, when a cell that a bar declares was not
 # judged, or when the run is below the load target, and it uploads the full report. The log and the report's
 # `budgets.target_reached` say whether the run reached the target.
+#
+# The second job is the Records contention drill: a Records collection at 5,000 and 100,000 rows read by eight
+# clients, one of them restricted, while a synthetic maintenance job holds the store thread and saves arrive at
+# the vault rate. It reports each measurement and asserts none, so a dispatch on main records the "before" of
+# every bar of openspec/changes/serve-records-reads-from-the-last-commit and a later dispatch the "after".
 name: Store load drill
 
 on:
@@ -74,4 +79,41 @@ jobs:
           path: ${{ runner.temp }}/store-load-drill.json
           if-no-files-found: warn
           # The report is read in the days after a dispatch; the 90-day default keeps it for nothing.
+          retention-days: 7
+
+  records-contention-drill:
+    name: Records contention drill
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          prune-cache: true
+      - name: Run the contended and idle Records cells
+        timeout-minutes: 230
+        env:
+          KB_MCP_DISABLE_EMBEDDINGS: "1"
+          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
+          EXOMEM_DISABLE_CLIP: "1"
+          EXOMEM_DISABLE_EMBEDDINGS: "1"
+          PYTHONDONTWRITEBYTECODE: "1"
+          EXOMEM_RECORDS_DRILL_ROWS: "5000,100000"
+          EXOMEM_RECORDS_DRILL_SECONDS: "60"
+          EXOMEM_RECORDS_DRILL_REPEATS: ${{ inputs.repeats }}
+          EXOMEM_RECORDS_DRILL_REPORT: ${{ runner.temp }}/records-contention-drill.json
+        run: >-
+          uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
+          -p no:randomly -q -rP --timeout 13800
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: records-contention-drill
+          path: ${{ runner.temp }}/records-contention-drill.json
+          if-no-files-found: warn
           retention-days: 7
