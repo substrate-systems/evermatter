@@ -77,6 +77,7 @@ _CONTROL_FIELDS_V1 = frozenset(
     }
 )
 _CONTROL_FIELDS_V2 = _CONTROL_FIELDS_V1 | frozenset({"vocabulary_authority_floor"})
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _CONTROL_MAC_DOMAIN_V1 = b"exomem.authorization-session.control/v1"
 _CONTROL_MAC_DOMAIN_V2 = b"exomem.authorization-session.control/v2"
 _ATTACHMENT_DOMAIN = b"exomem.authorization-session.attachment/v1"
@@ -644,6 +645,7 @@ def control_attestation_digest(record: AuthorizationControlRecord) -> str:
     )
     if record.version == 2:
         fields += (str(record.vocabulary_authority_floor).encode("ascii"),)
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return hashlib.sha256(
         _framed(
             b"exomem.authorization-session.control-attestation-basis/v2"

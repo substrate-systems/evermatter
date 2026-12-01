@@ -49,6 +49,7 @@ _RICH_METADATA_RE = re.compile(
     r"^\s*[-*+]\s+(?P<key>[A-Za-z0-9 _-]+)\s*:", re.IGNORECASE
 )
 _TASK_LABELS = frozenset({"", " ", "x", "X", "-"})
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _IDENTITY_SCHEMA = "exomem.semantic-unit.identity.v1"
 # This version describes retained parser facts, independently of selected vocabulary.
 STRUCTURAL_FORMAT = 1
@@ -1541,7 +1542,7 @@ def _attach_registry_identities(
 def _effective_parent_ref(parent_ref: str | None, path: str) -> str | None:
     if parent_ref is None:
         legacy_ref = context_refs.vault_ref(path)
-        return legacy_ref if legacy_ref != "exomem://vault/" else None
+        return legacy_ref if context_refs.parse_ref(legacy_ref, context_refs.VAULT) else None
     parsed = memory_refs.parse_memory_ref(str(parent_ref))
     if parsed is None:
         raise ValueError("parent_ref must be a canonical exomem://memory/<uuid> reference")

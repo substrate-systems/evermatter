@@ -53,6 +53,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from . import context_refs
 from .kbdir import managed_relative, managed_root
 
 log = logging.getLogger(__name__)
@@ -158,8 +159,6 @@ _PROCESS_KEY = f"process:{uuid.uuid4().hex}"
 #: stable under `stateless_http=True`, and `None` is not a scope at all.
 _STABLE_SCOPE_PREFIXES = ("principal:", "bearer:")
 
-#: Every reference this substrate puts on the wire is an `exomem://` URI.
-_REF_SCHEME = "exomem://"
 _MAX_REF_CHARS = 256
 
 
@@ -839,9 +838,8 @@ def reset_state() -> None:
 
 def _valid_ref(value: object) -> bool:
     return (
-        isinstance(value, str)
-        and value.startswith(_REF_SCHEME)
-        and len(value) <= _MAX_REF_CHARS
+        context_refs.parse_ref(value) is not None
+        and len(str(value)) <= _MAX_REF_CHARS
     )
 
 

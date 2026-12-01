@@ -111,18 +111,21 @@ def _string(value: Any, field: str, maximum: int = 2048) -> str:
 
 
 def episode_id(key: str) -> str:
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return _hash("exomem-episode-v1", _string(key, "episode_key", 512))
 
 
 def candidate_id(episode: str, key: str) -> str:
     if not _HEX.fullmatch(str(episode)):
         raise _fail("EPISODE_CANDIDATE_ID_INVALID", "episode identity is invalid")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return _hash("exomem-episode-candidate-v1", episode, _string(key, "candidate_key", 160))
 
 
 def leaf_id(candidate: str, key: str) -> str:
     if not _HEX.fullmatch(str(candidate)):
         raise _fail("EPISODE_LEAF_ID_INVALID", "candidate identity is invalid")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return _hash("exomem-episode-leaf-v1", candidate, _string(key, "leaf_key", 160))
 
 
@@ -274,6 +277,7 @@ def declare_candidate(state: Mapping[str, Any], key: str) -> dict[str, Any]:
 
 
 def _effect(kind: str, args: Mapping[str, Any]) -> str:
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return _hash("exomem-episode-effect-v1", kind, dict(args))
 
 
@@ -531,6 +535,7 @@ def _preimage(manifest: Sequence[Any]) -> str:
     """The vault state a sealed plan was prepared against, registries aside."""
     if not all(isinstance(item, Mapping) for item in manifest):
         raise _fail("EPISODE_BINDING_INVALID", "sealed plan evidence is incomplete")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return _hash(
         "exomem-episode-preimage-v1",
         [
@@ -654,6 +659,7 @@ def _start_bound_attempt(result: dict, candidate: str, leaf: str) -> dict[str, A
 
 
 def invocation_id(episode: str, leaf: Mapping[str, Any], attempt: int) -> str:
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return _hash("exomem-episode-invocation-v1", episode, leaf["leaf_id"], leaf["effect_digest"], leaf["binding"]["operation_id"], attempt)
 
 
@@ -745,6 +751,7 @@ def attest_precommit(state: Mapping[str, Any], input_revision: int) -> dict[str,
             leaf["binding"] is None for leaf in candidate["leaves"]
         ):
             raise _fail("EPISODE_BINDING_REQUIRED", "routed leaves need curation bindings")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     attestation = {
         "input_revision": input_revision,
         "snapshot": _hash("exomem-episode-precommit-v1", input_revision, result["candidates"]),

@@ -23,6 +23,7 @@ CLOUD_MODE_ENV = "EXOMEM_CLOUD_CELL"
 CLOUD_READ_ONLY_ENV = "EXOMEM_CLOUD_READ_ONLY"
 RESOURCE_POLICY_ENV = "EXOMEM_CLOUD_RESOURCE_POLICY"
 CLOUD_HEALTH_PORT_ENV = "EXOMEM_CLOUD_HEALTH_PORT"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 CLOUD_CELL_ISSUER = "exomem-cloud-cell"
 #: The canonical shape of a cell ID: sixteen base32 characters. Shape only;
 #: the control plane decides which cells exist.

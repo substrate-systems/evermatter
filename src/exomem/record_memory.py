@@ -13,6 +13,7 @@ from . import (
     automatic_collection,
     collection_refs,
     kbdir,
+    memory_refs,
     operation_entries,
     query_data,
     record_governance,
@@ -1228,5 +1229,5 @@ def _is_direct_legacy_tracker_selector(collection: str) -> bool:
     return (
         raw.lower().endswith(".md")
         and Path(raw.replace("\\", "/")).name != "_collection.md"
-        and not raw.lower().startswith("exomem://")
+        and not memory_refs.names_reference(raw)
     )

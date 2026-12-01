@@ -266,6 +266,7 @@ def _canonical_basis(manifest, jobs, store_id):
     declarations = {_json([fmt, declared]) for declared, fmt in jobs}
     mappings, inferred = _mapping_authority(jobs, manifest)
     declaration = {name: _spec(spec) for name, spec in manifest.schema.fields.items()}
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     digest = hashlib.sha256(b"exomem.collection-fields.v1\0" + _json([store_id, manifest.collection_id,
                                                                   declaration, sorted(mappings.items()), sorted(declarations),
                                                                   sorted((path, sorted(facts)) for path, facts in inferred.items())]).encode()).hexdigest()

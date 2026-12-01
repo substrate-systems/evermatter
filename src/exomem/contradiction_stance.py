@@ -35,8 +35,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import context_refs, relation_registry
 from . import epistemic_graph as epistemic_graph_module
-from . import relation_registry
 from . import review_state as review_state_module
 from .vault import content_hash
 
@@ -65,9 +65,9 @@ def pair_key(a: str, b: str) -> tuple[str, str]:
 
 def pair_item_id(ref_left: str, ref_right: str) -> str:
     """Stable review id for a pair. Refs MUST arrive in `pair_key` (path) order."""
-    return review_state_module.item_id(
-        f"{_PAIR_NAMESPACE}:{ref_left}|{ref_right}"
-    )
+    # Each reference keeps its stored spelling, so a stance holds when the emitted scheme changes.
+    left, right = context_refs.stored(ref_left), context_refs.stored(ref_right)
+    return review_state_module.item_id(f"{_PAIR_NAMESPACE}:{left}|{right}")
 
 
 def pair_signal_version(signal_left: str, signal_right: str) -> str:

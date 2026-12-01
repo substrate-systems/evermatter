@@ -59,6 +59,7 @@ _ATTESTATION_FIELDS = frozenset(
         "mac",
     }
 )
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _ATTESTATION_MAC_DOMAIN = b"exomem.authorization-session.replica-readiness/v1"
 _RECORD_MAC_DOMAIN = b"exomem.authorization-session.serving-membership/v1"
 

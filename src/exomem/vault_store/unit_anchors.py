@@ -125,7 +125,7 @@ def note_written_pages(root: Path, pages: Iterable[tuple[str, PlannedWrite]]) ->
         for rel, planned in pages:
             text = planned.content
             if (not ownership.is_markdown(rel) or not isinstance(text, str)
-                    or "#unit-" not in text or "exomem://" not in text
+                    or "#unit-" not in text or "://" not in text
                     or rel.startswith(compiled_history.history_root() + "/")):
                 continue
             regions = markdown_regions.scan_markdown(text)
@@ -136,7 +136,7 @@ def note_written_pages(root: Path, pages: Iterable[tuple[str, PlannedWrite]]) ->
                 # Sentence punctuation can follow a bare reference. A fingerprint
                 # ends in hex and contains none of these delimiters.
                 ref = token.rstrip(".,;:?!")
-                if (ref.startswith(context_refs.SCHEME + "://") and semantic_units.fingerprint_bound_parent(ref)
+                if (context_refs.parse_ref(ref) is not None and semantic_units.fingerprint_bound_parent(ref)
                     and markdown_regions.outside(text, match.start(), regions.code_spans)
                     and markdown_regions.outside(text, match.start(), regions.comment_spans)):
                     found.add(ref)
@@ -165,7 +165,8 @@ def persist(inbox: AnchorInbox, writer) -> bool:
         )
         principal_json = json.dumps(bound, sort_keys=True, separators=(",", ":"))
         principal_key = hashlib.sha256(principal_json.encode()).hexdigest()
-        rows.append((request.unit_ref, principal_key, principal_json,
+        # The request table is keyed by the stored spelling of the unit reference.
+        rows.append((context_refs.stored(request.unit_ref), principal_key, principal_json,
                      request.requested_at, request.requested_at, request.expires_at))
     with writer.handle.transaction(collection_free=True) as tx:
         tx.executemany("""
@@ -188,6 +189,11 @@ class AnchorLanding:
     previous: relationships.UnitIdentity | None = None
     legacy_ref: str | None = None
 
+    def __post_init__(self) -> None:
+        # Both references become alias keys, which hold the stored spelling.
+        object.__setattr__(self, "old_ref", context_refs.stored(self.old_ref))
+        object.__setattr__(self, "legacy_ref", context_refs.stored(self.legacy_ref))
+
     @classmethod
     def proposed(
         cls, reference: str, path: str, anchor: str, parent: str | None, *, require_projected: bool,
@@ -206,6 +212,9 @@ class AliasRebinding:
     reference: str
     before: str | None
     after: str | None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "reference", context_refs.stored(self.reference))
 
 
 def rebind(tx: Connection, bindings: tuple[AliasRebinding, ...]) -> None:
@@ -436,7 +445,11 @@ def _prepare(
     state = semantic_index.selected_parent_index_state(root, rel, source=text)
     # A queued request may use only a reference issued from these exact bytes.
     # The legacy resolver can still read a fingerprint, which may have renumbered.
-    unanchored = {unit.unit_ref: unit for unit in state.document.units if unit.unit_ref and unit.anchor is None}
+    # Pending requests are keyed by the stored spelling of each unit reference.
+    unanchored = {
+        context_refs.stored(unit.unit_ref): unit for unit in state.document.units
+        if unit.unit_ref and unit.anchor is None
+    }
     if request.unit_ref not in unanchored:
         return None
     # An anchor changes the page image. Land other retained refs that the same
@@ -506,17 +519,21 @@ def land(tx: Connection, landings: tuple[AnchorLanding, ...]) -> None:
 
 
 def lookup_many(tx: Connection, references: Iterable[str]) -> dict[str, relationships.UnitIdentity]:
-    """Resolve this batch's alias keys through the two identity indexes."""
-    keys = tuple(dict.fromkeys(references))
+    """Resolve this batch's alias keys through the two identity indexes.
+
+    The result is keyed by the caller's references, whichever scheme they use.
+    """
+    keys = {reference: context_refs.stored(reference) for reference in references}
     if not keys:
         return {}
     try:
-        return {row[0]: relationships.UnitIdentity(*row[1:]) for row in tx.execute("""
+        found = {row[0]: relationships.UnitIdentity(*row[1:]) for row in tx.execute("""
             SELECT alias.old_ref, unit.id, unit.parent_path, unit.anchor, unit.parent_ref
             FROM json_each(?) AS wanted
             CROSS JOIN store_unit_aliases AS alias ON alias.old_ref = wanted.value
             CROSS JOIN store_unit_ids AS unit ON unit.id = alias.unit_id
-        """, (json.dumps(keys),))}
+        """, (json.dumps(tuple(dict.fromkeys(keys.values()))),))}
+        return {reference: found[key] for reference, key in keys.items() if key in found}
     except OperationalError:
         if tx.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_unit_aliases'").fetchone():
             raise
@@ -529,8 +546,8 @@ def shadowed_refs(tx: Connection, pages: Mapping[str, set[str]]) -> dict[str, fr
     return {
         path: frozenset(
             ref for ref in refs if (identity := aliases.get(ref)) is not None
-            and (identity.parent_path != path
-                 or ref != semantic_units._anchored_unit_ref(identity_parent(identity), identity.anchor))
+            and (identity.parent_path != path or context_refs.stored(ref) != context_refs.stored(
+                semantic_units._anchored_unit_ref(identity_parent(identity), identity.anchor)))
         )
         for path, refs in pages.items()
     }
@@ -610,10 +627,10 @@ def resolve(
 ) -> semantic_units.SemanticUnitResolution:
     """Resolve an alias only against its current anchored unit and never against its old text."""
     parent = identity_parent(identity)
-    if parent != document.parent_ref:
+    if document.parent_ref is None or context_refs.stored(parent) != context_refs.stored(document.parent_ref):
         return semantic_units.SemanticUnitResolution(status="stale", unit_ref=reference)
     result = document.resolve_unit(
-        semantic_units._anchored_unit_ref(parent, identity.anchor),
+        semantic_units._anchored_unit_ref(document.parent_ref, identity.anchor),
         expected_fingerprint=expected_fingerprint,
     )
     return replace(result, unit_ref=reference, status="stale" if result.status == "missing" else result.status)

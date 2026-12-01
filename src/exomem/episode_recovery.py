@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    context_refs,
     curation,
     episode_capture,
     episode_materials,
@@ -94,11 +95,14 @@ class EpisodeInputOwner:
                 current, guard = store.read_guarded(identity)
                 for revision in current["state"]["input_revisions"]:
                     evidence = revision["evidence"]
-                    if evidence.get("reference") != resolved.canonical:
+                    # The recorded reference keeps the scheme it was written in.
+                    recorded = context_refs.stored(evidence.get("reference"))
+                    if recorded != context_refs.stored(resolved.canonical):
                         continue
                     if self._matches_bound_evidence(resolved, evidence, identity, whole_parent=True):
                         resolved.guard.recheck(self.vault_root)
                         guard.recheck(self.vault_root)
+                        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
                         return EpisodeRootProof(
                             model._hash("exomem-episode-origin-v1", store.owner_audience_id, identity),
                             guard,
@@ -135,12 +139,15 @@ class EpisodeInputOwner:
             version = provenance.evidence_version(page.content) if material else page.content_hash
         except ValueError as error:
             raise _error("EPISODE_INPUT_UNAVAILABLE", "input is unavailable") from error
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
+        # For the same reason the digest hashes each reference in its stored spelling.
+        page_ref, bound_unit = context_refs.stored(canonical), context_refs.stored(unit_ref)
         evidence = {
             "reference": unit_ref or canonical,
             "digest": (
-                model._hash("exomem-episode-input-page-v1", canonical, version)
-                if unit_ref is None else model._hash(
-                    "exomem-episode-input-unit-v1", canonical, version, unit_ref, unit_fingerprint
+                model._hash("exomem-episode-input-page-v1", page_ref, version)
+                if bound_unit is None else model._hash(
+                    "exomem-episode-input-unit-v1", page_ref, version, bound_unit, unit_fingerprint
                 )
             ),
         }
@@ -269,7 +276,9 @@ class EpisodeInputOwner:
         """
         for later in reversed(revisions):
             candidate = later["evidence"]
-            if candidate.get("reference") in (None, evidence["reference"]):
+            if context_refs.stored(candidate.get("reference")) in (
+                None, context_refs.stored(evidence["reference"])
+            ):
                 continue
             try:
                 head = self._resolve_bound_reference(candidate, identity)
@@ -365,7 +374,10 @@ class EpisodeInputOwner:
         except retained_inputs.RetainedInputError as error:
             raise _retained_error(error) from error
         page = snapshot.page
-        digest = model._hash("exomem-episode-input-page-v1", canonical, page.content_hash)
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
+        digest = model._hash(
+            "exomem-episode-input-page-v1", context_refs.stored(canonical), page.content_hash
+        )
         version_scheme = (
             model.MATERIAL_EVIDENCE_SCHEME
             if note_types.Basis(self.vault_root).selects(

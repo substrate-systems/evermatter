@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import get_type_hints
 
-from . import fold_leaf, semantic_index, semantic_units
+from . import context_refs, fold_leaf, semantic_index, semantic_units
 from .governance.principal import effective_principal
 from .vault_store import mode, read, rederive, relationships, unit_anchors
 
@@ -41,6 +41,7 @@ def _edge_key(edge: relationships.Relationship) -> tuple[str, str, str, str]:
 def _endpoints(
     snapshot: read.StoreSnapshot, path: str, parent: str | None, anchors: set[str], projection: Projection,
 ) -> dict[str, relationships.UnitIdentity]:
+    parent = context_refs.stored(parent)  # Projected identities are keyed by stored locators.
     locators = {(path, anchor, reference) for anchor in anchors for reference in (parent, None)}
     actual = relationships.identities_at(snapshot.connection, locators)
     located = actual | {location: unit for location, unit in projection.identities.items() if location in locators}
@@ -96,7 +97,7 @@ def prepare(
             if current_unit is None:
                 current_unit = relationships.UnitIdentity(uuid.uuid4().hex, kept_path, name, kept.parent_ref)
                 identities.append(current_unit)
-            aliases[copies[name].unit_ref] = current_unit.id
+            aliases[context_refs.stored(copies[name].unit_ref)] = current_unit.id
             if name in old:
                 stable[old[name].id] = current_unit.id
         old_aliases = dict(tx.execute(

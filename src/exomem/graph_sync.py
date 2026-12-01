@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from .vault import PlannedWrite
 
 
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _DOMAIN = b"exomem-graph-sync-checkpoint:v1\0"
 _FLOOR_DOMAIN = b"exomem-graph-sync-generation-floor:v1\0"
 _VERSION = 1
@@ -94,6 +95,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
         *(f"lpt{index}" for index in "¹²³"),
     }
 )
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _RECEIPT_KEY_DOMAIN = b"exomem-graph-commit-receipt-key:v1\0"
 _RECEIPT_TERMINAL_DOMAIN = b"exomem-graph-commit-receipt-terminal:v1\0"
 _RECEIPT_AUTH_DOMAIN = b"exomem-graph-commit-receipt-auth:v2\0"

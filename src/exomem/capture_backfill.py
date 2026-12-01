@@ -33,6 +33,7 @@ from . import (
     maintenance_jobs,
     media_bindings,
     media_types,
+    memory_refs,
     originals,
     preserve,
     reserved_paths,
@@ -313,7 +314,7 @@ def _prepare_recovery(
     if camera_dated:
         if fingerprint is not None:
             recovery.pool.add(
-                capture_match.Original(fingerprint, facts.time, facts.date, str(fields.get("exomem_id") or rel), location)
+                capture_match.Original(fingerprint, facts.time, facts.date, memory_refs.read_identity(fields).id or rel, location)
             )
         return None
     return fingerprint or capture_match.NO_STRUCTURE

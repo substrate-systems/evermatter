@@ -23,6 +23,7 @@ from .authorization_session_lifecycle import (
 )
 
 _TOKEN_VERSION: Final = "wh1"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _TOKEN_DOMAIN: Final = b"exomem.withhold-token.v4\0"
 _GRANT_ID_DOMAIN: Final = b"exomem.session-grant.v4\0"
 _MAX_SQLITE_INTEGER: Final = (1 << 63) - 1
@@ -806,6 +807,7 @@ def active_session_grants(
             raise _unavailable() from None
     if not active:
         return (), "no-session-grants"
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     identity = hashlib.sha256(
         b"exomem.active-session-grants.v4\0"
         + _canonical_json(

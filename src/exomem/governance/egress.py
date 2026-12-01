@@ -214,7 +214,7 @@ def _published_paths(entries: Any, field_name: str) -> set[str] | None:
         if not isinstance(path, str) or not path:
             return None
         # A canonical item reference needs its producer's row identity, not a file path.
-        if path.startswith("exomem://"):
+        if context_refs.parse_ref(path) is not None:
             return None
         paths.add(path)
     return paths
@@ -1088,7 +1088,6 @@ def _serialize(payload: Any, *, compact: bool) -> dict[str, Any]:
 # problem and explicitly out of scope here.
 
 _WIKILINK_ANYWHERE = re.compile(r"\[\[([^\[\]]+)\]\]")
-_EXOMEM_PATH_PREFIXES = ("exomem://vault/", "exomem://source/")
 MAX_DIRECT_TEXT_REFERENCES = 64
 
 
@@ -1178,15 +1177,9 @@ def _unwrap_reference(raw: str, *, is_wikilink_target: bool = False) -> tuple[st
         text = text.split("|", 1)[0]
         text = text.split("#", 1)[0]
     else:
-        lowered = text.lower()
-        matched_prefix = next(
-            (prefix for prefix in _EXOMEM_PATH_PREFIXES if lowered.startswith(prefix)),
-            None,
-        )
-        if matched_prefix is not None:
-            remainder = text[len(matched_prefix) :]
-            remainder = remainder.split("#", 1)[0]
-            text = unquote(remainder)
+        encoded = context_refs.encoded_path(text)
+        if encoded is not None:
+            text = unquote(encoded.split("#", 1)[0])
             explicit = True
         # A plain path or an unrecognised scheme: kept exactly as given,
         # never percent-decoded and never split on '#'/'|' -- see the
@@ -1324,8 +1317,7 @@ def _is_plain_reference(raw: str, *, is_wikilink_target: bool) -> bool:
     text = raw.strip()
     if text.startswith("[[") and text.endswith("]]"):
         return False
-    lowered = text.lower()
-    return not any(lowered.startswith(prefix) for prefix in _EXOMEM_PATH_PREFIXES)
+    return context_refs.encoded_path(text) is None
 
 
 def _plain_reference_readings(text: str) -> tuple[str, ...]:
@@ -2845,7 +2837,7 @@ def resolve_visible_identifier(
     vault_root = Path(vault_root)
     raw = str(value or "").strip()
     memory_id = memory_refs.parse_memory_ref(raw)
-    if not raw.lower().startswith(memory_refs.REF_PREFIX):
+    if not memory_refs.has_ref_prefix(raw):
         return memory_refs.resolve_identifier(vault_root, raw)
     if memory_id is None:
         raise memory_refs.ReferenceError(
@@ -5160,8 +5152,7 @@ def _is_page_shaped(text: str) -> bool:
         return True
     if stripped.startswith("[[") and stripped.endswith("]]"):
         return True
-    lowered = stripped.lower()
-    if any(lowered.startswith(prefix) for prefix in _EXOMEM_PATH_PREFIXES):
+    if context_refs.encoded_path(stripped) is not None:
         return True
     return any(_is_markdown_path(reading) for reading in _plain_reference_readings(stripped))
 
@@ -5204,14 +5195,9 @@ def _interpretations_for(candidate: str) -> frozenset[str]:
             return frozenset({unwrapped})
         return frozenset()
 
-    lowered = text.lower()
-    matched_prefix = next(
-        (prefix for prefix in _EXOMEM_PATH_PREFIXES if lowered.startswith(prefix)), None
-    )
-    if matched_prefix is not None:
-        remainder = text[len(matched_prefix) :]
-        remainder = remainder.split("#", 1)[0]
-        unwrapped = unquote(remainder)
+    encoded = context_refs.encoded_path(text)
+    if encoded is not None:
+        unwrapped = unquote(encoded.split("#", 1)[0])
         unwrapped = unwrapped.replace("\\", "/").strip().strip("/")
         if unwrapped and _is_safe_relative_path(unwrapped):
             return frozenset({unwrapped})
@@ -7265,10 +7251,10 @@ def _release_pending_write_refs(command, vault_root, result, arguments):
     refs = arguments.get("pending_write_refs")
     direct = False
     if command == "read_memory":
-        from ..write_intake import REF_PREFIX
+        from ..write_intake import NAMESPACE
 
         path = arguments.get("path")
-        if isinstance(path, str) and path.startswith(REF_PREFIX):
+        if context_refs.parse_ref(path, NAMESPACE) is not None:
             refs, direct = [path], True
     if refs is None:
         return result
@@ -8768,7 +8754,7 @@ class _ArtifactReferenceGate:
         if lifecycle.is_tombstoned_in(self.tombstones, token):
             return (token,)
         lowered = token.casefold()
-        if lowered.startswith(memory_refs.REF_PREFIX):
+        if memory_refs.has_ref_prefix(lowered):
             memory_id = memory_refs.parse_memory_ref(token)
             if memory_id is None:
                 return ()
@@ -8785,11 +8771,8 @@ class _ArtifactReferenceGate:
             if len(paths) != 1:
                 return ()
             token = paths[0]
-        else:
-            for prefix in _EXOMEM_PATH_PREFIXES:
-                if lowered.startswith(prefix):
-                    token = unquote(token[len(prefix) :])
-                    break
+        elif (encoded := context_refs.encoded_path(token)) is not None:
+            token = unquote(encoded)
         token = unquote(token).replace("\\", "/").strip().strip("/")
         if not token:
             return ()
@@ -10001,9 +9984,8 @@ _IDENTIFIER_KEY_SUFFIXES = ("_path", "_key", "_anchor", "_source", "_target", "_
 #: text is the proposal, and rewriting it would propose something else.
 _ENTRY_TEXT_FIELDS = ("bullet",)
 
-#: Prefixes that wrap a vault path in an identifier: a graph node key and the
-#: vault/source URIs.
-_IDENTIFIER_PATH_PREFIXES = ("file:", *_EXOMEM_PATH_PREFIXES)
+#: The prefix that wraps a vault path in a graph node key.
+_FILE_NODE_PREFIX = "file:"
 
 
 def _is_identifier_key(key: Any) -> bool:
@@ -10016,11 +9998,10 @@ def _is_identifier_key(key: Any) -> bool:
 def _strip_identifier_prefix(value: str) -> str:
     """The path inside a `file:` node key or an `exomem://vault/` URI."""
     stripped = value.strip()
-    lowered = stripped.casefold()
-    for prefix in _IDENTIFIER_PATH_PREFIXES:
-        if lowered.startswith(prefix):
-            return unquote(stripped[len(prefix) :])
-    return value
+    if stripped.casefold().startswith(_FILE_NODE_PREFIX):
+        return unquote(stripped[len(_FILE_NODE_PREFIX) :])
+    encoded = context_refs.encoded_path(stripped)
+    return value if encoded is None else unquote(encoded)
 
 
 def _decode_pathish(value: str) -> str | None:
@@ -10621,7 +10602,7 @@ def filter_withheld_entries(
             except (OSError, reserved_paths.ReservedPathLeafError):
                 verdicts[rel_path] = False
             return (rel_path,)
-        if rel_path.startswith(("http://", "https://", "exomem://")):
+        if rel_path.startswith(("http://", "https://")) or context_refs.parse_ref(rel_path) is not None:
             return ()
         # RAW spelling first. `_decode_pathish` is otherwise unconditional,
         # which meant a file literally named `a%20b.md` could never resolve to

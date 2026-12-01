@@ -27,6 +27,7 @@ from . import (
     brief_watermarks,
     call_spans,
     context_catalogue,
+    context_refs,
     context_views,
     currency_boundary,
     epistemic_graph,
@@ -870,12 +871,15 @@ def _changed_since(
         return {"state": UNAVAILABLE}, None
     if mark is None:
         return {"state": "first_read"}, advance
-    new = [ref for ref in members if ref not in mark.members]
+    new = [ref for ref in members if mark.member(ref) is None]
     changed = [
         ref for ref in members
-        if ref in mark.members and mark.members[ref] != brief_watermarks.member_digest(members[ref])
+        if (kept := mark.member(ref)) is not None
+        and kept != brief_watermarks.member_digest(members[ref])
     ]
-    removed = graph.departed([ref for ref in mark.members if ref not in members])
+    # The watermark keeps each member in its stored spelling.
+    current = {context_refs.stored(ref) for ref in members}
+    removed = graph.departed([ref for ref in mark.members if ref not in current])
     # A row cut at its unit bound cannot say which units were new, and says so instead of listing the rest as new.
     new_units = (
         [ref for ref in compiled.units if brief_watermarks.unit_digest(ref) not in mark.units] if mark.units_exact else []

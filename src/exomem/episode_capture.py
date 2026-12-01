@@ -53,6 +53,7 @@ MAX_ABOUT = 3
 MAX_BODY_BYTES = 4096
 _SUBJECT_SLUG_CHARS = 40
 _FALLBACK_SLUG = "episode"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _DIGEST_LABEL = "exomem-episode-recap-v1"
 _HOOK_KEY_LABEL = "exomem-episode-key-v1"
 _ORDER_FORMAT = "%Y%m%dt%H%M%S%f"
@@ -282,13 +283,14 @@ def _lines(value: Any, name: str, *, count: int, maximum: int) -> tuple[str, ...
 
 def _about(value: Any) -> tuple[str, ...]:
     refs = _lines(value, "about", count=MAX_ABOUT * 4, maximum=2048)
-    canonical: list[str] = []
+    # Keyed by id: one page spelled in both schemes is one entry.
+    by_id: dict[str, str] = {}
     for ref in refs:
-        memory_id = memory_refs.parse_memory_ref(ref)
-        if memory_id is None or memory_refs.memory_ref(memory_id) != ref:
+        memory_id = memory_refs.canonical_id(ref)
+        if memory_id is None:
             raise _error("EPISODE_INVALID", "about takes canonical exomem:// memory refs only")
-        canonical.append(ref)
-    unique = tuple(dict.fromkeys(canonical))
+        by_id.setdefault(memory_id, ref)
+    unique = tuple(by_id.values())
     if len(unique) > MAX_ABOUT:
         raise _error("EPISODE_TOO_LARGE", f"about holds at most {MAX_ABOUT} refs")
     return unique

@@ -31,10 +31,12 @@ from . import (
 _CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _CATALOG_GENERATION = 1
 _COMPILER_SCHEMA_VERSION = 1
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _BACKUP_SCHEMA = "exomem.governance-v3-backup/v1"
 _BACKUP_MAGIC = b"EXOMEM-GOVERNANCE-V3-BACKUP-V1\0"
 _BACKUP_DOMAIN = b"exomem.governance-v3-backup.v1"
 _RESTORE_OPERATION = "governance_schema_v3_backup_restore"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _RESTORE_PLAN_SCHEMA = "exomem.governance-v3-backup-restore-plan/v1"
 _RESTORE_PLAN_DOMAIN = b"exomem.governance-v3-backup-restore-plan.v1"
 _RESTORE_TARGET_DOMAIN = b"exomem.governance-v3-backup-restore-target.v1"
@@ -205,6 +207,7 @@ def _source_store_snapshot(vault_root: Path) -> tuple[bytes, str]:
     finally:
         snapshot.close()
         source.close()
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return serialized, _framed_digest(
         b"exomem.governance-v3-snapshot.v1",
         serialized,
@@ -326,6 +329,7 @@ def _policy_seed(
     staged_at: int,
     keyring_id: str,
 ) -> schema_v4.PolicyGenerationSeed:
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     generation_id = _deterministic_ulid(
         timestamp=staged_at,
         entropy=(
@@ -443,6 +447,7 @@ def _prepare_forward_migration(
             or _source_store_digest(root) != source_store_digest
         ):
             raise ForwardMigrationUnavailable
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         seed = schema_v4.MigrationSeed(
             activation_store_id=(
                 "activation-store-"
@@ -485,6 +490,7 @@ def _prepare_forward_migration(
         )
         if _migration_identity(root, now=now)[0] != staged:
             raise ForwardMigrationPlanMismatch
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         plan_digest = _framed_digest(
             b"exomem.governance-schema-migration-plan.v1",
             projections.canonical_jcs(plan_value),
@@ -809,6 +815,7 @@ def _target_from_plan(value: dict[str, object]) -> schema_v4.VerifiedActiveGover
     )
     _bounded_integer(value["item_count"])
     unsigned = {name: item for name, item in value.items() if name != "plan_digest"}
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     computed_plan_digest = _framed_digest(
         b"exomem.governance-schema-migration-plan.v1",
         projections.canonical_jcs(unsigned),
@@ -879,6 +886,7 @@ def verify_forward_migration_backup(
             )
         ):
             raise ForwardMigrationUnavailable
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         source_store_digest = _framed_digest(
             b"exomem.governance-v3-snapshot.v1",
             serialized,
@@ -939,6 +947,7 @@ def verify_forward_migration_backup(
     ) as error:
         raise ForwardMigrationUnavailable from error
     backup_digest = _framed_digest(_BACKUP_DOMAIN, loaded)
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return ForwardMigrationBackup(
         plan_digest=expected,
         source_store_digest=source_store_digest,
@@ -1035,6 +1044,7 @@ def _verify_live_source_material(
 
 
 def _require_backup_reference(value: object) -> str:
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     prefix = "exomem-governance-v3-backup://sha256/"
     if not isinstance(value, str) or not value.startswith(prefix):
         raise ForwardMigrationRestoreUnavailable
@@ -1754,6 +1764,7 @@ def _logical_store_digest(
 ) -> str:
     """Hash the complete logical database, independent of SQLite page layout."""
 
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     digest = hashlib.sha256(b"exomem.governance-logical-store.v1")
     _digest_part(
         digest,

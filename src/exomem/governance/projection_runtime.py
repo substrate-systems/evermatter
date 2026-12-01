@@ -65,6 +65,7 @@ _PREACTIVATED_RUNTIME_LOCK = threading.RLock()
 _PROJECTED_CONTINUATION_TTL_S = 15 * 60.0
 _MAX_PROJECTED_CONTINUATIONS = 4_096
 _PROJECTED_CONTINUATION_PREFIX = "pc1."
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _PROJECTED_CONTINUATION_DOMAIN = b"exomem.projected-find-continuation.v1\0"
 _VISIBLE_SNAPSHOT_DOMAIN = b"exomem.projected-visible-snapshot.v1\0"
 _AUTHORIZATION_MAP_DOMAIN = b"exomem.projected-authorization-map.v1\0"

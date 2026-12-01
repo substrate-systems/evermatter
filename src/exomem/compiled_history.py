@@ -66,7 +66,9 @@ def history_root() -> str:
 
 
 def history_dir(parent_ref: str) -> str:
-    return f"{history_root()}/{hashlib.sha256(parent_ref.encode()).hexdigest()}"
+    # Hashed in the stored spelling, so a page keeps its history when the emitted scheme changes.
+    digest = hashlib.sha256(context_refs.stored(parent_ref).encode()).hexdigest()
+    return f"{history_root()}/{digest}"
 
 
 def _read_kept(root: Path, directory: str, name: str) -> str | None:
@@ -471,7 +473,8 @@ def _admitted_entry(
         if (
             not isinstance(entry, dict)
             or entry.get("version") != ENTRY_VERSION
-            or entry.get("parent_ref") != parent_ref
+            # The entry may hold the page's reference in either scheme.
+            or context_refs.stored(entry.get("parent_ref")) != context_refs.stored(parent_ref)
         ):
             return None
         historical_path = entry.get("path")
@@ -617,7 +620,7 @@ def read(
             working_set_runtime.request_lookup_refresh(root, scan_start)
         canonical = current["path"]
         # The current read establishes the parent identity, never prior disclosure.
-        identity = memory_refs.normalize_id(current["frontmatter"].get(memory_refs.ID_FIELD))
+        identity = memory_refs.read_identity(current["frontmatter"]).id
         parent_ref = memory_refs.memory_ref(identity) if identity else context_refs.vault_ref(canonical)
         page, consumed, truncated = _scan(
             root, canonical, parent_ref, current["frontmatter"].get("episode"),

@@ -180,6 +180,7 @@ _CHECKBOX = re.compile(r"^\s*[-*]\s+\[([ xX])\]")
 _HEX_64 = re.compile(r"^[0-9a-f]{64}$")
 _PRUNE_CATALOG_NAME = ".prune-catalog.v1"
 _PRUNE_CATALOG_TEMP = ".prune-catalog.v1.tmp"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _PRUNE_CATALOG_MAGIC = b"EXOMEM-PRUNE-V1\0"
 _PRUNE_CATALOG_HEADER_BYTES = 64
 _PRUNE_CATALOG_RECORD_BYTES = 579

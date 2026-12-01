@@ -18,6 +18,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from . import context_refs
+
 if TYPE_CHECKING:
     from .semantic_index import SemanticParentIndexState
     from .semantic_units import SemanticUnit
@@ -120,7 +122,8 @@ def lexical_columns(row: UnitRow, page: Mapping[str, Any]) -> dict[str, Any]:
         "record_type": "structural_occurrence",
         "unit_ref": row.occurrence_key,
         "parent_path": row.path,
-        "parent_ref": row.parent_ref,
+        # Joined with the stored unit identities, so it holds the stored reference.
+        "parent_ref": context_refs.stored(row.parent_ref),
         "parent_generation": row.parent_generation,
         "parent_source_hash": row.parent_source_hash,
         "parser_version": row.parser_version,

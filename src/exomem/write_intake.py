@@ -48,6 +48,7 @@ from pydantic_core import to_jsonable_python
 from . import (
     auth_sessions,
     cloud_cell,
+    context_refs,
     request_budget,
     reserved_paths,
     state_paths,
@@ -63,7 +64,8 @@ log = logging.getLogger(__name__)
 
 STORE_ID = "write-intake-store"
 OWNER = "write_intake"
-REF_PREFIX = "exomem://queued-write/"
+NAMESPACE = "queued-write/"
+REF_PREFIX = f"{context_refs.SCHEME}://{NAMESPACE}"
 MODE = "queued-write"
 
 QUEUED = "queued"
@@ -3623,7 +3625,7 @@ def authoritative_reference_request(command: str, arguments: Mapping[str, Any], 
     """Use strict issuer verification before serving a signed exact receipt lookup."""
     ref = arguments.get("ref")
     return (command == "review_memory" and arguments.get("mode") == MODE
-            and isinstance(ref, str) and ref.startswith(REF_PREFIX) and len(ref) > len(REF_PREFIX)
+            and bool(context_refs.parse_ref(ref, NAMESPACE))
             and receipt_eligible(principal) and write_intake_access.needs_authoritative_release(principal))
 
 
@@ -3793,10 +3795,8 @@ def pending_refs(
         raise invalid
     ids = []
     for ref in refs:
-        if not isinstance(ref, str) or not ref.startswith(REF_PREFIX):
-            raise invalid
-        identifier = ref[len(REF_PREFIX):]
-        if len(identifier) != 32 or any(char not in "0123456789abcdef" for char in identifier):
+        identifier = context_refs.parse_ref(ref, NAMESPACE)
+        if identifier is None or len(identifier) != 32 or any(char not in "0123456789abcdef" for char in identifier):
             raise invalid
         ids.append(identifier)
     if not ids:
@@ -3936,13 +3936,13 @@ def read(
     scopes = _read_scope(principal)
     after = _list_after(continuation)
     if ref is not None:
-        if not ref.startswith(REF_PREFIX) or not ref[len(REF_PREFIX):]:
+        intake_id = context_refs.parse_ref(ref, NAMESPACE)
+        if not intake_id:
             raise OpError(
                 "INVALID_REVIEW",
                 f"queued-write mode takes a ref of the form {REF_PREFIX}<id>",
                 "Pass the queued_write.ref from the receipt, or omit ref to list saves.",
             )
-        intake_id = ref[len(REF_PREFIX):]
         started_at = time.perf_counter()
         delivery = _RECEIPT_DELIVERY.get()
         signed = principal is not None and write_intake_access.needs_authoritative_release(principal)
@@ -4119,8 +4119,8 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
     A save that reached or may have reached its commit needs ``effect_checked``: the local owner
     confirms its effect was checked. The same save can then be sent again as a new save.
     """
-    if intake_id.startswith(REF_PREFIX):
-        intake_id = intake_id[len(REF_PREFIX):]
+    named = context_refs.parse_ref(intake_id, NAMESPACE)
+    intake_id = intake_id if named is None else named
     try:
         with _write(vault_root) as conn:
             row = conn.execute("SELECT state, error_code, commit_reached FROM intake WHERE id = ?",

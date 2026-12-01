@@ -23,6 +23,7 @@ from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Fie
 from pydantic_core import PydanticCustomError
 
 from . import prominence
+from .context_refs import parse_ref
 from .held_uploads import HOLD_MAX_COUNT
 from .query_compat import public_filter_annotation
 from .speech_tracks import MAX_TRACKS
@@ -566,8 +567,8 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
         # The leaf previews an edit of one unit as `validate` with that unit.
         operation = "remove" if action == "remove_observation" else "validate" if wire.get("preview") else "update"
         observation = wire["observation"]
-        # Unit references use the exomem URI scheme. Other inputs keep the versioned-id guard.
-        locator = "unit_ref" if observation.startswith("exomem://") else "unit"
+        # Unit references carry a reference scheme. Other inputs keep the versioned-id guard.
+        locator = "unit_ref" if parse_ref(observation) is not None else "unit"
         leaf = {
             "operation": operation,
             "path": wire["note"], locator: observation, "reason": wire["why"],

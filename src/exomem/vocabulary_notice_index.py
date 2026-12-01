@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import deferred_index
+from . import context_refs, deferred_index
 
 _CLEANUP_BATCH = 64
 
@@ -42,6 +42,7 @@ def reserve(
     """Atomically reserve one exact advisory after a fixed-size expiry cleanup."""
     moment = time.time() if now is None else now
     stamped = moment if reserved_at is None else reserved_at
+    item_ref = context_refs.stored(item_ref)  # A reservation is keyed by the stored reference.
     with deferred_index._connect(vault_root, create=True) as connection:
         _ensure_schema(connection)
         connection.execute(

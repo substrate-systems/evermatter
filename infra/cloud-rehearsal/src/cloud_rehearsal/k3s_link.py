@@ -61,6 +61,7 @@ from .report import (
 )
 from .shell import run, wait_for
 
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 SCHEMA = "exomem-k3s-link-rehearsal-report-v1"
 ROLE = images.REPO_ROOT / "infra/ansible/roles/k3s"
 TOOL_VERSIONS = images.REPO_ROOT / "infra/tool-versions.env"
