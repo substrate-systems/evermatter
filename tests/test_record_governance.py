@@ -226,6 +226,18 @@ def test_an_undecodable_item_still_reaches_its_owner_as_an_error(tmp_path: Path)
     assert raised.value.code == "INVALID_RECORD_ITEM"
 
 
+def test_a_part_whose_source_is_gone_stays_withheld_from_its_owner(tmp_path: Path) -> None:
+    """Defect: the owner's keep for an undecodable item also released a readable page whose membership
+    is undecided, which a page read withholds."""
+    part = "Knowledge Base/Notes/.Doc.parts/part-0001.md"
+    (tmp_path / part).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / part).write_text('---\npart_of: "[[Doc]]"\n---\n\nExtracted text.\n', encoding="utf-8")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+
+    with request_scope(owner_principal()):
+        assert record_governance._authorize(tmp_path, part) is False
+
+
 def test_log_and_dataset_source_require_full_release_before_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

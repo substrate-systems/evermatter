@@ -2503,6 +2503,10 @@ def page_scopes(vault_root: Path, rel_path: str, policy: Policy) -> tuple[frozen
     return None if scope_ids is None else (scope_ids, digest)
 
 
+class PageBytesUnreadable(membership_module.MembershipUnresolved):
+    """A page that exists but whose bytes cannot be read or decoded, so nothing in them can place it."""
+
+
 def _page_present(vault_root: Path, rel_path: str) -> bool:
     """Whether `rel_path` names a page that exists; a path that cannot be checked counts as present, so its bytes decide."""
     try:
@@ -2518,13 +2522,13 @@ def file_scopes(vault_root: Path, rel_path: str, policy: Policy) -> tuple[frozen
     A Markdown page's tags, type, identity and container claim are in its bytes, so under a policy with
     scopes its bytes decide, exactly as a page read does. Other files, and a deleted page whose history
     only its path can place, keep the path placement. Raises `membership.MembershipUnresolved` when the
-    file cannot be placed, including a page whose bytes cannot be read or decoded.
+    file cannot be placed, and its subclass `PageBytesUnreadable` when a page's bytes cannot be read or decoded.
     """
     if (_is_markdown_path(rel_path) and not policy.empty and bool(policy.scopes)
             and _page_present(vault_root, rel_path)):
         found = page_scopes(vault_root, rel_path, policy)
         if found is None:
-            raise membership_module.MembershipUnresolved("the page's bytes cannot be read or decoded")
+            raise PageBytesUnreadable("the page's bytes cannot be read or decoded")
         return found
     return membership_module.evaluate_path_only(vault_root, rel_path, policy).require_classified(), None
 
@@ -8483,10 +8487,17 @@ def _release_level_for_path_only_snapshot(
             scope_ids = membership_module.evaluate_path_only(
                 vault_root, rel_path, policy, resolve_bytes=resolve_bytes
             ).require_classified()
-    except membership_module.MembershipUnresolved:
-        if place_by_bytes and who.audience_id == OWNER_AUDIENCE and unrestricted_content_access(vault_root, who):
-            # As `unit_seed_parent_filter` does: an owner with unrestricted content authority keeps a file
-            # nothing can place, so its reader reports the file's own error instead of a silent gap.
+    except membership_module.MembershipUnresolved as unresolved:
+        if (isinstance(unresolved, PageBytesUnreadable)
+                and who.audience_id == OWNER_AUDIENCE and unrestricted_content_access(vault_root, who)):
+            # An owner with unrestricted content authority keeps a page whose bytes do not decode, so its
+            # reader refuses it with the page's own error instead of leaving a silent gap. The reader
+            # releases nothing from such bytes; a page whose membership is undecided stays withheld.
+            if receipt_decision is not None:
+                _outcome_for_decision(
+                    vault_root, rel_path, decision=None, policy=policy, audience=who.audience_id,
+                    outcome="released", purpose=purpose,
+                )
             return DISCLOSURE_MAX
         if receipt_decision is not None:
             _outcome_for_decision(
