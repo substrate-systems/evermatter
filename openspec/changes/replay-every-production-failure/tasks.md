@@ -19,7 +19,7 @@
 ## 3. Port
 
 - [x] 3.1 Port the 17 external incident cases and the two held-out follow-up cases. A lane that never saw the original turns or seeds writes each case and its seed vault from the mechanism alone, keeping any wording the mechanism depends on.
-- [ ] 3.2 Admit each ported case on current main with three repeats on the client class its incident happened on, as regression or open.
+- [x] 3.2 Admit each ported case on current main with three repeats on the client class its incident happened on, as regression or open. Runs replay-set-state-S2a to replay-set-state-S2d.
 - [x] 3.3 Retire the four out-of-repository scorers for incident cases.
 
 ## 4. Proof and closure
