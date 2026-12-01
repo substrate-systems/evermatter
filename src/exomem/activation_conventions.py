@@ -124,6 +124,11 @@ BUDGET_BOUNDS: Mapping[str, tuple[int | float, int | float]] = {
     "profile_lexical_floor": (0.0, 100.0),
     "profile_domains_max": (1, 8),
     "positions_max_chars": (0, 8000),
+    "records_max_chars": (0, 8000),
+    "records_max_collections": (0, 6),
+    "records_rows": (1, 10),
+    "records_deadline_ms": (50, 2000),
+    "records_scan_rows": (0, 2000),
 }
 
 

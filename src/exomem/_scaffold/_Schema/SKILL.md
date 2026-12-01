@@ -1,8 +1,8 @@
 ---
 name: evermatter
-description: 'The user''s long-term memory (Evermatter, formerly Exomem). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s message (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
+description: 'The user''s long-term memory (Evermatter, formerly Exomem). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: 0eb272db923a84db8236639ce96f34d4d953622823339d4c5756d87162904ba9
+  skill_contract: 5e69417ee336a9b196764523d9f0f3f68f7fd1a92c6ba1fd0a0775059bacfec7
   version: "0.32.0"
 ---
 
@@ -182,6 +182,10 @@ A routing skill is an owner skill that holds a pick-by-problem table. Its descri
 the table covers, and each row names one problem and the sources to read first. Its body tells the agent
 to name the matched row, read that row's sources first, and answer without the table when no row fits.
 
+A skill's result carries a `skill` block: how to follow the skill, and the skills its steps link. When you follow a skill, read each linked skill with `read_page` when you reach its step. A file a skill bundles is named by a path relative to the skill's folder, and a linked skill is a wiki link; the two are different.
+
+A note that a skill produces lists the steps that ran only when the skill's done check asks for it. Keep step lists out of Records rows: a collection rejects fields it does not declare.
+
 An owner skill holds the owner's method for a kind of task: what to look for, where it lands (a Records
 collection, a note type, an entity) and the owner's standards. The shipped skills hold how Evermatter
 does the task: the calls, their order and these rules. When an owner skill covers the task, read it and
@@ -193,8 +197,8 @@ Save a method as an owner skill when the user asks to keep a way of working they
 when you offer it after they repeat one:
 
 1. Look for an owner skill that already covers it, in `skills` or with `search_memory`; revise that one instead of adding a second.
-2. Write the body: what the method is for, when it applies, its steps in the owner's terms, and each destination by name. Name the workflow it builds on ("Builds on evermatter-ingest") instead of restating calls or rules.
-3. Save it with `manage_memory(operation="files.create", arguments={"path": "Knowledge Base/Skills/<name>/SKILL.md", "frontmatter": {"name": "<name>", "description": "<when it applies, in the user's words>"}, "content": "<body>"})`. The description decides when the skill is picked, so say when, not only what.
+2. Write the body: what the method is for, when it applies, its steps in the owner's terms, and each destination by name. Name the workflow it builds on ("Builds on evermatter-ingest") instead of restating calls or rules. Link a skill the method reuses in the step that uses it, with a wiki link to its page path, as in "Run [[Skills/check-against-earlier-notes/SKILL]] on the result"; never copy its steps, because the link always reads the linked skill's current text. End the body with its done check: what must be true when the method has run.
+3. Save it with `manage_memory(operation="files.create", arguments={"path": "Knowledge Base/Skills/<name>/SKILL.md", "frontmatter": {"name": "<name>", "description": "<when it applies, in plain words>"}, "content": "<body>"})`. The description decides when the skill is picked, so say when, not only what.
 4. Revise it later with `edit_note(note="Knowledge Base/Skills/<name>/SKILL.md", action="replace_text", old_text=..., new_text=..., why=...)`.
 
 The next `recall_context` lists the new skill.
@@ -255,7 +259,7 @@ Follow the live recall policy: at `balanced`, skip unrelated fresh tasks; at
 `maximal`, recall before every substantive turn. Connection alone does not
 authorize sending context or saving it.
 
-Before a substantive turn with no prior context, call `recall_context` with the turn verbatim. Follow `next_action` when present.
+Before a substantive turn with no prior context, call `recall_context` with the request. Follow `next_action` when present.
 
 If activation returns a map, read it as an index of what exists. Pull by ref
 with `read_page` or use `search_memory` before answering; cite the refs you use.
@@ -282,7 +286,7 @@ read group. New declarations keep the scope's cumulative totals. Ordinary reads
 after end and governed writes remain available. Native correlation does not prove
 human origin; honor the reported coverage and unavailable states.
 
-Only when needed to resolve the current subject in a long thread or attachments, also pass `conversation`: relevant `focus` (including attachment names) and `refs`; never rewrite the turn or send full history.
+Only when needed to resolve the current subject in a long thread or attachments, also pass `conversation`: relevant `focus` (including attachment names) and `refs`; keep `turn` to the current request and never send full history.
 
 For a follow-up whose subject the conversation establishes, reuse held material first.
 If another activation is needed, select that subject's visible `anchor`.

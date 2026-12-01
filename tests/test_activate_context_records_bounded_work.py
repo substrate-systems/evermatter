@@ -301,7 +301,7 @@ def test_activation_planning_reach_is_genuinely_eager_for_a_valid_collection(
     """Companion to (b): proves the reach identified in the audit is real
     and exercised (not accidentally dead code) for an ordinary, valid
     Planning collection with no link field at all -- `record_governance
-    .query_collection(semantic_profile="planning", ...)` is called without
+    .query_collection_and_links(semantic_profile="planning", ...)` is called without
     `late_link_projection` during the same `op_activate_context` request.
     """
     from test_working_set_index import _seed_planning, _seed_structure
@@ -311,14 +311,15 @@ def test_activation_planning_reach_is_genuinely_eager_for_a_valid_collection(
     _warm(vault)
 
     calls: list[bool | None] = []
-    real_query_collection = record_governance.query_collection
+    # Every governed query runs through `query_collection_and_links`; a Planning query calls it directly.
+    real_query_collection = record_governance.query_collection_and_links
 
     def spy(*args: object, **kwargs: object) -> object:
         if kwargs.get("semantic_profile") == "planning":
             calls.append(kwargs.get("late_link_projection"))
         return real_query_collection(*args, **kwargs)
 
-    monkeypatch.setattr(record_governance, "query_collection", spy)
+    monkeypatch.setattr(record_governance, "query_collection_and_links", spy)
 
     packet = commands.op_activate_context(vault, turn="the cargo sled north")
 

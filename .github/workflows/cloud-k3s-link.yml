@@ -1,10 +1,12 @@
 name: Cloud k3s-link rehearsal
 
 # move-cloud-cells-to-local-storage tasks 6.5, 5.7 and 5.8: the flannel MTU,
-# the agent-token rotation and the client-CA rotation on a disposable K3s
-# server and agent, about ten minutes. A pull request reruns it only when the
-# K3s it rehearses or the files it exercises change: the role's defaults (the
-# K3s version pin, MTU and CIDR), the flannel template, the re-save and
+# the agent-token rotation and the client-CA rotation; and
+# encrypt-cloud-pod-traffic task 1.2: the switch to flannel's WireGuard backend
+# and its rollback, on a disposable K3s server and agent.
+# A pull request reruns it only when the K3s it rehearses or the files it
+# exercises change: the role's defaults (the K3s version pin, MTU, CIDR,
+# backends and WireGuard port), the flannel template, the re-save and
 # client-CA helpers, the K3s image pin, the ansible-core pin in
 # tool-versions.env, and the harness. The whole harness
 # directory: its CLI imports every module, and its lockfile pins them all,
@@ -34,7 +36,7 @@ concurrency:
 
 jobs:
   k3s-link:
-    name: Flannel MTU, agent-token and client-CA rotation on disposable K3s
+    name: Flannel MTU, backend switch, agent-token and client-CA rotation on disposable K3s
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -48,6 +50,10 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
+      # Both nodes share the runner's kernel, which flannel's WireGuard backend
+      # and the private-link check need; the k3s role loads it the same way.
+      - name: Load the WireGuard kernel module
+        run: sudo modprobe wireguard
       # Exit 1 is a recorded finding, 2 a harness failure; both fail the job.
       - name: Run the rehearsal
         working-directory: infra/cloud-rehearsal

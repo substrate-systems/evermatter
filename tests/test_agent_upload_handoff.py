@@ -1870,6 +1870,38 @@ def test_a_send_that_breaks_reads_unknown_not_refused(upload_env, monkeypatch):
     assert record["state"] == "unknown" and record["code"] == "UPLOAD_SEND_FAILED"
 
 
+def test_a_save_on_arrival_with_an_unknown_outcome_reads_unknown_not_held(upload_env, monkeypatch):
+    """The save may have kept the file, so "held" would send the person to keep it again."""
+    from exomem import commands
+    from exomem.cli_ops import OpError
+
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+
+    def unsettled(*_args, **_kwargs):
+        raise OpError("MUTATION_OUTCOME_UNKNOWN", "the outcome was not recorded",
+                      details={"status": "uncertain", "committed": None})
+
+    monkeypatch.setattr(commands, "op_preserve_artifacts", unsettled)
+    sent = _post(upload_env, ticket, lane="evidence")
+    assert sent.status_code == 201, sent.text
+    assert sent.json()["save"]["state"] == "unknown"
+    record = _status(upload_env, who, ticket["status"])
+    assert record["state"] == "unknown" and record["code"] == "MUTATION_OUTCOME_UNKNOWN"
+
+
+def test_a_save_on_arrival_waits_out_the_service_warm_up(upload_env, monkeypatch):
+    """The dispatcher refuses an unkeyed write while the service warms up; a file-mode upload commits directly."""
+    from exomem import readiness
+
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+    monkeypatch.setattr(readiness, "should_defer", lambda component: component == "semantic_corpus")
+    sent = _post(upload_env, ticket, lane="evidence")
+    assert sent.status_code == 201, sent.text
+    assert sent.json()["state"] == "stored", sent.json()
+
+
 def test_uploads_status_reaches_the_inspect_door_for_the_bound_session(upload_env, monkeypatch, tmp_path):
     _, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)

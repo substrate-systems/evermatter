@@ -170,8 +170,8 @@ result of the session returned — a price the agent invented rather than read b
 own reply echoes the row it committed, so its result does not count as served). A refused write owes no
 retrieval, and a session whose results the stream did not keep makes the check unknown.
 
-`--surface mcp` plays the Claude actor with no plugin dir: no hooks, no skill and no pasted
-instruction block, only the arm's MCP server, so the agent sees the server instructions and tool
+`--surface mcp` plays the Claude actor with no plugin dir: no hooks, no skill, no pasted
+instruction block and no `CLAUDE.md` learning instruction, only the arm's MCP server, so the agent sees the server instructions and tool
 descriptions alone on the same subscription login. The manifest's `actor.surface` and each unit's
 `surface` record the mode.
 

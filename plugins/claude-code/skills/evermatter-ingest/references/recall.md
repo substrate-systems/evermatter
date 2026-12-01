@@ -16,7 +16,8 @@ fused into one ranking. A natural-language query reaches pages that do not conta
   governance.
 - **Records and Planning rows are not in search.** Search finds a collection, not its items. For an
   event, a state or a planned item, use `query_records` or `query_plan_items`
-  ([Planning and Records](planning-records.md)). A search miss says nothing about a collection's rows.
+  ([Planning and Records](planning-records.md)). A search miss says nothing about a collection's rows. When a turn
+  names a collection, `recall_context` carries its newest rows in a `records` block, or a header with the call to run.
 - **A miss is not absence.** It means "not found in what I searched". Try adjacent terms, the vault
   scope, or `read_page` on a page you suspect. A refusal because the index is warming is not a miss.
 - **Filter-only lookups.** An empty query with `filters` lists the matching pages by recency.
@@ -154,7 +155,7 @@ role in the registry ([vocabulary](vocabulary.md#relationship-roles)).
 ## Refresh within a turn
 
 Refresh with `trigger="task_refresh"` only when new evidence or a task change makes held context
-incomplete. Keep the human `turn` verbatim and put the task in `conversation.focus`
+incomplete. Keep `turn` as the person's request and put the task in `conversation.focus`
 ([engagement](engagement.md#passing-the-conversation-to-activation) gives the bounds). The packet
 follows that focus, and `intent_resolution` qualifies the human request separately. A focus is your
 cue: an ambiguous human referent stays ambiguous until you have evidence for a visible choice.

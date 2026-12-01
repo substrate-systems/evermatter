@@ -67,7 +67,7 @@ def public_input_schema() -> dict[str, Any]:
             "focus": {
                 "type": "string",
                 "maxLength": FOCUS_MAX_CHARS,
-                "description": "Your own short note of the subject, kept apart from the user's words.",
+                "description": "Your own short note of the subject, kept apart from turn.",
             },
             "recent": {
                 "type": "array",

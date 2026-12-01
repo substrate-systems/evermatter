@@ -36,7 +36,7 @@ this table.
 ## Seed a profile
 
 1. Read the profile pages that exist for the domain and its parents.
-2. Draft the exact lines. Take each one from the owner's own words, or from notes the owner has
+2. Draft the exact lines. Take each one from what the owner said, or from notes the owner has
    confirmed. Write no line the owner has not stated or confirmed.
 3. Show the owner the draft lines, as they would read on the page, and ask which to keep.
 4. Preview the creation with `create_note(type="profile", preview=true)`. Show the resulting page.

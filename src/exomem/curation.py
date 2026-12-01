@@ -64,6 +64,18 @@ READ_ONLY_ACTIONS: Final[frozenset[str]] = frozenset({"work-item", "preview", "s
 #: repeat of one runs the next steps, so the writer lease must not replay the last reply for it.
 # nosemgrep: ep-word-set -- members of the closed curation action enum above, decided per action's code.
 CONTINUING_ACTIONS: Final[frozenset[str]] = frozenset({"resume", "relocate"})
+#: What a caller is told when the outcome of such a call is not confirmed
+#: (`MUTATION_ACKNOWLEDGEMENT_PENDING`). The caller cannot present a replay identity, because each
+#: call carries its own request id, and the same call made again is what goes on from what the
+#: call kept: the steps it prepared or applied, or the seal or refusal that it reached as its caller
+#: stopped waiting (`progress_is_kept`).
+CONTINUES_WHEN_REPEATED_FATE: Final[str] = (
+    "What this call finished is kept, so the same call made again goes on from it."
+)
+CONTINUES_WHEN_REPEATED_REMEDIATION: Final[str] = (
+    "Make the same call again with the same arguments: it goes on from what is kept, "
+    "and no replay identity is needed."
+)
 #: The actions that hold the vault mutation boundary themselves, one canonical seam at a time
 #: (`guards_own_boundary`). `relocate` prepares read-only and seals through `seal_proposal`, as
 #: `propose` does. `revert` is absent: it still relies on the command's boundary.
@@ -531,6 +543,46 @@ def _step_boundary(vault_root: Path, operation: str) -> Iterator[None]:
         holder_kind="command",
     ):
         yield
+
+
+def continues_when_repeated(command_name: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether these arguments call a curation action that its caller repeats until the work ends."""
+    action = arguments.get("curation_action")
+    return (
+        command_name == "maintain_memory"
+        and arguments.get("mode") == "curation"
+        and isinstance(action, str)
+        and action in CONTINUING_ACTIONS
+    )
+
+
+def progress_is_kept(vault_root: Path, command_name: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether the same call made again goes on from what this call kept, so its caller may be told so.
+
+    `resume` goes on from the steps a run has committed. `relocate` keeps a preparation and a
+    result for a caller whose ceiling can be read (`relocate.reader_key`) and nothing for another,
+    which prepares to the seal in one call; that caller is not promised progress.
+    """
+    if not continues_when_repeated(command_name, arguments):
+        return False
+    if arguments["curation_action"] != "relocate":
+        return True
+    from . import relocate
+
+    return relocate.reader_key(Path(vault_root)) is not None
+
+
+def is_still_proposed(vault_root: Path, run_id: str, plan_fingerprint: str) -> bool:
+    """Whether this run still waits for its approval, sealed as ``plan_fingerprint``.
+
+    A run that was approved, started or applied is not proposed, and nor is one that cannot be
+    read. A caller hands back a seal that it kept only while this holds.
+    """
+    try:
+        state = CurationStore(Path(vault_root)).reconstruct(run_id)
+    except (CurationError, OSError):
+        return False
+    return state.get("phase") == "proposed" and state.get("plan_fingerprint") == plan_fingerprint
 
 
 def guards_own_boundary(kwargs: Mapping[str, Any]) -> bool:
@@ -3560,8 +3612,13 @@ def _finalize_witness_batch(
     binding: Mapping[str, Any],
     writes: list[Any],
     content: str,
+    landed: Mapping[str, str] | None = None,
 ) -> str | None:
-    """Bind exact authored postimages from the leaf's own planned batch."""
+    """Bind exact authored postimages from the leaf's own planned batch.
+
+    `landed` holds the hashes of bytes that the same commit lands without a planned write: a
+    store-mode move lands its page's bytes in the store transaction, so the moved page is no write.
+    """
     from . import curation_witness
 
     root = Path(vault_root).absolute()
@@ -3609,9 +3666,10 @@ def _finalize_witness_batch(
     if kind in _RENAME_STEP_KINDS or binding.get("prepared", {}).get("pointer") is True:
         # The batch that lands the page's sealed bytes carries the witness: for a move, the batch
         # after its rename (or the adopting batch); for a pointer correction, its one write.
-        if destination not in hashes:
+        lands = hashes.get(destination, (landed or {}).get(destination))
+        if lands is None:
             return None
-        if hashes[destination] != binding["postcondition"]["content_hash"]:
+        if lands != binding["postcondition"]["content_hash"]:
             raise _error("CURATION_BINDING_STALE", f"{destination!r} no longer lands its sealed bytes")
         return curation_witness.render_with_after(content, binding["effect_after"])
     if kind in _REWRITE_STEP_KINDS:
@@ -4562,8 +4620,8 @@ def _adopt_rename(
         vault_root,
         evidence_path,
         canonical_json(witness),
-        finalize=lambda writes, content: _finalize_witness_batch(
-            vault_root, step, binding, writes, content
+        finalize=lambda writes, content, landed: _finalize_witness_batch(
+            vault_root, step, binding, writes, content, landed
         ),
     ) as pending:
         try:
@@ -4850,6 +4908,142 @@ def _recover_committed_witness(
         },
         compensation=compensation,
     )
+
+
+#: What a receipt's `effect.reconciled` says when the vault, not a witness the leaf committed, proved the step.
+RECONCILED_FROM_POSTCONDITION: Final[str] = "postcondition"
+
+
+def _blocked_on(store: CurationStore, run_identity: str, operation_identity: str) -> bool:
+    """Whether the run's state says that this operation stopped it uncertain."""
+    path = store.state_path(run_identity)
+    try:
+        state = store._read_json(path) if path.exists() else None
+    except (CurationError, OSError):
+        return False
+    if not isinstance(state, Mapping) or not isinstance(state.get("prepared"), Mapping):
+        return False
+    return (
+        state.get("phase") == "blocked"
+        and state.get("error_code") == "CURATION_OUTCOME_UNCERTAIN"
+        and state["prepared"].get("operation_id") == operation_identity
+    )
+
+
+def _store_recorded_move(vault_root: Path, binding: Mapping[str, Any]) -> bool:
+    """Whether the store's own trail records this step's page as moved, to its sealed bytes."""
+    from .vault_store import read as store_read
+
+    target = binding["postcondition"]
+    try:
+        with store_read.snapshot(Path(vault_root)) as view:
+            row = view.connection.execute(
+                "SELECT 1 FROM store_audit WHERE path = ? AND operation = 'move' "
+                "AND from_path = ? AND sha256 = ? LIMIT 1",
+                (target["path"], str(binding["path"]), target["content_hash"]),
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - a trail that cannot be read proves nothing: the move stays unrecorded
+        return False
+    return row is not None
+
+
+def _move_never_started(vault_root: Path, binding: Mapping[str, Any]) -> bool:
+    """Whether the vault holds a move's sealed precondition: its page at the old path, unchanged.
+
+    A move whose step stopped uncertain with no intent record never began to rename (the intent
+    precedes the rename), so a page still in its sealed place means that the move did not happen:
+    the step is retried, as it was before a store-mode move could block (`_void_unrenamed`). A
+    page anywhere else must be proved to have moved (`_moved_without_witness`).
+    """
+    try:
+        return _rename_placement(vault_root, binding) == _UNPROVABLE
+    except (CurationError, OSError):
+        return False
+
+
+def _moved_without_witness(
+    store: CurationStore,
+    run_identity: str,
+    *,
+    plan_identity: str,
+    ordinal: int,
+    step: Mapping[str, Any],
+    binding: Mapping[str, Any],
+    operation_identity: str,
+    compensation: bool,
+) -> dict[str, Any]:
+    """The witness of a store-mode move that committed its page without one, proven from the vault.
+
+    A move once committed in a store-mode vault without its step's witness, so the step stopped
+    uncertain with the page already at its new path. The step is reconciled only when the vault
+    holds exactly what it sealed: the source gone, the destination holding the sealed bytes, and
+    the store's trail recording this move. Anything else raises `CURATION_OUTCOME_UNCERTAIN` and
+    names the difference. This writes nothing.
+    """
+    from . import curation_witness
+
+    parent = plan_identity if compensation else None
+    witness = _validate_witness(
+        json.loads(
+            curation_witness.render_with_after(
+                canonical_json(
+                    _witness_payload(
+                        run_identity=run_identity,
+                        plan_identity=plan_identity,
+                        ordinal=ordinal,
+                        step=step,
+                        operation_identity=operation_identity,
+                        binding=binding,
+                        parent_compensation_plan_id=parent,
+                    )
+                ),
+                binding["effect_after"],
+            )
+        ),
+        run_identity=run_identity,
+        plan_identity=plan_identity,
+        ordinal=ordinal,
+        step=step,
+        operation_identity=operation_identity,
+        binding=binding,
+        parent_compensation_plan_id=parent,
+    )
+    _verify_live_postcondition(store.vault_root, witness, step=step, binding=binding)
+    if not _store_recorded_move(store.vault_root, binding):
+        raise _error(
+            "CURATION_OUTCOME_UNCERTAIN",
+            f"the store records no move of {binding['path']!r} to its sealed bytes at "
+            f"{binding['postcondition']['path']!r}",
+        )
+    return witness
+
+
+def _blocked_move(
+    store: CurationStore,
+    run_identity: str,
+    plan: Mapping[str, Any],
+    reconstructed: Mapping[str, Any],
+) -> tuple[int, Mapping[str, Any], Mapping[str, Any], str] | None:
+    """The move step that this run is blocked on with no rename intent, or None.
+
+    A store-mode move records no rename intent, and a file-mode move whose intent record could not
+    be written has none either. Whether the page moved is told by the vault
+    (`_move_never_started`, `_moved_without_witness`).
+    """
+    item = _next_step(plan, reconstructed)
+    if item is None or item[1]["kind"] not in _RENAME_STEP_KINDS:
+        return None
+    ordinal, step, binding, _refused = item
+    identity, _fingerprint = store.identities(run_identity)
+    operation = operation_id(identity, ordinal, step["step_id"])
+    if not _blocked_on(store, run_identity, operation):
+        return None
+    try:
+        if store.rename_intent(run_identity, operation) is not None:
+            return None
+    except CurationError:
+        return None
+    return ordinal, step, binding, operation
 
 
 def _record_failed_attempt(
@@ -5244,6 +5438,37 @@ def _execute_step(
                 operation_identity=operation_identity,
                 compensation=compensation,
             )
+        if _blocked_on(store, run_identity, operation_identity) and not _move_never_started(
+            vault_root, binding
+        ):
+            # A store-mode move records no intent: the vault shows whether the move committed. A
+            # step whose page never moved is not reconciled: it goes on and is retried below.
+            if scoped:
+                return under_boundary()
+            witness = _moved_without_witness(
+                store,
+                run_identity,
+                plan_identity=plan_identity,
+                ordinal=ordinal,
+                step=step,
+                binding=binding,
+                operation_identity=operation_identity,
+                compensation=compensation,
+            )
+            store._write_json(evidence_path, witness, create_only=True)
+            # A stop after the evidence and before the receipt completes through the committed
+            # witness above, whose receipt does not say `reconciled`: the witness schema is fixed.
+            _forget_old_path(vault_root, binding)
+            return _recover_committed_witness(
+                store,
+                run_identity,
+                ordinal=ordinal,
+                step=step,
+                operation_identity=operation_identity,
+                witness=witness,
+                effect={**recovered_effect, "reconciled": RECONCILED_FROM_POSTCONDITION},
+                compensation=compensation,
+            )
     if refused:
         # The run stopped on a refusal that left neither a witness nor a rename intent: a retry
         # hears that refusal again, never a replay of a run that did not complete.
@@ -5346,8 +5571,8 @@ def _execute_step(
                 vault_root,
                 evidence_path,
                 canonical_json(witness),
-                finalize=lambda writes, content: _finalize_witness_batch(
-                    vault_root, step, execution_binding, writes, content
+                finalize=lambda writes, content, landed: _finalize_witness_batch(
+                    vault_root, step, execution_binding, writes, content, landed
                 ),
                 before_publication=before_publication,
             )
@@ -5829,7 +6054,7 @@ def status(vault_root: Path, *, run_id: str) -> dict[str, Any]:
         except CurationError:
             projection = {}
     if projection.get("phase") == "blocked":
-        return {
+        blocked = {
             **reconstructed,
             "action": "status",
             "mutated": False,
@@ -5837,6 +6062,27 @@ def status(vault_root: Path, *, run_id: str) -> dict[str, Any]:
             "error_code": str(projection.get("error_code") or "CURATION_OUTCOME_UNCERTAIN"),
             "recovery": "blocked",
         }
+        moved = _blocked_move(store, run_id, plan, reconstructed)
+        if moved is None:
+            return blocked
+        if _move_never_started(root, moved[2]):
+            # The page never moved: resume retries the step.
+            return {**blocked, "recovery": "retry-uncommitted", "next_action": "resume"}
+        # Resume is offered only where it can succeed: it reconciles this move from the vault.
+        try:
+            _moved_without_witness(
+                store,
+                run_id,
+                plan_identity=identity,
+                ordinal=moved[0],
+                step=moved[1],
+                binding=moved[2],
+                operation_identity=moved[3],
+                compensation=compensation,
+            )
+        except CurationError as error:
+            return {**blocked, "next_action": None, "needs_inspection": error.reason}
+        return {**blocked, "recovery": "reconcile-required", "next_action": "resume"}
     settled = _compensation_phase(
         {
             **reconstructed,
@@ -7060,6 +7306,11 @@ __all__ = [
     "CURATION_ACTIONS",
     "READ_ONLY_ACTIONS",
     "CONTINUING_ACTIONS",
+    "CONTINUES_WHEN_REPEATED_FATE",
+    "CONTINUES_WHEN_REPEATED_REMEDIATION",
+    "continues_when_repeated",
+    "progress_is_kept",
+    "is_still_proposed",
     "STEP_KINDS",
     "MAX_PLAN_BYTES",
     "MAX_SEALED_BYTES",

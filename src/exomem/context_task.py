@@ -32,6 +32,7 @@ from . import (
     runtime_resources,
     semantic_index,
     semantic_units,
+    skill_block,
     vault,
     vault_skills,
     working_set,
@@ -88,10 +89,13 @@ def item_line(item: Mapping[str, Any], *, method: bool = False) -> str:
             return f"{label} {name}: {description}. Load it with read_page before acting."
         # The contract is page text too: quoted and escaped, so no line of it reads as part of the instruction.
         text = json.dumps(str(contract["text"]), ensure_ascii=False)
+        # The follow text is product text, written after the quoted contract and charged with it.
+        follow = str((item.get("skill") or {}).get("follow") or "")
+        tail = f" {follow}" if follow else ""
         if contract.get("complete"):
-            return f"{label} {name}: {description}. Its whole text follows; follow it where it fits: {text}"
+            return f"{label} {name}: {description}. Its whole text follows; follow it where it fits: {text}{tail}"
         return (
-            f"{label} {name}: {description}. Its opening follows; load the rest with read_page before acting: {text}"
+            f"{label} {name}: {description}. Its opening follows; load the rest with read_page before acting: {text}{tail}"
         )
     if method:
         # The title is page text, so it is quoted and escaped: no title can read as part of the fixed instruction.
@@ -238,6 +242,10 @@ class SourceProjection:
     #: The page's stable memory ref, read from the raw frontmatter, for the approval verdict.
     ref: str | None = None
     current: bool = False
+    #: The skill this page is, as released to the caller; None for any other page.
+    skill: vault_skills.Skill | None = None
+    #: Whether the page's status class switches that skill off, so no task path offers it.
+    switched_off: bool = False
 
 
 class TaskDeadline(TimeoutError):
@@ -333,9 +341,11 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
         current, methods = _current_methods(root, page, caller, check=check)
         public = {"path": source_ref, "frontmatter": dict(page.frontmatter), "body": page.body}
         reference = procedure_approval.page_ref(page.frontmatter)
+        skill, off = skill_block.identify(root, public["path"], public.get("frontmatter"))
         result = SourceProjection(
-            public, page.snapshot_hash, page.snapshot_hash, _with_skill(methods, public, reference),
-            egress.without_wikilinks(page.title), page.page_type, reference, current=current,
+            public, page.snapshot_hash, page.snapshot_hash, _with_skill(methods, skill is not None and not off, public, reference),
+            egress.without_wikilinks(page.title), page.page_type, reference, current=current, skill=skill,
+            switched_off=off,
         )
     else:
         with runtime_resources.semantic_preparation(root, path, check=check, expected_hash=expected_hash) as prepared:
@@ -398,9 +408,10 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
             prepared.guard.recheck(root)
             check()
             version = hashlib.sha256(json.dumps(released, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-            result = SourceProjection(released, page.snapshot_hash, version, _with_skill(methods, released, reference),
+            skill, off = skill_block.identify(root, released["path"], released.get("frontmatter"))
+            result = SourceProjection(released, page.snapshot_hash, version, _with_skill(methods, skill is not None and not off, released, reference),
                                       egress.without_wikilinks(title) if title else None, carrier if isinstance(carrier, str) else None,
-                                      reference, current=current)
+                                      reference, current=current, skill=skill, switched_off=off)
     if cache is not None and provider is None:
         cache[source_ref] = result
     return result
@@ -416,9 +427,11 @@ def _holds_method(source: SourceProjection, ref: str) -> bool:
     return source.methods is not None and (ref in source.methods or (not source.methods and ref == skill_ref(source)))
 
 
-def _with_skill(methods: tuple[str, ...] | None, public: Mapping[str, Any], reference: str | None) -> tuple[str, ...] | None:
-    """`methods` led by the page's own ref when the page, as released to this caller, is a skill."""
-    if methods is None or vault_skills.recognise(public["path"], public.get("frontmatter")) is None:
+def _with_skill(
+    methods: tuple[str, ...] | None, live: bool, public: Mapping[str, Any], reference: str | None,
+) -> tuple[str, ...] | None:
+    """`methods` led by the page's own ref when the page, as released to this caller, is a switched-on skill (`live`)."""
+    if methods is None or not live:
         return methods
     return (reference or public["path"], *methods)
 
@@ -592,6 +605,7 @@ def _fit_contract(block: dict[str, Any], method: dict[str, Any], allowance: int)
         contract["complete"] = False
     if contract is not None and not contract.get("text"):
         method.pop("contract")
+        method.pop("skill", None)  # the follow text governs a contract; with none carried, the plain line says to load the page
     return packet_chars(block) <= allowance
 
 
@@ -604,7 +618,9 @@ def _method_items(
     `whole` serves a page that lists no method as one method itself, for a page its owner named as the method.
     A skill carries its released body as its contract, within `contract_chars`, and the lead's `selection`.
     """
-    skill = vault_skills.recognise(source.public["path"], source.public.get("frontmatter"))
+    if source.switched_off:
+        return []  # a switched-off skill is no method, whatever named the page as one
+    skill = source.skill
     references = source.methods or ((skill_ref(source),) if whole and source.methods == () else ())
     items = []
     for reference in references:
@@ -665,7 +681,8 @@ def _selected_methods(
         carriers: list[dict[str, Any]] = []
         # Skills first: when the input allowance runs out, the user's own skills are offered before collections.
         for entry in catalogue.entries_by_id(catalogue.skill_ids()):
-            if entry.path and entry.path not in pending:
+            # A switched-off skill is no candidate; the page is checked again when it is read.
+            if entry.path and entry.path not in pending and not vault_skills.switched_off(entry.lifecycle_class):
                 carriers.append({
                     "name": entry.skill, "path": entry.path, "kind": SKILL_KIND, "description_of": _skill_description,
                     "max_chars": vault_skills.DESCRIPTION_MAX_CHARS,
@@ -705,8 +722,15 @@ def _selected_method(
     if source is None:
         return []
     if carrier["kind"] == SKILL_KIND:
-        items = _method_items(source, carrier["path"], whole=True, selection=METHOD_FIT, contract_chars=contract_chars)
-        return [item for item in items if item.get("kind") == SKILL_KIND]
+        items = [
+            item for item in _method_items(source, carrier["path"], whole=True, selection=METHOD_FIT, contract_chars=contract_chars)
+            if item.get("kind") == SKILL_KIND
+        ]
+        for item in items:
+            if "contract" in item:
+                # The follow text rides with the body it governs, so it is served with the contract and cut with it.
+                item["skill"] = skill_block.live(root, carrier["path"], str(source.public.get("body") or ""), caller=caller)
+        return items
     method = {
         "ref": skill_ref(source), "source_ref": carrier["path"], "source_version": source.version,
         "applicability": "read_required", "read_ref": skill_ref(source), "kind": COLLECTION_KIND,
@@ -874,7 +898,7 @@ def compile_context(
                 item["ref"] = source.public.get("ref") or source.public["path"]
             if source.title:
                 item["title"] = source.title
-            if skill := vault_skills.recognise(source.public["path"], source.public.get("frontmatter")):
+            if (skill := source.skill) and not source.switched_off:
                 # The catalogue arrives once per conversation, so a skill lead says what it is on every turn. Its
                 # description stays in the catalogue: a lead must stay cheap.
                 item["kind"], item["name"] = SKILL_KIND, skill.name
@@ -963,15 +987,18 @@ def compile_context(
         # retrieval lead may take its room. Its contract is cut before the method is dropped.
         # Every selected method is seated by its plain line first, so one long contract never starves another
         # method of its place; the contracts then fill the room that is left, in selection order.
-        contracts = {id(method): method.pop("contract", None) for method in selected}
+        contracts = {id(method): (method.pop("contract", None), method.pop("skill", None)) for method in selected}
         for method in selected:
             block["methods"]["items"].append(method)
             if packet_chars(block) > allowance:
                 block["methods"]["items"].pop()
                 _add_missing(block, "budget")
         for method in selected:
-            if contracts[id(method)] and any(method is served for served in block["methods"]["items"]):
-                method["contract"] = contracts[id(method)]
+            contract, skill_part = contracts[id(method)]
+            if contract and any(method is served for served in block["methods"]["items"]):
+                method["contract"] = contract
+                if skill_part:
+                    method["skill"] = skill_part
                 _fit_contract(block, method, allowance)
         for item in candidates:
             links = item.pop("links", [])

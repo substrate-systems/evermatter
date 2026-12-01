@@ -73,6 +73,10 @@ _runtime_managed = False
 _retrieval_proven = False
 _started_at: float | None = None
 _retrieval_generation = 0
+#: The managed runtime's embedding matrix warm, one of `MATRIX_WARM_STATES`, or None before any activation
+#: began. A reader that finds none knows the process has not begun activating, or predates the field.
+MATRIX_WARM_STATES = ("running", "finished", "skipped", "failed")  # nosemgrep: ep-word-set -- the readiness contract's own closed state set, not text to interpret
+_matrix_warm: str | None = None
 
 
 def manage_runtime() -> None:
@@ -91,6 +95,21 @@ def unmanage_runtime() -> None:
         _runtime_managed = False
         _retrieval_proven = False
         _retrieval_generation += 1
+
+
+def set_matrix_warm(state: str) -> None:
+    """Record where the embedding matrix warm stands; `runtime_readiness` publishes it."""
+    global _matrix_warm
+    # nosemgrep: ep-word-membership -- the closed protocol of this process's own warm states, not vault vocabulary.
+    if state not in MATRIX_WARM_STATES:
+        raise ValueError(f"unknown matrix warm state: {state!r}")
+    with _lock:
+        _matrix_warm = state
+
+
+def matrix_warm_state() -> str | None:
+    with _lock:
+        return _matrix_warm
 
 
 def runtime_managed() -> bool:
@@ -465,8 +484,9 @@ def snapshot() -> dict:
 def reset() -> None:
     """Test hook: return to the never-warmed state (mirrors find.clear_cache)."""
     global _retrieval_generation, _runtime_managed, _warm_active, _warm_finished, _started_at
-    global _required_finished, _retrieval_proven
+    global _required_finished, _retrieval_proven, _matrix_warm
     with _lock:
+        _matrix_warm = None
         for c in COMPONENTS:
             _events[c].clear()
             _deferred[c].clear()

@@ -50,7 +50,7 @@ _LIMIT_DID_NOT_FIT = "More leads matched than this reply could hold; ask again w
 _LIMIT_UNAVAILABLE = "Part of memory could not be read this time (<blocks>)."
 _LIMIT_STALE = "Recent changes may not be searchable yet."
 _LIMIT_COLLECTIONS_REACHED = "Records were not searched. <names> may hold rows for this; read them with query_records before relying on this answer."
-_LIMIT_INCOMPLETE_RECORDS = "Recall never reads Records rows, and this recall was incomplete: check query_records before saying what the person has, bought or planned."
+_LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
 
 _LIMIT_CAP = 4
@@ -77,6 +77,8 @@ _FIT_REASONS = frozenset({"budget", "lane_truncated"})
 _LANE_TRUNCATED = "lane_truncated"
 _LANE_FAILED = "lane_failed"
 _UNAVAILABLE = "unavailable"
+#: The entry states of the `records` block (`records_rows`) that carry rows.
+_SERVED_STATES = frozenset({"ready", "partial"})  # nosemgrep: ep-word-set -- closed states the records block declares.
 _UNCHANGED = "unchanged"
 _COLLECTION_KIND = "collection"
 
@@ -117,6 +119,9 @@ TOP_LEVEL_KEEP = frozenset(
         # The caller's own saves: what the agent must check before it tells the user a save landed.
         "pending_write_refs",
         "unsettled_writes",
+        # The records blocks: a collection's sums and its newest rows, which the agent states as they stand.
+        "subject_records",
+        "records",
     }
 )
 
@@ -144,8 +149,8 @@ _BLOCK_ITEM_LISTS: Mapping[str, tuple[str, ...]] = {
 }
 
 #: Item keys kept everywhere (the content: title, ref or read ref, description
-#: or text, and date). `task_context.methods` items also keep `approval` and
-#: their prose `contract` line; `relevant_due_refs` items keep `id` and
+#: or text, and date). `task_context.methods` items also keep `approval`,
+#: their prose `contract` line and a skill's `skill` block; `relevant_due_refs` items keep `id` and
 #: `category`.
 ITEM_KEEP = frozenset(
     {
@@ -167,7 +172,7 @@ ITEM_KEEP = frozenset(
     }
 )
 
-METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract"})
+METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
 DUE_ITEM_KEEP = frozenset({"id", "category", "ref", "fingerprint", "due_since", "anchor"})
 
 #: Kept top-level keys that carry a flat list of items, reduced to ITEM_KEEP in
@@ -220,11 +225,22 @@ def _missing_entries(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return entries
 
 
+def _served_collections(packet: Mapping[str, Any]) -> set[str]:
+    """The refs of the collections whose rows the `records` block served."""
+    served = set()
+    for entry in _items(packet.get("records"), "entries"):
+        collection = entry.get("collection")
+        if entry.get("state") in _SERVED_STATES and isinstance(collection, Mapping) and collection.get("ref"):
+            served.add(collection["ref"])
+    return served
+
+
 def _collection_names(packet: Mapping[str, Any]) -> list[str]:
-    """Titles of the collections among this turn's items, at most three."""
+    """Titles of the collections among this turn's items whose rows the reply does not serve, at most three."""
+    served = _served_collections(packet)
     names = []
     for item in _items(packet.get("skills"), "turn_items") + _items(packet.get("turn_slice")):
-        if item.get("kind") == _COLLECTION_KIND:
+        if item.get("kind") == _COLLECTION_KIND and not {item.get("ref"), item.get("path")} & served:
             name = _title(item)
             if name and name not in names:
                 names.append(name)

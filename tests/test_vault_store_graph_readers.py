@@ -66,10 +66,10 @@ from exomem import (
 from exomem import vault as vaults
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview
-from exomem.governance import egress, lifecycle, page_admission
+from exomem.governance import egress, lifecycle, page_admission, scope_sets
 from exomem.governance import policy as policy_module
 from exomem.governance.principal import library_scope, request_scope
-from exomem.vault_store import mode, ownership, read, rederive, targets, write
+from exomem.vault_store import mode, ownership, read, rederive, scope_pass, targets, write
 from exomem.vocabulary import instances
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
@@ -1835,6 +1835,56 @@ def cpu_pressure():
         return None
 
 
+def host_identity():
+    """The CPU model of this host and the time of one fixed loop on it.
+
+    Two reports from different hosts differ in their timings for a reason that the code does not carry. The
+    loop does the same work on every host, so its time says how fast this host is at the moment, and the
+    model says what the host is. The model is None where the host does not report it.
+    """
+    import time
+
+    model = None
+    try:
+        with open("/proc/cpuinfo") as cpuinfo:
+            model = next((line.partition(":")[2].strip() for line in cpuinfo if line.startswith("model name")), None)
+    except OSError:
+        pass
+    runs = []
+    for _ in range(3):
+        digest, started = b"calibration", time.perf_counter()
+        for _ in range(100_000):
+            digest = hashlib.sha256(digest).digest()
+        runs.append(time.perf_counter() - started)
+    return {"cpu_model": model, "cpu_count": os.cpu_count(), "calibration_seconds": min(runs)}
+
+
+def timed_scope_pass(root, held):
+    """Run the scope-set pass to its end, and say whether it got there, in how many batches and how long it took.
+
+    A batch is a call that ran: the call that ends the pass runs one too, so it counts.
+    """
+    import time
+
+    retry, batches = scope_pass.Retry(), 0
+    wall, cpu = time.perf_counter(), time.process_time()
+    while (outcome := scope_pass.settle(root, held, retry)) in (rederive.ADVANCED, rederive.DONE):
+        batches += 1
+        if outcome == rederive.DONE:
+            break
+    return {"covered": outcome == rederive.DONE, "batches": batches,
+            "wall": time.perf_counter() - wall, "cpu": time.process_time() - cpu}
+
+
+def scope_row_counts(conn, epoch):
+    """The stored scope-set rows, how many an `epoch` other than theirs leaves old and how many resolved."""
+    rows, stale, resolved = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(epoch != ?1), 0), COALESCE(SUM(state = ?2), 0) FROM page_scope_set",
+        (epoch, scope_sets.RESOLVED),
+    ).fetchone()
+    return {"rows": rows, "stale": stale, "resolved": resolved}
+
+
 #: The function that evaluates the ownership rule once; a memoised `classify` calls it only on a miss.
 OWNERSHIP_RULE = "classify_by_rule"
 
@@ -2576,6 +2626,201 @@ def test_store_hub_ranking_reads_yaml_only_for_selected_pages(stored, writer, ca
     assert larger["yaml_decodes"] <= sample["yaml_decodes"], (sample, larger)
 
 
+@pytest.mark.timeout(500)
+def test_a_store_hub_find_gives_every_caller_the_hits_that_ranking_its_whole_pool_gives(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """Store-mode find ranks a hub's pool only as deep as its answer needs. Here the pool is deeper
+    than that window, and the multipliers lift insights from below the window's raw order above
+    the superseded notes that fill it. Every caller must get the hits of a pass over the whole
+    pool, and never a withheld page, including a withheld insight that would lead the answer."""
+    from exomem import find_candidates
+    from exomem.ranking_config import DEFAULT_RANKING
+
+    limit = 5
+    hub = "Knowledge Base/Notes/Hub"
+    pages, withheld_tags = {}, {}
+
+    def page(rel, kind, tag, day, body):
+        pages[rel] = (
+            f"---\ntitle: {PurePosixPath(rel).stem}\ntype: {kind}\nupdated: {day}\n"
+            + ("status: superseded\n" if kind == "note" and "Superseded" in rel else "")
+            + f"tags: [{tag}]\n---\n# {PurePosixPath(rel).stem}\n\n{body}\n"
+        ).encode()
+        withheld_tags[rel] = tag
+
+    # Newest first in the keyword lane, and a second mention ranks the superseded notes first in
+    # BM25: they fill the raw order past the window, in cohorts that no caller withholds.
+    window = max(limit * DEFAULT_RANKING.candidate_multiplier, DEFAULT_RANKING.candidate_floor)
+    superseded = window + 10
+    for n in range(superseded):
+        page(f"{hub}/Superseded-{n:03d}.md", "note", f"cohort-{6 + n % 4}", f"2026-06-{28 - n % 28:02d}",
+             "The lantern, the lantern again, as [[Lantern Claim]] says.")
+    insights = []
+    for n in range(24):
+        rel = f"{hub}/Insight-{n:03d}.md"
+        insights.append(rel)
+        # The first four sit in the cohort that every restricted caller withholds.
+        page(rel, "insight", "cohort-0" if n < 4 else f"cohort-{6 + n % 4}", f"2026-04-{28 - n:02d}",
+             "The lantern, as [[Lantern Claim]] says.")
+    for n in range(80):
+        page(f"{hub}/Note-{n:03d}.md", "note", f"cohort-{n % 6}", f"2026-02-{28 - n % 28:02d}",
+             "The keeper wrote a long entry about the weather, the tide, the boats and the lantern, "
+             "as [[Lantern Claim]] says.")
+    write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "hub", puts=tuple(
+        write.PagePut(rel, body) for rel, body in pages.items()
+    )))
+    restrict_external(stored, 'tags: ["cohort-0"]')
+    scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
+    collect, oracle_runs = find_candidates.collect_candidates, []
+
+    def ranking_the_whole_pool(*args, **kwargs):
+        oracle_runs.append(1)
+        return collect(*args, **{**kwargs, "bounded_ranking": False})
+
+    def answer(caller, whole_pool):
+        find.reset_result_cache()
+        with pytest.MonkeyPatch.context() as patch:
+            if whole_pool:
+                patch.setattr(find_candidates, "collect_candidates", ranking_the_whole_pool)
+            with library_scope(), request_scope(EXTERNAL) if caller != "owner" else contextlib.nullcontext():
+                return find.find(stored, query="lantern", relation_of=CLAIM, limit=limit)
+
+    # Most withheld keeps six of the ten cohorts out, so its admitted pool still exceeds the window.
+    selectors = {"owner": 0, "few withheld": 1, "most withheld": 6, "homonym": 1}
+    twin = "Knowledge Base/Notes/Hidden/Insight-000.md"
+    for caller, cohorts in selectors.items():
+        withheld = {f"cohort-{index}" for index in range(cohorts)}
+        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {json.dumps(sorted(withheld))}\n")
+        if caller == "homonym":
+            # A withheld namesake of an answer page, newer and more on topic than every page above.
+            page(twin, "insight", "cohort-0", "2026-07-01", "The lantern, the lantern, as [[Lantern Claim]] says.")
+            write.commit(writer, put(twin, pages[twin]))
+        bounded, runs = answer(caller, whole_pool=False), len(oracle_runs)
+        whole = answer(caller, whole_pool=True)
+        assert len(oracle_runs) > runs, "the comparison pass ran, or this test compares an answer with itself"
+
+        assert [hit.path for hit in bounded] == [hit.path for hit in whole], caller
+        assert bounded == whole, caller
+        assert len(bounded) == limit, caller
+        if caller != "owner":
+            assert not {hit.path for hit in bounded} & {
+                rel for rel, tag in withheld_tags.items() if tag in withheld
+            }, caller
+        # The answer comes from below the window's raw order, or this test proves nothing.
+        assert {hit.path for hit in bounded} <= set(insights) | {twin}, caller
+
+
+@pytest.mark.timeout(500)
+def test_a_store_hub_find_gives_every_caller_the_hits_that_reading_the_whole_catalogue_gives(
+    stored, writer,  # noqa: F811
+):
+    """Store-mode find reads its lexical lanes for the hub's pool alone, from the page rows that the
+    store keeps between requests. Every caller must get the hits, in the order, that the statements
+    over the whole catalogue give: after each policy change, and after a commit that rewrites,
+    removes and adds pool pages. No answer holds a withheld page or a page outside the pool, and at
+    a limit above the pool each caller gets every matching page that it may read. A scene frame
+    still answers as its video, which the kept rows name as its parent."""
+    from exomem.ranking_config import DEFAULT_RANKING
+
+    hub, strays = "Knowledge Base/Notes/Hub", "Knowledge Base/Notes/Stray"
+    link = "as [[Lantern Claim]] says."
+    pages, tags = {}, {}
+
+    def page(rel, tag, day, body):
+        stem = PurePosixPath(rel).stem
+        pages[rel] = (
+            f"---\ntitle: {stem}\ntype: note\nupdated: {day}\ntags: [{tag}]\n---\n# {stem}\n\n{body}\n"
+        ).encode()
+        tags[rel] = tag
+
+    for n in range(60):
+        # One to three mentions, so the BM25 lane and the newest-first keyword lane order them apart.
+        page(f"{hub}/Log-{n:03d}.md", f"cohort-{n % 6}", f"2026-03-{28 - n % 28:02d}",
+             "The harbour light burns. " * (1 + n % 3) + f"The keeper agrees, {link}")
+    for n in range(24):
+        # The word inside a longer one: the keyword lane alone finds these.
+        page(f"{hub}/Side-{n:03d}.md", f"cohort-{n % 6}", f"2026-04-{28 - n:02d}", f"A harbourside walk, {link}")
+    for n in range(12):
+        page(f"{hub}/Quiet-{n:03d}.md", f"cohort-{n % 6}", f"2026-05-{28 - n:02d}", f"The tide turns, {link}")
+    # Newer and more on topic than every pool page, with no link to the hub. They outnumber the
+    # deepest lane window of the caller with the smallest pool (the keyword lane reads three times
+    # the candidate floor), so a lane that ranked them would leave that caller's pages no place.
+    for n in range(3 * DEFAULT_RANKING.candidate_floor + 10):
+        page(f"{strays}/Stray-{n:03d}.md", f"cohort-{n % 6}", "2026-06-01", "The harbour, the harbour, the harbour keeper.")
+    # Only the frame holds the word. It answers as its video, which every caller may read.
+    media = f"{hub}/media/walk.mp4"
+    video, frame = f"{media}.md", f"{media}.frames/scene.jpg.md"
+    footage = {
+        video: f"---\ntitle: Walk video\ntype: source\nmedia_type: video\n---\n# Walk\n\nA transcript, {link}\n",
+        frame: (
+            f"---\ntitle: Scene\ntype: source\nparent_media: {media}\nmedia_type: video\nframe_ts: 0.1\n"
+            f"evidence_file: {media}.frames/scene.jpg\nupdated: 2026-01-01\n---\n# Scene\n\n"
+            f"The harbour light at dusk, {link}\n"
+        ),
+    }
+    write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "hub", puts=(
+        *(write.PagePut(rel, body) for rel, body in pages.items()),
+        *(write.PagePut(rel, body.encode()) for rel, body in footage.items()),
+    )))
+    restrict_external(stored, 'tags: ["cohort-0"]')
+    scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
+    catalogue_reads = []
+
+    def answer(caller, query, limit, whole_catalogue):
+        find.reset_result_cache()
+        with pytest.MonkeyPatch.context() as patch:
+            if whole_catalogue:
+                # Without its kept page rows, each lane runs its statement over the whole catalogue.
+                patch.setattr(lexstore.LexicalStore, "_stored_page_rows", lambda *_: catalogue_reads.append(1))
+            with library_scope(), request_scope(EXTERNAL) if caller != "owner" else contextlib.nullcontext():
+                return find.find(stored, query=query, relation_of=CLAIM, limit=limit)
+
+    def check(caller, withheld):
+        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {json.dumps(sorted(withheld))}\n")
+        readable = {rel for rel, tag in tags.items() if caller == "owner" or tag not in withheld}
+        # A window below the pool, the whole pool, and two words that the lanes combine differently.
+        for query, limit in (("harbour", 5), ("harbour", 100), ("harbour keeper", 100)):
+            pooled, reads = answer(caller, query, limit, whole_catalogue=False), len(catalogue_reads)
+            whole = answer(caller, query, limit, whole_catalogue=True)
+            assert len(catalogue_reads) > reads, "the comparison read ran, or this test compares an answer with itself"
+
+            assert [hit.path for hit in pooled] == [hit.path for hit in whole], (caller, query, limit)
+            assert pooled == whole, (caller, query, limit)
+            assert {hit.path for hit in pooled} <= {rel for rel in readable if rel.startswith(hub)} | {video}, (caller, query)
+            assert {hit.relation_match["counterpart"] for hit in pooled} == {CLAIM}, (caller, query)
+            if (query, limit) == ("harbour", 100):
+                # Every page of the pool that holds the word and that this caller may read, and no other.
+                assert {hit.path for hit in pooled} == {
+                    rel for rel in readable if rel.startswith(hub) and b"harbour" in pages[rel]
+                } | {video}, caller
+
+    check("owner", set())
+    check("few withheld", {"cohort-0"})
+    # Four of the six cohorts: a caller whose pool is a small part of the hub's.
+    check("most withheld", {f"cohort-{index}" for index in range(4)})
+    # A withheld namesake of an answer page, in the pool, newer and more on topic than that page.
+    twin = f"{hub}/Hidden/Log-001.md"
+    page(twin, "cohort-0", "2026-07-01", f"The harbour light, the harbour light, the harbour keeper, {link}")
+    write.commit(writer, put(twin, pages[twin]))
+    check("homonym", {"cohort-0"})
+
+    # One commit moves pages into and out of the answer: the kept rows must follow each of them.
+    leaves, joins, removed, added = f"{hub}/Log-002.md", f"{hub}/Quiet-002.md", f"{hub}/Log-003.md", f"{hub}/New-000.md"
+    page(leaves, "cohort-2", "2026-07-02", f"The tide turns, {link}")
+    page(joins, "cohort-2", "2026-07-02", f"The harbour light burns for the keeper, {link}")
+    page(added, "cohort-3", "2026-07-03", f"The harbour keeper lights the harbour, {link}")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "rewrite", deletes=(write.PageDelete(removed),),
+        puts=tuple(write.PagePut(rel, pages[rel]) for rel in (leaves, joins, added)),
+    ))
+    del pages[removed], tags[removed]
+    check("owner", set())
+    check("few withheld", {"cohort-0"})
+
+
 def test_a_stores_ordering_rows_equal_its_full_ranking_rows_field_for_field(stored, writer):  # noqa: F811
     """Find orders its whole candidate pool from slim rows; each field they hold or decode on demand
     must be the full ranking row's, including a status that is not a plain string."""
@@ -2675,7 +2920,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
             puts.append(write.PagePut(rel, body))
         write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "drill", puts=tuple(puts)))
     restrict_external(stored, 'tags: ["cohort-0"]')
-    report = {"pages": GENERATED, "hub_links": links,
+    report = {"pages": GENERATED, "hub_links": links, "host": host_identity(),
               "units_per_page": int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")), "samples": {}}
     report_path = Path(os.environ["EXOMEM_ADMISSION_DRILL_REPORT"])
     repeats = int(os.environ.get("EXOMEM_ADMISSION_DRILL_REPEATS", "3"))
@@ -2755,12 +3000,25 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     [(degree, choose(sample[clock] for sample in found)) for degree, found in swept.items()]
                 )
         report_path.write_text(json.dumps(report, indent=2))
+    # The scope-set pass over the epoch that the drill's policy edits left. The registry pass finishes first,
+    # because the scope-set pass waits for it, and it derives each row on its way, so this pass has little to do.
+    import time
+
+    while rederive.settle(stored, writer) == rederive.ADVANCED:
+        pass
+    first_pass = timed_scope_pass(stored, writer)
     with read.snapshot(stored) as snapshot:
         report["rows"] = {table: snapshot.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                           for table in ("store_pages", "semantic_units", "graph_nodes", "graph_edges")}
+        if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_scope_set'").fetchone():
+            report["scope_sets"] = {
+                **scope_sets.census(snapshot.connection, stored, scope_sets.current_basis(stored).epoch),
+                # The pass that fills the rows under the epoch the drill left, which the registry pass has just
+                # derived already: `upgrade_pass` below is the window of a release. `covered` is false when the pass
+                # could not run to its end, and then the seconds are no window.
+                "pass": {"covered": first_pass["covered"], "seconds": first_pass["wall"], "batches": first_pass["batches"]},
+            }
         if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_admission'").fetchone():
-            import time
-
             from exomem.governance import page_admission, policy
 
             facts = snapshot.connection.execute("SELECT path, simple, subject FROM page_admission").fetchall()
@@ -2773,6 +3031,37 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                 "distinct_selector_sets": len(sets),
                 "selector_us_per_page": (time.perf_counter() - started) * 1e6 / len(subjects),
             }
+    if "scope_sets" in report:
+        # The absence window of an upgrade (D4): a release moves the epoch and changes no page, so every stored row
+        # is old and the pass derives them all. The epoch digests `VERSION`, so moving it here stands for a release.
+        from unittest import mock
+
+        from exomem.collection_store import runtime
+
+        with mock.patch.object(scope_sets, "VERSION", scope_sets.VERSION + 1):
+            moved = scope_sets.current_basis(stored).epoch
+            while rederive.settle(stored, writer) == rederive.ADVANCED:
+                pass
+            with read.snapshot(stored) as snapshot:
+                before = scope_row_counts(snapshot.connection, moved)
+            assert before["rows"] and before["stale"] == before["rows"], before
+            upgrade = timed_scope_pass(stored, writer)
+            with read.snapshot(stored) as snapshot:
+                after = scope_row_counts(snapshot.connection, moved)
+        assert upgrade["covered"], upgrade
+        assert after["stale"] == 0 and after["resolved"] == before["resolved"], (before, after)
+        report["scope_sets"]["upgrade_pass"] = {
+            "covered": upgrade["covered"], "rows_stale_before": before["stale"], "rows_resolved": after["resolved"],
+            "batches": upgrade["batches"], "seconds": {"wall": upgrade["wall"], "cpu": upgrade["cpu"]},
+            # What a service adds to the loop's own time: each batch waits for the foreground's grace when the
+            # service is idle, and for the defer limit when foreground reads keep it busy. Both come from the runtime.
+            "service_bound_seconds": {
+                "idle": upgrade["batches"] * runtime.FOREGROUND_GRACE_SECONDS + upgrade["wall"],
+                "busy": upgrade["batches"] * runtime.MAINTENANCE_DEFER_SECONDS,
+            },
+            "constants": {"FOREGROUND_GRACE_SECONDS": runtime.FOREGROUND_GRACE_SECONDS,
+                          "MAINTENANCE_DEFER_SECONDS": runtime.MAINTENANCE_DEFER_SECONDS},
+        }
     if profile_path := os.environ.get("EXOMEM_ADMISSION_DRILL_PROFILE"):
         import cProfile
         import pstats

@@ -143,7 +143,7 @@ new capture. Both stay readable and filterable, and `files.reclassify` classifie
 
 ## Capture
 
-<the captured content, verbatim>
+<the captured content, unchanged>
 
 ## Why captured
 
@@ -152,7 +152,7 @@ new capture. Both stay readable and filterable, and `files.reclassify` classifie
 
 Save originals whole through `save_source`. A source takes one of two forms with the same fields: a
 transcript (content as is) or an origination record (a session-reasoning capture whose `ingested_into`
-lists what it produced). A session goes in verbatim under `## Capture`.
+lists what it produced). A session record goes under `## Capture`.
 
 ## research-note
 

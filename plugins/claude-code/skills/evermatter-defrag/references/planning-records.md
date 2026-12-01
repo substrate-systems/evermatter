@@ -87,6 +87,12 @@ guards, and never replay an obsolete intent blindly.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
   `revise` or `rebaseline` calls.
 
+**Linking a page to its collection.** When a page's subject has its entries in a Records or Planning collection,
+name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. Copy `manifest_path` from
+`query_records()` or `query_plan_items()`, because a title does not identify a collection. `recorded_in` is the only
+relation that may target a collection. A plain link or another relation to a collection is not the page's typed
+relation. When a write refuses a generic edge to a collection, its menu lists `recorded_in` first: retry with it.
+
 **Migrating a Markdown table into Records.** A page that holds a table of past entries, such as a ledger,
 imports as rows without retyping a cell. `read_instructions(topic="records.import")` gives the full contract.
 
@@ -109,6 +115,9 @@ imports as rows without retyping a cell. `read_instructions(topic="records.impor
 6. When the preview's `coverage` is `partial`, `columns`, `unparsed_cells` and `check_sum` are null. Split the page
    into smaller tables, or export it as csv, then preview again.
 7. A derived collection refuses `markdown-table`. Use csv or ndjson with `members` for it.
+8. When the import job is complete, add `- recorded_in [[<manifest_path>]]` under `## Relations` on the note page
+   that held the table. Take the path from `query_records()`. An edge that you write before the job completes may
+   not resolve yet.
 
 ```json
 {"mode": "preview", "source_ref": "<the Evidence path save_evidence returned>", "format": "markdown-table",
@@ -175,7 +184,7 @@ views, references or rollups. You author no schema for it:
   `item`, typed from its value (a string, number, boolean or ISO date), creates the collection and adds the row.
   Report both in the same reply. Give every field a plain value: a null, list or object cannot be typed from one
   row.
-- `advisory`: propose the named collection in the user's own words. After one inline confirmation, create it with
+- `advisory`: propose the named collection in the user's own terms. After one inline confirmation, create it with
   `manage_memory(operation="records.create", arguments={...})` (no `automatic`), then call `add_record`.
 - `off`: initiate nothing. A creation the user asks for is served as before.
 
@@ -283,6 +292,16 @@ owed. Report an unknown count as unknown, never as zero. A `warming`, `unavailab
 numbers and leads with its `reason`: say the total is not available here, and query the collection if the user
 needs it now. When `subject_records` itself leads with a `reason` and a `state`, its sums could not be read this
 time, or a collection is still indexing: say so the same way.
+
+A turn that reaches a Records collection also carries a `records` block. Each entry names the `collection`, how the
+turn `reached_by` it, and a `summary` sentence to repeat as it stands: how many rows, of how many, in what order, read
+at what time, and the call that reads them again. A `ready` or `partial` entry holds the newest rows, newest first,
+with their key, plain values and, for a collection ordered by last change, when each row changed. A `partial` entry
+has no total: say so. A row shows the fields the caller may read, not its links, and a count of rows or fields left
+out. Treat the rows as true as of the read time. An entry with state `header`, `unavailable`, `omitted` or `no_room`
+holds no rows: its `summary` says why and gives the `query_records` call that reads the collection. Run that call
+before you say what the person has, and report a total that is not given as unknown, never as zero. A collection
+reached only loosely, such as a partial or ambiguous match, always has a header.
 
 A strong route that a declared `match` produced carries a `disposition`, whatever the note's type, set by the
 user's prominence:

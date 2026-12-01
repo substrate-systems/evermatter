@@ -758,7 +758,7 @@ def test_the_server_tells_every_client_to_activate_context_first(
     """Hosts with lifecycle hooks inject the working set before a turn; hosts
     without them (chat apps, generic MCP clients) only ever see what the server
     says about itself. The MCP `initialize` instructions are that channel, so
-    they must name the tool, the moment, and the verbatim-turn rule, and must
+    they must name the tool, the moment, and what goes in `turn`, and must
     name only a tool the surface actually registers.
     """
     mcp = _build_server(tmp_path, monkeypatch)
@@ -767,7 +767,7 @@ def test_the_server_tells_every_client_to_activate_context_first(
 
     assert "recall_context" in instructions
     assert "Before you answer" in instructions
-    assert "word for word" in instructions
+    assert "request as turn" in instructions
     tools = asyncio.run(mcp.list_tools())
     assert {"recall_context", "read_instructions"} <= {tool.name for tool in tools}
     # Short enough that a client which truncates server instructions keeps it.
