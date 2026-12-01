@@ -189,6 +189,56 @@ def copy_records_store(records_db: Path, vault: Path) -> dict[str, str]:
     return {str(collection_id): str(path) for collection_id, path in rows}
 
 
+def copy_embedding_index(seed_dir: Path, vault: Path) -> dict[str, str]:
+    """Copy the snapshot's semantic index into the arm's state, so every arm searches the same vectors.
+
+    The warm-up loads an index and never builds one, so an embeddings arm needs a seed: an arm-shaped
+    directory that `exomem index` filled once under `isolated_environment`. Its serving sidecar is the
+    one its active pointer names, else the legacy sidecar. The copy uses the SQLite backup API.
+
+    A state directory is named after its vault's path, and each arm runs on its own copy of the snapshot,
+    so the seed's one vault state directory is found by what it holds, not by its name.
+    """
+    from exomem import index_paths, state_paths
+
+    target_dir = state_paths.ensure_vault_state_dir(vault)
+    held = [
+        directory
+        for directory in sorted((Path(seed_dir) / "state").glob("*"))
+        if (directory / index_paths.ACTIVE_SIDECAR_POINTER).is_file()
+        or (directory / index_paths.EMBEDDINGS_SIDECAR).is_file()
+    ]
+    if len(held) != 1:
+        raise ReachError(f"the seed must hold the semantic index of exactly one vault; it holds {len(held)}")
+    [source_dir] = held
+    pointer = source_dir / index_paths.ACTIVE_SIDECAR_POINTER
+    name = index_paths.EMBEDDINGS_SIDECAR
+    if pointer.is_file():
+        name = pointer.read_text(encoding="utf-8").strip()
+        if not index_paths.SPACE_SIDECAR_RE.fullmatch(name):
+            raise ReachError("the seed's active embeddings pointer names no sidecar")
+    source = source_dir / name
+    if not source.is_file():
+        raise ReachError("the seed holds no semantic index for this snapshot")
+    target = target_dir / name
+    if target.exists():
+        raise ReachError("the arm already holds a semantic index; artifacts are immutable")
+    reader = sqlite3.connect(f"file:{quote(str(source.resolve()))}?mode=ro", uri=True, timeout=30)
+    copy = sqlite3.connect(str(target))
+    try:
+        reader.backup(copy)
+    finally:
+        copy.close()
+        reader.close()
+    if pointer.is_file():
+        shutil.copyfile(pointer, target_dir / index_paths.ACTIVE_SIDECAR_POINTER)
+    digest = hashlib.sha256()
+    with target.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return {"seed": str(Path(seed_dir).resolve()), "sidecar": name, "sha256": digest.hexdigest()}
+
+
 class ToolCaller:
     """Calls the product's tools in process, as the vault owner, the way the membench adapter does."""
 
@@ -381,6 +431,19 @@ def _embeddings_profile(requested: bool) -> dict[str, Any]:
     return {"profile": "embeddings", "embeddings": "on"}
 
 
+def snapshot_digest(vault: Path) -> str:
+    """One digest of every file's path and bytes, so arms can show they read the same snapshot wherever it lies."""
+    digest = hashlib.sha256()
+    for path in sorted(Path(vault).rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            digest.update(path.relative_to(vault).as_posix().encode() + b"\0")
+            with path.open("rb") as handle:
+                for block in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(block)
+            digest.update(b"\0")
+    return digest.hexdigest()
+
+
 def capture_arm(
     root: Path,
     *,
@@ -390,29 +453,45 @@ def capture_arm(
     cases_path: Path,
     records_db: Path | None = None,
     embeddings: bool = False,
+    embedding_seed: Path | None = None,
     ready_timeout_s: float = DEFAULT_READY_TIMEOUT_S,
     poll_s: float = DEFAULT_POLL_S,
 ) -> dict[str, Any]:
     """Capture one arm's recall and search answers for every case, and write its manifest last."""
     check_name("run", run)
     check_name("arm", arm)
-    vault = Path(vault).resolve()
-    if not vault.is_dir():
+    source_vault = Path(vault).resolve()
+    if not source_vault.is_dir():
         raise ReachError("the snapshot directory does not exist")
     cases_bytes = Path(cases_path).read_bytes()
     cases = read_cases(cases_path)
     arm_dir = reach_dir(root, run, arm)
     if arm_dir.exists():
         raise ReachError("this run and arm already exist; artifacts are immutable")
+    if embedding_seed is not None and not embeddings:
+        raise ReachError("an embedding seed serves only an embeddings run")
 
     created = dt.datetime.now(dt.UTC)
     try:
+        # The product writes into the vault it serves (governance receipts, for one), so each arm runs
+        # on its own copy and the snapshot that every arm shares stays as it was taken.
+        snapshot_sha256 = snapshot_digest(source_vault)
+        arm_dir.mkdir(parents=True, mode=0o700)
+        vault = arm_dir / "vault"
+        shutil.copytree(source_vault, vault, symlinks=True)
         with isolated_environment(arm_dir, vault, embeddings=embeddings) as settings:
             profile = _embeddings_profile(embeddings)
             from exomem import embeddings as embeddings_module
             from exomem import find as find_module
+            from exomem import state_migration
 
+            # Start-up writes the first state manifest only while the arm's state is empty; a copied
+            # semantic index would make it refuse as unmigrated state, so the manifest comes first.
+            state_migration.bootstrap_fresh_state(vault)
             collections = copy_records_store(records_db, vault) if records_db is not None else None
+            seeded = (
+                copy_embedding_index(embedding_seed, vault) if embedding_seed is not None else None
+            )
             find_module.clear_cache()
             embeddings_module.clear_embedding_indexes()
             from exomem.server import build_server
@@ -483,7 +562,8 @@ def capture_arm(
         else "the warm-up or the probes did not finish within the bound; nothing is scored",
         "created_utc": created.isoformat(timespec="seconds"),
         "finished_utc": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
-        "vault": str(vault),
+        "vault": str(source_vault),
+        "snapshot_sha256": snapshot_sha256,
         "cases_sha256": hashlib.sha256(cases_bytes).hexdigest(),
         "case_ids": [case["id"] for case in cases],
         "recall_arguments": RECALL_ARGUMENTS,
@@ -492,6 +572,7 @@ def capture_arm(
         "readiness": readiness,
         "records_store_copied": records_db is not None,
         "records_collections": collections,
+        "embedding_seed": seeded,
         "environment": sorted(settings),
         "calls": {"recall_context": len(rows), "search_memory": len(rows)},
     }
@@ -502,6 +583,23 @@ def capture_arm(
 # ---------------------------------------------------------------------------
 # Scoring
 # ---------------------------------------------------------------------------
+
+
+def shared_snapshot(root: Path, run: str, arms: Mapping[str, Arm]) -> Path:
+    """The snapshot both arms read, to resolve references against; refuses arms that read different ones.
+
+    Arms that recorded a snapshot digest match by it, so a snapshot may move; older arms match by path.
+    An arm's own copy is preferred, since it holds the snapshot's bytes wherever the source now lies.
+    """
+    digests = {arm.manifest.get("snapshot_sha256") for arm in arms.values()}
+    paths = {arm.manifest["vault"] for arm in arms.values()}
+    if (None in digests and len(paths) != 1) or (None not in digests and len(digests) != 1):
+        raise ReachError("the two arms were captured against different snapshots")
+    for name in arms:
+        copy = reach_dir(root, run, name) / "vault"
+        if copy.is_dir():
+            return copy
+    return Path(next(iter(paths)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -870,14 +968,11 @@ def score_reach(
     for name, arm in arms.items():
         if arm.manifest["cases_sha256"] != sha:
             raise ReachError(f"arm {name} was captured against a different cases file")
-    vaults = {arm.manifest["vault"] for arm in arms.values()}
-    if len(vaults) != 1:
-        raise ReachError("the two arms were captured against different snapshots")
     collections = {
         **(arms[base].manifest["records_collections"] or {}),
         **(arms[cand].manifest["records_collections"] or {}),
     }
-    resolver = build_resolver(Path(next(iter(vaults))), collections)
+    resolver = build_resolver(shared_snapshot(root, run, arms), collections)
 
     scored: list[dict[str, Any]] = []
     undecided = no_refs = 0
@@ -993,10 +1088,7 @@ def stability(root: Path, run: str, cases_path: Path, *, base: str, cand: str) -
         raise ReachError("--base and --cand must name two different arms")
     arms = {name: load_arm(root, run, name) for name in (base, cand)}
     cases = read_cases(cases_path)
-    vaults = {arm.manifest["vault"] for arm in arms.values()}
-    if len(vaults) != 1:
-        raise ReachError("the two arms were captured against different snapshots")
-    resolver = build_resolver(Path(next(iter(vaults))), None)
+    resolver = build_resolver(shared_snapshot(root, run, arms), None)
 
     rows: list[dict[str, Any]] = []
     for case in cases:
@@ -1067,6 +1159,7 @@ def _capture_command(args: argparse.Namespace) -> int:
         cases_path=Path(args.cases),
         records_db=Path(args.records_db) if args.records_db else None,
         embeddings=args.embeddings,
+        embedding_seed=Path(args.embedding_seed) if args.embedding_seed else None,
         ready_timeout_s=args.ready_timeout,
         poll_s=args.poll,
     )
@@ -1173,6 +1266,11 @@ def add_commands(commands: Any) -> None:
         "--embeddings",
         action="store_true",
         help="run the semantic lane; refuses if the model cannot load",
+    )
+    capture_cmd.add_argument(
+        "--embedding-seed",
+        default=None,
+        help="with --embeddings, an arm-shaped directory that `exomem index` filled once; its index is copied",
     )
     capture_cmd.add_argument(
         "--ready-timeout",

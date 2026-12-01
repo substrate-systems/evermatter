@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -115,6 +116,7 @@ def _arm(
     *,
     valid: bool = True,
     collections: dict | None = None,
+    snapshot_sha256: str | None = None,
 ) -> None:
     directory = reach.reach_dir(root, "r1", arm)
     private.write_json(
@@ -123,6 +125,7 @@ def _arm(
             "valid": valid,
             "invalid_reason": None if valid else "the probes never became ready; nothing is scored",
             "vault": str(vault),
+            **({"snapshot_sha256": snapshot_sha256} if snapshot_sha256 else {}),
             "cases_sha256": sha,
             "profile": "lexical",
             "records_collections": collections,
@@ -540,6 +543,8 @@ def test_the_capture_runs_in_isolation_and_leaves_the_snapshot_alone(
     # A page without an identity is named by its path, one with an identity by its memory ref.
     assert any(ref.endswith("shed.md") for ref in row["search"]["refs"])
     assert _tree_digest(snapshot) == before
+    assert manifest["snapshot_sha256"] == reach.snapshot_digest(snapshot)
+    assert (directory / "vault" / NOTES / "shed.md").is_file(), "the arm served its own copy"
     assert not untouched_state.exists()
     assert not (tmp_path / "other-live-state").exists()
 
@@ -569,6 +574,63 @@ def test_the_records_store_is_copied_into_the_arm_and_the_source_is_never_writte
 
     assert collections == {ORDERS_ID: MANIFEST}
     assert hashlib.sha256(source.read_bytes()).hexdigest() == before
+
+
+def test_an_arm_serves_the_semantic_index_its_seed_holds(tmp_path: Path, snapshot: Path) -> None:
+    """The warm-up never builds an index, so an embeddings arm only has vectors when the seed's
+    serving sidecar lands where the product looks for it, its active pointer included."""
+    from exomem import index_paths, state_paths
+
+    seed = tmp_path / "seed"
+    space = index_paths.space_sidecar_name("a vector space")
+    with reach.isolated_environment(seed, snapshot, embeddings=True):
+        seed_state = state_paths.ensure_vault_state_dir(snapshot)
+        with sqlite3.connect(seed_state / space) as built:
+            built.execute("CREATE TABLE chunks (path TEXT)")
+            built.execute("INSERT INTO chunks VALUES ('Knowledge Base/Notes/shed.md')")
+        built.close()
+        (seed_state / index_paths.ACTIVE_SIDECAR_POINTER).write_text(f"{space}\n")
+    arm_dir = reach.reach_dir(tmp_path / "private", "r1", "base")
+    # An arm runs on its own copy of the snapshot, so its state directory has another name than the seed's.
+    copy = shutil.copytree(snapshot, arm_dir / "vault")
+
+    with reach.isolated_environment(arm_dir, copy, embeddings=True):
+        from exomem import state_migration
+
+        assert state_migration.bootstrap_fresh_state(copy)
+        seeded = reach.copy_embedding_index(seed, copy)
+        serving = index_paths.sidecar_path(copy)
+        state_migration.require_vault_state_ready(copy)  # start-up accepts the seeded state
+
+        assert arm_dir in serving.parents and serving.name == space
+        with sqlite3.connect(f"file:{serving}?mode=ro", uri=True) as copied:
+            assert copied.execute("SELECT path FROM chunks").fetchall() == [
+                ("Knowledge Base/Notes/shed.md",)
+            ]
+        copied.close()
+        with pytest.raises(reach.ReachError, match="immutable"):
+            reach.copy_embedding_index(seed, copy)
+
+    assert seeded["sidecar"] == space
+    assert seeded["sha256"] == hashlib.sha256(serving.read_bytes()).hexdigest()
+
+
+def test_arms_match_by_snapshot_digest_so_a_moved_snapshot_still_scores(tmp_path: Path, snapshot: Path) -> None:
+    """A snapshot moved to lasting storage keeps its bytes; arms that read different bytes never pair."""
+    case = {"id": "c1", "turn": "t", "decisive_refs": [f"{NOTES}/lead.md"]}
+    cases_path, sha = _cases(tmp_path, [case])
+    root = tmp_path / "private"
+    moved = shutil.copytree(snapshot, tmp_path / "moved")
+    digest = reach.snapshot_digest(snapshot)
+    _arm(root, "base", snapshot, sha, [_row("c1", _packet(), [])], snapshot_sha256=digest)
+    _arm(root, "cand", moved, sha, [_row("c1", _packet(leads=[_lead(f"{NOTES}/lead.md")]), [])],
+         snapshot_sha256=digest)
+    report = reach.score_reach(root, "r1", cases_path, base="base", cand="cand")
+    assert report["paired"]["recall_a"]["mean"] == 1.0
+
+    _arm(root, "other", moved, sha, [_row("c1", _packet(), [])], snapshot_sha256="0" * 64)
+    with pytest.raises(reach.ReachError, match="different snapshots"):
+        reach.score_reach(root, "r1", cases_path, base="base", cand="other")
 
 
 def test_the_score_command_writes_its_report_inside_the_private_directory(
