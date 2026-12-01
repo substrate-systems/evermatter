@@ -65,8 +65,7 @@
   ],
   "primitives": [
     "source",
-    "asset",
-    "production",
+    "production-log",
     "entity",
     "record"
   ],
