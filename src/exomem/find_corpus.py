@@ -22,7 +22,7 @@ from . import freshness, privacy_log, request_budget
 from .find_types import ParsedPage
 from .kbdir import managed_root, managed_split
 from .vault import _FM_PATTERN as FRONTMATTER_PATTERN
-from .vault import CORPUS_EXCLUDED_DIR_NAMES, markdown_lf, relative_posix
+from .vault import CORPUS_EXCLUDED_DIR_NAMES, markdown_lf, opens_frontmatter_fence, relative_posix
 
 if TYPE_CHECKING:
     from .reserved_paths import GenericFileSnapshot
@@ -1061,9 +1061,11 @@ def _parse_page_after_checkpoint(
     else:
         frontmatter = {}
         body = text
-        if text.removeprefix("\ufeff").startswith("---\n"):
+        if opens_frontmatter_fence(text):
             # An opening fence without the complete frontmatter grammar is
-            # ambiguous metadata, not proof that the page has no metadata.
+            # ambiguous metadata, not proof that the page has no metadata. The
+            # grammar allows one byte-order mark, so a fence behind several is
+            # ambiguous too.
             frontmatter_valid = False
 
     if resolved_relative is not None:

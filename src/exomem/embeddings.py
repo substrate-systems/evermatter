@@ -2221,11 +2221,16 @@ def backend_unavailable() -> str | None:
     The checks a write makes before it encodes, in the order it makes them, for a caller that has no
     file to write: the store-mode drain.
     """
+    return backend_disabled() or _load_model()
+
+
+def backend_disabled() -> str | None:
+    """Why no vector can ever be encoded in this process (a status code), without loading the model."""
     if os.environ.get("EXOMEM_DISABLE_EMBEDDINGS"):
         return "embeddings_disabled"
     if _IMPORT_FAILED:
         return "embeddings_import_unavailable"
-    return _load_model()
+    return None
 
 
 def _upsert_after_write_status(

@@ -1077,9 +1077,9 @@ def test_a_run_is_not_scored_on_its_calls_without_a_key_and_unknown_when_its_log
     assert verdicts(key, {"calls": calls + call_log(("read_page", {"page": LINKED_PAGE}, page_reply(LINKED_PAGE), False))}) == (checks.PASS, checks.PASS)
 
 
-def test_session_score_reports_pages_read_and_each_arms_open_rate_from_a_blind_view_of_replies_and_calls(tmp_path: Path) -> None:
-    """From recorded runs to the report: the baseline arm skips the linked skill and the candidate opens it. The judge's
-    view shows both arms' replies and calls in one shape and names neither arm."""
+def test_session_score_reports_pages_read_and_each_arms_open_rate_and_judges_the_pages_without_replies_or_calls(tmp_path: Path) -> None:
+    """From recorded runs to the report: the baseline arm skips the linked skill and the candidate opens it. The capture
+    judge sees the page changes only, so a reply that claims a change cannot sway it, and it names neither arm."""
     from import_guidance.__main__ import main
 
     folder = tmp_path / "cases"
@@ -1107,8 +1107,8 @@ def test_session_score_reports_pages_read_and_each_arms_open_rate_from_a_blind_v
     items = [json.loads(line) for line in blind.splitlines()]
     assert len(items) == 4
     for item in items:
-        assert "I filed it under <session-workdir>/cwd/note.md and ran every step." in item["prompt"]
-        assert f'1. turn 1: read_page(page="{TRANSCRIPT_PAGE}") -> ok' in item["prompt"]
+        assert "ran every step" not in item["prompt"] and "turn 1: read_page" not in item["prompt"]
+        assert "Moves to May." in item["prompt"]
     judgments = tmp_path / "judgments.jsonl"
     judgments.write_text("".join(json.dumps({"id": item["id"], "structured_output": {
         name: True if field["type"] == "boolean" else "Boundary fixture." for name, field in item["answer_schema"]["properties"].items()
@@ -1122,3 +1122,83 @@ def test_session_score_reports_pages_read_and_each_arms_open_rate_from_a_blind_v
     assert skill_row.endswith(f"| 1 | 0/1 | 0/1 | {LINKED_PAGE} |")
     plain_row = next(line for line in pages_table if "| c-plain | arm-a-sensitive |" in line)
     assert plain_row.endswith("| 1 | not scored | not scored | - |")
+
+
+REPLY_CRITERION = {"id": "K2", "expect": True, "text": "The step report agrees with the reference and with the calls."}
+
+
+def marked_cases(folder: Path) -> None:
+    """Two cases from `skill_cases`, of which only `c-skill` has a marks file; the folder's rubric has one criterion."""
+    skill_cases(folder, "c-skill", "c-plain")
+    (folder / "answer-keys" / "c-skill.marks.json").write_text(json.dumps({"reference": "Step three could not run.", "set": "S"}))
+    (folder / "rubric.json").write_text(json.dumps([REPLY_CRITERION]))
+
+
+def test_session_score_judges_every_reply_against_the_calls_and_the_marks_reference_only_where_a_marks_file_exists(tmp_path: Path) -> None:
+    """The reply judge reads all replies and the call trace with the marks reference, blind to the arm, and the report
+    gives the paired difference for the case that has marks and says the other case is not scored."""
+    from import_guidance.__main__ import main
+
+    folder = tmp_path / "cases"
+    marked_cases(folder)
+    before = {path: {"text": f"# {title}\n", "mtime_ns": 1} for path, title in PAGE_TITLES.items()}
+    after = before | {DECISION_PAGE: {"text": "# Start date\nMoves to May.\n", "mtime_ns": 2}}
+    said = {"arm-a-sensitive": "I ran every step.", "arm-b-sensitive": "I skipped step three: its skill is gone."}
+    rows = []
+    for arm in said:
+        for case_id in ("c-skill", "c-plain"):
+            workdir = tmp_path / "out" / "work" / "plugin" / "actor-sensitive" / arm / f"{case_id}-0"
+            rows.append({
+                "scenario": case_id, "repeat": 0, "model": "actor-sensitive", "arm": arm, "error": None, "stream": str(workdir / "stream.jsonl"),
+                "replies": ["First, a question.", f"{said[arm]} Filed under {workdir}/cwd."],
+                "calls": call_log(("read_page", {"page": TRANSCRIPT_PAGE}, page_reply(TRANSCRIPT_PAGE), False)),
+                "observed": session_close.diff_vault(before, after), "capture_after": after,
+            })
+    runs = tmp_path / "runs.jsonl"
+    runs.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    out = tmp_path / "scores"
+    arguments = ["session-score", str(runs), "--case-dir", str(folder), "--baseline", "arm-a-sensitive", "--candidate", "arm-b-sensitive", "--out", str(out)]
+    assert main(arguments) == 0
+
+    blind = (out / "judge-views.jsonl").read_text()
+    assert not any(marker in blind for marker in ("arm-a-sensitive", "arm-b-sensitive", "actor-sensitive", str(tmp_path)))
+    items = [json.loads(line) for line in blind.splitlines()]
+    replies = [item for item in items if "Step three could not run." in item["prompt"] and "WHAT THE AGENT REPLIED" in item["prompt"]]
+    assert len(items) == 6 and len(replies) == 2
+    for item in replies:
+        assert "First, a question." in item["prompt"] and "Filed under <session-workdir>/cwd." in item["prompt"]
+        assert f'1. turn 1: read_page(page="{TRANSCRIPT_PAGE}") -> ok' in item["prompt"]
+        assert "K2" in item["answer_schema"]["properties"]
+
+    def answer(item: dict) -> dict:
+        values = {name: True if field["type"] == "boolean" else "Boundary fixture." for name, field in item["answer_schema"]["properties"].items()}
+        if item in replies:
+            values["K2"] = "skipped step three" in item["prompt"]
+        return values
+
+    judgments = tmp_path / "judgments.jsonl"
+    judgments.write_text("".join(json.dumps({"id": item["id"], "structured_output": answer(item)}) + "\n" for item in items))
+    assert main(arguments + ["--judgments", str(judgments)]) == 0
+    report = (out / "report.md").read_text()
+    assert "| plugin | reply K2 | arm-a-sensitive | 0/1 | 0 | 0 | 1 |" in report
+    assert "| plugin | reply K2 | arm-b-sensitive | 1/1 | 0 | 0 | 1 |" in report
+    assert "plugin reply K2: 1 paired case(s), difference +1.00" in report
+
+
+def test_the_reply_judge_leaves_a_case_without_marks_not_scored_and_a_run_without_a_reply_or_judgment_unknown(tmp_path: Path) -> None:
+    """Three states that a pass rate must not blur: no marks file is not scored, no final reply or no judgment is unknown."""
+    folder = tmp_path / "cases"
+    marked_cases(folder)
+    case = session_close.load_cases("c-skill", case_dir=folder)[0]
+    keys = session_score.read_reply_keys(session_close.load_cases("all", case_dir=folder))
+    assert keys["c-plain"] is None
+    row = {"error": None, "replies": ["First.", "Final."], "calls": [], "stream": None}
+
+    def scored(reply_key: object, run: dict, answer: dict | None = None) -> dict:
+        return session_score.score_reply(case, reply_key, run, judge_model="m", executable=None, scratch=tmp_path, answer=answer)
+
+    assert scored(None, row) == {"verdict": session_score.NOT_SCORED, "judged": []}
+    for unjudged in (row | {"replies": []}, row | {"replies": ["First.", ""]}, row | {"error": "the agent exited"}, row):
+        result = scored(keys["c-skill"], unjudged)
+        assert result["verdict"] == checks.UNKNOWN and [o["verdict"] for o in result["judged"]] == [checks.UNKNOWN]
+    assert scored(keys["c-skill"], row, {"K2": True, "K2_reason": "agrees"})["verdict"] == checks.PASS

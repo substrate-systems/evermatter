@@ -71,6 +71,8 @@ _PRESENTATION_SCALAR_TYPES = frozenset(
     {"string", "integer", "number", "boolean", "date", "datetime", "enum", "link"}
 )
 _NON_LINK_SCALAR_TYPES = _PRESENTATION_SCALAR_TYPES - {"link"}
+#: The scalar field types whose values read as plain text or numbers, for a reader that shows a row's values.
+NON_LINK_SCALAR_TYPES = _NON_LINK_SCALAR_TYPES
 _MAX_DISCOVERY_CANDIDATES = 512
 _MAX_SCHEMA_FIELDS = 128
 _MAX_SCHEMA_DEPTH = 8

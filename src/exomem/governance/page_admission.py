@@ -22,7 +22,8 @@ from . import bridges, membership, raw_protection
 from .policy import Policy
 
 # Bump when normalized subjects or the simple-page proof change; independent of policy revisions.
-FACTS_VERSION = 1
+# Version 2: a fence behind repeated byte-order marks is ambiguous metadata (`frontmatter_valid` False).
+FACTS_VERSION = 2
 
 
 def create_schema(conn: sqlite3.Connection) -> None:

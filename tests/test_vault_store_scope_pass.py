@@ -7,7 +7,10 @@ test reads the tables the way a later reader's view will, through `scope_sets.cu
 from __future__ import annotations
 
 import json
+import logging
 import shutil
+import sqlite3
+from contextlib import closing
 
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
@@ -26,7 +29,7 @@ from test_vault_store_scope_sets import (
 )
 
 import exomem
-from exomem import foreground_priority, runtime_resources, warmup, writer_lease
+from exomem import access, foreground_priority, runtime_resources, warmup, writer_lease
 from exomem.collection_store import connection, runtime
 from exomem.governance import (
     authorization_session_authority,
@@ -36,7 +39,7 @@ from exomem.governance import (
     scope_sets,
 )
 from exomem.governance.principal import RequestPrincipal, request_scope
-from exomem.vault_store import projector, read, rederive, scope_pass, verify
+from exomem.vault_store import projector, read, rederive, scope_pass, verify, write
 
 RAW = "Knowledge Base/Notes/__exomem_raw_v1__original.md"
 FRAME_BODY = page("title: Frame\ntype: source\nparent_media: Knowledge Base/Evidence/Video/clip.mp4\n")
@@ -308,8 +311,9 @@ def test_an_unresolved_row_is_retried_on_a_doubling_delay_that_a_queue_entry_or_
     assert scope_pass.pending(writer.connection, stored, retry, now=now + 3600) == rederive.IDLE
 
 
-def test_a_registry_pass_leaves_the_epoch_alone_and_owes_only_the_children_of_the_parents_it_derived(stored, writer):  # noqa: F811
-    """Defect: an epoch that moves with the registry pass, which would make every overlay edit re-derive the vault twice."""
+def test_a_registry_pass_leaves_the_epoch_alone_and_every_child_answering(stored, writer):  # noqa: F811
+    """Defect: an epoch that moves with the registry pass, which would make every overlay edit re-derive the vault twice,
+    or a registry pass that takes every frame out of the answers because it derived their parents again."""
     restrict_external(stored, 'tags: ["secret"]')
     commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n"), VIDEO: VIDEO_BODY})
     commit(writer, {FRAME: FRAME_BODY})
@@ -323,13 +327,62 @@ def test_a_registry_pass_leaves_the_epoch_alone_and_owes_only_the_children_of_th
     settle_to_the_end(stored, writer)
 
     assert epoch(stored) == before
-    # The registry pass derived the parent again and queued its child, as every derivation of a parent does.
-    assert set(answering(stored, writer, [SECRET, VIDEO, FRAME])) == {SECRET, VIDEO}
-    # The pass owes that queue and nothing else: one batch, with no walk over the pages.
-    assert scope_pass.pending(writer.connection, stored, retry) == rederive.READY
-    assert scope_pass.settle(stored, writer, retry) == rederive.ADVANCED
+    # The registry pass derived the parent again from the bytes its child was derived against: the child still answers.
     assert set(answering(stored, writer, [SECRET, VIDEO, FRAME])) == {SECRET, VIDEO, FRAME}
     assert scope_pass.pending(writer.connection, stored, retry) == rederive.IDLE
+
+
+MEMBER_VIDEO_BODY = page("title: Video\ntype: source\ntags: [secret]\ncontainer_member: null\n")
+
+
+def test_a_frame_without_a_row_is_derived_again_when_its_parent_becomes_plain_or_is_removed(stored, writer):  # noqa: F811
+    """Defect: a frame that got no row while its parent was no plain page, which nothing derives once the parent
+    is plain or gone: no row names it as that parent's child, and the pass has visited it for this epoch."""
+    restrict_external(stored, 'tags: ["secret"]')
+    conn = writer.connection
+    retry = scope_pass.Retry()
+    commit(writer, {VIDEO: MEMBER_VIDEO_BODY})
+    commit(writer, {FRAME: FRAME_BODY})
+    assert run_pass(stored, writer, retry)[-1] == rederive.DONE
+    assert FRAME not in stored_rows(conn)
+
+    commit(writer, {VIDEO: VIDEO_BODY})
+    assert {path for (path,) in conn.execute("SELECT path FROM scope_set_queue")} == {FRAME}
+    run_pass(stored, writer, retry)
+
+    assert set(answering(stored, writer, [VIDEO, FRAME])) == {VIDEO, FRAME}
+    assert stored_rows(conn)[FRAME][1] == kernel_set(stored, FRAME, FRAME_BODY) != frozenset()
+
+    # A parent that is removed while its frame holds no row leaves the frame the row of a child without its parent.
+    commit(writer, {VIDEO: MEMBER_VIDEO_BODY})
+    run_pass(stored, writer, retry)
+    assert FRAME not in stored_rows(conn)
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "retire", deletes=(write.PageDelete(VIDEO),)))
+    run_pass(stored, writer, retry)
+    assert stored_rows(conn)[FRAME] == (scope_sets.UNRESOLVED, None, VIDEO)
+
+
+def test_a_frame_committed_with_its_parent_is_not_derived_against_the_facts_of_the_bytes_the_commit_replaced(stored, writer):  # noqa: F811
+    """Defect: a frame derived before its parent in one commit, which reads from the old facts that the parent is
+    plain and keeps that row: the row already names the parent's new hash, so the parent's derivation does not queue it.
+    The store derives the pages of one commit in path order, so the frame comes first."""
+    restrict_external(stored, 'tags: ["secret"]')
+    conn = writer.connection
+    retry = scope_pass.Retry()
+    commit(writer, {VIDEO: VIDEO_BODY})
+    commit(writer, {FRAME: FRAME_BODY})
+    run_pass(stored, writer, retry)
+    assert set(answering(stored, writer, [VIDEO, FRAME])) == {VIDEO, FRAME}
+
+    # A part claim without its edge makes the parent no plain page, and the kernel still reads it as one.
+    claiming = page("title: Video\ntype: source\ntags: [secret]\npart_of: elsewhere\n")
+    commit(writer, {VIDEO: claiming, FRAME: FRAME_BODY + b"A second line.\n"})
+    assert answering(stored, writer, [FRAME]) == {}
+    run_pass(stored, writer, retry)
+
+    # The parent is no plain page now, so its frame is a named exception and holds no row.
+    assert FRAME not in stored_rows(conn)
+    assert not conn.execute("SELECT 1 FROM scope_set_queue").fetchone()
 
 
 def test_the_stored_rows_equal_one_derivation_from_the_files_after_migration_a_pass_and_an_owner_pass(stored, writer, tmp_path):  # noqa: F811
@@ -399,6 +452,98 @@ def test_a_failure_to_derive_a_scope_set_never_fails_the_commit_of_its_page(stor
     commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n")})
     assert writer.connection.execute("SELECT 1 FROM store_pages WHERE path = ?", (SECRET,)).fetchone()
     assert stored_rows(writer.connection)[SECRET][0] == scope_sets.UNRESOLVED
+
+
+def kernel_that_fails_for(monkeypatch, failing_path):
+    real = membership.evaluate_subject
+
+    def broken(root, subject, compiled):
+        if subject.path == failing_path:
+            raise RuntimeError("kernel failure")
+        return real(root, subject, compiled)
+
+    monkeypatch.setattr(membership, "evaluate_subject", broken)
+
+
+def test_a_kernel_error_for_one_page_in_the_pass_leaves_its_row_unresolved_and_derives_the_rest(stored, writer, monkeypatch, caplog):  # noqa: F811
+    """Defect: one page whose kernel evaluation raises in the pass, which rolls back its batch at every tick, so that
+    no other page of the batch gets its row and the pass never finishes the epoch."""
+    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n"), OPEN: page("title: Open\ntype: note\n")})
+    # A policy moves the epoch, so the pass owes both pages a row.
+    restrict_external(stored, 'tags: ["secret"]')
+    kernel_that_fails_for(monkeypatch, SECRET)
+    retry = scope_pass.Retry()
+    now = 1000.0
+
+    def logged():
+        return [record for record in caplog.records if SECRET in record.getMessage()]
+
+    with caplog.at_level(logging.WARNING, logger=scope_sets.__name__):
+        drain(stored, writer, retry, now)
+        assert stored_rows(writer.connection)[SECRET][0] == scope_sets.UNRESOLVED
+        assert set(answering(stored, writer, [SECRET, OPEN])) == {OPEN}
+        attempts = len(logged())
+        assert attempts > 0, "the failure names its page in the log"
+
+        # The next sweep tries the page again and logs that attempt once.
+        now = retry.due
+        assert scope_pass.pending(writer.connection, stored, retry, now=now) == rederive.READY
+        drain(stored, writer, retry, now)
+        assert len(logged()) == attempts + 1
+    assert stored_rows(writer.connection)[SECRET][0] == scope_sets.UNRESOLVED
+
+
+def test_a_kernel_error_for_one_page_does_not_fail_the_derivation_from_the_files(stored, writer, monkeypatch, tmp_path):  # noqa: F811
+    """Defect: one page whose kernel evaluation raises, which fails the migration or the verification of the whole vault."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n"), OPEN: page("title: Open\ntype: note\n")})
+    assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().held == 0
+    kernel_that_fails_for(monkeypatch, SECRET)
+
+    expected = tmp_path / "expected.sqlite"
+    verify.derive_expected(stored, expected)
+
+    with closing(sqlite3.connect(expected)) as derived:
+        rows = stored_rows(derived)
+    assert rows[SECRET][0] == scope_sets.UNRESOLVED
+    assert rows[OPEN][0] == scope_sets.RESOLVED
+
+
+def test_a_fail_closed_access_file_moves_no_epoch_and_changes_no_row(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: a derivation or an epoch that reads the access file, so that one unreadable read of it empties the
+    stored sets or re-derives every page, and its recovery does so again."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n")})
+    retry = scope_pass.Retry()
+    run_pass(stored, writer, retry)
+    before = epoch(stored)
+    healthy = stored_rows(writer.connection)
+
+    config = access.access_config_path(stored)
+    config.write_text("excluded:\n  - Private\n")
+    access._CACHE.pop(str(config), None)
+    real = type(config).read_bytes
+    unreadable = {"on": True}
+
+    def read_bytes(path):
+        if unreadable["on"] and path == config:
+            raise PermissionError(13, "sharing violation")
+        return real(path)
+
+    monkeypatch.setattr(type(config), "read_bytes", read_bytes)
+    assert access.access_tier(stored, OPEN) == access.TIER_EXCLUDED, "the access file is not fail-closed"
+
+    # A page derived while the file is fail-closed gets the row it gets otherwise.
+    commit(writer, {OPEN: page("title: Open\ntype: note\n")})
+    assert epoch(stored) == before
+    assert stored_rows(writer.connection)[OPEN] == (scope_sets.RESOLVED, kernel_set(stored, OPEN, page("title: Open\ntype: note\n")), None)
+    assert set(answering(stored, writer, [SECRET, OPEN])) == {SECRET, OPEN}
+
+    unreadable["on"] = False
+    assert access.access_tier(stored, OPEN) != access.TIER_EXCLUDED
+    assert epoch(stored) == before
+    assert scope_pass.pending(writer.connection, stored, retry) == rederive.IDLE
+    assert stored_rows(writer.connection) == {**healthy, OPEN: stored_rows(writer.connection)[OPEN]}
 
 
 def test_idle_scope_ticks_leave_the_commit_generation_and_the_idle_clock_alone(served_store):  # noqa: F811

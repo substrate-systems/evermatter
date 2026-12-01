@@ -871,9 +871,11 @@ def audit(
         if run:
             from . import skill_findings
 
-            found, coverage = skill_findings.check(vault_root)
+            found, coverage, switched_off = skill_findings.check(vault_root)
             findings.extend(found)
             metadata.setdefault("coverage", {})[skill_findings.CATEGORY] = coverage
+            if switched_off is not None:
+                metadata[skill_findings.SWITCHED_OFF] = switched_off
     duplicate_categories = selected & set(DUPLICATE_CATEGORIES)
     with stage(duplicate_categories) as run:
         if run:
@@ -2645,7 +2647,8 @@ def _custody_marked(content: bytes) -> bool:
         return False
     fm_match = find_module.FRONTMATTER_PATTERN.match(text)
     if fm_match is None:
-        return False
+        # A fence the grammar did not accept is undecided, as the bounded reader treats it.
+        return vault_module.opens_frontmatter_fence(text)
     try:
         frontmatter = vault_module.yaml_safe_load(fm_match.group(1)) or {}
     except vault_module.MALFORMED_FRONTMATTER_ERRORS + (yaml.YAMLError,):

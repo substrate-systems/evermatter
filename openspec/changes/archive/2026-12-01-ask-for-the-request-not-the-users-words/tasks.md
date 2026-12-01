@@ -15,7 +15,7 @@
 ## 3. Delivery
 
 - [x] 3.1 Independent review of the finished batch. Evidence: blind review on PR #3530 approved with no blocking finding.
-- [ ] 3.2 Merge, and let the ordinary release carry it.
-- [ ] 3.3 Tell the directory-plugin programme the release tag and the discovery fingerprint that the hosted server must serve before it resubmits.
+- [x] 3.2 Merge, and let the ordinary release carry it. Evidence: PR #3530 merged as dc3911168; release v0.216.0 carries it.
+- [x] 3.3 Tell the directory-plugin programme the release tag and the discovery fingerprint that the hosted server must serve before it resubmits. Evidence: sent on 2026-12-01 with v0.216.0 and the fingerprint in `src/exomem/tool_surface_contract.json`.
 - [x] 3.4 In the first release after this one, switch the recap's Said section from blockquotes to a list. Evidence: `tests/test_episode_capture.py::test_a_recap_renders_its_sections_and_frontmatter`, `test_a_recap_stored_with_quoted_statements_still_parses`.
-- [ ] 3.5 Archive this change with `openspec archive` in the same delivery as 3.4.
+- [x] 3.5 Archive this change with `openspec archive` in the same delivery as 3.4. Evidence: this archive.

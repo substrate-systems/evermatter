@@ -914,8 +914,9 @@ IMPORT_IDLE_SECONDS = 1.0
 IMPORT_RETRY_SECONDS = 30.0
 #: First retry of a missing derived source; repeated stops back off to IMPORT_RETRY_SECONDS.
 DERIVED_RETRY_SECONDS = 2.0
-#: How long the idle scope-set tick waits before it reads the epoch again. A release, an edit of the access file
-#: or a policy edit moves the epoch, and a write wakes every tick; the read costs a policy load and a file read.
+#: How long the idle scope-set tick waits before it reads the epoch again. A policy-document edit or a change of
+#: the connector requirement moves the epoch with no write to the store, and an edit of the access file never moves
+#: it. A write wakes every tick; the read costs a policy load and a file read.
 SCOPES_IDLE_SECONDS = 30.0
 #: Rows per derived backfill batch; each tick runs one batch for one building collection.
 BACKFILL_BATCH_ROWS = 128
