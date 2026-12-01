@@ -24,9 +24,10 @@ from typing import TYPE_CHECKING, TypeVar
 from .. import find_corpus, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
 from ..kbdir import managed_root_rel
-from . import mode, ownership
+from . import governed_views, mode, ownership
 
 if TYPE_CHECKING:
+    from ..governance.admitted_view import AdmittedView
     from ..query_engine.runtime import QuerySnapshot
 
 NOT_ACTIVE = "VAULT_STORE_NOT_ACTIVE"
@@ -38,8 +39,8 @@ T = TypeVar("T")
 # One covering index serves every metadata read, so a point read of a page's hash never walks the
 # body's overflow pages (the body precedes the hash in the row). SQLite prefers the primary key for
 # a point lookup, so the hint is what keeps the read off the body.
-_META_COLUMNS = "path, revision, sha256, size, mtime_ns, frontmatter_json"
-_META_FROM = "store_pages INDEXED BY store_pages_meta"
+_META_COLUMNS = governed_views.META_COLUMNS
+_META_FROM = f"store_pages INDEXED BY {governed_views.META_INDEX}"
 #: The last code point sorts after every character: ``path < prefix + AFTER`` ends a prefix range.
 AFTER = "\U0010ffff"
 
@@ -111,6 +112,14 @@ class StoreSnapshot:
     connection: Connection
     #: What a reader works out once per snapshot (``readiness``), shared by every read that joins it.
     memo: dict = field(default_factory=dict, compare=False, repr=False)
+
+    def governed(self) -> Connection:
+        """The connection, ready for statements over the governed page views (`governed_views`).
+
+        It builds the request's admitted view on first use. A snapshot that no request bound raises
+        `GovernedViewUnbound`; it never answers empty.
+        """
+        return governed_views.ready(self.connection)
 
     def page(self, rel: str) -> StoredPage | None:
         """One page's exact bytes with its metadata, or None when the store holds no such page."""
@@ -783,6 +792,8 @@ class _RequestScope:
     thread: int
     view: StoreSnapshot
     held_back: bool = False
+    #: The caller's admitted view, bound to every connection that the request reads through (D5).
+    admitted: AdmittedView | None = None
 
 
 #: The open request scope of this context. A connection cannot cross threads, so a worker thread
@@ -800,6 +811,45 @@ _SNAPSHOTS: ContextVar[tuple[StoreSnapshot, ...]] = ContextVar("vault_store_snap
 
 
 @contextmanager
+def _request_scope(root: Path, view: StoreSnapshot, *, held_back: bool = False) -> Iterator[_RequestScope]:
+    """Install a request scope for `view` on this context, with the request's admitted view bound to its connection.
+
+    The one place a request scope is made, so no scope reads without a view to bind. The admitted view is
+    built when the first governed statement needs it (`StoreSnapshot.governed`), so a request that reads no
+    governed view pays an allocation. The scope's end unbinds it and closes it, leaving the connection to
+    the next lend with no binding and the view with nothing to answer from.
+    """
+    from ..governance.admitted_view import AdmittedView
+
+    admitted = AdmittedView(root)
+    scope = _RequestScope(root, threading.get_ident(), view, held_back, admitted)
+    previous = governed_views.bind(view.connection, admitted)
+    token = _REQUEST.set(scope)
+    try:
+        yield scope
+    finally:
+        _REQUEST.reset(token)
+        governed_views.restore(view.connection, previous)
+        admitted.close()
+
+
+@contextmanager
+def system_view(vault_root: Path, view: StoreSnapshot) -> Iterator[None]:
+    """Bind the explicit system view to `view`'s connection, for a background builder that reads its own snapshot.
+
+    What a builder builds is caller-independent: every page at full level. The path that serves the result
+    must still filter.
+    """
+    from ..governance.admitted_view import AdmittedView
+
+    previous = governed_views.bind(view.connection, AdmittedView.system(Path(vault_root)))
+    try:
+        yield
+    finally:
+        governed_views.restore(view.connection, previous)
+
+
+@contextmanager
 def records_page_snapshot(vault_root: Path, records: QuerySnapshot) -> Iterator[None]:
     """Bind page and link reads to the Records request's already pinned transaction."""
     root = Path(vault_root)
@@ -811,11 +861,10 @@ def records_page_snapshot(vault_root: Path, records: QuerySnapshot) -> Iterator[
         raise connection.RecordsSnapshotIneligible
     view = StoreSnapshot(revision=row[1], connection=reader)
     snapshots = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
-    request = _REQUEST.set(_RequestScope(root, threading.get_ident(), view))
     try:
-        yield
+        with _request_scope(root, view):
+            yield
     finally:
-        _REQUEST.reset(request)
         _SNAPSHOTS.reset(snapshots)
 
 
@@ -854,8 +903,7 @@ def request_snapshot(
                         raise
                     # The records stopped saying store mode: the request reads files.
                 else:
-                    token = _REQUEST.set(_RequestScope(root, threading.get_ident(), view, held_back))
-                    scope.callback(_REQUEST.reset, token)
+                    scope.enter_context(_request_scope(root, view, held_back=held_back))
                     yield
                     return
         yield
@@ -869,13 +917,12 @@ def pinned(vault_root: Path, view: StoreSnapshot) -> Iterator[None]:
     store owns through the byte chokepoints, which open their own snapshot otherwise and could read a later
     commit than the one it follows.
     """
-    scope = _RequestScope(Path(vault_root), threading.get_ident(), view)
-    token, marked = _REQUEST.set(scope), _PINNED.set(scope)
-    try:
-        yield
-    finally:
-        _PINNED.reset(marked)
-        _REQUEST.reset(token)
+    with _request_scope(Path(vault_root), view) as scope:
+        marked = _PINNED.set(scope)
+        try:
+            yield
+        finally:
+            _PINNED.reset(marked)
 
 
 def pinned_view(vault_root: Path) -> StoreSnapshot | None:
@@ -970,9 +1017,15 @@ def snapshot(vault_root: Path, *, join_request: bool = True, holder: str | None 
                 )
             view = StoreSnapshot(revision=row[1], connection=reader)
             token = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
+            # A worker of the request reads as the request's caller: it takes the request's admitted view for
+            # the length of this lend, and leaves its pooled connection with none.
+            joined = scope is not None and scope.root == root and scope.admitted is not None
+            previous = governed_views.bind(reader, scope.admitted) if joined else None
             try:
                 yield view
             finally:
+                if joined:
+                    governed_views.restore(reader, previous)
                 _SNAPSHOTS.reset(token)
         finally:
             if reader.in_transaction:

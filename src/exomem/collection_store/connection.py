@@ -43,9 +43,15 @@ UNSUPPORTED_WRITERS = (
     "COLLECTION_STORE_DIVERGED until the owner runs adopt-local, while reads and knowledge writes continue."
 )
 
+
+class _StoreConnection(sqlite3.Connection):
+    """A store connection. A plain ``sqlite3.Connection`` takes no attributes, and a plain reader of the
+    vault store keeps the slot of its governed views on one (``vault_store.governed_views``)."""
+
+
 #: Connection class used for every store connection (a test seam for engines
 #: whose journal mode does not take effect).
-_CONNECTION_FACTORY: type[sqlite3.Connection] = sqlite3.Connection
+_CONNECTION_FACTORY: type[sqlite3.Connection] = _StoreConnection
 
 # Process-local connection ownership; the existing vault lease remains the
 # cross-process authority. Reserve before opening, release on failure or close.
@@ -667,10 +673,10 @@ def open_writer(
 
 
 def open_reader(
-    path: Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS, oldest: int | None = None,
+    path: Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS, oldest: int | None = None, governed: bool = True,
 ) -> sqlite3.Connection:
     """Open an existing store read-only at schema ``oldest`` or later, by default the current schema version."""
-    conn, found = _open_read_only(path, busy_timeout_ms)
+    conn, found = _open_read_only(path, busy_timeout_ms, governed=governed)
     if found < (schema.SCHEMA_VERSION if oldest is None else oldest):
         conn.close()
         raise CollectionStoreError(
@@ -794,8 +800,14 @@ def recorded_schema(path: Path) -> int | None:
         return None
 
 
-def _open_read_only(path: Path, busy_timeout_ms: int, *, checkpoint=None) -> tuple[sqlite3.Connection, int]:
-    """An existing store opened read-only at any schema up to the current one, with that schema."""
+def _open_read_only(
+    path: Path, busy_timeout_ms: int, *, checkpoint=None, governed: bool = False,
+) -> tuple[sqlite3.Connection, int]:
+    """An existing store opened read-only at any schema up to the current one, with that schema.
+
+    A ``governed`` reader, one that serves store-mode page reads, gets the governed page views
+    (``vault_store.governed_views``). They are created before ``query_only`` refuses DDL.
+    """
     if type(busy_timeout_ms) is not int or busy_timeout_ms < 0:
         raise ValueError("busy_timeout_ms must be a non-negative integer")
     check_sqlite_version()
@@ -809,6 +821,10 @@ def _open_read_only(path: Path, busy_timeout_ms: int, *, checkpoint=None) -> tup
     try:
         conn.execute("PRAGMA recursive_triggers=ON")
         conn.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
+        if governed:
+            from ..vault_store import governed_views
+
+            governed_views.install(conn)
         conn.execute("PRAGMA query_only=ON")
         conn.execute("PRAGMA foreign_keys=ON")
         try:
@@ -832,7 +848,7 @@ def _budgeted_reader(path, *, head: bool, oldest: int, checkpoint):
     # the last one checkpointing as it closes. A Records read waits it out within its allowance.
     allowance = max(0.0, min(BUSY_TIMEOUT_MS / 1000, checkpoint.remaining()))
     wait_ms = int(allowance * 1000) if checkpoint.waits_for_store_locks else 0
-    conn, version = _open_read_only(path, wait_ms, checkpoint=checkpoint)
+    conn, version = _open_read_only(path, wait_ms, checkpoint=checkpoint, governed=not head)
     with closing(conn), checked_sql(conn, checkpoint, on_steps=checkpoint.store_sql_progress):
         if wait_ms:
             conn.execute("PRAGMA busy_timeout=0")
@@ -988,7 +1004,10 @@ class ReaderPool:
             before = _file_identity(self.path)
         except OSError:
             before = None
-        conn, version = (_open_head if head else _open_read_only)(self.path, BUSY_TIMEOUT_MS)
+        conn, version = (
+            _open_head(self.path, BUSY_TIMEOUT_MS) if head
+            else _open_read_only(self.path, BUSY_TIMEOUT_MS, governed=True)
+        )
         try:
             after = _file_identity(self.path)
         except OSError:
@@ -1046,13 +1065,17 @@ def store_reader(path: Path, pool: ReaderPool | None = None, *, oldest: int | No
 def open_query_reader(path: Path, *, busy_timeout_ms: int = 200) -> sqlite3.Connection:
     """A dedicated read-only main database with private, disk-backed TEMP."""
     # This is a new connection, never a pooled reader whose protection changes.
-    conn = open_reader(path, busy_timeout_ms=busy_timeout_ms)
+    conn = open_reader(path, busy_timeout_ms=busy_timeout_ms, governed=False)
     try:
         conn.execute("PRAGMA query_only=OFF")
         conn.execute("PRAGMA cache_size=-8192")
         conn.execute("PRAGMA mmap_size=0")
         conn.execute("PRAGMA temp_store=FILE")
         conn.execute("PRAGMA temp.cache_size=-1024")
+        # Changing `temp_store` deletes every TEMP object, so the governed views come after it.
+        from ..vault_store import governed_views
+
+        governed_views.install(conn)
     except BaseException:
         conn.close()
         raise

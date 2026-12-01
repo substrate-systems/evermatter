@@ -332,20 +332,58 @@ def derive_files(root: Path, conn: sqlite3.Connection) -> None:
         refresh_row(conn, root, path, raw, parsed_page(root, path, raw), basis)
 
 
-# The currency proof (D3). It is the one definition a reader's view takes: checks 1, 2, 3 and 5 are
-# this statement, and check 4 needs the sensitivity change's published generations, which the caller names.
-_CURRENT_ROWS = """
+def proof_conditions(row: str, page: str, epoch: str) -> str:
+    """The currency proof (D3), checks 1, 2, 3 and 5, as SQL conditions of the row `row` against the page `page`.
+
+    `epoch` is the SQL expression that names the request's epoch. This is the one definition of the proof:
+    `current_rows` joins on it and a governed view's inner view joins on it, so the two cannot drift. Check
+    4 needs the sensitivity change's published generations, which a caller of `current_rows` names.
+    """
+    return (
+        f"{row}.path = {page}.path AND {row}.sha256 = {page}.sha256 AND {row}.state = '{RESOLVED}' "
+        f"AND {row}.epoch = {epoch} "
+        f"AND ({row}.inherit_path IS NULL OR EXISTS ("
+        f"SELECT 1 FROM store_pages parent "
+        f"WHERE parent.path = {row}.inherit_path AND parent.sha256 = {row}.inherit_sha256)) "
+        f"AND NOT EXISTS (SELECT 1 FROM scope_set_queue q WHERE q.path = {row}.path)"
+    )
+
+
+_CURRENT_ROWS = f"""
 SELECT s.path, s.scope_set_id, s.sensitivity_generation
 FROM page_scope_set s
-JOIN store_pages p ON p.path = s.path AND p.sha256 = s.sha256
+JOIN store_pages p ON {proof_conditions("s", "p", "?2")}
 WHERE s.path IN (SELECT value FROM json_each(?1))
-  AND s.state = 'resolved'
-  AND s.epoch = ?2
-  AND (s.inherit_path IS NULL OR EXISTS (
-        SELECT 1 FROM store_pages parent
-        WHERE parent.path = s.inherit_path AND parent.sha256 = s.inherit_sha256))
-  AND NOT EXISTS (SELECT 1 FROM scope_set_queue q WHERE q.path = s.path)
 """
+
+# The pages that a request decides by the per-path chain: D4's named exceptions, found from the facts.
+# A page with no row is a named exception when its current facts say it is no plain page (a container child,
+# a bridge, a RAW-marked page, a part or a frame whose parent is no plain page, ...). A page with no row that
+# the facts call plain, or that has no current facts, is awaiting its derivation and is absent, as is one that
+# the queue or a pending intent names. A page whose intent failed is a named exception whatever its row says:
+# the failure leaves its facts old, so its bytes decide it.
+_NAMED_EXCEPTIONS = """
+SELECT f.path
+FROM page_admission f
+JOIN store_pages p ON p.path = f.path AND p.sha256 = f.sha256
+WHERE f.facts_version = ?1 AND f.simple = 0
+  AND NOT EXISTS (SELECT 1 FROM page_scope_set s WHERE s.path = f.path)
+  AND NOT EXISTS (SELECT 1 FROM scope_set_queue q WHERE q.path = f.path)
+  AND NOT EXISTS (SELECT 1 FROM store_derivation_queue d WHERE d.path = f.path AND d.failed_code IS NULL)
+UNION
+SELECT d.path
+FROM store_derivation_queue d
+JOIN store_pages p ON p.path = d.path
+WHERE d.failed_code IS NOT NULL
+"""
+
+
+def named_exception_paths(conn: sqlite3.Connection) -> frozenset[str]:
+    """The stored pages that no row answers for and that the per-path chain decides, at `conn`'s snapshot (D4).
+
+    One statement over the facts and the derivation queue: it reads no page and decides no caller.
+    """
+    return frozenset(path for (path,) in conn.execute(_NAMED_EXCEPTIONS, (page_admission.FACTS_VERSION,)))
 
 
 @dataclass(frozen=True, slots=True)

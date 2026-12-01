@@ -9192,6 +9192,119 @@ def restricted_release_filter(
     return release_walk_filter(vault_root, principal=who, purpose=purpose)
 
 
+@dataclass(frozen=True, slots=True)
+class ReleaseBasis:
+    """What a request's release levels are decided from, read once for the admitted view (OpenSpec
+    join-page-visibility-in-the-store, D5).
+
+    `filtering` is whether `restricted_release_filter` gives the caller a filter. `withheld` is the blocked
+    state: the policy is blocked, the principal is unresolved, the connector boundary cannot be read, the
+    caller's session purpose cannot be read, or a bound writer's operation is another caller's. A withheld
+    filtering caller gets no page at any level.
+    """
+
+    filtering: bool
+    withheld: bool
+    policy: Policy
+    who: RequestPrincipal
+    purpose: str | None
+    denied: frozenset[str]
+    tombstones: frozenset[str]
+    grants_hash: str
+
+
+def release_basis(vault_root: Path) -> ReleaseBasis:
+    """The basis for the caller bound to this context: the inputs `release_walk_filter` reads for it."""
+    root = Path(vault_root)
+    who = effective_principal()
+    compiled = policy_module.load(root)
+    tombstones = lifecycle.tombstoned_paths(root)
+    filtering = restricted_release_filter(root) is not None
+    withheld = compiled.blocked or not who.resolved
+    purpose: str | None = None
+    denied: frozenset[str] = frozenset()
+    if not withheld:
+        try:
+            purpose = _declared_purpose(root, who, None)
+            denied = connector_boundary.admission_identity(root, who, compiled)[0]
+        except (AuthorizationSessionDecisionUnavailable, connector_boundary.BoundaryUnavailable):
+            withheld = True
+    # `_decide_path` under a bound writer refuses another caller's operation, which a class decision would skip.
+    withheld = withheld or not _bound_operation_decides_as(root, compiled, who, purpose)
+    return ReleaseBasis(
+        filtering, withheld, compiled, who, purpose, denied, tombstones,
+        "" if withheld else _grants_hash(compiled),
+    )
+
+
+def session_grant_paths(vault_root: Path, basis: ReleaseBasis) -> frozenset[str] | None:
+    """The paths that an active session grant of the basis's caller names, or None when its grants cannot be read.
+
+    A session grant raises a page it names past the level of its scope set, so the per-path chain decides those
+    pages. A caller with no verified session has none. Grants that cannot be read leave any page possibly
+    named, as `_visible_candidates` treats them.
+    """
+    context = basis.who.verified_authorization_session
+    if context is None or basis.withheld:
+        return frozenset()
+    named: set[str] = set()
+
+    def collect(path: str) -> None:
+        named.add(path)  # a path resolved to nothing activates no grant and reads no bytes
+
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = store.open_authorization_session_read_connection(vault_root)
+        authorization_session_authority.active_session_grants_for_projection_resolver(
+            connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
+            resolve=collect, policy_fingerprint=basis.policy.fingerprint, now=int(time.time()),
+        )
+    except (
+        authorization_custody.AuthorizationCustodyUnavailable,
+        authorization_session_lifecycle.AuthorizationSessionUnavailable,
+        OSError,
+        sqlite3.Error,
+        store.UnsupportedGovernanceSchema,
+        ValueError,
+        TypeError,
+    ):
+        return None
+    finally:
+        if connection is not None:
+            connection.close()
+    return frozenset(named)
+
+
+def scope_set_level(basis: ReleaseBasis, scopes: frozenset[str]) -> int:
+    """The release level of a plain page whose scope set is `scopes`, decided as `_stored_admission_many` decides a class."""
+    if not connector_boundary.permits_scopes(basis.denied, scopes):
+        return DISCLOSURE_MIN
+    return _decision_from_scopes(
+        scopes, policy=basis.policy, audience=basis.who.audience_id, purpose=basis.purpose,
+        active_grants=basis.policy.grants,
+    ).level
+
+
+def path_levels(vault_root: Path, basis: ReleaseBasis, rel_paths: Iterable[str]) -> dict[str, int]:
+    """The per-path chain's release level of each page for the basis's caller, as `release_walk_filter` decides it.
+
+    A path that the chain withholds or cannot decide gets level 0. It records no receipt and no outcome:
+    it decides a view, and releases nothing.
+    """
+    root = Path(vault_root)
+    levels: dict[str, int] = {}
+    with release_decision_context(root):
+        for rel_path in rel_paths:
+            decision = _decide_path(
+                root, rel_path, policy=basis.policy, principal=basis.who, audience=basis.who.audience_id,
+                purpose=basis.purpose, grants_hash=basis.grants_hash,
+                authorization_session=basis.who.authorization_session_id,
+                authorization_context=basis.who.verified_authorization_session, tombstones=basis.tombstones,
+            )
+            levels[rel_path] = DISCLOSURE_MIN if decision is None else decision.level
+    return levels
+
+
 @contextmanager
 def release_decision_context(vault_root: Path) -> Iterator[None]:
     """Hold one store snapshot, authorization and path placement while a set of pages is decided.

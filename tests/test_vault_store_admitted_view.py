@@ -1,0 +1,415 @@
+"""The admitted view and the governed page views: what a request may read of a store's pages through SQL.
+
+OpenSpec join-page-visibility-in-the-store, batch 2, tasks 2.1 to 2.3. No reader reads these views yet, so
+each test reads them the way a later reader will: a statement over a governed view on the request's
+snapshot connection, as a filtering caller and as an unfiltered one.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from contextvars import copy_context
+from types import SimpleNamespace
+
+import pytest
+from exomem.governance.admitted_view import AdmittedView, AdmittedViewUnbuilt
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_migration import vault  # noqa: F401
+from test_vault_store_read_write import stored, writer  # noqa: F401
+from test_vault_store_readers import EXTERNAL, restrict_external
+from test_vault_store_scope_pass import run_pass
+from test_vault_store_scope_sets import OPEN, SECRET, commit, page
+
+from exomem import access
+from exomem.collection_store import connection
+from exomem.governance import (
+    authorization_session_authority,
+    authorization_session_lifecycle,
+    connector_boundary,
+    egress,
+    policy,
+)
+from exomem.governance.principal import (
+    MOST_RESTRICTIVE_AUDIENCE,
+    RequestPrincipal,
+    owner_principal,
+    request_scope,
+)
+from exomem.query_engine import runtime as query_runtime
+from exomem.vault_store import governed_views, read, scope_pass
+from exomem.vault_store import mode as vault_store_mode
+
+OTHER_SECRET = "Knowledge Base/Notes/Other Secret.md"
+ABSTRACT = "Knowledge Base/Notes/Abstract.md"
+EXCERPT = "Knowledge Base/Notes/Excerpt.md"
+OWNER = owner_principal()
+
+
+def settle(root, bound):
+    """Bring every stored row to the current policy, as the background pass does."""
+    run_pass(root, bound, scope_pass.Retry())
+
+
+def named(snapshot):
+    """What the request sees of the stored pages by name: path to level."""
+    return dict(snapshot.governed().execute("SELECT path, level FROM named_pages"))
+
+
+def released(snapshot):
+    return {path for (path,) in snapshot.governed().execute("SELECT path FROM released_pages")}
+
+
+def read_as(root, principal, read_view):
+    """One request as `principal`: what `read_view` answers on the snapshot that the request holds."""
+    with request_scope(principal), read.request_snapshot(root), read.snapshot(root) as snapshot:
+        return read_view(snapshot)
+
+
+def all_paths(snapshot):
+    return {path for (path,) in snapshot.connection.execute("SELECT path FROM store_pages")}
+
+
+def test_a_filtering_request_decides_once_for_each_scope_set_and_none_for_each_page(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: a level decided for each page, which costs one policy walk for every row of a large vault."""
+    restrict_external(stored, 'tags: ["secret"]')
+    secret = [SECRET, OTHER_SECRET, "Knowledge Base/Notes/Third Secret.md"]
+    commit(writer, {OPEN: page("title: Open\ntype: note\n"), **{path: page("title: Secret\ntags: [secret]\n") for path in secret}})
+    settle(stored, writer)
+
+    decided = []
+    decide = egress.scope_set_level
+    monkeypatch.setattr(egress, "scope_set_level", lambda basis, scopes: (decided.append(scopes), decide(basis, scopes))[1])
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        seen = named(snapshot)
+        pages = all_paths(snapshot)
+
+    assert len(pages) > 10, "the vault must hold many more pages than sets for the count to mean anything"
+    assert set(secret).isdisjoint(seen) and seen[OPEN] == egress.LEVEL_FULL
+    assert len(decided) == len(set(decided)) == 2  # the empty set, and the set that holds the secret scope
+
+
+@pytest.mark.parametrize("withheld", ["blocked_policy", "unresolved_principal", "unresolved_boundary"])
+def test_a_caller_that_cannot_be_decided_gets_no_row(stored, writer, monkeypatch, withheld):  # noqa: F811
+    """Defect: a page released to a caller whose standing the policy, the principal or the connector boundary leaves open."""
+    caller = EXTERNAL
+    if withheld == "blocked_policy":
+        # A policy that compiled once keeps its last good compile, so this one is blocked from its first load.
+        (stored / "Knowledge Base" / "_Governance" / "scopes").mkdir(parents=True)
+        (stored / "Knowledge Base" / "_Governance" / "scopes" / "bad.yaml").write_text("governance_version: 1\nid: not-an-id\n")
+        assert policy.load(stored).blocked
+    else:
+        restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n"), OPEN: page("title: Open\ntype: note\n")})
+    settle(stored, writer)
+    if withheld != "blocked_policy":
+        assert OPEN in read_as(stored, caller, named)  # the same caller reads rows until the input breaks
+    if withheld == "unresolved_principal":
+        caller = RequestPrincipal(audience_id=MOST_RESTRICTIVE_AUDIENCE, surface="mcp", resolved=False)
+    elif withheld == "unresolved_boundary":
+        def unreadable(*_args, **_kwargs):
+            raise connector_boundary.BoundaryUnavailable()
+
+        monkeypatch.setattr(connector_boundary, "admission_identity", unreadable)
+
+    assert read_as(stored, caller, named) == {}
+    assert read_as(stored, caller, released) == set()
+    if withheld != "unresolved_boundary":
+        # The owner is no filtering caller, and the store still holds the pages the caller was refused.
+        assert OPEN in read_as(stored, OWNER, named)
+
+
+def test_a_conflicted_policy_with_a_last_good_compile_still_serves_rows(stored, writer):  # noqa: F811
+    """Defect: a request that fails closed on a conflicted policy, which the kernel still compiles from its last good copy."""
+    restrict_external(stored, 'tags: ["secret"]')
+    assert not policy.load(stored).blocked  # the last good compile
+    (stored / "Knowledge Base" / "_Governance" / "scopes" / "secret (conflicted copy).yaml").write_text("governance_version: 1\n")
+    assert policy.load(stored).conflicted and not policy.load(stored).blocked
+    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n"), OPEN: page("title: Open\ntype: note\n")})
+    settle(stored, writer)
+
+    seen = read_as(stored, EXTERNAL, named)
+
+    assert seen.get(OPEN) == egress.LEVEL_FULL
+    assert SECRET not in seen
+
+
+def test_a_fail_closed_access_file_excludes_every_path_from_recall_and_changes_no_row(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: a recall exclusion read from a half-loaded access file, which would publish an excluded tree."""
+    commit(writer, {OPEN: page("title: Open\ntype: note\n")})
+    access_file = stored / "Knowledge Base" / "_access.yaml"
+    access_file.write_text("excluded:\n  - Notes/Open.md\n", encoding="utf-8")
+
+    def excluded(snapshot):
+        rows = snapshot.governed().execute("SELECT path, exomem_recall_excluded(path) FROM released_pages")
+        return {path: bool(flag) for path, flag in rows}
+
+    access._CACHE.clear()
+    healthy = read_as(stored, EXTERNAL, excluded)
+    assert healthy[OPEN] and not all(healthy.values())  # only the file's tree is excluded while the file reads
+
+    # The file stats but never reads: the loader has no good load to fall back on, so it excludes everything.
+    access._CACHE.clear()
+    real_read = type(access_file).read_bytes
+    monkeypatch.setattr(
+        type(access_file), "read_bytes",
+        lambda self: (_ for _ in ()).throw(PermissionError(13, "sharing violation")) if self == access_file else real_read(self),
+    )
+    failed = read_as(stored, EXTERNAL, excluded)
+
+    assert failed.keys() == healthy.keys()  # no row changed
+    assert all(failed.values())
+
+
+def test_no_field_of_the_view_outlives_its_request_and_the_next_request_decides_again(stored, writer):  # noqa: F811
+    """Defect: a verdict kept on a pooled connection or a view, which serves the next caller what the last one was allowed."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n"), OPEN: page("title: Open\ntype: note\n")})
+    settle(stored, writer)
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        view = read._REQUEST.get().admitted
+        pooled = snapshot.connection
+        assert SECRET not in named(snapshot)
+    with pytest.raises(AdmittedViewUnbuilt):
+        view.epoch()
+    with pytest.raises(AdmittedViewUnbuilt):
+        view.level(OPEN, None)
+    with pytest.raises(AdmittedViewUnbuilt):
+        view.recall_excluded(OPEN)
+    with pytest.raises(governed_views.GovernedViewUnbound):
+        governed_views.ready(pooled)
+
+    assert SECRET in read_as(stored, OWNER, named)
+
+
+def test_a_worker_thread_of_the_request_reads_the_callers_rows(stored, writer):  # noqa: F811
+    """Defect: a worker that reads on an unbound connection, or as the owner, so a filtered caller sees withheld pages."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n"), OPEN: page("title: Open\ntype: note\n")})
+    settle(stored, writer)
+
+    def in_worker():
+        with read.snapshot(stored) as snapshot:
+            return named(snapshot), threading.get_ident()
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        own = named(snapshot)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            worker, thread = pool.submit(copy_context().run, in_worker).result()
+
+    assert thread != threading.get_ident()
+    assert worker == own and OPEN in worker and SECRET not in worker
+
+
+def test_a_governed_view_on_a_connection_with_no_binding_raises_and_never_answers_empty(stored, writer):  # noqa: F811
+    """Defect: an unbound connection that reads an empty view, which a reader mistakes for a vault with no pages."""
+    commit(writer, {OPEN: page("title: Open\ntype: note\n")})
+    path = connection.store_path(stored)
+
+    with closing(connection.open_reader(path)) as reader:
+        with pytest.raises(sqlite3.OperationalError):
+            reader.execute("SELECT path FROM released_pages").fetchall()
+        with pytest.raises(governed_views.GovernedViewUnbound):
+            governed_views.ready(reader)
+    # A snapshot that no request bound says so too, and the same connection reads once a request binds it.
+    with read.snapshot(stored) as snapshot, pytest.raises(governed_views.GovernedViewUnbound):
+        snapshot.governed()
+    assert OPEN in read_as(stored, OWNER, released)
+
+
+def test_a_detached_records_command_reads_pages_and_links_through_the_governed_views(stored, writer):  # noqa: F811
+    """Defect: a detached Records read whose snapshot is bound to no caller, so its page and link reads see every page."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n"), OPEN: page("title: Open\ntype: note\n")})
+    settle(stored, writer)
+    path = connection.store_path(stored)
+    links = (
+        "SELECT DISTINCT u.parent_path FROM store_relationships AS r "
+        "JOIN store_unit_ids AS u ON u.id = r.source_unit_id "
+        "JOIN released_pages AS p ON p.path = u.parent_path"
+    )
+
+    limits = query_runtime.QueryLimits(profile="records")
+    with request_scope(EXTERNAL), query_runtime.query_snapshot(path, limits=limits) as records:
+        with read.records_page_snapshot(stored, records), read.snapshot(stored) as snapshot:
+            assert snapshot.connection is records.connection
+            seen = released(snapshot)
+            linked = {row[0] for row in snapshot.governed().execute(links)}
+    assert OPEN in seen and SECRET not in seen
+    assert linked <= seen
+
+
+def test_a_page_that_a_session_grant_names_is_decided_by_the_per_path_chain(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: a stored scope set that ignores a grant, so a caller never sees the page that its session was granted."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n"), OPEN: page("title: Open\ntype: note\n")})
+    settle(stored, writer)
+    context = authorization_session_lifecycle.AuthorizationSessionContext(
+        session_id="authorization-session:0123456789abcdef0123456789abcdef", principal_id=EXTERNAL.audience_id,
+        issuer_family="mcp-oauth", cell_id="cell-7", logical_vault_id="logical-vault-7", keyring_id="keyring-7",
+        credential_generation=1, expires_at=1_900_000_000,
+    )
+    session = RequestPrincipal(
+        audience_id=EXTERNAL.audience_id, surface="mcp", purpose="support", issuer_family="mcp-oauth",
+        verified_authorization_session=context,
+    )
+    granted = {"paths": {SECRET}, "readable": True}
+    monkeypatch.setattr(egress.store, "open_authorization_session_read_connection", lambda root: SimpleNamespace(close=lambda: None))
+
+    def resolver(connection, *, resolve, **_kwargs):
+        if not granted["readable"]:
+            raise authorization_session_lifecycle.AuthorizationSessionUnavailable
+        for path in sorted(granted["paths"]):
+            resolve(path)
+        return ()
+
+    def grants(**kwargs):
+        path, digest = kwargs["path"], kwargs["fingerprint"]
+        if path not in granted["paths"] or not kwargs["scope_ids"]:
+            return (), "without-grant"
+        grant = authorization_session_authority.SessionGrant(
+            grant_id="8" * 64, authorization_session_id=context.session_id, principal_id=EXTERNAL.audience_id,
+            issuer_family=context.issuer_family, audience=EXTERNAL.audience_id, purpose="support", ceiling=6,
+            paths=(path,), fingerprints=(digest,), scope_ids=tuple(kwargs["scope_ids"]),
+            membership=(authorization_session_authority.SessionMembership(path, digest, tuple(kwargs["scope_ids"])),),
+            policy_fingerprint=kwargs["policy_fingerprint"], token_jti="grant", created_at=1_800_000_000,
+            expires_at=1_900_000_000,
+        )
+        return (grant,), "with-grant"
+
+    monkeypatch.setattr(authorization_session_authority, "active_session_grants_for_projection_resolver", resolver)
+    monkeypatch.setattr(authorization_session_authority, "active_session_grants", grants)
+    decided = []
+    path_levels = egress.path_levels
+    monkeypatch.setattr(egress, "path_levels", lambda root, basis, paths: (decided.append(set(paths)), path_levels(root, basis, paths))[1])
+
+    assert read_as(stored, session, named)[SECRET] == egress.LEVEL_FULL
+    assert SECRET in decided[-1]
+    assert OPEN not in decided[-1]  # only the page that a grant names leaves the class route
+    # Without the grant the same caller gets the stored scope set's level for the page.
+    granted["paths"] = set()
+    assert SECRET not in read_as(stored, session, named)
+    assert SECRET not in decided[-1]
+    # Grants that cannot be read leave any page possibly named: the chain decides every page and releases none extra.
+    granted["readable"] = False
+    unreadable = read_as(stored, session, named)
+    assert SECRET not in unreadable and unreadable[OPEN] == egress.LEVEL_FULL
+    assert {SECRET, OPEN} <= decided[-1]
+
+
+def _levelled_policy(root):
+    """Three scopes for the external audience: hidden (0), abstract (3) and excerpt (5)."""
+    governance = root / "Knowledge Base" / "_Governance"
+    (governance / "scopes").mkdir(parents=True)
+    (governance / "rules").mkdir()
+    for name, scope, rule, tag, ceiling in (
+        ("hidden", "01ARZ3NDEKTSV4RRFFQ69G5FC1", "01ARZ3NDEKTSV4RRFFQ69G5FD1", "secret", 0),
+        ("abstract", "01ARZ3NDEKTSV4RRFFQ69G5FC2", "01ARZ3NDEKTSV4RRFFQ69G5FD2", "abstract", 3),
+        ("excerpt", "01ARZ3NDEKTSV4RRFFQ69G5FC3", "01ARZ3NDEKTSV4RRFFQ69G5FD3", "excerpt", 5),
+    ):
+        (governance / "scopes" / f"{name}.yaml").write_text(
+            f'governance_version: 1\nid: {scope}\nname: {name}\ntags: ["{tag}"]\n'
+        )
+        (governance / "rules" / f"{name}-external.yaml").write_text(
+            f'governance_version: 1\nid: {rule}\nscope_ids: ["{scope}"]\naudience: external\nceiling: {ceiling}\n'
+        )
+
+
+def test_each_governed_view_answers_its_projection_to_a_filtering_and_an_unfiltered_caller(stored, writer):  # noqa: F811
+    """Defect: a view that releases a page above its level, or exposes more than its columns for the level."""
+    _levelled_policy(stored)
+    commit(writer, {
+        SECRET: page("title: Secret\ntags: [secret]\n"),
+        ABSTRACT: page("title: Abstract\ntags: [abstract]\n"),
+        EXCERPT: page("title: Excerpt\ntags: [excerpt]\n"),
+        OPEN: page("title: Open\ntype: note\n"),
+    })
+    settle(stored, writer)
+
+    def views(snapshot):
+        conn = snapshot.governed()
+        chain = egress.path_levels(stored, egress.release_basis(stored), all_paths(snapshot))
+        columns = {
+            name: [column[0] for column in conn.execute(f"SELECT * FROM {name} LIMIT 0").description]
+            for name in ("named_pages", "released_pages", "full_pages", "notice_pages")
+        }
+        return {
+            "named": dict(conn.execute("SELECT path, level FROM named_pages")),
+            "released": {path for (path,) in conn.execute("SELECT path FROM released_pages")},
+            "full": {path for (path,) in conn.execute("SELECT path FROM full_pages")},
+            "notice": dict(conn.execute("SELECT path, level FROM notice_pages")),
+            "columns": columns,
+            "stored": {row[0]: row for row in conn.execute(
+                f"SELECT {governed_views.META_COLUMNS} FROM store_pages")},
+            "released_rows": {row[0]: row for row in conn.execute(
+                f"SELECT {governed_views.META_COLUMNS} FROM released_pages")},
+            "everything": all_paths(snapshot),
+            "chain": {path: level for path, level in chain.items() if level >= 1},
+        }
+
+    external = read_as(stored, EXTERNAL, views)
+    owner = read_as(stored, OWNER, views)
+
+    # The pages of this test decide as the policy says, and every other page as the per-path chain decides it.
+    assert (external["named"][ABSTRACT], external["named"][EXCERPT], external["named"][OPEN]) == (3, 5, egress.LEVEL_FULL)
+    assert SECRET not in external["named"]
+    assert external["named"] == external["chain"]
+    assert external["released"] == {path for path, level in external["chain"].items() if level >= egress.RELEASE_FLOOR}
+    assert external["full"] == {path for path, level in external["chain"].items() if level == egress.LEVEL_FULL}
+    assert external["notice"] == {path: level for path, level in external["chain"].items() if level < egress.RELEASE_FLOOR}
+    assert ABSTRACT in external["notice"] and EXCERPT in external["released"] - external["full"]
+    assert owner["named"] == {path: egress.LEVEL_FULL for path in owner["everything"]}
+    assert owner["released"] == owner["full"] == owner["everything"]
+    assert owner["notice"] == {}
+    for seen in (external, owner):
+        assert seen["columns"]["named_pages"] == seen["columns"]["notice_pages"] == ["path", "level"]
+        assert seen["columns"]["released_pages"] == seen["columns"]["full_pages"] == [
+            name.strip() for name in governed_views.META_COLUMNS.split(",")
+        ]
+        assert "body" not in seen["columns"]["released_pages"]
+        # A released page carries the identity and metadata that the store holds for it.
+        assert all(seen["stored"][path] == row for path, row in seen["released_rows"].items())
+
+
+def test_query_only_refuses_ddl_after_the_views_exist_and_each_predicate_runs_once_for_each_statement(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: views created after `query_only`, or predicates that run for each row, which a full-vault listing pays in full."""
+    commit(writer, {OPEN: page("title: Open\ntype: note\n")})
+    path = connection.store_path(stored)
+
+    with closing(connection.open_reader(path)) as reader:
+        # The views came from the connection's open, before `query_only` refused DDL.
+        assert {"named_pages", "released_pages", "full_pages", "notice_pages"} <= {
+            name for (name,) in reader.execute("SELECT name FROM sqlite_temp_master WHERE type = 'view'")
+        }
+        for statement in ("CREATE TEMP VIEW late AS SELECT 1", "DROP VIEW temp.released_pages", "CREATE TABLE late(x)"):
+            with pytest.raises(sqlite3.OperationalError):
+                reader.execute(statement)
+
+    calls = {"epoch": 0, "level": 0}
+    epoch, level = AdmittedView.epoch, AdmittedView.level
+    monkeypatch.setattr(AdmittedView, "epoch", lambda self: (calls.__setitem__("epoch", calls["epoch"] + 1), epoch(self))[1])
+    monkeypatch.setattr(
+        AdmittedView, "level", lambda self, *a: (calls.__setitem__("level", calls["level"] + 1), level(self, *a))[1]
+    )
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        pages = len(all_paths(snapshot))
+        assert pages > 10
+        snapshot.governed()  # builds the view; the statements below are the ones counted
+        calls.update(epoch=0, level=0)
+        released(snapshot)
+        # One statement over every page asks the epoch once, however many pages it reads; each page asks its level.
+        assert calls["epoch"] == 1 and 0 < calls["level"] <= pages
+        calls.update(epoch=0, level=0)
+        snapshot.governed().execute("SELECT COUNT(*) FROM named_pages").fetchall()
+        snapshot.governed().execute("SELECT path FROM full_pages").fetchall()
+        assert calls["epoch"] == 2
+
+
+def test_a_file_mode_request_binds_no_admitted_view(vault):  # noqa: F811
+    """Defect: a file-mode request that allocates a view and a binding for a store that holds none of its pages."""
+    assert not vault_store_mode.store_mode_for_reads(vault)
+    with request_scope(EXTERNAL), read.request_snapshot(vault):
+        assert read._REQUEST.get() is None
