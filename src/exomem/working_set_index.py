@@ -148,6 +148,8 @@ ANCHOR_KINDS: tuple[str, ...] = (
 )
 #: The kind of an anchor that the project registry declares. It has no page of its own.
 PROJECT_ANCHOR_KIND = "project"
+#: The kind of an anchor that names one thing: the referents stage's kind.
+ENTITY_ANCHOR_KIND = "entity"  # nosemgrep: ep-word-literal -- a closed anchor kind that ANCHOR_KINDS declares
 
 #: Caps. The index is a catalogue of *anchors*, not of notes: a vault with more
 #: hubs than this has a structure problem the index should not paper over, and
@@ -1599,6 +1601,15 @@ def _finalize_anchor_aliases(
             )
         )
     return candidates, term_owners
+
+
+def page_anchor_kind(
+    rel: str, *, page_type: str | None, tags: Sequence[str], conventions: Any
+) -> str | None:
+    """`_page_anchor_kind` for a caller that holds a page's stored type and tags, not its frontmatter."""
+    return _page_anchor_kind(
+        rel, {"type": page_type, "tags": list(tags)}, kb=managed_root_rel(), conventions=conventions
+    )
 
 
 def _page_anchor_kind(

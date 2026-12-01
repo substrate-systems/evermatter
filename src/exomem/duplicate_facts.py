@@ -45,6 +45,9 @@ from .query_engine.errors import QueryError
 #: Citing rows compared for one page in one pass: three reads of the citation reader's largest page. A bound on
 #: one page's work, not a vocabulary.
 ROWS_PER_PAGE = 300
+#: Pages one batched probe of the link index covers. A bound on one statement's key list and on the work between two
+#: budget checkpoints, not a vocabulary.
+PROBE_BATCH = 256
 #: A value shorter than this folds to a few characters that any unit holds by chance ("3", "no").
 MIN_VALUE_CHARS = 4
 #: Store transactions one `changed_rows` call reads, so a burst of writes is read over several ticks.
@@ -176,11 +179,22 @@ def cited(root: Path, ref: str) -> bool | None:
     None says it is not known now: a link field's index is still building, so a row it has not reached may cite
     the page, or the store cannot be read. The worker reads as the owner, so no row or collection is withheld here.
     """
-    key = reference_index.link_match(ref)
-    if key is None:
-        return False
-    probe = _probe(root, [key])
-    return None if probe is None or not probe[0] else probe[1]
+    linked = cited_refs(root, [ref])
+    return None if linked is None else ref in linked
+
+
+def cited_refs(root: Path, refs: Sequence[str]) -> set[str] | None:
+    """The pages among `refs` that any row links: one reader and one probe for all of them, `cited` for many pages.
+
+    None says what it does for `cited`: the answer is not known now, for any of `refs`. Pass at most `PROBE_BATCH`.
+    """
+    keys = {ref: key for ref in refs if (key := reference_index.link_match(ref)) is not None}
+    if not keys:
+        return set()  # no ref is a spelling the index holds, so none is cited, and no store is opened to say so
+    probe = _probe(root, list(keys.values()))
+    if probe is None or not probe[0]:
+        return None
+    return {ref for ref, key in keys.items() if key in probe[1]}
 
 
 def indexes_ready(root: Path) -> bool:
@@ -189,8 +203,8 @@ def indexes_ready(root: Path) -> bool:
     return probe is not None and probe[0]
 
 
-def _probe(root: Path, keys: Sequence[str]) -> tuple[bool, bool] | None:
-    """`(every link index is built, one of keys is held by a link entry)`, or None when the store cannot be read."""
+def _probe(root: Path, keys: Sequence[str]) -> tuple[bool, set[str]] | None:
+    """`(every link index is built, the keys a link entry holds)`, or None when the store cannot be read."""
     store = connection.store_path(Path(root))
     if not store.exists():
         return None
@@ -198,10 +212,10 @@ def _probe(root: Path, keys: Sequence[str]) -> tuple[bool, bool] | None:
         with closing(connection.open_reader(store)) as conn:
             declared = reference_index.link_fields(conn)
             if not declared:
-                return True, False
+                return True, set()
             if reference_index.link_pending(conn, declared):
-                return False, False
-            return True, bool(keys) and bool(reference_index.cited_fields(conn, declared, keys))
+                return False, set()
+            return True, reference_index.cited_keys(conn, declared, keys) if keys else set()
     except (connection.CollectionStoreError, connection.CollectionStoreUnavailable, sqlite3.Error):
         return None
 

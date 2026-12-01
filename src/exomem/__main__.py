@@ -1970,7 +1970,7 @@ def _relations_main(argv: list[str]) -> int:
             from .collection_store import ownership
 
             with ownership.read_scope(vault_root) as ownership_scope, library_scope():
-                result = relation_census.census(vault_root, detail=detail)
+                result = relation_census.census(vault_root, detail=detail, duplicate_facts=True)
                 if args.sample is not None and result.get("available"):
                     sample = relation_census.sample(
                         vault_root, size=args.sample, seed=args.seed
@@ -2016,6 +2016,8 @@ def _relations_main(argv: list[str]) -> int:
         print(json.dumps(result, ensure_ascii=False))
     else:
         print(relation_census.summary_line(result))
+        for line in relation_census.links_lines(result):
+            print(line)
         print(f"  served by: {served_by}")
     return 0
 

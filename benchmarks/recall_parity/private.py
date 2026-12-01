@@ -22,6 +22,11 @@ class PrivateDirError(ValueError):
     """The chosen directory could end up in a commit."""
 
 
+def valid_name(name: str) -> bool:
+    """Whether ``name`` may name an arm or a run: letters, digits, ``-`` and ``_``, as a file name part."""
+    return bool(name) and name.replace("-", "").replace("_", "").isalnum()
+
+
 def _git(directory: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if k not in _GIT_REPOSITORY_VARIABLES}
     # English diagnostics for the one message read below, and a repository discovery

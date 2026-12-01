@@ -1350,6 +1350,22 @@ class _LinkProjector:
         self._borrow_index()
         return self.corpus_coming
 
+    def holds_identity(self, identity: str, relative: str) -> bool:
+        """Whether `identity` names the page `relative` for this reader.
+
+        When a complete index can be had (a borrowed corpus, or a walk within this projector's bounds that finishes),
+        exactly that page must hold the identity, so a duplicate identity names no page. When none can (the walk
+        stopped short, or this projector may not walk) the page's own identity is accepted: a path names its page
+        by itself, and the check that could not run is not a finding.
+        """
+        if self._candidate_index_available():
+            return self._memory_target(identity) == relative
+        return True
+
+    def withheld_unchecked(self, value: str) -> bool:
+        """Whether `value` was withheld for want of an index, so that "it names no page" was never found."""
+        return value.strip() in self.unchecked_values
+
     def page_with_identity(self, identity: str) -> str | None:
         """The one page this reader may see holding the memory identity, else None.
 

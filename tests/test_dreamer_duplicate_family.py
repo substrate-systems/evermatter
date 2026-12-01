@@ -7,6 +7,7 @@ pages that carry an `exomem_id` the way captured pages do, and run the real drea
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 
 import dreamer_fixture as fx
@@ -17,7 +18,15 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import SCOPE_ID, _external, write_rule
 from test_page_citations import publish
 
-from exomem import dreamer, dreamer_families, dreamer_store, duplicate_facts, freshness, upkeep
+from exomem import (
+    dreamer,
+    dreamer_families,
+    dreamer_store,
+    duplicate_facts,
+    freshness,
+    link_health,
+    upkeep,
+)
 from exomem.collection_store import connection
 from exomem.governance import egress, membership, policy
 from exomem.governance.principal import owner_principal, request_scope
@@ -274,6 +283,45 @@ def test_a_page_no_row_cites_opens_no_query_session(world, monkeypatch):
     tick(vault)
     assert opened, "a page that a row cites is read through the citation reader"
     assert len(served(vault, owner_principal())) == 1
+
+
+def test_the_census_scan_reads_the_store_once_per_batch_of_pages_not_once_per_page(world, monkeypatch):
+    """The census scan opened a store reader for every page it counted, so its cost grew with the vault."""
+    store, vault = world
+    service_page(vault, "Notes/Widget Service.md", "Widget Service", WIDGET,
+                 "The Widget Service runs in the home office.")
+    link = f"exomem://memory/{WIDGET}"
+    row(store, SERVICES, 1, "Widget Service", "home office", link)
+    _ready(store, SERVICES)
+    publish(vault)
+    widget_path = "Knowledge Base/Notes/Widget Service.md"
+    opened = []
+    real = connection.open_reader
+
+    def counted(*args, **kwargs):
+        opened.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(connection, "open_reader", counted)
+
+    def scan(uncited_pages):
+        """The scan over the Widget page and `uncited_pages` more pages that no row links."""
+        graph = sqlite3.connect(":memory:")
+        graph.execute("CREATE TABLE graph_nodes (path TEXT, exomem_id TEXT, kind TEXT)")
+        pages = [widget_path] + [f"Knowledge Base/Notes/extra-{number}.md" for number in range(uncited_pages)]
+        graph.executemany("INSERT INTO graph_nodes VALUES (?, ?, 'file')",
+                          [(widget_path, WIDGET)] + [(page, key(number + 100)) for number, page in enumerate(pages[1:])])
+        opened.clear()
+        with request_scope(owner_principal()):
+            return link_health._duplicate_facts(vault, graph, pages, requested=True, whole=True), len(opened)
+
+    few, few_opens = scan(3)
+    many, many_opens = scan(duplicate_facts.PROBE_BATCH - 1)
+    assert (few["pages_cited"], many["pages_cited"]) == (1, 1)
+    assert (few["candidates"], many["candidates"]) == (1, 1)  # the Widget page restates the row's location
+    assert many_opens == few_opens, "a batch of pages is one probe whatever its size"
+    with request_scope(owner_principal()):
+        assert duplicate_facts.cited_refs(vault, [link, f"exomem://memory/{key(100)}"]) == {link}
 
 
 def quotes(item):

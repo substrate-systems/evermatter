@@ -7,8 +7,10 @@ page, or several, or a heading or a block of a page, is stored as written and th
 never fails on a link. A page the writer may not read answers exactly as a missing one.
 
 The writer resolves through the projector that reads use, with the writer's own visibility, so a stored
-ref and a later read cannot disagree. The projector borrows the published corpus generation and never
-builds one; with none to borrow it walks the vault within its own bounds, as a read does.
+ref and a later read cannot disagree. A path names its page by itself and needs no index. A bare title
+resolves over the published corpus generation, which the projector borrows and never builds; with none to
+borrow, by a walk of the vault within the projector's bounds. A title that no index could check completely
+is stored as written with a warning that says so, never that it names no page.
 """
 
 from __future__ import annotations
@@ -26,6 +28,11 @@ from ..record_governance import _LinkProjector
 UNRESOLVED = "LINK_UNRESOLVED"
 AMBIGUOUS = "LINK_AMBIGUOUS"
 ANCHORED = "LINK_ANCHORED"
+#: Why a value stored as written under `UNRESOLVED` did not resolve, when not because no page bears it: no index
+#: could check it completely, it names a page without a stable id, or another page holds that page's id.
+_NOT_CHECKED = "not checked"
+_NO_IDENTITY = "no identity"
+_DUPLICATE_IDENTITY = "duplicate identity"
 #: Visible candidate pages one ambiguity warning names.
 _CANDIDATES = 3
 #: Warnings one request carries; a bulk request with many unresolved values reports the first ones and a total.
@@ -41,8 +48,8 @@ class LinkValues:
         self._operation = writer._operation
         self._fields = fields
         self._projector: _LinkProjector | None = None
-        # value -> (what is stored, the warning's code or None, the candidate pages a warning names)
-        self._memo: dict[str, tuple[str, str | None, tuple[str, ...]]] = {}
+        # value -> (what is stored, the warning's code or None, the candidate pages a warning names, why it is unresolved)
+        self._memo: dict[str, tuple[str, str | None, tuple[str, ...], str | None]] = {}
         self._warned: dict[tuple[str, str], str] = {}
         # The field of each value that names no page, in the order met
         self._unresolved: list[str] = []
@@ -86,42 +93,52 @@ class LinkValues:
             return value
         if value not in self._memo:
             self._memo[value] = self._resolve(value)
-        stored, problem, candidates = self._memo[value]
+        stored, problem, candidates, why = self._memo[value]
         if problem is not None and (name, value) not in self._warned:
-            self._warned[(name, value)] = _warning(name, value, problem, candidates)
-            if problem == UNRESOLVED:
+            self._warned[(name, value)] = _warning(name, value, problem, candidates, why)
+            # Only a value that names no page is listed: the reply's lead says it names none, and a value nothing
+            # could check, or one naming a page without a usable id, is not known to.
+            if problem == UNRESOLVED and why is None:
                 self._unresolved.append(name)
         if stored != value:
             self._changed.setdefault((name, value), stored)
         return stored
 
-    def _resolve(self, value: str) -> tuple[str, str | None, tuple[str, ...]]:
+    def _resolve(self, value: str) -> tuple[str, str | None, tuple[str, ...], str | None]:
         raw = value.strip()
         # A canonical ref names its row or page already; the writer keeps it, as a read does for a ref it can follow.
         if not raw or memory_refs.parse_memory_ref(raw) is not None or collections.parse_row_ref(raw) is not None:
-            return value, None, ()
+            return value, None, (), None
         if self._projector is None:
             self._projector = _LinkProjector.create(
                 self._root, self._manifest, policy=self._operation.policy,
                 authorize_path=self._operation.allows_file)
         projector = self._projector
         found = projector.resolve(raw)
+        probe = raw
         # A read takes a bare value as a wikilink only when it holds no wikilink or path syntax. A write also tries
         # one with an alias or a backslash, so `Alpha|x` stores Alpha's ref and drops the alias.
         if found.kind == "none" and "/" not in raw and "[[" not in raw:
-            found = projector.resolve(f"[[{raw}]]")
+            probe = f"[[{raw}]]"
+            found = projector.resolve(probe)
         if found.kind == "ambiguous":
-            return value, AMBIGUOUS, found.candidates[:_CANDIDATES]
+            return value, AMBIGUOUS, found.candidates[:_CANDIDATES], None
         if found.kind == "page":
             # A page ref names the whole page, and no ref names a heading or a unit that a read or the index can
             # follow yet, so a link to one stays as written rather than lose its anchor.
             if vault.split_wikilink_target(raw)[1]:
-                return value, ANCHORED, ()
+                return value, ANCHORED, (), None
             identity = memory_refs.read_reference_owner(self._root, self._root / found.path)
+            # A stored path would not survive a rename, and the reference index holds canonical refs only.
+            if identity is None:
+                return value, UNRESOLVED, (), _NO_IDENTITY
             # The identity must read back as this page for this writer: a duplicate identity names no page.
-            if identity is not None and projector.page_with_identity(identity) == found.path:
-                return memory_refs.memory_ref(identity), None, ()
-        return value, UNRESOLVED, ()
+            if projector.holds_identity(identity, found.path):
+                return memory_refs.memory_ref(identity), None, (), None
+            return value, UNRESOLVED, (), _DUPLICATE_IDENTITY
+        elif projector.withheld_unchecked(probe):
+            return value, UNRESOLVED, (), _NOT_CHECKED
+        return value, UNRESOLVED, (), None
 
 
 def for_write(writer, manifest) -> LinkValues | None:
@@ -146,12 +163,18 @@ def with_notes(result: dict[str, Any], *requests: Mapping[str, Any]) -> dict[str
     return merged
 
 
-def _warning(name: str, value: str, code: str, candidates: tuple[str, ...]) -> str:
+def _warning(name: str, value: str, code: str, candidates: tuple[str, ...], why: str | None = None) -> str:
     if code == AMBIGUOUS:
         return (f"{AMBIGUOUS}: field {name!r} value {value!r} names several pages you can read "
                 f"({', '.join(candidates)}); it was stored as written. Use a page ref or a path.")
     if code == ANCHORED:
         return (f"{ANCHORED}: field {name!r} value {value!r} names a heading or a block of a page; it was stored as "
                 "written, as a page ref would drop the anchor. Write the page alone to store its ref.")
+    if why == _NOT_CHECKED:
+        return (f"{UNRESOLVED}: field {name!r} value {value!r} could not be checked now: the page index is not ready; "
+                "it was stored as written. Write the page's path to store its stable ref now.")
+    if why == _NO_IDENTITY:
+        return (f"{UNRESOLVED}: field {name!r} value {value!r} names a page that has no stable id yet; "
+                "it was stored as written.")
     return (f"{UNRESOLVED}: field {name!r} value {value!r} names no page you can read that has a stable ref; "
             "it was stored as written.")

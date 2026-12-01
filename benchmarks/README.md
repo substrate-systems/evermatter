@@ -25,7 +25,7 @@ release manifest hashes), and nothing here ships in the wheel or sdist.
 | `membench/utility/` | seeded paired action episodes, isolated native actors, downstream utility/harm and lifecycle cost accounting |
 | `epistemic/` | the pre-registered Epistemic State Bench: frozen family/assertion registry, neutral snapshot schema, projectors, scenario fixtures, and the agent-driven journeys |
 | `membench/runner.py`, `cli.py`, `run.py` | immutable run dirs, failures kept in denominators; CLI launcher |
-| `recall_parity/` | paired local-vs-Cloud recall instrument: seeded sampler, MCP-over-HTTP capture, blinded judge packet, paired nDCG scorer with bootstrap CI |
+| `recall_parity/` | paired local-vs-Cloud recall instrument: seeded sampler, MCP-over-HTTP capture, blinded judge packet, paired nDCG scorer with bootstrap CI; `reach-*` commands: in-process recall and search capture, key-scored reach and lead stability |
 | `corpus/schema/` | committed JSON-Schemas (drift-gated) |
 | `corpus/generated/`, `runs/`, `private/` | **gitignored**: generated corpora, run artifacts, local founder-regression fixtures |
 
@@ -231,6 +231,62 @@ The grading rubric comes from the evaluator, not from this package. The pass
 rule is applied by the reader: for the nDCG@10 difference (Cloud minus local),
 the lower 95% bound must be at least -0.05. `tests/test_membench_parity_e2e.py`
 runs the four commands against two in-process servers over invented queries.
+
+## Reach (`recall_parity reach-*`)
+
+Does one `recall_context` call serve the pages a question needs, and does one `search_memory` call find
+them? Reach answers with no model call and no judge, on a frozen vault snapshot, as the vault owner, in
+one process. An independent evaluator writes the keys; the session that builds the product never does.
+
+A cases file is `{"cases": [{"id": ..., "turn": ..., "decisive_refs": [...], "ambiguous": false}]}`. A
+decisive reference is a vault-relative page path, an `exomem://memory/<uuid>` reference, or
+`records:<collection title>:<natural key>` (the title holds no colon). A page counts as **served** (tier A)
+when a packet block that carries page content holds it: a task-context lead, a position or stance item,
+a turn-slice item, or a working-set anchor, unit, current-state or recent-context item. It counts as
+**linked** (tier B) when a served lead links to it, or a pointer or related page names it. A record key is served when any served row of its collection appears in the
+packet, and linked when its collection manifest is a served lead or a link target of one. A page is
+**found** when search's top 10 holds it. Cases marked `ambiguous` are counted as undecided and not scored.
+
+```
+P=~/exomem-reach-private   # in no git work tree, or git-ignored; it holds real turns
+S=/path/to/frozen-snapshot # never written
+C=/path/to/cases.json
+# one process per arm, from each arm's own checkout, so each arm runs its own product code
+PYTHONPATH=benchmarks uv run python -m recall_parity reach-capture --private-dir $P --run stage1 --arm base --vault $S --cases $C [--records-db /path/to/collections.sqlite]
+PYTHONPATH=benchmarks uv run python -m recall_parity reach-capture --private-dir $P --run stage1 --arm cand --vault $S --cases $C [--records-db ...]
+PYTHONPATH=benchmarks uv run python -m recall_parity reach-score --private-dir $P --run stage1 --cases $C --base base --cand cand
+PYTHONPATH=benchmarks uv run python -m recall_parity reach-stability --private-dir $P --run stage1 --cases $CONTROL --base base --cand cand
+```
+
+- `reach-capture` sets the vault, state, log and config locations under `$P/reach/<run>/<arm>` before the
+  product loads, copies an optional Records store with the SQLite backup API from a read-only source,
+  starts the product's own warm-up (there is no service in process, so nothing else warms the index),
+  and waits, bounded by `--ready-timeout` (default 1800 s), until `search_memory` returns a result and
+  `recall_context` answers instead of abstaining as warming or unavailable. The manifest records the wait
+  and the final probe states. A run that never became ready is invalid and `reach-score` refuses it.
+- The profile is lexical unless `--embeddings` is given, which refuses to run when the model cannot load,
+  so a lexical run is never labelled as embeddings. The manifest names the profile.
+- Each case gets one `recall_context` (`max_chars` 8000) and one `search_memory` (top 10, full detail).
+  Raw results and timings stay in `captures.jsonl` under `$P`.
+- `reach-score` reports, per case and per arm, the share of decisive references at A, at A or B, and
+  found; the paired difference (candidate minus base) with a 95% bootstrap interval; base recall against
+  base search; and what it could not decide. An interval that includes zero is "no change". It refuses
+  two arms captured against different cases or snapshots. Tier A (`recall_a`) and A or B (`recall_ab`)
+  stay separate columns. Per arm, `record_keys` counts the scored cases' record keys, how many served a
+  row and how many were **linked only** (the collection manifest named, no row served), so tier B from
+  manifests reads on its own.
+- Both reach commands report, per arm and over every recall call of the cases file, the no-regression
+  gate's inputs: `recall_latency` (client-side p50, p95 and max in milliseconds over successful calls,
+  with failed calls counted by kind and given no latency) and `recall_gaps` (the packets with a `missing`
+  entry whose reason is `budget` or `lane_failed`, with their case ids; `lane_truncated` is a cap, not a gap).
+- `reach-stability` takes a control set without keys. For each query it reports the share of the base
+  arm's served leads that the candidate still serves, both packets' sizes in bytes, both arms' recall
+  latency and both arms' `missing` entries as `role:reason`, and lists every dropped lead in its report
+  file under `$P`. Over all queries it reports the kept share's mean, median and minimum, and
+  `latency_ratio`: the geometric mean of the per-query recall latency ratios (candidate over base) with a
+  95% bootstrap interval. The arms run one after the other, so host load that drifts between them stays
+  in the ratios.
+- `tests/test_membench_parity_reach.py` covers the scorer on invented answers and the capture end to end.
 
 ## Degradation modes (recorded, never silent)
 

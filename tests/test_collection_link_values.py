@@ -116,6 +116,7 @@ def test_a_withheld_page_warns_exactly_like_a_missing_one(world):
     missing = append(world, {"page": "Absent"}, key=K2)
     assert [w.replace("Secret", "X") for w in link_warnings(hidden)] == [
         w.replace("Absent", "X") for w in link_warnings(missing)] != []
+    assert hidden["links_without_page"] == missing["links_without_page"] == ["page"]
     assert stored(world)["page"] == "Secret", "a withheld title is stored as written, never as its ref"
 
 
