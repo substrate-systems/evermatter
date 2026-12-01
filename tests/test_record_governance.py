@@ -232,6 +232,30 @@ def test_a_file_mode_query_reads_each_settled_item_once(tmp_path: Path, monkeypa
     assert {path: opened[path] for path in items} == dict.fromkeys(items, 1)
 
 
+def test_a_folder_whose_registry_binding_is_unavailable_is_withheld_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: placing a Records item folder by its path asked the registry binding again, and a binding that
+    was unavailable raised out of the access check instead of leaving the folder withheld."""
+    from exomem.vocabulary import instances
+
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+
+    def unavailable(*_args: object, **_kwargs: object) -> None:
+        raise ValueError("the registry binding cannot be read")
+
+    monkeypatch.setattr(instances, "bound_scopes", unavailable)
+
+    with request_scope(owner_principal()):
+        released = record_governance._authorize(
+            tmp_path, manifest.storage.source, items_under=manifest.storage.source
+        )
+
+    assert released is False
+
+
 def test_an_undecodable_item_still_reaches_its_owner_as_an_error(tmp_path: Path) -> None:
     """Defect: an item whose bytes do not decode was placed by bytes it does not have and silently left out,
     so the owner got a partial collection instead of the item's own error."""

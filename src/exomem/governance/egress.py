@@ -8570,11 +8570,15 @@ def _release_level_for_path_only_snapshot(
                 vault_root, rel_path, policy, resolve_bytes=resolve_bytes
             ).require_classified()
     except membership_module.MembershipUnresolved:
+        scope_ids = None
         if place_by_bytes and _is_folder(vault_root, rel_path):
             # A folder holds no metadata that a semantic selector could match, so its path alone places it
             # (a Records collection's item folder, under a tag scope, would otherwise hide from its owner).
-            scope_ids = membership_module.evaluate_path_selectors(vault_root, rel_path, policy)
-        else:
+            try:
+                scope_ids = membership_module.evaluate_path_selectors(vault_root, rel_path, policy)
+            except membership_module.MembershipUnresolved:
+                pass  # a registry binding that is unavailable leaves the folder unplaced, like any other path
+        if scope_ids is None:
             return _unplaced(
                 vault_root, rel_path, who=who, policy=policy, purpose=purpose,
                 receipt_decision=receipt_decision,
