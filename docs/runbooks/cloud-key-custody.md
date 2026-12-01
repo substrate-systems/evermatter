@@ -26,6 +26,7 @@ Each credential has one holder.
 | `<prefix>-media-edge-list` | founder | The media bucket | `listFiles` | The media edge, to find a deleted cell's names for its purge, in Secret `exomem-media-edge-list` |
 | `<prefix>-cellctl-media-list` | founder | The media bucket | `listBuckets`, `listFiles` | `cellctl`, to meter each cell's stored bytes and to relay deletion grants. Source: `infra/terraform/durability/media.tf` |
 | `<prefix>-key-watcher-media-list` | founder | The media bucket | `listFiles` | The key watcher, to count hide markers, in secrets `B2_WATCHER_MEDIA_KEY_ID` and `B2_WATCHER_MEDIA_KEY` of environment `key-watcher` |
+| `control_db_backup_watch` of the control-durability root | The control database's account | The control-database backup bucket and its backup-set prefix | `listBuckets`, `listFiles` | The key watcher, to read the newest backup's age, in secrets `B2_WATCHER_CONTROL_DB_KEY_ID` and `B2_WATCHER_CONTROL_DB_KEY` of environment `key-watcher`. The operator's key-retention render reads the same key from the same names, to read the bucket's lifecycle rules. |
 | One key per cell | cell-data | The locked backup bucket and the prefix `cells/<cell_id>/` | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | The cell's backup and restore Jobs, in Secret `cell-object-store-key` |
 | One purge key per deleted cell | cell-data | The locked backup bucket and the prefix `cells/<cell_id>/` | `listFiles`, `writeFiles` | The key custodian, for one pass of at most one hour. It deletes the key after the pass. |
 | Operator key | founder | None. B2 allows key deletion only on an account-level key. | `listKeys`, `deleteKeys`, `listBuckets`, `listFiles`, `deleteFiles` | The operator, for the old bucket's clean-up only |
@@ -206,6 +207,39 @@ and write the set back. The receiver keeps the last state of each token until yo
 | `BACKUP_LOCK_SHORT` | At least one current version has no compliance-mode lock, or its lock ends sooner than the margin | Check the lock extender's last run. |
 | `BACKUP_LOCK_LONG` | At least one current version has a compliance lock that ends more than the retention period plus one day ahead | Stop the lock extender and read its log. A lock cannot be shortened. |
 | `BACKUP_LOCK_UNKNOWN` | The watcher could not read every current version's lock. The listing failed or reached the page cap, the provider refused the key, or it withheld a lock. The run sends no `BACKUP_LOCK_SHORT` and no `BACKUP_LOCK_LONG`. | Check the secrets `B2_WATCHER_BACKUP_LIST_KEY_ID` and `B2_WATCHER_BACKUP_LIST_KEY`, and that the key holds `readFileRetentions`. |
+
+## Watch the age of the control-database backup
+
+The control-database backup bucket hides backup sets and WAL files after the age that its rules pin, and
+deletes a hidden version one day later. A nightly backup that stopped would leave the last set to that rule
+after about 26 days. The key watcher therefore alerts when the newest backup set is older than the pinned age.
+The alert needs the list-only key that the control-durability root creates for this bucket.
+
+1. Take the key from the control-durability root's outputs `control_db_backup_watch_key_id` and `control_db_backup_watch_key`.
+   Store them as secrets `B2_WATCHER_CONTROL_DB_KEY_ID` and `B2_WATCHER_CONTROL_DB_KEY` of environment `key-watcher`.
+   The key-retention render reads the same two names.
+2. Read the bucket ID from the provider's bucket list for that key. The key sees one bucket.
+3. Open your copy of the current pinned set. Add the top-level object `control_backup`.
+   `prefix` is the backup sets' prefix, `<repository path>/backup/<stanza>/20`. `max_age_hours` is 36:
+   `"control_backup": {"bucket_id": "<bucket id>", "prefix": "<backup set prefix>", "key_id_env": "B2_WATCHER_CONTROL_DB_KEY_ID", "key_env": "B2_WATCHER_CONTROL_DB_KEY", "max_age_hours": 36}`
+4. Parse the file with the watcher before you write it. Run this in `infra/scripts`:
+   `python3 -c 'import sys, b2_key_watcher as w; w.parse_pinned_set(open(sys.argv[1]).read())' <your file>`
+   Expect no output.
+5. Write the value back: `gh secret set KEY_WATCHER_PINNED_SET --env key-watcher < <your file>`
+6. Keep the written file as your current copy, and the copy before it for undo.
+7. Run the watcher once: `gh workflow run b2-key-watcher.yml`.
+
+Expected result: the run prints `control backup: clear`, and the receiver holds `CONTROL_BACKUP_STALE` and
+`CONTROL_BACKUP_LISTING_FAILURE` inactive. The log names no bucket, prefix or key.
+
+A prefix with no file counts as stale, so pin the watch only after the first nightly backup exists.
+A pinned set without `control_backup` still parses, and its watcher lists nothing. To undo, remove `control_backup`
+and write the set back. The receiver keeps the last state of each token until you resolve it there.
+
+| Alert | Meaning | Action |
+| --- | --- | --- |
+| `CONTROL_BACKUP_STALE` | The newest file under the backup-set prefix is older than `max_age_hours`, or the prefix holds no file | Check the nightly backup job and its last run. Fix it before the bucket's age rule reaches the last set. |
+| `CONTROL_BACKUP_LISTING_FAILURE` | The watcher could not list the prefix: the key is missing, the provider refused it, or the listing failed. The run sends no `CONTROL_BACKUP_STALE`. | Check the secrets `B2_WATCHER_CONTROL_DB_KEY_ID` and `B2_WATCHER_CONTROL_DB_KEY`. |
 
 ## Clean up after a cell deletion
 

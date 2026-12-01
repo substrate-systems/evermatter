@@ -21,13 +21,18 @@ watch's backup key. It alerts when a lock ends sooner than the pinned margin, wh
 learns that the lock extender missed a run, failed, or skipped a version, and when a lock ends later
 than the retention period plus a day, which is the runaway extension that the extender's guard stops.
 
+The pinned set may also pin a control-database backup watch (`make-cloud-cells-operator-resistant` D2). With a
+list-only key on the control-database backup bucket, the watcher alerts when the newest file under the pinned
+backup-set prefix is older than the pinned age, and when that listing fails. A bucket age rule ends the backups
+for good once the nightly backup has stopped for about 26 days, so the alert must come first.
+
 The pinned set is data, held in the `KEY_WATCHER_PINNED_SET` secret: this public
 repository holds no key ID, bucket name or account ID. Output is value-free. It
 prints account labels, reason tokens and counts only, because CI logs are public. A cell ID
 goes only into an alert name that the receiver gets, never into the log.
 
 Exit status: 0 when no alert is active and every delivery succeeded; 1 when a
-drift alert, a deletion anomaly or a backup lock alert is active or a delivery failed (a pending or hidden
+drift alert, a deletion anomaly, a backup lock alert or a control-database backup alert is active or a delivery failed (a pending or hidden
 deletion is the normal course and keeps the run green); 2 when the configuration is invalid;
 3 on an unexpected error. Exit 2 and 3 send no heartbeat, and neither does a run with a
 failed check delivery, so the receiver also reports a run that did not finish reporting.
@@ -105,6 +110,9 @@ CELL_DELETION_PENDING = "CELL_DELETION_PENDING"
 CELL_DELETION_HIDDEN = "CELL_DELETION_HIDDEN"
 CELL_DELETION_ANOMALY = "CELL_DELETION_ANOMALY"
 CELL_TOKENS = (CELL_DELETION_PENDING, CELL_DELETION_HIDDEN, CELL_DELETION_ANOMALY)
+# make-cloud-cells-operator-resistant D2: only a pinned set with a control-database backup watch sends these.
+CONTROL_BACKUP_STALE = "CONTROL_BACKUP_STALE"
+CONTROL_BACKUP_LISTING_FAILURE = "CONTROL_BACKUP_LISTING_FAILURE"
 ACCOUNT_TOKENS = (*ALERT_TOKENS, PURGE_KEY_UNEXPECTED, *MEDIA_TOKENS)
 # B2's documented file-version actions, protocol tokens.
 HIDE_ACTION = "hide"
@@ -208,9 +216,23 @@ class DeletionWatch:
 
 
 @dataclass(frozen=True)
+class ControlBackupWatch:
+    """The control-database backup bucket's freshness. Its key belongs to another account than any pinned
+    account's, and lists one bucket only, so it is no `Account`. `prefix` is the backup sets' prefix; the
+    age is the nightly interval plus the slack that the operator accepts."""
+
+    bucket_id: str
+    prefix: str
+    key_id_env: str
+    key_env: str
+    max_age_hours: int
+
+
+@dataclass(frozen=True)
 class PinnedSet:
     accounts: list[Account]
     deletions: DeletionWatch | None
+    control_backup: ControlBackupWatch | None = None
 
 
 @dataclass(frozen=True)
@@ -273,9 +295,11 @@ def parse_pinned_set(raw: str) -> PinnedSet:
     except ValueError as exc:
         raise ConfigError("the pinned set is not JSON") from exc
     top = {"schema_version", "accounts"}
-    # The deletion watch is optional, so a pinned set written before it still parses.
-    if isinstance(document, dict) and "deletions" in document:
-        top.add("deletions")
+    # The deletion watch and the control-database backup watch are optional, so a pinned set written before
+    # them still parses.
+    for optional in ("deletions", "control_backup"):
+        if isinstance(document, dict) and optional in document:
+            top.add(optional)
     document = _exact_object(document, top, "pinned set")
     if type(document["schema_version"]) is not int or document["schema_version"] != SCHEMA_VERSION:
         raise ConfigError("pinned set: unsupported schema_version")
@@ -332,7 +356,23 @@ def parse_pinned_set(raw: str) -> PinnedSet:
             )
         )
     deletions = _parse_deletions(document["deletions"], accounts) if "deletions" in document else None
-    return PinnedSet(accounts, deletions)
+    control_backup = _parse_control_backup(document["control_backup"]) if "control_backup" in document else None
+    return PinnedSet(accounts, deletions, control_backup)
+
+
+def _parse_control_backup(value: Any) -> ControlBackupWatch:
+    path = "control_backup"
+    item = _exact_object(value, {"bucket_id", "prefix", "key_id_env", "key_env", "max_age_hours"}, path)
+    for name in ("bucket_id", "prefix"):
+        if not isinstance(item[name], str) or not item[name]:
+            raise ConfigError(f"{path}.{name}: invalid")
+    for name in ("key_id_env", "key_env"):
+        if not isinstance(item[name], str) or not _ENV_NAME.fullmatch(item[name]):
+            raise ConfigError(f"{path}.{name}: invalid environment name")
+    if type(item["max_age_hours"]) is not int or item["max_age_hours"] < 1:
+        raise ConfigError(f"{path}.max_age_hours: expected a whole number of hours, one or more")
+    return ControlBackupWatch(item["bucket_id"], item["prefix"], item["key_id_env"], item["key_env"],
+                              item["max_age_hours"])
 
 
 def _parse_media(value: Any, buckets: Mapping[str, Any], path: str) -> MediaWatch:
@@ -992,6 +1032,35 @@ def cell_states(
     }
 
 
+# --- make-cloud-cells-operator-resistant D2: the control-database backup watch ------
+
+
+def check_control_backup(
+    watch: ControlBackupWatch, environ: Mapping[str, str], opener: Opener, now: datetime
+) -> dict[str, bool]:
+    """The control-database backup tokens whose check ran.
+
+    The newest file under the backup-set prefix sets the age. The listing holds about the sets that the
+    backup tool keeps, so a full read stays small. A prefix with no file is stale: a pinned watch means the
+    backup ran once. A failed listing sends no stale state, because "inactive" would clear a live alert
+    while the watcher is blind.
+    """
+    key_id = environ.get(watch.key_id_env, "")
+    key = environ.get(watch.key_env, "")
+    try:
+        if not key_id or not key:
+            raise ApiError("credential missing")
+        session = authorize(opener, key_id, key)
+        newest_ms = max(
+            (entry["uploadTimestamp"] for entry in iter_current_files(opener, session, watch.bucket_id, watch.prefix)),
+            default=None,
+        )
+    except ApiError:
+        return {CONTROL_BACKUP_LISTING_FAILURE: True}
+    oldest_ok_ms = int(now.timestamp() * 1000) - watch.max_age_hours * 3_600_000
+    return {CONTROL_BACKUP_LISTING_FAILURE: False, CONTROL_BACKUP_STALE: newest_ms is None or newest_ms < oldest_ok_ms}
+
+
 # --- Receiver delivery ----------------------------------------------------------
 
 
@@ -1149,6 +1218,13 @@ def run(
             # Pending and hidden are the normal course of a deletion and keep the run green.
             active_total += state[CELL_DELETION_ANOMALY]
             deliveries += [(f"{token}:{cell}", state[token], hour if state[token] else day) for token in CELL_TOKENS]
+
+    if pinned.control_backup is not None:
+        backup_states = check_control_backup(pinned.control_backup, environ, opener, utc)
+        active_total += sum(backup_states.values())
+        deliveries += [(token, active, hour if active else day) for token, active in backup_states.items()]
+        print(f"control backup: {', '.join(token for token, active in backup_states.items() if active) or 'clear'}",
+              file=out)
 
     delivered = sum(deliver(opener, url, *delivery) for delivery in deliveries)
     if watch is not None and watch.backup_lock is not None:
