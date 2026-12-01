@@ -7,9 +7,9 @@ from datetime import UTC, datetime
 from kubernetes import client as k8s
 from kubernetes.client.exceptions import ApiException
 
-from cellctl.custodian import _ensure_each, ensure_cell_key
-from cellctl.storage.fake_b2_keys import FakeKeyStore
-from cellctl.storage.interface import CELL_KEY_CAPABILITIES
+from keycustodian.custodian import _ensure_each, ensure_cell_key
+from keycustodian.storage.fake_b2_keys import FakeKeyStore
+from keycustodian.storage.interface import CELL_KEY_CAPABILITIES
 
 CELL = "aaaaaaaaaaaaaaaa"
 SECRET = "cell-object-store-key"

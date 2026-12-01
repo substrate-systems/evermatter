@@ -8,8 +8,8 @@ import json
 import httpx
 import pytest
 
-from cellctl.storage.b2_keys import B2KeyStore, B2KeyStoreConfig
-from cellctl.storage.interface import CELL_KEY_CAPABILITIES
+from keycustodian.storage.b2_keys import B2KeyStore, B2KeyStoreConfig
+from keycustodian.storage.interface import CELL_KEY_CAPABILITIES
 
 CONFIG = B2KeyStoreConfig(key_id="custodian-key-id", application_key="custodian-app-key", bucket_id="backup-bucket")
 CELL = "aaaaaaaaaaaaaaaa"

@@ -324,6 +324,7 @@ def _vault_identity(vault_root: Path) -> str:
 
 def _vault_hash(vault_root: Path) -> str:
     """Which vault a row belongs to, without naming it."""
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     material = f"exomem-activation-vault-v1\0{_vault_identity(vault_root)}"
     return hashlib.sha256(material.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 

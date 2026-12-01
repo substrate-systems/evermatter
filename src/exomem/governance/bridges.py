@@ -606,9 +606,9 @@ def parse_bridge_frontmatter(
         str(frontmatter.get("type") or ""), note_types.compiled
     ):
         return None, "a bridge must be an ordinary compiled note"
-    identity = memory_refs.normalize_id(frontmatter.get("exomem_id"))
+    identity = memory_refs.read_identity(frontmatter).id
     if identity is None:
-        return None, "a bridge requires one valid immutable exomem_id"
+        return None, "a bridge requires one valid immutable note identity"
     raw_sources = frontmatter.get("bridge_of")
     if not isinstance(raw_sources, list) or not raw_sources:
         return None, "bridge_of must be a non-empty list of stable memory refs"
@@ -871,7 +871,7 @@ def _dependency_snapshot(
     if parsed is None:
         return None
     parsed_ref = memory_refs.parse_memory_ref(ref)
-    live_id = memory_refs.normalize_id(parsed.frontmatter.get("exomem_id"))
+    live_id = memory_refs.read_identity(parsed.frontmatter).id
     if parsed_ref is None or live_id != parsed_ref:
         return None
     digest = hashlib.sha256(raw).hexdigest()

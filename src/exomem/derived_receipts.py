@@ -19,7 +19,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from . import backoff, deferred_index
+from . import backoff, context_refs, deferred_index
 
 log = logging.getLogger(__name__)
 
@@ -446,10 +446,9 @@ class DerivedAdvisoryCandidate:
         _bounded(self.warning, label="warning", maximum=_MAX_WARNING)
         _bounded(self.advisory_ref, label="advisory_ref", maximum=_MAX_REF)
         review_ref = _bounded(self.review_ref, label="review_ref", maximum=_MAX_REF)
-        review_prefix = "exomem://review/write-advisory/"
-        review_id = review_ref.removeprefix(review_prefix)
+        review_id = context_refs.parse_ref(review_ref, context_refs.WRITE_ADVISORY_REVIEW)
         if (
-            not review_ref.startswith(review_prefix)
+            review_id is None
             or len(review_id) != 24
             or any(character not in "0123456789abcdef" for character in review_id)
         ):
@@ -526,18 +525,14 @@ class DerivedAdvisoryPublication:
 
 
 def _advisory_ref(result_id: str) -> str:
-    return f"exomem://write-advisory-result/{result_id}"
+    return f"{context_refs.SCHEME}://{context_refs.WRITE_ADVISORY_RESULT}{result_id}"
 
 
 def _parse_advisory_ref(ref: object) -> str | None:
-    if not isinstance(ref, str):
-        return None
-    prefix = "exomem://write-advisory-result/"
-    if not ref.startswith(prefix):
-        return None
-    result_id = ref[len(prefix) :]
+    result_id = context_refs.parse_ref(ref, context_refs.WRITE_ADVISORY_RESULT)
     if (
-        not result_id
+        result_id is None
+        or not result_id
         or len(result_id) > 64
         or any(
             character not in "abcdefghijklmnopqrstuvwxyz0123456789._-"

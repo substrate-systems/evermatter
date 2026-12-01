@@ -3599,7 +3599,7 @@ def _finish_unit_candidates(
         page = read.page
         if page is None or page.snapshot_hash is None:
             raise ValueError("SEMANTIC_PARENT_UNAVAILABLE")
-        page_id = memory_refs.normalize_id(page.frontmatter.get(memory_refs.ID_FIELD))
+        page_id = memory_refs.read_identity(page.frontmatter).id
         freshness = semantic_index.validate_parent_snapshot(
             parent_path=path, parent_generation_value=candidate.parent_generation,
             parent_source_hash=candidate.parent_source_hash, parser_version=candidate.parser_version,
