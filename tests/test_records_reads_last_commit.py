@@ -320,10 +320,11 @@ def test_a_read_with_no_free_slot_waits_then_answers_query_busy_and_never_queues
     """Two clients fill the store-read slots: a third owner read waits within its deadline, then is told to retry."""
     root = service.root
     third, _ = a_client("client-c")
-    monkeypatch.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
     token = call_spans.MCP_CALL_TOKEN.set("reads-gate-busy")
     try:
-        with store_read_slots_held(root, [a_client("client-a")[1], a_client("client-b")[1]]):
+        with monkeypatch.context() as short, store_read_slots_held(
+                root, [a_client("client-a")[1], a_client("client-b")[1]]):
+            short.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
             started = time.monotonic()
             with pytest.raises(OpError) as refused:
                 read_as(root, third)
