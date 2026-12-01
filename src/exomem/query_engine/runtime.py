@@ -14,17 +14,14 @@ from pathlib import Path
 
 from .. import record_formats, request_budget
 from .. import structured_collections as collections
-from ..collection_store import connection, derived_rows, governance, typed_storage
+from ..collection_store import connection, derived_rows, governance, reader_gate, typed_storage
 from ..governance import membership
 from ..governance.principal import effective_principal
 from .errors import QueryError, RecordVisitLimit
 
-_READERS_GUARD = threading.Lock()
-_READERS: dict[Path, int] = {}
-#: Reader slots one store offers at once (`connection.open_query_reader`).
-MAX_READERS = 2
-#: Analytics sessions per store. Each holds one of the store's two readers for up to two
+#: Analytics sessions per store. Each holds a reader slot of the store's gate for up to two
 #: seconds, so at most one runs at a time and an interactive reader always remains.
+_ANALYTICS_GUARD = threading.Lock()
 _ANALYTICS: dict[Path, int] = {}
 MAX_ANALYTICS_SESSIONS = 1
 _ADMISSION_SEAL = object()
@@ -706,17 +703,23 @@ def query_snapshot(
     store_path: Path, *, limits: QueryLimits, deadline: Deadline | None = None, wait_for_lock: bool = True,
     leave_free: int = 0,
 ) -> Iterator[QuerySnapshot]:
-    """Own one reader slot and a transaction on a read-only main database.
+    """Own one slot of the store's reader gate and a transaction on a read-only main database.
 
-    ``leave_free`` readers stay free for others: the slot is taken only while that many remain after it. The check
-    and the take are one step under the readers guard, so two requests cannot both take the last slots.
+    Inside a store read the reader is charged to that read's slot (`reader_gate.current`), which takes no second
+    one. Any other caller is a short internal reader: it takes a free slot at once or is refused, and
+    ``leave_free`` slots stay free for others (the gate takes the slot only while that many remain after it).
     """
     target = Path(store_path).resolve()
     analytics = limits.profile == "analytics"
-    with _READERS_GUARD:
-        if _READERS.get(target, 0) >= MAX_READERS - leave_free or analytics and _ANALYTICS.get(target, 0) >= MAX_ANALYTICS_SESSIONS:
+    held = reader_gate.current()
+    slot = held or reader_gate.gate_for(target).take_reserve(leave_free=leave_free)
+    if slot is None:
+        raise QueryError("QUERY_BUSY", "the store's query readers are in use; retry shortly")
+    with _ANALYTICS_GUARD:
+        if analytics and _ANALYTICS.get(target, 0) >= MAX_ANALYTICS_SESSIONS:
+            if held is None:
+                slot.release()
             raise QueryError("QUERY_BUSY", "the store's query readers are in use; retry shortly")
-        _READERS[target] = _READERS.get(target, 0) + 1
         if analytics:
             _ANALYTICS[target] = _ANALYTICS.get(target, 0) + 1
     try:
@@ -738,11 +741,10 @@ def query_snapshot(
                 raise QueryError("QUERY_UNAVAILABLE") from error
             yield QuerySnapshot(target, limits.profile, conn, attached)
     finally:
-        with _READERS_GUARD:
-            _READERS[target] -= 1
-            if not _READERS[target]:
-                del _READERS[target]
-            if analytics:
+        if held is None:
+            slot.release()
+        if analytics:
+            with _ANALYTICS_GUARD:
                 _ANALYTICS[target] -= 1
                 if not _ANALYTICS[target]:
                     del _ANALYTICS[target]

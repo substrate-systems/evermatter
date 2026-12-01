@@ -1,0 +1,186 @@
+"""One reader gate per store: the slots that every snapshot reader of the store passes (design D6, D7).
+
+A read of the store's last commit opens a WAL snapshot and may hold up to the Records temporary allowance in
+memory, so the store admits a bounded number at once. Store reads (an owner's Records query) wait for a slot in
+FIFO order and never hold more than half of them for one client. The short internal readers (recall, page
+citations, field admission, title lookup, reference reports) draw on the same slots plus a reserve that store
+reads never take, so a burst of store reads cannot refuse a recall.
+
+A read holds exactly one slot from admission to release. Every reader it opens inside, and every internal reader
+that runs inside it, reuses that slot (``current``), so an outer read never waits for a slot that only another
+outer read can free.
+
+The store thread closes the gate only while it attempts the truncating WAL copy (``closed_for_copy``): an open
+snapshot keeps the WAL from resetting, and only that thread copies it.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+
+_GATES_GUARD = threading.Lock()
+_GATES: dict[Path, ReaderGate] = {}
+_HELD: ContextVar[ReadSlot | None] = ContextVar("collection_store_read_slot", default=None)
+
+
+def default_lifetime() -> float:
+    """Seconds that a store read may hold its slot, the Records deadline's wall bound (design D6)."""
+    from ..query_engine import runtime
+
+    return runtime.WALL_BACKSTOP_MS / 1000
+
+
+def request_client() -> tuple:
+    """Who a request counts as, for the limits that one client cannot exceed on a store's workers and readers."""
+    from ..governance.principal import effective_principal
+
+    who = effective_principal()
+    return (who.issuer_family, who.audience_id, who.client_binding)
+
+
+class ReadSlot:
+    """One admitted reader of a store. Release it once; a second release does nothing."""
+
+    __slots__ = ("gate", "client", "store_read", "released")
+
+    def __init__(self, gate: ReaderGate, client: tuple | None, store_read: bool) -> None:
+        self.gate, self.client, self.store_read, self.released = gate, client, store_read, False
+
+    def release(self) -> None:
+        self.gate._release(self)
+
+    def __enter__(self) -> ReadSlot:
+        return self
+
+    def __exit__(self, *_exc_info) -> None:
+        self.release()
+
+
+class _Waiter:
+    __slots__ = ("client",)
+
+    def __init__(self, client: tuple | None) -> None:
+        self.client = client
+
+
+class ReaderGate:
+    def __init__(self, slots: int, reserve: int) -> None:
+        self.slots, self.reserve = max(1, slots), max(0, reserve)
+        self._condition = threading.Condition()
+        self._held: list[ReadSlot] = []
+        self._waiting: deque[_Waiter] = deque()
+        self._closed = False
+
+    @property
+    def per_client(self) -> int:
+        """Store-read slots one client may hold at once: half of them, and at least one."""
+        return max(1, self.slots // 2)
+
+    def _store_reads(self, client=None, *, everyone=True) -> int:
+        return sum(1 for slot in self._held if slot.store_read and (everyone or slot.client == client))
+
+    def _eligible(self, waiter: _Waiter) -> bool:
+        return (not self._closed and len(self._held) < self.slots + self.reserve
+                and self._store_reads() < self.slots
+                and self._store_reads(waiter.client, everyone=False) < self.per_client)
+
+    def take_store_read(self, *, client: tuple | None, until: float) -> ReadSlot | None:
+        """A slot for a store read, waiting in FIFO order until ``until`` (a ``time.monotonic`` instant).
+
+        None when none was free by then, or the gate stayed closed: the caller answers busy, never queues.
+        A waiter whose own client already holds its share does not hold up the ones behind it.
+        """
+        waiter = _Waiter(client)
+        with self._condition:
+            self._waiting.append(waiter)
+            try:
+                while True:
+                    if self._eligible(waiter) and next(w for w in self._waiting if self._eligible(w)) is waiter:
+                        slot = ReadSlot(self, client, True)
+                        self._held.append(slot)
+                        return slot
+                    if (left := until - time.monotonic()) <= 0:
+                        return None
+                    self._condition.wait(left)
+            finally:
+                self._waiting.remove(waiter)
+                self._condition.notify_all()
+
+    def take_reserve(self, *, leave_free: int = 0) -> ReadSlot | None:
+        """A slot for a short internal reader, or None at once: it never waits.
+
+        It may take any free slot, the reserve included, while ``leave_free`` slots remain after it.
+        """
+        with self._condition:
+            if self._closed or len(self._held) >= self.slots + self.reserve - leave_free:
+                return None
+            slot = ReadSlot(self, None, False)
+            self._held.append(slot)
+            return slot
+
+    def _release(self, slot: ReadSlot) -> None:
+        with self._condition:
+            if slot.released:
+                return
+            slot.released = True
+            self._held.remove(slot)
+            self._condition.notify_all()
+
+    @contextmanager
+    def closed_for_copy(self, max_wait: float) -> Iterator[bool]:
+        """Close the gate to new snapshots and wait for the open ones, for one truncating copy of the WAL.
+
+        Yields whether every snapshot ended within ``max_wait`` seconds. The copy runs either way, as it
+        would have, and leaves the frames that a snapshot still holds. The gate reopens when the block ends.
+        """
+        until = time.monotonic() + max_wait
+        with self._condition:
+            self._closed = True
+            while self._held and (left := until - time.monotonic()) > 0:
+                self._condition.wait(left)
+            drained = not self._held
+        try:
+            yield drained
+        finally:
+            with self._condition:
+                self._closed = False
+                self._condition.notify_all()
+
+    def open_slots(self) -> int:
+        with self._condition:
+            return len(self._held)
+
+
+def gate_for(store_path: Path | str) -> ReaderGate:
+    """The one gate of the store at ``store_path``, sized by the runtime resource policy when first asked."""
+    from .. import runtime_resources
+
+    target = Path(store_path).resolve()
+    with _GATES_GUARD:
+        gate = _GATES.get(target)
+        if gate is None:
+            policy = runtime_resources.resolve_policy()
+            gate = _GATES[target] = ReaderGate(policy.store_read_slots, policy.store_read_reserve)
+        return gate
+
+
+def current() -> ReadSlot | None:
+    """The slot of the store read that this context runs inside, while it still holds it."""
+    slot = _HELD.get()
+    return None if slot is None or slot.released else slot
+
+
+@contextmanager
+def holding(slot: ReadSlot) -> Iterator[ReadSlot]:
+    """Make ``slot`` the one that every reader opened inside the block reuses."""
+    token = _HELD.set(slot)
+    try:
+        yield slot
+    finally:
+        _HELD.reset(token)

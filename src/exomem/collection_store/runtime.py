@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .. import call_spans, foreground_priority, mutation_lock, request_budget, state_paths
-from . import connection, legacy_originals, replica, schema
+from . import connection, legacy_originals, reader_gate, replica, schema
 
 logger = logging.getLogger(__name__)
 
@@ -1736,10 +1736,8 @@ class StoreServer:
                         execution=execution, take_before=take_before)
         if record_request:
             from .. import runtime_resources
-            from ..governance.principal import effective_principal
 
-            who = effective_principal()
-            request.client = (who.issuer_family, who.audience_id, who.client_binding)
+            request.client = reader_gate.request_client()
             maximum = max(1, runtime_resources.resolve_policy().sync_workers // 2)
         with self._condition:
             if take_before is not None and time.monotonic() >= take_before:
@@ -1863,6 +1861,9 @@ class StoreServer:
                     # deadline, before a Records budget starts. The snapshot route waits only for a move of the lease.
                     checkpoint = request_budget.current_checkpoint()
                     self._await_admission(self._deadlines(time.monotonic(), checkpoint)[2], checkpoint)
+                if records_query or not borrow:
+                    # Before the Records allowance starts, so waiting for a slot never spends query time.
+                    bounds.enter_context(self._read_slot())
                 if records_query:
                     from ..query_engine import runtime as query_runtime
 
@@ -1886,6 +1887,26 @@ class StoreServer:
                 fields["refused"] = 1
                 raise
 
+    @contextmanager
+    def _read_slot(self):
+        """One slot of the store's reader gate for the whole snapshot read, reruns beside the store included.
+
+        A read inside a store read reuses the outer slot. Otherwise the read waits for a free slot, in FIFO
+        order, up to its acceptance deadline and never queues for the store thread: a read with no slot then
+        answers ``QUERY_BUSY`` (design D6).
+        """
+        if reader_gate.current() is not None:
+            yield
+            return
+        gate = reader_gate.gate_for(connection.store_path(self.root))
+        until = self._deadlines(time.monotonic(), request_budget.current_checkpoint())[2]
+        with call_spans.span("store.reader_wait"):
+            slot = gate.take_store_read(client=reader_gate.request_client(), until=until)
+        if slot is None:
+            raise connection.readers_busy("the store's readers are in use; send the same read again shortly")
+        with slot, reader_gate.holding(slot):
+            yield
+
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, exits, borrow=True,
                      refreshing=False):
         from ..cli_ops import OpError
@@ -1899,6 +1920,8 @@ class StoreServer:
 
         def ordinary(scope, reason, *, bounded_records=False):
             scope.close()
+            if (slot := reader_gate.current()) is not None:
+                slot.release()  # a read that queues holds no reader while it waits for the store thread
             if refreshing:
                 raise connection.release_changed("the collection changed before a fresh snapshot could be admitted")
             if not queue:
@@ -2371,7 +2394,12 @@ class StoreServer:
             # that is due to try the frames past the limit again.
             if not small and changes == self._checkpointed_changes and not retry_due:
                 return
-            with (self._competing_maintenance(), preview_store(self.root, runtime) as writer,
+            # Only a turn that attempts the truncating copy closes the gate to new snapshots, so a unit that holds
+            # this thread never ties a read to it: no copy can run then, and the gate stays open (design D7).
+            truncating = over and not small
+            with (reader_gate.gate_for(runtime.path).closed_for_copy(reader_gate.default_lifetime())
+                  if truncating else nullcontext(),
+                  self._competing_maintenance(), preview_store(self.root, runtime) as writer,
                   derivation.scope(self.root)):
                 if small:
                     self._wal_pending = 0  # a file this small holds no frames past the limit
