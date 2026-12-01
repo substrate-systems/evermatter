@@ -222,7 +222,7 @@ rules.
 2. Do not start a platform deploy or a cell image release until the last step is done.
 3. Merge the reviewed commit only now: after the merge, every `site.yml` run switches each node it reaches.
 4. Converge the server, with the command of step 4 of the MTU rollout: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit exomem-alpha`. *Rehearsed: k3s-link check 13.*
-5. If the cluster has agents, converge each agent, one at a time. End the same command with `-- --limit 'exomem-alpha,<agent>'`. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 13.*
+5. If the cluster has agents, run the same command without `--limit`. `site.yml` converges every node's firewall first, then the server, then each agent one at a time. Do not converge an agent with `--limit`: its join check reads every node's firewall, and a node outside the limit still admits only the old backend's port. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 13.*
 6. Read every node's flannel backend: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
 7. On each node, read flannel's WireGuard device and its peers: `ssh exomem-admin@<node> 'sudo wg show flannel-wg listen-port; sudo wg show flannel-wg endpoints; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
 8. On each node, list the inter-node UDP rules: `ssh exomem-admin@<node> 'sudo ufw show added' | grep 'Exomem K3s inter-node' | grep udp`.
@@ -261,7 +261,7 @@ and deletes the rules for 51830. It recreates the device: it deletes
 
 1. Do not start a platform deploy or a cell image release until the last step is done.
 2. Merge the rollback commit only now.
-3. Converge the server, then each agent one at a time, with the commands of steps 4 and 5 above. *Rehearsed: k3s-link check 17.*
+3. Converge the server with the command of step 4 above, then, if the cluster has agents, run it without `--limit` as in step 5 above. *Rehearsed: k3s-link check 17.*
 4. Read every node's flannel backend with the command of step 6 above. *Rehearsed: k3s-link check 17.*
 5. On each node, read the device: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 17.*
 6. Check the UDP rules and the cell pods with the commands of steps 8 and 9 above.
