@@ -29,9 +29,10 @@ UNRESOLVED = "LINK_UNRESOLVED"
 AMBIGUOUS = "LINK_AMBIGUOUS"
 ANCHORED = "LINK_ANCHORED"
 #: Why a value stored as written under `UNRESOLVED` did not resolve, when not because no page bears it: no index
-#: could check it completely, or it names a page without a stable id.
+#: could check it completely, it names a page without a stable id, or another page holds that page's id.
 _NOT_CHECKED = "not checked"
 _NO_IDENTITY = "no identity"
+_DUPLICATE_IDENTITY = "duplicate identity"
 #: Visible candidate pages one ambiguity warning names.
 _CANDIDATES = 3
 #: Warnings one request carries; a bulk request with many unresolved values reports the first ones and a total.
@@ -95,8 +96,9 @@ class LinkValues:
         stored, problem, candidates, why = self._memo[value]
         if problem is not None and (name, value) not in self._warned:
             self._warned[(name, value)] = _warning(name, value, problem, candidates, why)
-            # A value nothing could check is not known to name no page, so the reply's lead must not say it does.
-            if problem == UNRESOLVED and why != _NOT_CHECKED:
+            # Only a value that names no page is listed: the reply's lead says it names none, and a value nothing
+            # could check, or one naming a page without a usable id, is not known to.
+            if problem == UNRESOLVED and why is None:
                 self._unresolved.append(name)
         if stored != value:
             self._changed.setdefault((name, value), stored)
@@ -133,6 +135,7 @@ class LinkValues:
             # The identity must read back as this page for this writer: a duplicate identity names no page.
             if projector.holds_identity(identity, found.path):
                 return memory_refs.memory_ref(identity), None, (), None
+            return value, UNRESOLVED, (), _DUPLICATE_IDENTITY
         elif projector.withheld_unchecked(probe):
             return value, UNRESOLVED, (), _NOT_CHECKED
         return value, UNRESOLVED, (), None

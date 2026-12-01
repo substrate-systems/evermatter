@@ -40,6 +40,7 @@ def test_a_page_without_an_identity_keeps_the_value_and_says_it_has_no_stable_id
     [warning] = link_warnings(result)
     assert warning.startswith("LINK_UNRESOLVED") and "has no stable id yet" in warning
     assert "names no page" not in warning
+    assert "links_without_page" not in result, "the page exists, so the reply's lead must not say it names none"
     assert stored(world, K3)["page"] == "Plain note"
 
 
@@ -89,5 +90,5 @@ def test_a_path_to_a_page_whose_id_another_page_holds_is_stored_as_written_with_
     result = append(world, {"page": value}, key=K2)
     [warning] = link_warnings(result)
     assert warning.startswith("LINK_UNRESOLVED")
-    assert result["links_without_page"] == ["page"]
+    assert "links_without_page" not in result, "the page exists, so the reply's lead must not say it names none"
     assert stored(world, K2)["page"] == value
