@@ -132,6 +132,16 @@ def test_mutation_lock_errors_have_actionable_remediation(code: str) -> None:
     assert error["remediation"]
 
 
+def test_a_store_refusal_for_inputs_that_changed_during_the_save_says_what_to_do() -> None:
+    """Defect: a queued Records edit failed COLLECTION_STORE_INPUT_CHANGED with remediation null."""
+    from exomem.collection_store import connection
+
+    error = cli_ops.error_dict(
+        connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record request arguments changed"))
+    assert error["code"] == "COLLECTION_STORE_INPUT_CHANGED"
+    assert error["remediation"]
+
+
 # ---------------- leaf_contract_code (issue #553: journal classification) ----------------
 
 

@@ -1893,17 +1893,18 @@ def test_systemd_identity_reports_every_environment_file(tmp_path):
     cgroup.mkdir(parents=True)
     (cgroup / "cgroup.procs").write_text(f"{os.getpid()}\n")
     os.environ["INVOCATION_ID"] = "a" * 32
-    properties = {
-        "MainPID": str(os.getpid()),
-        "ControlGroup": "/user.slice/sample.service",
-        "InvocationID": "a" * 32,
-        "KillMode": "control-group",
-        "SendSIGKILL": "yes",
-        "TimeoutStopUSec": "30s",
-        "EnvironmentFiles": (
-            f"{tmp_path}/one.env (ignore_errors=no) {tmp_path}/two.env (ignore_errors=yes)"
-        ),
-    }
+    # `systemctl show` prints EnvironmentFiles= once per file; reading only the last line left the
+    # worker without the first file, so an edit there never reached a worker until a full restart.
+    properties = module.show_properties(
+        f"MainPID={os.getpid()}\n"
+        "ControlGroup=/user.slice/sample.service\n"
+        f"InvocationID={'a' * 32}\n"
+        "KillMode=control-group\n"
+        "SendSIGKILL=yes\n"
+        "TimeoutStopUSec=30s\n"
+        f"EnvironmentFiles={tmp_path}/one.env (ignore_errors=no)\n"
+        f"EnvironmentFiles={tmp_path}/two.env (ignore_errors=yes)\n"
+    )
     identity = module.verify_systemd_identity(
         "sample.service",
         properties=properties,
