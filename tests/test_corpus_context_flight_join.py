@@ -739,6 +739,11 @@ _DECLARED_UNBOUNDED_JOINS = {
         "thread.join",
     ): "shutdown joins the stopped dispatcher and its final bulk worker; the supervisor bounds process retirement",
     (
+        "semantic_drain.py",
+        "StoreVectorDrain.join",
+        "thread.join",
+    ): "shutdown joins the stopped store-vector worker; the supervisor bounds process retirement",
+    (
         "server_runtime.py",
         "LocalRuntimeActivation._join_native_workers",
         "thread.join",

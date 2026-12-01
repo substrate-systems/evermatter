@@ -1290,7 +1290,8 @@ def enqueue_offloads(vault: Path) -> int:
             usage = (_projected_census(vault, config) if projected
                      else media_allowance.advisory_reference_usage(vault))
         for path in foreground_priority.yielding(_offload_candidates(vault)):
-            with get_manager().consistency_guard(vault, operation="media_offload_scan", holder_kind="background"):
+            # Its own name: a hold log then tells one original's enqueue from the scan's allowance read.
+            with get_manager().consistency_guard(vault, operation="media_offload_enqueue", holder_kind="background"):
                 queued += _enqueue_offload(vault, path, usage=usage, census=usage is not None)
     return queued
 

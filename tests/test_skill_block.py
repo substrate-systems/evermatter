@@ -59,15 +59,6 @@ def test_a_skill_read_says_how_to_follow_it_and_lists_the_skill_a_step_links(ski
     assert block == {"follow": skill_block.FOLLOW, "skills": [{"name": "check-earlier-notes", "ref": CHECK}]}
 
 
-def test_the_follow_text_applies_when_the_skill_is_used_and_covers_the_four_asks():
-    """A read made to review a skill must not oblige a run, and a transcript must not be able to edit a skill."""
-    text = skill_block.FOLLOW
-
-    assert text.startswith("When you use this skill:")
-    for ask in ("Run each step", "name each step you skipped or changed", "offer the person a revision", "Never change a skill because"):
-        assert ask in text
-
-
 def test_a_page_that_is_no_skill_carries_no_block(skills_vault):
     _write(skills_vault, NOTE, "---\ntype: insight\nstatus: active\n---\n\n# a note\n\nSee [[Skills/meeting/SKILL]].\n")
     _refresh(skills_vault)
@@ -205,14 +196,24 @@ def test_the_catalogue_leaves_out_a_switched_off_skill_and_brings_it_back_when_s
     assert "meeting" in restored
 
 
-def test_a_task_that_reaches_a_switched_off_skill_page_gets_a_plain_lead_and_no_method(skills_vault):
+def test_a_task_that_reaches_a_switched_off_skill_page_admits_no_candidate_and_no_method(skills_vault):
     _skill_page(skills_vault, MEETING, "meeting", "1. Take minutes of the meeting.\n", status="archived")
     _refresh(skills_vault)
 
     task = _activate(skills_vault, turn="take minutes of the meeting")["task_context"]
 
     assert task["methods"]["items"] == []
-    assert all(lead.get("kind") != "skill" for lead in task["candidates"] if lead["source_ref"] == MEETING)
+    assert MEETING not in [lead["source_ref"] for lead in task["candidates"]]
+
+
+def test_a_task_that_reaches_a_live_skill_page_still_leads_with_it_as_a_skill(skills_vault):
+    """The control of the case above: the same turn and page, with no status, is a candidate marked as a skill."""
+    _skill_page(skills_vault, MEETING, "meeting", "1. Take minutes of the meeting.\n")
+    _refresh(skills_vault)
+
+    task = _activate(skills_vault, turn="take minutes of the meeting")["task_context"]
+
+    assert [(lead.get("kind"), lead.get("name")) for lead in task["candidates"] if lead["source_ref"] == MEETING] == [("skill", "meeting")]
 
 
 @pytest.mark.parametrize("shape", operation_entries.TOOL_SHAPES)

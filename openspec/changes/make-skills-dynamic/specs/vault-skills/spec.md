@@ -66,7 +66,7 @@ The `skill` block SHALL list the live skills that the body links, each with its 
 
 ### Requirement: Status switches a skill off
 
-A skill whose page's status class is a class that the vocabulary registry declares and that is not `live` SHALL count as switched off. A switched-off skill SHALL NOT count as a visible skill page for the skills catalogue, and task discovery SHALL NOT admit it as a candidate, so neither the catalogue, the method-fit candidates nor a task-context method item serves it.
+A skill whose page's status class is a class that the vocabulary registry declares and that is not `live` SHALL count as switched off. A switched-off skill SHALL NOT count as a visible skill page for the skills catalogue, and task discovery SHALL NOT admit it as a candidate, not even as a plain lead without a skill marker, so neither the catalogue, the task-context candidates, the method-fit candidates nor a task-context method item serves it. The page stays readable by its path.
 
 #### Scenario: A switched-off skill read by path
 
@@ -76,7 +76,7 @@ A skill whose page's status class is a class that the vocabulary registry declar
 #### Scenario: An archived skill leaves every serving path
 
 - **WHEN** the owner sets a skill page's status to one whose class is not `live`
-- **THEN** the next catalogue leaves the skill out, task discovery that reaches the page serves no method item for it, and setting a live status brings it back
+- **THEN** the next catalogue leaves the skill out, task discovery that reaches the page admits no candidate and serves no method item for it, and setting a live status brings it back
 
 ### Requirement: Unclassified skills stay live
 
@@ -96,20 +96,25 @@ Inspection SHALL report, to the vault owner only, one finding for each wiki link
 - **WHEN** a skill's text links `[[Skills/check-against-earlier-notes/SKILL]]` and that page no longer exists
 - **THEN** inspection reports the broken link to the owner, and the catalogue still lists the linking skill
 
-### Requirement: Malformed and hidden skills are owner findings
+### Requirement: Malformed skills are owner findings and switched-off skills are information
 
-Inspection SHALL report, to the vault owner only, each `SKILL.md` page in the Knowledge Base, outside Sources and Evidence, without a string `name` and a string `description`, and each skill that the status filter leaves out, with their count. None of these findings SHALL block a write, a turn or the catalogue.
+Inspection SHALL report, to the vault owner only, each `SKILL.md` page in the Knowledge Base, outside Sources and Evidence, without a string `name` and a string `description`. Inspection SHALL also list the skills that the status filter leaves out, by count and paths and saying when the paths are cut, as information: it SHALL NOT report them as findings or count them as actionable. None of these reports SHALL block a write, a turn or the catalogue.
 
-#### Scenario: Hidden skills are counted
+#### Scenario: Switched-off skills are counted as information
 
 - **WHEN** three skills carry a status whose class is not `live`
-- **THEN** inspection lists the three skills as left out of serving
+- **THEN** inspection reports the three skills as switched off and adds no finding and no actionable count for them
 
-### Requirement: A write says when a page stops being a skill
+### Requirement: A write says when it leaves a page that is no skill
 
-A write that leaves a `SKILL.md` page in the Knowledge Base, outside Sources and Evidence, without a string `name` and a string `description` SHALL succeed. Its receipt SHALL say that the page is no longer a skill.
+A write that leaves a `SKILL.md` page in the Knowledge Base, outside Sources and Evidence, without a string `name` and a string `description` SHALL succeed, whether the write edits a skill or creates the page. Its receipt SHALL say that the page is not a skill, in words that hold for a page that never was one.
 
 #### Scenario: An edit drops a skill's description
 
 - **WHEN** the owner's agent edits a skill page and the edit removes its `description`
-- **THEN** the write succeeds, its receipt says that the page is no longer a skill, and inspection reports the page
+- **THEN** the write succeeds, its receipt says that the page is not a skill, and inspection reports the page
+
+#### Scenario: A new skill page lacks its fields
+
+- **WHEN** the owner's agent creates a `SKILL.md` page with a `name` and no `description`
+- **THEN** the write succeeds and its receipt says that the page is not a skill
