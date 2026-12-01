@@ -17,7 +17,7 @@ from test_collection_store_s1_gate import _until
 from test_collection_store_service import CID, OWNER, call, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 
-from exomem import call_spans
+from exomem import call_spans, commands, writer_lease
 from exomem.cli_ops import OpError
 from exomem.governance.principal import request_scope
 
@@ -288,7 +288,7 @@ def test_a_read_that_reruns_beside_the_store_spends_one_row_visit_allowance(serv
 def a_client(surface):
     """An owner principal that reaches the store through one surface, and the key that the store counts it under.
 
-    The dispatcher keeps the issuer family of the surface and drops a client binding, so each surface is one client.
+    The store counts a client by issuer family, audience and client binding, so each surface is one client.
     """
     from exomem.collection_store import reader_gate
     from exomem.governance.principal import owner_principal
@@ -299,8 +299,10 @@ def a_client(surface):
 
 
 def read_as(root, who):
+    """The owner's Records query as ``who`` (``call`` binds the stdio owner itself)."""
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == "record_memory")
     with request_scope(who):
-        return call(root, "record_memory", **QUERY)
+        return writer_lease.invoke_command(command, root, **QUERY)
 
 
 @contextmanager
