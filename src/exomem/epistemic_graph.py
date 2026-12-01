@@ -23,7 +23,7 @@ import time
 import weakref
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -18594,59 +18594,138 @@ class GraphView:
         so a page's rows to itself or to another page the caller already holds cannot crowd them.
         """
         if row_limit is None:
-            rows, overflow = _neighbor_edges(self.conn, frontier, set(), limit=_VIEW_ROW_LIMIT)
-        else:
-            row_limit = min(row_limit, _VIEW_ROW_LIMIT)
-            if self.keep is None:
-                rows, overflow = _neighbor_edges(
-                    self.conn, frontier, set(), limit=row_limit, end_types=end_types,
-                    beyond=beyond,
-                )
-            else:
-                rows, overflow = self._visible_rows(frontier, row_limit, end_types, beyond)
-        if self.keep is not None:
-            pages = {
-                path
-                for path in (_path_for_node_key(self.conn, key) for key in sorted(frontier))
-                if path
-            }
-            affected: set[str] = set()
-            for page in sorted(pages):
-                if self.page_edges(page) is not None:
-                    affected.add(page)
-                for source in sorted(self.inbound_sources(page)):
-                    if self.page_edges(source) is not None:
-                        affected.add(source)
-            if affected:
-                by_key = {
-                    str(row["edge_key"]): row
-                    for row in rows
-                    if not (
-                        row.get("source_path") in affected
-                        and row.get("origin") in _RESOLVED_LINK_ORIGINS
-                    )
-                }
-                for source in sorted(affected):
-                    for edge in self.page_edges(source) or ():
-                        if edge["src_key"] in frontier or edge["dst_key"] in frontier:
-                            by_key.setdefault(str(edge["edge_key"]), edge)
-                rows = [by_key[key] for key in sorted(by_key)]
-        if row_limit is not None:
-            # A page re-derived for the reader adds rows to the stored ones; the bound covers both.
-            if len(rows) > row_limit:
-                rows, overflow = rows[:row_limit], True
-            self.parents.prefetch(
-                str(row["source_path"]) for row in rows if row.get("source_path")
+            # `_serve_edges` stops after `limit` live rows, so the stored rows are read as it takes
+            # them and a hub's rows are not all read.
+            rows = _read_edges(self.conn, frontier, limit=_VIEW_ROW_LIMIT)
+            if (rederived := self._rederived_rows(frontier)) is not None:
+                rows = _merge_rederived(rows, *rederived)
+            return self._serve_edges(rows, limit=limit, accept=accept)
+        row_limit = min(row_limit, _VIEW_ROW_LIMIT)
+        if self.keep is None:
+            found, overflow = _neighbor_edges(
+                self.conn, frontier, set(), limit=row_limit, end_types=end_types, beyond=beyond,
             )
+        else:
+            found, overflow = self._visible_rows(frontier, row_limit, end_types, beyond)
+        if (rederived := self._rederived_rows(frontier)) is not None:
+            found = list(_merge_rederived(_listed(found, overflow), *rederived))
+        # A page re-derived for the reader adds rows to the stored ones; the bound covers both.
+        if len(found) > row_limit:
+            found, overflow = found[:row_limit], True
+        self.parents.prefetch(
+            str(row["source_path"]) for row in found if row.get("source_path")
+        )
+        return self._serve_edges(_listed(found, overflow), limit=limit, accept=accept)
+
+    def _rederived_rows(
+        self, frontier: set[str],
+    ) -> tuple[set[str], dict[str, dict[str, Any]]] | None:
+        """For a reader other than the owner: the pages whose link rows are re-derived for it, and
+        the re-derived rows that touch `frontier`, by edge key. `None` when no page changes."""
+        if self.keep is None:
+            return None
+        pages = {
+            path
+            for path in (_path_for_node_key(self.conn, key) for key in sorted(frontier))
+            if path
+        }
+        affected: set[str] = set()
+        for page in sorted(pages):
+            if self.page_edges(page) is not None:
+                affected.add(page)
+            for source in sorted(self.inbound_sources(page)):
+                if self.page_edges(source) is not None:
+                    affected.add(source)
+        if not affected:
+            return None
+        added: dict[str, dict[str, Any]] = {}
+        for source in sorted(affected):
+            for edge in self.page_edges(source) or ():
+                if edge["src_key"] in frontier or edge["dst_key"] in frontier:
+                    added.setdefault(str(edge["edge_key"]), edge)
+        return affected, added
+
+    def _serve_edges(
+        self,
+        rows: Generator[dict[str, Any], None, bool],
+        *,
+        limit: int,
+        accept: Callable[[dict[str, Any]], bool] | None,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """The live edges of `rows`, up to `limit`, and whether `rows` or the limit cut any."""
         live: list[dict[str, Any]] = []
-        for row in rows:
-            served = self.edge(row)
-            if served is None or (accept is not None and not accept(served)):
-                continue
-            live.append(served)
-            if len(live) > limit:
-                return live[:limit], True
-        return live, overflow
+        try:
+            while True:
+                try:
+                    row = next(rows)
+                except StopIteration as end:
+                    return live, end.value
+                served = self.edge(row)
+                if served is None or (accept is not None and not accept(served)):
+                    continue
+                live.append(served)
+                if len(live) > limit:
+                    return live[:limit], True
+        finally:
+            rows.close()
+
+
+def _read_edges(
+    conn: sqlite3.Connection, frontier: set[str], *, limit: int,
+) -> Generator[dict[str, Any], None, bool]:
+    """Up to `limit` edges touching `frontier` in edge-key order, one batch of rows at a time.
+
+    The generator returns whether more edges remain beyond `limit`.
+    """
+    if not frontier:
+        return False
+    sql, params = _neighbor_edges_query(frontier, set(), frozenset())
+    cursor = conn.execute(sql + " LIMIT ?", (*params, limit + 1))
+    try:
+        taken = 0
+        while batch := cursor.fetchmany(_VIEW_ROW_BATCH):
+            for row in batch:
+                if taken == limit:
+                    return True
+                taken += 1
+                yield _edge_row_to_dict(row)
+    finally:
+        cursor.close()
+    return False
+
+
+def _listed(rows: Iterable[dict[str, Any]], overflow: bool) -> Generator[dict[str, Any], None, bool]:
+    """`rows`, as the stream `_serve_edges` takes."""
+    yield from rows
+    return overflow
+
+
+def _merge_rederived(
+    stored: Generator[dict[str, Any], None, bool],
+    affected: set[str],
+    added: Mapping[str, dict[str, Any]],
+) -> Generator[dict[str, Any], None, bool]:
+    """`stored` rows in edge-key order, without the link rows of `affected` pages, with `added` rows
+    among them by edge key. A stored row that stays wins over an added row of the same key."""
+    keys = sorted(added)
+    at = 0
+    while True:
+        try:
+            row = next(stored)
+        except StopIteration as end:
+            cut = end.value
+            break
+        key = str(row["edge_key"])
+        while at < len(keys) and keys[at] < key:
+            yield added[keys[at]]
+            at += 1
+        if row.get("source_path") in affected and row.get("origin") in _RESOLVED_LINK_ORIGINS:
+            continue
+        if at < len(keys) and keys[at] == key:
+            at += 1
+        yield row
+    yield from (added[key] for key in keys[at:])
+    return cut
 
 
 #: Rows per statement of a seed's derived seek: a larger page no longer speeds a withheld seek
