@@ -69,7 +69,7 @@ _started_at: float | None = None
 _retrieval_generation = 0
 #: The managed runtime's embedding matrix warm, one of `MATRIX_WARM_STATES`, or None before any activation
 #: began. A reader that finds none knows the process has not begun activating, or predates the field.
-MATRIX_WARM_STATES = ("running", "finished", "skipped", "failed")
+MATRIX_WARM_STATES = ("running", "finished", "skipped", "failed")  # nosemgrep: ep-word-set -- the readiness contract's own closed state set, not text to interpret
 _matrix_warm: str | None = None
 
 
