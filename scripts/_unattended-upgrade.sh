@@ -3,8 +3,8 @@
 #
 # Sourced by upgrade.sh after _service-common.sh; it only defines functions. They read the globals that
 # upgrade.sh sets before a managed run (SERVICE_ID, UNIT_FILE, VENV_PYTHON, RUNTIME_DIR, PROFILE, REPO_ROOT,
-# SCRIPT_DIR, ORIGINAL_ARGS, REFRESH_LAUNCHER, RESUME_STOPPED_TRANSITION) and call its `die`, so it is not a
-# command of its own.
+# SCRIPT_DIR, ORIGINAL_ARGS, PACKAGE_VERSION, UNATTENDED, REFRESH_LAUNCHER, RESUME_STOPPED_TRANSITION) and call
+# its `die`, `managed_run_options` and `managed_failure`, so it is not a command of its own.
 
 # --- Unattended launcher refresh (D1 to D8 of openspec change unattended-managed-installs) -------
 # The supervisor runs from the launcher venv, which a worker upgrade never replaces. `--unattended`
@@ -37,6 +37,25 @@ json_get() {
     local document="$1" expression="$2"
     shift 2
     printf '%s' "$document" | "$VENV_PYTHON" -c "import json,sys; s=json.load(sys.stdin); $expression" "$@"
+}
+
+# The command that finishes a refresh that left the unit stopped, with this run's own options. A second
+# `--unattended` cannot finish it: the stopped supervisor answers no status.
+unattended_resume_command() {
+    printf 'bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition%s' "$(managed_run_options)"
+    [[ -z "$PACKAGE_VERSION" ]] || printf ' --package-version %s' "$PACKAGE_VERSION"
+}
+
+# Refuse a new run while the receipt of an earlier refresh exists and the unit is stopped. This runs before
+# the transient unit and before every precondition, and it writes no report: the report of the run that
+# stopped the unit must keep saying `stopped`, so that doctor keeps failing until the resume succeeds.
+unattended_refuse_after_stop() {
+    local receipt
+    receipt="$(exomem_transition_receipt_path "$SERVICE_ID")" || return 0
+    [[ -e "$receipt" ]] || return 0
+    exomem_service_is_stopped "$SERVICE_ID" || return 0
+    exomem_print_unattended_report "$VENV_PYTHON" "$RUNTIME_DIR" >&2 || true
+    die "an earlier launcher refresh left $SERVICE_ID stopped (receipt: $receipt); this run changed nothing and kept its report. Correct the cause, then finish that refresh with: $(unattended_resume_command)"
 }
 
 # Re-execute this script as a transient user unit and wait for it. No --collect, so a failed run stays a
@@ -77,14 +96,24 @@ unattended_in_transient_unit() {
     exit 1
 }
 
+# The next step after a refresh that left the unit stopped: the resume, never a new run.
+unattended_resume_next() {
+    printf 'correct the cause and finish the refresh with: %s. The unit stays stopped: do not start it by hand, and do not run --unattended again, which refuses until the resume succeeds' "$(unattended_resume_command)"
+    [[ "$UNATTENDED" == 0 || -n "$PACKAGE_VERSION" ]] \
+        || printf '. The resume stages no release; the next unattended install does'
+}
+
 # Write the report for the run as it stands. $1 is the outcome.
 unattended_report() {
     local outcome="$1" next="$UNATT_NEXT" finished=""
     [[ "$outcome" == "running" ]] || finished="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     if [[ "$outcome" == "failed" && -z "$next" ]]; then
-        next="read the journal with: journalctl --user -u $(unattended_unit_name) -u $SERVICE_ID; then run bash scripts/upgrade.sh --unattended again"
-        [[ "$UNATT_UNIT_STATE" != "stopped" ]] \
-            || next="$next. The unit stays stopped: do not start it before the cause is understood"
+        next="read the journal with: journalctl --user -u $(unattended_unit_name) -u $SERVICE_ID; then "
+        if [[ "$UNATT_UNIT_STATE" == "stopped" ]]; then
+            next+="$(unattended_resume_next)"
+        else
+            next+="run bash scripts/upgrade.sh --unattended again"
+        fi
     fi
     exomem_write_unattended_report "$VENV_PYTHON" "$RUNTIME_DIR" \
         "outcome=$outcome" "step=$UNATT_STEP" "detail=$UNATT_DETAIL" "unit_state=$UNATT_UNIT_STATE" \
@@ -121,6 +150,12 @@ unattended_exit() {
 unattended_die() {
     UNATT_UNIT_STATE="$1"
     UNATT_NEXT="$2"
+    # A resume starts from a stopped unit, so a check that changed nothing leaves it stopped, and the resume
+    # is still the command that finishes the refresh.
+    if [[ "$1" == "unchanged" && "$RESUME_STOPPED_TRANSITION" == 1 ]]; then
+        UNATT_UNIT_STATE="stopped"
+        [[ -z "$UNATT_NEXT" ]] || UNATT_NEXT+="; then run: $(unattended_resume_command)"
+    fi
     shift 2
     die "$*"
 }
@@ -392,13 +427,13 @@ unattended_maintenance() {
         UNATT_UNIT_STATE="stopped"
         exomem_assert_stopped_resume_authority "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
             "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" \
-            || unattended_die stopped "inspect the receipt and the unit before another change" \
+            || unattended_die stopped "inspect the receipt at $TRANSITION_RECEIPT and the unit; once the unit and its listeners are stopped, run: $(unattended_resume_command)" \
                 "the stopped transition could not be proven safe to resume"
         UNATT_RECEIPT_OPEN=1
         UNATT_MAIN_PID="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
             "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" worker_pid)"
         [[ -s "$ROLLBACK_SET" ]] \
-            || unattended_die stopped "restore the launcher by hand, as docs/managed-service-upgrades.md describes" \
+            || unattended_die stopped "restore the launcher by hand and start the unit, as docs/managed-service-upgrades.md describes; the resume cannot roll back without that set" \
                 "no rollback set was recorded at $ROLLBACK_SET"
         UNATT_ROLLBACK_VERSION="$(grep -m1 -E '^(exomem|evermatter)==' "$ROLLBACK_SET" | cut -d= -f3 || true)"
     fi
@@ -418,7 +453,7 @@ unattended_maintenance() {
         echo "Launcher install failed; reinstalling ${UNATT_ROLLBACK_VERSION:-the recorded set} from the local cache, offline..." >&2
         UNATT_STEP="launcher_install_rollback"
         uv pip install --offline --python "$VENV_PYTHON" -r "$ROLLBACK_SET" --compile-bytecode >/dev/null \
-            || unattended_die stopped "restore the launcher by hand from $ROLLBACK_SET, as docs/managed-service-upgrades.md describes" \
+            || unattended_die stopped "read the install error in the journal (journalctl --user -u $(unattended_unit_name)); when the package index or the uv cache answers again, run: $(unattended_resume_command). Or restore the launcher by hand from $ROLLBACK_SET, as docs/managed-service-upgrades.md describes" \
                 "the launcher install failed and the offline reinstall of ${UNATT_ROLLBACK_VERSION:-the recorded set} failed too"
         UNATT_RESTORED_VERSION="$(exomem_installed_version "$VENV_PYTHON" || true)"
         unattended_start_and_verify
@@ -446,6 +481,7 @@ unattended_maintenance() {
 unattended_run() {
     UNATT_ACTIVE=1
     UNATT_STEP="start"; UNATT_UNIT_STATE="unchanged"; UNATT_NEXT=""; UNATT_TRIGGERS=""
+    [[ "$RESUME_STOPPED_TRANSITION" == 0 ]] || UNATT_UNIT_STATE="stopped"
     UNATT_REFRESHED=0; UNATT_ROLLBACK_VERSION=""; UNATT_RESTORED_VERSION=""; UNATT_WARM=""
     UNATT_SCRATCH=""; UNATT_MAIN_PID=0; UNATT_RECEIPT_OPEN=0
     UNATT_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -485,6 +521,12 @@ unattended_run() {
     STATUS="$(managed_status)" \
         || unattended_die unchanged "check the supervisor with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status" \
             "the supervisor's status could not be read"
+    # An earlier handoff stopped the old worker and still waits for the operator. Nothing resumes it here:
+    # report its cause-specific next step again, so the report keeps saying `stopped`, and stage nothing.
+    if [[ "$(json_get "$STATUS" 'print(s.get("phase"))' 2>/dev/null || true)" == "recovery-required" ]]; then
+        UNATT_STEP="pending_handoff"
+        managed_failure "an earlier handoff stopped the old worker and waits for the operator"
+    fi
     unattended_triggers
     if [[ -z "$UNATT_TRIGGERS" ]]; then
         echo "No launcher refresh is due; staging the release without stopping the unit."

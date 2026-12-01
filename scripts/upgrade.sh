@@ -15,7 +15,8 @@
 #   bash scripts/upgrade.sh --resume-stopped-transition # roll forward after failure
 #   bash scripts/upgrade.sh --resume                    # managed: finish a failed handoff
 #   bash scripts/upgrade.sh --unattended                # managed: refresh a drifted launcher when due, then upgrade
-#   bash scripts/upgrade.sh --refresh-launcher          # managed: refresh the launcher now, then upgrade
+#   bash scripts/upgrade.sh --refresh-launcher          # managed: refresh the launcher now; stage no release
+#   bash scripts/upgrade.sh --refresh-launcher --package-version 0.25.4  # managed: refresh, then upgrade to it
 #   bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition  # managed: finish a refresh that stopped
 #   bash scripts/upgrade.sh --unit-file ~/Library/LaunchAgents/com.exomem.http.plist
 # A managed --resume takes the --unit-file, --profile and --cli-sync of the failed run.
@@ -63,7 +64,7 @@ while [[ $# -gt 0 ]]; do
         --unattended)      UNATTENDED=1; shift ;;
         --refresh-launcher) REFRESH_LAUNCHER=1; shift ;;
         --skip-restart)    die "--skip-restart is unavailable during state-root migration; a target install must complete offline migration and restart or remain stopped on failure" ;;
-        -h|--help)         sed -n '2,22p' "$0"; exit 0 ;;
+        -h|--help)         sed -n '2,23p' "$0"; exit 0 ;;
         *)                 die "unknown option: $1" ;;
     esac
 done
@@ -178,13 +179,20 @@ managed_post_switch() {
     echo "Managed serving version: $served"
 }
 
+# The options of this run that a follow-up command repeats to reach the same unit, profile and CLI mode.
+managed_run_options() {
+    exomem_unit_is_default "$UNIT_FILE" || printf ' --unit-file %q' "$UNIT_FILE"
+    [[ "$PROFILE" == "standard" ]] || printf ' --profile %s' "$PROFILE"
+    [[ "$CLI_SYNC_REQUESTED" == "auto" ]] || printf ' --cli-sync %s' "$CLI_SYNC_REQUESTED"
+}
+
 # A failed managed transition either left the old worker serving or stopped it
-# and recorded the target. Read --status and tell the operator which one.
+# and recorded the target. Read --status and tell the operator which one. For a
+# stopped worker, name the step the runbook puts before the resume: nothing
+# resumes on its own, and a resume inside the migrator's lease is refused.
 managed_failure() {
-    local summary="$1" status advice resume="bash scripts/upgrade.sh --resume"
-    exomem_unit_is_default "$UNIT_FILE" || resume+=" --unit-file $(printf '%q' "$UNIT_FILE")"
-    [[ "$PROFILE" == "standard" ]] || resume+=" --profile $PROFILE"
-    [[ "$CLI_SYNC_REQUESTED" == "auto" ]] || resume+=" --cli-sync $CLI_SYNC_REQUESTED"
+    local summary="$1" status advice resume
+    resume="bash scripts/upgrade.sh --resume$(managed_run_options)"
     status="$("$VENV_PYTHON" -m exomem.service_upgrade --runtime-dir "$RUNTIME_DIR" --status 2>/dev/null)" || status=""
     advice="$(printf '%s' "$status" | "$VENV_PYTHON" -c '
 import json, sys
@@ -202,8 +210,24 @@ if phase == "ready":
     print("the current worker is still serving; retry the upgrade" + held)
 elif phase == "recovery-required":
     step = (status.get("pending") or {}).get("failed_step")
-    print("the old worker is stopped{}; fix the cause, then run: {}".format(
-        " after the {} step failed".format(step) if step else "", sys.argv[1]))
+    stopped = "the old worker is stopped" + (
+        " after the {} step failed".format(step) if step else " (this supervisor records no failed step)")
+    last = status.get("last_transition") or {}
+    handoff = {} if last.get("ok") else last.get("handoff") or {}
+    # `timed_out` and `unsafe` are the outcome values the supervisor records for the collections migrator.
+    outcome = ((handoff.get("migration") or {}).get("collections") or {}).get("outcome")
+    if outcome == "timed_out":
+        print("{}: the supervisor stopped the collections migrator at its time limit. Wait for the writer "
+              "lease time-to-live (30 s by default), then run: {}".format(
+                  stopped, sys.argv[1]))
+    elif outcome == "unsafe":
+        print("{}: the collections migrator left the store unsafe to serve. If the state directory of the "
+              "vault holds no collections.sqlite, rename the most recently modified "
+              "collections.sqlite.superseded-<suffix> there back to collections.sqlite, as "
+              "docs/managed-service-upgrades.md describes under \"A migrator that timed out or left the "
+              "store unsafe\"; then run: {}".format(stopped, sys.argv[1]))
+    else:
+        print("{}; fix the cause, then run: {}".format(stopped, sys.argv[1]))
 else:
     print("the service reports phase {}; inspect --status before acting".format(phase))
 ' "$resume" 2>/dev/null)" \
@@ -271,8 +295,18 @@ if exomem_service_is_managed "$UNIT_FILE"; then
         exit 0
     fi
     if [[ "$UNATTENDED" == 1 || "$REFRESH_LAUNCHER" == 1 ]]; then
+        [[ "$RESUME_STOPPED_TRANSITION" == 1 ]] || unattended_refuse_after_stop
         [[ "${EXOMEM_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit
         unattended_run
+        # `--refresh-launcher` alone refreshes and stages nothing: after a worker rollback, a handoff here would
+        # install the rolled-back release again. `--unattended`, or a release the caller names, goes on.
+        if [[ "$UNATTENDED" == 0 && -z "$PACKAGE_VERSION" ]]; then
+            echo "Launcher refresh complete; no release was staged. Pass --package-version to stage one."
+            managed_blocker_notice
+            UNATT_DETAIL="the launcher was refreshed on request; no release was staged${UNATT_DETAIL:+; $UNATT_DETAIL}"
+            unattended_complete
+            exit 0
+        fi
         UNATT_STEP="stage_and_handoff"
     fi
     MANAGED_ARGS=(--runtime-dir "$RUNTIME_DIR" --profile "$PROFILE")

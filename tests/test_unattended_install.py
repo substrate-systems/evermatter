@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 from benchmark_capabilities import require_posix_executable_scripts
 
+from exomem import doctor as doctor_module
 from exomem import managed_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +39,8 @@ SUPERVISOR_MODULES = (
 LAUNCHER_VERSION = "0.213.0"
 SERVING_VERSION = "0.215.0"
 UNIT_NAME = "exomem-unattended-upgrade-exomem.service"
+# What a stopped refresh tells the operator to run. `World.run` passes `--cli-sync never`, and the report repeats it.
+RESUME_COMMAND = "bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition --cli-sync never"
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the managed service runs on Linux and WSL")
 
@@ -225,6 +228,8 @@ def launcher_or_active(which, args):
                 print("the supervisor is not running", file=sys.stderr)
                 return 1
             status = json.loads(json.dumps(CONFIG["status"]))
+            if state.get("stage_failed") and CONFIG.get("status_after_failed_stage"):
+                status = CONFIG["status_after_failed_stage"]
             if state["starts"] and CONFIG.get("never_ready"):
                 status["phase"] = "starting"
             if state["refreshed"] and not CONFIG.get("blocker_survives_refresh"):
@@ -233,6 +238,8 @@ def launcher_or_active(which, args):
             return 0
         trace("managed operator " + " ".join(args))
         if CONFIG.get("stage_fails"):
+            state["stage_failed"] = True
+            save(state)
             print("managed upgrade: the transition failed", file=sys.stderr)
             return 1
         print(json.dumps({"ok": True, "phase": "ready", "active": CONFIG["status"]["active"], "handoff": {"standby": "promoted"}}))
@@ -506,16 +513,36 @@ def test_a_refresh_with_no_trigger_stops_nothing(tmp_path: Path) -> None:
     assert len(world.lines("managed operator")) == 1
 
 
-def test_an_explicit_refresh_runs_with_no_trigger(tmp_path: Path) -> None:
-    """`--refresh-launcher` is the operator's own decision and needs no trigger. Fails when it waits for one."""
+def test_an_explicit_refresh_runs_with_no_trigger_and_stages_no_release(tmp_path: Path) -> None:
+    """`--refresh-launcher` is the operator's own decision and needs no trigger. After a worker rollback it moves
+    the launcher back, so it must not hand off a release nobody named. Fails when it waits for a trigger, or
+    stages the latest release, which is the one the operator just rolled back."""
     require_posix_executable_scripts()
     world = _world(tmp_path)
     world.set(status=dict(world.config["status"], upgrade_blocker=None))
     result = world.run("--refresh-launcher")
 
     assert result.returncode == 0, result.stderr + result.stdout
-    assert world.report()["triggers"] == ["requested"] and world.report()["refreshed"] is True
-    assert len(_launcher_installs(world)) == 1
+    report = world.report()
+    assert report["outcome"] == "completed" and report["triggers"] == ["requested"] and report["refreshed"] is True
+    assert len(_launcher_installs(world)) == 1 and world.state()["launcher_version"] == SERVING_VERSION
+    assert world.lines("managed operator") == [], "a refresh that names no release stages none"
+    assert "no release was staged" in report["detail"]
+
+
+def test_an_explicit_refresh_that_names_a_release_stages_it_after_the_refresh(tmp_path: Path) -> None:
+    """The operator who wants both in one command names the release. Fails when the named release is dropped, or
+    staged before the refreshed supervisor serves."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(status=dict(world.config["status"], upgrade_blocker=None))
+    result = world.run("--refresh-launcher", "--package-version", "0.216.0")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    (stage,) = world.lines("managed operator")
+    assert "--package-version 0.216.0" in stage
+    trace = world.trace()
+    assert trace.index("systemctl --user start exomem") < trace.index("managed operator")
 
 
 def test_the_upgrade_without_the_opt_in_names_the_option_and_stops_nothing(tmp_path: Path) -> None:
@@ -834,18 +861,47 @@ def test_a_start_that_never_becomes_ready_leaves_the_unit_stopped_and_resumes_on
     assert world.lines("managed operator") == []
     report = world.report()
     assert report["step"] == "verify" and report["unit_state"] == "stopped"
-    assert "do not start it" in report["next_step"]
+    assert RESUME_COMMAND in report["next_step"] and "do not start it by hand" in report["next_step"]
     assert world.receipt()["phase"] == "failed"
     assert world.state()["transient"] == "failed"
 
     world.set(never_ready=False)
+    # The command the report names, as `World.run` spells it.
     resumed = world.run("--refresh-launcher", "--resume-stopped-transition")
 
     assert resumed.returncode == 0, resumed.stderr + resumed.stdout
     assert world.state()["starts"] == 2 and world.state()["service"]["state"] == "active"
     assert world.report()["outcome"] == "completed"
     assert world.receipt() is None
-    assert len(world.lines("managed operator")) == 1
+    assert world.lines("managed operator") == [], "the resume finishes the refresh; the next install stages"
+
+
+def test_a_second_unattended_run_after_a_stop_refuses_and_keeps_the_stopped_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A standing rule runs `--unattended` again after a refresh left the unit stopped. The stopped supervisor
+    answers no status, so that run can finish nothing. Fails when it replaces the report with a refusal that
+    "changed nothing", which doctor shows as a warning while the service is down, or when it names a command
+    that cannot work."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(never_ready=True)
+    assert world.run("--unattended").returncode != 0
+    stopped_report = world.report()
+    assert stopped_report["unit_state"] == "stopped" and RESUME_COMMAND in stopped_report["next_step"]
+    runs_before = len(world.lines("systemd-run"))
+
+    again = world.run("--unattended")
+
+    assert again.returncode != 0
+    assert RESUME_COMMAND in again.stderr and "left exomem stopped" in again.stderr
+    assert world.report() == stopped_report, "the refusal must not replace the report of the run that stopped the unit"
+    assert len(world.lines("systemd-run")) == runs_before, "the refusal comes before the transient unit"
+    assert world.state()["transient"] == "failed" and world.state()["starts"] == 1 and world.stopped()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    check = doctor_module._check_unattended_upgrade()
+    assert check.status == "fail" and "left the service stopped" in check.message
+    assert RESUME_COMMAND in check.remediation
 
 
 def test_a_resume_with_no_recorded_stop_is_refused(tmp_path: Path) -> None:
@@ -858,6 +914,80 @@ def test_a_resume_with_no_recorded_stop_is_refused(tmp_path: Path) -> None:
     assert result.returncode != 0
     assert world.lines("uv pip install") == []
     assert world.state()["starts"] == 0
+
+
+# --- The handoff fails after the old worker stopped ------------------------------------------------------------------
+
+HANDOFF_RESUME = "bash scripts/upgrade.sh --resume --cli-sync never"
+
+
+def _recovery_required(world: World, failed_step: str, collections: dict | None) -> None:
+    """The stage fails, and the supervisor then waits in `recovery-required` with the record of that handoff."""
+    handoff: dict = {"standby": "retained"}
+    if collections is not None:
+        handoff["migration"] = {"state": "skipped", "reason": "declared_none", "collections": collections}
+    waiting = dict(
+        world.config["status"],
+        phase="recovery-required",
+        pending={"phase": "failed", "failed_step": failed_step},
+        last_transition={"transition": "t1", "ok": False, "error": "upgrade failed after shutdown", "handoff": handoff},
+    )
+    world.set(status=dict(world.config["status"], upgrade_blocker=None), stage_fails=True, status_after_failed_stage=waiting)
+
+
+@pytest.mark.parametrize(
+    ("failed_step", "collections", "before_the_resume"),
+    [
+        ("migrating", {"state": "ran", "outcome": "timed_out"}, "Wait for the writer lease time-to-live"),
+        ("migrating", {"state": "ran", "outcome": "unsafe"}, "collections.sqlite.superseded-<suffix> there back to collections.sqlite"),
+        ("promoting", None, "after the promoting step failed; fix the cause"),
+    ],
+    ids=["the_migrator_timed_out", "the_migrator_left_the_store_unsafe", "another_step_failed"],
+)
+def test_a_handoff_that_failed_past_the_stop_reports_the_step_to_take_before_the_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_step: str, collections: dict | None, before_the_resume: str
+) -> None:
+    """Past the stop nothing resumes on its own, and the operator reads only the report. A resume inside the
+    migrator's lease is refused, and a resume over a store that was set aside fails again. Fails when the report
+    names a bare `--resume` for those causes, hides the failed step, or the run resumes by itself."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    _recovery_required(world, failed_step, collections)
+    result = world.run("--unattended")
+
+    assert result.returncode != 0
+    report = world.report()
+    assert report["outcome"] == "failed" and report["step"] == "stage_and_handoff"
+    assert report["unit_state"] == "stopped"
+    next_step = report["next_step"]
+    assert f"after the {failed_step} step failed" in next_step
+    assert next_step.index(before_the_resume) < next_step.index(HANDOFF_RESUME)
+    (stage,) = world.lines("managed operator")
+    assert "--resume" not in stage, "the run stages once and never resumes"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    check = doctor_module._check_unattended_upgrade()
+    assert check.status == "fail" and check.remediation == next_step
+
+
+def test_a_later_run_that_meets_a_waiting_handoff_reports_it_again_and_stages_nothing(tmp_path: Path) -> None:
+    """A standing rule runs again while the handoff still waits, here with a launcher refresh due. Fails when
+    that run stops the unit for a refresh, stages over the waiting transition, or reports that it changed nothing,
+    which doctor shows as a warning while the worker is down."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    _recovery_required(world, "migrating", {"state": "ran", "outcome": "timed_out"})
+    world.set(status_after_failed_stage=dict(world.config["status_after_failed_stage"], upgrade_blocker="older launcher"))
+    assert world.run("--unattended").returncode != 0
+    first = world.report()
+
+    again = world.run("--unattended")
+
+    assert again.returncode != 0
+    report = world.report()
+    assert report["unit_state"] == "stopped" and report["step"] == "pending_handoff"
+    assert report["next_step"] == first["next_step"] and "Wait for the writer lease time-to-live" in report["next_step"]
+    assert len(world.lines("managed operator")) == 1, "the waiting transition is not staged over"
+    assert world.lines("systemctl --user stop") == [] and world.lines("systemctl --user kill") == []
 
 
 # --- The warm ----------------------------------------------------------------------------------------------------

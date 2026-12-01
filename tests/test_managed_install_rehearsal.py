@@ -349,6 +349,53 @@ def test_a_failed_run_keeps_the_copy_and_names_its_path(world, monkeypatch, caps
     assert any(" stop " in call for call in world.calls("systemctl"))
 
 
+# --- A launcher from a local wheel -------------------------------------------------------------
+
+
+def test_a_launcher_wheel_is_what_the_copys_launcher_installs(world, monkeypatch):
+    """A supervisor change is rehearsed before its release is on the package index. Fails when the copy's
+    launcher installs a published release instead, so the rehearsal passes without running the change, or
+    when the report hides which build it ran."""
+    monkeypatch.setattr(
+        rehearsal, "UPGRADE_SH", _executable(world.base / "upgrade-fails.sh", UPGRADE_FAILS)
+    )
+    wheel = world.base / "dist" / "evermatter-0.300.0-py3-none-any.whl"
+    wheel.parent.mkdir()
+    wheel.write_bytes(b"a wheel built from the checkout")
+
+    rehearsal.main(world.args("--launcher-wheel", str(wheel), "--serving-version", "0.215.0"))
+
+    launcher, worker = (call for call in world.calls("uv") if call.startswith("pip install"))
+    assert launcher.endswith(
+        f"{world.scratch / 'launcher' / 'bin' / 'python'} evermatter[standard-extras] @ {wheel.as_uri()}"
+    )
+    assert worker.endswith("exomem[standard-extras]==0.215.0"), (
+        "the worker stays the serving release from the index"
+    )
+    report = json.loads((world.out / "report.json").read_text(encoding="utf-8"))
+    assert report["versions"] == {"launcher": "0.300.0", "serving": "0.215.0"}
+    assert report["launcher_wheel"] == {
+        "file": wheel.name,
+        "sha256": hashlib.sha256(b"a wheel built from the checkout").hexdigest(),
+    }
+
+
+def test_a_launcher_wheel_that_is_no_wheel_of_this_package_is_refused_before_anything_is_built(
+    world, capsys
+):
+    other = world.base / "other-1.0-py3-none-any.whl"
+    other.write_bytes(b"another package")
+
+    assert rehearsal.main(world.args("--launcher-wheel", str(other))) == 2
+    assert rehearsal.main(world.args("--launcher-wheel", str(world.base / "missing.whl"))) == 2
+
+    refusals = capsys.readouterr().err
+    assert (
+        "other-1.0-py3-none-any.whl is not one" in refusals and "missing.whl is not one" in refusals
+    )
+    assert world.calls("uv") == [] and not world.scratch.exists()
+
+
 @pytest.mark.reads_repository_docs
 def test_the_probe_loop_equals_the_runbooks():
     runbook = RUNBOOK.read_text(encoding="utf-8")

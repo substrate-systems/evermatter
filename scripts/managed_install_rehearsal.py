@@ -7,9 +7,9 @@ rehearsal that docs/managed-service-upgrades.md ("Rehearse a release on a copy")
 1. Preflight. The run refuses unless every path and port is isolated from the live service
    (the isolation checks of scripts/store_mode_rehearsal.py) and the scratch filesystem has
    room for the vault copy, the state copy and the release environments.
-2. It builds a launcher at the live launcher's version (or ``--launcher-version``) and a worker at the
-   serving version, copies the vault and the state through SQLite's backup API, and writes the
-   copy's environment file and unit file.
+2. It builds a launcher at the live launcher's version (or ``--launcher-version``, or from the local
+   wheel that ``--launcher-wheel`` names) and a worker at the serving version, copies the vault and
+   the state through SQLite's backup API, and writes the copy's environment file and unit file.
 3. It starts the copy's unit, waits for it to settle, and starts the doc's probe loop.
 4. It runs ``upgrade.sh --unit-file <unit> --unattended --package-version TARGET`` against the copy.
 5. It observes the copy through the fixed window and judges the four documented checks.
@@ -31,6 +31,7 @@ import argparse
 import contextlib
 import dataclasses
 import datetime
+import hashlib
 import json
 import os
 import secrets
@@ -53,6 +54,7 @@ import store_mode_rehearsal as isolation  # noqa: E402
 from store_mode_rehearsal import Refusal  # noqa: E402
 
 from exomem.env_compat import rename_settings  # noqa: E402
+from exomem.install_info import DISTRIBUTION_NAMES  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent
 UPGRADE_SH = SCRIPTS / "upgrade.sh"
@@ -518,9 +520,17 @@ def build_copy(
     for leaf in ("managed", "home", "logs", "lease", "cwd", "state", "backup", "transitions"):
         (plan.scratch / leaf).mkdir(mode=0o700, parents=True, exist_ok=True)
     plan.scratch.chmod(0o700)
-    extras = facts["extras"]
+    extras = f"[{facts['extras']}]" if facts["extras"] else ""
     env = closed_env(plan)
-    for which, version in (("launcher", facts["launcher"]), ("worker", facts["serving"])):
+    requirements = {
+        "launcher": f"exomem{extras}=={facts['launcher']}",
+        "worker": f"exomem{extras}=={facts['serving']}",
+    }
+    if facts.get("launcher_wheel"):
+        # A release that the package index does not hold yet: the launcher installs the wheel itself.
+        wheel = Path(facts["launcher_wheel"])
+        requirements["launcher"] = f"{wheel.name.partition('-')[0]}{extras} @ {wheel.as_uri()}"
+    for which, requirement in requirements.items():
         run(
             ["uv", "venv", "--python", str(live.launcher_python), str(plan.scratch / which)],
             env=env,
@@ -528,7 +538,6 @@ def build_copy(
             timeout=600,
             step=f"create the {which} environment",
         )
-        requirement = f"exomem{f'[{extras}]' if extras else ''}=={version}"
         run(
             ["uv", "pip", "install", "--python", str(plan.python(which)), requirement],
             env=env,
@@ -915,6 +924,11 @@ def rehearse(
         "versions": {"launcher": facts["launcher"], "serving": facts["serving"]},
         "started": time.time(),
     }
+    if facts.get("launcher_wheel"):
+        report["launcher_wheel"] = {
+            "file": Path(facts["launcher_wheel"]).name,
+            "sha256": facts["launcher_wheel_sha256"],
+        }
     probe: subprocess.Popen[bytes] | None = None
     try:
         report["build"] = build_copy(args, plan, live, live_state, facts)
@@ -1086,7 +1100,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="/tmp/xr",
         help="the copy's root; short, because control sockets have a 104-byte limit",
     )
-    parser.add_argument("--launcher-version", help="default: the live launcher's version")
+    launcher = parser.add_mutually_exclusive_group()
+    launcher.add_argument("--launcher-version", help="default: the live launcher's version")
+    launcher.add_argument(
+        "--launcher-wheel",
+        help="a local wheel for the copy's launcher, for a release the package index does not hold yet",
+    )
     parser.add_argument(
         "--serving-version", help="default: active.version of the live runtime directory"
     )
@@ -1123,12 +1142,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             "serving": args.serving_version or _serving_version(live),
             "extras": _probe(live.launcher_python, _EXTRAS_PROBE, args.profile),
         }
+        if args.launcher_wheel:
+            facts.update(_launcher_wheel(Path(args.launcher_wheel)))
         plan, live_state = preflight(args, live)
         plan.out.mkdir(parents=True, exist_ok=True)
     except Refusal as refusal:
         print(f"refused: {refusal}", file=sys.stderr)
         return 2
     return finish(rehearse(args, plan, live, live_state, facts), plan)
+
+
+def _launcher_wheel(path: Path) -> dict[str, str]:
+    """The facts of the local wheel the copy's launcher installs: its path, version and SHA-256."""
+    wheel = path.expanduser().resolve()
+    # The wheel format fixes the file name: `{distribution}-{version}-{python}-{abi}-{platform}.whl`.
+    name, _, rest = wheel.name.partition("-")
+    version = rest.partition("-")[0]
+    if wheel.suffix != ".whl" or not wheel.is_file() or not version:
+        raise Refusal(f"--launcher-wheel must name a wheel file; {wheel} is not one.")
+    if name.lower() not in DISTRIBUTION_NAMES:
+        raise Refusal(
+            f"--launcher-wheel must name a wheel of {' or '.join(DISTRIBUTION_NAMES)}; {wheel.name} is not one."
+        )
+    return {
+        "launcher": version,
+        "launcher_wheel": str(wheel),
+        "launcher_wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+    }
 
 
 def _serving_version(live: Live) -> str:
