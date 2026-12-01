@@ -125,7 +125,7 @@ def note_written_pages(root: Path, pages: Iterable[tuple[str, PlannedWrite]]) ->
         for rel, planned in pages:
             text = planned.content
             if (not ownership.is_markdown(rel) or not isinstance(text, str)
-                    or "#unit-" not in text or "exomem://" not in text
+                    or "#unit-" not in text or "://" not in text
                     or rel.startswith(compiled_history.history_root() + "/")):
                 continue
             regions = markdown_regions.scan_markdown(text)
@@ -136,7 +136,7 @@ def note_written_pages(root: Path, pages: Iterable[tuple[str, PlannedWrite]]) ->
                 # Sentence punctuation can follow a bare reference. A fingerprint
                 # ends in hex and contains none of these delimiters.
                 ref = token.rstrip(".,;:?!")
-                if (ref.startswith(context_refs.SCHEME + "://") and semantic_units.fingerprint_bound_parent(ref)
+                if (context_refs.parse_ref(ref) is not None and semantic_units.fingerprint_bound_parent(ref)
                     and markdown_regions.outside(text, match.start(), regions.code_spans)
                     and markdown_regions.outside(text, match.start(), regions.comment_spans)):
                     found.add(ref)

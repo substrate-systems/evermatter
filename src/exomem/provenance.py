@@ -246,8 +246,7 @@ def _origin_fragment(value: object) -> str:
 def _origin_reference(value: object, *, allow_unit: bool = True) -> str:
     text = _origin_text(value)
     parent, marker, fragment = text.partition("#")
-    identity = memory_refs.parse_memory_ref(parent)
-    if identity is None or memory_refs.memory_ref(identity) != parent:
+    if not memory_refs.is_canonical_ref(parent):
         raise _origin_invalid("expected a canonical memory reference")
     if marker:
         if not allow_unit:
@@ -410,15 +409,15 @@ def match_origin_scope(
 
                 if record_identity is None or owner_ref != parent or parent != structured_collections._profile_item_ref(document._record_profile, *record_identity):  # noqa: SLF001
                     return OriginScopeMatch("unavailable")
-            elif parent.startswith("exomem://vault/"):
+            elif (encoded := context_refs.parse_ref(parent, context_refs.VAULT)) is not None:
                 # File Records already use the parser's path label, not a memory
                 # UUID. Only their owning adapter may supply that exact label.
-                path = unquote(parent.removeprefix("exomem://vault/"))
+                path = unquote(encoded)
                 if (
                     record_identity is None
                     or owner_ref != parent
                     or not path
-                    or context_refs.vault_ref(path) != parent
+                    or parent not in context_refs.spellings(context_refs.vault_ref(path))
                 ):
                     return OriginScopeMatch("unavailable")
             else:

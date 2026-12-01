@@ -175,8 +175,8 @@ def manifest_root(root: Path) -> Path:
 
 
 def manifest_path(root: Path, reference: str) -> Path:
-    identity = memory_refs.parse_memory_ref(reference)
-    if identity is None or memory_refs.memory_ref(identity) != reference:
+    identity = memory_refs.canonical_id(reference)
+    if identity is None:
         raise OpError("SOURCE_CUSTODY_UNAVAILABLE", "Source custody requires a canonical reference")
     return manifest_root(root) / f"{identity}.json"
 

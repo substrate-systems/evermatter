@@ -539,10 +539,7 @@ def _page_ref(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     parent = value.partition("#")[0]
-    memory_id = memory_refs.parse_memory_ref(parent)
-    if memory_id is None or memory_refs.memory_ref(memory_id) != parent:
-        return None
-    return parent
+    return parent if memory_refs.is_canonical_ref(parent) else None
 
 
 def _check_decision_shape(proposal: Mapping[str, Any]) -> None:

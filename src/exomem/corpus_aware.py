@@ -37,7 +37,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import call_spans, lifecycle_statuses, note_types, recall_space, runtime_resources
+from . import call_spans, context_refs, lifecycle_statuses, note_types, recall_space, runtime_resources
 from .kbdir import managed_join, managed_relative, managed_split
 from .vault import content_hash
 
@@ -124,7 +124,8 @@ RELATED_OVERFETCH = 3  # fetch limit * this from find(), then re-rank + trim
 _QUERY_LEAD_WORDS = 400
 _WRITE_ADVISORY_NAMESPACE = "write-advisory"
 _WRITE_ADVISORY_KINDS = frozenset({"near-duplicate", "overlap"})
-_WRITE_ADVISORY_REF_PREFIX = f"exomem://review/{_WRITE_ADVISORY_NAMESPACE}/"
+_WRITE_ADVISORY_REF_NAMESPACE = context_refs.WRITE_ADVISORY_REVIEW
+_WRITE_ADVISORY_REF_PREFIX = f"{context_refs.SCHEME}://{_WRITE_ADVISORY_REF_NAMESPACE}"
 # Coupled to mutation_terminal._MAX_WARNING_CHARS: identity must survive compact
 # projection, whose generic projector truncates warning strings from the right.
 _WRITE_ADVISORY_WARNING_CHARS = 300
@@ -235,21 +236,19 @@ def write_advisory_ref(review_id: str) -> str:
 
 
 def is_write_advisory_ref(value: str) -> bool:
-    return str(value or "").strip().lower().startswith(_WRITE_ADVISORY_REF_PREFIX)
+    return context_refs.parse_ref(str(value or "").strip(), _WRITE_ADVISORY_REF_NAMESPACE) is not None
 
 
 def parse_write_advisory_ref(value: str) -> str:
     from . import review_state
 
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(_WRITE_ADVISORY_REF_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), _WRITE_ADVISORY_REF_NAMESPACE)
+    if rest is None:
         raise ValueError(
             "INVALID_REVIEW_REFERENCE: expected "
             f"{_WRITE_ADVISORY_REF_PREFIX}<id>"
         )
-    return review_state.parse_review_ref(
-        f"{review_state.REVIEW_PREFIX}{raw[len(_WRITE_ADVISORY_REF_PREFIX):]}"
-    )
+    return review_state.parse_review_ref(f"{review_state.REVIEW_PREFIX}{rest}")
 
 
 def write_advisory_identity(

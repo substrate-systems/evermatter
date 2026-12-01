@@ -37,7 +37,8 @@ from .entity_types import load_entity_types
 from .kbdir import managed_join
 from .source_coverage import CAPTURE_HEADING
 
-ADOPTION_REVIEW_PREFIX = "exomem://review/adoption/"
+ADOPTION_REVIEW_NAMESPACE = "review/adoption/"
+ADOPTION_REVIEW_PREFIX = f"{context_refs.SCHEME}://{ADOPTION_REVIEW_NAMESPACE}"
 
 PROPOSAL_KINDS = ("compilation", "entity", "relation", "reconciliation", "supersession")
 _APPLIED_RUN_STATUSES = ("applied", "already-applied")
@@ -119,7 +120,7 @@ def _hash_file(root: Path, path: str) -> str | None:
 # ref namespace (byte-for-byte the relation-queue pattern, #198 isolation)
 # --------------------------------------------------------------------------- #
 def is_adoption_ref(value: str) -> bool:
-    return str(value or "").strip().startswith(ADOPTION_REVIEW_PREFIX)
+    return context_refs.parse_ref(str(value or "").strip(), ADOPTION_REVIEW_NAMESPACE) is not None
 
 
 def adoption_review_ref(review_id: str) -> str:
@@ -132,12 +133,12 @@ def adoption_review_ref(review_id: str) -> str:
 
 
 def parse_adoption_review_ref(value: str) -> str:
-    raw = str(value or "").strip()
-    if not raw.startswith(ADOPTION_REVIEW_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), ADOPTION_REVIEW_NAMESPACE)
+    if rest is None:
         raise ValueError(
             f"INVALID_REVIEW_REFERENCE: expected {ADOPTION_REVIEW_PREFIX}<id>"
         )
-    raw_id = raw[len(ADOPTION_REVIEW_PREFIX) :].lower()
+    raw_id = rest.lower()
     if len(raw_id) != 24 or any(char not in "0123456789abcdef" for char in raw_id):
         raise ValueError(
             f"INVALID_REVIEW_REFERENCE: invalid adoption review reference {value!r}"

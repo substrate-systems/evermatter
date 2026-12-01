@@ -21,7 +21,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote
 
-from . import call_spans, item_keys, memory_refs, query_compat, reserved_paths, vault
+from . import call_spans, context_refs, item_keys, memory_refs, query_compat, reserved_paths, vault
 from .collection_profiles import profile_for
 from .kbdir import managed_join, managed_split, managed_split_parts
 from .planning_values import PlanningValues, Unavailable
@@ -36,8 +36,10 @@ COLLECTION_VERSION = 1
 MANIFEST_FILENAME = "_collection.md"
 STORAGE_FORMAT_VERSION = 1
 RECORDS_READER_VERSION = 2
-RECORD_REF_PREFIX = "exomem://record/"
-PLAN_REF_PREFIX = "exomem://plan/"
+RECORD_NAMESPACE = "record/"
+PLAN_NAMESPACE = "plan/"
+RECORD_REF_PREFIX = f"{context_refs.SCHEME}://{RECORD_NAMESPACE}"
+PLAN_REF_PREFIX = f"{context_refs.SCHEME}://{PLAN_NAMESPACE}"
 _SUPPORTED_PROFILES = frozenset({"records", "planning"})
 #: The collection store holds the rows; storage.source names the folder of its bounded summary pages.
 SQLITE_STORAGE = "sqlite"
@@ -1889,12 +1891,12 @@ def _item_ref(prefix: str, collection_id: str, item_key: str) -> str:
 
 
 def parse_record_ref(value: str) -> tuple[str, str] | None:
-    return _parse_item_ref(RECORD_REF_PREFIX, value)
+    return _parse_item_ref(RECORD_NAMESPACE, value)
 
 
 def parse_plan_ref(value: str) -> tuple[str, str] | None:
     """Parse only a canonical Planning item reference."""
-    return _parse_item_ref(PLAN_REF_PREFIX, value)
+    return _parse_item_ref(PLAN_NAMESPACE, value)
 
 
 def parse_row_ref(value: str) -> tuple[str, str, str] | None:
@@ -1932,11 +1934,10 @@ def _successor(text: str) -> str:
     return text[:-1] + chr(ord(text[-1]) + 1)
 
 
-def _parse_item_ref(prefix: str, value: str) -> tuple[str, str] | None:
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(prefix):
+def _parse_item_ref(namespace: str, value: str) -> tuple[str, str] | None:
+    remainder = context_refs.parse_ref(str(value or "").strip(), namespace)
+    if remainder is None:
         return None
-    remainder = raw[len(prefix) :]
     collection_id, separator, encoded_key = remainder.partition("/")
     normalized = memory_refs.normalize_id(collection_id)
     if not separator or normalized is None:

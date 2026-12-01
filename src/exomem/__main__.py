@@ -2899,7 +2899,7 @@ def _intake_main(argv: list[str]) -> int:
     )
     args = parser.parse_args(argv)
 
-    from . import write_intake
+    from . import context_refs, write_intake
     from .cli_ops import OpError
     from .vault import resolve_vault
 
@@ -2908,7 +2908,7 @@ def _intake_main(argv: list[str]) -> int:
         if args.command == "list":
             result = write_intake.read(root, limit=args.limit, continuation=args.continuation)
         elif args.command == "show":
-            ref = args.ref if args.ref.startswith(write_intake.REF_PREFIX) else write_intake.ref_for(args.ref)
+            ref = args.ref if context_refs.parse_ref(args.ref, write_intake.NAMESPACE) else write_intake.ref_for(args.ref)
             result = write_intake.read(root, ref=ref)
         else:
             result = write_intake.dismiss(root, args.ref, effect_checked=args.effect_checked)

@@ -45,7 +45,8 @@ from .cli_ops import OpError
 from .kbdir import managed_join
 from .vault import kb_root
 
-RELATION_REVIEW_PREFIX = "exomem://review/relation/"
+RELATION_REVIEW_NAMESPACE = "review/relation/"
+RELATION_REVIEW_PREFIX = f"{context_refs.SCHEME}://{RELATION_REVIEW_NAMESPACE}"
 _DEFAULT_LIMIT_PAGES = 50
 _DEFAULT_LIMIT_PER_PAGE = 10
 
@@ -62,7 +63,7 @@ class ResolvedCandidate:
 
 
 def is_relation_ref(value: str) -> bool:
-    return str(value or "").strip().startswith(RELATION_REVIEW_PREFIX)
+    return context_refs.parse_ref(str(value or "").strip(), RELATION_REVIEW_NAMESPACE) is not None
 
 
 def relation_review_ref(review_id: str) -> str:
@@ -75,12 +76,12 @@ def relation_review_ref(review_id: str) -> str:
 
 
 def parse_relation_review_ref(value: str) -> str:
-    raw = str(value or "").strip()
-    if not raw.startswith(RELATION_REVIEW_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), RELATION_REVIEW_NAMESPACE)
+    if rest is None:
         raise ValueError(
             f"INVALID_REVIEW_REFERENCE: expected {RELATION_REVIEW_PREFIX}<id>"
         )
-    raw_id = raw[len(RELATION_REVIEW_PREFIX) :].lower()
+    raw_id = rest.lower()
     if len(raw_id) != 24 or any(char not in "0123456789abcdef" for char in raw_id):
         raise ValueError(
             f"INVALID_REVIEW_REFERENCE: invalid relation review reference {value!r}"

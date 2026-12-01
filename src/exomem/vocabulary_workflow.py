@@ -15,7 +15,10 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-REVIEW_PREFIX = "exomem://review/vocabulary/"
+from . import context_refs
+
+REVIEW_NAMESPACE = "review/vocabulary/"
+REVIEW_PREFIX = f"{context_refs.SCHEME}://{REVIEW_NAMESPACE}"
 PROJECTION_STATUSES = frozenset({"current", "warming", "unavailable"})
 
 

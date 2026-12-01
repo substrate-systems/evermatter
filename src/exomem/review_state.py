@@ -87,10 +87,12 @@ def recovery_read_limit() -> int:
     return _STATE_READ_LIMIT * _RECOVERY_READ_LIMIT_FACTOR
 
 
-REVIEW_PREFIX = "exomem://review/"
+REVIEW_NAMESPACE = "review/"
+REVIEW_PREFIX = f"{context_refs.SCHEME}://{REVIEW_NAMESPACE}"
 #: The family namespace, alongside `corpus_aware`'s write-advisory namespace. A
 #: family reference addresses a KIND of signal rather than one occurrence of it.
-FAMILY_PREFIX = f"{REVIEW_PREFIX}family/"
+FAMILY_NAMESPACE = f"{REVIEW_NAMESPACE}family/"
+FAMILY_PREFIX = f"{context_refs.SCHEME}://{FAMILY_NAMESPACE}"
 VALID_ACTIONS = frozenset({"dismiss", "snooze", "reopen", "competing"})
 VALID_VIEWS = frozenset({"open", "all", "snoozed", "dismissed", "competing"})
 #: The three dispositions a registered signal family can be in. `normal` is the
@@ -203,10 +205,10 @@ def review_ref(value: str) -> str:
 
 
 def parse_review_ref(value: str) -> str:
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(REVIEW_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), REVIEW_NAMESPACE)
+    if rest is None:
         raise ValueError(f"INVALID_REVIEW_REFERENCE: expected {REVIEW_PREFIX}<id>")
-    raw_id = raw[len(REVIEW_PREFIX) :].lower()
+    raw_id = rest.lower()
     if len(raw_id) != 24 or any(char not in "0123456789abcdef" for char in raw_id):
         raise ValueError(f"INVALID_REVIEW_REFERENCE: invalid review reference {value!r}")
     return raw_id
@@ -223,7 +225,7 @@ def family_ref(family: str) -> str:
 
 
 def is_family_ref(value: str) -> bool:
-    return str(value or "").strip().lower().startswith(FAMILY_PREFIX)
+    return context_refs.parse_ref(str(value or "").strip(), FAMILY_NAMESPACE) is not None
 
 
 def parse_family_ref(value: str) -> str:
@@ -233,10 +235,10 @@ def parse_family_ref(value: str) -> str:
     assembled from three modules and a second opinion about what a family IS is
     exactly how a disposition could be recorded that nothing ever reads.
     """
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(FAMILY_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), FAMILY_NAMESPACE)
+    if rest is None:
         raise ValueError(f"INVALID_REVIEW_REFERENCE: expected {FAMILY_PREFIX}<family>")
-    family = raw[len(FAMILY_PREFIX) :].strip()
+    family = rest.strip()
     registered = registered_families()
     if family not in registered:
         raise ValueError(

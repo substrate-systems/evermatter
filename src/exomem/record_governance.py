@@ -21,6 +21,7 @@ from . import (
     call_spans,
     capabilities,
     collection_claims,
+    context_refs,
     find_corpus,
     freshness,
     memory_refs,
@@ -899,7 +900,7 @@ def _inspection_coverage(value: Any) -> dict[str, Any] | None:
         or len(pending_refs) > pending
         or value.get("state") not in {"complete", "partial", "blocked", "unknown"}
         or not all(
-            isinstance(ref, str) and ref.startswith("exomem://") and len(ref) <= 256
+            context_refs.parse_ref(ref) is not None and len(ref) <= 256
             for ref in [*unreflected_refs, *pending_refs]
         )
     ):
@@ -1631,8 +1632,8 @@ class _LinkProjector:
             if memory_refs.has_ref_prefix(raw):
                 if not self._candidate_index_available():
                     return self._unchecked(raw)
-                identity = memory_refs.parse_memory_ref(raw)
-                if identity is None or raw != memory_refs.memory_ref(identity):
+                identity = memory_refs.canonical_id(raw)
+                if identity is None:
                     return False
                 target = self._memory_target(identity)
                 if target is None:
@@ -1640,14 +1641,15 @@ class _LinkProjector:
             elif (row := collections.parse_row_ref(raw)) is not None:
                 # A canonical row ref names a row, not a page. It resolves under this reader's own visibility of
                 # that row, and a withheld row, a missing row and an unreadable collection answer alike.
-                if self.row_label is None or raw != collections._profile_item_ref(*row):  # noqa: SLF001
+                canonical = collections._profile_item_ref(*row)  # noqa: SLF001
+                if self.row_label is None or raw not in context_refs.spellings(canonical):
                     return False
                 label = self.row_label(row)
                 if label is None:
                     return False
                 self.named_rows[raw] = label
                 return True
-            elif raw.lower().startswith(("exomem://vault/", "exomem://source/")):
+            elif context_refs.encoded_path(raw) is not None:
                 target = memory_refs.resolve_identifier_read_only(self.root, raw)
             elif (match := re.fullmatch(r"\[\[([^\[\]]+)\]\]", raw)) is not None:
                 inner = match.group(1).strip()
@@ -3737,10 +3739,7 @@ def _opaque_plan_reference(reference: object) -> str | None:
         return None
     if memory_refs.has_ref_prefix(reference):
         return reference if memory_refs.is_canonical_ref(reference) else None
-    for prefix in ("exomem://vault/", "exomem://source/"):
-        if not reference.startswith(prefix):
-            continue
-        encoded = reference[len(prefix) :]
+    if (encoded := context_refs.encoded_path(reference)) is not None:
         decoded = unquote(encoded)
         if (
             not encoded
@@ -4049,7 +4048,7 @@ def require_proposed_manifest_visibility(
     if any(
         (reference := _opaque_plan_reference(plan.reference)) is None
         or (
-            reference.lower().startswith(("exomem://vault/", "exomem://source/"))
+            context_refs.encoded_path(reference) is not None
             and not links._allowed(reference)
         )
         for plan in manifest.links.plans

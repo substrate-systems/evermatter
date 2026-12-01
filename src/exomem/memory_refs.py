@@ -34,11 +34,13 @@ IDENTITY_KEYS = ("exomem_id", "evermatter_id")
 # The key the one writer emits. The next release of that rename moves this to
 # "evermatter_id"; no reader changes then.
 ID_FIELD = IDENTITY_KEYS[0]
-# The prefix of a memory reference in each scheme a reference may carry, the emitted scheme first.
-REF_PREFIXES = tuple(f"{scheme}://memory/" for scheme in context_refs.SCHEMES)
-# The prefix every emitted memory reference carries: it follows `context_refs.SCHEME`,
-# which the next release flips.
-REF_PREFIX = REF_PREFIXES[0]
+# The namespace that names a page in a reference: `<scheme>://memory/<id>`.
+NAMESPACE = "memory/"
+# The prefix every emitted memory reference carries. It follows `context_refs.SCHEME`, so the
+# release that flips that scheme flips this too.
+REF_PREFIX = f"{context_refs.SCHEME}://{NAMESPACE}"
+# The canonical prefix of a memory reference in each scheme a reference may carry.
+REF_PREFIXES = context_refs.spellings(REF_PREFIX)
 _REFERENCE_REBUILD_LOCK = threading.Lock()
 
 
@@ -121,31 +123,35 @@ def memory_ref(identity: str) -> str:
     return f"{REF_PREFIX}{normalized}"
 
 
-def ref_prefix_of(value: object) -> str | None:
-    """The scheme prefix a reference starts with, in either scheme and any case; else None."""
-    lowered = str(value or "").strip().lower()
-    return next((prefix for prefix in REF_PREFIXES if lowered.startswith(prefix)), None)
-
-
 def has_ref_prefix(value: object) -> bool:
     """Whether `value` starts like a memory reference, in either scheme, whatever follows."""
-    return ref_prefix_of(value) is not None
+    return context_refs.parse_ref(str(value or "").strip(), NAMESPACE) is not None
 
 
-def parse_memory_ref(value: str) -> str | None:
-    raw = str(value or "").strip()
-    prefix = ref_prefix_of(raw)
-    if prefix is None:
+def parse_memory_ref(value: object) -> str | None:
+    """The normalized id a memory reference in either scheme names, else None."""
+    rest = context_refs.parse_ref(str(value or "").strip(), NAMESPACE)
+    return None if rest is None else normalize_id(rest)
+
+
+def canonical_id(value: object) -> str | None:
+    """The id of `value` when it is a canonical memory ref in either scheme, else None.
+
+    Canonical is a lower-case scheme and namespace, then the normalized id, with nothing around
+    it. Compare and key references by this id, never by their text: the two schemes spell one
+    page two ways.
+    """
+    if not isinstance(value, str):
         return None
-    return normalize_id(raw[len(prefix) :])
+    identity = parse_memory_ref(value)
+    if identity is None or value not in {prefix + identity for prefix in REF_PREFIXES}:
+        return None
+    return identity
 
 
 def is_canonical_ref(value: object) -> bool:
     """Whether `value` is a memory ref in either scheme, id normalized, nothing around it."""
-    if not isinstance(value, str):
-        return False
-    identity = parse_memory_ref(value)
-    return identity is not None and value == f"{ref_prefix_of(value)}{identity}"
+    return canonical_id(value) is not None
 
 
 def canonical_memory_ref(value: str) -> str:
@@ -156,9 +162,8 @@ def canonical_memory_ref(value: str) -> str:
 
 
 def names_reference(value: object) -> bool:
-    """Whether `value` is a product reference URL, not a title or a path, in any scheme read."""
-    lowered = str(value or "").strip().lower()
-    return lowered.startswith(tuple(f"{scheme}://" for scheme in context_refs.SCHEMES))
+    """Whether `value` is a product reference URL, not a title or a path, in either scheme."""
+    return context_refs.parse_ref(str(value or "").strip()) is not None
 
 
 @dataclass(frozen=True)
@@ -1458,6 +1463,16 @@ def _reference_owner_view_read_only(
     return _ReferenceOwnerView(_prepared_owners.owners, projection, unprovable)
 
 
+def _path_of_reference(raw: str) -> str:
+    """The vault path a `vault/` or `source/` reference in either scheme names, else `raw`."""
+    if (rest := context_refs.parse_ref(raw, context_refs.VAULT)) is not None:
+        return unquote(rest)
+    if (rest := context_refs.parse_ref(raw, context_refs.SOURCE)) is not None:
+        decoded = unquote(rest)
+        return decoded if decoded.lower().endswith(".md") else decoded + ".md"
+    return raw
+
+
 def resolve_identifier(vault_root: Path, value: str) -> str:
     raw = str(value or "").strip()
     memory_id = parse_memory_ref(raw)
@@ -1465,13 +1480,7 @@ def resolve_identifier(vault_root: Path, value: str) -> str:
         if memory_id is None:
             raise ReferenceError("INVALID_REFERENCE", f"invalid memory reference: {raw!r}")
         return ReferenceIndex(vault_root).resolve(memory_id)
-    for prefix in ("exomem://vault/", "exomem://source/"):
-        if raw.lower().startswith(prefix):
-            decoded = unquote(raw[len(prefix) :])
-            if prefix.endswith("source/") and not decoded.lower().endswith(".md"):
-                decoded += ".md"
-            return decoded
-    return raw
+    return _path_of_reference(raw)
 
 
 def resolve_identifier_read_only(vault_root: Path, value: str) -> str:
@@ -1488,13 +1497,7 @@ def resolve_identifier_read_only(vault_root: Path, value: str) -> str:
         # apply one membership rule, and pending custody applies to either answer.
         rows = paths_for_ids_read_only(Path(vault_root), [memory_id]).get(memory_id, ())
         return _one_owner(memory_id, list(rows))
-    for prefix in ("exomem://vault/", "exomem://source/"):
-        if raw.lower().startswith(prefix):
-            decoded = unquote(raw[len(prefix) :])
-            if prefix.endswith("source/") and not decoded.lower().endswith(".md"):
-                decoded += ".md"
-            return decoded
-    return raw
+    return _path_of_reference(raw)
 
 
 def identifier_resolver_read_only(
@@ -1579,13 +1582,15 @@ def _pages_without_id(
                 continue
             held = read_identity(fm)
             if held.present:
-                if held.invalid:
-                    reason = (
-                        "conflicting identity keys"
-                        if held.status == "conflict"
-                        else "malformed identity"
-                    )
-                    skipped.append({"path": rel, "reason": reason})
+                if held.status == "conflict":
+                    skipped.append({"path": rel, "reason": "conflicting identity keys"})
+                elif held.status == "malformed":
+                    skipped.append({"path": rel, "reason": "malformed identity"})
+                elif held.id is None:
+                    # A key with no value: add_id_to_markdown refuses the page, so the plan
+                    # skips it.
+                    empty = " and ".join(key for key in IDENTITY_KEYS if key in fm)
+                    skipped.append({"path": rel, "reason": f"empty {empty}"})
                 continue
             reason = access.writable_reason(vault_root, rel)
             if reason is None and ownership.owned(vault_root, rel) is not None:

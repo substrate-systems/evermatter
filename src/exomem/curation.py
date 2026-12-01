@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Final, NoReturn
 
-from . import capabilities, held_fs, trash_metadata, vault
+from . import capabilities, context_refs, held_fs, trash_metadata, vault
 from .collection_profiles import PLANNING_PROFILE
 from .kbdir import managed_root, managed_split
 from .vault import (
@@ -1026,7 +1026,10 @@ def _validate_entity_candidate_binding(raw: Any) -> dict[str, Any]:
     if missing:
         raise _error("INVALID_CURATION_PLAN", f"entity_candidate misses {missing}")
     review_ref = _require_string(value.get("review_ref"), "entity_candidate.review_ref")
-    if not re.fullmatch(r"exomem://review/[0-9a-f]{24}", review_ref.casefold()):
+    from . import review_state as review_state_module
+
+    review_id = context_refs.parse_ref(review_ref, review_state_module.REVIEW_NAMESPACE)
+    if review_id is None or not _HEX24.fullmatch(review_id.casefold()):
         raise _error("INVALID_CURATION_PLAN", "entity_candidate.review_ref is invalid")
     review_fingerprint = _require_string(
         value.get("review_fingerprint"), "entity_candidate.review_fingerprint"

@@ -33,15 +33,13 @@ from .governance import companions, connector_boundary, egress, policy
 from .governance.principal import effective_principal, request_scope
 
 RESOURCE_PATH = "original/"
-# Where a grant URI is emitted, and where one is read from in either scheme.
-RESOURCE_PREFIXES = tuple(f"{scheme}://{RESOURCE_PATH}" for scheme in context_refs.SCHEMES)
-RESOURCE_PREFIX = RESOURCE_PREFIXES[0]
+# Where a grant URI is emitted; `grant_of` reads one in either scheme.
+RESOURCE_PREFIX = f"{context_refs.SCHEME}://{RESOURCE_PATH}"
 
 
 def grant_of(uri: str) -> str | None:
     """The grant a stored-original resource URI carries in either scheme, else None."""
-    prefix = next((prefix for prefix in RESOURCE_PREFIXES if uri.startswith(prefix)), None)
-    return None if prefix is None else uri[len(prefix) :]
+    return context_refs.parse_ref(uri, RESOURCE_PATH)
 
 
 @dataclass(slots=True, repr=False)

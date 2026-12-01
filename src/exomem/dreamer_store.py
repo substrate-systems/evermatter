@@ -639,7 +639,7 @@ class DreamerStore:
                 subject_path,
                 subject_ref,
                 proposal_key,
-                ref or f"exomem://review/upkeep/{cid}",
+                ref or f"{review_state.REVIEW_PREFIX}upkeep/{cid}",
                 version,
                 fingerprint,
                 _dumps(merged),

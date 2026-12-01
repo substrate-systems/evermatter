@@ -1542,7 +1542,7 @@ def _attach_registry_identities(
 def _effective_parent_ref(parent_ref: str | None, path: str) -> str | None:
     if parent_ref is None:
         legacy_ref = context_refs.vault_ref(path)
-        return legacy_ref if legacy_ref != "exomem://vault/" else None
+        return legacy_ref if context_refs.parse_ref(legacy_ref, context_refs.VAULT) else None
     parsed = memory_refs.parse_memory_ref(str(parent_ref))
     if parsed is None:
         raise ValueError("parent_ref must be a canonical exomem://memory/<uuid> reference")

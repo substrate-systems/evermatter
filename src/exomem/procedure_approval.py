@@ -382,10 +382,8 @@ def _parse_entry(data: bytes) -> tuple[Entry, dict[str, object], str] | None:
     mac = document["mac"]
     if not all(isinstance(value, str) for value in (*text.values(), mac)):
         return None
-    identifier = memory_refs.parse_memory_ref(text["ref"])
     if (
-        identifier is None
-        or memory_refs.memory_ref(identifier) != text["ref"]
+        not memory_refs.is_canonical_ref(text["ref"])
         or not _ENTRY_ID_SHAPE.fullmatch(text["entry_id"])
         or not is_version(text["version"])
         or not _DIGEST_SHAPE.fullmatch(mac)
@@ -464,7 +462,12 @@ def _classify(ref: str, items: Iterable[tuple[str, bytes | None]], key: bytes | 
     for name, data in items:
         parsed = _parse_entry(data) if data is not None else None
         # The entry's path names its ref and itself; content that disagrees is unreadable.
-        if parsed is None or parsed[0].ref != ref or parsed[0].entry_id != name:
+        # A ref is compared by its id, since the two schemes spell one page two ways.
+        if (
+            parsed is None
+            or memory_refs.parse_memory_ref(parsed[0].ref) != _ref_id(ref)
+            or parsed[0].entry_id != name
+        ):
             unreadable.append(name)
             continue
         entry, fields, mac = parsed
@@ -781,10 +784,11 @@ def approve(
     action and version appends nothing and reports that entry.
     """
     _require_owner_authority()
-    _ref_id(ref)
-    if facts is None or not facts.eligible or facts.ref != ref:
+    identifier = _ref_id(ref)
+    same_page = facts is not None and memory_refs.parse_memory_ref(facts.ref) == identifier
+    if facts is None or not facts.eligible or not same_page:
         # No facts means that no page holds the ref.
-        condition = facts.condition if facts is not None and facts.ref == ref else ID_UNRESOLVED
+        condition = facts.condition if facts is not None and same_page else ID_UNRESOLVED
         problem, fix = _INELIGIBLE[condition]
         raise ApprovalRefused("ineligible", problem, fix, condition=condition)
     if expected_version != facts.version:

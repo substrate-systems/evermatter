@@ -14,8 +14,7 @@ from . import tables
 
 
 def _reference(value: str) -> str:
-    identity = memory_refs.parse_memory_ref(value)
-    if identity is None or memory_refs.memory_ref(identity) != value:
+    if not memory_refs.is_canonical_ref(value):
         raise ValueError("Source association requires a canonical incarnation")
     return value
 

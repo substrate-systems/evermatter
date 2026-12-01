@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlite3 import Connection, IntegrityError
 from urllib.parse import unquote
 
-from .. import memory_refs, semantic_units, vault
+from .. import context_refs, memory_refs, semantic_units, vault
 from ..cli_ops import OpError
 from . import derive, projection, read
 
@@ -48,7 +48,7 @@ def _record(line: bytes) -> tuple[str, str, str, str, str | None]:
         raise ValueError("invalid alias binding")
     if parent is not None and (not isinstance(parent, str) or not memory_refs.has_ref_prefix(parent)):
         raise ValueError("invalid parent identity")
-    if not reference.startswith("exomem://") or "#" not in reference or not semantic_units.is_unit_anchor_shaped(anchor):
+    if context_refs.parse_ref(reference) is None or "#" not in reference or not semantic_units.is_unit_anchor_shaped(anchor):
         raise ValueError("invalid unit reference")
     vault._safe_guard_target(path)
     return reference, unit_id, path, anchor, parent
@@ -96,7 +96,8 @@ def _restore_batch(tx: Connection, records: list[tuple[str, str, str, str, str |
     targets = []
     for reference, *_ in records:
         parent, _, fragment = reference.rpartition("#")
-        path = unquote(parent.removeprefix("exomem://vault/")) if parent.startswith("exomem://vault/") else None
+        encoded = context_refs.parse_ref(parent, context_refs.VAULT)
+        path = None if encoded is None else unquote(encoded)
         targets.append((parent, unquote(fragment), path))
     tx.execute(
         "WITH origins(path, fragment) AS ("

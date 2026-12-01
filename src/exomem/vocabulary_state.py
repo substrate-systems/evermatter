@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from . import mutation_terminal, review_state
+from . import context_refs, mutation_terminal, review_state
 from .vocabulary_workflow import (
     Evidence,
     WorkItem,
@@ -175,13 +175,16 @@ class VocabularyState:
         return self._update(update, validator=validator)
 
     def get(self, ref: str) -> dict[str, Any]:
-        return _view(self.store.load()["vocabulary"], ref)
+        section = self.store.load()["vocabulary"]
+        return _view(section, context_refs.stored_key(ref, section["items"]))
 
     def bound_operation(
         self, *, ref: str, fingerprint: str, operation_id: str
     ) -> dict[str, Any] | None:
         """Return the exact prior writer binding, without treating it as current."""
-        record = self.store.load()["vocabulary"]["decisions"].get(f"{ref}:{fingerprint}")
+        section = self.store.load()["vocabulary"]
+        ref = context_refs.stored_key(ref, section["items"])
+        record = section["decisions"].get(f"{ref}:{fingerprint}")
         if not isinstance(record, Mapping):
             return None
         application = record.get("application")

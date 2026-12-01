@@ -24,6 +24,7 @@ from typing import Any
 
 from . import (
     context_catalogue,
+    context_refs,
     entity_types,
     lifecycle_statuses,
     note_types,
@@ -44,7 +45,7 @@ from .vocabulary_workflow import WorkItem, make_item
 
 FAMILY = "topic-carrier/v1"
 SIGNAL = "topic-carrier"
-REF_PREFIX = "exomem://topic-carrier/"
+REF_PREFIX = f"{context_refs.SCHEME}://topic-carrier/"
 
 #: A one-page folder or tag is not a subject. A size, not vocabulary.
 MIN_ENTRIES = 3

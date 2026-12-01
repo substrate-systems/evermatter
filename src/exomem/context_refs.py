@@ -8,19 +8,78 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Container
 from urllib.parse import quote
 
-# The two schemes a reference may carry. A closed pair that the rename of stored identifiers fixes, not vocabulary.
+# The two schemes a reference may carry. A closed pair that the rename of stored identifiers
+# fixes, not vocabulary.
 # nosemgrep: ep-word-set -- closed pair fixed by the rename-stored-identifiers-to-evermatter spec
 SCHEMES = ("exomem", "evermatter")
-# The scheme every new reference emits. The next release of that rename moves this to the second scheme; no reader changes then.
+# The scheme every new reference emits. The next release of that rename moves this to the second
+# scheme; every reader reads a reference through `parse_ref`, which takes both.
 SCHEME = SCHEMES[0]
+
+# The namespaces of the references that name a vault path: a file or folder, and a governed source.
+VAULT = "vault/"
+SOURCE = "source/"
+
+# The namespaces of the write advisory's references: a triageable review item and a published
+# result.
+WRITE_ADVISORY_REVIEW = "review/write-advisory/"
+WRITE_ADVISORY_RESULT = "write-advisory-result/"
+# The namespace of a durable adoption run.
+ADOPTION_RUN = "adoption/run/"
 
 # Closed reference wrappers used in authored and returned text. Callers decide
 # whether a token in their text is a reference they can act on.
 ARTIFACT_REFERENCE_TOKEN = re.compile(
     r"\[\[[^\[\]]+\]\]|(?:" + "|".join(SCHEMES) + r")://[^\s\"'<>)\]]+", re.IGNORECASE
 )
+
+
+def parse_ref(value: object, namespace: str = "") -> str | None:
+    """The text after `<scheme>://<namespace>` when `value` is a reference in either scheme.
+
+    `namespace` is the lower-case path that names a family of references, such as ``"vault/"`` or
+    ``"review/vocabulary/"``; the empty namespace matches every reference. The scheme and the
+    namespace match in any letter case, as the memory reference reader always allowed, and the rest
+    keeps its bytes. A value that is not a reference in either scheme, or not a string, is None.
+    """
+    if not isinstance(value, str):
+        return None
+    for scheme in SCHEMES:
+        head = f"{scheme}://{namespace}"
+        if value[: len(head)].lower() == head:
+            return value[len(head) :]
+    return None
+
+
+def spellings(reference: str) -> tuple[str, ...]:
+    """An emitted reference, or a reference prefix, spelled in each scheme a reference may carry.
+
+    A reference is canonical when it equals one of these: compare a canonical reference with an
+    emitted one through this, never with `==` alone. A value that is no reference, such as a vault
+    path, has itself as its one spelling.
+    """
+    rest = parse_ref(reference)
+    if rest is None:
+        return (reference,)
+    return tuple(f"{scheme}://{rest}" for scheme in SCHEMES)
+
+
+def stored_key(reference: str, keys: Container[str]) -> str:
+    """The spelling of `reference` that `keys` holds, or `reference` itself when they hold none.
+
+    A store that keys its entries by an emitted reference looks a reference up through this, so a
+    reference in either scheme finds the entry that the other scheme wrote.
+    """
+    return next((spelled for spelled in spellings(reference) if spelled in keys), reference)
+
+
+def encoded_path(value: object) -> str | None:
+    """The still percent-encoded path a `vault/` or `source/` reference in either scheme names."""
+    rest = parse_ref(value, VAULT)
+    return rest if rest is not None else parse_ref(value, SOURCE)
 
 
 def _clean_path(path: str) -> str:
@@ -33,7 +92,7 @@ def _encode(path: str) -> str:
 
 def vault_ref(path: str) -> str:
     """Reference a vault-relative file or folder."""
-    return f"{SCHEME}://vault/{_encode(path)}"
+    return f"{SCHEME}://{VAULT}{_encode(path)}"
 
 
 def source_ref(path: str) -> str:
@@ -41,7 +100,7 @@ def source_ref(path: str) -> str:
     clean = _clean_path(path)
     if clean.lower().endswith(".md"):
         clean = clean[:-3]
-    return f"{SCHEME}://source/{_encode(clean)}"
+    return f"{SCHEME}://{SOURCE}{_encode(clean)}"
 
 
 def manifest_ref(path: str) -> str:
@@ -58,4 +117,4 @@ def proposal_ref(sources: list[str]) -> str:
 
 def adoption_run_ref(run_id: str) -> str:
     """Reference a durable adoption run by its stable id."""
-    return f"{SCHEME}://adoption/run/{_encode(run_id)}"
+    return f"{SCHEME}://{ADOPTION_RUN}{_encode(run_id)}"

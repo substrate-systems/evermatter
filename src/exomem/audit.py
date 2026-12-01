@@ -128,6 +128,7 @@ from . import (
     access,
     call_spans,
     capabilities,
+    context_refs,
     contradiction_stance,
     episode_coverage,
     foreground_priority,
@@ -5604,7 +5605,7 @@ def declared_bindings(vault_root: Path, manifest: Any) -> list[dict[str, Any]]:
                 paths = []
             if len(paths) == 1:
                 target = str(paths[0])
-        elif str(link.reference).lower().startswith(("exomem://vault/", "exomem://source/")):
+        elif context_refs.encoded_path(str(link.reference)) is not None:
             try:
                 target = str(
                     memory_refs.resolve_identifier_read_only(vault_root, str(link.reference))
@@ -6090,7 +6091,7 @@ def _link_targets_observation(
     path_keys = {
         _relevance_canon(alias)
         for alias in aliases
-        if not alias.startswith("exomem://")
+        if context_refs.parse_ref(alias) is None
     }
     for raw in values:
         text = str(raw or "").strip()
