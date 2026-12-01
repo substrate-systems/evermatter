@@ -15,6 +15,7 @@ summary, and the route leaves first for it (`collection_not_served`). Task 2.4 o
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
 from dataclasses import dataclass
 
 import pytest
@@ -33,7 +34,12 @@ from test_collection_store_service import CID, call, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import manifest_path, manifest_text
-from test_records_reads_last_commit import hold_a_candidate, with_spans
+from test_records_reads_last_commit import (
+    a_client,
+    hold_a_candidate,
+    store_read_slots_held,
+    with_spans,
+)
 
 from exomem import episode_workflow, memory_refs
 
@@ -176,3 +182,45 @@ def test_a_curation_preview_status_and_episode_coverage_answer_the_same_on_both_
             assert normalised(beside) == normalised(queued), name
     finally:
         service.stop()
+
+
+def fill_the_gate_but_one_slot(root, held):
+    """Hold every slot of the store's reader gate except one, as other reads in flight do. Returns the gate."""
+    from exomem.collection_store import connection, reader_gate
+
+    gate = reader_gate.gate_for(connection.store_path(root))
+    keys = [a_client(f"holder-{number}")[1] for number in range(gate.slots - 1)]
+    held.enter_context(store_read_slots_held(root, keys))
+    for _ in range(gate.reserve):
+        held.enter_context(gate.take_reserve())
+    return gate
+
+
+@pytest.mark.parametrize("arguments, setup", [
+    pytest.param({"action": "find_title", "title": "Canonical"}, None, id="title lookup"),
+    pytest.param({"action": "query", "collection": LINKED, "columns": ["related"]}, a_collection_with_a_link,
+                 id="link projection"),
+])
+def test_a_read_that_opens_a_session_inside_answers_when_its_slot_is_the_last_one(service, arguments, setup):
+    root = service.root
+    if setup is not None:
+        setup(root)
+    with ExitStack() as held:
+        gate = fill_the_gate_but_one_slot(root, held)
+        open_before = gate.open_slots()
+        # A refused nested reader raises, or marks a lookup unavailable with `QUERY_BUSY`; this collection is not set up
+        # for the lookup, and that answer shows that its session opened.
+        reply = call(root, "record_memory", **arguments)
+        assert reply.get("diagnostics", {}).get("code") != "QUERY_BUSY"
+        assert gate.open_slots() == open_before, "the read left its slot taken"
+
+
+def test_the_same_title_lookup_is_refused_when_its_nested_reader_cannot_reuse_the_slot(service, monkeypatch):
+    from exomem.collection_store import reader_gate
+
+    monkeypatch.setattr(reader_gate, "current", lambda: None)
+    with ExitStack() as held:
+        fill_the_gate_but_one_slot(service.root, held)
+        reply = call(service.root, "record_memory", action="find_title", title="Canonical")
+    # The lookup reports the refusal of its own reader as an unavailable check, never as a miss.
+    assert reply["coverage"] == "unavailable" and reply["diagnostics"]["code"] == "QUERY_BUSY"
