@@ -2,13 +2,21 @@
 
 OpenSpec join-page-visibility-in-the-store, D6. Each plain store reader creates TEMP views when it opens,
 before `PRAGMA query_only=ON` refuses DDL. An inner view with a random name per connection does the base
-read: each page, its stored scope set if the currency proof holds, and its level for the caller. The public
-names wrap it and cut it by level. The views answer through SQL functions that read the connection's slot,
-which holds the admitted view that the request bound. They never answer from an unbound connection: the
-predicate raises, so a missing binding shows as a failure and never as an empty result.
+read: each page, and its level for the caller. The public names wrap it and cut it by level.
+
+The level is SQL: a page's row is one index probe, its scope set's level and an override's level are joins to
+two small tables that the admitted view hands over as JSON, once for each statement. Python runs for a page
+only on the stale route (a simple page whose row fails only the epoch check), where it evaluates the page's
+stored subject. The functions read the connection's slot, which holds the admitted view that the request
+bound. They never answer from an unbound connection: they raise, so a missing binding shows as a failure and
+never as an empty result.
 
 The functions live for the connection and the binding for one request, so a pooled connection serves many
-requests with its views and its cached statements untouched, and the request decides who sees what.
+requests with its views and its cached statements untouched, and the request decides who sees what. No
+function is declared deterministic, because its answer follows the request's binding: SQLite may keep the
+result of a deterministic call with constant arguments in a prepared statement, and a pooled connection
+would then serve one request's answer to the next. A plain function inside an uncorrelated subquery or a
+materialized CTE still runs once for each statement.
 """
 
 from __future__ import annotations
@@ -33,7 +41,10 @@ class Admitted(Protocol):
     def ensure_built(self, conn: sqlite3.Connection) -> None: ...
     def require_built(self) -> None: ...
     def epoch(self) -> str: ...
-    def level(self, path: str, scope_set_id: str | None) -> int: ...
+    def fill(self) -> int | None: ...
+    def set_levels(self) -> str: ...
+    def overrides(self) -> str: ...
+    def stale_level(self, path: str, subject: str) -> int: ...
     def recall_excluded(self, path: str) -> bool: ...
 
 
@@ -48,7 +59,7 @@ class Slot:
 
 def install(conn: sqlite3.Connection) -> None:
     """Create the connection's functions and views. Call it before `PRAGMA query_only=ON`."""
-    from ..governance import scope_sets
+    from ..governance import page_admission, scope_sets
     from ..governance.egress import LEVEL_FULL, LEVEL_NOTICE, RELEASE_FLOOR
 
     slot = Slot()
@@ -63,22 +74,39 @@ def install(conn: sqlite3.Connection) -> None:
         bound().require_built()
         return 1
 
-    conn.create_function("exomem_gv_open", 0, gate, deterministic=True)
-    conn.create_function("exomem_gv_epoch", 0, lambda: bound().epoch(), deterministic=True)
-    conn.create_function(
-        "exomem_gv_level", 2, lambda path, set_id: bound().level(path, set_id), deterministic=True,
-    )
-    conn.create_function(
-        "exomem_recall_excluded", 1, lambda path: int(bound().recall_excluded(path)), deterministic=True,
-    )
+    conn.create_function("exomem_gv_open", 0, gate)
+    conn.create_function("exomem_gv_epoch", 0, lambda: bound().epoch())
+    conn.create_function("exomem_gv_fill", 0, lambda: bound().fill())
+    conn.create_function("exomem_gv_sets", 0, lambda: bound().set_levels())
+    conn.create_function("exomem_gv_over", 0, lambda: bound().overrides())
+    conn.create_function("exomem_gv_stale", 2, lambda path, subject: bound().stale_level(path, subject))
+    conn.create_function("exomem_recall_excluded", 1, lambda path: int(bound().recall_excluded(path)))
     inner = f"gv_{secrets.token_hex(8)}_pages"
-    # An uncorrelated subquery runs once for each statement; the same call inside a join condition runs for each row.
-    proof = scope_sets.proof_conditions("s", "p", "(SELECT exomem_gv_epoch())")
+    # `ctl`, `lv` and `ov` are materialized once for each statement, and the joins to them are index probes (an
+    # automatic index with a bloom filter), so a page that no override names and whose row answers runs no Python.
+    # An unfiltered or withheld caller (`fill` set) probes no row at all. A row that fails only the epoch check
+    # (D3 without check 2) is the stale route's: its page's stored subject, from `page_admission`, reaches
+    # `exomem_gv_stale`; a page whose row fails any other check, or that has none, is at level 0.
+    proof = scope_sets.proof_conditions("s", "p", None)
     conn.execute(f"""CREATE TEMP VIEW "{inner}" AS
+        WITH ctl(epoch, fill) AS MATERIALIZED (SELECT exomem_gv_epoch(), exomem_gv_fill()),
+             lv(id, level) AS MATERIALIZED (SELECT key, value FROM json_each((SELECT exomem_gv_sets()))),
+             ov(path, level) AS MATERIALIZED (SELECT key, value FROM json_each((SELECT exomem_gv_over())))
         SELECT p.path, p.revision, p.sha256, p.size, p.mtime_ns, p.frontmatter_json,
-               exomem_gv_level(p.path, s.scope_set_id) AS level
+               CASE
+                 WHEN ov.path IS NOT NULL THEN ov.level
+                 WHEN (SELECT fill FROM ctl) IS NOT NULL THEN (SELECT fill FROM ctl)
+                 WHEN s.epoch = (SELECT epoch FROM ctl) THEN COALESCE(lv.level, 0)
+                 WHEN f.subject IS NOT NULL THEN exomem_gv_stale(p.path, f.subject)
+                 ELSE 0
+               END AS level
         FROM store_pages AS p INDEXED BY {META_INDEX}
-        LEFT JOIN page_scope_set AS s ON {proof}
+        LEFT JOIN ov ON ov.path = p.path
+        LEFT JOIN page_scope_set AS s ON (SELECT fill FROM ctl) IS NULL AND {proof}
+        LEFT JOIN lv ON lv.id = s.scope_set_id
+        LEFT JOIN page_admission AS f
+          ON s.epoch <> (SELECT epoch FROM ctl) AND f.path = p.path AND f.sha256 = p.sha256
+         AND f.facts_version = {page_admission.FACTS_VERSION} AND f.simple = 1
         WHERE (SELECT exomem_gv_open())""")
     conn.execute(f'CREATE TEMP VIEW named_pages AS SELECT path, level FROM "{inner}" WHERE level >= {LEVEL_NOTICE}')
     conn.execute(

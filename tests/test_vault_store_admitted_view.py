@@ -7,6 +7,7 @@ snapshot connection, as a filtering caller and as an unfiltered one.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -15,7 +16,6 @@ from contextvars import copy_context
 from types import SimpleNamespace
 
 import pytest
-from exomem.governance.admitted_view import AdmittedView, AdmittedViewUnbuilt
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
@@ -30,8 +30,12 @@ from exomem.governance import (
     authorization_session_lifecycle,
     connector_boundary,
     egress,
+    lifecycle,
+    page_admission,
     policy,
+    scope_sets,
 )
+from exomem.governance.admitted_view import AdmittedView, AdmittedViewUnbuilt
 from exomem.governance.principal import (
     MOST_RESTRICTIVE_AUDIENCE,
     RequestPrincipal,
@@ -42,6 +46,8 @@ from exomem.query_engine import runtime as query_runtime
 from exomem.vault_store import governed_views, read, scope_pass
 from exomem.vault_store import mode as vault_store_mode
 
+VIDEO = "Knowledge Base/Evidence/Video/clip.mp4.md"
+FRAME = "Knowledge Base/Evidence/Video/clip.mp4.frames/scene-001.jpg.md"
 OTHER_SECRET = "Knowledge Base/Notes/Other Secret.md"
 ABSTRACT = "Knowledge Base/Notes/Abstract.md"
 EXCERPT = "Knowledge Base/Notes/Excerpt.md"
@@ -176,7 +182,9 @@ def test_no_field_of_the_view_outlives_its_request_and_the_next_request_decides_
     with pytest.raises(AdmittedViewUnbuilt):
         view.epoch()
     with pytest.raises(AdmittedViewUnbuilt):
-        view.level(OPEN, None)
+        view.stale_level(OPEN, "{}")
+    with pytest.raises(AdmittedViewUnbuilt):
+        view.overrides()
     with pytest.raises(AdmittedViewUnbuilt):
         view.recall_excluded(OPEN)
     with pytest.raises(governed_views.GovernedViewUnbound):
@@ -388,24 +396,133 @@ def test_query_only_refuses_ddl_after_the_views_exist_and_each_predicate_runs_on
             with pytest.raises(sqlite3.OperationalError):
                 reader.execute(statement)
 
-    calls = {"epoch": 0, "level": 0}
-    epoch, level = AdmittedView.epoch, AdmittedView.level
-    monkeypatch.setattr(AdmittedView, "epoch", lambda self: (calls.__setitem__("epoch", calls["epoch"] + 1), epoch(self))[1])
-    monkeypatch.setattr(
-        AdmittedView, "level", lambda self, *a: (calls.__setitem__("level", calls["level"] + 1), level(self, *a))[1]
-    )
+    calls = dict.fromkeys(("epoch", "fill", "set_levels", "overrides", "stale_level"), 0)
+    for name in calls:
+        original = getattr(AdmittedView, name)
+        monkeypatch.setattr(
+            AdmittedView, name,
+            lambda self, *a, _name=name, _original=original: (calls.__setitem__(_name, calls[_name] + 1), _original(self, *a))[1],
+        )
     with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
         pages = len(all_paths(snapshot))
         assert pages > 10
         snapshot.governed()  # builds the view; the statements below are the ones counted
-        calls.update(epoch=0, level=0)
+        for name in calls:
+            calls[name] = 0
         released(snapshot)
-        # One statement over every page asks the epoch once, however many pages it reads; each page asks its level.
-        assert calls["epoch"] == 1 and 0 < calls["level"] <= pages
-        calls.update(epoch=0, level=0)
+        # One statement over every page asks each predicate once, however many pages it reads, and a page
+        # whose row answers asks Python for nothing.
+        assert calls == {"epoch": 1, "fill": 1, "set_levels": 1, "overrides": 1, "stale_level": 0}
         snapshot.governed().execute("SELECT COUNT(*) FROM named_pages").fetchall()
         snapshot.governed().execute("SELECT path FROM full_pages").fetchall()
-        assert calls["epoch"] == 2
+        assert calls == {"epoch": 3, "fill": 3, "set_levels": 3, "overrides": 3, "stale_level": 0}
+
+
+def chain(root, snapshot):
+    """What the per-path chain releases of every stored page for the bound caller: path to level, above none."""
+    levels = egress.path_levels(root, egress.release_basis(root), all_paths(snapshot))
+    return {path: level for path, level in levels.items() if level >= 1}
+
+
+def rewrite_scope(root, name, old, tags):
+    """Name other tags in a scope of `_levelled_policy`, which moves the epoch and the membership of the pages."""
+    path = root / "Knowledge Base" / "_Governance" / "scopes" / f"{name}.yaml"
+    text = path.read_text()
+    assert f'tags: ["{old}"]' in text
+    path.write_text(text.replace(f'tags: ["{old}"]', "tags: [" + ", ".join(f'"{tag}"' for tag in tags) + "]"))
+
+
+@pytest.fixture
+def stale(stored, writer):  # noqa: F811
+    """A settled vault whose policy then changed, so every stored row is of an earlier epoch and no pass has run.
+
+    The edit lifts SECRET (its scope names no page now), lowers ABSTRACT (it joins the hidden scope) and gives
+    EXCERPT a membership that no stored scope set holds.
+    """
+    _levelled_policy(stored)
+    commit(writer, {
+        SECRET: page("title: Secret\ntags: [secret]\n"),
+        ABSTRACT: page("title: Abstract\ntags: [abstract]\n"),
+        EXCERPT: page("title: Excerpt\ntags: [excerpt]\n"),
+        OPEN: page("title: Open\ntype: note\n"),
+        VIDEO: page("title: Video\ntype: source\ntags: [excerpt]\n"),
+    })
+    commit(writer, {FRAME: page("title: Frame\ntype: source\nparent_media: Knowledge Base/Evidence/Video/clip.mp4\n")})
+    settle(stored, writer)
+    rewrite_scope(stored, "hidden", "secret", ["abstract"])
+    rewrite_scope(stored, "abstract", "abstract", ["abstract", "excerpt"])
+    epochs = {epoch for (epoch,) in writer.connection.execute("SELECT DISTINCT epoch FROM page_scope_set")}
+    assert scope_sets.current_basis(stored).epoch not in epochs
+    return stored
+
+
+def test_a_simple_page_of_an_earlier_epoch_answers_as_the_per_path_chain_does_and_a_child_waits_for_the_pass(stale, writer):  # noqa: F811
+    """Defect: a stale stored set that answers, or a page that vanishes until the pass, after a policy edit."""
+    # A queued page answers from no row, so the stale route must not answer for it either (check 5).
+    writer.connection.execute("INSERT INTO scope_set_queue(path) VALUES (?)", (OPEN,))
+    writer.connection.commit()
+
+    def seen(snapshot):
+        sets = {text for (text,) in snapshot.connection.execute("SELECT scope_ids FROM scope_set")}
+        return named(snapshot), chain(stale, snapshot), sets
+
+    answered, per_path, stored_sets = read_as(stale, EXTERNAL, seen)
+
+    # A simple page answers as the chain does, where the edit lifts it and where it lowers it.
+    assert per_path[SECRET] == egress.LEVEL_FULL and ABSTRACT not in per_path
+    assert answered[SECRET] == egress.LEVEL_FULL and ABSTRACT not in answered
+    assert answered[VIDEO] == per_path[VIDEO]
+    # EXCERPT's membership has no stored set: the request decides that set's level.
+    new_membership = frozenset({"01ARZ3NDEKTSV4RRFFQ69G5FC2", "01ARZ3NDEKTSV4RRFFQ69G5FC3"})  # abstract and excerpt
+    assert new_membership not in {frozenset(json.loads(text)) for text in stored_sets}
+    assert 0 < answered[EXCERPT] < egress.LEVEL_FULL and answered[EXCERPT] == per_path[EXCERPT]
+    # A frame has a row of the earlier epoch and no simple facts: it waits for the pass, though the chain releases it.
+    assert per_path[FRAME] >= 1 and FRAME not in answered
+    assert per_path[OPEN] >= 1 and OPEN not in answered
+
+    settle(stale, writer)
+    after, per_path = read_as(stale, EXTERNAL, lambda snapshot: (named(snapshot), chain(stale, snapshot)))
+    assert after == per_path and FRAME in after and OPEN in after
+
+
+def test_a_worker_thread_takes_the_stale_route_without_the_requests_memo(stale, writer):  # noqa: F811
+    """Defect: a stale route that reads the request's memo, which a worker thread of the request does not hold."""
+    page_admission._SCOPE_MEMOS.clear()  # the worker evaluates the subjects itself; no other read left them
+
+    def in_worker():
+        assert read.request_memo(stale) is None
+        with read.snapshot(stale) as snapshot:
+            return named(snapshot)
+
+    with request_scope(EXTERNAL), read.request_snapshot(stale), read.snapshot(stale) as snapshot:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(copy_context().run, in_worker).result()
+        assert read.request_memo(stale) is not None  # the request's own thread holds the memo the worker lacks
+        per_path = chain(stale, snapshot)
+
+    assert worker[SECRET] == egress.LEVEL_FULL
+    assert worker == {path: level for path, level in per_path.items() if path not in {FRAME}}
+
+
+def test_a_tombstone_withholds_its_page_from_every_caller_by_the_chains_path_normalization(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: a tombstone that a stored path escapes through its spelling, which the per-path chain still withholds."""
+    restrict_external(stored, 'tags: ["secret"]')
+    plain = "Knowledge Base/Notes/Plain Name.md"
+    escaped = "Knowledge Base/Notes/Plain%20Name.md"
+    commit(writer, {OPEN: page("title: Open\ntype: note\n"), plain: page("title: Plain\n"), escaped: page("title: Escaped\n")})
+    settle(stored, writer)
+    tombstones = frozenset({plain})
+    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: tombstones)
+
+    for caller in (EXTERNAL, OWNER):  # a tombstone binds the unfiltered owner as well
+        seen = read_as(stored, caller, named)
+        assert OPEN in seen, caller
+        assert plain not in seen and escaped not in seen, caller
+        assert {path for path in read_as(stored, caller, all_paths) if lifecycle.is_tombstoned_in(tombstones, path)} == {plain, escaped}
+
+    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({lifecycle.FAIL_CLOSED_TOMBSTONE}))
+    for caller in (EXTERNAL, OWNER):  # a tombstone state that cannot be read withholds every page
+        assert read_as(stored, caller, named) == {}
 
 
 def test_a_file_mode_request_binds_no_admitted_view(vault):  # noqa: F811

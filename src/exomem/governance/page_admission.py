@@ -197,8 +197,13 @@ def _scope_header(root: Path, policy: Policy, memo: dict) -> tuple:
     key = (__name__, "scope header", policy.fingerprint, managed_root_rel())
     kept = memo.get(key)
     if kept is None:
-        kept = memo[key] = (FACTS_VERSION, *membership.subject_inputs(root, policy))
+        kept = memo[key] = scope_header(root, policy)
     return kept
+
+
+def scope_header(root: Path, policy: Policy) -> tuple:
+    """The header of the process map of scope sets, computed anew: a caller that holds no request memo keeps it itself."""
+    return (FACTS_VERSION, *membership.subject_inputs(root, policy))
 
 
 def _remember(root: Path, header: tuple, touched: list[str], fresh: dict[str, tuple]) -> None:
@@ -255,6 +260,30 @@ def _resolve(
         fresh[text] = (path, found)
     if touched or fresh:
         _remember(root, header, touched, fresh)
+
+
+def subject_scopes(root: Path, policy: Policy, header: tuple, path: str, text: str) -> frozenset[str] | None:
+    """The scope set of one stored subject, from the process map under `header` or evaluated and kept on a miss.
+
+    It reads no request memo, so a worker thread of a request takes it as the request's own thread does.
+    None when the subject text is malformed or its membership is unresolved: the caller treats the page as
+    one that no scope set describes.
+    """
+    held = _SCOPE_MEMOS.get(str(root))
+    if held is not None and held.header == header:
+        entry = held.entries.get(text)
+        if entry is not None and entry[0] == path:  # a row that names another page is no hit
+            return entry[1]
+    try:
+        subject = _subject(text, path)
+    except (TypeError, ValueError):
+        return None
+    try:
+        found = membership.evaluate_subject(root, subject, policy)
+    except membership.MembershipUnresolved:
+        found = None  # Unresolved stays unresolved: an empty set would release the page as unscoped.
+    _remember(root, header, [], {text: (path, found)})
+    return found
 
 
 def scopes_many(root: Path, paths: list[str], policy: Policy) -> dict[str, frozenset[str]]:

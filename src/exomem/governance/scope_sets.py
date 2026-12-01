@@ -332,16 +332,18 @@ def derive_files(root: Path, conn: sqlite3.Connection) -> None:
         refresh_row(conn, root, path, raw, parsed_page(root, path, raw), basis)
 
 
-def proof_conditions(row: str, page: str, epoch: str) -> str:
+def proof_conditions(row: str, page: str, epoch: str | None) -> str:
     """The currency proof (D3), checks 1, 2, 3 and 5, as SQL conditions of the row `row` against the page `page`.
 
-    `epoch` is the SQL expression that names the request's epoch. This is the one definition of the proof:
-    `current_rows` joins on it and a governed view's inner view joins on it, so the two cannot drift. Check
-    4 needs the sensitivity change's published generations, which a caller of `current_rows` names.
+    `epoch` is the SQL expression that names the request's epoch. `None` leaves check 2 out: the stale route
+    (D4) reads the rows that fail only that check. This is the one definition of the proof: `current_rows`
+    joins on it and a governed view joins on it, so the two cannot drift. Check 4 needs the sensitivity
+    change's published generations, which a caller of `current_rows` names.
     """
+    current = "" if epoch is None else f"AND {row}.epoch = {epoch} "
     return (
         f"{row}.path = {page}.path AND {row}.sha256 = {page}.sha256 AND {row}.state = '{RESOLVED}' "
-        f"AND {row}.epoch = {epoch} "
+        f"{current}"
         f"AND ({row}.inherit_path IS NULL OR EXISTS ("
         f"SELECT 1 FROM store_pages parent "
         f"WHERE parent.path = {row}.inherit_path AND parent.sha256 = {row}.inherit_sha256)) "

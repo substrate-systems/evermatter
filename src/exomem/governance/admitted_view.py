@@ -1,34 +1,53 @@
-"""The admitted view: what one request may release, decided once and answered row by row to the governed page views.
+"""The admitted view: what one request may release, decided once and handed to the governed page views as data.
 
 OpenSpec join-page-visibility-in-the-store, D5. A request owns one view. It is built on the first governed
 statement, from the snapshot that statement reads, and it holds no caller verdict beyond the request: the
 request's end closes it, and the next request decides again.
 
-A page's level for the caller comes from, in order:
+The view hands SQL three things, and SQL decides every common row from them with index probes:
 
-1. a tombstone, which withholds it for every caller, the unfiltered owner included;
-2. no filter, which releases it in full;
-3. a withheld caller (blocked policy, unresolved principal, unreadable connector boundary), which gets none;
-4. a named exception, which the per-path chain decides before the first governed statement (D4): a page with
-   no simple facts, a failed intent, or a page that an active session grant of the caller names;
-5. the page's stored scope set, decided once for each distinct set (`egress.scope_set_level`).
+- `fill`, the level of every page when the caller needs no per-page decision: full for an unfiltered caller,
+  none for a withheld one or while the tombstone state cannot be read; None otherwise;
+- `sets`, the level of each stored scope set, decided once for each distinct set (`egress.scope_set_level`);
+- `over`, the level of each page that the caller's standing decides outright, and that replaces whatever its row
+  says: a tombstone (none, for every caller, the unfiltered owner included) and a named exception, which the
+  per-path chain decides before the first governed statement (D4): a page with no simple facts, a failed
+  intent, or a page that an active session grant of the caller names.
 
-A page whose row does not answer (the currency proof, D3) and that is no named exception is absent: its
-`scope_set_id` reaches `level` as None and its level is 0.
+A page with a current row takes its set's level. A simple page whose row fails only the epoch check takes the
+stale route (D4): Python evaluates its stored subject under the current policy, once for each distinct
+subject, and `stale_level` decides the resulting scope set once for each distinct set. Any other page has no
+answering row and no named exception: it is absent, at level 0.
 """
 
 from __future__ import annotations
 
 import json
 import threading
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import access
-from . import egress, lifecycle, scope_sets
+from . import egress, lifecycle, page_admission, scope_sets
 
 if TYPE_CHECKING:
     import sqlite3
+
+# `lifecycle.is_tombstoned_in` compares a path after it decodes percent escapes, turns backslashes into slashes and
+# strips whitespace and slashes from its ends. A stored path that none of that changes is a tombstone's exact key,
+# which SQL joins. This statement finds every other path, a superset of the ones that the normalization changes
+# (a store path holds no backslash and no empty part, so the middle terms only keep the statement safe on its own).
+_UNNORMALIZED = (
+    "SELECT path FROM store_pages WHERE instr(path, '%') > 0 OR instr(path, char(92)) > 0 "
+    "OR path GLOB '/*' OR path GLOB '*/' OR path <> trim(path, ?1)"
+)
+
+
+@cache
+def _whitespace() -> str:
+    """The characters that `str.strip` removes from a path's ends, from the language's own definition of whitespace."""
+    return "".join(char for char in map(chr, range(0x10000)) if char.isspace())
 
 
 class AdmittedViewUnbuilt(RuntimeError):
@@ -42,14 +61,13 @@ class AdmittedView:
         self._root = Path(root)
         self._lock = threading.RLock()
         self._built = False
-        self._filtering = False
-        self._closed_to_all = False
         self._epoch = ""
-        self._tombstones: frozenset[str] = frozenset()
+        self._fill: int | None = None
+        self._sets = "{}"
+        self._over = "{}"
         self._basis: egress.ReleaseBasis | None = None
-        self._exceptions: dict[str, int] = {}
-        self._sets: dict[str, str] = {}
-        self._levels: dict[str, int] = {}
+        self._header: tuple | None = None
+        self._stale_levels: dict[frozenset[str], int] = {}
         self._indexable = None
         self._excluded: dict[str, bool] = {}
 
@@ -60,11 +78,12 @@ class AdmittedView:
         What a builder builds is caller-independent, so the path that serves it must still filter.
         """
         view = cls(root)
+        view._fill = egress.LEVEL_FULL
         view._built = True
         return view
 
     def ensure_built(self, conn: sqlite3.Connection) -> None:
-        """Decide the caller's standing and its named exceptions from `conn`'s snapshot, once for the request.
+        """Decide the caller's standing and its overrides from `conn`'s snapshot, once for the request.
 
         Built outside any statement: the per-path chain it runs for the exceptions opens its own reads, and
         a failure leaves the view unbuilt, so a governed statement fails and never answers from half a view.
@@ -74,39 +93,57 @@ class AdmittedView:
                 return
             basis = egress.release_basis(self._root)
             current = scope_sets.current_basis(self._root)
-            self._closed_to_all = basis.filtering and (basis.withheld or current is None)
-            exceptions: dict[str, int] = {}
-            if basis.filtering and not self._closed_to_all:
-                wanted = scope_sets.named_exception_paths(conn)
-                granted = egress.session_grant_paths(self._root, basis)
-                if granted is None:
-                    # Grants that cannot be read leave any page possibly named, so the per-path chain decides all.
-                    wanted = frozenset(path for (path,) in conn.execute("SELECT path FROM store_pages"))
-                else:
-                    wanted = wanted | granted
-                exceptions = egress.path_levels(self._root, basis, wanted)
-            self._basis = basis
-            self._filtering = basis.filtering
-            self._tombstones = basis.tombstones
-            self._epoch = "" if current is None else current.epoch
-            self._exceptions = exceptions
-            if basis.filtering and not self._closed_to_all:
+            tombstones = basis.tombstones
+            if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones or (
+                basis.filtering and (basis.withheld or current is None)
+            ):
+                fill: int | None = egress.DISCLOSURE_MIN
+            else:
+                fill = None if basis.filtering else egress.LEVEL_FULL
+            levels: dict[str, int] = {}
+            over: dict[str, int] = {}
+            if fill is None:
+                over = self._exceptions(conn, basis)
                 # Each set's text is its identity's preimage (`scope_sets._set_id`); sets are deduplicated across pages.
-                self._sets = dict(conn.execute("SELECT scope_set_id, scope_ids FROM scope_set"))
+                levels = {
+                    set_id: egress.scope_set_level(basis, frozenset(json.loads(text)))
+                    for set_id, text in conn.execute("SELECT scope_set_id, scope_ids FROM scope_set")
+                }
+            if tombstones and fill != egress.DISCLOSURE_MIN:
+                over.update(dict.fromkeys(tombstones, egress.DISCLOSURE_MIN))
+                for (path,) in conn.execute(_UNNORMALIZED, (_whitespace(),)):
+                    if lifecycle.is_tombstoned_in(tombstones, path):
+                        over[path] = egress.DISCLOSURE_MIN
+            self._basis = basis
+            self._epoch = "" if current is None else current.epoch
+            self._fill = fill
+            self._sets = json.dumps(levels)
+            self._over = json.dumps(over)
             # The access file read once for the request; a fail-closed file excludes every path (`access`).
             self._indexable = access.indexable_filter(self._root)[1]
             self._built = True
+
+    def _exceptions(self, conn: sqlite3.Connection, basis: egress.ReleaseBasis) -> dict[str, int]:
+        """The named exceptions of a filtering caller, each with the level that the per-path chain gives it (D4)."""
+        wanted = scope_sets.named_exception_paths(conn)
+        granted = egress.session_grant_paths(self._root, basis)
+        if granted is None:
+            # Grants that cannot be read leave any page possibly named, so the per-path chain decides all.
+            wanted = frozenset(path for (path,) in conn.execute("SELECT path FROM store_pages"))
+        else:
+            wanted = wanted | granted
+        return egress.path_levels(self._root, basis, wanted)
 
     def close(self) -> None:
         """End the request's view: it answers nothing afterwards, and holds nothing."""
         with self._lock:
             self._built = False
             self._basis = None
-            self._exceptions = {}
-            self._sets = {}
-            self._levels = {}
+            self._header = None
+            self._fill = None
+            self._sets = self._over = "{}"
+            self._stale_levels = {}
             self._excluded = {}
-            self._tombstones = frozenset()
             self._indexable = None
 
     def require_built(self) -> None:
@@ -118,33 +155,40 @@ class AdmittedView:
         self.require_built()
         return self._epoch
 
-    def level(self, path: str, scope_set_id: str | None) -> int:
-        """The release level of the page at `path`, whose answering row names `scope_set_id` (None: no row answers)."""
+    def fill(self) -> int | None:
+        """The level of every page that no override names, or None when each page's row decides it."""
         self.require_built()
-        if self._tombstones and lifecycle.is_tombstoned_in(self._tombstones, path):
+        return self._fill
+
+    def set_levels(self) -> str:
+        """The JSON object of each stored scope set's level, which the views join."""
+        self.require_built()
+        return self._sets
+
+    def overrides(self) -> str:
+        """The JSON object of each overridden page's level, which the views join."""
+        self.require_built()
+        return self._over
+
+    def stale_level(self, path: str, subject: str) -> int:
+        """The release level of a simple page whose row is stale, from the stored `subject` under the current policy (D4).
+
+        The policy and the header come from this view and never from a request memo, so a worker thread of the
+        request takes the route as the request's own thread does. A subject that does not decode, or whose
+        membership is unresolved, gives level 0: the page stays absent until the pass reaches it.
+        """
+        self.require_built()
+        basis = self._basis
+        if basis is None:
+            raise AdmittedViewUnbuilt("the admitted view is not built for this request")
+        if self._header is None:
+            self._header = page_admission.scope_header(self._root, basis.policy)
+        scopes = page_admission.subject_scopes(self._root, basis.policy, self._header, path, subject)
+        if scopes is None:
             return egress.DISCLOSURE_MIN
-        if not self._filtering:
-            return egress.LEVEL_FULL
-        if self._closed_to_all:
-            return egress.DISCLOSURE_MIN
-        named = self._exceptions.get(path)
-        if named is not None:
-            return named
-        if scope_set_id is None:
-            return egress.DISCLOSURE_MIN
-        level = self._levels.get(scope_set_id)
+        level = self._stale_levels.get(scopes)
         if level is None:
-            with self._lock:
-                self.require_built()
-                level = self._levels.get(scope_set_id)
-                if level is None:
-                    # One decision serves every page of the set; a set that holds no text cannot be decided.
-                    text = self._sets.get(scope_set_id)
-                    level = (
-                        egress.DISCLOSURE_MIN if text is None
-                        else egress.scope_set_level(self._basis, frozenset(json.loads(text)))
-                    )
-                    self._levels[scope_set_id] = level
+            level = self._stale_levels[scopes] = egress.scope_set_level(basis, scopes)
         return level
 
     def recall_excluded(self, path: str) -> bool:
