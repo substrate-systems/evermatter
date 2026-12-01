@@ -114,16 +114,22 @@ def table_differences(store_root, file_root, scratch):
 
     A projection writes its file after the commit that stored the page, so a page's modification
     time is never the file twin's. The derived copy takes the stored time first, as the rehearsal
-    driver does, and only that column is set aside.
+    driver does. The scope-set epoch digests the vault root, and the file twin lives at another
+    root, so the derived copy takes the store's epoch too. Only those two columns are set aside.
     """
     expected = scratch / "expected.sqlite"
     verify.derive_expected(file_root, expected)
     with closing(sqlite3.connect(connection.store_path(store_root))) as store:
         stored_times = dict(store.execute("SELECT path, mtime_ns FROM pages"))
+        stored_epochs = dict(store.execute("SELECT path, epoch FROM page_scope_set"))
         with closing(sqlite3.connect(expected)) as derived:
             derived.executemany(
                 "UPDATE pages SET mtime_ns = ? WHERE path = ?",
                 [(mtime, rel) for rel, mtime in stored_times.items()],
+            )
+            derived.executemany(
+                "UPDATE page_scope_set SET epoch = ? WHERE path = ?",
+                [(epoch, rel) for rel, epoch in stored_epochs.items()],
             )
             derived.commit()
         comparison = verify.compare_tables(store, expected)

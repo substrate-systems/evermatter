@@ -239,7 +239,12 @@ class LocalRuntimeActivation:
     def _activate(self) -> None:
         if self._shutdown.is_set():
             return
+        from . import readiness
         from .cloud_cell import cloud_mode_enabled
+
+        # From here until `_warm_embedding_matrix` ends, readiness reports the matrix warm as running:
+        # a reader that finds no state knows the worker predates the field, not that it is idle.
+        readiness.set_matrix_warm("running")
 
         if cloud_mode_enabled():
             from .catalogue_prewarm import adopt_at_boot
@@ -1046,20 +1051,27 @@ def _warm_request_path(vault_root: Path) -> None:
         return
     started = time.perf_counter()
     try:
-        from . import commands, working_set
+        from . import commands, state_paths, working_set
+        from .vault_store import read as store_read
 
-        commands._op_activate_context_body(  # noqa: SLF001 - deliberately log-free
-            vault_root,
-            _REQUEST_PATH_WARM_TURN,
-            working_set.DEFAULT_BUDGET_CHARS,
-            purpose=None,
-            continuity=None,
-            anchor=None,
-            include_timings=False,
-            client=None,
-            session=None,
-            workspace=None,
-        )
+        # The two scopes that the activation door holds around this body. Without them, each
+        # page that a rebuilt index reads resolves the state directory and opens its own reader.
+        with (
+            state_paths.resolution_scope(),
+            store_read.request_snapshot(Path(vault_root), holder="warmup"),
+        ):
+            commands._op_activate_context_body(  # noqa: SLF001 - deliberately log-free
+                vault_root,
+                _REQUEST_PATH_WARM_TURN,
+                working_set.DEFAULT_BUDGET_CHARS,
+                purpose=None,
+                continuity=None,
+                anchor=None,
+                include_timings=False,
+                client=None,
+                session=None,
+                workspace=None,
+            )
     except Exception:  # noqa: BLE001 - a warm is never load-bearing
         log.info("request-path warm skipped", exc_info=True)
         return
@@ -1067,10 +1079,15 @@ def _warm_request_path(vault_root: Path) -> None:
 
 
 def _warm_embedding_matrix(vault_root: Path) -> None:
-    """Warm a retained corpus matrix without scanning the disk-only profile."""
-    from . import warmup
+    """Warm a retained corpus matrix without scanning the disk-only profile.
+
+    Readiness publishes the outcome as `running`, `finished`, `skipped` or `failed`, so an unattended
+    install can wait for it instead of reading a log line.
+    """
+    from . import readiness, warmup
 
     if not warmup.warmup_enabled() or os.environ.get("EXOMEM_DISABLE_EMBEDDINGS"):
+        readiness.set_matrix_warm("skipped")
         return
     started = time.perf_counter()
     try:
@@ -1082,22 +1099,32 @@ def _warm_embedding_matrix(vault_root: Path) -> None:
             from . import embeddings, passage_evidence, semantic_contract
 
             publication = semantic_contract.borrow_published_corpus(vault_root)
-            if publication is not None and passage_evidence.declared_sources(vault_root, publication):
-                index = embeddings.get_embedding_index(vault_root)
-                for loading in (index.prepare_passage_terms(), index.prepare_passage_matrix()):
-                    if loading is not None:
-                        loading.join()
-            return
-        from . import embeddings
+            if publication is None or not passage_evidence.declared_sources(vault_root, publication):
+                readiness.set_matrix_warm("skipped")
+                return
+            index = embeddings.get_embedding_index(vault_root)
+            for loading in (index.prepare_passage_terms(), index.prepare_passage_matrix()):
+                if loading is not None:
+                    loading.join()
+        else:
+            from . import embeddings
 
-        # The load a cold recall starts: it reads off the index lock, so a
-        # recall meanwhile reports the dense lane warming and never waits.
-        embeddings.get_embedding_index(vault_root).start_corpus_matrix_load().join()
+            # The load a cold recall starts: it reads off the index lock, so a
+            # recall meanwhile reports the dense lane warming and never waits.
+            index = embeddings.get_embedding_index(vault_root)
+            index.start_corpus_matrix_load().join()
+        # The load logs its own failure and records it on the index; joining it proves it ended, not that it worked.
+        failed = index.matrix_load_failed()
     except Exception:  # noqa: BLE001 - a warm is never load-bearing
-        log.info("embedding matrix warm skipped", exc_info=True)
+        log.info("embedding matrix warm failed", exc_info=True)
+        readiness.set_matrix_warm("failed")
         return
-    # The load logs its own outcome; a failed one is not "done".
+    if failed:
+        log.warning("embedding matrix warm failed")
+        readiness.set_matrix_warm("failed")
+        return
     log.info("embedding matrix warm finished in %.0f ms", (time.perf_counter() - started) * 1000.0)
+    readiness.set_matrix_warm("finished")
 
 
 def redrain_backoffs(

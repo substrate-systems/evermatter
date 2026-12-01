@@ -129,7 +129,7 @@
     }
   },
   "add_record": {
-    "description": "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep the user's words, your proposals and outside claims in separate fields.",
+    "description": "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -527,7 +527,7 @@
         },
         "span": {
           "type": "string",
-          "description": "The claim's exact text, when its id is unknown."
+          "description": "The claim's stored text, when its id is unknown."
         },
         "verdict": {
           "type": "string",
@@ -985,7 +985,7 @@
         },
         "why": {
           "type": "string",
-          "description": "Why the person wants it, in their words; kept with a notice change."
+          "description": "Why the person wants it; kept with a notice change."
         },
         "detail": {
           "enum": [
@@ -1069,7 +1069,7 @@
     }
   },
   "query_records": {
-    "description": "Find an exact title across Records, query one collection, or list collections with no arguments. Check here before saying what the person owns or bought.",
+    "description": "Find a stored title across Records, query one collection, or list collections with no arguments. Check here before saying what the person owns or bought.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -1077,7 +1077,7 @@
         },
         "title": {
           "type": "string",
-          "description": "Exact work title. Use with collection, limit or more only."
+          "description": "The full title as stored. Use with collection, limit or more only."
         },
         "filters": {
           "items": {
@@ -1203,13 +1203,13 @@
     }
   },
   "recall_context": {
-    "description": "Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.",
+    "description": "Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "turn": {
           "default": "",
-          "description": "The user's message, word for word; never a summary.",
+          "description": "The current request to find context for, not the conversation.",
           "type": "string"
         },
         "max_chars": {
@@ -1249,7 +1249,7 @@
           "additionalProperties": false,
           "properties": {
             "focus": {
-              "description": "Your own short note of the subject, kept apart from the user's words.",
+              "description": "Your own short note of the subject, kept apart from turn.",
               "maxLength": 240,
               "type": "string"
             },
@@ -1384,7 +1384,7 @@
           },
           "maxItems": 3,
           "type": "array",
-          "description": "Up to three verbatim user statements."
+          "description": "Up to three facts the person stated."
         },
         "about": {
           "items": {
@@ -1437,7 +1437,7 @@
         },
         "text": {
           "type": "string",
-          "description": "The exact text to keep."
+          "description": "The text to keep, unchanged."
         },
         "files": {
           "items": {
@@ -1510,7 +1510,7 @@
     }
   },
   "save_source": {
-    "description": "Keep original material exactly as it came. Attach files in files; never retype them.",
+    "description": "Keep original material unchanged. Attach files in files; never retype them.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -1799,7 +1799,7 @@
         "size_bytes": {
           "minimum": 0,
           "type": "integer",
-          "description": "Exact Source bytes."
+          "description": "Source size in bytes."
         },
         "import_identity": {
           "type": "string",
