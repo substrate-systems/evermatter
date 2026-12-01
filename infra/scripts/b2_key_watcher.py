@@ -1175,8 +1175,13 @@ def run(
     return 1 if active_total or not heartbeat_sent else 0
 
 
+def default_opener() -> Opener:
+    """The production transport, which refuses redirects so a credential never follows one."""
+    return urllib.request.build_opener(_RefuseRedirects)
+
+
 def main() -> int:
-    opener = urllib.request.build_opener(_RefuseRedirects)
+    opener = default_opener()
     try:
         return run(os.environ, opener, datetime.now(UTC), sys.stdout, sys.stderr)
     except Exception as exc:  # noqa: BLE001 - a traceback could print a key or bucket ID into a public log

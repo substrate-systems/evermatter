@@ -109,6 +109,9 @@ class Settings:
     upgrade_dir: Path
     repository: str
     timeout: str
+    # Task 1.5 of make-cloud-cells-operator-resistant: the render of `cellctl.keyRetentionSources`,
+    # which Helm must read after the private values to replace the list.
+    retention_values: Path | None = None
 
     @classmethod
     def from_env(cls, env: dict[str, str], timeout: str) -> Settings:
@@ -120,6 +123,7 @@ class Settings:
             upgrade_dir=Path(env["EXOMEM_UPGRADE_DIR"]),
             repository=env.get("EXOMEM_REPOSITORY", DEFAULT_REPOSITORY),
             timeout=timeout,
+            retention_values=Path(env["EXOMEM_KEY_RETENTION_VALUES"]) if env.get("EXOMEM_KEY_RETENTION_VALUES") else None,
         )
 
 
@@ -157,8 +161,9 @@ def helm_chart(checkout: Path) -> Path:
 
 
 def helm_args(settings: Settings, checkout: Path) -> list[str]:
+    retention = ["--values", str(settings.retention_values)] if settings.retention_values else []
     return [RELEASE, str(helm_chart(checkout)), "--namespace", PLATFORM_NAMESPACE,
-            "--values", str(settings.values)]
+            "--values", str(settings.values), *retention]
 
 
 def render(runner: Runner, step: str, settings: Settings, checkout: Path,

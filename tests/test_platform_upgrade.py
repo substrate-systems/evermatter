@@ -231,6 +231,22 @@ def run_upgrade(tmp_path: Path, runner_args=(), tag: str = TAG,
     return result, runner, runner.calls
 
 
+def test_the_rendered_retention_sources_reach_helm_after_the_private_values(tmp_path: Path) -> None:
+    """Defect: the command passes only the private values, so the chart keeps its empty source list and every
+    deleted cell's key-expiry date stays unknown without any step failing."""
+    retention = tmp_path / "key-retention-sources.json"
+    env = {**env_for(tmp_path), "EXOMEM_KEY_RETENTION_VALUES": str(retention)}
+    runner = Recorded(tmp_path)
+
+    assert pu.platform_upgrade([TAG], env, runner) == 0
+    upgrades = [call for call in runner.calls if call[:2] == ["helm", "upgrade"]]
+
+    assert upgrades
+    for call in upgrades:
+        values = [call[index + 1] for index, argument in enumerate(call) if argument == "--values"]
+        assert values == [str(tmp_path / "values.yaml"), str(retention)]
+
+
 def test_a_review_failure_stops_before_any_change(tmp_path: Path) -> None:
     for index, failure in enumerate(("infra/scripts/helm_dependencies.py", "--dry-run=server", "schema_check")):
         result, runner, _ = run_upgrade(tmp_path / f"case{index}", failures=[failure])
