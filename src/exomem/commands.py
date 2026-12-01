@@ -7444,7 +7444,7 @@ def op_activate_context(
     response_detail: Literal["compact", "full"] = "compact",
     pending_write_refs: list[str] | None = None,
 ) -> dict:
-    """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.
+    """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. records holds the newest rows it reached; for a header without rows, run its call.
 
     Args:
         turn: The current request to find context for, not the conversation.
@@ -7605,23 +7605,37 @@ def op_activate_context(
                         # A named page's ledger rides its lead, so a starved task context cannot drop it, and it is
                         # charged into its reserve before any carrier without one, so a full packet cannot either.
                         # The sums are decided under the purpose the request declared, as its citations are.
-                        with principal_module.declared_purpose_scope(purpose):
-                            listed = subject_records.for_packet(vault_root, packet, turn, _packet_leads(packet))
-                        # After the guard and outside the packet cache, like `continuity`:
-                        # at a caller's session start, at most one upkeep item, and only in
-                        # the process whose background worker proposed it. Never raises.
-                        from . import sensed_model
-                        from . import upkeep as upkeep_module
+                        from . import records_digest
 
-                        # An empty turn is the hook's session-context fetch, which it may abandon at its deadline, so it
-                        # must not consume this once-only delivery: the agent's first recall with a turn receives it.
-                        carry_notices = bool(str(turn or "").strip()) and _abstention_reason(packet) != activation_result_module.WITHHELD
-                        deliveries = egress_module.profile_fit_deliveries(vault_root)
-                        if carry_notices:
-                            upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
-                        # Also outside the cache: each resolved anchor page's sensed status.
-                        sensed_model.for_packet(vault_root, packet)
-                        # The citations are decided under the purpose the request declared, as its leads were.
+                        # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
+                        with records_digest.open_reads(vault_root) as store_reads:
+                            with principal_module.declared_purpose_scope(purpose):
+                                listed = subject_records.for_packet(
+                                    vault_root, packet, turn, _packet_leads(packet), store_reads,
+                                )
+                            # After the guard and outside the packet cache, like `continuity`:
+                            # at a caller's session start, at most one upkeep item, and only in
+                            # the process whose background worker proposed it. Never raises.
+                            from . import sensed_model
+                            from . import upkeep as upkeep_module
+
+                            # An empty turn is the hook's session-context fetch, which it may abandon at its deadline, so it
+                            # must not consume this once-only delivery: the agent's first recall with a turn receives it.
+                            carry_notices = bool(str(turn or "").strip()) and _abstention_reason(packet) != activation_result_module.WITHHELD
+                            deliveries = egress_module.profile_fit_deliveries(vault_root)
+                            if carry_notices:
+                                upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
+                            # Also outside the cache: each resolved anchor page's sensed status.
+                            sensed_model.for_packet(vault_root, packet)
+                            # After the ledger entry, which serves a collection's sums, and the notices: the rows
+                            # then take what room is left, before the leads' citations.
+                            with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                                records_digest.SPAN
+                            ):
+                                records_digest.for_packet(vault_root, packet, store_reads)
+                        # Outside the shared snapshot, which holds one of the two reader slots: the citation read opens
+                        # its own, and the agent's own query keeps the other. Decided under the purpose the request
+                        # declared, as its leads were.
                         with principal_module.declared_purpose_scope(purpose):
                             _cite_packet_leads(vault_root, packet, listed)
                         from . import due_state as due_state_module
