@@ -1095,15 +1095,18 @@ def restart_ping_pods(link: Link) -> None:
 @contextmanager
 def capture(link: Link, node: Node, interface: str, name: str, expression: str) -> Iterator[Path]:
     """Captures the packets `expression` matches on the node's `interface`
-    while the block runs, with tcpdump in the node's network namespace."""
+    while the block runs, with tcpdump in the node's network namespace.
+    tcpdump's closing counts land beside the capture (tcpdump_counts)."""
 
     directory = link.stack.workdir / "captures"
     directory.mkdir(exist_ok=True)
     container = f"exo-link-capture-{link.stack.run_id}-{name}"
     run(["docker", "run", "--detach", "--name", container, *link.labels, "--network", f"container:{node.container}",
          "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "--mount", f"type=bind,source={directory},target=/captures",
-         link.tools_image, "tcpdump", "-i", interface, "-nn", "-U", "-Z", "root", "-w", f"/captures/{name}.pcap",
-         expression])
+         # Immediate mode: by default libpcap hands packets over a block at a time, after up to a second, and
+         # tcpdump drops the unfinished block when it stops, which can be every packet of a short exchange.
+         link.tools_image, "tcpdump", "-i", interface, "-nn", "--immediate-mode", "-U", "-Z", "root",
+         "-w", f"/captures/{name}.pcap", expression])
     try:
         def listening() -> bool:
             logs = run(["docker", "logs", container], check=False)
@@ -1119,7 +1122,18 @@ def capture(link: Link, node: Node, interface: str, name: str, expression: str) 
         yield directory / f"{name}.pcap"
     finally:
         run(["docker", "stop", "--time", "10", container], check=False, timeout=60)
+        logs = run(["docker", "logs", container], check=False)
+        (directory / f"{name}.tcpdump.txt").write_text(logs.stdout + logs.stderr, encoding="utf-8")
         run(["docker", "rm", "--force", container], check=False, timeout=60)
+
+
+def tcpdump_counts(pcap: Path) -> list[str]:
+    """tcpdump's own counts when the capture stopped: packets captured,
+    received by the filter and dropped by the kernel."""
+
+    log = pcap.with_suffix(".tcpdump.txt")
+    lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return [line.strip() for line in lines if "packets" in line]
 
 
 def captured(link: Link, pcap: Path, filters: dict[str, str]) -> dict[str, list[str]]:
@@ -1192,7 +1206,8 @@ def cross_node_http(link: Link, record: StepRecord, backend: str) -> list[str]:
     seconds = [float(answer[1]) for answer in answers if answer[0] == "200"]
     record.evidence.update({
         "capture": {"interface": f"{AGENT_NAME} eth0", "filter": between_nodes, "packets_by_port": packets,
-                    "http_marker_in_clear": marker_seen, "other_packets_first": matched["other"][:5]},
+                    "http_marker_in_clear": marker_seen, "other_packets_first": matched["other"][:5],
+                    "tcpdump": tcpdump_counts(pcap)},
         "http_body_is_the_marker": body.stdout == marker,
         "timed_requests_answered_200": f"{len(seconds)} of {TIMED_REQUESTS}",
     })
@@ -1345,7 +1360,7 @@ async def check_wireguard_underlay(link: Link, record: StepRecord) -> None:
             "wireguard_listen_port_by_node": ports,
             "df_ping_passed_by_packet_bytes": {str(pod_mtu): at_pod_mtu, str(pod_mtu + 1): one_byte_larger},
             "capture": {"interface": f"{AGENT_NAME} {interface}", "packets": packets,
-                        "fragments_first": inside["fragments"][:5]},
+                        "fragments_first": inside["fragments"][:5], "tcpdump": tcpdump_counts(pcap)},
         })
     finally:
         underlay_down(link)
