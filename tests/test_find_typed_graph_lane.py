@@ -284,6 +284,8 @@ def test_an_entity_named_only_in_prose_gives_find_and_referents_no_graph_evidenc
     assert [row["path"] for row in mentions] == [SEED]
 
     assert entity not in _paths(vault)
+    # A page that only names the Entity does not relate to it, so a relation filter on it admits nothing.
+    assert find_module.find(vault, query="photosynthesis", relation_of=entity, limit=15) == []
     assert referent_runtime._edge_facts(
         vault, anchors=[SEED], entity_paths=frozenset({entity}), graph=True, anchor_cap=10,
     ) == ()

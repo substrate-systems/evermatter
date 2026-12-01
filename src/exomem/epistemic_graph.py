@@ -11333,7 +11333,7 @@ class EpistemicGraphIndex:
             if not plan.exact_keys and anchor_rel is None:
                 return RelationFilterResult(status="available")
             candidates = (
-                _relation_candidates(conn, view, plan, registry, slim=True)
+                _relation_candidates(conn, view, plan, registry, slim=True, written=True)
                 if plan.exact_keys
                 else _anchor_candidates(conn, anchor_rel)
             )
@@ -13272,12 +13272,14 @@ def _relation_candidates(
     *,
     pages: Collection[str] | None = None,
     slim: bool = False,
+    written: bool = False,
 ) -> list[_RelationCandidate]:
     """Stored edges that could match `plan` under some authoring page's own meaning.
 
     Core rows match by indexed relation columns; candidate rows by indexed raw
     label. `_matched_rows` interprets each one before it is ranked. `pages`, when
-    given, keeps only the edges with an end on one of those pages.
+    given, keeps only the edges with an end on one of those pages. `written` keeps
+    only the edges a page wrote, never one derived from an Entity's name.
     """
     columns = _RELATION_MATCH_COLUMNS if slim else EDGE_COLUMNS
     select = (
@@ -13285,14 +13287,14 @@ def _relation_candidates(
         "JOIN graph_nodes s ON s.node_key = e.src_key "
         "JOIN graph_nodes d ON d.node_key = e.dst_key "
     )
-    near = ""
-    near_params: list[str] = []
+    narrow = f" AND NOT {derived_edge_sql('e')}" if written else ""
+    narrow_params: list[str] = []
     if pages is not None:
         if not pages:
             return []
         page_marks = ",".join("?" for _ in pages)
-        near = f" AND (s.path IN ({page_marks}) OR d.path IN ({page_marks}))"
-        near_params = [*sorted(pages), *sorted(pages)]
+        narrow += f" AND (s.path IN ({page_marks}) OR d.path IN ({page_marks}))"
+        narrow_params = [*sorted(pages), *sorted(pages)]
     branches: list[str] = []
     params: list[str] = []
     for match_keys, column in (
@@ -13302,9 +13304,9 @@ def _relation_candidates(
     ):
         if match_keys:
             branches.append(
-                f"{select}WHERE e.{column} IN ({','.join('?' for _ in match_keys)}){near}"
+                f"{select}WHERE e.{column} IN ({','.join('?' for _ in match_keys)}){narrow}"
             )
-            params.extend((*sorted(match_keys), *near_params))
+            params.extend((*sorted(match_keys), *narrow_params))
     admitted = view.interpretations.admitted_instances()
     labels = sorted(_relation_labels(
         plan, registry,
@@ -13313,9 +13315,9 @@ def _relation_candidates(
     if labels:
         marks = ",".join("?" for _ in labels)
         branches.append(
-            f"{select}WHERE e.registry_status = ? AND e.raw_relation IN ({marks}){near}"
+            f"{select}WHERE e.registry_status = ? AND e.raw_relation IN ({marks}){narrow}"
         )
-        params.extend((CANDIDATE_STATUS, *labels, *near_params))
+        params.extend((CANDIDATE_STATUS, *labels, *narrow_params))
     raw_rows = conn.execute(" UNION ".join(branches), params).fetchall() if branches else []
     return _stored_candidates(raw_rows, conn=conn if slim else None)
 
@@ -13323,7 +13325,11 @@ def _relation_candidates(
 def _anchor_candidates(
     conn: sqlite3.Connection, anchor_rel: str | None
 ) -> list[_RelationCandidate]:
-    """Every typed edge touching the anchor, never an unfiltered edge scan."""
+    """Every typed edge touching the anchor that a page wrote, never an unfiltered edge scan.
+
+    A derived mention is not a relation (find reads only written edges), and a hub Entity's
+    mention fan-in grows with the vault, so the read leaves those rows out.
+    """
     anchor_node_keys = [
         row[0]
         for row in conn.execute("SELECT node_key FROM graph_nodes WHERE path = ?", (anchor_rel,))
@@ -13336,6 +13342,7 @@ def _anchor_candidates(
         "JOIN graph_nodes s ON s.node_key = e.src_key "
         "JOIN graph_nodes d ON d.node_key = e.dst_key "
         "WHERE (e.relation_type IS NOT NULL OR e.registry_status = ?) "
+        f"AND NOT {derived_edge_sql('e')} "
     )
     raw_rows = conn.execute(
         f"{select}AND e.src_key IN ({marks}) UNION {select}AND e.dst_key IN ({marks})",
