@@ -12104,8 +12104,8 @@ class EpistemicGraphIndex:
             for candidate in ordered:
                 target = str(candidate["to"])
                 relation_type = str(candidate["relation_type"])
-                # A generic or plain-link candidate is settled once a specific authored relation joins the
-                # two pages.
+                # A generic or plain-link candidate is settled once a specific authored relation
+                # joins the two pages.
                 if bool(candidate.get("_authored")) or (
                     selected_registries[source].is_bare(relation_type)
                     and frozenset((source, target)) in specific_pairs
@@ -12169,8 +12169,8 @@ class EpistemicGraphIndex:
                     "source_path": source,
                 }
                 if len(visible) >= item_cap:
-                    # The page shows `item_cap` items; this one is dropped below and only marks the page
-                    # truncated, so it takes no menu.
+                    # The page shows `item_cap` items; this one is dropped below and only marks
+                    # the page truncated, so it takes no menu.
                     visible.append(item)
                     continue
                 # A generic candidate names no relation: it carries the ranked options, and accept

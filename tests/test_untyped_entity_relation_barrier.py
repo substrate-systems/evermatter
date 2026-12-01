@@ -60,6 +60,20 @@ def _edit(call, path: str, old: str, new: str) -> dict:
     )
 
 
+def test_a_connection_between_two_people_is_refused_when_obsidian_opens_the_knowledge_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches judging entity pages on rendered targets, which this layout makes KB-relative."""
+    vault, call = _served(tmp_path, monkeypatch)
+    (vault / "Knowledge Base" / ".obsidian").mkdir(exist_ok=True)
+    ben = _target(_entity(call, "person", "Ben Quay"))
+
+    refused = _entity(call, "person", "Cy Dock", connections=[f"[[{ben}]]"])
+
+    assert refused["error"]["code"] == CODE, refused
+    assert not (vault / "Knowledge Base/Entities/People/Cy Dock.md").exists()
+
+
 def test_a_plain_link_between_two_people_is_refused_with_person_relations_and_no_plain_link(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

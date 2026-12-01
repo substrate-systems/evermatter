@@ -7073,7 +7073,7 @@ def _disposition_finding(
             ("Add a qualifying typed relation. " + relation_review_stable_id_remediation())
             if existing and page.identity_kind == "path"
             else (
-                f"Link a related page (even with {relation_registry.link_relation_key()}), or "
+                "Link a related page with a typed relation or a prose link in the body, or "
                 "re-issue the same "
                 f"{'edit' if existing else 'creation'} with "
                 f"{decision_arguments}."

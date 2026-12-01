@@ -588,7 +588,7 @@ def generic_relation_key() -> str:
 
 
 def link_relation_key() -> str:
-    """The core pack's plain link, the relation a writer keeps when no specific one fits."""
+    """The core pack's plain link: an edge that says two pages are connected and not how."""
     return core_registry().link_key
 
 

@@ -433,7 +433,7 @@ def _render_entity(
 
 
 def _entity_pages(vault_root: Path, targets: list[str]) -> set[str]:
-    """The targets that name an entity page the writer can see, by the page's note-type role.
+    """The canonical vault-relative targets that name an entity page the writer can see, by its role.
 
     A target the writer cannot see, one that names no page yet, and one whose note type cannot say
     read alike: none is an entity page, so nothing about a withheld page leaks.
@@ -1032,10 +1032,15 @@ def link(
     # An entry that names an entity page is written as the plain link that the barrier refuses between
     # two entities, so the agent gets its menu and names the relation in `relations`. Any other entry is
     # a prose link.
-    connection_targets = [render_wikilink_target(item, vault_root) for item in connections_norm]
-    entity_pages = _entity_pages(vault_root, connection_targets)
-    entity_connections = [target for target in connection_targets if target in entity_pages]
-    prose_connections = tuple(target for target in connection_targets if target not in entity_pages)
+    # Entity-ness is judged on the canonical vault-relative target: a rendered target is relative to the
+    # Knowledge Base when Obsidian opens that folder, so it names no file from the vault root.
+    entity_pages = _entity_pages(vault_root, connections_norm)
+    entity_connections = [
+        render_wikilink_target(item, vault_root) for item in connections_norm if item in entity_pages
+    ]
+    prose_connections = tuple(
+        render_wikilink_target(item, vault_root) for item in connections_norm if item not in entity_pages
+    )
     source = _render_entity(
         entity_type=entity_type,
         name=display_name,
