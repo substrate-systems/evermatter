@@ -4106,10 +4106,10 @@ def _activate_main(argv: list[str]) -> int:
         prog="evermatter activate",
         description=(
             "Compile durable context for a raw turn. Thin alias over "
-            "activate_context; pass the user's words verbatim, not a query."
+            "activate_context; pass the request to find context for, not a keyword query."
         ),
     )
-    parser.add_argument("turn", help="the user's turn, verbatim")
+    parser.add_argument("turn", help="the request to find context for")
     parser.add_argument("--trigger", choices=trigger.choices, default=None, help=trigger.help)
     parser.add_argument("--initiator", default=None, help="declared attribution; grants no authority")
     parser.add_argument(
