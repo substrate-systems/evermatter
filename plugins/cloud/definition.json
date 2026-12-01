@@ -15,7 +15,8 @@
     "What have we decided, and what evidence supports it?",
     "Review this work and preserve the conclusions that matter."
   ],
-  "resource": "https://exomem.substratesystems.io/mcp",
+  "resource": "https://mcp.evermatter.ai/mcp",
+  "server_key": "evermatter",
   "profile": "product-cloud",
   "release_assets": {
     "claude.zip": "evermatter-claude.zip",

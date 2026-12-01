@@ -1,0 +1,662 @@
+"""The closed catalogue of the person's Evermatter settings, served by `memory_settings`.
+
+One module declares every setting the plain tool offers: its name, its values, the
+one-sentence meaning of each value and the producer the value maps to. Notice
+families come from the review family registry, never redeclared here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections import OrderedDict
+from pathlib import Path
+from typing import Any
+
+from .cli_ops import OpError
+
+#: The closed set of involvement levels and the one plain sentence each means.
+#: Spec-fixed: the levels are `prominence`'s closed CANON and cannot grow
+#: without a spec change, so the wording lives here once.
+INVOLVEMENT_MEANING: dict[str, str] = {  # nosemgrep: ep-word-dict -- closed prominence levels, fixed by the prominence spec.
+    "off": "Evermatter stays out of the way unless the person asks.",
+    "light": "Evermatter joins in when a message is clearly about the person's own life or work.",
+    "balanced": "Evermatter recalls and saves for any subject of the person's life or work.",
+    "maximal": "Evermatter recalls before every substantive message, saves every step, and says so.",
+}
+
+#: The closed set of notice dispositions and the one plain sentence each means.
+#: The actions are `review_state.DISPOSITION_ACTIONS`, a spec-fixed closed set.
+NOTICE_MEANING: dict[str, str] = {  # nosemgrep: ep-word-dict -- closed review disposition actions.
+    "normal": "Evermatter raises these when they matter.",
+    "quiet": "Evermatter keeps these for a review but does not raise them.",
+    "off": "Evermatter stops tracking these.",
+}
+
+#: One plain sentence per `envelope.RANGES["proactive_capture"]` value. Keyed
+#: on the closed range the spec fixes, same rule as `PROACTIVE_CAPTURE_MEANING`.
+SAVING_WITHOUT_ASKING_MEANING: dict[str, str] = {  # nosemgrep: ep-word-dict -- closed envelope disposition range.
+    "silent": "Evermatter saves what qualifies without asking.",
+    "advisory": "Evermatter suggests saves and waits for a yes.",
+    "off": "Evermatter does not offer to save on its own.",
+}
+
+#: One plain sentence per `envelope.RANGES["link_acceptance"]` value, keyed on
+#: the closed range the spec fixes.
+LINK_SUGGESTIONS_MEANING: dict[str, str] = {  # nosemgrep: ep-word-dict -- closed envelope disposition range.
+    "advisory": "Evermatter suggests links between pages and waits for a yes.",
+    "confirm-shortcut": "Evermatter asks before adding each link.",
+    "off": "Evermatter does not suggest links.",
+}
+
+#: One plain sentence per `envelope.RANGES["structural_suggestions"]` value,
+#: keyed on the closed range the spec fixes.
+STRUCTURE_SUGGESTIONS_MEANING: dict[str, str] = {  # nosemgrep: ep-word-dict -- closed envelope disposition range.
+    "advisory": "Evermatter suggests ways to reorganise notes and waits for a yes.",
+    "off": "Evermatter does not suggest reorganising.",
+}
+
+#: The engagement contexts a `context` argument may name — `prominence`'s own
+#: closed list, so a new context can never be unreachable from this tool.
+from .prominence import CONTEXTS  # noqa: E402
+
+#: The envelope-backed settings: setting name -> (action class, meaning table).
+#: The classes and their ranges are `envelope`'s spec-fixed closed sets.
+_ENVELOPE_SETTINGS: dict[str, tuple[str, dict[str, str]]] = {
+    "saving_without_asking": ("proactive_capture", SAVING_WITHOUT_ASKING_MEANING),
+    "link_suggestions": ("link_acceptance", LINK_SUGGESTIONS_MEANING),
+    "structure_suggestions": ("structural_suggestions", STRUCTURE_SUGGESTIONS_MEANING),
+}
+
+#: The reverse map, for the `review.set_envelope` retry: action class -> setting.
+_CLASS_SETTINGS: dict[str, str] = {klass: name for name, (klass, _m) in _ENVELOPE_SETTINGS.items()}
+
+#: The setting names `change` and `reset` accept.
+SETTING_NAMES: tuple[str, ...] = ("involvement", "notices", *_ENVELOPE_SETTINGS)
+
+_REVISION = re.compile(r"(?:missing|[0-9a-f]{64})\Z")
+
+#: What each MCP session was last shown — a fingerprint of all setting values
+#: recorded by the leaf at every show, or a "rev:" preference revision seeded by
+#: a retried door call — so a later change is checked against it (design
+#: decision 5). Bounded: sessions are not reclaimable, so the map caps.
+_SHOWN: OrderedDict[str, str] = OrderedDict()
+_SHOWN_LIMIT = 1024
+
+
+def _record(session_id: str, marker: str) -> None:
+    _SHOWN[session_id] = marker
+    _SHOWN.move_to_end(session_id)
+    while len(_SHOWN) > _SHOWN_LIMIT:
+        _SHOWN.popitem(last=False)
+
+
+def seed(session_id: str | None, revision: object) -> None:
+    """Record `revision` as session's shown marker when it is syntactically valid."""
+    if isinstance(session_id, str) and session_id and isinstance(revision, str) \
+            and _REVISION.fullmatch(revision) is not None:
+        _record(session_id, f"rev:{revision}")
+
+
+def note_shown(session_id: str | None, fingerprint: str) -> None:
+    if isinstance(session_id, str) and session_id:
+        _record(session_id, fingerprint)
+
+
+def shown(session_id: str | None) -> str | None:
+    return _SHOWN.get(session_id) if session_id else None
+
+
+def _fingerprint(vault_root: Path) -> str:
+    """One digest of every shown setting value, for the stale-change check.
+
+    The preference revision moves only with involvement; this fingerprint moves
+    with every setting the tool shows, so a cross-session change to notices or
+    an envelope class is stale for a session that saw the earlier values.
+    """
+    from . import envelope, prominence, review_state
+
+    levels = prominence.levels()
+    classes = envelope.resolved()["classes"]
+    notices = review_state.disposition_map(review_state.ReviewStateStore(vault_root).load())
+    values = {
+        "involvement": {name: levels[name]["level"] for name in CONTEXTS},
+        "notices": notices,
+    }
+    for name, (klass, _meaning) in _ENVELOPE_SETTINGS.items():
+        values[name] = classes[klass]["disposition"]
+    return hashlib.sha256(
+        json.dumps(values, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
+
+def removed_op_retry(operation: str, arguments: Any) -> dict[str, Any]:
+    """The `memory_settings` call (command terms) a removed door operation maps to.
+
+    `arguments` is the operation's `arguments` object, which may be a JSON string.
+    """
+    import json
+
+    fields = arguments
+    if isinstance(fields, str):
+        try:
+            fields = json.loads(fields)
+        except ValueError:
+            fields = {}
+    fields = fields if isinstance(fields, dict) else {}
+    if operation == "settings.inspect":
+        return {}
+    if operation == "settings.set":
+        call: dict[str, Any] = {"change": {"involvement": fields.get("prominence")}}
+        if fields.get("context") is not None:
+            call["context"] = fields["context"]
+        return call
+    if operation == "settings.clear":
+        call = {"reset": ["involvement"]}
+        if fields.get("context") is not None:
+            call["context"] = fields["context"]
+        return call
+    if operation == "review.set_family":
+        from . import review_state
+
+        raw = str(fields.get("ref") or "")
+        try:
+            family = review_state.parse_family_ref(raw)
+        except ValueError:
+            family = raw.rsplit("/", 1)[-1].strip()
+        call = {"change": {"notices": {family: fields.get("action")}}}
+        if fields.get("why") is not None:
+            call["why"] = fields["why"]
+        return call
+    if operation == "review.set_envelope":
+        from . import envelope
+
+        try:
+            klass = envelope.parse_envelope_ref(str(fields.get("ref") or ""))
+        except ValueError:
+            klass = None
+        setting = _CLASS_SETTINGS.get(klass) if klass else None
+        if setting is None:
+            # The ref names a class the tool does not carry: the retry still
+            # names memory_settings, with no change to misapply.
+            return {}
+        if str(fields.get("action") or "").strip().lower() == "reset":
+            return {"reset": [setting]}
+        return {"change": {setting: fields.get("action")}}
+    return {}
+
+
+def _context(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in CONTEXTS:
+        raise OpError(
+            "INVALID_SETTINGS_ARGUMENTS",
+            f"context is one of {list(CONTEXTS)}.",
+        )
+    return value
+
+
+def _settings_view(vault_root: Path, applied: str) -> list[dict[str, Any]]:
+    from . import envelope, prominence, review_state
+
+    levels = prominence.levels()
+    saved = review_state.ReviewStateStore(vault_root).load()
+    notices = review_state.disposition_map(saved)
+    classes = envelope.resolved()["classes"]
+    others = {name: levels[name]["level"] for name in CONTEXTS if name != applied}
+    view = [
+        {
+            "name": "involvement",
+            "value": levels[applied]["level"],
+            "meaning": INVOLVEMENT_MEANING[levels[applied]["level"]],
+            "choices": dict(INVOLVEMENT_MEANING),
+            "applies": applied,
+            "other_context": others,
+        },
+        {
+            "name": "notices",
+            "value": notices,
+            "meaning": dict(NOTICE_MEANING),
+            "choices": dict(NOTICE_MEANING),
+            "families": sorted(review_state.registered_families()),
+            "applies": "every context",
+        },
+    ]
+    for name, (klass, meanings) in _ENVELOPE_SETTINGS.items():
+        disposition = classes[klass]["disposition"]
+        view.append(
+            {
+                "name": name,
+                "value": disposition,
+                "meaning": meanings.get(disposition, disposition),
+                "choices": {
+                    value: meanings[value]
+                    for value in envelope.RANGES[klass]
+                    if value in meanings
+                },
+                "applies": "every context",
+            }
+        )
+    return view
+
+
+def _count(n: int, one: str, many: str | None = None) -> str:
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def _state_sentences(vault_root: Path) -> list[str]:
+    """Plain sentences for what Evermatter is doing, each naming the call that acts.
+
+    A producer that cannot be read says so; nothing reports zero for something it
+    did not count (design decision 6).
+    """
+    from . import capabilities
+
+    sentences: list[str] = []
+
+    try:
+        from . import write_intake
+
+        status = write_intake.status(vault_root)
+        call = capabilities.active_call_text("review_memory", {"mode": "queued-write"})
+        if status.get("state") == "unknown":
+            sentences.append(f"Saves waiting to be applied could not be counted; {call} checks them.")
+        else:
+            waiting = int(status.get("queued") or 0) + int(status.get("applying") or 0)
+            failed = int(status.get("failed") or 0)
+            if waiting:
+                sentences.append(
+                    f"{_count(waiting, 'save')} {'is' if waiting == 1 else 'are'} still waiting "
+                    f"to be applied; {call} shows {'it' if waiting == 1 else 'them'}."
+                )
+            if failed:
+                sentences.append(
+                    f"{_count(failed, 'save')} failed and {'stays' if failed == 1 else 'stay'} "
+                    f"listed until dismissed; {call} shows {'it' if failed == 1 else 'them'}."
+                )
+    except Exception:  # noqa: BLE001 - an unreadable part says so, never a zero
+        sentences.append("Saves waiting to be applied could not be counted.")
+
+    try:
+        from . import due_state
+
+        served = due_state.served(vault_root)
+        call = capabilities.active_call_text("review_memory", {"mode": "attention"})
+        # `total` is the visible subset the named route lists; `outstanding_total`
+        # counts dismissed and snoozed rows that list_review_items does not show.
+        if served is not None and served.get("total"):
+            total = served["total"]
+            sentences.append(
+                f"{_count(total, 'item')} "
+                f"{'waits' if total == 1 else 'wait'} for the person's "
+                f"review; {call} lists {'it' if total == 1 else 'them'}."
+            )
+    except Exception:  # noqa: BLE001 - same unreadable-part rule
+        sentences.append("Items waiting for review could not be counted.")
+
+    try:
+        from . import held_operation
+
+        held = held_operation.listing(vault_root, limit=1)
+        call = capabilities.active_call_text("review_memory", {"mode": "held"})
+        total = held.get("total") or 0
+        if total:
+            sentences.append(
+                f"{_count(total, 'held item')} "
+                f"{'waits' if total == 1 else 'wait'} for a choice; {call} shows "
+                f"{'it' if total == 1 else 'them'}."
+            )
+    except Exception:  # noqa: BLE001 - same unreadable-part rule
+        sentences.append("Held items could not be counted.")
+
+    try:
+        from . import held_uploads
+        from .governance.principal import effective_principal
+
+        binding = held_uploads.principal_binding(effective_principal())
+        uploads = 0
+        if binding is not None:
+            uploads, _ = held_uploads.pending_count(held_uploads._store(vault_root), binding)
+        if uploads:
+            call = capabilities.active_call_text("transfer_artifact", {"operation": "upload"})
+            sentences.append(
+                f"{_count(uploads, 'uploaded file')} {'is' if uploads == 1 else 'are'} waiting "
+                f"to be saved; finish {'it' if uploads == 1 else 'them'} with {call}."
+            )
+    except Exception:  # noqa: BLE001 - same unreadable-part rule
+        sentences.append("Uploads waiting to be saved could not be counted.")
+
+    lagged = None
+    try:
+        from .vault_store import read as store_read
+
+        lagged = store_read.request_registry_notice(vault_root)
+    except Exception:  # noqa: BLE001 - a missing notice means nothing to report
+        lagged = None
+    try:
+        from . import readiness
+
+        warming = readiness.warming_info()
+    except Exception:  # noqa: BLE001 - same unreadable-part rule
+        warming = None
+    if warming:
+        sentences.append(
+            "Evermatter is still starting up; a search or recall_context may answer "
+            "with less until it finishes."
+        )
+    if lagged:
+        sentences.append(
+            "Indexing is behind: recent saves may not be searchable yet; "
+            "recall_context reports it in `limits`."
+        )
+    return sentences
+
+
+def _show(vault_root: Path, session_id: str | None) -> dict[str, Any]:
+    from . import prominence
+
+    applied = prominence._applied_context(None)
+    state = _state_sentences(vault_root)
+    if session_id:
+        note_shown(session_id, _fingerprint(vault_root))
+    level = prominence.levels()[applied]["level"]
+    attention = len(state)
+    user_summary = (
+        f"Involvement is {level} in {applied}. Nothing needs attention."
+        if attention == 0
+        else f"Involvement is {level} in {applied}. "
+             f"{attention} {'thing needs' if attention == 1 else 'things need'} attention; see state."
+    )
+    reply: dict[str, Any] = {
+        "user_summary": user_summary,
+        "settings": _settings_view(vault_root, applied),
+        "state": state,
+    }
+    # The standalone nudge hooks read the client machine, never the saved level, so a
+    # coding-context client is told what they read; a conversation client has no hooks.
+    cadence = prominence._hook_cadence_for_context(applied)
+    if cadence is not None:
+        reply["hook_cadence"] = cadence
+    return reply
+
+
+def _why_text(why: object) -> str:
+    """The `why` recorded with a notice change: a real reason code, always.
+
+    No `why` records "intentional: the person asked" — the change came through
+    the person's own settings tool. A `why` that already leads with a reason
+    code (a `review.set_family` retry carries the caller's code) keeps it
+    verbatim; anything else is the person's words under `intentional:`.
+    """
+    from . import review_state
+
+    text = str(why or "").strip()
+    if not text:
+        return "intentional: the person asked"
+    code, _verbatim = review_state.parse_reason(text)
+    if code != review_state.DEFAULT_REASON:
+        return text
+    return f"intentional: {text}"
+
+
+def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None, why: str | None) -> None:
+    """Validate every name, family and value first; only then write anything."""
+    from . import envelope, prominence, prominence_preferences, review_state
+
+    registered = review_state.registered_families()
+    for name, value in change.items():
+        if name == "involvement":
+            if not isinstance(value, str) or prominence.normalize(value) not in INVOLVEMENT_MEANING:
+                raise OpError(
+                    "INVALID_SETTINGS_ARGUMENTS",
+                    f"involvement is one of {sorted(INVOLVEMENT_MEANING)}.",
+                )
+        elif name == "notices":
+            if not isinstance(value, dict):
+                raise OpError(
+                    "INVALID_SETTINGS_ARGUMENTS",
+                    "notices is changed by family, such as {\"notices\": {\"<family>\": \"quiet\"}}.",
+                )
+            for family, action in value.items():
+                if family not in registered:
+                    raise OpError(
+                        "INVALID_SETTINGS_ARGUMENTS",
+                        f"{family!r} is not a notice family. Valid: {sorted(registered)}.",
+                    )
+                if action not in NOTICE_MEANING:
+                    raise OpError(
+                        "INVALID_SETTINGS_ARGUMENTS",
+                        f"a notice family is one of {sorted(NOTICE_MEANING)}.",
+                    )
+        elif name in _ENVELOPE_SETTINGS:
+            klass, _meanings = _ENVELOPE_SETTINGS[name]
+            if value not in envelope.RANGES[klass]:
+                raise OpError(
+                    "INVALID_SETTINGS_ARGUMENTS",
+                    f"{name} is one of {list(envelope.RANGES[klass])}.",
+                )
+        else:
+            raise OpError(
+                "INVALID_SETTINGS_ARGUMENTS",
+                f"unknown setting {name!r}. Settings are {list(SETTING_NAMES)}.",
+            )
+
+    for name, value in change.items():
+        if name == "involvement":
+            revision = prominence_preferences.inspect(vault_root)["revision"]
+            # A writer that lands first makes this raise PREFERENCE_CONFLICT, an OpError
+            # whose message already names the fix.
+            prominence_preferences.set_preference(vault_root, value, revision, context=context)
+            prominence.refresh_request_preference(vault_root)
+        elif name == "notices":
+            store = review_state.ReviewStateStore(vault_root)
+            for family, action in value.items():
+                try:
+                    store.set_disposition(family, action, why=_why_text(why))
+                except ValueError as error:
+                    # The store's messages carry its path; the tool's own code stands.
+                    raise OpError(
+                        "INVALID_SETTINGS_ARGUMENTS",
+                        f"the notice change was refused ({str(error).split(':', 1)[0]}).",
+                    ) from error
+        else:
+            klass, _meanings = _ENVELOPE_SETTINGS[name]
+            try:
+                envelope.set_disposition(klass, value)
+            except ValueError as error:
+                raise OpError(
+                    "INVALID_SETTINGS_ARGUMENTS",
+                    f"the change was refused ({str(error).split(':', 1)[0]}).",
+                ) from error
+
+
+def _apply_reset(vault_root: Path, reset: list[Any], context: str | None, why: str | None) -> None:
+    """Validate every name first; only then write anything."""
+    from . import envelope, prominence_preferences, review_state
+
+    for name in reset:
+        if name == "involvement":
+            if context is None:
+                raise OpError(
+                    "INVALID_SETTINGS_ARGUMENTS",
+                    "resetting involvement returns a context to its default; "
+                    "say which context with `context`.",
+                )
+        elif name not in ("notices", *_ENVELOPE_SETTINGS):
+            raise OpError(
+                "INVALID_SETTINGS_ARGUMENTS",
+                f"unknown setting {name!r}. Settings are {list(SETTING_NAMES)}.",
+            )
+
+    for name in reset:
+        if name == "involvement":
+            revision = prominence_preferences.inspect(vault_root)["revision"]
+            prominence_preferences.clear_preference(vault_root, context, revision)
+            from . import prominence
+
+            prominence.refresh_request_preference(vault_root)
+        elif name == "notices":
+            store = review_state.ReviewStateStore(vault_root)
+            registered = review_state.registered_families()
+            # Only explicit records are touched, and they are removed — not
+            # written `normal` — so a family returns to its shipped default
+            # (including a DEFAULT_DISPOSITIONS `off`).
+            records = (store.load().get("dispositions") or {})
+            for family in records:
+                if family in registered:
+                    try:
+                        store.remove_disposition(family)
+                    except ValueError as error:
+                        raise OpError(
+                            "INVALID_SETTINGS_ARGUMENTS",
+                            f"the notice reset was refused ({str(error).split(':', 1)[0]}).",
+                        ) from error
+        else:
+            klass, _meanings = _ENVELOPE_SETTINGS[name]
+            try:
+                envelope.reset_disposition(klass)
+            except ValueError as error:
+                raise OpError(
+                    "INVALID_SETTINGS_ARGUMENTS",
+                    f"the reset was refused ({str(error).split(':', 1)[0]}).",
+                ) from error
+
+
+def op_memory_settings(
+    vault_root: Path,
+    change: dict[str, Any] | None = None,
+    reset: list[str] | None = None,
+    context: str | None = None,
+    why: str | None = None,
+) -> dict:
+    """See and change how Evermatter works for the person, and what it is doing now.
+
+    No arguments: show the settings and the current state. `change` sets settings
+    by name, `reset` returns settings to their defaults; together they are refused.
+    `context` reaches the other context's involvement. A change replies with the
+    show reply after the change.
+    """
+    from . import prominence_preferences
+    from .command_surface import mcp_session_id
+
+    context = _context(context)
+    if not reset:
+        # An empty reset names nothing to reset, so the call is a change or a show.
+        reset = None
+    if change is not None and reset is not None:
+        raise OpError(
+            "INVALID_SETTINGS_ARGUMENTS",
+            "change and reset do not go in one call; send them separately.",
+        )
+    if reset is not None and why is not None:
+        raise OpError(
+            "INVALID_SETTINGS_ARGUMENTS",
+            "why is kept only with a notice change; send reset without it.",
+        )
+    if not change and not reset:
+        if context is not None or why is not None:
+            raise OpError(
+                "INVALID_SETTINGS_ARGUMENTS",
+                "context and why go with a change or a reset, not a show.",
+            )
+        return _show(vault_root, mcp_session_id())
+
+    session_id = mcp_session_id()
+    recorded = shown(session_id)
+    if recorded is not None:
+        # A "rev:" marker is a seeded preference revision (design decision 7);
+        # anything else is the fingerprint the last show recorded.
+        if recorded.startswith("rev:"):
+            stale = recorded[4:] != prominence_preferences.inspect(vault_root)["revision"]
+        else:
+            stale = recorded != _fingerprint(vault_root)
+    else:
+        stale = False
+    call = {key: value for key, value in
+            {"change": change, "reset": reset, "context": context, "why": why}.items()
+            if value is not None}
+    if stale:
+        # The refusal shows the current values, so it IS this session's new show:
+        # record the fingerprint it carries before asking for the same call again.
+        note_shown(session_id, _fingerprint(vault_root))
+        raise OpError(
+            "SETTINGS_STALE",
+            "The settings changed since they were last shown. "
+            f"Now: {_current_values_text(vault_root)} "
+            "Send the same change again to apply it.",
+            details={"retry_call": call, "retry_same": True},
+        )
+    applied_now = _applied()
+    prior = _prior_values(vault_root, context or applied_now)
+    if change:
+        _apply_change(vault_root, dict(change), context, why)
+    else:
+        _apply_reset(vault_root, list(reset), context, why)
+    reply = _show(vault_root, session_id)
+    touched = set(change or reset or ())
+    replaced = {name: prior[name] for name in touched if name in prior}
+    if change and context is None and "involvement" in change:
+        # The identity-wide write landed, but the detected context's own saved
+        # override is still in force there — the reply says so.
+        override = prominence_preferences.inspect(vault_root)["contexts"].get(applied_now)
+        if override is not None:
+            reply["note"] = (
+                f"{applied_now.capitalize()} keeps its own setting, {override}; "
+                "pass context to change it there."
+            )
+    if replaced:
+        reply["replaced"] = replaced
+    return reply
+
+
+def _prior_values(vault_root: Path, applied: str) -> dict[str, Any]:
+    """The values a change or reset replaced, for the no-earlier-show report."""
+    from . import envelope, prominence, review_state
+
+    try:
+        level = prominence.levels()[applied]["level"]
+    except Exception:  # noqa: BLE001
+        level = None
+    classes = {}
+    try:
+        classes = envelope.resolved()["classes"]
+    except Exception:  # noqa: BLE001
+        classes = {}
+    try:
+        notices = review_state.disposition_map(
+            review_state.ReviewStateStore(vault_root).load()
+        )
+    except Exception:  # noqa: BLE001
+        notices = {}
+    prior = {"involvement": level, "notices": notices}
+    for name, (klass, _meanings) in _ENVELOPE_SETTINGS.items():
+        prior[name] = (classes.get(klass) or {}).get("disposition")
+    return prior
+
+
+def _applied() -> str:
+    from . import prominence
+
+    return prominence._applied_context(None)
+
+
+def _current_values_text(vault_root: Path) -> str:
+    """The current setting values in one plain clause, for the stale-change refusal."""
+    from . import envelope, prominence, review_state
+
+    applied = prominence._applied_context(None)
+    level = prominence.levels()[applied]["level"]
+    classes = envelope.resolved()["classes"]
+    notices = review_state.disposition_map(review_state.ReviewStateStore(vault_root).load())
+    quiet = ", ".join(f"{family} is {value}" for family, value in sorted(notices.items()))
+    parts = [
+        f"involvement is {level} in {applied}",
+        f"saving without asking is {classes['proactive_capture']['disposition']}",
+        f"link suggestions are {classes['link_acceptance']['disposition']}",
+        f"structure suggestions are {classes['structural_suggestions']['disposition']}",
+    ]
+    if quiet:
+        parts.append(f"notices: {quiet}")
+    return "; ".join(parts) + "."

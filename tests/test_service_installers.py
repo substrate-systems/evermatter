@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -80,7 +81,7 @@ def _fake_python(path: Path) -> None:
                 payload = plistlib.loads(unit.read_bytes())
                 existing = str(
                     payload.get("EnvironmentVariables", {}).get(
-                        "EXOMEM_STATE_ROOT", ""
+                        "EVERMATTER_STATE_ROOT", ""
                     )
                 ).strip()
             else:
@@ -97,7 +98,7 @@ def _fake_python(path: Path) -> None:
                 )
                 binding_path = env_path
                 for line in env_path.read_text(encoding="utf-8").splitlines():
-                    if line.startswith("EXOMEM_STATE_ROOT="):
+                    if line.startswith("EVERMATTER_STATE_ROOT="):
                         existing = line.split("=", 1)[1].strip().strip('"')
             if mode == "binding-path":
                 print(binding_path.resolve())
@@ -121,8 +122,8 @@ def _fake_python(path: Path) -> None:
                     continue
                 key, value = line.split("=", 1)
                 values[key.strip()] = value.strip().strip("\"'")
-            values.setdefault("EXOMEM_LOG_DIR", log_dir)
-            values["EXOMEM_STATE_ROOT"] = os.environ["EXOMEM_MANAGED_STATE_ROOT_DEFAULT"]
+            values.setdefault("EVERMATTER_LOG_DIR", log_dir)
+            values["EVERMATTER_STATE_ROOT"] = os.environ["EXOMEM_MANAGED_STATE_ROOT_DEFAULT"]
             values.setdefault("PATH", os.environ["PATH"])
             Path(systemd_path).write_text(
                 "".join(f'{key}="{value}"\n' for key, value in values.items()),
@@ -253,7 +254,7 @@ def _fixture(tmp_path: Path, *, os_name: str = "Linux", arch: str = "x86_64") ->
         '''
         #!/bin/sh
         if [ -n "${FAKE_EXPECT_STATE_ROOT:-}" ]; then
-            expected="EXOMEM_STATE_ROOT=\\\"${FAKE_EXPECT_STATE_ROOT}\\\""
+            expected="EVERMATTER_STATE_ROOT=\\\"${FAKE_EXPECT_STATE_ROOT}\\\""
             grep -Fx "$expected" "$FAKE_SERVICE_ENV_FILE" >/dev/null || exit 1
         fi
         printf 'uv %s\n' "$*" >> "$TRACE_FILE"
@@ -488,7 +489,7 @@ def test_linux_release_install_renders_env_gates_then_verifies(tmp_path: Path) -
     service_env_text = service_env.read_text(encoding="utf-8")
     assert "GITHUB_CLIENT_SECRET=" in service_env_text
     expected_state_root = Path(env["HOME"]) / ".local" / "state" / "exomem" / "state"
-    assert f'EXOMEM_STATE_ROOT="{expected_state_root}"' in service_env_text
+    assert f'EVERMATTER_STATE_ROOT="{expected_state_root}"' in service_env_text
     assert stat.S_IMODE(service_env.stat().st_mode) == 0o600
     assert "-> 401 (healthy, OAuth enforced)" in result.stdout
     assert "version:    9.9.9" in result.stdout
@@ -530,7 +531,7 @@ def test_linux_fresh_install_persists_the_state_root_before_target_install(
 
     assert result.returncode == 0, result.stderr
     service_env = Path(env["FAKE_SERVICE_ENV_FILE"])
-    assert f'EXOMEM_STATE_ROOT="{expected_state_root}"' in service_env.read_text(
+    assert f'EVERMATTER_STATE_ROOT="{expected_state_root}"' in service_env.read_text(
         encoding="utf-8"
     )
 
@@ -566,16 +567,16 @@ def test_linux_fresh_install_retry_keeps_its_persisted_state_root(tmp_path: Path
     service_env_entries = [
         line
         for line in service_env_text.splitlines()
-        if line.startswith("EXOMEM_STATE_ROOT=")
+        if line.startswith("EVERMATTER_STATE_ROOT=")
     ]
-    assert service_env_entries == [f'EXOMEM_STATE_ROOT="{initial_state_root}"'], (
+    assert service_env_entries == [f'EVERMATTER_STATE_ROOT="{initial_state_root}"'], (
         diagnostics(failed)
     )
     env["EXOMEM_STATE_ROOT"] = str(tmp_path / "different-state-root")
     resumed = _invoke(env, service_root, env_file, "--profile", "lean")
 
     assert resumed.returncode == 0, diagnostics(resumed)
-    assert f'EXOMEM_STATE_ROOT="{initial_state_root}"' in service_env.read_text(
+    assert f'EVERMATTER_STATE_ROOT="{initial_state_root}"' in service_env.read_text(
         encoding="utf-8"
     )
 
@@ -1215,7 +1216,7 @@ def test_existing_install_stops_binds_then_rolls_forward(tmp_path: Path) -> None
 
     service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
     original_state_root = Path(env["HOME"]) / ".local" / "state" / "exomem" / "state"
-    assert f'EXOMEM_STATE_ROOT="{original_state_root}"' in service_env.read_text(
+    assert f'EVERMATTER_STATE_ROOT="{original_state_root}"' in service_env.read_text(
         encoding="utf-8"
     )
 
@@ -1468,6 +1469,163 @@ def test_managed_upgrade_routes_without_stopping_or_mutating_launcher(tmp_path: 
     assert "Managed serving version: 0.80.0" in result.stdout
 
 
+def _managed_install(tmp_path: Path, operator: str) -> tuple[dict[str, str], Path]:
+    """A managed unit whose launcher answers the private operator with ``operator``, a sh fragment.
+
+    Every other launcher call runs this interpreter, so the post-switch steps run for real.
+    """
+    env, service_root, _ = _fixture(tmp_path)
+    python = service_root / ".venv" / "bin" / "python"
+    _write_executable(
+        python,
+        "#!/bin/sh\n"
+        'if [ "$1" = -m ] && [ "$2" = exomem.service_upgrade ]; then\n'
+        '    echo "managed operator $*" >> "$TRACE_FILE"\n'
+        + textwrap.indent(textwrap.dedent(operator).strip(), "    ")
+        + "\nfi\n"
+        + f'exec "{sys.executable}" "$@"\n',
+    )
+    unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text(
+        f'ExecStart="{python}" -m exomem.service_manager serve --runtime-dir "{service_root / "managed"}" '
+        '--worker-python "/candidate/bin/python" --host 127.0.0.1 --port 8765 --unit-name exomem.service\n',
+        encoding="utf-8",
+    )
+    return env, unit
+
+
+@pytest.mark.parametrize(
+    ("status", "advice"),
+    [
+        (
+            {
+                "ok": True,
+                "phase": "ready",
+                "pending": None,
+                "last_transition": {
+                    "transition": "t1",
+                    "ok": False,
+                    "error": "active requests exceeded the drain budget; current worker is still serving",
+                    "handoff": {"drain": {"attempts": 3, "holders": [{"call": "POST /mcp search", "age_s": 52}]}},
+                },
+            },
+            "the current worker is still serving; retry the upgrade (the drain was held by POST /mcp search for 52s)",
+        ),
+        (
+            {
+                "ok": True,
+                "phase": "recovery-required",
+                "pending": {"phase": "failed", "failed_step": "migrating"},
+                "last_transition": {"transition": "t1", "ok": False, "error": "upgrade failed after shutdown"},
+            },
+            "the old worker is stopped after the migrating step failed; fix the cause, "
+            "then run: bash scripts/upgrade.sh --resume --profile lean --cli-sync never",
+        ),
+    ],
+)
+def test_a_failed_managed_upgrade_says_whether_the_service_still_serves(
+    tmp_path: Path, status: dict, advice: str
+) -> None:
+    """An operator told to resume a service that still serves meets "no transition to resume",
+    and one told to retry a stopped service waits on an upgrade that is refused until a resume."""
+    require_posix_executable_scripts()
+    env, _ = _managed_install(
+        tmp_path,
+        f"""
+        case "$*" in *--status*) printf '%s\\n' {shlex.quote(json.dumps(status))}; exit 0 ;; esac
+        echo "managed upgrade: the transition failed" >&2
+        exit 1
+        """,
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "upgrade.sh"), "--profile", "lean", "--cli-sync", "never"],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert f"upgrade: managed worker upgrade failed; {advice}\n" in result.stderr
+    assert "systemctl --user stop" not in Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
+
+
+def test_a_managed_resume_finishes_the_post_switch_steps_once(tmp_path: Path) -> None:
+    """A resume that only promoted the target would leave the install manifest, the CLI
+    and the diarizer sidecar on the release that failed to hand off."""
+    require_posix_executable_scripts()
+    active = tmp_path / "candidate-python"
+    _write_executable(
+        active,
+        """\
+        #!/bin/sh
+        echo "active python $*" >> "$TRACE_FILE"
+        """,
+    )
+    running = {"ok": True, "phase": "upgrading", "transition": "t2", "last_transition": None}
+    finished = {
+        "ok": True,
+        "phase": "ready",
+        "pending": None,
+        "active": {"python": str(active), "version": "0.80.0"},
+        "transition": "t2",
+        "last_transition": {"transition": "t2", "ok": True, "handoff": {"standby": "promoted_retained"}},
+    }
+    polls = tmp_path / "polls"
+    env, _ = _managed_install(
+        tmp_path,
+        f"""
+        case "$*" in
+            *--resume*)
+                printf '%s\\n' '{{"ok": true, "accepted": true, "transition": "t2", "phase": "recovery-required"}}'
+                exit 0 ;;
+            *--status*)
+                # The first read finds the resume still running.
+                if [ -e {shlex.quote(str(polls))} ]; then
+                    printf '%s\\n' {shlex.quote(json.dumps(finished))}
+                else
+                    : > {shlex.quote(str(polls))}
+                    printf '%s\\n' {shlex.quote(json.dumps(running))}
+                fi
+                exit 0 ;;
+        esac
+        exit 1
+        """,
+    )
+    bin_dir = tmp_path / "bin"
+    _write_executable(
+        bin_dir / "evermatter",
+        """\
+        #!/bin/sh
+        printf '%s\\n' '{"version": "0.80.0"}'
+        """,
+    )
+    # Only the fakes: a CLI installed on this machine would answer the verification instead.
+    env["PATH"] = f"{bin_dir}:/usr/bin:/bin"
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "upgrade.sh"), "--resume", "--cli-sync", "always"],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    trace = Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
+    assert trace.count("--resume") == 1
+    assert "systemctl --user stop" not in trace
+    manifest = json.loads(
+        (Path(env["XDG_CONFIG_HOME"]) / "exomem" / "managed-install.json").read_text(encoding="utf-8")
+    )
+    assert manifest["service_version"] == "0.80.0"
+    assert result.stdout.count("Managed install manifest:") == 1
+    assert trace.count("uv tool install --force evermatter==0.80.0") == 1
+    assert trace.count("active python -m exomem.diarizer_sidecar --if-enabled") == 1
+    assert "Handoff: standby=promoted_retained" in result.stdout
+    assert "Managed serving version: 0.80.0" in result.stdout
+
+
 def test_managed_runtime_dir_decodes_unit_quoting(tmp_path: Path) -> None:
     unit = tmp_path / "exomem.service"
     unit.write_text(
@@ -1619,13 +1777,12 @@ def test_windows_installer_gates_remote_and_verifies_before_success() -> None:
     # #578: installing is not deploying. The installer shares this helper, so a
     # fresh venv that ends up with nothing in it has to fail here too.
     assert "Assert-ExomemInstallApplied" in common
-    assert "Preflight: exomem doctor --profile remote" in text
     assert "function Test-McpEndpoint" in text
     assert "-SkipHttpErrorCheck" in text
     assert "OAuth is not enforced" in text
     assert "CHATGPT_PLUGIN_REFRESH_REQUIRED" in text
     assert "connector rollout is incomplete" in text
-    assert text.index("Preflight: exomem doctor --profile remote") < text.index("& $NssmPath install")
+    assert text.index("& $python @remoteDoctorArgs") < text.index("& $NssmPath install")
     assert text.index("Test-McpEndpoint -HostName") < text.index("Granted no-UAC")
     assert text.index("Test-McpEndpoint -HostName") < text.index("CHATGPT_PLUGIN_REFRESH_REQUIRED")
 

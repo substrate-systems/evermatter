@@ -15,7 +15,7 @@ import record_fixtures
 from fastmcp import Client
 from lifecycle_fixtures import PLANNING_PATH, planning_manifest
 
-from exomem import call_ledger, writer_lease
+from exomem import call_ledger, markdown_regions, writer_lease
 from exomem import server as server_module
 
 LISTED = {
@@ -23,6 +23,7 @@ LISTED = {
     "edit_note", "supersede_note", "save_source", "save_evidence", "save_episode", "upload_files",
     "download_files", "cancel_uploads", "query_records", "add_record", "edit_record", "query_plan_items", "add_plan_item",
     "edit_plan_item", "list_review_items", "decide_review_item", "inspect_memory", "manage_memory",
+    "memory_settings",
 }
 
 
@@ -200,8 +201,30 @@ def test_a_dated_observation_with_no_kind_is_kept_as_a_record(build, vault) -> N
     assert (stored["category"], stored["as_of"]) == ("operating_constraint", "2026-11-25"), units
     text = _vault_text(vault, "Jitter policy")
     # A record is the neutral kind: it carries no assertion trait, so it takes no inference mode.
-    assert "## Record" in text and "- as_of: 2026-11-25" in text
+    assert text.index("\n## Observations\n") < text.index("\n### Record\n")
+    assert "- as_of: 2026-11-25" in text
     assert "- until: 2027-01-31" in text and "Retries stay under five" in text
+
+
+def test_dated_observation_reply_reports_end_placement(build, vault) -> None:
+    async def scenario(client):
+        await _new_note(client, "Jitter policy")
+        added = await _call(client, "add_observation", {
+            "note": "Jitter policy", "category": "finding", "as_of": "2026-11-25",
+            "text": "Retries stay under five.",
+        })
+        assert "error" not in added, added
+        return await _call(client, "edit_note", {
+            "note": "Jitter policy", "why": "Include the rollout", "action": "edit_observation",
+            "observation": added["unit_id"], "category": "finding",
+            "text": "Retries stay under five.\n\n### Rollout details\n\nRead the run log.",
+        })
+
+    edited = _session(build(), scenario)
+
+    assert "The observation is at the end of the note." in edited["user_summary"], edited
+    text = _vault_text(vault, "Jitter policy")
+    assert text.endswith("### Rollout details\n\nRead the run log.\n"), edited
 
 
 def test_a_dated_observation_with_a_verdict_and_no_kind_is_refused_without_offering_to_drop_the_date(
@@ -226,7 +249,7 @@ def test_a_dated_observation_with_a_verdict_and_no_kind_is_refused_without_offer
     assert "Retries stay under five" not in _vault_text(vault, "Jitter policy")
 
 
-def test_dating_a_compact_observation_moves_it_to_a_dated_record_block_at_the_end_of_the_page(
+def test_dating_a_compact_observation_keeps_it_in_observations(
     build, vault
 ) -> None:
     async def scenario(client):
@@ -253,9 +276,12 @@ def test_dating_a_compact_observation_moves_it_to_a_dated_record_block_at_the_en
     assert [unit["id"] for unit in dated] == [edited["unit_id"]], units
     text = _vault_text(vault, "Jitter policy")
     assert text.count("First wording") == 1 and "- [finding] First wording" not in text, text
-    # The compact line leaves the observation list, and the dated block closes the page body.
-    assert text.index("Original wording") < text.index("## Record"), text
-    assert text.rstrip().endswith("- as_of: 2026-11-25\n\nFirst wording"), text
+    assert text.index("\n## Observations\n") < text.index("Original wording") < text.index("\n### Record\n"), text
+    record = text.split("\n### Record\n", 1)[1]
+    blocks = markdown_regions.obsidian_blocks(record)
+    [marker] = blocks.names
+    assert f"- id: {marker.name}\n" in record
+    assert blocks.without_names(record).endswith("- as_of: 2026-11-25\n\nFirst wording"), text
 
 
 def test_an_unlinked_reason_on_a_page_that_takes_no_link_review_is_ignored_and_the_reply_says_so(build, vault) -> None:
@@ -449,17 +475,22 @@ def test_an_agent_adds_queries_and_edits_a_record_by_its_id(build, vault) -> Non
             "manifest_text": record_fixtures.LEDGER_MANIFEST_TEXT, "why": "Track published entries", "scaffold": True}})
         added = await _call(client, "add_record", {
             "collection": "Publications ledger", "item": record_fixtures.ledger_item(), "why": "Log the first entry"})
-        rows = await _call(client, "query_records", {"collection": "Publications ledger", "columns": ["slug"]})
+        query = {"collection": "Publications ledger", "columns": ["slug"]}
+        rows = await _call(client, "query_records", query)
+        export = await _call(client, "query_records", {**query, "options": {"output_format": "json"}})
         row = rows["rows"][0]
         edit = {"collection": "Publications ledger", "record": row.get("id"), "why": "Corrected count"}
         edited = await _call(client, "edit_record", {**edit, "changes": {"word_count": 50}})
         stale = await _call(client, "edit_record", {**edit, "changes": {"word_count": 60}})
-        return created, added, row, edited, stale
+        return created, added, rows, export, edited, stale
 
-    created, added, row, edited, stale = _session(build(), scenario)
+    created, added, rows, export, edited, stale = _session(build(), scenario)
 
     assert "error" not in created and "error" not in added and "error" not in edited, (created, added, edited)
-    assert row["slug"] == "quarterly-note" and row["id"]
+    assert rows["rows"][0]["slug"] == "quarterly-note" and rows["rows"][0]["id"]
+    assert "rendered" not in rows, rows
+    assert {key: value for key, value in export.items() if key != "rendered"} == rows
+    assert "quarterly-note" in export["rendered"]
     assert stale.get("error", {}).get("code") == "STALE_ITEM", stale
     items = _item_files(vault, "Knowledge Base/Records/Publications")
     assert "word_count: 50" in items and "word_count: 60" not in items
@@ -500,12 +531,20 @@ def _named_tools(node, found: set[str] | None = None) -> set[str]:
     return found
 
 
+def test_every_tool_the_instructions_list_can_be_read_by_name() -> None:
+    from exomem import commands, public_surface
+
+    served = commands.PRODUCT_COMMANDS
+    for name in public_surface.help_for(None, served)["topics"]:
+        assert public_surface.help_for(name, served)["tool"] == name
+
+
 def test_the_compact_instructions_name_only_listed_tools_and_each_tool_shows_an_example(build) -> None:
     async def scenario(client):
         compact = await _call(client, "read_instructions", {"profile": "compact"})
         topic = await _call(client, "read_instructions", {"topic": "edit_plan_item"})
         door = await _call(client, "read_instructions", {"topic": "inspect_memory"})
-        inspected = await _call(client, "inspect_memory", {"operation": "settings.inspect"})
+        inspected = await _call(client, "inspect_memory", {"operation": "review.dispositions"})
         return compact, topic, door, inspected
 
     compact, topic, door, inspected = _session(build(), scenario)
@@ -517,7 +556,7 @@ def test_the_compact_instructions_name_only_listed_tools_and_each_tool_shows_an_
 
 def test_a_call_to_the_wrong_door_or_an_unknown_operation_is_refused_with_where_to_go(build) -> None:
     async def scenario(client):
-        wrong_door = await _call(client, "manage_memory", {"operation": "settings.inspect"})
+        wrong_door = await _call(client, "manage_memory", {"operation": "review.dispositions"})
         misspelt = await _call(client, "manage_memory", {"operation": "records.creat", "arguments": {}})
         return wrong_door, misspelt
 
@@ -556,11 +595,11 @@ def test_a_note_without_an_observation_is_refused_with_the_syntax_to_add(build, 
     assert _vault_text(vault, "Plain prose") == ""
 
 
-def test_a_family_disposition_set_through_the_write_door_shows_in_the_read_door(build) -> None:
+def test_a_notice_change_through_memory_settings_shows_in_the_read_door(build) -> None:
     async def scenario(client):
-        quiet = await _call(client, "manage_memory", {"operation": "review.set_family", "arguments": {
-            "ref": "exomem://review/family/prediction_window", "action": "quiet",
-            "why": "too_frequent: fires more than it helps"}})
+        quiet = await _call(client, "memory_settings", {
+            "change": {"notices": {"prediction_window": "quiet"}},
+            "why": "too_frequent: fires more than it helps"})
         listed = await _call(client, "inspect_memory", {"operation": "review.dispositions"})
         return quiet, listed
 

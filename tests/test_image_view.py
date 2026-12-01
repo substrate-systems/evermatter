@@ -319,6 +319,22 @@ def test_a_full_signed_grant_still_downloads_from_a_process_without_short_links(
     assert downloaded.content == original
 
 
+def test_parallel_views_past_the_slots_answer_busy_not_missing(served, vault, monkeypatch):
+    """An agent that opens several pictures at once must learn to retry or batch, not that they are gone."""
+    import threading
+
+    from exomem import artifact_recovery
+    from exomem.governance.principal import owner_principal, request_scope
+
+    _mcp, client = served
+    path = _upload(client, "IMG_0005.jpg", _photo(400, 300), "image/jpeg")
+    monkeypatch.setattr(artifact_recovery, "_SLOTS", threading.BoundedSemaphore(1))
+    artifact_recovery._SLOTS.acquire()  # another view holds the only slot
+
+    with request_scope(owner_principal()), pytest.raises(ValueError, match="ORIGINAL_BUSY.*paths"):
+        commands.op_read_media(vault, media="image", path=path)
+
+
 def test_a_caller_below_full_disclosure_cannot_see_the_image(served, vault):
     """The image read must refuse wherever the original download refuses."""
     from test_governance_egress import _external, _reset_governance_caches, write_rule, write_scope
@@ -515,3 +531,61 @@ def test_images_past_the_calls_byte_limit_are_listed_not_dropped(served, monkeyp
     assert [item["path"] for item in meta["images"]] == paths[:1]
     assert meta["not_shown"] == paths[1:]
     assert "2 more did not fit" in meta["outcome"]
+
+
+def test_an_agent_follows_a_picture_search_hit_to_the_picture(served):
+    """The 2026-11-29 incident: an agent found the photos by search but never learned how to show one."""
+    from exomem.governance.principal import owner_principal, request_scope
+
+    mcp, client = served
+    path = _upload(client, "harbour-sunset.jpg", _photo(800, 600), "image/jpeg")
+
+    async def follow():
+        found = await mcp.call_tool(
+            "search_memory", {"query": "harbour sunset", "file_types": ["image"]}, run_middleware=True,
+        )
+        move = found.structured_content["result"]["next_action"]
+        return move, await mcp.call_tool(move["tool"], move["args"], run_middleware=True)
+
+    with request_scope(owner_principal(surface="mcp")):
+        move, shown = asyncio.run(follow())
+
+    assert move["state"] == "media_view"
+    assert "download_files" in move["say"]
+    assert shown.structured_content["images"][0]["path"] == path
+    assert shown.content[-1].type == "image"
+
+
+def test_a_cloud_cell_move_names_only_the_calls_it_serves(monkeypatch):
+    """A Cloud cell withholds the image kind and, without the upload bridge, downloads.
+
+    A move that named either would invite a call that fails.
+    """
+    from exomem import capabilities, read_next_action
+    from exomem.public_surface import public_surface
+
+    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "frames")  # the cell serves video frames, not image decoding
+    served = commands.product_commands_for("mcp", cloud=True)
+    cell = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product-cloud", tier2_enabled=True, tool_shape="public",
+        product_commands=public_surface().listed_names(served), contributing_commands=served,
+    )
+    photo = {"path": "Photos/a.jpg.md", "media_type": "image", "media_file": "Photos/a.jpg"}
+    clip = {"path": "Clips/b.mp4.md", "media_type": "video", "media_file": "Clips/b.mp4"}
+
+    with capabilities.active_surface(cell):
+        assert read_next_action.move({"hits": [photo]}, search=True) is None
+        move = read_next_action.move({"hits": [photo, clip]}, search=True)
+
+    assert move["args"] == {"operation": "media.video", "arguments": {"path": "Clips/b.mp4"}}
+    assert "image" not in move["say"] and "download" not in move["say"]
+
+    # A default cell runs no frame engine and serves no media view at all.
+    monkeypatch.delenv("EXOMEM_MEDIA_ENGINES")
+    served = commands.product_commands_for("mcp", cloud=True)
+    default_cell = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product-cloud", tier2_enabled=True, tool_shape="public",
+        product_commands=public_surface().listed_names(served), contributing_commands=served,
+    )
+    with capabilities.active_surface(default_cell):
+        assert read_next_action.move({"hits": [photo, clip]}, search=True) is None

@@ -58,7 +58,7 @@ hooked edition would add a second server that points at Evermatter Cloud.
 The server edition, `claude-server`, is a template that ships inside the Python
 package at `src/exomem/_plugins/claude-server.zip`, outside the marketplace. It
 carries the hooked edition's hooks and skills and a server at the reserved origin
-`https://server.invalid`. A self-hosted server with `EXOMEM_BASE_URL` serves it at
+`https://server.invalid`. A self-hosted server with `EVERMATTER_BASE_URL` serves it at
 `/claude-plugin.zip`, with its own origin in place of the placeholder and a plugin
 name derived from its host, so its user installs everything in one upload.
 The template keeps the release placeholder in its skills and manifest, and the
@@ -133,7 +133,7 @@ Normalize observations without changing arguments, results or user turns:
   "surface": "codex",
   "conversation_id": "native-session-id",
   "observed_at": "2026-09-30T12:00:00Z",
-  "identity": {"version": "source-release", "skill_contract": "digest", "corpus_digest": "digest", "profile": "product-cloud", "resource": "https://exomem.substratesystems.io/mcp"},
+  "identity": {"version": "source-release", "skill_contract": "digest", "corpus_digest": "digest", "profile": "product-cloud", "resource": "https://mcp.evermatter.ai/mcp"},
   "package_sha256": "installed-archive-digest",
   "marker": "unique-synthetic-marker",
   "plugin_enabled": true,
@@ -244,7 +244,8 @@ Older Claude validators can report those fields as warnings; record the validato
 
 Keep the current human-review submission unchanged until the operator approves the proposed update.
 Keep the proposal on its feature branch and confirm the directory's tracked branch before integration.
-Do not overwrite an existing release asset or change the plugin name, publisher, MCP resource or OAuth flow.
+Do not overwrite an existing release asset or change the plugin name, publisher, MCP resource or OAuth flow in an update.
+A change of plugin name or MCP resource is a new listing: see "Moving a listing to a new name or address".
 Proposed artefacts must name their source revision, package version and SHA-256 separately from an official release.
 
 After operator approval, use the existing OpenAI plugin:
@@ -262,6 +263,18 @@ After operator approval, use the existing Claude listing:
 4. If the listing still shows an older icon, change the listing icon in the portal where it allows that; the package icon cannot change it.
 5. Update the connector tagline where supported; the connector keeps its existing MCP resource and OAuth configuration.
 6. Select the approved review or publication action; the portal records the actual outcome without an automatic withdrawal.
+
+### Moving a listing to a new name or address
+
+Neither portal renames a package, and the Claude connector keeps the MCP resource it was reviewed with.
+A release that changes the plugin name or the MCP resource therefore moves each listing:
+
+1. Release the renamed packages; the release assets carry the new name.
+2. In the OpenAI portal, create a new plugin from the new OpenAI ZIP and submit it; keep the old plugin published.
+3. In the Claude directory, submit the plugin folder `plugins/cloud/generated/claude` again and a connector with the new MCP resource.
+4. After each new listing is approved, unpublish or withdraw the old one; users of the old listing move once and sign in again.
+
+Expected result: each portal lists one approved plugin under the new name.
 
 Prepare five positive and three negative review cases from the shared corpus.
 The OpenAI ZIP already includes those cases. Keep the same publisher and Cloud

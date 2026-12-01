@@ -1,0 +1,548 @@
+"""The `records` block of a recall packet: current rows of the Records collections a turn reaches.
+
+A turn that names a collection, routes to it by its claims, or selects it as a method used to get the pointer
+"query it" and nothing else, so an agent answered a status question with "I don't know". This block serves the
+newest released rows of such a collection with their read time and the call that reads the rest, so the agent
+states what is recorded. It reads the store without a collection writer, and a file collection through the governed
+Records query (`records_rows`).
+
+Reach decides what a collection gets. A resolved collection anchor, an exact alias, a claims route and a
+task-context collection method are strong: each gets rows, up to `records_max_collections` of them. Every other
+route is weak (a lexical partial, an ambiguous, carried or named match, a related lead, a skills-block turn item,
+a graph-linked collection the caller passes in): the entry is a header and the call, with no rows. A collection that
+matched only the similarity band never reaches the packet, so it has no entry. Every entry says how it was reached.
+
+The block shares one reader slot and one wall-clock deadline with the other store reads of the request
+(`runtime.SharedSnapshot`, opened by `open_reads`), and leaves one reader slot free for the agent's own query. It
+reports what it could not read as `skipped` (the request budget was spent), `unavailable` (busy, unreadable, out of
+time) or `partial` (the rows are there, the total was not counted), and a total it did not count is never zero.
+The block sits after `subject_records` and inside the packet's `limit_chars`; room is shared out as rows, then
+headers, then a counted `no_room`.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import time
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from . import activation_conventions, capabilities, memory_refs, records_rows, request_budget
+from .collection_store import connection
+from .context_catalogue import KIND_COLLECTION
+from .context_task import METHOD_FIT
+from .query_engine import runtime
+from .query_engine.errors import QueryError
+from .records_rows import Read
+
+log = logging.getLogger(__name__)
+
+KEY = "records"
+#: The timing span that measures the block in production.
+SPAN = "working_set.records"
+#: At most this many entries ride one block, in reach order; the rest are counted.
+MAX_LISTED = 8
+
+# The routes by which a turn reaches a collection, strongest first. Each is a closed token of the activation packet
+# (an evidence kind, a match, a task selection or a block name), not a vocabulary a vault defines.
+# nosemgrep: ep-word-set -- the closed evidence kinds and matches of the activation packet
+EXACT_ALIAS, CLAIMS_MATCH, RESOLVED = "exact_alias", "claims_match", "resolved"
+PARTIAL, AMBIGUOUS, CARRIED, NAMED, RELATED = "partial", "ambiguous", "carried", "named", "related"
+SKILLS, LINKED, RETRIEVED = "skills", "linked", "retrieved"
+# nosemgrep: ep-word-set -- the closed routes this block ranks, strongest first
+_ROUTES = (EXACT_ALIAS, CLAIMS_MATCH, RESOLVED, METHOD_FIT, PARTIAL, AMBIGUOUS, CARRIED, NAMED, RELATED, SKILLS,
+           LINKED, RETRIEVED)
+_STRONG = frozenset(_ROUTES[:4])
+# A match the packet gives a collection is weak whatever its evidence: the turn did not name it.
+# nosemgrep: ep-word-set -- the closed matches of the activation packet
+_WEAK_MATCHES = frozenset({AMBIGUOUS, CARRIED, NAMED, RELATED})
+
+# What an entry says about how a weak route reached the collection, as a sentence the agent can repeat.
+# nosemgrep: ep-word-set -- one sentence per closed route
+_WEAK_REASONS = {
+    PARTIAL: "The turn matched it only in part.",
+    AMBIGUOUS: "The turn could mean it or another page.",
+    CARRIED: "It was carried over from earlier in the conversation.",
+    NAMED: "The turn touched on it without naming it.",
+    RELATED: "It is linked to a page the turn reached.",
+    SKILLS: "A skill the turn reached names it.",
+    LINKED: "A page the turn reached links to it.",
+    RETRIEVED: "It surfaced in retrieval for the task.",
+}
+_SERVED_ABOVE = "Its sums are served in subject_records above."
+_SKIPPED = "The recall budget was spent before its rows could be read."
+_CAPPED = "Rows are served for the first {n} collections only."
+_NO_ROOM_ROWS = "Its rows did not fit this reply."
+_NO_ROOM = "This reply had no room left for it."
+_BLOCK_SKIPPED = "The recall budget was spent before any rows could be read; read each collection with its call."
+_BLOCK_UNAVAILABLE = "No rows could be read this time; read each collection with its call."
+
+# The query-engine refusals that name why a read failed, and the reason each gives the agent.
+# nosemgrep: ep-word-set -- the closed refusal codes of the query engine
+_REASONS = {"QUERY_BUSY": records_rows.BUSY, "QUERY_TIMEOUT": records_rows.TIMED_OUT,
+            "QUERY_PROJECTION_BUILDING": records_rows.BUILDING}
+
+
+@dataclass(frozen=True, slots=True)
+class _Settings:
+    max_chars: int
+    max_collections: int
+    rows: int
+    deadline_s: float
+    scan_rows: int
+
+
+@dataclass(frozen=True, slots=True)
+class Reach:
+    """One collection a turn reached, and the strongest route that reached it."""
+
+    route: str
+    title: str
+    ref: str | None = None
+    path: str | None = None
+    #: For a linked collection, the lead whose graph links reach it.
+    via: str | None = None
+
+    @property
+    def strong(self) -> bool:
+        return self.route in _STRONG
+
+    @property
+    def selector(self) -> str:
+        return self.path or self.ref or self.title
+
+
+@dataclass(frozen=True, slots=True)
+class _Item:
+    """One entry before it is fitted: the collection, what its read found, or the state it carries without one."""
+
+    reach: Reach
+    read: Read | None
+    state: str
+
+    @property
+    def title(self) -> str:
+        return (self.read.title if self.read is not None else "") or self.reach.title or self.reach.selector
+
+
+def settings_for(vault_root: Path) -> _Settings | None:
+    """The block's budgets from the activation conventions; None when the vault turns it off (a zero cap)."""
+    conventions = activation_conventions.load_conventions(vault_root).conventions
+    chars, collections, rows, deadline, scan = (
+        conventions.budget(name) for name in ("records_max_chars", "records_max_collections", "records_rows",
+                                              "records_deadline_ms", "records_scan_rows"))
+    if None in (chars, collections, rows, deadline, scan) or not chars or not collections:
+        return None
+    return _Settings(int(chars), int(collections), int(rows), float(deadline) / 1000, int(scan))
+
+
+def _window(settings: _Settings) -> float:
+    """Seconds the block may read: its own bound, or what the request has left beyond the guard's reserve."""
+    budget = request_budget.current()
+    if budget is None:
+        return settings.deadline_s
+    return min(settings.deadline_s, budget.remaining() - request_budget.ACTIVATION_STAGE_RESERVE_SECONDS)
+
+
+@contextmanager
+def open_reads(vault_root: Path) -> Iterator[runtime.SharedSnapshot | None]:
+    """The request's shared store snapshot for its optional blocks, or None when none should read this request.
+
+    It carries the block's wall-clock bound and leaves one reader slot free for the agent's own query, and it opens
+    nothing until a block reads. None means the block is off, the recall budget is spent or the vault has no store;
+    a block then reads on its own or not at all.
+    """
+    root = Path(vault_root)
+    settings = settings_for(root)
+    store = connection.store_path(root)
+    seconds = _window(settings) if settings is not None else 0.0
+    if settings is None or seconds <= 0 or not store.exists():
+        yield None
+        return
+    limits = runtime.QueryLimits(profile="records")
+    with runtime.SharedSnapshot(store, limits=limits, deadline=runtime.WallDeadline(seconds, limits.timeout_ms),
+                                leave_free=1) as reads:
+        yield reads
+
+
+def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSnapshot | None = None, *,
+               linked: Iterable[tuple[str, str]] = ()) -> None:
+    """Attach `records` to a served packet, counted inside its `limit_chars`. Never raises.
+
+    ``reads`` is the request's shared snapshot (`open_reads`); without it the block opens its own. ``linked`` is a
+    later reach change's input: (collection manifest path, reaching lead ref) pairs from the served leads' graph
+    links, with the caller's visibility already applied. Each pair is one more weak route, so it gets a header.
+    """
+    try:
+        if packet.get("abstained"):
+            return
+        root = Path(vault_root)
+        settings = settings_for(root)
+        if settings is None:
+            return
+        reached = _reached(packet, linked)
+        if not reached:
+            return
+        from . import working_set
+
+        # `budget_exhausted` records the skip on the request budget, so the response names it.
+        skipped = working_set.budget_exhausted(SPAN)
+        window = _window(settings)
+        skipped = skipped or window <= 0
+        now = dt.datetime.now(dt.UTC)
+        with ExitStack() as stack:
+            if reads is None and not skipped:
+                reads = stack.enter_context(open_reads(root))
+            items = _items(root, reached, reads, settings, skipped=skipped, window=window,
+                           served=_served_ids(packet))
+        if items:
+            _attach(packet, items, settings, now, skipped=skipped)
+    except Exception:  # noqa: BLE001 - an optional block never breaks an activation
+        log.debug("records digest: unavailable for this packet", exc_info=True)
+
+
+# --- reach ---------------------------------------------------------------------------------------------------
+
+
+def _reached(packet: Mapping[str, Any], linked: Iterable[tuple[str, str]]) -> list[Reach]:
+    """The collections the packet reaches, strong routes first (strongest route first), each once."""
+    found: list[Reach] = []
+    for item in _items_of((packet.get("turn_slice") or {}).get("items")):
+        _add(found, _from_lead(item, item.get("match")))
+    methods = ((packet.get("task_context") or {}).get("methods") or {}).get("items")
+    for item in _items_of(methods):
+        route = METHOD_FIT if item.get("selection") == METHOD_FIT else RETRIEVED
+        path = item.get("source_ref")
+        _add(found, Reach(route, str(item.get("title") or item.get("name") or ""), path=path if isinstance(path, str) else None))
+    for item in _items_of((packet.get("skills") or {}).get("turn_items")):
+        ref = str(item.get("ref") or "")
+        is_ref = memory_refs.parse_memory_ref(ref) is not None
+        _add(found, Reach(SKILLS, str(item.get("name") or ""), ref=ref if is_ref else None, path=None if is_ref else ref or None))
+    for name, match in (("anchors", None), ("ambiguity", AMBIGUOUS), ("related", RELATED)):
+        for item in _items_of(packet.get(name)):
+            _add(found, _from_lead(item, match or item.get("match")))
+    for path, via in linked:
+        _add(found, Reach(LINKED, _folder_title(path), path=path, via=via))
+    strong = sorted((reach for reach in found if reach.strong), key=lambda reach: _ROUTES.index(reach.route))
+    return [*strong, *(reach for reach in found if not reach.strong)]
+
+
+def _items_of(value: object) -> list[Mapping[str, Any]]:
+    """The collection items of a packet list; anything else in it is not a collection lead."""
+    return [item for item in value or () if isinstance(item, Mapping) and item.get("kind") == KIND_COLLECTION]
+
+
+def _from_lead(item: Mapping[str, Any], match: object) -> Reach:
+    evidence = item.get("evidence") or ()
+    route = PARTIAL
+    if match in _WEAK_MATCHES:
+        route = str(match)
+    elif match in (RESOLVED, PARTIAL):
+        route = next((kind for kind in (EXACT_ALIAS, CLAIMS_MATCH) if kind in evidence), RESOLVED if match == RESOLVED else PARTIAL)
+    ref, path = item.get("ref"), item.get("path")
+    return Reach(route, str(item.get("title") or ""), ref=ref if isinstance(ref, str) else None,
+                 path=path if isinstance(path, str) else None)
+
+
+def _add(found: list[Reach], new: Reach) -> None:
+    """Add ``new``, or fold it into the entry that names the same collection by id or path; the stronger route wins."""
+    for position, old in enumerate(found):
+        if _same(old, new):
+            keep, other = (new, old) if _ROUTES.index(new.route) < _ROUTES.index(old.route) else (old, new)
+            found[position] = replace(keep, ref=keep.ref or other.ref, path=keep.path or other.path,
+                                      title=keep.title or other.title, via=keep.via or other.via)
+            return
+    found.append(new)
+
+
+def _same(left: Reach, right: Reach) -> bool:
+    if left.path and left.path == right.path:
+        return True
+    return bool(left.ref and right.ref and memory_refs.parse_memory_ref(left.ref) == memory_refs.parse_memory_ref(right.ref))
+
+
+def _folder_title(path: str) -> str:
+    """A collection's name read from its manifest path: the folder that holds `_collection.md`."""
+    return Path(path).parent.name or Path(path).stem
+
+
+def _served_ids(packet: Mapping[str, Any]) -> frozenset[str]:
+    """The ids of the collections whose sums `subject_records` already serves this turn."""
+    block = packet.get("subject_records")
+    entries = block.get("entries") if isinstance(block, Mapping) else ()
+    ids = (memory_refs.parse_memory_ref(str((entry.get("collection") or {}).get("ref") or ""))
+           for entry in entries or () if isinstance(entry, Mapping) and entry.get("state") == records_rows.READY)
+    return frozenset(found for found in ids if found)
+
+
+# --- reads ---------------------------------------------------------------------------------------------------
+
+
+def _items(root: Path, reached: Sequence[Reach], reads: runtime.SharedSnapshot | None, settings: _Settings, *,
+           skipped: bool, window: float, served: frozenset[str]) -> list[_Item]:
+    """Every entry of the block in reach order: the strong ones read, the rest as headers or counted stubs."""
+    strong = [reach for reach in reached if reach.strong]
+    reading, beyond = strong[:settings.max_collections], strong[settings.max_collections:]
+    if skipped:
+        reads_of: dict[Reach, Read | None] = {
+            reach: Read(records_rows.HEADER, reach.title, _SKIPPED) for reach in reading}
+    else:
+        reads_of = _read_all(root, reading, reads, settings, served, window)
+    items = [_Item(reach, reads_of[reach], reads_of[reach].state) for reach in reading if reads_of.get(reach) is not None]
+    items += [_Item(reach, None, "omitted") for reach in beyond]
+    items += [_Item(reach, None, records_rows.HEADER) for reach in reached if not reach.strong]
+    return items
+
+
+def _read_all(root: Path, jobs: Sequence[Reach], reads: runtime.SharedSnapshot | None, settings: _Settings,
+              served: frozenset[str], window: float) -> dict[Reach, Read | None]:
+    """Each job's read; None leaves a collection the caller may not read out of the block.
+
+    One session classifies every job (a store-held collection is read through it, a file collection is not) and reads
+    the store-held ones, then closes. The shared reader slot stays held until the request's reads end, so file reads
+    run while it is held; that costs one slot for the length of the bounded block. A session that cannot open
+    makes every job unavailable: without it a job cannot be told apart.
+    """
+    started = time.monotonic()
+    out: dict[Reach, Read | None] = {}
+    files: list[Reach] = []
+    if reads is None:
+        files = list(jobs)
+    else:
+        try:
+            with reads.session(root) as session:
+                held = _store_held(session, jobs)
+                for job in jobs:
+                    if job not in held:
+                        files.append(job)
+                    elif held[job] in served:
+                        out[job] = Read(records_rows.HEADER, job.title, _SERVED_ABOVE)
+                    else:
+                        try:
+                            out[job] = records_rows.read_store(session, held[job], rows=settings.rows,
+                                                               scan_rows=settings.scan_rows)
+                        except QueryError as error:
+                            out[job] = _refused(error, job)
+        except QueryError as error:
+            log.debug("records digest: the store could not be read: %s", error)
+            for job in jobs:
+                if job not in out and job not in files:
+                    out[job] = _refused(error, job)
+    for job in files:
+        left = _left(reads, started, window)
+        if not job.path:
+            out[job] = Read(records_rows.HEADER, job.title, records_rows.ROWS_NOT_READ)
+        elif left <= 0:
+            out[job] = Read(records_rows.UNAVAILABLE, job.title, records_rows.TIMED_OUT)
+        else:
+            out[job] = records_rows.read_file(root, job.path, rows=settings.rows, scan_rows=settings.scan_rows,
+                                              seconds=left)
+    return out
+
+
+def _left(reads: runtime.SharedSnapshot | None, started: float, window: float) -> float:
+    """Seconds the block may still read: the shared deadline's own, else the window less what has passed."""
+    deadline = getattr(reads, "deadline", None)
+    if hasattr(deadline, "seconds_left"):
+        return deadline.seconds_left()
+    return max(0.0, window - (time.monotonic() - started))
+
+
+def _store_held(session, jobs: Sequence[Reach]) -> dict[Reach, str]:
+    """The jobs whose collection the store holds, with its id, from one statement over their paths and ids."""
+    paths = [job.path for job in jobs if job.path]
+    ids = [found for job in jobs if job.ref and (found := memory_refs.parse_memory_ref(job.ref))]
+    rows = session.connection.execute(
+        "SELECT collection_id,manifest_path FROM collections WHERE manifest_path IN (SELECT value FROM json_each(?)) "
+        "OR collection_id IN (SELECT value FROM json_each(?))", (json.dumps(paths), json.dumps(ids))).fetchall()
+    by_path = {path: collection_id for collection_id, path in rows}
+    by_id = {collection_id for collection_id, _ in rows}
+    held = {}
+    for job in jobs:
+        collection_id = by_path.get(job.path) if job.path else None
+        found = memory_refs.parse_memory_ref(job.ref) if job.ref else None
+        if collection_id is None and found in by_id:
+            collection_id = found
+        if collection_id is not None:
+            held[job] = collection_id
+    return held
+
+
+def _refused(error: QueryError, job: Reach) -> Read | None:
+    """A refusal as the entry's state; a collection the caller may not read is left out, as if never reached."""
+    if error.code == "COLLECTION_NOT_FOUND":
+        return None
+    log.debug("records digest: %s was refused: %s", job.selector, error)
+    return Read(records_rows.UNAVAILABLE, job.title, _REASONS.get(error.code, records_rows.UNREADABLE))
+
+
+# --- entries ---------------------------------------------------------------------------------------------------
+
+
+def _compact(value: Any) -> str:
+    """The compact form the packet is sent in."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _size(entry: Mapping[str, Any]) -> int:
+    return len(_compact(entry)) + 1
+
+
+def _plural(count: int) -> str:
+    return f"{count} row" if count == 1 else f"{count} rows"
+
+
+def _call(item: _Item, rows: int = 0) -> str:
+    """The call that reads the collection, spelled for the caller's surface.
+
+    A store-held read names its own order, so the call's first page repeats the rows shown. A file read names its
+    sort in the flat grammar. Anything else is the plain query, which lists the collection in its own order.
+    """
+    read, arguments = item.read, {"action": "query", "collection": item.reach.selector}
+    if read is not None and read.order not in (None, records_rows.LAST_CHANGE) and read.rows:
+        if read.engine:
+            arguments["query"] = {"version": 1, "order_by": [{"field": read.order, "direction": "desc"}],
+                                  "page": {"limit": len(read.rows)}}
+        else:
+            arguments |= {"sort_by": read.order, "descending": True, "limit": len(read.rows)}
+    elif rows:
+        arguments["limit"] = rows
+    return capabilities.active_call_text("record_memory", arguments)
+
+
+def _entry(item: _Item, summary: str, state: str, **more: Any) -> dict[str, Any]:
+    reach = item.reach
+    entry = {"summary": summary, "collection": {"title": item.title, "ref": reach.ref or reach.path or ""},
+             "reached_by": reach.route, "state": state, **more}
+    if reach.via:
+        entry["via"] = reach.via
+    return entry
+
+
+def _header(item: _Item, reason: str, state: str = records_rows.HEADER) -> dict[str, Any]:
+    """A collection without rows: why, and the call that reads it."""
+    return _entry(item, f"{item.title}: {reason} Read it with: {_call(item)}.", state)
+
+
+def _forms(item: _Item, now: dt.datetime, settings: _Settings) -> list[dict[str, Any]]:
+    """An entry's forms from the fullest to the smallest listable one, ending in its header."""
+    read = item.read
+    if item.state == "omitted":
+        return [_header(item, _CAPPED.format(n=settings.max_collections) + " Read this one alone.", "omitted")]
+    if read is None:
+        return [_header(item, _WEAK_REASONS[item.reach.route])]
+    if read.state in (records_rows.HEADER, records_rows.UNAVAILABLE):
+        return [_header(item, read.reason, read.state)]
+    forms, wide = [], max((len(row.values) for row in read.rows), default=0)
+    shapes = [(count, wide) for count in range(len(read.rows), 0, -1)]
+    shapes += [(1, fields) for fields in (6, 3, 1, 0) if fields < wide and read.rows]
+    for count, fields in dict.fromkeys(shapes or [(0, 0)]):
+        forms.append(_rows_entry(item, now, count, fields, wide))
+    return [*forms, _header(item, _NO_ROOM_ROWS)]
+
+
+def _served_row(row: records_rows.Row, fields: int) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if row.key is not None:
+        out["key"] = row.key
+    if row.ref is not None:
+        out["ref"] = row.ref
+    if row.changed is not None:
+        out["changed"] = row.changed
+    if row.values and fields:
+        out["values"] = dict(row.values[:fields])
+    return out
+
+
+def _rows_entry(item: _Item, now: dt.datetime, count: int, fields: int, wide: int) -> dict[str, Any]:
+    """A read collection with its first ``count`` rows, each cut to its first ``fields`` values."""
+    read = item.read
+    assert read is not None  # only a read collection has rows
+    shown = read.rows[:count]
+    left_rows, left_fields = len(read.rows) - count, read.fields_left + (wide - fields if count else 0)
+    unknown = read.total is None
+    truncated = unknown or (read.total or 0) > count
+    more = {}
+    if read.more_than is not None:
+        more["more_than"] = read.more_than
+    if left_rows or left_fields:
+        more["left_out"] = {"rows": left_rows, "fields": left_fields}
+    return _entry(item, _sentence(item, now, count), read.state, order=read.order, read_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  total=read.total, truncated=truncated, rows=[_served_row(row, fields) for row in shown], **more)
+
+
+def _sentence(item: _Item, now: dt.datetime, count: int) -> str:
+    """A served entry in one sentence the agent can repeat: how many rows, of how many, in what order, read when."""
+    read = item.read
+    assert read is not None
+    by = "by last change" if read.order == records_rows.LAST_CHANGE else f"by {read.order}"
+    when = f"read at {now.strftime('%H:%M')} UTC"
+    call = _call(item, rows=count)
+    rest = ("the call lists them in another order" if read.order == records_rows.LAST_CHANGE else "the rest")
+    if read.total == 0:
+        return f"{item.title} holds no rows, {when}; read again with: {call}."
+    if read.total is not None and read.total <= count:
+        return f"All {_plural(count)} of {item.title}, {by}, {when}; to read again: {call}."
+    if read.total is not None:
+        return f"Newest {count} of {read.total} rows of {item.title}, {by}, {when}; {rest}: {call}."
+    unknown = f"more than {read.more_than} rows" if read.more_than is not None else "the total was not counted"
+    return f"Newest {count} rows of {item.title}, {by}, {when} ({unknown}); {rest}: {call}."
+
+
+# --- attach ----------------------------------------------------------------------------------------------------
+
+
+def _attach(packet: dict[str, Any], items: list[_Item], settings: _Settings, now: dt.datetime, *, skipped: bool) -> None:
+    """Charge what fits of the block to the packet: each entry's fullest form, then its header, then a counted stub.
+
+    The block's own state names what it could not read. Later entries keep room for their headers, so a collection's
+    rows never crowd another collection out; `omitted` counts every collection the block lists no rows or header for.
+    """
+    from . import context_views
+
+    budget = packet.setdefault("budget", {})
+    room = min(int(budget.get("limit_chars") or 0) - int(budget.get("used_chars") or 0), settings.max_chars)
+    listed = items[:MAX_LISTED]
+    omitted = len(items) - len(listed)
+    forms = [_forms(item, now, settings) for item in listed]
+    # The frame at its widest for this block: the key, the reason of the state that carries the longest one, and the
+    # count of everything left out. A skipped block's reason is longer than an unavailable block's.
+    frame = {"state": "skipped", "reason": _BLOCK_SKIPPED} if skipped else {"state": "unavailable", "reason": _BLOCK_UNAVAILABLE}
+    spent = len(f'"{KEY}":,') + len(_compact({**frame, "entries": [], "omitted": len(items)}))
+    if spent > room:
+        log.debug("records digest: no room for %d entries", len(items))
+        return
+    tail = sum(_size(each[-1]) for each in forms)
+    kept: list[dict[str, Any]] = []
+    for item, each in zip(listed, forms, strict=True):
+        tail -= _size(each[-1])
+        fitted = next((form for form in each if spent + _size(form) + tail <= room), None)
+        if fitted is None:
+            stub = _header(item, _NO_ROOM, "no_room")
+            fitted = stub if spent + _size(stub) <= room else None
+        if fitted is None or fitted["state"] in ("omitted", "no_room"):
+            omitted += 1
+        if fitted is not None:
+            kept.append(fitted)
+            spent += _size(fitted)
+    served = {**_block_state(kept, omitted, skipped), "entries": kept, "omitted": omitted}
+    packet[KEY] = served
+    context_views.count_attached(packet, len(f'"{KEY}":,') + len(_compact(served)))
+
+
+def _block_state(kept: Sequence[Mapping[str, Any]], omitted: int, skipped: bool) -> dict[str, str]:
+    """The block's own state: skipped, unavailable (nothing read), partial (something unread) or ready."""
+    if skipped:
+        return {"state": "skipped", "reason": _BLOCK_SKIPPED}
+    states = [entry["state"] for entry in kept if entry["reached_by"] in _STRONG]
+    if states and set(states) == {records_rows.UNAVAILABLE}:
+        return {"state": "unavailable", "reason": _BLOCK_UNAVAILABLE}
+    lacking = {records_rows.PARTIAL, records_rows.UNAVAILABLE, "omitted", "no_room"}
+    if omitted or any(entry["state"] in lacking for entry in kept):
+        return {"state": records_rows.PARTIAL}
+    return {"state": records_rows.READY}

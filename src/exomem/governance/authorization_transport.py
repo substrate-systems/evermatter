@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
+import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import ExitStack, asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 from io import TextIOWrapper
 from pathlib import Path
+from queue import Full, Queue
 from time import monotonic
 from typing import Any, Final
 from urllib.parse import quote_plus, unquote_plus
@@ -21,20 +24,35 @@ import anyio
 import mcp.types
 from fastmcp.exceptions import PromptError, ResourceError, ToolError
 from fastmcp.server.middleware.middleware import Middleware, MiddlewareContext
+from fastmcp.tools import ToolResult
 from mcp.shared.message import ServerMessageMetadata, SessionMessage
 from mcp.types import jsonrpc_message_adapter
 
-from .. import auth_sessions, request_budget
-from ..command_surface import mcp_preview_warming, mcp_request_correlation
+from .. import (
+    auth_sessions,
+    capabilities,
+    request_budget,
+    state_paths,
+    write_intake,
+    write_intake_access,
+)
+from ..command_surface import (
+    agent_refusal_result,
+    mcp_preview_warming,
+    mcp_read_refusal,
+    mcp_request_correlation,
+)
 from ..log_events import log_event
-from . import authorization_sessions, connector_boundary
+from . import authorization_sessions, connector_boundary, policy
 from . import principal as principal_module
 from .authorization_request import (
     INVALID_CREDENTIAL,
     AuthorizationContextUnavailable,
     AuthorizationRouteUnclassified,
+    RecordsRelease,
     credential_rule,
     enforce_credential_rule,
+    records_release_scope,
     verify_authorization_context,
 )
 from .credential_carrier import CredentialCarrier
@@ -639,12 +657,148 @@ def _observe_authorization(request_id: str, phase: str, entry_ms: float, post_ms
         pass
 
 
+_EXACT_OBSERVATIONS: Queue[Callable[[], None]] = Queue(maxsize=64)
+_EXACT_OBSERVATION_WORKER_LOCK = threading.Lock()
+_exact_observation_worker: threading.Thread | None = None
+
+
+def start_exact_observation_worker() -> None:
+    global _exact_observation_worker
+
+    def run() -> None:
+        while True:
+            observation = _EXACT_OBSERVATIONS.get()
+            try:
+                observation()
+            except Exception:  # noqa: BLE001 - a diagnostic failure must not stop the worker
+                pass
+            finally:
+                _EXACT_OBSERVATIONS.task_done()
+
+    with _EXACT_OBSERVATION_WORKER_LOCK:
+        if _exact_observation_worker is None or not _exact_observation_worker.is_alive():
+            worker = threading.Thread(target=run, name="exomem-authorization-observation", daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                return
+            _exact_observation_worker = worker
+
+
+def submit_exact_observation(observation: Callable[[], None]) -> None:
+    """Queue receipt diagnostics without keeping the transport or a request worker busy."""
+    try:
+        _EXACT_OBSERVATIONS.put_nowait(observation)
+    except Full:
+        # A stalled sink may lose samples, but must never hold a receipt or the event loop.
+        pass
+
+
+def connector_release_view(
+    root: Path, principal: principal_module.RequestPrincipal, *, require_details: bool = False,
+) -> tuple[tuple, bool]:
+    """Read the connector revision and access decision from one live host snapshot.
+
+    The transport's entry and final checks and a Records release proof all compare these views.
+    """
+    request_budget.checkpoint()
+    with (
+        state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
+        policy.outside_request_policy_snapshot(), policy.request_policy_snapshot(),
+    ):
+        view = connector_boundary.release_view(root, principal)
+        if require_details and not write_intake.stored_receipt_details_admitted(root, principal):
+            raise AuthorizationContextUnavailable
+    request_budget.checkpoint()
+    return view
+
+
+async def prepare_exact_receipt(
+    command: str,
+    verify: Callable[[], Awaitable[tuple[principal_module.RequestPrincipal, dict[str, Any]]]],
+    boundary: Callable[[principal_module.RequestPrincipal, bool], tuple[tuple, bool]],
+    invoke: Callable[[principal_module.RequestPrincipal, dict[str, Any]], Awaitable[Any]],
+    *,
+    started: float,
+    render: Callable[[Any], Awaitable[Any]] | None = None,
+    reference_renderer: Callable[[Any], Any] | None = None,
+) -> Any:
+    """Run the release sequence of a signed exact receipt lookup for both transports.
+
+    `verify()` returns the bound principal and its arguments, `boundary(bound, require_details)` reads the
+    host view, `invoke(bound, arguments)` runs the lookup and `render(candidate)` builds the reply.
+    Return None to refuse the receipt as missing. Raise `write_intake_access.StatusUnavailable` when the
+    login or the store could not be checked before the lookup read a row.
+    """
+    from ..command_surface import run_exact_receipt_work
+
+    bound, arguments = await verify()
+    if not write_intake.authoritative_reference_request(command, arguments, bound):
+        return None
+    revision, _ = await run_exact_receipt_work(boundary, bound, False)
+    login = await run_exact_receipt_work(write_intake_access.release_state, bound)
+    if login is auth_sessions.OriginLogin.UNREADABLE:
+        raise write_intake_access.StatusUnavailable
+    if login is not auth_sessions.OriginLogin.VALID:
+        return None
+    if (await run_exact_receipt_work(boundary, bound, False))[0] != revision:
+        return None
+    write_intake_access.note_rows_read()
+    with write_intake.receipt_delivery(
+        verified_reference_started=started, reference_renderer=reference_renderer,
+    ) as delivery:
+        try:
+            candidate = await invoke(bound, arguments)
+        except write_intake._ReceiptUnavailable:
+            candidate = None
+    if delivery.unchecked:
+        raise write_intake_access.StatusUnavailable
+    response = None
+    if delivery.reference_found:
+        response = candidate if render is None else await render(candidate)
+    if (await run_exact_receipt_work(boundary, bound, delivery.stored_details))[0] != revision:
+        return None
+    if not await run_exact_receipt_work(write_intake_access.can_release, bound):
+        return None
+    return response
+
+
+def release_receipt(
+    delivery: write_intake.ReceiptDelivery,
+    principal: principal_module.RequestPrincipal,
+    result: Any,
+    *,
+    check_boundary: Callable[[], None],
+    name_unsettled: Callable[[dict[str, Any] | None], Any],
+    check: Callable[[], None] | None = None,
+) -> Any:
+    """Run the final receipt release checks for both transports, then add any `unsettled_writes` block.
+
+    Read the block, check the login and the host boundary, then check the login again before adding it.
+    A failed check raises. A block that the login check cannot release is added as unknown.
+    """
+    unsettled = delivery.pending_unsettled()
+    may_name = delivery.check_release(principal, has_unsettled=unsettled is not None)
+    check_boundary()
+    if may_name:
+        may_name = delivery.check_release(principal, has_unsettled=unsettled is not None)
+    if check is not None:
+        check()
+    if unsettled is None:
+        return result
+    return name_unsettled(unsettled if may_name else None)
+
+
 class AuthorizationSessionMiddleware(Middleware):
     """Verify MCP capability context before tracing and FunctionTool validation."""
 
-    def __init__(self, vault_root: Path, *, surface_descriptor=None) -> None:
+    def __init__(self, vault_root: Path, *, surface_descriptor=None, managed_receipts: bool = False,
+                 source_mode: write_intake.SourceIntakeMode = "off") -> None:
         self.vault_root = Path(vault_root)
         self.surface_descriptor = surface_descriptor
+        start_exact_observation_worker()
+        self.managed_receipts = managed_receipts
+        self.source_mode = source_mode
 
     async def on_call_tool(
         self,
@@ -657,6 +811,7 @@ class AuthorizationSessionMiddleware(Middleware):
         entered = monotonic()
         check = None
         retained_identity = None
+        exact_receipt = False
         # These phases name fixed middleware stages, not authorization policy states.
         phase = "entry"
         with mcp_request_correlation() as request_id, ExitStack() as scopes:
@@ -665,6 +820,16 @@ class AuthorizationSessionMiddleware(Middleware):
                 carrier = take_presented_carrier(context, arguments)
                 try:
                     principal = principal_module.resolve_mcp_principal()
+                    exact_receipt = carrier.is_absent and write_intake.authoritative_reference_request(
+                        context.message.name, arguments, principal,
+                    )
+                    if exact_receipt:
+                        outcome, released = await self._exact_receipt(
+                            context, call_next, principal, arguments, carrier, entry_started, entered,
+                        )
+                        phase = "complete" if released else "refused"
+                        entry_ms = (time.perf_counter() - entry_started) * 1000
+                        return outcome
                     admission = await anyio.to_thread.run_sync(
                         partial(
                             verify_authorization_context,
@@ -704,18 +869,11 @@ class AuthorizationSessionMiddleware(Middleware):
                             raise AuthorizationContextUnavailable
                         scopes.enter_context(retained_report_admission(retained_identity))
 
-                    def boundary_view() -> tuple[tuple, bool]:
-                        request_budget.checkpoint()
-                        view = (
-                            connector_boundary.cache_identity(self.vault_root, bound),
-                            connector_boundary.unrestricted(self.vault_root, bound),
-                        )
-                        request_budget.checkpoint()
-                        return view
+                    def boundary_view(*, require_details: bool = False) -> tuple[tuple, bool]:
+                        return connector_release_view(self.vault_root, bound, require_details=require_details)
 
-                    boundary_revision, unrestricted = (
-                        await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
-                    )
+                    boundary_before = await anyio.to_thread.run_sync(boundary_view)
+                    boundary_revision, unrestricted = boundary_before
                 except AuthorizationContextUnavailable as error:
                     raise ToolError(str(error)) from None
                 except AuthorizationRouteUnclassified as error:
@@ -728,20 +886,50 @@ class AuthorizationSessionMiddleware(Middleware):
                 )
                 entry_ms = (time.perf_counter() - entry_started) * 1000
                 phase = "downstream"
+                receipt_read = write_intake.authoritative_receipt_read_request(context.message.name, arguments, bound)
+                delivery = scopes.enter_context(write_intake.receipt_delivery(
+                    defer_diagnostics=receipt_read, managed_receipts=self.managed_receipts, source_mode=self.source_mode,
+                ))
+                records_release = None
+                name = context.message.name
+                if (name == "query_records" and arguments.get("collection") is not None
+                        or name == "record_memory" and arguments.get("action") == "query"):
+                    records_release = RecordsRelease(
+                        asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound),
+                        boundary_view, boundary_before,
+                    )
+                    scopes.enter_context(records_release_scope(records_release))
                 with principal_module.request_scope(bound):
                     result = await call_next(context.copy(message=sanitized_message))
                 post_started = time.perf_counter()
                 phase = "post"
                 try:
-                    # A result computed under changed admission cannot expose its old
-                    # contributors. The caller retries under the current host revision.
-                    final_revision, final_unrestricted = (
-                        await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
-                    )
-                    changed = final_revision != boundary_revision
-                    limited = not unrestricted or not final_unrestricted
-                    if not await auth_sessions.origin_session_active(bound) or changed and limited:
-                        raise AuthorizationContextUnavailable
+                    # A committed Records release proved origin and boundary at its disclosure;
+                    # every other result, receipt delivery included, is checked here.
+                    if records_release is None or not records_release.committed or delivery.needs_release:
+                        if not delivery.uses_bounded_issuer and not await auth_sessions.origin_session_active(bound):
+                            raise AuthorizationContextUnavailable
+                        if delivery.needs_release:
+                            def check_boundary() -> None:
+                                if boundary_view(require_details=delivery.stored_details)[0] != boundary_revision:
+                                    raise AuthorizationContextUnavailable
+
+                            def finish_receipt():
+                                surface = (capabilities.active_surface(self.surface_descriptor)
+                                           if self.surface_descriptor is not None else nullcontext())
+                                with surface, principal_module.request_scope(bound):
+                                    return release_receipt(
+                                        delivery, bound, result, check_boundary=check_boundary,
+                                        name_unsettled=lambda block: _rewrite_payload(
+                                            result, partial(write_intake.render_unsettled_writes, block),
+                                        ),
+                                    )
+
+                            result = await anyio.to_thread.run_sync(finish_receipt)
+                        else:
+                            final_revision, final_unrestricted = await anyio.to_thread.run_sync(boundary_view)
+                            if final_revision != boundary_revision and (not unrestricted or not final_unrestricted):
+                                raise AuthorizationContextUnavailable
                     if check is not None and await anyio.to_thread.run_sync(
                         managed_preview_stop, self.vault_root, bound,
                     ) is None:
@@ -751,7 +939,24 @@ class AuthorizationSessionMiddleware(Middleware):
                     ):
                         raise AuthorizationContextUnavailable
                     request_budget.checkpoint()
-                except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable):
+                except write_intake._ReceiptCountsUnavailable:
+                    phase = "complete"
+                    withheld = _rewrite_payload(result, write_intake.withhold_receipt_counts)
+                    if withheld is result:
+                        # Without a structured reply to rewrite, withhold the whole status.
+                        tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+                        withheld = tool.convert_result(write_intake.withhold_receipt_counts(None))
+                    return withheld
+                except write_intake._StatusUnavailable as error:
+                    phase = "refused"
+                    tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+                    surface = (capabilities.active_surface(self.surface_descriptor)
+                               if self.surface_descriptor is not None else nullcontext())
+                    with surface:
+                        return tool.convert_result(agent_refusal_result(
+                            error.as_public_dict(), error, context.message.name, arguments, arguments, write=True,
+                        ))
+                except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable, write_intake._ReceiptUnavailable):
                     raise ToolError("request authority changed before result consumption") from None
                 phase = "complete"
                 return result
@@ -765,7 +970,52 @@ class AuthorizationSessionMiddleware(Middleware):
                 if entry_ms is None:
                     entry_ms = (finished - entry_started) * 1000
                 post_ms = (finished - post_started) * 1000 if post_started is not None else None
-                _observe_authorization(request_id, phase, entry_ms, post_ms)
+                if exact_receipt or write_intake.receipt_diagnostics_deferred():
+                    submit_exact_observation(partial(_observe_authorization, request_id, phase, entry_ms, post_ms))
+                else:
+                    _observe_authorization(request_id, phase, entry_ms, post_ms)
+
+    async def _exact_receipt(self, context, call_next, principal, arguments, carrier, started, entered):
+        from ..command_surface import run_exact_receipt_work
+        from ..server import exact_receipt_trace
+
+        tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+        sanitized_message = context.message.model_copy(update={"arguments": arguments})
+        rule = credential_rule(context.message.name, arguments)
+        credential = carrier.consume()
+
+        def verify():
+            admission = verify_authorization_context(self.vault_root, principal=principal, credential=credential,
+                                                     now=int(time.time()))
+            return enforce_credential_rule(admission, rule), arguments
+
+        def boundary(bound, require_details):
+            return connector_release_view(self.vault_root, bound, require_details=require_details)
+
+        async def invoke(bound, _arguments):
+            with principal_module.request_scope(bound):
+                return await call_next(context.copy(message=sanitized_message))
+
+        async def prepare_reference():
+            return await prepare_exact_receipt(
+                context.message.name, partial(run_exact_receipt_work, verify), boundary, invoke,
+                started=started, reference_renderer=tool.convert_result,
+            )
+
+        # Render both refusals before the cutoff, so neither waits on rendering after it.
+        refusals = {
+            error.code: (error, await mcp_read_refusal(context, arguments, error, self.surface_descriptor))
+            for error in (write_intake._receipt_unavailable(), write_intake.status_unavailable())
+        }
+        with exact_receipt_trace(arguments, started=started) as trace:
+            try:
+                result = await write_intake_access.bounded_reference_response(principal, prepare_reference, entered=entered)
+            except write_intake_access.StatusUnavailable:
+                result, refusal = None, refusals["QUEUED_WRITE_STATUS_UNAVAILABLE"]
+            else:
+                refusal = None if result is not None else refusals["QUEUED_WRITE_NOT_FOUND"]
+            trace.finish(refusal=None if refusal is None else refusal[0])
+        return (refusal[1], False) if refusal is not None else (result, True)
 
     async def _read_content(self, context, call_next, error_type):
         who = principal_module.resolve_mcp_principal()
@@ -805,3 +1055,29 @@ class AuthorizationSessionMiddleware(Middleware):
 
     async def on_get_prompt(self, context, call_next):
         return await self._read_content(context, call_next, PromptError)
+
+
+def _rewrite_payload(result: ToolResult, rewrite: Callable[[Any], Any]) -> ToolResult:
+    """Update both forms of a reply, or return it unchanged when its two forms differ."""
+    structured = result.structured_content
+    if structured is None or result.is_error or len(result.content) != 1:
+        return result
+    block = result.content[0]
+    if not isinstance(block, mcp.types.TextContent):
+        return result
+    wrapped = bool((result.meta or {}).get("fastmcp", {}).get("wrap_result"))
+    payload = structured.get("result") if wrapped else structured
+    try:
+        if json.loads(block.text) != payload:
+            # Preserve any text projection that intentionally differs from structured content.
+            return result
+    except ValueError:
+        return result
+    updated = rewrite(payload)
+    if updated is payload:
+        return result
+    return ToolResult(
+        content=[block.model_copy(update={"text": json.dumps(updated, ensure_ascii=False)})],
+        structured_content={**structured, "result": updated} if wrapped else updated,
+        meta=result.meta,
+    )

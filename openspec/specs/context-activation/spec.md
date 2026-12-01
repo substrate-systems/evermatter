@@ -936,3 +936,96 @@ that page exists. A connection pointer's reason is `requires_read`.
 #### Scenario: A plainly linked note reaches the unit lanes
 - **WHEN** a resolved anchor links a note only through `links_to`
 - **THEN** that note is inside the anchor neighbourhood the unit lanes read
+
+### Requirement: A directly named note leads incidental task matches
+
+With full source access, the default task projection SHALL prefer a current compiled note when the turn reaches its released title by the existing title evidence rule. Routed collections SHALL retain precedence. Prior order SHALL hold within each group. The released-corpus lane SHALL retain its order. An enabled context-fit interpreter MAY reorder the result.
+
+#### Scenario: A named note and a peripheral share a request
+
+- **WHEN** a compound turn names a current admitted compiled note and another subject
+- **AND** an incidental candidate would rank above the note by discovery score
+- **THEN** the default task block puts the named note ahead of the incidental match
+
+#### Scenario: Only incidental text matches
+
+- **WHEN** the turn names no current admitted compiled note by title
+- **THEN** task discovery retains its existing order
+
+### Requirement: Readable Cross-Page Unit Replacements Retire Current Context
+
+For callers with unrestricted source access, stance, domain profiles and recorded positions SHALL omit a unit that a valid successor on a live or historical governed authoring page names through an exact cross-page relation with replacing behaviour. The original unit SHALL remain readable through its existing reference. If the lookup for admitted claims is incomplete, the affected projection SHALL be unavailable. Shared projections SHALL remain independent of these cross-page edges.
+
+#### Scenario: The replacement comes from outside the current-context set
+
+- **WHEN** a later inspection replaces one unit in the standing equipment summary through an exact typed link
+- **THEN** activation omits that unit from the current lines
+- **AND** another unit beside the predecessor remains current
+- **AND** the original unit remains readable at its reference
+
+#### Scenario: A newer unlinked claim is available
+
+- **WHEN** a newer inspection supplies similar text without an exact replacement relation
+- **THEN** the newer inspection alone does not retire the older unit
+
+#### Scenario: The successor is withheld
+
+- **WHEN** a caller can read the predecessor but cannot read the cross-page successor
+- **THEN** the predecessor's current-context state, counts and public metadata agree with the state in which the successor is absent
+
+### Requirement: Recall serves prior-attempt pointers for recurring groups
+
+The recall packet SHALL carry a `recurrence` block of at most two pointers from the `recurring_outcomes` projection for the caller's view. A group SHALL qualify when its group page or its bound collection's manifest is served in the same packet as an anchor, a task-context lead or a method. The block SHALL be absent when no group qualifies.
+
+#### Scenario: A served diagnosis carries its history
+
+- **WHEN** task context serves a diagnosis page that is the group page of a recurring group
+- **THEN** the packet carries a pointer for that group
+
+#### Scenario: A served collection carries its recurring groups
+
+- **WHEN** task context serves the manifest of a bound incident collection and no group page, and one group of that collection has four open rows
+- **THEN** the packet carries a pointer for that group
+
+#### Scenario: Nothing qualifies
+
+- **WHEN** no recurring group page or bound collection is served and no served page or resolved anchor has a matching project
+- **THEN** the packet carries no `recurrence` block
+
+### Requirement: A prior-attempt pointer is small and changes no ranking
+
+Qualifying groups SHALL be ordered by open count, then latest date, then group identity. Each pointer SHALL carry the group title and reference, the open count with its first and last dates, `regressed` where it applies, the two latest open row references, and no unit text. The block SHALL count against the packet budget, SHALL become overflow references when the budget is spent, and SHALL NOT change any other lane.
+
+#### Scenario: The budget is spent
+
+- **WHEN** the packet's prose budget is exhausted before the block
+- **THEN** each qualifying pointer appears as an overflow reference and no other lane loses an item to it
+
+### Requirement: The project rule follows project admission
+
+For a caller admitted to the project registry, a group SHALL also qualify when a served page or resolved anchor has a project that the bound collection's `claims.match.project` declares. A caller that may not read the project registry SHALL qualify groups by the served page and collection rule only. The project of a served page or anchor SHALL NOT qualify a group for that caller.
+
+#### Scenario: A restricted caller gets no project-derived pointer
+
+- **WHEN** a caller without project admission is served a page whose project matches a bound collection, and no recurring group page is served
+- **THEN** the packet carries no `recurrence` block
+
+#### Scenario: Work on a product meets its recurring failures
+
+- **WHEN** a turn does not name the product, task context serves a page whose `projects` names `example`, and a bound incident collection declares `claims.match.project: [example]` with a group of twelve open rows
+- **THEN** the packet carries a `recurrence` pointer for that group with open count twelve and its two latest open rows
+
+### Requirement: Task leads follow the fused ranking of the discovery lanes
+
+Task discovery SHALL order its leads by the reciprocal-rank fusion of its lanes' rankings for the turn and the focus, at search's adopted fusion constant, with the keyword and dense readings at search's per-lane depth and the method search at the lead limit. After fusion, a routed collection SHALL come first and a compiled note SHALL precede a Source it compiled. A restricted caller's released-corpus lane SHALL keep its own order.
+
+#### Scenario: A busier subject that shares a word does not fill every lead
+
+- **WHEN** more pages than the lead limit repeat one of the turn's words in another sense, and the agent gives no focus
+- **AND** the page the turn is about is the dense reading's first page, and the keyword reading ranks it within its candidate depth
+- **THEN** the fused ranking places that page ahead of every page that only the keyword reading ranks
+
+#### Scenario: One reading alone keeps its order
+
+- **WHEN** only the keyword reading lists pages for the turn: the dense reading and the method search list none, and the agent gives no focus
+- **THEN** the fused ranking follows the keyword reading's order

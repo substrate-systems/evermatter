@@ -261,10 +261,19 @@ def _read_snapshot(
         raise BoundaryUnavailable() from error
 
 
-def cache_identity(root: Path, who: RequestPrincipal, compiled: policy.Policy | None = None) -> tuple:
-    current = snapshot(root, compiled)
+def _principal_identity(who: RequestPrincipal, current: Snapshot | None) -> tuple:
     return (who.client_binding, who.origin_session, who.administrative_ingress,
             current.revision if current is not None else None)
+
+
+def cache_identity(root: Path, who: RequestPrincipal, compiled: policy.Policy | None = None) -> tuple:
+    return _principal_identity(who, snapshot(root, compiled))
+
+
+def release_view(root: Path, who: RequestPrincipal) -> tuple[tuple, bool]:
+    """Read the connector revision and access decision from one host snapshot."""
+    current = snapshot(root)
+    return _principal_identity(who, current), current is None or not current.denied_scopes(who)
 
 
 def ceiling_identity(root: Path, who: RequestPrincipal) -> tuple[str, ...] | None:
@@ -441,6 +450,25 @@ def permits_scope_sets(root: Path, path: str, who: RequestPrincipal,
     if gated is not None:
         return gated
     return bool(scope_sets) and all(permits_scopes(denied, scopes) for scopes in scope_sets)
+
+
+def scopes_filter(root: Path, who: RequestPrincipal) -> Callable[[str, frozenset[str]], bool]:
+    """`permits_scope_sets` for each page of one batch with its one scope set, reading the ceiling once.
+
+    An unreadable ceiling refuses every page, as `permits` does.
+    """
+    root = Path(root)
+    try:
+        current = snapshot(root)
+        denied = current.denied_scopes(who) if current is not None else frozenset()
+    except _ADMISSION_REFUSALS:
+        return lambda _path, _scopes: False
+
+    def admit(path: str, scopes: frozenset[str]) -> bool:
+        gated = _ceiling_gate(root, path, denied)
+        return gated if gated is not None else permits_scopes(denied, scopes)
+
+    return admit
 
 
 def _permits_denied(root: Path, path: str, denied: frozenset[str], who: RequestPrincipal,

@@ -149,15 +149,15 @@ The run passes only if the volume is below both of these:
 
 Data that leaves the volume at or above either figure cannot show that consuming makes the run fit, and the plan is refused unless `--large-import-smoke` asks for a smoke run. The volume's pool is `5 x volume + 8` GiB and must stay within the node disk, which allows a volume of 17 GiB.
 
-The exit code is 0 for `pass` (or `smoke_only` with `--large-import-smoke`), 1 for a recorded product finding or a failed criterion, and 2 for a harness failure. `--large-import-minutes` (default 115) is a soft deadline that is checked between calls. When it passes, the run stops and reports what it finished as a failure.
+The exit code is 0 for `pass` (or `smoke_only` with `--large-import-smoke`), 1 for a recorded product finding or a failed criterion, and 2 for a harness failure. `--large-import-minutes` (default 115) is the scenario's deadline. The run checks it between calls and also ends any call into the cell that is still running when it passes: it cancels a tool call and ends a kubectl call with `timeout` inside the node's container, so that kubectl itself stops. A script that a `kubectl exec` started in the pod runs on until it ends. The run then stops and reports what it finished as a failure. A call that the deadline ends is a finding (`deadline: true`) that names the call, where the run was (the folder and the number of the `file` call) and the seconds the call ran. The stage then carries `hang_evidence` next to the finding's ledger row (`latest_import`) and the saved cell logs: what holds the cell's write boundary (operation, holder kind and age), the last rows of the cell's mutation journal, the newest sample's readiness with its repair and retrieval state, and the agent's refusals. After the deadline the run reads evidence for ten minutes at most, each read for one minute at most; these limits end with the stage. As soon as the stage returns, the run writes the report and copies the logs that the stage kept to the diagnostics folder, before the post checks read the cluster (each log read for one minute at most). It writes the report again at the end. A step that the workflow's 140-minute limit kills during the post checks or the teardown still uploads the first copy.
 
-Each page in the report keeps the counts and seconds of every `file` call on it (`file_steps`) the files filed per second and `filed_not_consumed`, the files that its calls filed and its `finish` did not consume. Each folder also reports `file_projection` (kept current after each call: the files filed and remaining, the files per second of all pages and of the newest page, the `file` call seconds that the rest needs at each rate, and the seconds left to the deadline), `file_seconds_by_page` (the calls, the seconds and the longest call of every page) and `paging_refusals`: the `MUTATION_BUSY` rows that the cell's mutation journal gained while the folder was paged, by command, and the refusals of the agent's own calls by cause (`holder_overdue`). The run repeats a refused call after its wait, counts the refusal and fails only when one call is refused 30 times; it does not require zero refusals. The journal row carries no cause, and a journal that rotated during paging (another file, by its inode, or fewer rows) reads as unknown (null). A run that the deadline or a failure ends during paging still reports `file_seconds_by_page`, `file_projection` and `paging_refusals`. The sampler also records the lexical repair result and duration from `/health/ready`, which shows that a rebuild waits for space but not the bytes. The bytes come from the `lexical_repair_finished` events in the saved app logs: each saved file's entry in `cell_app_logs` carries `space_waits`, with the number of waits and the last needed and free bytes. The run saves the last 20 MiB of each file in the cell's app log folder to `cell-app-<label>-<file>` in the diagnostics artifact, next to `cell-pod.log`. It saves them before each pod replacement the run causes: before each folder's upload (label `<folder>-before-upload`) and before its discard (label `notes` or `media`). It saves them again at the end of the stage or on failure (label `end`). A replaced pod takes its log folder with it, so together the copies cover every pod that serves the run's tool calls. The short-lived pod between the import's prepare and import Jobs is not kept. A label names when a copy was taken: `media-before-upload` holds the pod that drained the notes folder after its discard.
+Each page in the report keeps the counts and seconds of every `file` call on it (`file_steps`), the files filed per second and `filed_not_consumed`, the files that its calls filed and its `finish` did not consume. Each folder also reports `file_projection` (kept current after each call: the files filed and remaining, the files per second of all pages and of the newest page, the `file` call seconds that the rest needs at each rate, and the seconds left to the deadline), `file_seconds_by_page` (the calls, the seconds and the longest call of every page) and `paging_refusals`: the `MUTATION_BUSY` rows that the cell's mutation journal gained while the folder was paged, by command, and the refusals of the agent's own calls by cause (`holder_overdue`). The run repeats a refused call after its wait, counts the refusal and fails only when one call is refused 30 times; it does not require zero refusals. The journal row carries no cause, and a journal that rotated during paging (another file, by its inode, or fewer rows) reads as unknown (null). A run that the deadline or a failure ends during paging still reports `file_seconds_by_page`, `file_projection` and `paging_refusals`. The sampler also records the lexical repair result and duration from `/health/ready`, which shows that a rebuild waits for space but not the bytes. The bytes come from the `lexical_repair_finished` events in the saved app logs: each saved file's entry in `cell_app_logs` carries `space_waits`, with the number of waits and the last needed and free bytes. Both are null when the saved tail holds no `lexical_repair_finished` event at all, because a tail with no repair line says nothing about waits. The run saves the last 20 MiB of each file in the cell's app log folder to `cell-app-<label>-<file>` in the diagnostics artifact, next to `cell-pod.log`. It saves them before each pod replacement the run causes: before each folder's upload (label `<folder>-before-upload`) and before its discard (label `notes` or `media`). It saves them again at the end of the stage or on failure (label `end`). A replaced pod takes its log folder with it, so together the copies cover every pod that serves the run's tool calls. The short-lived pod between the import's prepare and import Jobs is not kept. A label names when a copy was taken: `media-before-upload` holds the pod that drained the notes folder after its discard.
 
 When a step of the run fails, the run also saves the runner's kernel log (`sudo dmesg --ctime`) as `runner-dmesg.txt` and the log of cellctl's pod as `cellctl-at-failure.log` in the diagnostics artifact. It records them under `stages.large_import.import_failure_evidence`, each with the return code of its read (`runner_dmesg`, `cellctl_log`). It also lists the first 20 cellctl lines that name a failed import Job (`import_job_failures`) and their number (`import_job_failures_total`); both are `null` when the log read failed, and an empty list means the read worked and found none. Such a line carries the container's `reason` and `exit_code`, and an import Job that the kernel killed for memory shows `OOMKilled` there and a `Memory cgroup out of memory` line in the kernel log. cellctl reports the import's `error_code` as `IMPORT_OUT_OF_MEMORY` for that kill and `IMPORT_KILLED` for any other end without a report.
 
 The report records, under `stages.large_import.measurements`: peak volume use, the cell's memory during the index build, `read_import_index` time per call, and wall time per phase. Each states its window and source. The volume and memory peaks are lower bounds from a 10-second sampler, and the sampler cannot read the cell while an import or discard Job holds its volume.
 
-Runners differ in CPU speed by 2 to 2.4 times, so a timing from one run does not compare with a timing from another. The report's `environment` records `cpu_model`, `cpu_count_lscpu` and `cpu_mhz` from `lscpu` (`null` where `lscpu` does not give one). It also records the best of three passes of a fixed single-threaded workload (`host_speed.py`), which runs for a few seconds before any build: `host_calibration_zlib_seconds` for zlib compression, `host_calibration_sha256_seconds` for SHA-256, every pass, and the workload's definition (`host_calibration_workload`). SHA-256 runs about 6 times faster on a CPU with SHA-NI, so only the zlib seconds scale the timings, and the SHA-256 seconds tell an instruction-set difference from a general-speed one. Under `measurements`, `phase_seconds` and the page 1 `apply_seconds` of each folder stay raw, and `phase_seconds_per_calibration` and `apply_seconds_per_calibration` divide them by the calibration ratio (the zlib seconds over the reference), with the ratio in `calibration_scale`. The scaled values assume CPU-bound work, and the cell shares the runner's CPU with K3s, Postgres and the harness, so the raw values are the record. Without a calibration, the scaled values are `null`. The zlib seconds did not follow the cell's own CPU between two runners of one label (a ratio of 1.2 against 1.38 for the same `start` call), so the report also names the machine and calibrates with the work itself. `environment.host_provider` holds the DMI vendor fields and the runner variables that GitHub documents, and `environment.root_disk` holds the root mount (filesystem, source) and the block device behind it (model, rotational flag, the devices under a device-mapper snapshot); a fact that the host does not give is `null`. The notes folder's report has `start_call`: the CPU seconds per thread name of the cell's pod between a reading just before the `start` call and one just after it, with the busiest thread named. Under `measurements`, `start_call_scale` divides that thread's CPU seconds by `REFERENCE_START_CPU_SECONDS` (a full-size run's call; `null` for a smoke run or an unread call), and `page_file_seconds_per_start_calibration` gives each page's raw `file_seconds` beside `file_seconds_per_start_calibration`. The sampler's `cgroup_counter_growth_by_phase` gives each phase's growth of the pod's CPU and io pressure stall microseconds and of its bytes read and written (`null` where the pod's cgroup does not give them).
+Runners differ in CPU speed by 2 to 2.4 times, so a timing from one run does not compare with a timing from another. The report's `environment` records `cpu_model`, `cpu_count_lscpu` and `cpu_mhz` from `lscpu` (`null` where `lscpu` does not give one). It also records the best of three passes of a fixed single-threaded workload (`host_speed.py`), which runs for a few seconds before any build: `host_calibration_zlib_seconds` for zlib compression, `host_calibration_sha256_seconds` for SHA-256, every pass, and the workload's definition (`host_calibration_workload`). SHA-256 runs about 6 times faster on a CPU with SHA-NI, so only the zlib seconds scale the timings, and the SHA-256 seconds tell an instruction-set difference from a general-speed one. Under `measurements`, `phase_seconds` and the page 1 `apply_seconds` of each folder stay raw, and `phase_seconds_per_calibration` and `apply_seconds_per_calibration` divide them by the calibration ratio (the zlib seconds over the reference), with the ratio in `calibration_scale`. The scaled values assume CPU-bound work, and the cell shares the runner's CPU with K3s, Postgres and the harness, so the raw values are the record. Without a calibration, the scaled values are `null`. The zlib seconds did not follow the cell's own CPU between two runners of one label (a ratio of 1.2 against 1.38 for the same `start` call), so the report also names the machine and calibrates with the work itself. `environment.host_provider` holds the DMI vendor fields and the runner variables that GitHub documents, and `environment.root_disk` holds the root mount (filesystem, source) and the block device behind it (model, rotational flag, the devices under a device-mapper snapshot); a fact that the host does not give is `null`. The notes folder's report has `start_call`: the thread CPU of the `command.body` span of the `start` call's row in the cell's call ledger, read from the ledger just before and just after the call. It is `null` when a reading failed or the window holds anything but one call that ran, and `ledger_rows_gained` says how many it held. Under `measurements`, `start_call_scale` divides that figure by `REFERENCE_START_CPU_SECONDS`, the same figure from a full-size run (GitHub Actions run 45964287999 at commit `f18c2fea77ef`; `null` for a smoke run or an unread call), and `page_file_seconds_per_start_calibration` gives each page's raw `file_seconds` beside `file_seconds_per_start_calibration`. The sampler's `cgroup_counter_growth_by_phase` gives each phase's growth of the pod's CPU and io pressure stall microseconds and of its bytes read and written (`null` where the pod's cgroup does not give them). The first reading of each counter is its baseline, so a phase counts only the growth after it, and a phase with no later reading is `null`.
 
 To run it from a workstation with Docker, sudo and enough free disk, use the `--large-import` flag of `exomem-cloud-rehearsal run`. Dispatch it on GitHub with `gh workflow run cloud-rehearsal.yml -f mode=large-import`.
 
@@ -401,12 +401,15 @@ for a seeded Hetzner-class cell would rehearse the move between classes.
 ## Private-link rehearsal (k3s-link)
 
 `move-cloud-cells-to-local-storage` tasks 6.5 (flannel MTU), 5.7 (agent-token
-rotation) and 5.8 (client-CA rotation). It runs a K3s server with embedded etcd
-and one agent, with no cell images, in about ten minutes. It needs privileged
-Docker and `uvx`, but no `sudo`, so it also runs on a workstation. On a runner,
-dispatch the `Cloud k3s-link rehearsal` workflow. A pull request runs it when
-the k3s role's defaults, its flannel template, re-save helper or client-CA
-helper, the K3s image pin, the ansible-core pin or this harness changes.
+rotation) and 5.8 (client-CA rotation), and `encrypt-cloud-pod-traffic` task
+1.2 (the flannel backend switch and its rollback). It runs a K3s server with
+embedded etcd and one agent, with no cell images. It
+needs privileged Docker, `uvx` and the `wireguard` kernel module loaded; the
+workflow loads it with `modprobe`. The harness itself needs no `sudo`, so it
+also runs on a workstation. On a runner, dispatch the `Cloud k3s-link
+rehearsal` workflow. A pull request runs it when the k3s
+role's defaults, its flannel template, re-save helper or client-CA helper, the
+K3s image pin, the ansible-core pin or this harness changes.
 
 ```
 cd infra/cloud-rehearsal
@@ -415,27 +418,40 @@ uv run --frozen exomem-cloud-rehearsal k3s-link --report k3s-link-report.json
 
 `--label` and `--image-label` add a `key=value` label to every container,
 network and volume it creates, and to the image it builds. That image is
-Alpine with `iputils-ping` and `openssl`. It runs the ping pods, and the k3s
+Alpine with `iputils-ping`, `openssl`, `busybox-extras`, `curl`, `tcpdump`,
+`iproute2` and `wg`. It runs the ping pods, which also serve HTTP, and the k3s
 role's client-CA helper, which the K3s image has no `openssl` for. The helper
 runs in the server's network namespace, on the server's data volume and with
-the server's own `k3s` binary.
+the server's own `k3s` binary. The 1.2 checks run `tcpdump`, `ip` and `wg` from
+that image in a node's network namespace.
 
-The pinned ansible-core renders the k3s role's flannel configuration and the
-values the checks expect from the role's own template and defaults. It uses the
-role's `k3s_flannel_mtu` once it is set. While it is unset, before the rollout
+The pinned ansible-core renders the k3s role's flannel configuration for each
+backend, and the values the checks expect, from the role's own template and
+defaults. It uses the role's `k3s_flannel_mtu` once it is set. While it is unset, before the rollout
 commit, the rehearsal uses the smallest dedicated link the role declares
 (`k3s_vswitch_mtu`, `k3s_wireguard_mtu`), the value that commit sets. The run
 stops before any node starts if the K3s image does not report the role's
 `k3s_version`. The Docker network runs at the Hetzner Cloud network's 1450
 bytes, and the agent lowers its interface to a vSwitch's 1400.
 
-It does not exercise the role's handler that recreates `flannel.1`. Both nodes
-start with the flannel configuration present, and a container restart also
-recreates the node's network namespace, so no old device survives a restart.
+Each node container's first process is a shell that runs K3s. Before it starts
+K3s, the shell moves itself out of the container's root cgroup, as K3s does
+when it is the first process; cgroup v2 refuses the kubelet's cgroups
+otherwise. The 5.7 and 5.8 checks restart K3s by restarting the container,
+which also recreates the node's network namespace and pods. The 1.2 checks stop
+and start K3s under that shell instead. The container, its network namespace
+and its pods then outlive K3s, as they do on a host where systemd stops K3s
+with `KillMode=process`. The switch and the rollback run the steps of the
+role's handler that recreates the flannel device, with the role's device names,
+but not Ansible itself. The inter-node firewall is not modelled; the role's
+contract tests cover its rules.
 
-The checks run in order. A failed 6.5 check blocks only the later 6.5 checks.
-A failed 5.7 or 5.8 check blocks the later 5.8 checks. The client-CA rotation
-runs on the agent token that 5.7 rotates, as the runbook requires:
+The checks run in order. A failed 6.5 check blocks the later 6.5 and 1.2
+checks. A failed 5.7 or 5.8 check blocks the later 5.8 checks. A failed 1.2
+check blocks the later 1.2 checks. The client-CA rotation runs on the agent
+token that 5.7 rotates, as the runbook requires. The 1.2 checks run last, on
+the cluster that 5.8 leaves, so the switch also restarts a server whose client
+CA was rotated:
 
 1. **6.5:** a ping with fragmentation forbidden crosses the agent's link at
    1400 bytes and fails at 1450, in both directions.
@@ -471,7 +487,45 @@ runs on the agent token that 5.7 rotates, as the runbook requires:
     new key, they get 200. Check 6 shows that the disk's agent token gets 401.
 11. **5.8:** a new pod that the scheduler places on the agent runs, and
     `kubectl exec` reaches it through the agent's kubelet.
+12. **1.2:** on VXLAN, the server's ping pod fetches a random marker from the
+    agent's over HTTP while `tcpdump` captures on the agent's link. The capture
+    must hold VXLAN packets and the marker in clear. A capture that cannot see
+    the plaintext could not see a leak in check 15. The check times 20
+    requests.
+13. **1.2:** the switch to `wireguard-native`, by the runbook's steps, server
+    first. Each node gets the role's WireGuard flannel configuration, and the
+    server its `flannel-backend`. K3s stops in place, the node loses
+    `flannel.1` and `flannel-wg`, and K3s starts. Each node must then run
+    `flannel-wg` at the role's WireGuard pod MTU, with no `flannel.1`, on a
+    renewed lease. Every Node's `flannel.alpha.coreos.com/backend-type` must
+    read `wireguard`. Each `flannel-wg` must listen on the role's port, with
+    the other node as its one peer. The ping pods must keep their containers:
+    they still run at the VXLAN pod MTU, which is why the runbook restarts the
+    workloads.
+14. **1.2:** after the workload restart, a pod on each node has `eth0` at the
+    WireGuard pod MTU, and a ping of that full size with fragmentation
+    forbidden crosses the link both ways.
+15. **1.2:** the capture of check 12, on WireGuard. It must hold flannel's
+    WireGuard UDP and host-network traffic (ports 6443 and 10250) only: no
+    VXLAN packet, no other packet and no marker. The check times 20 requests
+    again; the report keeps both timings.
+16. **1.2:** a WireGuard private link, as on a host outside the provider's
+    network. A second, internal Docker network at the role's
+    `k3s_wireguard_mtu` plus WireGuard's 80 bytes carries a `wgexomem`
+    interface in each node's namespace, on the role's port and MTU. Policy
+    routing sends every packet between the node addresses through it. Both
+    WireGuard devices must listen in one namespace. A pod ping at the pod MTU
+    with fragmentation forbidden must cross both layers both ways, and one a
+    byte larger must be refused. A capture inside the private link must hold
+    flannel's WireGuard packets and no fragment. The check removes the private
+    link when it ends.
+17. **1.2:** the rollback to VXLAN, by the same steps. Each node must run
+    `flannel.1` at the VXLAN pod MTU with no `flannel-wg`, and every Node's
+    annotation must read `vxlan`. After the workload restart, a full-size pod
+    ping crosses the link both ways.
 
 The report (`exomem-k3s-link-rehearsal-report-v1`) records each check's
-evidence and the rendered configuration. Exit 0 means every check passed, 1
+evidence and the rendered configuration. Its `cross_node_http_request`
+measurement holds the request timings of checks 12 and 15. Both nodes share
+one kernel and CPU, so it compares the backends on that runner only. Exit 0 means every check passed, 1
 a check failed, and 2 the rehearsal itself failed.

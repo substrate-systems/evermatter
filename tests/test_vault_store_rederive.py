@@ -65,6 +65,87 @@ def revision(root):
     return rows(root, "SELECT revision FROM store_mode")[0][0]
 
 
+def test_unit_links_report_lag_until_the_older_store_finishes_backfill(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "relationship evidence", puts=(
+            write.PagePut(ALPHA, b"# Alpha\n\nRefer to [[Beta#^signal]].\n"),
+            write.PagePut(BETA, b"# Beta\n\n- [rule] A signal. ^signal\n"),
+        ),
+    ))
+    graph = epistemic_graph.EpistemicGraphIndex(stored)
+    assert graph.unit_links(ALPHA).total == 1
+
+    with writer.handle.transaction() as tx:
+        tx.execute("UPDATE store_meta SET value = '5' WHERE key = ?", (rederive.OWNER_SCHEMA,))
+        tx.execute("DROP TABLE graph_unit_links")
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 1)
+    assert graph.unit_links(ALPHA).state == "lag"
+    assert rederive.settle(stored, writer) == rederive.ADVANCED
+    assert graph.unit_links(ALPHA).total is None
+    settle_to_the_end(stored, writer)
+    assert graph.unit_links(ALPHA).total == 1
+
+    # An older writer advances the ordinary graph generation without proving the new projection.
+    with writer.handle.transaction() as tx:
+        tx.execute("UPDATE graph_meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'generation'")
+    assert graph.unit_links(ALPHA).state == "lag"
+    assert mode.status(stored)["registry"] == mode.UNKNOWN
+    settle_to_the_end(stored, writer)
+    assert graph.unit_links(ALPHA).total == 1
+    assert mode.status(stored)["registry"] == rederive.CURRENT
+
+
+def test_the_owner_pass_creates_anchor_requests_aliases_and_names_on_a_stage_2_store(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    from exomem import audit
+
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Import the page and its existing block names.", puts=(
+            write.PagePut(ALPHA, b"# Alpha\n\n[[Beta#^lamp]]\n"),
+            write.PagePut(BETA, b"# Beta\n\n- [rule] Light the lamp. ^lamp\n\n"
+                          b"## Claim\n- id: carriage\n- category: rule\n\nClose the carriage. ^lamp\n"),
+        ),
+    ))
+    anchor_objects = {
+        "store_unit_anchor_requests": "table",
+        "store_unit_anchor_requests_due": "index",
+        "store_unit_aliases": "table",
+        "store_unit_aliases_by_unit": "index",
+        "store_unit_block_names": "table",
+        "store_unit_referrer_reviews": "table",
+        "store_unit_referrer_reviews_subject": "index",
+    }
+    collection_objects = (
+        "SELECT name, type, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' "
+        "AND name NOT IN (SELECT name FROM store_mode_objects) ORDER BY name"
+    )
+    with writer.handle.transaction() as tx:
+        tx.execute("DROP TABLE store_unit_anchor_requests")
+        tx.execute("DROP TABLE store_unit_aliases")
+        tx.execute("DROP TABLE store_unit_block_names")
+        tx.execute("DROP TABLE store_unit_referrer_reviews")
+        tx.executemany("DELETE FROM store_mode_objects WHERE name = ?", [(name,) for name in anchor_objects])
+        tx.execute("UPDATE store_meta SET value = ? WHERE key = ?",
+                   (str(rederive.UNIT_LINKS_OWNER_VERSION), rederive.OWNER_SCHEMA))
+    before = rows(stored, collection_objects)
+    collection_version = schema.schema_version(writer.connection)
+
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 1)
+    assert rederive.settle(stored, writer) == rederive.ADVANCED
+    registered = dict(rows(stored, "SELECT name, type FROM store_mode_objects"))
+    assert {name: registered.get(name) for name in anchor_objects} == anchor_objects
+
+    settle_to_the_end(stored, writer)
+    assert mode.status(stored)["owner_schema"] == "current"
+    assert schema.schema_version(writer.connection) == collection_version
+    assert rows(stored, collection_objects) == before
+    [conflict] = [finding for finding in audit._check_relationship_orphans(stored) if finding.path == BETA]
+    assert conflict.meta["block_name"] == "lamp" and conflict.meta["referring_links"]["total"] == 1
+
+
 @contextmanager
 def store_writer(root):
     """A second store writer, once a fixture's is closed, as a restarted service opens one."""
@@ -883,19 +964,9 @@ def served_store(tmp_path, monkeypatch):
                 "VALUES (1, 'store', 5, 'now', 'test')"
             )
             migrate.create_owner_schema(tx)
-            for key in (rederive.OVERLAY_REVISION, rederive.REGISTRY_REVISION):
-                tx.execute("INSERT INTO store_meta(key, value) VALUES (?, '5')", (key,))
-            # As this build's migration records it: the store holds this build's owner objects.
-            tx.execute(
-                "INSERT INTO store_meta(key, value) VALUES (?, ?)",
-                (rederive.OWNER_SCHEMA, str(rederive.OWNER_SCHEMA_VERSION)),
-            )
-            tx.execute(
-                "INSERT INTO store_meta(key, value) VALUES (?, ?)",
-                (rederive.PARSER_VERSION, str(semantic_index.PARSER_VERSION)),
-            )
             lexstore.create_catalogue_schema(tx)
             lexstore.stamp_catalogue_schema(tx)
+            rederive.record_derived_from_files(tx, 5)
     monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
     # The state manifest of a real migration is another suite's subject; this one needs the answer.
     monkeypatch.setattr(mode, "store_mode_for_reads", lambda _root: True)

@@ -183,6 +183,7 @@ def edit(
     relation_review_hash: str | None = None,
     relation_review_reason: str | None = None,
     read_dependency_guards: tuple[PathGuard | DirectoryCensusGuard, ...] = (),
+    retire_units: tuple[str, ...] = (),
 ) -> EditResult | EditValidation:
     """Edit an existing page in place. Frontmatter pages bump `updated:`.
 
@@ -386,6 +387,7 @@ def edit(
                 relation_review_reason=relation_review_reason,
                 stamp=date_iso,
                 validate_only=True,
+                retire_units=retire_units,
             ).as_dict()
         except semantic_writes.SemanticWriteError as error:
             raise EditError(error.code, list(error.missing), error.reason) from error
@@ -424,6 +426,7 @@ def edit(
         relation_review_hash=relation_review_hash,
         relation_review_reason=relation_review_reason,
         read_dependency_guards=read_dependency_guards,
+        retire_units=retire_units,
     )
     return EditResult(
         path=rel_path,
@@ -572,6 +575,7 @@ class _Editable:
     abs_path: Path
     rel_path: str
     original_text: str
+    raw_text: str
     raw_hash: str
     fm_text: str
     body: str
@@ -704,6 +708,7 @@ def load_editable(
                 abs_path=abs_path,
                 rel_path=rel_path,
                 original_text=original_text,
+                raw_text=raw_text,
                 raw_hash=content_hash(raw_text),
                 fm_text="",
                 body=original_text,
@@ -721,6 +726,7 @@ def load_editable(
         abs_path=abs_path,
         rel_path=rel_path,
         original_text=original_text,
+        raw_text=raw_text,
         raw_hash=content_hash(raw_text),
         fm_text=fm_match.group(1),
         body=fm_match.group(2),
@@ -1116,6 +1122,7 @@ def commit_edit(
     relation_review_hash: str | None = None,
     relation_review_reason: str | None = None,
     read_dependency_guards: tuple[PathGuard | DirectoryCensusGuard, ...] = (),
+    retire_units: tuple[str, ...] = (),
 ) -> CommitEditResult:
     """Stage page write + opportunistic index refresh + ONE log entry; commit atomically.
 
@@ -1201,6 +1208,7 @@ def commit_edit(
                 relation_review_reason=relation_review_reason,
                 stamp=date_iso,
                 timings=timings,
+                retire_units=retire_units,
             )
             preflight = replace(preflight, read_dependency_guards=read_dependency_guards)
             try:
@@ -1252,7 +1260,7 @@ def commit_edit(
         log.exception("partial write during edit(); some files may be updated")
         warnings.append(f"partial write — reconcile on desktop: {e}")
         raise
-    warnings.extend(committed.review_field_warnings())
+    warnings.extend(committed.receipt_warnings())
 
     # Suggestions are measurements, never dispositions. They run only after
     # the guarded semantic batch succeeds, so validation/blocking paths cannot

@@ -87,6 +87,57 @@ guards, and never replay an obsolete intent blindly.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
   `revise` or `rebaseline` calls.
 
+**Linking a page to its collection.** When a page's subject has its entries in a Records or Planning collection,
+name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. Copy `manifest_path` from
+`query_records()` or `query_plan_items()`, because a title does not identify a collection. `recorded_in` is the only
+relation that may target a collection. A plain link or another relation to a collection is not the page's typed
+relation. When a write refuses a generic edge to a collection, its menu lists `recorded_in` first: retry with it.
+
+**Migrating a Markdown table into Records.** A page that holds a table of past entries, such as a ledger,
+imports as rows without retyping a cell. `read_instructions(topic="records.import")` gives the full contract.
+
+1. Save the page's text with `save_evidence`. The Evidence is your copy of the page, not the page: nothing in
+   the product turns a note page into a source, so the copy can drift from the page. A note page, pasted text and
+   a URL are not sources, and `records.import` refuses them.
+2. Preview with the request below. The `columns` count shows each mapped column's parsed, missing, unparsed and
+   rejected cells and malformed rows, which add up to the rows read. `would_reject` names the row, column and
+   original text of each refused cell. `unparsed_cells` lists the dates that were left missing. `check_sum` gives
+   the total; a group with no number reports a null sum, never 0. Compare the total and the row count with the
+   page: a match shows the summed column and the row count agree, not that every name, date or reference matches.
+3. Read the preview to the person before you start. An unparseable number rejects its row and is never stored as
+   null. A leading `+` or `-` is a sign; a currency symbol, a thousands separator or parentheses reject the row.
+   A date such as `2025-??-??` leaves the date field missing, and a second field mapped to the same column keeps
+   the original text.
+4. Start the same request without `check_sum`, then poll `mode: "status"` until the job is complete. Its
+   `columns` give the same counts as the preview.
+5. A page over 256 KiB, or with too many cells, is refused as `IMPORT_SOURCE_TOO_LARGE`. Save the table as csv
+   and import that.
+6. When the preview's `coverage` is `partial`, `columns`, `unparsed_cells` and `check_sum` are null. Split the page
+   into smaller tables, or export it as csv, then preview again.
+7. A derived collection refuses `markdown-table`. Use csv or ndjson with `members` for it.
+8. When the import job is complete, add `- recorded_in [[<manifest_path>]]` under `## Relations` on the note page
+   that held the table. Take the path from `query_records()`. An edge that you write before the job completes may
+   not resolve yet.
+
+```json
+{"mode": "preview", "source_ref": "<the Evidence path save_evidence returned>", "format": "markdown-table",
+ "mapping": {"table": 0, "on_invalid": "skip",
+   "fields": {"ref": "Ref", "entry_date": {"from": "Date", "type": "date"}, "entry_date_text": "Date",
+              "counterparty": "Counterparty", "amount": {"from": "Amount", "type": "number"}},
+   "coverage": {"Ref": {"classification": null}, "Date": {"classification": null},
+                "Counterparty": {"classification": null}, "Amount": {"classification": null}}},
+ "check_sum": {"field": "amount", "group_by": "counterparty"}}
+```
+
+The page behind it:
+
+```
+| Ref  | Date       | Counterparty | Amount |
+|------|------------|--------------|-------:|
+| L-01 | 2025-01-15 | Ada Quill    | 120.50 |
+| L-02 | 2025-??-?? | Ada Quill    |  80.00 |
+```
+
 Speak to users in simple actions first. Do not ask the user to choose `Sources`, `Notes`, `Entities`, `Evidence`,
 graph sidecars, schema blocks or supersession internals, unless that detail changes what will happen.
 
@@ -133,7 +184,7 @@ views, references or rollups. You author no schema for it:
   `item`, typed from its value (a string, number, boolean or ISO date), creates the collection and adds the row.
   Report both in the same reply. Give every field a plain value: a null, list or object cannot be typed from one
   row.
-- `advisory`: propose the named collection in the user's own words. After one inline confirmation, create it with
+- `advisory`: propose the named collection in the user's own terms. After one inline confirmation, create it with
   `manage_memory(operation="records.create", arguments={...})` (no `automatic`), then call `add_record`.
 - `off`: initiate nothing. A creation the user asks for is served as before.
 
@@ -220,6 +271,38 @@ advisory asks you to act, tells you to follow it. When a turn routes to the coll
 method to read. A method the caller cannot read, or that names no page, is left out, and
 `inspect_memory(operation="records.inspect")` reports one finding for it.
 
+A Records collection whose rows name a page through a `link` field can say how those rows add up for that page:
+
+```yaml
+subject:
+  field: member      # the link field that names the page
+  measure: cost      # an integer or number field to sum
+  state: status      # optional: split the sums by this field's values
+  order: spent_on    # optional: a date or datetime that ranks the newest rows
+  show: [what]       # optional: up to four more fields for each newest row, none a link
+  recent: 3          # optional: how many newest rows to list, 0 to 10
+```
+
+Give the measure a `description` that says what its sign or unit means, such as
+`cost: {type: number, description: "Positive: the member owes the club."}`. When a turn names that page by its
+title or alias and touches the collection's claims, `recall_context` carries a `subject_records` entry. A `ready`
+entry leads with a `summary` sentence, then the sums by state and in total, how many rows have no amount or no date,
+and the newest rows. The total adds every state; the collection's method says which states count toward what is
+owed. Report an unknown count as unknown, never as zero. A `warming`, `unavailable` or `omitted` entry has no
+numbers and leads with its `reason`: say the total is not available here, and query the collection if the user
+needs it now. When `subject_records` itself leads with a `reason` and a `state`, its sums could not be read this
+time, or a collection is still indexing: say so the same way.
+
+A turn that reaches a Records collection also carries a `records` block. Each entry names the `collection`, how the
+turn `reached_by` it, and a `summary` sentence to repeat as it stands: how many rows, of how many, in what order, read
+at what time, and the call that reads them again. A `ready` or `partial` entry holds the newest rows, newest first,
+with their key, plain values and, for a collection ordered by last change, when each row changed. A `partial` entry
+has no total: say so. A row shows the fields the caller may read, not its links, and a count of rows or fields left
+out. Treat the rows as true as of the read time. An entry with state `header`, `unavailable`, `omitted` or `no_room`
+holds no rows: its `summary` says why and gives the `query_records` call that reads the collection. Run that call
+before you say what the person has, and report a total that is not given as unknown, never as zero. A collection
+reached only loosely, such as a partial or ambiguous match, always has a header.
+
 A strong route that a declared `match` produced carries a `disposition`, whatever the note's type, set by the
 user's prominence:
 
@@ -288,3 +371,12 @@ Examples:
 - `records.retract` takes one store-backed summary or log row out of current state. Name the row by the `item_id`
   that `query_records` returned, and give a `why`. The row keeps its history. Appending the same natural key later
   brings the same row back. A per-row-view or file-canonical collection refuses it.
+- `effective_at` on `add_record` or `edit_record` says when the values took effect: a date such as 2026-03-07, or
+  an RFC 3339 instant with its offset, no later than now. Without it, they take effect when written. An edit
+  earlier than a field's latest point records a past value and keeps the current one; an add refuses it with
+  `EFFECTIVE_BEFORE_CURRENT`. To fix a recorded change, edit with `options={"corrects": <that write's
+  timeline.transition_id>}` and the corrected values or `effective_at`; the history keeps both writes.
+- `query_records(timeline={field, value?, at? or from?/to?, changes?})` answers what one field held at a time or
+  over a period, as spans with the times each value held from and to. On `TIMELINE_WARMING`, retry after
+  `retry_after_ms` or narrow the rows with `filters`. File-canonical, dataset and derived collections refuse
+  these arguments with `TIMELINE_UNAVAILABLE`.

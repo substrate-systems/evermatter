@@ -166,6 +166,31 @@ def test_unterminated_frontmatter_is_unresolved_for_semantic_scope(
         )
 
 
+def test_frontmatter_behind_repeated_byte_order_marks_is_unresolved_for_semantic_scope(
+    vault: Path,
+) -> None:
+    """Defect: the grammar allows one byte-order mark, so a page that starts with two read as having no
+    frontmatter, and a tag scope released it whole to a reader it withholds it from."""
+    _write_scope(
+        vault,
+        "confidential",
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB1\ntags: ["confidential"]\n',
+    )
+    pol = policy.load(vault)
+    page = vault / "Knowledge Base" / "Notes" / "marked.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("\ufeff\ufeff---\ntags: [confidential]\n---\n\nprivate body\n", encoding="utf-8")
+    parsed = _parse(vault, "Knowledge Base/Notes/marked.md")
+    assert parsed is not None
+
+    with pytest.raises(membership.MembershipUnresolved):
+        membership.evaluate_snapshot(
+            parsed,
+            pol,
+            content_hash=hashlib.sha256(page.read_bytes()).hexdigest(),
+        )
+
+
 def test_type_selector_resolves_membership(vault: Path) -> None:
     _write_scope(
         vault,
@@ -1301,6 +1326,33 @@ def test_a_scene_frame_keeps_its_own_scopes_and_takes_its_videos(vault: Path) ->
     snapshot = membership.evaluate_snapshot(frame, loaded, content_hash=content_hash)
 
     assert live == snapshot == frozenset({"01ARZ3NDEKTSV4RRFFQ69G5FB2", "01ARZ3NDEKTSV4RRFFQ69G5FB4"})
+
+
+def test_frame_inherits_from_parent_with_canonical_filename(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On case-insensitive filesystems a parent reference can differ from the scoped spelling."""
+    from exomem import find_corpus
+
+    _video_with_a_frame(vault)
+    canonical = Path(_VIDEO).with_name("Clip.mp4.md").as_posix()
+    relative_path = find_corpus.page_relative_path
+
+    def use_canonical_case(path: Path, root: Path) -> str:
+        relative = relative_path(path, root)
+        return canonical if relative == _VIDEO else relative
+
+    monkeypatch.setattr(find_corpus, "page_relative_path", use_canonical_case)
+    scope_id = "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+    _write_scope(vault, "parent", f'governance_version: 1\nid: {scope_id}\npaths: ["{canonical}"]\n')
+    frame = _parse(vault, _VIDEO_FRAME)
+    compiled = policy.load(vault)
+
+    assert frame.snapshot_hash is not None
+    assert membership.evaluate(frame, compiled) == {scope_id}
+    assert membership.evaluate_snapshot(
+        frame, compiled, content_hash=frame.snapshot_hash,
+    ) == {scope_id}
 
 
 def test_a_page_that_claims_a_video_parent_keeps_its_own_scopes(vault: Path) -> None:

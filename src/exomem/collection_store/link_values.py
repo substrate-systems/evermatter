@@ -44,6 +44,8 @@ class LinkValues:
         # value -> (what is stored, the warning's code or None, the candidate pages a warning names)
         self._memo: dict[str, tuple[str, str | None, tuple[str, ...]]] = {}
         self._warned: dict[tuple[str, str], str] = {}
+        # The field of each value that names no page, in the order met
+        self._unresolved: list[str] = []
         # (field, supplied value) -> the stable ref stored in its place
         self._changed: dict[tuple[str, str], str] = {}
 
@@ -63,10 +65,14 @@ class LinkValues:
         return found
 
     def notes(self) -> dict[str, Any]:
-        """What the write reply adds: ``warnings`` for values stored as written, ``canonical_links`` for values stored as refs."""
+        """What the write reply adds: ``warnings`` for values stored as written, ``links_without_page`` for the field of
+        each value that names no page, and ``canonical_links`` for values stored as refs."""
         notes: dict[str, Any] = {}
         if self._warned:
             notes["warnings"] = self.warnings()
+        if self._unresolved:
+            # Such a value is stored as text and links once a page with that name exists; a reply's lead says so.
+            notes["links_without_page"] = self._unresolved[:_WARNED]
         if self._changed:
             shown = [{"field": field, "supplied": supplied, "stored": stored}
                      for (field, supplied), stored in islice(self._changed.items(), _WARNED)]
@@ -83,6 +89,8 @@ class LinkValues:
         stored, problem, candidates = self._memo[value]
         if problem is not None and (name, value) not in self._warned:
             self._warned[(name, value)] = _warning(name, value, problem, candidates)
+            if problem == UNRESOLVED:
+                self._unresolved.append(name)
         if stored != value:
             self._changed.setdefault((name, value), stored)
         return stored
@@ -98,7 +106,8 @@ class LinkValues:
                 authorize_path=self._operation.allows_file)
         projector = self._projector
         found = projector.resolve(raw)
-        # A read withholds a bare title, which only resolves written as a wikilink; a path or a URI needs no brackets.
+        # A read takes a bare value as a wikilink only when it holds no wikilink or path syntax. A write also tries
+        # one with an alias or a backslash, so `Alpha|x` stores Alpha's ref and drops the alias.
         if found.kind == "none" and "/" not in raw and "[[" not in raw:
             found = projector.resolve(f"[[{raw}]]")
         if found.kind == "ambiguous":

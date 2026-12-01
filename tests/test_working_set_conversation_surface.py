@@ -2,25 +2,59 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+import inspect
+
+from exomem import commands as commands_module
 from exomem import server
 
 SCAFFOLD_SKILL = Path(__file__).resolve().parents[1] / "src/exomem/_scaffold/_Schema/SKILL.md"
+SCHEMA_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "mcp_tool_schemas.json"
 
 
-def test_the_instructions_still_ask_for_the_message_verbatim() -> None:
+def test_the_instructions_ask_for_the_request_not_the_users_words() -> None:
+    """The Claude plugin directory refuses a tool field that asks for the user's own
+    messages copied word for word. Recall needs the request,
+    not a byte-exact copy. The tool-schema fixture pins the field descriptions; the
+    server instructions are checked here."""
     text = server.SERVER_INSTRUCTIONS
-    assert "verbatim" in text
-    assert "skip if a hook injected this turn's working set" in text
-    assert "Follow `next_action`" in text
+    assert "with their request as turn" in text
+    assert "skip it if a hook injected this turn's context" in text
+    assert "`next_action`" in text
+
+
+def test_no_published_description_uses_the_copying_words_the_directory_cites() -> None:
+    """The Claude plugin directory's policy names "exact" and "do not paraphrase" as the wording that
+    marks a field asking for the user's messages copied word for word. A regenerated snapshot
+    that brings one back would fail the next directory scan, so the published text stays free
+    of them. The list is the directory's two cited words plus two synonyms we add: a closed
+    set of copying instructions, not a guess at meaning."""
+    cited = ("exact", "verbatim", "word for word", "paraphrase")
+    texts = [server.SERVER_INSTRUCTIONS]
+
+    def collect(value: object) -> None:
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if key == "description" and isinstance(child, str):
+                    texts.append(child)
+                else:
+                    collect(child)
+        elif isinstance(value, list):
+            for child in value:
+                collect(child)
+
+    collect(json.loads(SCHEMA_FIXTURE.read_text(encoding="utf-8")))
+    found = [(word, text) for text in texts for word in cited if word in text.lower()]
+    assert found == []
 
 
 def test_the_instructions_point_at_the_tool_and_stay_within_the_length_bound() -> None:
     """Orchestrator ruling on #1455: the guidance lives in the tool description;
     the instructions carry a short pointer and the 900-character bound stands."""
     text = server.SERVER_INSTRUCTIONS
-    assert "`conversation` (see the tool)" in text
+    assert "in `conversation`" in text
     assert "never rewrite" not in text, "the full sentence belongs in the tool description"
     assert len(text) <= 900, len(text)
 
@@ -28,24 +62,21 @@ def test_the_instructions_point_at_the_tool_and_stay_within_the_length_bound() -
 def test_the_instructions_still_say_what_the_server_is() -> None:
     """Ruling L1 on #1463: the identity sentence survives the compression."""
     text = server.SERVER_INSTRUCTIONS
-    assert text.startswith("This server is the user's long-term governed memory.")
+    assert text.startswith("This server is the user's long-term memory;")
     assert len(text) <= 900, len(text)
 
 
 def test_initialize_requires_live_policy_before_sending_context() -> None:
     """Connection alone must not override an explicit-only engagement setting."""
     text = server.SERVER_INSTRUCTIONS
-    assert "read_instructions" in text and "live" in text
-    assert "policy" in text
-    assert "proactive_capture" in server.SERVER_INSTRUCTIONS
-    assert "requested" in server.SERVER_INSTRUCTIONS
+    assert "At engagement off, recall only when asked" in text
 
 
 def test_initialize_limits_conversation_to_relevant_excerpts() -> None:
     """The compiler's input bounds are not consent to send unrelated earlier turns."""
     # Clients may review initialize instructions without expanding the tool.
     assert "relevant excerpts" in server.SERVER_INSTRUCTIONS
-    assert "never full history" in server.SERVER_INSTRUCTIONS
+    assert "never the whole history" in inspect.getdoc(commands_module.op_activate_context)
 
 
 ENGAGEMENT = SCAFFOLD_SKILL.parent / "references" / "engagement.md"
@@ -64,9 +95,9 @@ def test_the_engagement_reference_states_bounds_attachments_origin_and_no_attach
         "attachment",
         "origin",
         "focus",
-        "not the user's words",
+        "not part of the request",
         "reads no attachment",
-        "verbatim",
+        "current request",
     ):
         assert required in section, required
 
@@ -74,6 +105,6 @@ def test_the_engagement_reference_states_bounds_attachments_origin_and_no_attach
 def test_the_scaffold_line_names_conversation_and_attachments_generically() -> None:
     text = SCAFFOLD_SKILL.read_text(encoding="utf-8")
     line = next(line for line in text.splitlines() if "also pass `conversation`" in line)
-    assert "focus" in line and "attachment" in line and "never rewrite the turn" in line
-    assert "call `recall_context` with the turn verbatim" in text
+    assert "focus" in line and "attachment" in line and "current request" in line
+    assert "call `recall_context` with the request." in text
     assert "Follow `next_action`" in text

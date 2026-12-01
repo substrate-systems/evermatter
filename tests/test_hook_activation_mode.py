@@ -44,8 +44,8 @@ def test_mcp_turn_requests_native_activation_without_transport(monkeypatch, caps
     context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
     assert "read_instructions" in context and "recall_context" in context
     # Recall is per subject: the text must not cap it at one call per session.
-    assert "raw user turn" in context and "subject" in context and "once" not in context
-    assert "already" in context and "duplicate" in context
+    assert "user's request" in context and "subject" in context and "once" not in context
+    assert "already" in context and "do not recall again" in context
     assert continuation.MEMORY_CITATION_GUIDANCE in context
 
 
@@ -78,7 +78,7 @@ def test_working_set_transport_failure_requests_native_activation(monkeypatch, c
     )
     assert retrieve.main() == 0
     context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
-    assert "recall_context" in context and "native MCP" in context
+    assert "recall_context" in context and "Evermatter" in context
     assert "already activated" not in context
     assert continuation.MEMORY_CITATION_GUIDANCE in context
 
@@ -95,7 +95,7 @@ def test_native_activation_survives_a_missing_checkpoint_script(monkeypatch, cap
     )
     assert retrieve.main() == 0
     context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
-    assert "recall_context" in context and "raw user turn" in context
+    assert "recall_context" in context and "user's request" in context
 
 
 @pytest.mark.parametrize("branch", ["due", "coverage", "door"])
@@ -196,7 +196,7 @@ def test_installed_mcp_commands_bind_shared_scripts_to_each_profile(tmp_path, cl
             check=True,
         )
         context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
-        assert "native MCP" in context
+        assert "Evermatter" in context
         assert continuation.MEMORY_CITATION_GUIDANCE in context
         assert (home / "exomem-retrieve-nudge.log").is_file()
         health = installer.check_hooks(
@@ -455,7 +455,7 @@ def test_mcp_sends_the_reminder_on_a_short_acknowledgement(monkeypatch, capsys):
     monkeypatch.setattr(retrieve.sys, "stdin", io.StringIO(json.dumps(data)))
     assert retrieve.main() == 0
     context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
-    assert "[Evermatter native MCP activation]" in context
+    assert "[Evermatter activation]" in context
 
 
 @pytest.mark.parametrize(

@@ -16,17 +16,19 @@ import logging
 import os
 import shutil
 import signal
+import sqlite3
 import statistics
 import sys
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import test_media_store as media_store_suite
 import test_vault_store_read_write as read_write
+from test_evidence_custody_default import LABEL, _send, upload_env  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_media_store import _offload, _volume
 from test_scene_frames import _FakeImg, _scene
@@ -46,6 +48,8 @@ from exomem import (
     extraction_parts,
     freshness,
     graph_drain,
+    lexstore,
+    media_bindings,
     media_jobs,
     media_replicas,
     media_store,
@@ -57,6 +61,7 @@ from exomem import (
     scene_frames,
     schema,
     server_runtime,
+    service_standby,
     warmup,
     writer_lease,
 )
@@ -140,6 +145,133 @@ def commit(root, **change):
             writer, write.StoreChange(write.Origin.GOVERNED, "served test", **change)
         )
     )
+
+
+@pytest.mark.parametrize(("visible_name", "fragment", "hidden_body", "outcome"), [
+    ("Beacon", "^signal", "- [rule] West signal. ^signal", "ambiguous"),
+    ("Beacon Ledger", "signal", "## Signal\n\nWest signal.", "not_unit"),
+])
+def test_link_pages_resolve_the_visible_namesake_before_counting(
+    stored, service, visible_name, fragment, hidden_body, outcome,
+):
+    source = f"{NOTES}/Dispatch.md"
+    visible = f"{NOTES}/East/{visible_name}.md"
+    hidden = f"{NOTES}/West/Beacon.md"
+    commit(stored, puts=(
+        write.PagePut(source, (f"# Dispatch\n\nFollow [[Beacon#{fragment}|the signal]].\n"
+                               f"\n![[Beacon#{fragment}]]\n\n`[[Beacon#{fragment}]]`\n").encode()),
+        write.PagePut(visible, b"---\ntitle: Beacon\n---\n# Beacon\n\n- [rule] East signal. ^signal\n"),
+        write.PagePut(hidden, f"---\ntitle: Beacon\n---\n# Beacon\n\n{hidden_body}\n".encode()),
+    ))
+    derived(stored)
+    assert store_rows(
+        stored, "SELECT resolution FROM graph_unit_links WHERE source_path = ? ORDER BY occurrence", source,
+    ) == [(outcome,), (outcome,)]
+
+    graph = epistemic_graph.EpistemicGraphIndex(stored)
+    assert graph.unit_links(visible, incoming=True).total == 0
+    def allowed(path):
+        return path != hidden
+
+    first = graph.unit_links(visible, incoming=True, keep=allowed, limit=1)
+    assert first.state == "ready" and first.total == 2
+    assert [(path, link.embed) for path, link in first.links] == [(source, False)]
+    second = graph.unit_links(visible, incoming=True, keep=allowed, limit=1, after=first.next_after)
+    assert second.total == 2 and second.next_after is None
+    assert [(path, link.embed) for path, link in second.links] == [(source, True)]
+    assert graph.unit_links(hidden, incoming=True, keep=allowed).total == 0
+
+
+def test_fragment_landing_follows_committed_bytes_while_the_projection_lags(stored, service, monkeypatch):
+    source = f"{NOTES}/Watch.md"
+    graph = epistemic_graph.EpistemicGraphIndex(stored)
+    (stored / BETA).write_text("# Beta\n\n- [rule] Obsolete signal. ^removed\n")
+    commit(stored, puts=(
+        write.PagePut(BETA, b"---\ntitle: Beta\n---\n# Beta\n\n## Overview\n\n- [rule] Current signal. ^signal\n"),
+        write.PagePut(source, b"# Watch\n\n[[Notes/Beta#^signal]] [[Notes/Beta#^removed]] [[Notes/Beta#Overview]]\n"),
+    ))
+    derived(stored)
+    sql = "SELECT fragment, resolution FROM graph_unit_links WHERE source_path = ? ORDER BY occurrence"
+    assert store_rows(stored, sql, source) == [
+        ("^signal", "unit"), ("^removed", "missing"), ("Overview", "not_unit"),
+    ]
+    assert graph.unit_links(source).total == 1
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: derivation.Drained())
+        commit(stored, deletes=(write.PageDelete(BETA),))
+        assert store_rows(stored, "SELECT path FROM store_derivation_queue WHERE path = ?", BETA) == [(BETA,)]
+        page = graph.unit_links(source)
+        assert page.state == "lag" and page.total is None
+    derived(stored)
+    assert graph.unit_links(source).total == 0
+    assert store_rows(stored, sql, source) == [
+        ("^signal", "missing"), ("^removed", "missing"), ("Overview", "missing"),
+    ]
+    assert (stored / BETA).exists()
+
+
+def test_link_pages_find_a_moved_claim_after_filtering_the_live_namesake(stored, service):
+    source = f"{NOTES}/Dispatch.md"
+    visible = f"{NOTES}/Moved Claim.md"
+    hidden = f"{NOTES}/Current/Beacon.md"
+    prior = f"{NOTES}/Prior/Beacon.md"
+    moved_text = (
+        "---\ntitle: Moved Claim\nexomem_id: 11111111-1111-4111-8111-111111111111\n"
+        f"moved_from:\n- path: {prior}\n---\n# Moved Claim\n\n- [rule] East signal. ^signal\n"
+    )
+    commit(stored, puts=(
+        write.PagePut(source, b"# Dispatch\n\n[[Beacon#^signal]] ![[Notes/Prior/Beacon#^signal]]\n"),
+        write.PagePut(visible, moved_text.encode()),
+        write.PagePut(hidden, b"# Beacon\n\n- [rule] West signal. ^signal\n"),
+    ))
+    derived(stored)
+    graph = epistemic_graph.EpistemicGraphIndex(stored)
+
+    def allowed(path):
+        return path != hidden
+
+    page = graph.unit_links(visible, incoming=True, keep=allowed)
+    assert page.total == 2
+    assert [path for path, _ in page.links] == [source, source]
+    commit(stored, puts=(write.PagePut(visible, moved_text.replace("^signal", "^new").encode()),))
+    derived(stored)
+    assert store_rows(
+        stored, "SELECT resolution FROM graph_unit_links WHERE target_path = ?", visible,
+    ) == [("missing",)]
+    assert graph.unit_links(visible, incoming=True, keep=allowed).total == 0
+
+
+def test_a_served_assessment_commits_page_bytes_before_the_verdict_projection(stored, service, monkeypatch):
+    path = f"{NOTES}/Insights/Signal Assessment.md"
+    commit(stored, puts=(write.PagePut(
+        path,
+        b"---\ntitle: Signal Assessment\ntype: insight\nstatus: active\n---\n# Signal Assessment\n\n"
+        b"See the [[Beacon Design]].\n\n"
+        b"## Claim\n- id: signal\n- verdict: confirmed\n\nThe signal is visible.\n\n"
+        b"## Claim\n- id: lamp\n- verdict: confirmed\n\nThe lamp is lit.\n",
+    ), write.PagePut(
+        f"{NOTES}/Insights/Beacon Design.md",
+        b"---\ntitle: Beacon Design\ntype: insight\nstatus: active\n---\n# Beacon Design\n\n"
+        b"## Observations\n\n- [rule] Keep the beacon lit.\n",
+    )))
+    derived(stored)
+    projected = "SELECT anchor, verdict FROM semantic_units WHERE parent_path = ? AND anchor IS NOT NULL ORDER BY anchor"
+    assert store_rows(stored, projected, path) == [("lamp", "confirmed"), ("signal", "confirmed")]
+    assessment = dict(path=path, operation="assess", unit="signal", verdict="refuted", reason="Checked at the pier.")
+    preview = call(stored, "observe_memory", **assessment, validate_only=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: derivation.Drained())
+        result = call(
+            stored, "observe_memory", **assessment, response_detail="full",
+            transition_token=preview["semantic"]["transition_token"],
+        )
+        assert result["diagnostics"]["operational"]["state"] == "committed"
+        assert b"verdict: refuted" in read_write.stored_body(stored, path)
+        assert store_rows(stored, projected, path) == [("lamp", "confirmed"), ("signal", "confirmed")]
+        assert epistemic_graph.EpistemicGraphIndex(stored).unit_links(path).state == "lag"
+    derived(stored)
+    assert store_rows(stored, projected, path) == [("lamp", "confirmed"), ("signal", "refuted")]
 
 
 @contextmanager
@@ -1153,6 +1285,111 @@ def test_a_served_start_runs_no_whole_vault_graph_rebuild_over_file_modes_graph_
     assert epistemic_graph.EpistemicGraphIndex(stored).available()
 
 
+def test_store_mode_restart_admits_retrieval_without_a_file_catalogue(stored, monkeypatch):
+    """The canonical store can serve even if its former Markdown catalogue never warms."""
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+
+    def file_catalogue_is_stale(*_args, **_kwargs):
+        pytest.fail("store-mode startup tried to rebuild the file catalogue")
+
+    monkeypatch.setattr(freshness, "rebaseline", file_catalogue_is_stale)
+    monkeypatch.setattr(lexstore, "request_lag_repair", file_catalogue_is_stale)
+    readiness.reset()
+    readiness.manage_runtime()
+    readiness.begin_warm()
+    try:
+        assert warmup.warm_retrieval_catalog(stored)
+        assert readiness.retrieval_admission(stored) == {"state": "ready", "admitted": True}
+        assert service_standby.prove_retrieval_catalog(stored)
+    finally:
+        readiness.reset()
+
+
+def test_store_mode_standby_reads_the_graph_without_the_retired_file_proof(stored):
+    # A file outside the canonical graph can change the legacy resolver's topology.
+    outside = stored / "Outside" / "file-only.md"
+    outside.parent.mkdir()
+    outside.write_text("---\ntitle: A file-only note\n---\n\nThis page has no store row.\n", encoding="utf-8")
+    assert epistemic_graph.EpistemicGraphIndex(stored).available()
+    service_standby.reset_for_tests()
+    readiness.reset()
+    readiness.begin_warm()
+    try:
+        assert service_standby.prove_retrieval_catalog(stored)
+        service_standby.prove_graph_snapshot(stored)
+        assert service_standby.cutover_components()["graph_snapshot"] == "ready"
+        assert service_standby.proved_checkpoint() is None
+        assert service_standby.adoption_record()["residue"] == 0
+    finally:
+        readiness.reset()
+        service_standby.reset_for_tests()
+
+
+def test_store_mode_standby_retries_an_unreadable_graph_without_a_file_change(stored, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise OSError("store unavailable")
+
+    service_standby.reset_for_tests()
+    service_standby.enter_standby()
+    monkeypatch.setattr(service_standby, "REPROVE_INTERVAL_SECONDS", 0.0)
+    try:
+        with monkeypatch.context() as broken:
+            broken.setattr(read, "snapshot", unavailable)
+            service_standby.prove_graph_snapshot(stored)
+        assert service_standby.cutover_components()["graph_snapshot"] == "waiting"
+
+        assert service_standby.reprove_graph_snapshot_if_due(stored)
+        assert service_standby.cutover_components()["graph_snapshot"] == "ready"
+    finally:
+        service_standby.reset_for_tests()
+
+
+def test_store_mode_standby_waits_when_the_graph_table_is_missing(stored):
+    service_standby.reset_for_tests()
+    with closing(sqlite3.connect(connection.store_path(stored))) as db:
+        db.execute("ALTER TABLE graph_nodes RENAME TO unavailable_graph_nodes")
+        try:
+            assert service_standby.prove_retrieval_catalog(stored)
+            assert not service_standby.prove_graph_snapshot(stored)
+            assert service_standby.cutover_components()["graph_snapshot"] == "waiting"
+        finally:
+            db.execute("ALTER TABLE unavailable_graph_nodes RENAME TO graph_nodes")
+            service_standby.reset_for_tests()
+
+
+def test_store_mode_startup_retries_a_temporary_read_failure(stored, monkeypatch):
+    """A quiet worker can recover without a health probe or the file event indexes."""
+    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")
+    monkeypatch.setattr(server_runtime, "CATALOGUE_RECOVERY_FIRST_BACKOFF_SECONDS", 0.01)
+    snapshot = read.snapshot
+    failed = False
+
+    def first_read_fails(root, **kwargs):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise OSError("store read temporarily unavailable")
+        return snapshot(root, **kwargs)
+
+    monkeypatch.setattr(read, "snapshot", first_read_fails)
+    activation = server_runtime.LocalRuntimeActivation(stored)
+    readiness.reset()
+    readiness.manage_runtime()
+    readiness.begin_warm()
+    try:
+        with pytest.raises(OSError, match="temporarily unavailable"):
+            warmup.warm_retrieval_catalog(stored)
+        readiness.finish_warm()
+        activation._start_catalogue_recovery(stored)
+        assert readiness.wait("retrieval_catalog", timeout=3)
+        assert readiness.retrieval_admission(stored)["admitted"]
+    finally:
+        activation._catalogue_stop.set()
+        if activation.catalogue_recovery is not None:
+            activation.catalogue_recovery.join(timeout=3)
+        readiness.reset()
+
+
 def test_a_save_after_a_restart_is_not_held_behind_a_graph_snapshot_proof(
     stored, service, monkeypatch
 ):
@@ -1237,6 +1474,8 @@ def test_a_media_store_offload_publishes_its_reference_through_the_served_door(
     boundary, so the original never records its stored copy and can never be evicted."""
     (stored / PICTURE).write_bytes(PICTURE_BYTES)
     importer.Importer(stored).import_paths([PICTURE])
+    # The watcher's reconcile thread makes the allowance's projection current; this test runs no watcher.
+    assert media_bindings.recover(stored)
 
     reference = _offload(stored, stored / PICTURE)
 
@@ -1251,6 +1490,8 @@ def test_a_quarantined_eviction_pointer_waits_for_a_busy_boundary_before_repair(
     """Preserve the pointer and bytes while the served boundary is busy, then publish a verified replacement."""
     (stored / PICTURE).write_bytes(PICTURE_BYTES)
     importer.Importer(stored).import_paths([PICTURE])
+    # The watcher's reconcile thread makes the allowance's projection current; this test runs no watcher.
+    assert media_bindings.recover(stored)
     reference = _offload(stored, stored / PICTURE)
     # The stored copy is gone. Eviction leaves its pointer for the repair worker.
     (Path(selected_store[0]["root"]) / reference.object / reference.version).unlink()
@@ -2053,3 +2294,46 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
     timeout = get_manager()._mutation_timeout_seconds
     assert max(max(times) for times in holds.values()) < timeout / 4
     assert max(b_busy) < timeout / 4 and max(q_busy) < timeout / 4
+
+
+def test_an_http_upload_commits_on_the_store_thread(stored, upload_env, monkeypatch):  # noqa: F811
+    """A request worker that took the vault boundary itself was refused VAULT_STORE_OFF_THREAD.
+
+    The refusal reached both doors: a ticket that saves on arrival answered `held` with a failed save, and
+    the plain upload answered 400. MCP's save_evidence stored the same file, because it commits through the
+    dispatcher that hops to the store thread.
+    """
+    import httpx
+    from fastmcp import FastMCP
+
+    from exomem import server_transfer
+    from exomem.governance import principal
+
+    root, who, app = upload_env
+    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "sekret")
+    plain = FastMCP("plain-upload")
+    server_transfer.register_transfer_routes(plain, vault_root=root, media_worker=None)
+
+    async def post_plain():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=plain.http_app()), base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={"Authorization": "Bearer sekret"},
+                files={"file": ("receipt.png", LABEL + b" receipt", "image/png")},
+                data={"scope": "northwind-hp7", "category": "receipts"},
+            )
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            ticket = commands.op_transfer_artifact(
+                root, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
+            )
+        arrived = _send(app, ticket["token"])
+        posted = asyncio.run(post_plain())
+
+    assert arrived.status_code == 201, arrived.text
+    assert arrived.json()["state"] == "stored", arrived.json()
+    assert arrived.json()["hash"] == hashlib.sha256(LABEL).hexdigest()
+    assert posted.status_code == 201, posted.text
+    assert posted.json()["hash"] == hashlib.sha256(LABEL + b" receipt").hexdigest()

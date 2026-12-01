@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from . import activation_result, capabilities, working_set_resolve
+from .operation_entries import format_call
 
 # Protocol prose bound, reserved before activation packet caching.
 MAX_CHARS = 240
@@ -18,9 +19,9 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
         activation_result.INDEX_WARMING: f"Recall is still warming; this is not an empty search. Use {search} for relevant stored material.",
         "ambiguous": f"These candidates need a choice. Call {activate} again with the original turn and `anchor` set to the ref you mean.",
         "method_reset": "Discard the skills, collections and approaches you hold before reuse. Read the current page for its scope and exclusions before applying it within existing authority.",
-        "method_selected": f"A saved skill or collection fits this turn: follow the contract in task_context.methods where it fits, within existing authority. Use {read} on its read_ref first when the contract is cut.",
-        "skill_check": f"The owner's own skills and collections are listed in `skills`. If one covers this turn, use {read} on it and follow it within existing authority before answering.",
-        "task_read": f"Use {read} to open a task_context read_ref before relying on it. Read its scope and exclusions before applying it within existing authority.",
+        "method_selected": f"A saved skill or collection fits this turn: follow its contract in the returned methods where it fits, within existing authority; a skill's result says how to follow it. Use {read} on its read ref first when the contract is cut.",
+        "skill_check": f"The owner's own skills and collections are listed in this recall. If one covers this turn, use {read} on it and follow it within existing authority before answering; a skill's result says how to follow it.",
+        "task_read": f"Use {read} to open a read ref from the task context before relying on it. Read its scope and exclusions before applying it within existing authority.",
         "review_due": "Apply the served stance with its review caveat; its check date has passed, so verify it before relying on it.",
         "slice_empty": f"Map and slice cover compiled material only. Use {search} for captured Sources; an empty slice is not proof of absence.",
         "related": f"Related pages (not loaded). Use {read} to read a relevant ref before relying on it.",
@@ -28,11 +29,144 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
     }
 
 
+def _offered(command: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """The call that carries `arguments` on the serving surface, or None when that surface does not offer it.
+
+    A move never names a call that would fail: the surface must list the spelled tool, and the
+    command's own renderings must still carry the selected kind (a Cloud cell withholds some).
+    """
+    try:
+        tool, spelled = capabilities.active_spell_call(command, arguments)
+    except ValueError:
+        return None
+    active = capabilities.current_active_surface()
+    if active is not None and not active.callable_commands.intersection((command, tool)):
+        return None
+    if active is not None and active.contributing_commands:
+        served = active.contributing_commands
+    else:
+        from .commands import PRODUCT_COMMANDS
+
+        served = PRODUCT_COMMANDS
+    entries = [entry for entry in served if getattr(entry, "name", None) == command]
+    if not entries:
+        # A default Cloud cell serves no `read_media`, though its door tool is listed for other operations.
+        return None
+    selecting = [rendering for entry in entries for rendering in entry.renderings if rendering.selector]
+    # A command whose reads and writes are separate renderings carries the kind in one of them.
+    if selecting and not any(
+        arguments.get(rendering.selector) in {variant.action for variant in rendering.variants}
+        for rendering in selecting
+    ):
+        return None
+    return tool, spelled
+
+
+def _viewable(hit: object) -> tuple[str, dict[str, Any], str] | None:
+    """The spelled call that shows this hit and its media kind, or None when this surface cannot show it.
+
+    `media_type` is the hit's media kind; `read_media` selects on the same closed kind names, so a
+    kind it does not carry (audio) gets no move.
+    """
+    if not isinstance(hit, Mapping):
+        return None
+    kind, path = hit.get("media_type"), hit.get("media_file")
+    if not (isinstance(kind, str) and isinstance(path, str) and path):
+        return None
+    call = _offered("read_media", {"media": kind, "path": path})
+    return None if call is None else (*call, kind)
+
+
+def _shown(hits: object) -> list[object]:
+    """What a search result can show, in order: its hits, then the pictures its note hits point at."""
+    listed = list(hits) if isinstance(hits, (list, tuple)) else []
+    pointers = [
+        pointer
+        for hit in listed if isinstance(hit, Mapping) and isinstance(hit.get("pictures"), list)
+        for pointer in hit["pictures"]
+    ]
+    return [*listed, *pointers]
+
+
+def _callable(command: str) -> bool:
+    """Whether this surface lets the caller call `command`: a move never names a tool that would fail."""
+    tools = capabilities.active_tools(command)
+    active = capabilities.current_active_surface()
+    # All names here are command-registry aliases, not interpretations of a user message.
+    names = (command, *tools, capabilities.active_spell_call(command, {})[0])
+    return bool(tools) and (active is None or bool(active.callable_commands.intersection(names)))
+
+
+def _later_turns(continuity: str | None) -> str | None:
+    """The later-turns move for this call, or None when the call gets none.
+
+    One recall at the start of a conversation left later questions answered from general
+    knowledge, although the user's recorded view existed (incidents of 2026-11-24 and 2026-11-25). Only a
+    hookless conversation client lacks per-turn guidance, and only a level that recalls
+    proactively asks for it; a conversation's first recall carries the move once.
+    """
+    from . import prominence
+    from .governance import principal
+
+    who = principal.current_principal()
+    if continuity or who is None or who.surface != "mcp":
+        return None
+    if prominence.context_for_surface(prominence.detect_surface()) != prominence.CONVERSATION_CONTEXT:
+        return None
+    if not prominence.engages_any_subject(prominence.resolve()):
+        return None
+    if not (_callable("search_memory") and _callable("activate_context")):
+        return None
+    text = (
+        "Before you answer a later turn with a new question or claim on the user's life, work or a topic their "
+        f"memory lists, {capabilities.active_call_text('search_memory', {})} it or call "
+        f"{capabilities.active_call_text('activate_context', {})} again: they may keep a view on it. "
+        "One about nothing of theirs needs none."
+    )
+    if len(text) > MAX_CHARS:
+        raise ValueError("later-turns prose exceeds its protocol bound")
+    return text
+
+
+#: The largest share of a caller's requested characters that the later-turns move may hold back.
+#: A caller that asks for a small packet keeps its map; the move then rides only on room left over.
+LATER_TURNS_MAX_SHARE = 0.1
+
+
+def later_turns_reserve(continuity: str | None, requested_chars: int) -> int:
+    """Characters the packet holds back so a full map cannot crowd out the later-turns move."""
+    try:
+        size = len(_later_turns(continuity) or "")
+    except Exception:  # noqa: BLE001 - an optional move never fails the read
+        return 0
+    return size if size <= requested_chars * LATER_TURNS_MAX_SHARE else 0
+
+
+def attach_later_turns(packet: dict[str, Any], continuity: str | None) -> None:
+    """Add the later-turns move to an MCP agent's first recall of a conversation, within its budget."""
+    try:
+        text = _later_turns(continuity)
+        if text is None:
+            return
+        budget = packet.get("budget")
+        if budget is not None:
+            used = budget.get("used_chars", 0)
+            if used + len(text) > budget["limit_chars"]:
+                raise ValueError("no room for the later-turns move")
+            budget["used_chars"] = used + len(text)
+        packet["later_turns"] = text
+    except Exception:  # noqa: BLE001 - an optional move never fails the read
+        packet.setdefault("diagnostics", []).append("later_turns_unavailable")
+
+
 def state(packet: Mapping[str, Any], *, search: bool = False) -> str | None:
     if (packet.get("abstention") or {}).get("reason") == activation_result.INDEX_WARMING:
         return activation_result.INDEX_WARMING
     if search:
-        return "search_miss" if not packet.get("hits", packet.get("results", packet.get("items"))) else None
+        hits = packet.get("hits", packet.get("results", packet.get("items")))
+        if not hits:
+            return "search_miss"
+        return "media_view" if any(_viewable(hit) for hit in _shown(hits)) else None
     # Anchor selection has no effect in maps mode; slice leads must not acquire that promise.
     if "map" not in packet:
         reason = (packet.get("abstention") or {}).get("reason")
@@ -70,13 +204,10 @@ def move(packet: Mapping[str, Any], *, search: bool = False) -> dict[str, Any] |
     if selected is None:
         return None
     command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory"}.get(selected)
-    if command is not None:
-        tools = capabilities.active_tools(command)
-        active = capabilities.current_active_surface()
-        # All names here are command-registry aliases, not interpretations of a user message.
-        names = (command, *tools, capabilities.active_spell_call(command, {})[0])
-        if not tools or (active is not None and not active.callable_commands.intersection(names)):
-            return None
+    if command is not None and not _callable(command):
+        return None
+    if selected == "media_view":
+        return _media_view_move(packet)
     text = templates(
         capabilities.active_call_text("activate_context", {}),
         capabilities.active_call_text("read_memory", {}),
@@ -89,6 +220,24 @@ def move(packet: Mapping[str, Any], *, search: bool = False) -> dict[str, Any] |
         result["tool"] = capabilities.active_spell_call(command, {})[0]
     # These moves require an agent choice; none has complete arguments yet.
     return result
+
+
+def _media_view_move(packet: Mapping[str, Any]) -> dict[str, Any]:
+    """Show the first viewable hit, else the first picture a note hit points at: a complete one-tool call.
+
+    `say` adds the download where it is offered.
+    """
+    hits = packet.get("hits", packet.get("results", packet.get("items"))) or ()
+    tool, args, kind = next(found for found in map(_viewable, _shown(hits)) if found)
+    more = ("to show several, pass their media_file values as paths in one call" if kind == "image"
+            else "for another hit of that kind, use its media_file as the path")
+    text = f"Call {tool} with these args to show this {kind}; {more}."
+    download = _offered("transfer_artifact", {"operation": "download", "artifacts": ["<media_file>"]})
+    if download is not None:
+        text += f" To give the user the file, call {format_call(*download)}."
+    if len(text) > MAX_CHARS:
+        raise ValueError("next-action prose exceeds its protocol bound")
+    return {"state": "media_view", "say": text, "tool": tool, "args": args}
 
 
 def attach(packet: dict[str, Any], *, search: bool = False) -> None:

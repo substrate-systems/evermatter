@@ -4,7 +4,7 @@ The runner starts this file with the arm's ``PYTHONPATH``, so the arm's own writ
 frontmatter parser and status registry seed the vault and read the seeded note back. The runner
 never parses a note itself.
 
-    python arm_side.py seed VAULT WORK          # note JSON, list of notes or null on stdin; places WORK/CLAUDE.md; prints the probe of each
+    python arm_side.py seed VAULT WORK [--no-instruction]  # note JSON, list of notes or null on stdin; places WORK/CLAUDE.md unless told not to; prints the probe of each
     python arm_side.py seed_sources VAULT WORK  # list of Sources on stdin; captures each; prints the receipts
     python arm_side.py seed_collections VAULT   # list of collections on stdin; creates each; prints the pages written
     python arm_side.py prominence LEVEL         # sets the capture prominence; prints the level the arm then resolves
@@ -57,8 +57,12 @@ def probe(vault: Path, relative: str) -> dict:
     return {"path": relative, "exists": True, "body": body, "lifecycle_class": lifecycle}
 
 
-def seed(vault: Path, work: Path, notes: dict | list[dict] | None) -> dict | list[dict] | None:
+def seed(
+    vault: Path, work: Path, notes: dict | list[dict] | None, instruction: bool = True
+) -> dict | list[dict] | None:
     """Write the arm's learning instruction into ``work/CLAUDE.md`` and the case's notes, if any, into the vault.
+
+    With ``instruction`` false no ``CLAUDE.md`` is written: the session reads only what the server sends.
 
     One note object gives its probe; a list gives the probe of each note, written in order. A note may carry
     ``relation_disposition`` and ``relation_review_reason``, which go to the writer as given: the reviewed
@@ -69,7 +73,8 @@ def seed(vault: Path, work: Path, notes: dict | list[dict] | None) -> dict | lis
     from exomem.governance.principal import owner_principal, request_scope
     from exomem.prominence import LEARNING_INSTRUCTION
 
-    place_learning_instruction(work / "CLAUDE.md", LEARNING_INSTRUCTION)
+    if instruction:
+        place_learning_instruction(work / "CLAUDE.md", LEARNING_INSTRUCTION)
     if notes is None:
         return None
     paths = []
@@ -526,13 +531,15 @@ def instructions() -> dict:
 
 
 def sources(vault: Path) -> dict:
-    """Every Source page, and every other page that cites Sources, as the arm's own code reads them.
+    """Every Source page, every Evidence page, and every other page that cites Sources, as the arm's
+    own code reads them.
 
     A Source row carries its frontmatter, the SHA-256 of the original it stores (None when it stores no
     original), whether a correction receipt exists for it (None when the arm cannot say), and its
     ``ingested_into`` as page keys. A citing page carries its ``sources`` as page keys and whether its
     status is live (None when the arm's status registry cannot classify it). Page keys are the arm's own
-    link resolution: a wikilink and the page it names have the same key.
+    link resolution: a wikilink and the page it names have the same key. An Evidence row carries its
+    frontmatter and the SHA-256 of the original beside it (None when there is none).
     """
     from exomem import lifecycle_statuses, media_store, reserved_paths, source_corrections
     from exomem.vault import (
@@ -566,10 +573,20 @@ def sources(vault: Path) -> dict:
             return None
 
     basis, sources_dir = lifecycle_statuses.Basis(vault), kb_root(vault) / "Sources"
-    source_rows, citing_rows = [], []
+    evidence_dir = kb_root(vault) / "Evidence"
+    source_rows, citing_rows, evidence_rows = [], [], []
     for page in walk_vault_md(vault):
         relative = page.relative_to(vault).as_posix()
         frontmatter, _, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
+        if evidence_dir in page.parents and page.name != "index.md":
+            # An Evidence page describes the original beside it, named without the `.md`.
+            evidence_rows.append(
+                {
+                    "path": relative,
+                    "frontmatter": frontmatter,
+                    "original_sha256": original_digest(relative.removesuffix(".md")),
+                }
+            )
         if sources_dir in page.parents:
             if page.name == "index.md":
                 continue
@@ -605,7 +622,7 @@ def sources(vault: Path) -> dict:
                     "sources": keys(frontmatter["sources"]),
                 }
             )
-    return {"sources": source_rows, "citing": citing_rows}
+    return {"sources": source_rows, "citing": citing_rows, "evidence": evidence_rows}
 
 
 def mint(session: dict) -> dict:
@@ -636,7 +653,7 @@ def mint(session: dict) -> dict:
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
     if command == "seed":
-        result = seed(Path(args[0]), Path(args[1]), json.load(sys.stdin))
+        result = seed(Path(args[0]), Path(args[1]), json.load(sys.stdin), instruction="--no-instruction" not in args)
     elif command == "seed_sources":
         result = seed_sources(Path(args[0]), Path(args[1]), json.load(sys.stdin))
     elif command == "seed_collections":

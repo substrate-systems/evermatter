@@ -6,6 +6,7 @@ The context catalogue, task-method projection, page reads and the session block
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Mapping, Sequence
@@ -41,13 +42,28 @@ def enabled() -> bool:
     return os.environ.get("EXOMEM_ACTIVATION_SKILLS", "on").strip().casefold() != "off"
 
 
+#: What a write's receipt says when it leaves a `SKILL.md` page without the fields that make it a skill, whether the
+#: write edits a skill or creates a page that never was one.
+NOT_A_SKILL = (
+    "This page is not a skill: a skill needs a name and a description in its frontmatter, both text, "
+    "so no turn offers it."
+)
+
+
+def is_skill_file(rel_path: str) -> bool:
+    """Whether a page could be a skill: named `SKILL.md`, anywhere in managed knowledge except Sources and Evidence.
+
+    Captured text in Sources and Evidence is not an instruction, so a `SKILL.md` there is no skill page at all.
+    """
+    return rel_path.rpartition("/")[2] == SKILL_FILE and vault.in_append_only_tree(rel_path) is None
+
+
 def recognise(rel_path: str, frontmatter: Mapping[str, Any] | None) -> Skill | None:
     """The skill a page is, or None.
 
-    A skill is a page named `SKILL.md` whose frontmatter has a non-empty string `name` and `description`,
-    anywhere in managed knowledge except Sources and Evidence, where captured text is not an instruction.
+    A skill is a skill file (`is_skill_file`) whose frontmatter has a non-empty string `name` and `description`.
     """
-    if rel_path.rpartition("/")[2] != SKILL_FILE or vault.in_append_only_tree(rel_path) is not None:
+    if not is_skill_file(rel_path):
         return None
     if not isinstance(frontmatter, Mapping):
         return None
@@ -59,6 +75,33 @@ def recognise(rel_path: str, frontmatter: Mapping[str, Any] | None) -> Skill | N
     # A name is served as one line without wikilinks, so whether a linked page exists changes no byte of it.
     name, description = " ".join(egress.without_wikilinks(name).split()), description.strip()
     return Skill(name, description) if name and description else None
+
+
+def names_skill_file(target: str) -> bool:
+    """Whether a path or link target ends in the Agent Skills file name, with or without `.md`.
+
+    `SKILL` is the file name that the Agent Skills format fixes, so this tests a format token, not meaning.
+    """
+    return target.rpartition("/")[2].removesuffix(".md") == SKILL_FILE.removesuffix(".md")
+
+
+def linked_pages(body: str) -> list[str]:
+    """The distinct pages a skill's body links by wiki link, in order, without anchors or aliases."""
+    pages: dict[str, None] = {}
+    for match in vault.find_body_wikilinks(body):
+        page, _anchor = vault.split_wikilink_target(match.group(1))
+        if page:
+            pages.setdefault(page)
+    return list(pages)
+
+
+def switched_off(lifecycle_class: str | None) -> bool:
+    """Whether a skill's status class switches it off: a class the status registry declares, other than `live`.
+
+    A skill with no status, or whose class cannot be read (None), stays live. This branches on the class the
+    registry declares and never on a status key, so a vault's own statuses switch a skill off by their class.
+    """
+    return lifecycle_class is not None and lifecycle_class != "live"
 
 
 def summary(description: str, limit: int) -> str:
@@ -77,6 +120,15 @@ def bounded_native_names(names: object) -> frozenset[str]:
         return frozenset()
     kept = (name.strip() for name in names[:NATIVE_SKILLS_MAX] if isinstance(name, str))
     return frozenset(name for name in kept if name and len(name) <= NATIVE_SKILL_NAME_MAX_CHARS)
+
+
+def task_lead_label(item: Mapping[str, Any]) -> str:
+    """Label a task lead for packet budgeting and the standalone hook."""
+    if item.get("kind") == KIND_SKILL:
+        # Quote the authored name so it cannot introduce a new instruction line.
+        name = json.dumps(str(item.get("name", "")), ensure_ascii=False)
+        return f"{KIND_SKILL} {name}"
+    return item.get("title", "")
 
 
 def item_line(item: Mapping[str, Any]) -> str:

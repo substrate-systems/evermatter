@@ -27,6 +27,7 @@ from test_vault_store_graph_readers import (
     CLAIM,
     LAMP,
     UNIT_PAGES,
+    comparable_graph,
     record_store_reads,
     write_pages,
 )
@@ -108,6 +109,7 @@ SAMPLES = {
     "query_data": {"path": DATA},
     "list_directory": {"path": "Knowledge Base/Notes", "recursive": True},
     "list_trash": {},
+    "memory_settings": {},
     "manage_faces:status": {"action": "status"},
     "list_inbound_links": {"target": CLAIM},
     "schema_memory:infer": {"operation": "infer", "subject": "categories"},
@@ -151,6 +153,7 @@ SAMPLES = {
     },
     "record_memory:inspect": {"action": "inspect", "collection": DATASET},
     "record_memory:query": {"action": "query", "collection": DATASET},
+    "record_memory:find_title": {"action": "find_title", "collection": DATASET, "title": "Harbour"},
     "record_memory:import:preview": {
         "action": "import", "collection": DATASET, "import_request": {"mode": "preview"},
     },
@@ -251,11 +254,18 @@ SAMPLES = {
         "new_path": "Knowledge Base/Notes/Archive/Lantern Claim.md",
     },
     "manage_memory_file:trash-list": {"operation": "trash-list"},
+    "manage_memory_file:classify": {
+        "operation": "classify", "validate_only": True, "path": SOURCE, "sensitivity": ["identity"],
+        "reason": "The survey names the keeper",
+    },
     "manage_memory_file:propose-reclassification": {
         "operation": "propose-reclassification", "path": SOURCE, "source_kind": "article",
     },
     "query_dataset": {"path": DATA},
     "read_media": {"path": "Knowledge Base/Notes/diagram.bin"},
+    # A test process holds no private signing authority, so each page names its refusal in the reply.
+    "transfer_artifact:download": {"operation": "download", "artifacts": ["Knowledge Base/Notes/diagram.bin"]},
+    "transfer_artifact:status": {"operation": "status", "status": "upload-0000000000000000"},
     "observe_transfer": {},
     "govern_memory:list": {"operation": "list"},
     "govern_memory:explain": {"operation": "explain", "audience": "external", "path": SECRET},
@@ -473,7 +483,7 @@ def answer(command, root, arguments, source_schema, *, store=False):
     return json.loads(json.dumps(value, default=str))
 
 
-def comparable(value, *, inbound_links=False):
+def comparable(value, *, inbound_links=False, prospective_relationships=False, graph_root=None):
     """Normalize response identity fields, retaining the content of a continuity token.
 
     The viewer's observed_at dates one observation. recall_context's
@@ -500,6 +510,15 @@ def comparable(value, *, inbound_links=False):
         generation.pop("index_generation", None)
     if "budget" in result:
         result["budget"].pop("serialized_chars", None)
+    if graph_root is not None and "graph" in result:
+        result["graph"] = comparable_graph(graph_root, result["graph"])
+    if prospective_relationships and "unit_ref" in result:
+        # Each preview allocates a fresh ID for its proposed row.
+        facts = result["semantic"]["contract_result"]["relation_disposition"]["qualifying_facts"]
+        for fact in facts:
+            if fact["logical_source_ref"] == result["unit_ref"]:
+                fact.pop("identity", None)
+        facts.sort(key=lambda fact: json.dumps(fact, sort_keys=True))
     if inbound_links:
         for container in (result, result.get("links")):
             if isinstance(container, dict) and isinstance(container.get("inbound"), list):
@@ -616,14 +635,7 @@ def prepare_sample(root, monkeypatch, request, sample):
 #: Each registered read that still breaks the store-mode read contract, why, and the only violations
 #: it may show. Its marker is strict, so a fix that makes the read pass fails here until its entry
 #: goes, and any other violation fails it as a regression.
-STORE_READ_GAPS: dict[str, tuple[str, frozenset[str]]] = {
-    "manage_memory_file:move": (
-        "the store-mode move preview runs the move's own checks, which stat the moved page and walk "
-        "its linkers on disk (store_targets.resolve_existing, store_targets.inbound_links, "
-        "move_file.plan_inbound_rewrites); the answer is the store's",
-        frozenset({"page filesystem read"}),
-    ),
-}
+STORE_READ_GAPS: dict[str, tuple[str, frozenset[str]]] = {}
 
 
 @pytest.mark.parametrize("sample", [
@@ -656,7 +668,9 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
         if sample_arguments.get("links"):
             assert vaults.prime_inbound_index(vault, eager=True)
         with scope():
-            before[caller] = comparable(answer(command, vault, arguments, source_schema), inbound_links=links)
+            before[caller] = comparable(
+                answer(command, vault, arguments, source_schema), inbound_links=links, graph_root=vault,
+            )
     # Exactly the listed samples refuse the owner, so the list counts the samples that prove only
     # an equal refusal.
     assert ("refusal" in before["owner"]) is (sample in OWNER_REFUSALS), f"file-mode sample: {before['owner']}"
@@ -682,6 +696,22 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 with scope():
                     before[caller] = comparable(answer(command, vault, arguments, source_schema), inbound_links=links)
     expected = copy.deepcopy(before)
+    if sample == "observe_memory:supersede":
+        # The store preview binds a stored relationship to its transition token.
+        for caller, scope in callers.items():
+            clear_reader_caches(vault)
+            with scope():
+                value = comparable(
+                    answer(command, vault, arguments, source_schema), inbound_links=links,
+                    prospective_relationships=caller == "owner",
+                )
+            if caller == "owner":
+                assert value["mutated"] is False
+                for field in ("operation", "path", "before_hash"):
+                    assert value[field] == before[caller][field]
+            else:
+                assert value == before[caller]
+            expected[caller] = value
     if name == "coordination_status":
         # Sidecar synchronization does not exist in store mode; assert the canonical revision instead.
         with read.snapshot(vault) as snapshot:
@@ -725,8 +755,13 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
         for caller, scope in callers.items():
             clear_reader_caches(vault)
             # Only migrated page rows count: a prospective destination or schema folder is no stored projection.
-            with scope(), record_store_reads(vault, monkeypatch, page_paths=owned) as events:
-                actual = comparable(answer(command, vault, arguments, source_schema, store=True), inbound_links=links)
+            with scope():
+                with record_store_reads(vault, monkeypatch, page_paths=owned) as events:
+                    raw = answer(command, vault, arguments, source_schema, store=True)
+                actual = comparable(
+                    raw, inbound_links=links, graph_root=vault,
+                    prospective_relationships=sample == "observe_memory:supersede" and caller == "owner",
+                )
             violations = []
             if actual != expected[caller]:
                 violations.append("answer differs")
@@ -740,6 +775,8 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 violations.append("off-thread snapshot")
             if events["machinery"]:
                 violations.append("file-mode machinery")
+            if events["checkpoints"]:
+                violations.append("file-mode graph checkpoint read")
             observations.append({
                 "caller": caller, "damage": damage, "violations": violations,
                 "events": events, "file_answer": before[caller], "expected_answer": expected[caller],

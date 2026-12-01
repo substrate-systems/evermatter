@@ -608,6 +608,8 @@ def test_exact_approved_unchanged_bridge_releases_but_source_stays_withheld(
 
     with request_scope(_external()):
         page = commands.op_get(vault, path=BRIDGE_PATH)
+        assert BRIDGE_PATH in egress.full_release_among(vault, [BRIDGE_PATH])
+        assert BRIDGE_PATH not in egress.full_release_among(vault, [BRIDGE_PATH], require_unstripped=True)
         hits = commands.op_find(
             vault,
             query="unlimited evening capacity",

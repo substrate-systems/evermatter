@@ -25,8 +25,9 @@ from typing import Any
 from .. import call_spans, mode, vault
 from ..cli_ops import OpError
 from ..collection_store.writer import CollectionWriter
-from . import ownership, read
+from . import ownership, read, relationships, unit_anchors
 from . import write as store_write
+from .unit_anchors import AnchorLanding
 from .write import (
     BinaryDelete,
     BinaryMove,
@@ -131,6 +132,8 @@ def commit_batch(
     retained_original: vault.PathGuard | None = None,
     publish_originals: Callable[[], None] | None = None,
     file_commit_witness: vault._BatchFileWitness | None = None,
+    relationship_change: relationships.Change | None = None,
+    anchor_landings: tuple[AnchorLanding, ...] = (),
 ) -> list[Path]:
     """Commit one batch to the store of ``vault_root`` in place of the file-mode flip.
 
@@ -146,7 +149,7 @@ def commit_batch(
     root = Path(vault_root)
     caller_writes = list(writes)
     if (
-        lifecycle is None
+        lifecycle is None and relationship_change is None
         and caller_writes
         and all(_holder_of(_relative(root, write.path)) is _Holder.FILE for write in caller_writes)
     ):
@@ -173,17 +176,21 @@ def commit_batch(
                 vocabulary_auxiliaries,
                 prepare,
             )
-    if not caller_writes and lifecycle is None:
+    if not caller_writes and lifecycle is None and relationship_change is None:
+        witness = curation_witness.pending_for(root)
+        if witness is not None and witness.ready:
+            raise NoStoreChange("the completed leaf witness belongs to the file writer")
         return []
     from .. import trash_metadata
 
     caller_writes = trash_metadata.prepare_binding_changes(root, caller_writes)
-    # A lifecycle commit with no page to write carries no curation witness: nothing to witness.
+    # A lifecycle commit with no page to write and no page moved carries no curation witness.
+    landed = _landed_hashes(lifecycle)
     augmented, witness = (
         curation_witness.augment_batch(
-            caller_writes, vault_root=root, planned_write=vault.PlannedWrite
+            caller_writes, vault_root=root, planned_write=vault.PlannedWrite, landed=landed
         )
-        if caller_writes
+        if caller_writes or landed
         else ([], None)
     )
     heat = working_set_heat.begin_commit(root, (write.path for write in caller_writes))
@@ -201,6 +208,8 @@ def commit_batch(
             lifecycle,
             retained_original,
             file_commit_witness,
+            relationship_change,
+            anchor_landings,
         )
     except BaseException:
         working_set_heat.abandon_commit(heat)
@@ -209,6 +218,8 @@ def commit_batch(
     # for the audit rows now, not at its idle poll. It runs for a caller that defers its fan-out
     # too, which `_after_commit` does not reach. A hint creates no worker.
     semantic_drain.signal(root)
+    if not anchor_landings or any(not landing.require_projected for landing in anchor_landings):
+        unit_anchors.note_written_pages(root, plan.pages)
     with call_spans.span("commit_tail.census"):
         # Before the write acknowledges, so the free-text census names the pages that no file holds.
         artifact_census.note_created(root, [write.path for _rel, write in plan.pages])
@@ -227,6 +238,26 @@ def commit_batch(
 
             writer_lease.defer_until_terminal_persisted(lambda: _derived_report(root, rels))
     return [write.path for write in caller_writes]
+
+
+def _landed_hashes(lifecycle: Lifecycle | None) -> dict[str, str]:
+    """The hash of the bytes that each lifecycle move lands at its destination.
+
+    A moved page travels in the store transaction, not as a planned write, so a curation witness
+    that binds the page's postcondition reads its hash here. The finalizer only reads it. A move
+    that keeps its page's bytes lands the bytes that its source expectation names.
+    """
+    if lifecycle is None:
+        return {}
+    landed: dict[str, str] = {}
+    for move in lifecycle.moves:
+        if move.body is not None:
+            landed[move.dst] = hashlib.sha256(move.body).hexdigest()
+            continue
+        expected = lifecycle.expect.get(move.src)
+        if expected is not None and expected.sha256 is not None:
+            landed[move.dst] = expected.sha256
+    return landed
 
 
 def _require_v1_authority(root: Path) -> None:
@@ -433,6 +464,8 @@ def _commit(
     lifecycle: Lifecycle | None = None,
     retained_original: vault.PathGuard | None = None,
     file_commit_witness: vault._BatchFileWitness | None = None,
+    relationship_change: relationships.Change | None = None,
+    anchor_landings: tuple[AnchorLanding, ...] = (),
 ) -> _Plan:
     from ..writer_lease import (
         log_active_mutation_phase,
@@ -496,6 +529,8 @@ def _commit(
             vacated_folders=plan.lifecycle.vacated_folders,
             refresh=tuple(plan.refresh),
             expect=plan.expectations(),
+            relationship_change=relationship_change,
+            anchor_landings=anchor_landings,
         )
         try:
             store_write.commit(writer, change)

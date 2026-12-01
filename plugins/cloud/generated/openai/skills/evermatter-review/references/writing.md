@@ -16,7 +16,10 @@ Resolve entity candidates against the active entity registry and the selected kn
    only when the identity is stable, and central or recurring, and useful beyond the current
    source. [Engagement](engagement.md) holds the eligibility rule.
 4. Pass known meaning as `relations=[{"kind": ..., "target": ...}]`. `connections` writes plain links
-   and states no meaning, so use a `relations` item to name a specific relation.
+   and states no meaning, so use a `relations` item to name a specific relation. Between two entities
+   a plain link is refused: how two entities relate is a `relations` item, and an
+   observation may quote what was said but does not replace the relation. How a person relates to
+   the user stays in that person's `relationship` field.
 5. If the reply says the entity type is unregistered, save the type through [vocabulary](vocabulary.md).
    Never edit frontmatter around the registry rule.
 
@@ -249,7 +252,7 @@ review. Raw capture stays valid without compilation.
    hypotheses and measurements distinct, keep coherent detail together, and cite the preserved originals in
    the first write. Handle durable entities through resolve-before-create and the vocabulary route.
 5. Review candidate relations against their meaning and evidence. Author a grounded specific relation, a
-   proposed new relation type, a plain link as the last resort, or no edge. Resolve registered meaning
+   proposed new relation type, a plain link as the last resort (not between two entities), or no edge. Resolve registered meaning
    before you author, and read the relation feedback after each write. Generic connectivity does not
    establish typed specificity, and a suggestion never establishes meaning by itself.
 6. Check the whole inventory once against the committed outputs, and report any unread, unavailable or
@@ -325,7 +328,8 @@ The vocabulary is extensible, not fixed.
 1. Resolve before you author: `inspect_memory(operation="connections.resolve_relation")`. Reuse a specific
    truthful registered relation when one fits.
 2. A write that adds the generic relation is refused. When no relation fits, propose a new relation type,
-   write a plain link as the last resort, or write no edge. No edge beats invented meaning.
+   write a plain link as the last resort (not between two entities), or write no edge. No edge beats
+   invented meaning.
 3. For a durable recurring distinction, propose it through [vocabulary](vocabulary.md). Meaning is immutable:
    a correction creates a new canonical key and deprecates the old one.
 
@@ -413,6 +417,16 @@ without the required edit owner reports that limit and does not invent another h
 
 ### Updating one unit with `edit_note`
 
+Read the page with `read_page(part="units")` and use the returned `unit_ref` as
+`observation` on a store-mode vault. Keep the reference returned by the edit.
+On a file-mode vault, use the returned versioned `id`. Read the unit again if
+the write reports `STALE_UNIT_REFERENCE`.
+
+If a body edit reports `REFERENCED_UNIT_CHANGED`, edit the unit by reference
+to keep its links. If the user intends to remove it, name its exact reference
+in the body edit's `retire_units`. For a move or embed, give the operation the
+home unit's reference and the destination page. See [tools](tools.md).
+
 An update rebuilds the whole unit. `verdict`, `check_by` and `as_of` persist when you omit them, and an empty
 string clears one. The unit id always persists, and metadata rows the tool does not own carry through.
 `tags`, `context` and `links` are replace-on-omit: omitting one clears it, so resend what should stay. A link in
@@ -421,5 +435,5 @@ categorical epistemic outcome, a judgment in words and never a confidence score.
 arguments={"subject": "categories"})` lists the accepted verdicts under `verdicts`. `add_observation` sets it on
 a new unit. A belief unit's `links` are replace-on-omit too: an update that omits `assesses` drops the claim the
 belief assesses, so resend it. Recording a degree of belief in `page-types.md` gives the unit's form.
-`edit_note(action="edit_observation", observation=<unit id>)` and `action="remove_observation"` check the unit
-version and refuse a stale id with the current one.
+`edit_note(action="edit_observation", observation=<unit id>)` and `action="remove_observation"` check the
+unit version when you pass an id.

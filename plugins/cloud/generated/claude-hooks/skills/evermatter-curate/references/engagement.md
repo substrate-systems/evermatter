@@ -15,10 +15,11 @@ live value; the table describes the levels and is not a request to change one.
 | `balanced` | As written below. |
 | `maximal` | Retrieve before every substantive turn. Treat the bar for "durable" as low and capture when torn. Say what you recalled and what you saved. |
 
-Only an explicit user request to change the setting authorizes `settings.set` or `settings.clear`.
-Read `settings.inspect` first and pass its revision. Recall, capture, reading instructions,
+Only an explicit user request to change the setting authorizes a `memory_settings`
+`change` or `reset`. Call `memory_settings` with nothing first; it shows the settings and
+guards the change itself. Recall, capture, reading instructions,
 installation and missing hooks never authorize a change. When `engagement` carries `hook_cadence`,
-`exomem prominence <level>` (CLI only) changes that client's local reminders, not the saved level.
+`evermatter prominence <level>` (CLI only) changes that client's local reminders, not the saved level.
 
 ## Proactive retrieval
 
@@ -30,8 +31,10 @@ In development work, reuse the context you already retrieved for the task. Refre
 dependency, a decision, a topic or a source version changes, or when the user asks. Keep
 implementation steps, test logs and transient PR or CI status in the repository. Capture reusable
 decisions, constraints, diagnosed failures and verified milestone outcomes in one pass at a
-meaningful boundary. A checkpoint or a tool call alone is not a capture trigger. This cadence never
-suppresses an explicit save request or a substantive landing.
+meaningful boundary. Record a tried approach's outcome, as
+[page-types](page-types.md#recording-a-tried-approach) defines it, at the boundary where its result
+is known. A checkpoint or a tool call alone is not a capture trigger. This cadence never suppresses
+an explicit save request or a substantive landing.
 
 ## Stepping-stones
 
@@ -103,7 +106,7 @@ write, never write the same thing twice, and stay silent when nothing qualifies.
 At a decision or stopping point you hold the most context.
 
 1. Record one bounded recap with `save_episode`: a one-line subject and summary, what was worked on,
-   decided and left open, and at most three verbatim user statements worth keeping.
+   decided and left open, and at most three things the user stated that are worth keeping.
 2. Compile or explicitly dismiss every Decided item, each on its own canonical page, with
    `edit_note`, `add_observation` or `supersede_note`.
 3. Cite the recap in `sources:` of each updated compiled note. The citation records the finished pass.
@@ -167,8 +170,8 @@ review counts stay global.
 
 ## Passing the conversation to activation
 
-In a longer conversation, or when the user's words lean on attachments, pass `conversation` to
-`recall_context` beside the verbatim `turn`. Never rewrite the turn. Pass it only when live
+In a longer conversation, or when the request leans on attachments, pass `conversation` to
+`recall_context` beside `turn`, the current request. Keep the conversation out of `turn`. Pass it only when live
 engagement warrants recall and the context is needed to resolve the current subject. Send relevant
 excerpts, never full history. Every field is optional:
 
@@ -183,8 +186,8 @@ before matching. Activation reads no attachment itself and runs no media model: 
 put in `focus` count. It stores no conversation text.
 
 Each anchor's `origin` says what reached it: the `turn`, your `focus`, both, or an earlier
-`conversation` turn. A focus is your cue, not the user's words. It never counts as your `anchor`
-choice and cannot settle an ambiguity between anchors that the user's own words reached. Earlier
+`conversation` turn. A focus is your cue, not part of the request in `turn`. It never counts as your
+`anchor` choice and cannot settle an ambiguity between anchors that the turn reached. Earlier
 turns and refs only strengthen an anchor that the turn or focus reached, or break a tie when an
 earlier turn named exactly one of the competitors.
 
@@ -196,7 +199,7 @@ Propose a fix to the user, and save none they have not agreed to, except through
 
 When the user says which page they meant, call `recall_context` again with the same turn and
 `anchor` set to that page. If the turn's words never reached it, the packet may carry one `learning`
-advisory. It names the user's words, the target, how often this happened and one option per way to
+advisory. It names the words of the turn, the target, how often this happened and one option per way to
 teach the vault. It writes nothing. Choose the option that fits, then run the option's `call`,
 adding the user's name (or the cue proposal) and a `why`.
 
@@ -207,7 +210,7 @@ adding the user's name (or the cue proposal) and a `why`.
   advisory's `review` ref as evidence in the proposal.
 - **Neither.** The words were a one-off: `decide_review_item(review_item="<review ref>", decision="dismiss", why="<why>")`.
   To quiet the whole kind, call
-  `manage_memory(operation="review.set_family", arguments={"ref": "exomem://review/family/activation-naming", "action": "quiet", "why": "<why>"})`.
+  `memory_settings(change={"notices": {"activation-naming": "quiet"}}, why="<why>")`.
 
 If the page changed after the advisory, read it again and decide again. To undo a learned name, edit it out of
 `learned_aliases`. To undo a registry change, read
@@ -246,7 +249,7 @@ change is a confirmed `restructure_execution`. Adoption never waits on these lat
 
 Only a live compiled page can carry `stance: true`. Sources and Evidence never supply global lines.
 At balanced or maximal, judge whether a correction applies to every task. If it does, propose the
-exact global line and cite the user's words. At light, write stance only on request; at off,
+exact global line and cite what the user said. At light, write stance only on request; at off,
 propose nothing. Keep a scoped rule in ordinary compiled knowledge.
 
 Marking an existing page promotes all its units. Show every resulting global line and get authority

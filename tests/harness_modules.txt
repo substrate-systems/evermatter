@@ -54,8 +54,10 @@ tests/test_hosted_bws_source.py
 tests/test_hosted_platform_operations.py
 tests/test_hosted_secret_handoff.py
 tests/test_hosted_terraform_contract.py
+tests/test_incident_attachment_cases.py
 tests/test_incident_collection_checks.py
 tests/test_incident_interrupted_write.py
+tests/test_incident_openai_http.py
 tests/test_incident_regressions.py
 tests/test_incident_server_child.py
 tests/test_incident_source_checks.py
@@ -191,6 +193,7 @@ tests/test_retrieve_nudge_journey.py
 tests/test_retrieve_nudge_working_set.py
 tests/test_service_installers.py
 tests/test_transactional_writes.py
+tests/test_unattended_install.py
 tests/test_unsupported_platform_disclosure.py
 tests/test_utility_glm_profile.py
 tests/test_utility_metered_limits.py

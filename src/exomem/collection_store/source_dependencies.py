@@ -171,7 +171,7 @@ class DependencyPlan:
         for value in self.native.values:
             key = value.projection_path, value.token if value.slot != "offline" else None, value.slot
             if key in self.native_by_key and self.native_by_key[key] != value:
-                raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "native preparation changed during observation")
+                raise connection.basis_moved("native preparation changed during observation")
             self.native_by_key[key] = value
 
     @property
@@ -263,13 +263,7 @@ def record_operation(method):
     def call(writer, *args, **kwargs):
         if kwargs.get("_prepare") is not None or writer._dependency_plan is not None:
             return method(writer, *args, **kwargs)
-        bound = signature.bind(writer, *args, **kwargs)
-        bound.apply_defaults()
-        values = dict(bound.arguments)
-        values.pop("self")
-        collection = values.pop("collection")
-        records._validate_why(values["why"])
-        records._validate_hold(values["hold"])
+        collection, values = record_inputs.bind_arguments(signature, writer, *args, **kwargs)
         phase = _ACQUISITION_PHASE.get()
         if phase == "prepare":
             prepared, plan, replay = _prepare_record(writer, method.__name__, collection, values)
@@ -322,11 +316,14 @@ def _bulk_plan(writer, prepared, arguments):
         row, actual, _ = writer._collection(manifest.collection_id, facade_profile="records")
         writer._rows_writable(actual, "bulk_upsert")
         identity = views.store_identity(writer.connection)
-        if (identity != prepared.store_identity or writer._container(row) != prepared.before_hash
-                or actual.manifest_version != manifest.manifest_version):
-            raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "bulk candidate basis changed")
+        if identity != prepared.store_identity:
+            raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "bulk store instance changed")
+        # A batch always pins its container: a moved one keeps that guard's refusal, which a replay would repeat.
+        records._expect_hash(arguments["expected_container_hash"], writer._container(row), "container")
+        if writer._container(row) != prepared.before_hash or actual.manifest_version != manifest.manifest_version:
+            raise connection.basis_moved("bulk candidate basis changed")
         if effective and any(not writer._operation.allows_file(path) for path in prepared.source_guards):
-            raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "bulk source authorization changed")
+            raise connection.basis_moved("bulk source authorization changed")
         requested = [(value.before_row_id, value.before_version) for value in inputs if value.before_row_id is not None]
         references.extend(value[0] for value in writer.connection.execute(
             "SELECT b.canonical_ref FROM json_each(?) r CROSS JOIN version_source_bindings b "
@@ -475,12 +472,29 @@ def _dependency_rows(writer, candidate):
         source_refs = [value.canonical_ref for value in resolved if value.canonical_ref is not None]
         references.extend(source_refs)
         current_references.extend(source_refs)
-    targets = [before["view_path"]] if before is not None else []
-    if held is not None:
-        targets.append(held["view_path"])
-    projections = dependency_window(writer.connection, manifest, targets)
+    projections = dependency_window(writer.connection, manifest, _own_views(candidate))
     return DependencyRows(candidate.store_identity, manifest.collection_id, references, current_references,
                           explicit, tuple(arguments["sources"]), sources_prepared, projections)
+
+
+def _own_views(candidate):
+    """The view pages of the row this write changes: its current row and the held candidate it resumes."""
+    views = [candidate.before["view_path"]] if candidate.before is not None else []
+    if candidate.held_basis is not None:
+        views.append(candidate.held_basis["view_path"])
+    return views
+
+
+def _own_basis(plan, candidate):
+    """What this row's write depends on: the Sources it cites and the native bytes of its own views.
+
+    The row and its held candidate are already rechecked under the final snapshot. The aggregate views and history
+    pages in the window belong to the whole collection, so another row's commit publishes them again whatever this
+    row holds.
+    """
+    own = set(_own_views(candidate))
+    return (plan.current_references, plan.sources_prepared,
+            tuple(value for value in plan.native.values if value.projection_path in own))
 
 
 def _observe_dependencies(root, selected, candidate):
@@ -563,10 +577,10 @@ def _commit_record(root, method, collection, arguments, prepared, plan):
         selected = _dependency_rows(writer, prepared)
     record_inputs.recheck_native(writer, prepared)
     fresh = _observe_dependencies(root, selected, prepared)
-    if (fresh.references != plan.references or fresh.native != plan.native
-            or fresh.sources_prepared != plan.sources_prepared):
-        raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record dependency basis changed")
-    return _publish(root, method, collection, arguments, plan, prepared)
+    if _own_basis(fresh, prepared) != _own_basis(plan, prepared):
+        raise connection.basis_moved("record dependency basis changed")
+    # The final observation replaces preparation's: the leaf keeps in place any view bytes that differ from it.
+    return _publish(root, method, collection, arguments, fresh, prepared)
 
 
 def _settle(phase, plan):

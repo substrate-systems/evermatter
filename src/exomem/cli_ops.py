@@ -175,6 +175,12 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     "STALE_PLAN_SNAPSHOT": "Re-run the Planning query against the current snapshot.",
     "PLAN_RESPONSE_TOO_LARGE": "Narrow the Planning query or request fewer rows.",
     "STALE_RECORD": "Re-read the record and retry with its current versions.",
+    "COLLECTION_STORE_INPUT_CHANGED": (
+        "Send the same call again: the request or the store it read changed while this save was being prepared."
+    ),
+    "COLLECTION_STORE_BASIS_MOVED": (
+        "Send the same call again: another change landed while this save was being prepared."
+    ),
     "STALE_RECORD_SNAPSHOT": "Re-run the query against the current collection snapshot.",
     "RECORD_RECOVERY_REQUIRED": (
         "Have the cell operator inspect and quarantine stale private transaction residue, "
@@ -202,6 +208,8 @@ _SERVICE_UNAVAILABLE_CODES = frozenset(
         "WRITER_COORDINATOR_CONTRACT_ABSENT",
         "MUTATION_LOCK_UNAVAILABLE",
         "RECORD_RECOVERY_REQUIRED",
+        "QUEUED_WRITE_STATUS_UNAVAILABLE",
+        "GOVERNANCE_RECEIPT_UNAVAILABLE",
         "MODEL_BUSY",
         media_capacity.UPLOAD_SPACE_BUSY,
         # Retrieval-index-reliability (restore-indexed-category-recall): a safe
@@ -249,6 +257,7 @@ _CONFLICT_CODES = frozenset(
         "BATCH_ROLLBACK_INCOMPLETE",
         "BATCH_CLEANUP_INCOMPLETE",
         "MUTATION_BUSY",
+        "WRITE_INTAKE_BUSY",
         "MUTATION_WARMING",
         "MUTATION_ACKNOWLEDGEMENT_PENDING",
         "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN",
@@ -257,6 +266,7 @@ _CONFLICT_CODES = frozenset(
         "MAINTENANCE_JOB_ACTIVE",
         "STALE_MAINTENANCE_PLAN",
         "RECLASSIFICATION_PREVIEW_STALE",
+        "RECLASSIFICATION_PREVIEW_INTERRUPTED",
         # Adoption Studio drift codes (add-adoption-studio): a stale plan/apply or a
         # proposal whose bound content changed since review is a conflict, not a
         # plain bad-request — the client's honest recourse is to re-scan/re-read,

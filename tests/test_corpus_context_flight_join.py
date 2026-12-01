@@ -739,6 +739,11 @@ _DECLARED_UNBOUNDED_JOINS = {
         "thread.join",
     ): "shutdown joins the stopped dispatcher and its final bulk worker; the supervisor bounds process retirement",
     (
+        "semantic_drain.py",
+        "StoreVectorDrain.join",
+        "thread.join",
+    ): "shutdown joins the stopped store-vector worker; the supervisor bounds process retirement",
+    (
         "server_runtime.py",
         "LocalRuntimeActivation._join_native_workers",
         "thread.join",
@@ -746,7 +751,7 @@ _DECLARED_UNBOUNDED_JOINS = {
     (
         "server_runtime.py",
         "_warm_embedding_matrix",
-        "embeddings.get_embedding_index(vault_root).start_corpus_matrix_load().join",
+        "index.start_corpus_matrix_load().join",
     ): "startup warm thread joins the background matrix load it shares; not a request path",
     (
         "server_runtime.py",

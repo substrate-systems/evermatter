@@ -42,6 +42,7 @@ from urllib.parse import quote, unquote
 
 from . import (
     activation_conventions,
+    build_record,
     capabilities,
     context_catalogue,
     context_roles,
@@ -690,6 +691,9 @@ def _usable(prepared: _Prepared) -> View | None:
     if prepared.caller.restricted and prepared.unlisted:
         # The catalogue is behind by work it cannot list, so it cannot say whether that work
         # touches a page this caller may see. It answers warming, never a guess at stale.
+        build_record.note_warming(
+            build_record.WAITING_ON_CONTEXT_CATALOGUE, working_set_runtime.background_build_state(prepared.root)
+        )
         return _abstention(prepared, INDEX_WARMING)
     return None
 
@@ -880,6 +884,7 @@ def _compile_profile(prepared: _Prepared) -> View:
     missing = packet["missing"]
     if any(entry.get("reason") == "lane_failed" for entry in missing):
         # A failed lane leaves knowledge unknown; warming costs a retry instead of silently serving omissions.
+        build_record.note_warming(build_record.WAITING_ON_CONTEXT_LANE)
         return _abstention(prepared, INDEX_WARMING)
     if packet.get("abstained"):
         return _abstention(prepared, UNAVAILABLE)
@@ -895,6 +900,9 @@ def _compile_profile(prepared: _Prepared) -> View:
     generation = _digest(json.dumps([row.item() for row in rows], sort_keys=True))
     # A losing build cannot publish lines from an obsolete catalogue state.
     if catalogue.token() != token:
+        build_record.note_warming(
+            build_record.WAITING_ON_CONTEXT_CATALOGUE, working_set_runtime.background_build_state(prepared.root)
+        )
         return _abstention(prepared, INDEX_WARMING)
     return View(prepared.ref, READY, generation, stale, rows,
                 missing=tuple(entry for entry in missing if entry.get("reason") == MISSING_TRUNCATED))
@@ -1279,6 +1287,140 @@ def count_attached(packet: dict[str, Any], chars: int) -> None:
         held["serialized_chars"] = serialized_chars(packet)
 
 
+def _recurrence_block(
+    root: Path, caller: CallerView, packet: Mapping[str, Any]
+) -> tuple[dict[str, Any], int] | None:
+    """At most two prior-attempt pointers from the recurrence projection.
+
+    A group qualifies when its group page is already served in this packet
+    (an anchor, a task-context lead or a method), or, for a caller admitted to
+    the project registry, when a served page or a resolved `project:` anchor
+    has a project the bound collection's `claims.match.project` declares. Each
+    pointer is charged against the packet's remaining budget; one that does not
+    fit leaves its ref as an overflow reference. No other lane's items or order
+    change, and nothing here touches unit text.
+    """
+    from . import audit as audit_module
+    from . import collection_claims, due_state, recurrence
+
+    groups = due_state.recurrence_view(root, caller.sees)
+    if not groups:
+        return None
+    served = _served_paths_and_refs(packet)
+    served_pages = _served_project_pages(packet)
+    projects_cache: dict[str, frozenset[str]] = {}
+
+    def page_projects(path: str) -> frozenset[str]:
+        if path not in projects_cache:
+            frontmatter = audit_module._page_frontmatter(root, path)  # noqa: SLF001
+            projects_cache[path] = (
+                recurrence.page_facets(frontmatter or {}).get("project", frozenset())
+                if frontmatter
+                else frozenset()
+            )
+        return projects_cache[path]
+
+    qualified: list[Mapping[str, Any]] = []
+    for group in groups:
+        if (
+            group["path"] in served
+            or group["ref"] in served
+            # The bound collection's manifest is evidence of the same
+            # relevance: a packet that serves it serves this group's topic.
+            or str(group.get("collection") or "") in served
+        ):
+            qualified.append(group)
+            continue
+        if not caller.projects_admitted or not group["match_project"]:
+            continue
+        wanted = collection_claims.normalize_match(
+            {"project": list(group["match_project"])}
+        ).get("project", frozenset())
+        if not wanted:
+            continue
+        anchors = [
+            item
+            for item in packet.get("anchors") or ()
+            if isinstance(item, Mapping) and str(item.get("ref") or "").startswith("project:")
+        ]
+        if any(
+            collection_claims.fold_value(str(item["ref"])[len("project:"):]) in wanted
+            for item in anchors
+        ) or any(page_projects(path) & wanted for path in served_pages):
+            qualified.append(group)
+    if not qualified:
+        return None
+    qualified.sort(key=recurrence.group_order)
+    limit = int((packet.get("budget") or {}).get("limit_chars") or 0)
+    used = int((packet.get("budget") or {}).get("used_chars") or 0)
+    items: list[dict[str, Any]] = []
+    overflow_refs: list[str] = []
+    omitted = 0
+    for group in qualified[:2]:
+        pointer = {
+            "line": recurrence.pointer_line(group),
+            "title": group["title"],
+            "ref": group["ref"],
+            "open_count": group["open_count"],
+            "first_open": group.get("first_open"),
+            "last_open": group.get("last_open"),
+            **({"regressed": True} if group.get("regressed") else {}),
+            "rows": list(group.get("latest_rows") or ()),
+        }
+        chars = len(json.dumps(pointer, ensure_ascii=False)) + 1
+        if used + chars <= limit:
+            items.append(pointer)
+            used += chars
+            continue
+        ref_chars = len(str(group["ref"])) + 4
+        if used + ref_chars <= limit:
+            overflow_refs.append(str(group["ref"]))
+            used += ref_chars
+        else:
+            omitted += 1
+    if not items and not overflow_refs:
+        return None
+    return (
+        {"items": items, "overflow_refs": overflow_refs, "omitted": omitted},
+        used - int((packet.get("budget") or {}).get("used_chars") or 0),
+    )
+
+
+def _served_paths_and_refs(packet: Mapping[str, Any]) -> set[str]:
+    """Every path or ref the packet already serves: anchors, task-context leads, methods."""
+    out: set[str] = set()
+    for item in packet.get("anchors") or ():
+        if isinstance(item, Mapping):
+            out.update(str(item[key]) for key in ("path", "ref") if item.get(key))
+    task = packet.get("task_context") or {}
+    candidates = task.get("candidates") or () if isinstance(task, Mapping) else ()
+    methods = (task.get("methods") or {}).get("items") or () if isinstance(task, Mapping) else ()
+    for item in (*candidates, *methods):
+        if isinstance(item, Mapping):
+            out.update(
+                str(item[key])
+                for key in ("source_ref", "read_ref", "ref", "path")
+                if item.get(key)
+            )
+    return out
+
+
+def _served_project_pages(packet: Mapping[str, Any]) -> set[str]:
+    """The served pages whose frontmatter may name a project: task-context leads and page anchors."""
+    out: set[str] = set()
+    task = packet.get("task_context") or {}
+    if isinstance(task, Mapping):
+        leads = list(task.get("candidates") or ())
+        leads.extend((task.get("methods") or {}).get("items") or ())
+        for item in leads:
+            if isinstance(item, Mapping) and item.get("source_ref"):
+                out.add(str(item["source_ref"]))
+    for item in packet.get("anchors") or ():
+        if isinstance(item, Mapping) and str(item.get("path") or "").endswith(".md"):
+            out.add(str(item["path"]))
+    return out
+
+
 def _map_description() -> str:
     """The map's description line. It names the call that reads a ref, spelled as the serving surface spells it."""
     return f"Index of what exists. Read a ref with {capabilities.active_call_text('read_memory', {'path': '<ref>'})}."
@@ -1478,6 +1620,17 @@ def _activation_packet(
                 prepare_slice()
             packet["turn_slice"] = slice_block
             packet["budget"]["used_chars"] += slice_packet_chars(slice_block)
+        # Attached last of the turn-reading blocks: the pointers size from what
+        # is LEFT after the map, the task context and the slice, so they never
+        # cost another lane an item.
+        try:
+            recurrence_block = _recurrence_block(root, prepared.caller, packet)
+        except Exception:  # noqa: BLE001 - optional pointers cannot break recall
+            log.warning("recurrence pointers unavailable", exc_info=True)
+            recurrence_block = None
+        if recurrence_block is not None:
+            packet["recurrence"], recurrence_chars = recurrence_block
+            count_attached(packet, recurrence_chars)
         reading = None
         if domain_profiles.enabled():
             # Compiled after the slice and the task context, which encode the turn when they run; the selection

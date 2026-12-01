@@ -26,9 +26,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from sqlite3 import Connection
 
-from .. import access, lexstore, registry_history, semantic_index, vault
+from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
+from ..governance import scope_sets
 from ..kbdir import managed_join
-from . import derive, mode
+from . import block_names, derive, mode, referrer_review
 
 _log = logging.getLogger(__name__)
 
@@ -38,12 +39,17 @@ _log = logging.getLogger(__name__)
 OVERLAY_REVISION = "vault_store_overlay_revision"
 REGISTRY_REVISION = "vault_store_registry_revision"
 PASS = "vault_store_registry_pass"
+#: The scope-set pass's own cursor (``scope_pass``): its epoch, phase and watermark. Rollback clears it with the rest.
+SCOPE_PASS = "vault_store_scope_pass"
 #: The version of the owners' objects (tables and indexes outside the collection schema) whose rows
 #: the store holds, and this build's version. A store that an older build set up lacks an object
 #: that this build derives; its pass creates the objects and derives every page, and only then
 #: records this version. Version 1 adds inbound links; version 2 adds page admission;
 #: version 3 adds payload hashes for legacy Evidence pages; version 4 adds lineage prior paths;
-#: version 5 adds authored unit row keys and title contact.
+#: version 5 adds authored unit row keys and title contact, version 6 adds unit links,
+#: version 7 adds deferred unit anchors and aliases, version 8 indexes block names,
+#: version 9 retains referrers that lose a binding or use a moved unit alias, version 10 keeps block-name
+#: conflicts, and version 11 adds the stored scope sets of page visibility.
 OWNER_SCHEMA = "vault_store_owner_schema"
 # These generations are the closed introduction versions of the owners' derived projections.
 INBOUND_LINKS_OWNER_VERSION = 1
@@ -55,10 +61,16 @@ PAYLOAD_HASHES_OWNER_VERSION = 3
 # ``owner_schema_behind`` count that as behind too.
 UNIT_ROW_KEYS_OWNER_VERSION = 5
 TITLE_CONTACT_OWNER_VERSION = UNIT_ROW_KEYS_OWNER_VERSION
-OWNER_SCHEMA_VERSION = UNIT_ROW_KEYS_OWNER_VERSION
+UNIT_LINKS_OWNER_VERSION = 6
+UNIT_ANCHORS_OWNER_VERSION = 7
+BLOCK_NAMES_OWNER_VERSION = 8
+REFERRER_REVIEW_OWNER_VERSION = 9
+BLOCK_CONFLICTS_OWNER_VERSION = 10
+SCOPE_SETS_OWNER_VERSION = 11
+OWNER_SCHEMA_VERSION = SCOPE_SETS_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
-KEYS = (OVERLAY_REVISION, REGISTRY_REVISION, PASS, OWNER_SCHEMA, PARSER_VERSION)
+KEYS = (OVERLAY_REVISION, REGISTRY_REVISION, PASS, SCOPE_PASS, OWNER_SCHEMA, PARSER_VERSION)
 
 #: The states that status reports: the closed set of this module's own states. ``unknown`` is
 #: ``mode.UNKNOWN``.
@@ -162,6 +174,7 @@ def record_derived_from_files(tx: Connection, revision: int) -> None:
     _set(tx, REGISTRY_REVISION, str(revision))
     _set(tx, OWNER_SCHEMA, str(OWNER_SCHEMA_VERSION))
     _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
+    epistemic_graph.stamp_unit_links_generation(tx)
     tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
 
 
@@ -170,7 +183,7 @@ def clear(tx: Connection) -> None:
     tx.executemany("DELETE FROM store_meta WHERE key = ?", [(key,) for key in KEYS])
 
 
-def read(conn: Connection) -> Registry:
+def read(conn: Connection, *, include_link_proof: bool = False) -> Registry:
     """The registry state that the store's own records show.
 
     ``unknown`` is a store that records no reflected revision, and one whose record of the last
@@ -189,6 +202,10 @@ def read(conn: Connection) -> Registry:
     changed = 0 if OVERLAY_REVISION not in meta else _revision(meta[OVERLAY_REVISION])
     owner = _revision(meta.get(OWNER_SCHEMA))
     behind = _owners_behind(meta.get(OWNER_SCHEMA)) or not lexstore.catalogue_schema_current(conn)
+    # Only the rebuild worker and the claim-link reader need the graph proof. Ordinary search
+    # can use its cached result without consulting the graph, even while link rows rebuild.
+    if include_link_proof and not behind:
+        behind = not epistemic_graph.unit_links_generation_current(conn)
     parser = _revision(meta.get(PARSER_VERSION))
     parser_behind = parser != semantic_index.PARSER_VERSION
     if reflected is None or changed is None or behind or parser_behind:
@@ -226,6 +243,9 @@ def owner_schema_behind(conn: Connection, *, required_version: int | None = None
     row = conn.execute("SELECT value FROM store_meta WHERE key = ?", (OWNER_SCHEMA,)).fetchone()
     if _owners_behind(None if row is None else row[0], required_version=required_version):
         return True
+    if required_version is not None and required_version >= UNIT_LINKS_OWNER_VERSION:
+        if not epistemic_graph.unit_links_generation_current(conn):
+            return True
     return required_version is None and not lexstore.catalogue_schema_current(conn)
 
 
@@ -306,6 +326,7 @@ def settle(root: Path, writer) -> str:
                 # The pass has derived every page under this generation, so the lexical stamp may say so.
                 lexstore.stamp_catalogue_schema(tx)
                 _set(tx, OWNER_SCHEMA, str(OWNER_SCHEMA_VERSION))
+                epistemic_graph.stamp_unit_links_generation(tx)
             _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
             tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
             return DONE
@@ -325,8 +346,12 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
 
     created = dict(item for group in create_owner_schema(tx) for item in group.items())
     _record_objects(tx, created)
-    if "page_admission" in created or "prior_paths" in created:
-        # Earlier batches wrote no page facts or prior paths, so an older cursor cannot skip those pages.
+    # These are schema tables an earlier pass may not have created.
+    if created.keys() & {
+        "page_admission", "prior_paths", "graph_unit_links",
+        block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, *scope_sets.TABLES,
+    }:
+        # Earlier batches wrote no rows for a new table, so the cursor cannot skip those pages.
         tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
     if "inbound_links" in created:
         held = frozenset(row[0] for row in tx.execute("SELECT path FROM store_pages"))
@@ -365,7 +390,7 @@ def adopt_change_journal(tx: Connection) -> None:
 
 
 def _due(conn: Connection, root: Path) -> tuple[str, Registry]:
-    registry = read(conn)
+    registry = read(conn, include_link_proof=True)
     if registry.state == CURRENT or registry.target is None:
         # No mode row means not a store-mode vault: there is nothing to derive.
         return IDLE, registry

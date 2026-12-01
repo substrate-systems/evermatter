@@ -18,6 +18,7 @@ import sqlite3
 import sys
 import threading
 from contextlib import closing
+from functools import cache
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -52,19 +53,23 @@ from exomem import (
     find,
     foreground_priority,
     graph_read_publication,
+    graph_sync,
     held_fs,
     lexstore,
+    memory_refs,
     recover_from_trash,
     semantic_index,
+    semantic_units,
     warmup,
+    writer_lease,
 )
 from exomem import vault as vaults
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview
-from exomem.governance import egress, lifecycle, page_admission
+from exomem.governance import egress, lifecycle, page_admission, scope_sets
 from exomem.governance import policy as policy_module
 from exomem.governance.principal import library_scope, request_scope
-from exomem.vault_store import mode, ownership, read, rederive, targets, write
+from exomem.vault_store import mode, ownership, read, rederive, scope_pass, targets, write
 from exomem.vocabulary import instances
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
@@ -177,6 +182,30 @@ def answers_for_both_callers(root):
     return {"owner": owner, "external": external}
 
 
+def comparable_graph(root, value):
+    """Compare the units addressed in each mode, outside the measured graph request."""
+    @cache
+    def document(parent):
+        path = memory_refs.resolve_identifier_read_only(root, parent)
+        return semantic_index.selected_parent_index_state(root, path).document
+
+    def compare(item):
+        if isinstance(item, dict):
+            result = {key: compare(value) for key, value in item.items()}
+            reference = item.get("unit_ref")
+            if isinstance(reference, str) and (parent := semantic_units.fingerprint_bound_parent(reference)):
+                unit = document(parent).resolve_unit(reference).unit
+                assert unit is not None, f"graph returned an unavailable unit reference: {reference}"
+                if unit.anchor is None:
+                    result["unit_ref"] = (parent, unit.fingerprint, unit.span.start_offset)
+            return result
+        if isinstance(item, list):
+            return [compare(value) for value in item]
+        return item
+
+    return compare(value)
+
+
 @contextlib.contextmanager
 def record_store_reads(root, monkeypatch, *, page_paths=None):
     """Record page filesystem reads, sidecar connections, repair and store snapshots.
@@ -191,6 +220,7 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
     """
     events = {name: [] for name in (
         "page_io", "sidecars", "snapshots", "snapshot_threads", "request_threads", "machinery",
+        "checkpoints",
     )}
 
     bases = (Path(root), Path(root).resolve())
@@ -283,7 +313,18 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
             events["sidecars"].append(str(database))
         return real_connect(database, *arguments, **keywords)
 
+    real_bounded_read = graph_sync._read_bounded_bytes
+
+    def reading_graph_state(path, *arguments, **keywords):
+        """A file-mode graph artifact read (floor, checkpoint, acknowledgement, receipt, a prior copy),
+        recorded; the read still answers."""
+        events["checkpoints"].append(Path(path).name)
+        return real_bounded_read(path, *arguments, **keywords)
+
     with monkeypatch.context() as patch:
+        # The one reader that every graph_sync artifact read passes through, whichever state reader
+        # or caller (the media worker included) asks for it.
+        patch.setattr(graph_sync, "_read_bounded_bytes", reading_graph_state)
         for owner_module, name in (
             (epistemic_graph, "graph_lag"),
             (epistemic_graph, "schedule_background_rebuild"),
@@ -353,6 +394,7 @@ def test_each_graph_reader_answers_from_the_store_as_it_answers_in_file_mode(
         assert any(hit.get("display") for hit in caller["attribution"]["hits"])
     assert {row[0] for row in owner["inbound"][CLAIM][1]} == {EVIDENCE, SECRET, OUTSIDE}
     assert SECRET not in {row[0] for row in external["inbound"][CLAIM][1]}
+    expected = comparable_graph(vault, in_file_mode)
     assert migrate_apply(vault) == 0
 
     damage_every_owned_projection(vault, "poisoned")
@@ -363,9 +405,9 @@ def test_each_graph_reader_answers_from_the_store_as_it_answers_in_file_mode(
     find.clear_cache()
     with record_store_reads(vault, monkeypatch) as events:
         in_store_mode = answers_for_both_callers(vault)
-        assert in_store_mode == in_file_mode
         assert SENTINEL.decode().strip() not in json.dumps(in_store_mode, default=str)
         assert events["machinery"] == []
+        assert events["checkpoints"] == []
         # Retain this regression's original stat contract; the surface test also checks opens.
         assert not [event for event in events["page_io"] if event[0] in ("stat", "lstat")]
         assert events["sidecars"] == []
@@ -373,6 +415,7 @@ def test_each_graph_reader_answers_from_the_store_as_it_answers_in_file_mode(
         commands.op_graph_context(vault, path=CLAIM, depth=2)
         commands.op_list_inbound_links(vault, target=CLAIM)
         assert len(events["snapshots"]) == 2, "one snapshot for each tool call"
+    assert comparable_graph(vault, in_store_mode) == expected
 
 
 def test_a_store_commit_expires_vocabulary_continuations_and_advances_census(vault):  # noqa: F811
@@ -1792,8 +1835,128 @@ def cpu_pressure():
         return None
 
 
+def host_identity():
+    """The CPU model of this host and the time of one fixed loop on it.
+
+    Two reports from different hosts differ in their timings for a reason that the code does not carry. The
+    loop does the same work on every host, so its time says how fast this host is at the moment, and the
+    model says what the host is. The model is None where the host does not report it.
+    """
+    import time
+
+    model = None
+    try:
+        with open("/proc/cpuinfo") as cpuinfo:
+            model = next((line.partition(":")[2].strip() for line in cpuinfo if line.startswith("model name")), None)
+    except OSError:
+        pass
+    runs = []
+    for _ in range(3):
+        digest, started = b"calibration", time.perf_counter()
+        for _ in range(100_000):
+            digest = hashlib.sha256(digest).digest()
+        runs.append(time.perf_counter() - started)
+    return {"cpu_model": model, "cpu_count": os.cpu_count(), "calibration_seconds": min(runs)}
+
+
+def timed_scope_pass(root, held):
+    """Run the scope-set pass to its end, and say whether it got there, in how many batches and how long it took.
+
+    A batch is a call that ran: the call that ends the pass runs one too, so it counts.
+    """
+    import time
+
+    retry, batches = scope_pass.Retry(), 0
+    wall, cpu = time.perf_counter(), time.process_time()
+    while (outcome := scope_pass.settle(root, held, retry)) in (rederive.ADVANCED, rederive.DONE):
+        batches += 1
+        if outcome == rederive.DONE:
+            break
+    return {"covered": outcome == rederive.DONE, "batches": batches,
+            "wall": time.perf_counter() - wall, "cpu": time.process_time() - cpu}
+
+
+def scope_row_counts(conn, epoch):
+    """The stored scope-set rows, how many an `epoch` other than theirs leaves old and how many resolved."""
+    rows, stale, resolved = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(epoch != ?1), 0), COALESCE(SUM(state = ?2), 0) FROM page_scope_set",
+        (epoch, scope_sets.RESOLVED),
+    ).fetchone()
+    return {"rows": rows, "stale": stale, "resolved": resolved}
+
+
 #: The function that evaluates the ownership rule once; a memoised `classify` calls it only on a miss.
 OWNERSHIP_RULE = "classify_by_rule"
+
+
+def drill_subprocess_env():
+    """The environment of a cold cell's new interpreter, which imports this module from the tests directory.
+
+    The test session turns warm-ups off for its own process; the new interpreter stands for a service
+    process, whose warm-up steps would each return at once under that switch.
+    """
+    path = os.pathsep.join(filter(None, [str(Path(__file__).parent), os.environ.get("PYTHONPATH")]))
+    return {**{key: value for key, value in os.environ.items() if key != "EXOMEM_DISABLE_WARMUP"}, "PYTHONPATH": path}
+
+
+def service_warm_up(root):
+    """The warm-up a store-mode service runs at its start: the background warm, then the request-path warm.
+
+    Returns the seconds it took and the seconds of each warm step. A step the service would run
+    that did not run makes a cold cell that does not describe a service, so each is checked here.
+    """
+    import logging
+    import time
+
+    from exomem import foreground_priority, readiness, runtime_resources, server_runtime, warmup
+
+    done = []
+
+    class Record(logging.Handler):
+        def emit(self, record):
+            done.append(record.getMessage())
+
+    began = time.perf_counter()
+    readiness.begin_warm()
+    try:
+        with foreground_priority.cancellable(None), runtime_resources.model_work("bulk", cancel_event=None):
+            steps = warmup.warm_all(root)
+    finally:
+        readiness.finish_warm()
+    # The request-path warm never raises and says only in its log whether it ran.
+    handler = Record(level=logging.INFO)
+    logger = logging.getLogger(server_runtime.__name__)
+    level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    try:
+        server_runtime._warm_request_path(root)  # noqa: SLF001 - the service's own warm, not exported
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+    assert any(message.startswith("request-path warm done") for message in done), done
+    assert "store_reads" in steps, ("the background warm skipped its store-read step", steps)
+    return time.perf_counter() - began, steps
+
+
+#: The entity that the drill's recall turn names, so the turn's own words reach a lead and the turn slice runs.
+KEEPER = "Knowledge Base/Entities/People/Lantern Keeper.md"
+KEEPER_PAGE = (
+    b"---\ntitle: Lantern Keeper\ntype: entity\nentity_type: person\nstatus: active\naliases: [keeper]\n---\n\n"
+    b"# Lantern Keeper\n\n## Summary\n\nTends the lantern at the lighthouse.\n"
+)
+RECALL_TURN = "What does the Lantern Keeper log about the lantern at the lighthouse?"
+
+
+def recall_context_packet(root):
+    """One recall_context turn that names an entity, through the dispatcher that holds its own pins and egress."""
+    command = next(command for command in commands.COMMANDS if command.name == "activate_context")
+    packet = writer_lease.invoke_command(command, root, turn=RECALL_TURN, max_chars=8000)
+    # An abstention is a fast answer that names nothing, so it must never read as a served turn.
+    assert not packet["abstained"], packet["next_action"]
+    # A turn that reaches no lead leaves the slice empty and times less than a real turn does.
+    assert packet["turn_slice"]["state"] == "ready", packet["turn_slice"]
+    return packet
 
 
 def admission_sample(root, caller, operation, anchor=CLAIM):
@@ -1817,7 +1980,7 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
                 "layer_folder_reads": 0, "descriptor_matches": 0, "subject_decodes": 0,
                 "membership_evaluations": 0, "publication_decisions": 0, "coordinator_status_calls": 0,
                 "name_candidate_lookups": 0, "held_page_reads": 0, "content_floor_checks": 0}
-    classified, held = set(), set()
+    classified, held, lanes = set(), set(), {}
 
     def counted(name, real):
         def call(*args, **kwargs):
@@ -1878,23 +2041,188 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
         patch.setattr(egress, "content_permits", counted("content_floor_checks", egress.content_permits))
         with library_scope(), request_scope(EXTERNAL) if caller != "owner" else contextlib.nullcontext():
             started, cpu_started = time.perf_counter(), time.process_time()
-            # The pins that the tool dispatcher holds for a store read, and its ownership finish.
-            with read.request_snapshot(root), collection_ownership.read_scope(root) as owned:
-                if operation == "participants":
-                    with state_paths.resolution_scope():
-                        answer = epistemic_graph.EpistemicGraphIndex(root).relation_participants(
-                            [], anchor=anchor, keep=egress.edge_view(root, find.caller_admission(root)),
-                            resolver=lambda: find.recall_resolver_snapshot(root),
-                        )
-                    size = len(answer.paths)
-                else:
-                    size = len(GRAPH_CALLS["find relation_of"](root))
-                owned.finish()
+            if operation == "recall_context":
+                packet = recall_context_packet(root)
+                size = len(packet["map"]["items"])
+                # Task discovery is unavailable by design under a release policy, so the report names each lane's state.
+                lanes = {lane: packet[lane]["state"] for lane in ("map", "turn_slice", "task_context")}
+            else:
+                # The pins that the tool dispatcher holds for a store read, and its ownership finish.
+                with read.request_snapshot(root), collection_ownership.read_scope(root) as owned:
+                    if operation == "participants":
+                        with state_paths.resolution_scope():
+                            answer = epistemic_graph.EpistemicGraphIndex(root).relation_participants(
+                                [], anchor=anchor, keep=egress.edge_view(root, find.caller_admission(root)),
+                                resolver=lambda: find.recall_resolver_snapshot(root),
+                            )
+                        size = len(answer.paths)
+                    else:
+                        size = len(GRAPH_CALLS["find relation_of"](root))
+                    owned.finish()
             elapsed = (time.perf_counter() - started) * 1000
             cpu = (time.process_time() - cpu_started) * 1000
-    return {"ms": elapsed, "cpu_ms": cpu, "result_count": size, **counters,
+    return {"ms": elapsed, "cpu_ms": cpu, "result_count": size, **counters, **({"lanes": lanes} if lanes else {}),
             "distinct_classified": len(classified), "distinct_held_reads": len(held), "load": os.getloadavg() if hasattr(os, "getloadavg") else None,
             "cpu_pressure_avg10": cpu_pressure()}
+
+
+def declared_store_load_cells(contract):
+    """Every caller, operation and state a store-load bar declares, as the report's `caller/operation/state` names.
+
+    The bars and their reference are the one source of what the drill must judge.
+    """
+    scopes = contract.references["store-load-drill"]["cells"]
+    return [
+        f"{caller}/{operation}/{state}"
+        for bar in contract.bars if bar.reference == "store-load-drill"
+        for operation in bar.operations
+        for caller in scopes[bar.id]["callers"]
+        for state in scopes[bar.id]["states"]
+    ]
+
+
+def store_load_verdicts(report):
+    """Judge each cell of a drill report against the latency contract's bar for its caller and state.
+
+    The bar's reference lists the callers and states that it covers. A cell that no bar covers is
+    reported as unbudgeted, so it never reads as a pass. A cold service cell also judges its warm-up.
+    A caller's warm-up is one declared cell that each of its cold service cells measures, so the
+    worst of them stands: a slow warm-up behind one operation is never averaged away by the others.
+    """
+    import statistics
+    import time
+
+    from exomem import latency_watch
+    from exomem.request_latency_contract import load_contract
+
+    contract = load_contract()
+    scopes = contract.references["store-load-drill"]["cells"]
+    now = time.time()
+
+    def judge(tool, millis, caller, state):
+        covering = [
+            bar for bar in contract.bars
+            if bar.reference == "store-load-drill" and bar.covers(tool, False)
+            and caller in scopes[bar.id]["callers"] and state in scopes[bar.id]["states"]
+        ]
+        assert len(covering) <= 1, f"{caller}/{tool}/{state} has two bars: {[bar.id for bar in covering]}"
+        if not covering:
+            return {"bar": None, "verdict": "unbudgeted", "samples": len(millis),
+                    "p50_ms": statistics.median(millis), "ceiling_ms": None}
+        [bar] = covering
+        samples = [
+            latency_watch.make_sample(
+                at=now, tool=tool, client="drill", deep=False, total_ms=value, spans=None,
+                bar_id=bar.id, source="declared-series", trusted_tool=True,
+            )
+            for value in millis
+        ]
+        [row] = latency_watch.summarize(samples, now=now, contract=contract)
+        return {"bar": bar.id, "verdict": row["verdict"], "samples": row["samples"],
+                "p50_ms": row["p50_ms"], "ceiling_ms": row["ceiling_ms"]}
+
+    def worse(row, other):
+        return (row["verdict"] != "observed-within-bar", row["p50_ms"]) > (
+            other["verdict"] != "observed-within-bar", other["p50_ms"])
+
+    verdicts = {}
+    for cell, found in report["samples"].items():
+        caller, operation, state = cell.split("/")
+        verdicts[cell] = judge(operation, [sample["ms"] for sample in found], caller, state)
+        if state == "cold service":
+            warm_up = judge("warm_all", [sample["warm_up_seconds"] * 1000 for sample in found], caller, state)
+            name = f"{caller}/warm_all/{state}"
+            if name not in verdicts or worse(warm_up, verdicts[name]):
+                verdicts[name] = warm_up
+    return verdicts
+
+
+def assert_store_load_budgets(budgets):
+    """Fail unless the run reached the load target, judged every declared cell and kept each within its bar.
+
+    ``budgets`` is the report's `budgets`: its `target_reached` and the verdicts of its `cells`. A run that
+    measured only part of what the contract declares, or below the size it declares, must not pass for it.
+    """
+    from exomem.request_latency_contract import load_contract
+
+    verdicts = budgets["cells"]
+    judged = {name: row for name, row in verdicts.items() if row["bar"]}
+    unjudged = [name for name in declared_store_load_cells(load_contract()) if name not in judged]
+    assert not unjudged, f"cells that a bar declares were not judged: {unjudged}"
+    over = {name: row for name, row in judged.items() if row["verdict"] != "observed-within-bar"}
+    assert not over, f"cells outside their budget: {over}"
+    assert budgets["target_reached"], "the vault is below the load target, so these verdicts do not speak for it"
+
+
+def drill_series(milliseconds, count=3, warm_up_seconds=1.0):
+    """The samples of one drill cell: each read's milliseconds and the warm-up that preceded it."""
+    return [{"ms": milliseconds, "warm_up_seconds": warm_up_seconds} for _ in range(count)]
+
+
+def test_the_store_load_budgets_fail_a_slow_cell_and_never_pass_a_cell_without_a_bar():
+    """A drill that reports medians but judges none of them passes every run, so each verdict is pinned."""
+    from exomem.request_latency_contract import load_contract
+
+    contract = load_contract()
+    owner_first = contract.bar("store-load-owner-first-read").threshold_ms
+    caller_later = contract.bar("store-load-caller-later-read").threshold_ms
+    caller_first = contract.bar("store-load-caller-first-read").threshold_ms
+    warm_up = contract.bar("store-load-warm-up").threshold_ms / 1000
+
+    verdicts = store_load_verdicts({"samples": {
+        "owner/find/cold service": drill_series(owner_first),
+        "owner/participants/cold service": drill_series(owner_first + 1),
+        "owner/find/warm": drill_series(owner_first * 100),
+        "owner/recall_context/cold service": drill_series(owner_first * 100),
+        "few withheld/participants/warm": drill_series(caller_later + 1),
+        "few withheld/find/first after commit": drill_series(caller_later),
+        "homonym/participants/first after policy change": drill_series(caller_first),
+        "most withheld/find/warm": drill_series(caller_later, count=2),
+        # Two operations start a service that warms up slowly in the first and quickly in the second.
+        "few withheld/participants/cold service": drill_series(caller_first, warm_up_seconds=warm_up * 4),
+        "few withheld/find/cold service": drill_series(caller_first, warm_up_seconds=warm_up / 30),
+    }})
+
+    assert {name: row["verdict"] for name, row in verdicts.items() if row["bar"]} == {
+        "owner/find/cold service": "observed-within-bar",
+        "owner/participants/cold service": "failed",
+        "few withheld/participants/warm": "failed",
+        "few withheld/find/first after commit": "observed-within-bar",
+        "homonym/participants/first after policy change": "observed-within-bar",
+        "most withheld/find/warm": "insufficient",
+        "owner/warm_all/cold service": "observed-within-bar",
+        "few withheld/participants/cold service": "observed-within-bar",
+        "few withheld/find/cold service": "observed-within-bar",
+        "few withheld/warm_all/cold service": "failed",
+    }
+    # The decision sets no budget for an owner's later request, so it is reported and never judged.
+    assert verdicts["owner/find/warm"] == {
+        "bar": None, "verdict": "unbudgeted", "samples": 3, "p50_ms": owner_first * 100, "ceiling_ms": None,
+    }
+    # recall_context is judged by its own activation bars, not by the store-load read bars, so here it is only reported.
+    assert verdicts["owner/recall_context/cold service"]["verdict"] == "unbudgeted"
+
+
+def test_a_run_that_judged_less_than_the_contract_declares_fails_when_it_asserts():
+    """Defect: an asserting run that measured only some declared cells passed for all of them."""
+    from exomem.request_latency_contract import load_contract
+
+    contract = load_contract()
+    owner_first = contract.bar("store-load-owner-first-read").threshold_ms
+
+    partial = store_load_verdicts({"samples": {"owner/find/cold service": drill_series(owner_first)}})
+    assert partial["owner/find/cold service"]["verdict"] == "observed-within-bar"
+    with pytest.raises(AssertionError, match="were not judged"):
+        assert_store_load_budgets({"target_reached": True, "cells": partial})
+
+    # The control: every declared cell, each within its bar, passes. The warm-up cells come from the cold service cells.
+    every = {
+        cell: drill_series(1.0) for cell in declared_store_load_cells(contract) if "/warm_all/" not in cell
+    }
+    every_verdict = store_load_verdicts({"samples": every})
+    assert_store_load_budgets({"target_reached": True, "cells": every_verdict})
+    with pytest.raises(AssertionError, match="below the load target"):
+        assert_store_load_budgets({"target_reached": False, "cells": every_verdict})
 
 
 def fitted_slope(samples):
@@ -2298,14 +2626,278 @@ def test_store_hub_ranking_reads_yaml_only_for_selected_pages(stored, writer, ca
     assert larger["yaml_decodes"] <= sample["yaml_decodes"], (sample, larger)
 
 
+@pytest.mark.timeout(500)
+def test_a_store_hub_find_gives_every_caller_the_hits_that_ranking_its_whole_pool_gives(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """Store-mode find ranks a hub's pool only as deep as its answer needs. Here the pool is deeper
+    than that window, and the multipliers lift insights from below the window's raw order above
+    the superseded notes that fill it. Every caller must get the hits of a pass over the whole
+    pool, and never a withheld page, including a withheld insight that would lead the answer."""
+    from exomem import find_candidates
+    from exomem.ranking_config import DEFAULT_RANKING
+
+    limit = 5
+    hub = "Knowledge Base/Notes/Hub"
+    pages, withheld_tags = {}, {}
+
+    def page(rel, kind, tag, day, body):
+        pages[rel] = (
+            f"---\ntitle: {PurePosixPath(rel).stem}\ntype: {kind}\nupdated: {day}\n"
+            + ("status: superseded\n" if kind == "note" and "Superseded" in rel else "")
+            + f"tags: [{tag}]\n---\n# {PurePosixPath(rel).stem}\n\n{body}\n"
+        ).encode()
+        withheld_tags[rel] = tag
+
+    # Newest first in the keyword lane, and a second mention ranks the superseded notes first in
+    # BM25: they fill the raw order past the window, in cohorts that no caller withholds.
+    window = max(limit * DEFAULT_RANKING.candidate_multiplier, DEFAULT_RANKING.candidate_floor)
+    superseded = window + 10
+    for n in range(superseded):
+        page(f"{hub}/Superseded-{n:03d}.md", "note", f"cohort-{6 + n % 4}", f"2026-06-{28 - n % 28:02d}",
+             "The lantern, the lantern again, as [[Lantern Claim]] says.")
+    insights = []
+    for n in range(24):
+        rel = f"{hub}/Insight-{n:03d}.md"
+        insights.append(rel)
+        # The first four sit in the cohort that every restricted caller withholds.
+        page(rel, "insight", "cohort-0" if n < 4 else f"cohort-{6 + n % 4}", f"2026-04-{28 - n:02d}",
+             "The lantern, as [[Lantern Claim]] says.")
+    for n in range(80):
+        page(f"{hub}/Note-{n:03d}.md", "note", f"cohort-{n % 6}", f"2026-02-{28 - n % 28:02d}",
+             "The keeper wrote a long entry about the weather, the tide, the boats and the lantern, "
+             "as [[Lantern Claim]] says.")
+    write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "hub", puts=tuple(
+        write.PagePut(rel, body) for rel, body in pages.items()
+    )))
+    restrict_external(stored, 'tags: ["cohort-0"]')
+    scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
+    collect, oracle_runs = find_candidates.collect_candidates, []
+
+    def ranking_the_whole_pool(*args, **kwargs):
+        oracle_runs.append(1)
+        return collect(*args, **{**kwargs, "bounded_ranking": False})
+
+    def answer(caller, whole_pool):
+        find.reset_result_cache()
+        with pytest.MonkeyPatch.context() as patch:
+            if whole_pool:
+                patch.setattr(find_candidates, "collect_candidates", ranking_the_whole_pool)
+            with library_scope(), request_scope(EXTERNAL) if caller != "owner" else contextlib.nullcontext():
+                return find.find(stored, query="lantern", relation_of=CLAIM, limit=limit)
+
+    # Most withheld keeps six of the ten cohorts out, so its admitted pool still exceeds the window.
+    selectors = {"owner": 0, "few withheld": 1, "most withheld": 6, "homonym": 1}
+    twin = "Knowledge Base/Notes/Hidden/Insight-000.md"
+    for caller, cohorts in selectors.items():
+        withheld = {f"cohort-{index}" for index in range(cohorts)}
+        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {json.dumps(sorted(withheld))}\n")
+        if caller == "homonym":
+            # A withheld namesake of an answer page, newer and more on topic than every page above.
+            page(twin, "insight", "cohort-0", "2026-07-01", "The lantern, the lantern, as [[Lantern Claim]] says.")
+            write.commit(writer, put(twin, pages[twin]))
+        bounded, runs = answer(caller, whole_pool=False), len(oracle_runs)
+        whole = answer(caller, whole_pool=True)
+        assert len(oracle_runs) > runs, "the comparison pass ran, or this test compares an answer with itself"
+
+        assert [hit.path for hit in bounded] == [hit.path for hit in whole], caller
+        assert bounded == whole, caller
+        assert len(bounded) == limit, caller
+        if caller != "owner":
+            assert not {hit.path for hit in bounded} & {
+                rel for rel, tag in withheld_tags.items() if tag in withheld
+            }, caller
+        # The answer comes from below the window's raw order, or this test proves nothing.
+        assert {hit.path for hit in bounded} <= set(insights) | {twin}, caller
+
+
+@pytest.mark.timeout(500)
+def test_a_store_hub_find_gives_every_caller_the_hits_that_reading_the_whole_catalogue_gives(
+    stored, writer,  # noqa: F811
+):
+    """Store-mode find reads its lexical lanes for the hub's pool alone, from the page rows that the
+    store keeps between requests. Every caller must get the hits, in the order, that the statements
+    over the whole catalogue give: after each policy change, and after a commit that rewrites,
+    removes and adds pool pages. No answer holds a withheld page or a page outside the pool, and at
+    a limit above the pool each caller gets every matching page that it may read. A scene frame
+    still answers as its video, which the kept rows name as its parent."""
+    from exomem.ranking_config import DEFAULT_RANKING
+
+    hub, strays = "Knowledge Base/Notes/Hub", "Knowledge Base/Notes/Stray"
+    link = "as [[Lantern Claim]] says."
+    pages, tags = {}, {}
+
+    def page(rel, tag, day, body):
+        stem = PurePosixPath(rel).stem
+        pages[rel] = (
+            f"---\ntitle: {stem}\ntype: note\nupdated: {day}\ntags: [{tag}]\n---\n# {stem}\n\n{body}\n"
+        ).encode()
+        tags[rel] = tag
+
+    for n in range(60):
+        # One to three mentions, so the BM25 lane and the newest-first keyword lane order them apart.
+        page(f"{hub}/Log-{n:03d}.md", f"cohort-{n % 6}", f"2026-03-{28 - n % 28:02d}",
+             "The harbour light burns. " * (1 + n % 3) + f"The keeper agrees, {link}")
+    for n in range(24):
+        # The word inside a longer one: the keyword lane alone finds these.
+        page(f"{hub}/Side-{n:03d}.md", f"cohort-{n % 6}", f"2026-04-{28 - n:02d}", f"A harbourside walk, {link}")
+    for n in range(12):
+        page(f"{hub}/Quiet-{n:03d}.md", f"cohort-{n % 6}", f"2026-05-{28 - n:02d}", f"The tide turns, {link}")
+    # Newer and more on topic than every pool page, with no link to the hub. They outnumber the
+    # deepest lane window of the caller with the smallest pool (the keyword lane reads three times
+    # the candidate floor), so a lane that ranked them would leave that caller's pages no place.
+    for n in range(3 * DEFAULT_RANKING.candidate_floor + 10):
+        page(f"{strays}/Stray-{n:03d}.md", f"cohort-{n % 6}", "2026-06-01", "The harbour, the harbour, the harbour keeper.")
+    # Only the frame holds the word. It answers as its video, which every caller may read.
+    media = f"{hub}/media/walk.mp4"
+    video, frame = f"{media}.md", f"{media}.frames/scene.jpg.md"
+    footage = {
+        video: f"---\ntitle: Walk video\ntype: source\nmedia_type: video\n---\n# Walk\n\nA transcript, {link}\n",
+        frame: (
+            f"---\ntitle: Scene\ntype: source\nparent_media: {media}\nmedia_type: video\nframe_ts: 0.1\n"
+            f"evidence_file: {media}.frames/scene.jpg\nupdated: 2026-01-01\n---\n# Scene\n\n"
+            f"The harbour light at dusk, {link}\n"
+        ),
+    }
+    write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "hub", puts=(
+        *(write.PagePut(rel, body) for rel, body in pages.items()),
+        *(write.PagePut(rel, body.encode()) for rel, body in footage.items()),
+    )))
+    restrict_external(stored, 'tags: ["cohort-0"]')
+    scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
+    catalogue_reads = []
+
+    def answer(caller, query, limit, whole_catalogue):
+        find.reset_result_cache()
+        with pytest.MonkeyPatch.context() as patch:
+            if whole_catalogue:
+                # Without its kept page rows, each lane runs its statement over the whole catalogue.
+                patch.setattr(lexstore.LexicalStore, "_stored_page_rows", lambda *_: catalogue_reads.append(1))
+            with library_scope(), request_scope(EXTERNAL) if caller != "owner" else contextlib.nullcontext():
+                return find.find(stored, query=query, relation_of=CLAIM, limit=limit)
+
+    def check(caller, withheld):
+        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {json.dumps(sorted(withheld))}\n")
+        readable = {rel for rel, tag in tags.items() if caller == "owner" or tag not in withheld}
+        # A window below the pool, the whole pool, and two words that the lanes combine differently.
+        for query, limit in (("harbour", 5), ("harbour", 100), ("harbour keeper", 100)):
+            pooled, reads = answer(caller, query, limit, whole_catalogue=False), len(catalogue_reads)
+            whole = answer(caller, query, limit, whole_catalogue=True)
+            assert len(catalogue_reads) > reads, "the comparison read ran, or this test compares an answer with itself"
+
+            assert [hit.path for hit in pooled] == [hit.path for hit in whole], (caller, query, limit)
+            assert pooled == whole, (caller, query, limit)
+            assert {hit.path for hit in pooled} <= {rel for rel in readable if rel.startswith(hub)} | {video}, (caller, query)
+            assert {hit.relation_match["counterpart"] for hit in pooled} == {CLAIM}, (caller, query)
+            if (query, limit) == ("harbour", 100):
+                # Every page of the pool that holds the word and that this caller may read, and no other.
+                assert {hit.path for hit in pooled} == {
+                    rel for rel in readable if rel.startswith(hub) and b"harbour" in pages[rel]
+                } | {video}, caller
+
+    check("owner", set())
+    check("few withheld", {"cohort-0"})
+    # Four of the six cohorts: a caller whose pool is a small part of the hub's.
+    check("most withheld", {f"cohort-{index}" for index in range(4)})
+    # A withheld namesake of an answer page, in the pool, newer and more on topic than that page.
+    twin = f"{hub}/Hidden/Log-001.md"
+    page(twin, "cohort-0", "2026-07-01", f"The harbour light, the harbour light, the harbour keeper, {link}")
+    write.commit(writer, put(twin, pages[twin]))
+    check("homonym", {"cohort-0"})
+
+    # One commit moves pages into and out of the answer: the kept rows must follow each of them.
+    leaves, joins, removed, added = f"{hub}/Log-002.md", f"{hub}/Quiet-002.md", f"{hub}/Log-003.md", f"{hub}/New-000.md"
+    page(leaves, "cohort-2", "2026-07-02", f"The tide turns, {link}")
+    page(joins, "cohort-2", "2026-07-02", f"The harbour light burns for the keeper, {link}")
+    page(added, "cohort-3", "2026-07-03", f"The harbour keeper lights the harbour, {link}")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "rewrite", deletes=(write.PageDelete(removed),),
+        puts=tuple(write.PagePut(rel, pages[rel]) for rel in (leaves, joins, added)),
+    ))
+    del pages[removed], tags[removed]
+    check("owner", set())
+    check("few withheld", {"cohort-0"})
+
+
+def test_a_stores_ordering_rows_equal_its_full_ranking_rows_field_for_field(stored, writer):  # noqa: F811
+    """Find orders its whole candidate pool from slim rows; each field they hold or decode on demand
+    must be the full ranking row's, including a status that is not a plain string."""
+    import dataclasses
+
+    from exomem import find_types
+
+    media = "Knowledge Base/media/lighthouse.mp4"
+    pages = {
+        f"{INSIGHTS}/Plain.md": "---\ntitle: Plain\ntype: insight\nupdated: 2026-03-04\nstatus: active\n---\n# Plain\n\nA lantern.\n",
+        f"{INSIGHTS}/Listed.md": "---\ntitle: Listed\ntype: insight\nstatus: [draft, review]\n---\n# Listed\n\nA lantern.\n",
+        f"{INSIGHTS}/Old.md": (
+            "---\ntitle: Old\ntype: insight\nstatus: superseded\nsuperseded_by: [Plain, Listed]\n---\n# Old\n\nA lantern.\n"
+        ),
+        f"{INSIGHTS}/Unicode.md": "---\ntitle: Ünï Ünicode\ntype: note\n---\n# Ünï\n\nThe [[Plain]] lantern, see [[Listed]].\n",
+        f"{media}.frames/scene.jpg.md": (
+            f"---\ntitle: Scene\ntype: source\nparent_media: {media}\nmedia_type: video\nframe_ts: 0.1\n"
+            f"evidence_file: {media}.frames/scene.jpg\nupdated: 2026-01-01\n---\n# Scene\n\nA frame.\n"
+        ),
+        f"{media}.md": "---\ntitle: Lighthouse video\ntype: source\nmedia_type: video\n---\n# Video\n\nA transcript.\n",
+    }
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "ordering", puts=tuple(write.PagePut(rel, body.encode()) for rel, body in pages.items()),
+    ))
+
+    def rankings(**kwargs):
+        with library_scope(), read.request_snapshot(stored):
+            result = lexstore.eligibility_metadata_result(
+                stored, set(pages), scope="vault", freshness=None, include_ranking=True, **kwargs,
+            )
+        assert result.readiness.complete
+        return result.value
+
+    full, ordering = rankings(), rankings(ordering_only=True)
+    assert set(ordering) == set(full) and set(pages) <= set(full)
+    for rel in full:
+        for field in dataclasses.fields(find_types.RankingPage):
+            expected, found = getattr(full[rel].ranking, field.name), getattr(ordering[rel].ranking, field.name)
+            if field.name == "frontmatter":
+                expected, found = dict(expected), dict(found)
+            assert found == expected, (rel, field.name)
+        assert full[rel].parent == ordering[rel].parent and full[rel].updated == ordering[rel].updated
+
+
+@pytest.mark.parametrize("damage", [
+    "'$.title', 5",
+    "'$.stem_set', 'not a list'",
+    "'$.outbound_targets', json('{}')",
+])
+def test_a_stored_ranking_row_with_a_mistyped_text_field_declines_a_slim_read_as_a_full_one(
+    stored, writer, damage  # noqa: F811
+):
+    """Defect: a slim row decodes its text on first read, so a mistyped text field raised mid-ranking
+    where the full read declines the catalogue read."""
+    rel = f"{INSIGHTS}/Plain.md"
+    write.commit(writer, put(rel, b"---\ntitle: Plain\ntype: insight\n---\n# Plain\n\nA lantern.\n"))
+    with writer.handle.transaction() as tx:
+        tx.execute(f"UPDATE pages SET ranking_json = json_set(ranking_json, {damage}) WHERE path = ?", (rel,))
+
+    for kwargs in ({}, {"ordering_only": True}):
+        with library_scope(), read.request_snapshot(stored):
+            result = lexstore.eligibility_metadata_result(
+                stored, {rel}, scope="vault", freshness=None, include_ranking=True, **kwargs,
+            )
+        assert (result.readiness.complete, result.value) == (False, None), kwargs
+
+
 @pytest.mark.skipif(not os.environ.get("EXOMEM_ADMISSION_DRILL_REPORT"), reason="Explicit load drill")
-@pytest.mark.timeout(1800)
+# A mark overrides `--timeout`, so the dispatched drill at the load target sets its own limit here.
+@pytest.mark.timeout(int(os.environ.get("EXOMEM_ADMISSION_DRILL_TIMEOUT_SECONDS", "1800")))
 def test_restricted_admission_drill(stored, writer):  # noqa: F811
     """Measure a realistic hub before and after commits and owner-pass revision bumps."""
     import statistics
     import subprocess
 
     from exomem.governance import membership
+    from exomem.request_latency_contract import load_contract
 
     links = int(os.environ.get("EXOMEM_ADMISSION_DRILL_LINKS", str(GENERATED)))
     # The degree sweep reads smaller hubs of the same corpus: the first `degree` pages also link to their anchor.
@@ -2313,6 +2905,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     anchors = {degree: CLAIM if degree == links else f"{INSIGHTS}/Sweep {degree}.md" for degree in degrees}
     for rel in (CLAIM, EVIDENCE, RIVAL):
         write.commit(writer, put(rel, PAGES[rel].encode()))
+    write.commit(writer, put(KEEPER, KEEPER_PAGE))
     for degree, anchor in anchors.items():
         if anchor != CLAIM:
             write.commit(writer, put(anchor, f"---\ntitle: Sweep {degree}\ntype: insight\n---\n# Sweep\n".encode()))
@@ -2327,16 +2920,15 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
             puts.append(write.PagePut(rel, body))
         write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "drill", puts=tuple(puts)))
     restrict_external(stored, 'tags: ["cohort-0"]')
-    report = {"pages": GENERATED, "hub_links": links,
+    report = {"pages": GENERATED, "hub_links": links, "host": host_identity(),
               "units_per_page": int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")), "samples": {}}
     report_path = Path(os.environ["EXOMEM_ADMISSION_DRILL_REPORT"])
     repeats = int(os.environ.get("EXOMEM_ADMISSION_DRILL_REPEATS", "3"))
-    callers = os.environ.get("EXOMEM_ADMISSION_DRILL_CALLERS", "owner,few withheld,most withheld,homonym").split(",")
+    # The default callers and states are the ones a bar declares; a profile run names others, such as the cold process.
+    declared = [cell.split("/") for cell in declared_store_load_cells(load_contract())]
+    callers = os.environ.get("EXOMEM_ADMISSION_DRILL_CALLERS", ",".join(dict.fromkeys(caller for caller, _, _ in declared))).split(",")
     operations = os.environ.get("EXOMEM_ADMISSION_DRILL_OPERATIONS", "participants,find").split(",")
-    states = os.environ.get(
-        "EXOMEM_ADMISSION_DRILL_STATES",
-        "cold process,cold service,first after commit,first after policy change,registry pass,warm",
-    ).split(",")
+    states = os.environ.get("EXOMEM_ADMISSION_DRILL_STATES", ",".join(dict.fromkeys(state for _, _, state in declared))).split(",")
     for caller in callers:
         scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
         selector = '["cohort-0"]' if caller != "most withheld" else (
@@ -2355,20 +2947,18 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     admission_sample(stored, caller, operation)
                 for repeat in range(repeats):
                     if state in ("cold process", "cold service"):
-                        # A new process: nothing is memoised. A service has also run its store-read warm-up,
-                        # whose seconds the sample reports beside the read's own.
+                        # A new process: nothing is memoised. A service has also run the warm-up that its
+                        # start runs, whose seconds the sample reports beside the read's own.
                         result = subprocess.run([
                             sys.executable, "-c",
-                            "import json,sys,time; from pathlib import Path; "
-                            "from exomem import warmup; "
-                            "from test_vault_store_graph_readers import admission_sample; "
-                            "root=Path(sys.argv[1]); began=time.perf_counter(); "
-                            "sys.argv[4] == 'service' and warmup.warm_store_reads(root); "
-                            "warmed=time.perf_counter()-began; "
+                            "import json,sys; from pathlib import Path; "
+                            "from test_vault_store_graph_readers import admission_sample, service_warm_up; "
+                            "root=Path(sys.argv[1]); "
+                            "warmed,steps=service_warm_up(root) if sys.argv[4] == 'service' else (0.0,{}); "
                             "print(json.dumps({**admission_sample(root,sys.argv[2],sys.argv[3]),"
-                            "'warm_up_seconds':warmed}))",
+                            "'warm_up_seconds':warmed,'warm_up_steps':steps}))",
                             str(stored), caller, operation, state.split()[1],
-                        ], check=True, capture_output=True, text=True, timeout=1800)
+                        ], check=True, capture_output=True, text=True, timeout=1800, env=drill_subprocess_env())
                         samples.append(json.loads(result.stdout.splitlines()[-1]))
                         continue
                     if state == "first after commit":
@@ -2410,12 +3000,25 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     [(degree, choose(sample[clock] for sample in found)) for degree, found in swept.items()]
                 )
         report_path.write_text(json.dumps(report, indent=2))
+    # The scope-set pass over the epoch that the drill's policy edits left. The registry pass finishes first,
+    # because the scope-set pass waits for it, and it derives each row on its way, so this pass has little to do.
+    import time
+
+    while rederive.settle(stored, writer) == rederive.ADVANCED:
+        pass
+    first_pass = timed_scope_pass(stored, writer)
     with read.snapshot(stored) as snapshot:
         report["rows"] = {table: snapshot.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                           for table in ("store_pages", "semantic_units", "graph_nodes", "graph_edges")}
+        if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_scope_set'").fetchone():
+            report["scope_sets"] = {
+                **scope_sets.census(snapshot.connection, stored, scope_sets.current_basis(stored).epoch),
+                # The pass that fills the rows under the epoch the drill left, which the registry pass has just
+                # derived already: `upgrade_pass` below is the window of a release. `covered` is false when the pass
+                # could not run to its end, and then the seconds are no window.
+                "pass": {"covered": first_pass["covered"], "seconds": first_pass["wall"], "batches": first_pass["batches"]},
+            }
         if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_admission'").fetchone():
-            import time
-
             from exomem.governance import page_admission, policy
 
             facts = snapshot.connection.execute("SELECT path, simple, subject FROM page_admission").fetchall()
@@ -2428,6 +3031,37 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                 "distinct_selector_sets": len(sets),
                 "selector_us_per_page": (time.perf_counter() - started) * 1e6 / len(subjects),
             }
+    if "scope_sets" in report:
+        # The absence window of an upgrade (D4): a release moves the epoch and changes no page, so every stored row
+        # is old and the pass derives them all. The epoch digests `VERSION`, so moving it here stands for a release.
+        from unittest import mock
+
+        from exomem.collection_store import runtime
+
+        with mock.patch.object(scope_sets, "VERSION", scope_sets.VERSION + 1):
+            moved = scope_sets.current_basis(stored).epoch
+            while rederive.settle(stored, writer) == rederive.ADVANCED:
+                pass
+            with read.snapshot(stored) as snapshot:
+                before = scope_row_counts(snapshot.connection, moved)
+            assert before["rows"] and before["stale"] == before["rows"], before
+            upgrade = timed_scope_pass(stored, writer)
+            with read.snapshot(stored) as snapshot:
+                after = scope_row_counts(snapshot.connection, moved)
+        assert upgrade["covered"], upgrade
+        assert after["stale"] == 0 and after["resolved"] == before["resolved"], (before, after)
+        report["scope_sets"]["upgrade_pass"] = {
+            "covered": upgrade["covered"], "rows_stale_before": before["stale"], "rows_resolved": after["resolved"],
+            "batches": upgrade["batches"], "seconds": {"wall": upgrade["wall"], "cpu": upgrade["cpu"]},
+            # What a service adds to the loop's own time: each batch waits for the foreground's grace when the
+            # service is idle, and for the defer limit when foreground reads keep it busy. Both come from the runtime.
+            "service_bound_seconds": {
+                "idle": upgrade["batches"] * runtime.FOREGROUND_GRACE_SECONDS + upgrade["wall"],
+                "busy": upgrade["batches"] * runtime.MAINTENANCE_DEFER_SECONDS,
+            },
+            "constants": {"FOREGROUND_GRACE_SECONDS": runtime.FOREGROUND_GRACE_SECONDS,
+                          "MAINTENANCE_DEFER_SECONDS": runtime.MAINTENANCE_DEFER_SECONDS},
+        }
     if profile_path := os.environ.get("EXOMEM_ADMISSION_DRILL_PROFILE"):
         import cProfile
         import pstats
@@ -2449,9 +3083,8 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
             if state in ("cold process", "cold service"):
                 script = (
                     "import cProfile,json,pstats,sys; from pathlib import Path; "
-                    "from exomem import warmup; "
-                    "from test_vault_store_graph_readers import admission_sample; "
-                    "sys.argv[5] == 'service' and warmup.warm_store_reads(Path(sys.argv[1])); "
+                    "from test_vault_store_graph_readers import admission_sample, service_warm_up; "
+                    "sys.argv[5] == 'service' and service_warm_up(Path(sys.argv[1])); "
                     "p=cProfile.Profile(); p.enable(); "
                     "sample=admission_sample(Path(sys.argv[1]),sys.argv[2],sys.argv[3]); "
                     "p.disable(); p.dump_stats(sys.argv[4]+'.pstats'); "
@@ -2461,7 +3094,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                 )
                 profiled = subprocess.run(
                     [sys.executable, "-c", script, str(stored), caller, operation, target, state.split()[1]],
-                    check=True, capture_output=True, text=True, timeout=1800,
+                    check=True, capture_output=True, text=True, timeout=1800, env=drill_subprocess_env(),
                 )
                 sample = json.loads(profiled.stdout.splitlines()[-1])
             else:
@@ -2480,3 +3113,16 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     pstats.Stats(profiler, stream=output).sort_stats("cumulative").print_stats(65)
             report["profiles"][cell] = {"path": target, "sample": sample}
     report_path.write_text(json.dumps(report, indent=2))
+    load_target = load_contract().references["store-load-drill"]
+    verdicts = store_load_verdicts(report)
+    report["budgets"] = {
+        "target_reached": GENERATED >= load_target["pages_min"] and links >= load_target["hub_links_min"],
+        "cells": verdicts,
+    }
+    report_path.write_text(json.dumps(report, indent=2))
+    for name, row in verdicts.items():
+        print(f"{row['verdict']}: {name} median {row['p50_ms']:.0f} ms of {row['samples']} against {row['ceiling_ms']}")
+    print(f"target_reached: {report['budgets']['target_reached']}")
+    # The workflow sets this; a local profile run reads the verdicts from the report instead.
+    if os.environ.get("EXOMEM_ADMISSION_DRILL_ASSERT_BUDGETS"):
+        assert_store_load_budgets(report["budgets"])

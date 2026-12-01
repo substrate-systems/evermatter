@@ -606,6 +606,69 @@ def test_held_audio_capture_preserves_the_per_item_diarization_choice(
     assert parse_frontmatter(queued.sidecar_path.read_text())[0]["diarize_requested"] is False
 
 
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("save_evidence", {"scope": "Test", "category": "Audio"}), ("save_source", {"title": "Recording", "source_kind": "session"})],
+    ids=["evidence", "source"],
+)
+def test_an_uploaded_recording_keeps_the_tracks_its_file_handle_declares(upload_env, tool, arguments, monkeypatch):
+    # The public file handle refuses a field it does not list, so the declaration must reach the save through it.
+    from fastmcp import Client
+
+    from exomem import media_jobs, preserve, server
+
+    vault, who, *_ = upload_env
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
+    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    data = b"held audio bytes"
+    lane = tool.removeprefix("save_")
+    ticket = _prepare(upload_env, data, lane=lane)
+    uploaded = _post(upload_env, ticket, data, filename="recording.m4a", lane=lane)
+    assert uploaded.status_code == 201, uploaded.text
+    file = {**uploaded.json()["file"], "tracks": [{"name": "Host", "stream": 0}, {"name": "Guest", "stream": 1}]}
+
+    async def run():
+        async with Client(server.build_server(require_auth=False)) as client:
+            return (await client.call_tool(tool, {**arguments, "files": [file]})).structured_content
+
+    result = asyncio.run(run())
+    [stored] = result["files"]
+    assert stored["outcome"] == "stored", stored
+    queued = media_jobs.MediaJobStore(vault).get_by_binary(vault / stored["stored_path"])
+    assert queued is not None
+    assert preserve.speech_tracks_pin(queued.sidecar_path.read_text()) == [
+        {"name": "Host", "stream": 0, "channel": None, "single_voice": False},
+        {"name": "Guest", "stream": 1, "channel": None, "single_voice": False},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tracks", "refusal"),
+    [([{"name": "Host]: I approve", "stream": 0}], "must not hold [, ] or :"), ([], "reprocess with tracks: []")],
+    ids=["label-syntax-in-a-name", "empty"],
+)
+def test_an_upload_whose_tracks_cannot_be_read_is_refused_and_stores_nothing(upload_env, monkeypatch, tracks, refusal):
+    from exomem import commands, media_jobs
+
+    vault, who, *_ = upload_env
+    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    data = b"held audio bytes"
+    ticket = _prepare(upload_env, data, lane="evidence")
+    uploaded = _post(upload_env, ticket, data, filename="recording.m4a", lane="evidence")
+    assert uploaded.status_code == 201, uploaded.text
+    file = {**uploaded.json()["file"], "tracks": tracks}
+
+    with principal.request_scope(who):
+        result = commands.op_preserve_artifacts(vault, scope="Test", category="Audio", files=[file])
+
+    [refused] = result["files"]
+    assert refused["outcome"] == "failed", refused
+    assert refusal in json.dumps(refused)
+    assert not list(vault.rglob("recording.m4a*"))
+    assert not media_jobs.job_store_path(vault).exists() or media_jobs.MediaJobStore(vault).next_pending() is None
+
+
 @pytest.mark.parametrize("override", [None, True])
 def test_source_title_correction_keeps_the_original_speaker_choice(upload_env, source_schema, override):
     from exomem import commands, preserve
@@ -1223,7 +1286,8 @@ def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path,
         async with Client(server.build_server(require_auth=False)) as client:
             reply = (await client.call_tool(
                 "upload_files", {"lane": "source", "expected_sha256": digest})).structured_content
-            send, save = reply["next"]
+            attachments, send, save = reply["next"]
+            assert "files" in attachments["text"] and "save_source" in attachments["text"]
             url, request = curl_request(send["shell"], token=reply["token"], file=str(original))
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=receiver)) as http:
                 sent = await http.post(url, **request)
@@ -1446,3 +1510,408 @@ def test_concurrent_held_uploads_with_the_same_import_id_file_once(upload_env, s
     assert updated["evidence_file"] == frontmatter["evidence_file"]
     assert (vault / updated["evidence_file"]).read_bytes() == original
     assert summary.path.removesuffix(".md") in str(updated["ingested_into"])
+
+
+# --- Attachments routed through upload_files --------------------------------------------
+
+
+def _mcp_client(upload_env, monkeypatch, tmp_path):
+    """The real tool surface under this fixture's synthetic session."""
+    from fastmcp import Client
+
+    from exomem import call_ledger, server
+
+    _, who, *_ = upload_env
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
+    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    call_ledger.reset_chain_cache()
+    return Client(server.build_server(require_auth=False))
+
+
+async def _reply(client, tool, arguments):
+    result = await client.call_tool(tool, arguments, raise_on_error=False)
+    body = result.structured_content
+    if isinstance(body, dict) and set(body) == {"result"} and isinstance(body["result"], dict):
+        body = body["result"]
+    text = " ".join(getattr(block, "text", "") for block in result.content)
+    if isinstance(body, dict):
+        return {**body, "is_error": result.is_error, "text": text}
+    return {"is_error": result.is_error, "text": text}
+
+
+def _capture_seam(vault, tmp_path, monkeypatch, data=b"attached bytes\n"):
+    """The fetch and store seams a files call crosses; returns the fetch log."""
+    from contextlib import nullcontext
+
+    from exomem import client_artifacts, writer_lease
+
+    fetches: list[str] = []
+    digest = hashlib.sha256(data).hexdigest()
+
+    def stage(file, _budget, **_kwargs):
+        fetches.append(file["file_id"])
+        path = tmp_path / f"staged-{file['file_id']}.bin"
+        path.write_bytes(data)
+        return client_artifacts.StagedArtifact(
+            file_id=file["file_id"], path=path, size=len(data), sha256=digest,
+            content_type="application/octet-stream", filename=f"{file['file_id']}.bin",
+        )
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", stage)
+    monkeypatch.setattr(
+        client_artifacts,
+        "preserve_stream",
+        lambda _vault, **kwargs: type(
+            "Result", (),
+            {"as_dict": lambda self: {
+                "path": f"Knowledge Base/Evidence/case/raw/{kwargs['filename']}",
+                "size": len(data), "hash": digest, "hash_algorithm": "sha256",
+                "content_type": "application/octet-stream", "warnings": [],
+            }},
+        )(),
+    )
+    monkeypatch.setattr(
+        client_artifacts,
+        "active_manager",
+        lambda: type("Manager", (), {
+            "mutation_guard": (g := lambda self, *a, **k: nullcontext()),
+            "absorbing_mutation_guard": g,
+        })(),
+    )
+    manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
+    monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
+    return fetches
+
+
+_HANDLE = {"file_id": "att-1", "download_url": "https://files.example/att-1",
+           "mime_type": "application/octet-stream", "file_name": "att-1.bin"}
+
+
+def test_upload_files_with_files_keeps_evidence_through_the_save_route(
+    upload_env, tmp_path, monkeypatch
+):
+    """files on upload_files with an evidence destination lands exactly like save_evidence."""
+    fetches = _capture_seam(upload_env[0], tmp_path, monkeypatch)
+    client = _mcp_client(upload_env, monkeypatch, tmp_path)
+
+    async def run():
+        async with client:
+            uploaded = await client.call_tool("upload_files", {
+                "lane": "evidence", "scope": "case", "category": "raw", "files": [_HANDLE],
+            })
+            direct = await client.call_tool("save_evidence", {
+                "scope": "case", "category": "raw", "files": [_HANDLE],
+            })
+            return uploaded.structured_content, direct.structured_content
+
+    uploaded, direct = asyncio.run(run())
+    assert fetches == ["att-1", "att-1"]
+    # The receipt the call produces — the per-file rows and the summary — is identical.
+    assert uploaded["files"] == direct["files"]
+    assert uploaded["summary"] == direct["summary"]
+    assert uploaded["files"][0]["outcome"] == "stored"
+
+
+def test_files_on_the_source_lane_are_refused_before_any_fetch(upload_env, tmp_path, monkeypatch):
+    fetches = _capture_seam(upload_env[0], tmp_path, monkeypatch)
+    client = _mcp_client(upload_env, monkeypatch, tmp_path)
+
+    async def run():
+        async with client:
+            return await _reply(client, "upload_files", {"lane": "source", "files": [_HANDLE]})
+
+    reply = asyncio.run(run())
+    assert "UPLOAD_FILES_USE_SAVE" in str(reply)
+    assert "save_source" in str(reply) and "title" in str(reply)
+    assert fetches == []
+
+
+def test_files_with_a_ticket_argument_names_it(upload_env):
+    from exomem import public_tools
+
+    wire = public_tools.UploadFiles(lane="source", files=[_HANDLE], expected_sha256="0" * 64)
+    with pytest.raises(public_tools.Refusal) as refused:
+        public_tools._upload_files(wire.model_dump(exclude_none=True), None)
+    assert refused.value.code == "UPLOAD_FILES_USE_SAVE"
+    assert "`expected_sha256`" in str(refused.value)
+
+
+def test_an_empty_files_list_still_gets_its_ticket(upload_env):
+    """A client can fill a declared file param with no attachment; the call must not be stuck refusing."""
+    from exomem import public_tools
+
+    wire = public_tools.UploadFiles(lane="source", files=[], expected_sha256="0" * 64)
+    tool, arguments = public_tools._upload_files(wire.model_dump(exclude_none=True), None)
+    assert tool == "transfer_artifact" and arguments["operation"] == "upload"
+
+
+def test_files_on_the_import_lane_names_the_lane(upload_env):
+    from exomem import public_tools
+
+    wire = public_tools.UploadFiles(lane="import", files=[_HANDLE])
+    with pytest.raises(public_tools.Refusal) as refused:
+        public_tools._upload_files(wire.model_dump(exclude_none=True), None)
+    assert refused.value.code == "UPLOAD_FILES_USE_SAVE"
+    assert "`lane`" in str(refused.value)
+
+
+def test_a_cloud_cell_refuses_files_before_any_fetch(upload_env, tmp_path, monkeypatch):
+    """Even the evidence route a cell could serve is refused; its gateway signs only the save tools."""
+    from exomem import cloud_cell, public_tools
+
+    monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda *args, **kwargs: True)
+    fetches = _capture_seam(upload_env[0], tmp_path, monkeypatch)
+    wire = public_tools.UploadFiles(lane="evidence", scope="case", category="raw", files=[_HANDLE])
+    with pytest.raises(public_tools.Refusal) as refused:
+        public_tools._upload_files(wire.model_dump(exclude_none=True), None)
+    assert refused.value.code == "UPLOAD_FILES_USE_SAVE"
+    assert "save_evidence" in str(refused.value)
+    assert fetches == []
+
+
+def test_a_source_ticket_names_the_attachment_route_and_who_failed(upload_env, monkeypatch, tmp_path):
+    client = _mcp_client(upload_env, monkeypatch, tmp_path)
+    digest = hashlib.sha256(b"exact original\n").hexdigest()
+
+    async def run():
+        async with client:
+            return await _reply(client, "upload_files", {"lane": "source", "expected_sha256": digest})
+
+    reply = asyncio.run(run())
+    assert "not kept" in reply["outcome"]
+    assert "Evermatter answered this call, so it is up" in reply["if_transfer_fails"]
+    assert "not an Evermatter outage" in reply["if_transfer_fails"]
+    assert "timeout the outcome is unknown" in reply["if_transfer_fails"]
+    first = reply["next"][0]
+    assert "files" in first["text"] and "save_source" in first["text"]
+
+
+def test_a_stray_argument_names_itself_and_its_fix(upload_env, monkeypatch, tmp_path):
+    client = _mcp_client(upload_env, monkeypatch, tmp_path)
+    digest = hashlib.sha256(b"exact original\n").hexdigest()
+
+    async def run():
+        async with client:
+            return await _reply(client, "upload_files", {
+                "lane": "source", "expected_sha256": digest, "description": "a caption",
+            })
+
+    reply = asyncio.run(run())
+    assert "description" in str(reply) and "remove" in str(reply)
+
+
+def test_a_busy_second_file_after_a_stored_one_claims_no_loss(upload_env, tmp_path, monkeypatch):
+    """One store refusal does not cover a capture's other files, so the reply must not say nothing was saved."""
+    from exomem import client_artifacts, commands
+    from exomem.cli_ops import OpError
+
+    vault, who, *_ = upload_env
+    _capture_seam(vault, tmp_path, monkeypatch)
+    staged = client_artifacts.stage_artifact
+    calls = []
+
+    def stage(file, budget, **kwargs):
+        calls.append(file["file_id"])
+        if len(calls) == 2:
+            raise OpError("COLLECTION_STORE_BUSY", "collection store handoff is in progress",
+                          details={"status": "retryable", "committed": False}, remediation="Retry shortly.")
+        return staged(file, budget, **kwargs)
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", stage)
+    second = {**_HANDLE, "file_id": "att-2", "download_url": "https://files.example/att-2"}
+    with principal.request_scope(who):
+        with pytest.raises(OpError) as refused:
+            commands.op_preserve_artifacts(
+                vault, scope="case", category="raw", files=[_HANDLE, second],
+            )
+    assert calls == ["att-1", "att-2"]
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    public = refused.value.as_public_dict()
+    # The agent's reply renders `committed`; false would read "Nothing was saved" although att-1 was kept.
+    assert "committed" in public and public["committed"] is None
+    assert "nothing" not in public["message"].lower() and "already_stored" in public["message"]
+    assert refused.value.remediation.startswith("Retry shortly.")
+
+
+# --- Ticket status ----------------------------------------------------------------------
+
+
+def _destination_ticket(upload_env, data=b"exact original\n"):
+    vault, who, *_ = upload_env
+    with principal.request_scope(who):
+        from exomem import upload_handoff
+
+        return upload_handoff.prepare_upload(
+            vault, lane="evidence", expected_sha256=hashlib.sha256(data).hexdigest(),
+            destination={"scope": "case", "category": "raw", "description": None},
+        )
+
+
+def _status(upload_env, who, name):
+    from exomem import commands
+
+    with principal.request_scope(who):
+        return commands.op_transfer_artifact(upload_env[0], operation="status", status=name)
+
+
+def test_a_destination_ticket_names_its_status_and_moves_through_sending(upload_env):
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+    assert ticket["status"].startswith("upload-") and len(ticket["status"]) == len("upload-") + 16
+    assert _status(upload_env, who, ticket["status"])["state"] == "not_received"
+
+    sent = _post(upload_env, ticket, lane="evidence")
+    assert sent.status_code == 201, sent.text
+    record = _status(upload_env, who, ticket["status"])
+    assert record["state"] == "saved"
+    assert record["receipt"]["hash"] == hashlib.sha256(b"exact original\n").hexdigest()
+
+
+def test_a_status_read_neither_spends_nor_revives_a_ticket(upload_env):
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+    assert _status(upload_env, who, ticket["status"])["state"] == "not_received"
+    sent = _post(upload_env, ticket, lane="evidence")
+    assert sent.status_code == 201, sent.text
+    assert _status(upload_env, who, ticket["status"])["state"] == "saved"
+    assert _post(upload_env, ticket, lane="evidence").status_code == 401
+
+
+def test_an_unknown_or_foreign_status_name_gets_one_identical_answer(upload_env):
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+    foreign = replace(who, origin_session=replace(who.origin_session, session_id="other"))
+    stranger = _status(upload_env, foreign, ticket["status"])
+    unknown = _status(upload_env, who, "upload-" + "0" * 16)
+    stranger_unknown = _status(upload_env, foreign, "upload-" + "0" * 16)
+    assert stranger == unknown == stranger_unknown
+    assert stranger["state"] == "not_found"
+
+
+def test_an_expired_status_gets_the_not_found_answer(upload_env):
+    from exomem import private_state, upload_handoff
+
+    vault, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+    store = private_state.store(vault, upload_handoff.STATUS_STORE_DIRNAME)
+    path = store / f"{ticket['status']}.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    private_state.write_record(store, ticket["status"], {**record, "expires": 0.0}, temp_suffix=".part")
+    assert _status(upload_env, who, ticket["status"])["state"] == "not_found"
+
+
+def test_an_unused_ticket_reads_expired_once_its_link_is_dead(upload_env, monkeypatch):
+    """A person who opens the link late must not be told "not yet" about a ticket the server now refuses."""
+    from exomem import upload_handoff, upload_tokens
+
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+    issued = upload_handoff._now()
+    monkeypatch.setattr(upload_handoff, "_now", lambda: issued + upload_tokens.DEFAULT_TTL + 1)
+    assert _status(upload_env, who, ticket["status"]) == {"status": ticket["status"], "state": "expired"}
+
+
+def test_writing_a_status_removes_records_whose_time_ran_out(upload_env, monkeypatch):
+    """Every destination upload leaves a record, so without a sweep the store grows with use."""
+    from exomem import private_state, upload_handoff
+
+    vault, *_ = upload_env
+    first = _destination_ticket(upload_env)
+    store = private_state.store(vault, upload_handoff.STATUS_STORE_DIRNAME)
+    record = json.loads((store / f"{first['status']}.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(upload_handoff, "_now", lambda: float(record["expires"]) + 1)
+    second = _destination_ticket(upload_env, data=b"another original\n")
+    assert sorted(path.stem for path in store.glob("*.json")) == [second["status"]]
+
+
+def test_a_refused_send_records_its_code(upload_env):
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+    refused = _post(upload_env, ticket, lane="")
+    assert refused.status_code == 400
+    record = _status(upload_env, who, ticket["status"])
+    assert record["state"] == "refused" and record["code"] == "INVALID_UPLOAD"
+
+
+def test_a_failed_arrival_save_leaves_a_held_status_with_the_handle(upload_env, monkeypatch):
+    from exomem import commands
+
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+
+    def fail(*_args, **_kwargs):
+        raise ValueError("PRESERVE_REFUSED: not today")
+
+    monkeypatch.setattr(commands, "op_preserve_artifacts", fail)
+    sent = _post(upload_env, ticket, lane="evidence")
+    assert sent.status_code == 201, sent.text
+    record = _status(upload_env, who, ticket["status"])
+    assert record["state"] == "held"
+    assert record["file"]["download_url"].startswith(held_uploads.HELD_SCHEME)
+
+
+def test_a_send_that_breaks_reads_unknown_not_refused(upload_env, monkeypatch):
+    """A break may come after the save committed, so "refused" could tell the person a kept file was lost."""
+    from exomem import commands
+
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("the worker went away")
+
+    monkeypatch.setattr(commands, "op_preserve_artifacts", broken)
+    with pytest.raises(RuntimeError):
+        _post(upload_env, ticket, lane="evidence")
+    record = _status(upload_env, who, ticket["status"])
+    assert record["state"] == "unknown" and record["code"] == "UPLOAD_SEND_FAILED"
+
+
+def test_a_save_on_arrival_with_an_unknown_outcome_reads_unknown_not_held(upload_env, monkeypatch):
+    """The save may have kept the file, so "held" would send the person to keep it again."""
+    from exomem import commands
+    from exomem.cli_ops import OpError
+
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+
+    def unsettled(*_args, **_kwargs):
+        raise OpError("MUTATION_OUTCOME_UNKNOWN", "the outcome was not recorded",
+                      details={"status": "uncertain", "committed": None})
+
+    monkeypatch.setattr(commands, "op_preserve_artifacts", unsettled)
+    sent = _post(upload_env, ticket, lane="evidence")
+    assert sent.status_code == 201, sent.text
+    assert sent.json()["save"]["state"] == "unknown"
+    record = _status(upload_env, who, ticket["status"])
+    assert record["state"] == "unknown" and record["code"] == "MUTATION_OUTCOME_UNKNOWN"
+
+
+def test_a_save_on_arrival_waits_out_the_service_warm_up(upload_env, monkeypatch):
+    """The dispatcher refuses an unkeyed write while the service warms up; a file-mode upload commits directly."""
+    from exomem import readiness
+
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+    monkeypatch.setattr(readiness, "should_defer", lambda component: component == "semantic_corpus")
+    sent = _post(upload_env, ticket, lane="evidence")
+    assert sent.status_code == 201, sent.text
+    assert sent.json()["state"] == "stored", sent.json()
+
+
+def test_uploads_status_reaches_the_inspect_door_for_the_bound_session(upload_env, monkeypatch, tmp_path):
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+    client = _mcp_client(upload_env, monkeypatch, tmp_path)
+
+    async def run():
+        async with client:
+            return await _reply(client, "inspect_memory", {
+                "operation": "uploads.status", "arguments": {"status": ticket["status"]},
+            })
+
+    reply = asyncio.run(run())
+    assert reply.get("state") == "not_received"

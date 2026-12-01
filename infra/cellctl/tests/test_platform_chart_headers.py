@@ -998,7 +998,7 @@ def test_only_the_edge_namespace_may_request_a_certificate_from_the_cloud_cluste
 
 # --- harden-exomem-cloud-operator-access: operator identities (D4) ---
 
-OPERATOR_GROUP = "exomem:operators"
+RETIRED_OPERATOR_GROUP = "exomem:operators"
 BREAK_GLASS_GROUP = "exomem:break-glass"
 CONNECT_SUBRESOURCES = {"pods/exec", "pods/attach", "pods/portforward", "pods/proxy", "pods/ephemeralcontainers"}
 
@@ -1039,13 +1039,21 @@ def test_the_everyday_operator_reads_status_events_and_logs_but_no_secret_or_con
     for resource in ("nodes", "pods"):
         assert granted[("metrics.k8s.io", resource)] == {"get", "list"}
 
-    (binding,) = _group_bindings(documents, OPERATOR_GROUP)
-    assert binding["kind"] == "ClusterRoleBinding"
-    assert binding["metadata"]["name"] == "exomem-operator-read"
-    assert binding["roleRef"] == {
-        "apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "exomem-operator-read",
-    }
-    assert binding["subjects"] == [{"kind": "Group", "name": OPERATOR_GROUP, "apiGroup": "rbac.authorization.k8s.io"}]
+    # make-cloud-cells-operator-resistant D6 (amendment 2026-11-27): the routine
+    # reader's ServiceAccount is the role's only subject, and the retired group
+    # that any certificate signed into it could join holds nothing.
+    bindings = [
+        doc for doc in documents
+        if doc.get("kind") in {"RoleBinding", "ClusterRoleBinding"} and doc["roleRef"]["name"] == "exomem-operator-read"
+    ]
+    assert [binding["subjects"] for binding in bindings] == [
+        [{"kind": "ServiceAccount", "name": "exomem-routine-reader", "namespace": "exomem-platform"}],
+    ]
+    assert not _group_bindings(documents, RETIRED_OPERATOR_GROUP)
+    reader = _find(documents, "ServiceAccount", "exomem-routine-reader")
+    assert reader["automountServiceAccountToken"] is False
+    # The chart never creates the reader's token: an upgrade must not revive a revoked one.
+    assert not [doc for doc in documents if doc.get("type") == "kubernetes.io/service-account-token"]
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
@@ -1446,6 +1454,18 @@ def test_an_additional_hostname_is_routed_certified_solved_and_accepted_after_th
     env = _container_env(documents, "exomem-cloud-gateway")
     assert env["EXOMEM_CLOUD_MCP_URL"]["value"] == f"https://{OLD_HOST}/mcp"
     assert env["EXOMEM_CLOUD_MCP_URLS"]["value"] == f"https://{OLD_HOST}/mcp,https://{NEW_HOST}/mcp"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_site_origin_reaches_the_gateway_only_when_set_and_must_be_an_https_origin() -> None:
+    # A gateway serving an additional host under the site needs this value, or it refuses to start.
+    assert "EVERMATTER_SITE_ORIGIN" not in _container_env(_helm_template(*EVERY_ROUTE_ARGS), "exomem-cloud-gateway")
+    documents = _helm_template(*EVERY_ROUTE_ARGS, "--set-string", "cloudGateway.siteOrigin=https://new.example.test")
+    env = _container_env(documents, "exomem-cloud-gateway")
+    assert env["EVERMATTER_SITE_ORIGIN"]["value"] == "https://new.example.test"
+    result = _helm_template_result("--set-string", "cloudGateway.siteOrigin=https://new.example.test/")
+    assert result.returncode != 0
+    assert "siteOrigin" in result.stderr, result.stderr
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")

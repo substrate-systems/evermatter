@@ -39,7 +39,7 @@ from .mcp_client import TenantClient, ToolResult
 from .native_import import UPLOAD_ONLY, retain_cli_diagnostics, run_cli_import
 from .report import StepFailure, StepRecord, innermost, percentile
 from .scenarios import Context, first_session
-from .shell import CommandFailed, run
+from .shell import DEFAULT_TIMEOUT_SECONDS, CommandFailed, run
 
 SEED = "exomem-large-import-v1"
 # The loop-device disk is sparse and attached before K3s starts, so its size must not depend on the
@@ -54,6 +54,19 @@ APP_LOG_TAIL_BYTES = 20 << 20  # kept per file of the cell's app log; the pod's 
 TRANSIENT_ATTEMPTS = 8
 MUTATION_BUSY = "MUTATION_BUSY"  # a write that the vault's write boundary refused; the call may be repeated
 BUSY_RETRIES = 30  # refusals of one call before the run calls it a livelock and fails it
+# What is bounded, against the workflow's 140-minute step and the deadline default of 115 minutes:
+# - While the stage runs, a tool call is cancelled at the deadline, and so is a kubectl call (`timeout` ends kubectl in the
+#   node's container, `infra.K3s.kubectl`). Far from the deadline a kubectl call ends at `shell.DEFAULT_TIMEOUT_SECONDS`.
+# - Once the stage has ended its work, its evidence reads each take at most WRAP_UP_READ_SECONDS and all of them
+#   WRAP_UP_SECONDS. The stage ends at minute 125 at the latest. These limits stop with the stage.
+# - `__main__` then writes the report and copies the logs the stage kept, before the post checks read the cluster.
+#   `scenarios.snapshot_logs` fails on its first read that takes over WRAP_UP_READ_SECONDS, and the diagnostics
+#   (`__main__._collect_diagnostics`) take five reads of one minute at most: about nine minutes are left for teardown.
+# Not bounded: `ready_matches_pods` reads with the usual limit, and so do the teardown's commands. They run after the
+# report is on disk, so the step's end costs the output of those reads and nothing else. A script that `kubectl exec`
+# started in the pod runs on until it ends, after its kubectl was ended.
+WRAP_UP_SECONDS = 600
+WRAP_UP_READ_SECONDS = 60
 CELL_COLLECTION = {"notes": "Imported notes", "media": "Imported media"}
 
 # Everything below runs inside the cell's pod, against its volume, with the cell's own interpreter.
@@ -127,6 +140,50 @@ try:
 except FileNotFoundError:
     pass
 print(json.dumps({'rows': rows, 'busy_by_command': busy, 'inode': inode}))
+"""
+# What holds the vault's write boundary now (the product's own probe, as graph_sync reads it: operation, holder kind and
+# age, content-free) and the last rows of the mutation journal, which record each refused write. A part that cannot be
+# read says why and the rest still prints.
+HANG_SCRIPT = """import json
+from pathlib import Path
+from exomem import mutation_journal, mutation_lock, writer_lease
+found = {'boundary': None, 'journal_tail': None}
+try:
+    state_dir = writer_lease.LeaseConfig.from_env().state_dir
+    found['boundary'] = mutation_lock.VaultMutationCoordinator(state_dir, Path('/data/vault')).snapshot()
+except Exception as error:
+    found['boundary_error'] = type(error).__name__ + ': ' + str(error)[:200]
+try:
+    with open(mutation_journal.journal_path(), 'rb') as handle:
+        size = handle.seek(0, 2)
+        handle.seek(max(0, size - 16384))
+        found['journal_tail'] = [line[:400] for line in handle.read().decode('utf-8', 'replace').splitlines()[-10:]]
+except Exception as error:
+    found['journal_error'] = type(error).__name__ + ': ' + str(error)[:200]
+print(json.dumps(found, default=str))
+"""
+# The cell's call ledger (`ledger.jsonl`, one row per MCP tool call): its newest sequence number, and for each row the
+# thread CPU of its `command.body` span, the instrument of `REFERENCE_START_CPU_SECONDS`. A row with no such span, or a
+# line that is not whole yet (the ledger is being appended to), gives None or is skipped. The ledger keeps a bounded
+# number of rows, so reading the whole live file is cheap.
+LEDGER_SCRIPT = """import json
+from exomem import call_ledger
+head, rows = 0, []
+try:
+    with open(call_ledger.ledger_path(), encoding='utf-8') as handle:
+        for line in handle:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            body = next((span for span in row.get('spans') or [] if span.get('name') == 'command.body'), {})
+            sequence = int(row.get('sequence') or 0)
+            head = max(head, sequence)
+            rows.append({'sequence': sequence, 'outcome': row.get('outcome'),
+                         'command_body_thread_cpu_us': (body.get('fields') or {}).get('thread_cpu_us')})
+except FileNotFoundError:
+    pass
+print(json.dumps({'head': head, 'rows': rows}))
 """
 # The queues that hold files still to be indexed. A reading that fails is None, never 0.
 DRAIN_SCRIPT = """import json
@@ -269,6 +326,16 @@ class LargeImportPlan:
     smoke: bool = False
     seed: str = SEED
     node: drill_cluster.Agent | None = None
+    wrap_up_started: float | None = None  # a time.monotonic() value, set once when the scenario has ended
+    active: bool = False  # the stage is running: only then do its call limits apply
+    read_seconds: float = WRAP_UP_READ_SECONDS  # the longest one read of the cluster's state may take as evidence
+
+    def begin_stage(self) -> None:
+        self.active, self.wrap_up_started = True, None
+
+    def end_stage(self) -> None:
+        """The stage's call limits end with it: a read after the stage (the post checks) keeps its usual limit."""
+        self.active, self.wrap_up_started = False, None
 
     @property
     def volume_gib(self) -> int:
@@ -280,6 +347,29 @@ class LargeImportPlan:
     def require_time(self, what: str, *, seconds: float = 0) -> None:
         if self.remaining() < seconds:
             raise OutOfTime(f"the scenario's deadline came before {what}")
+
+    def start_wrap_up(self) -> None:
+        """The scenario has ended, by a failure or its end: from here every read is evidence and is cut short."""
+        if self.wrap_up_started is None:
+            self.wrap_up_started = time.monotonic()
+
+    def call_limit(self, what: str) -> float | None:
+        """The seconds one kubectl call may run while the stage runs: until the deadline, or the wrap-up's own limit once
+        the stage has ended its work. None outside the stage, and the call keeps its usual limit."""
+        if not self.active:
+            return None
+        if self.wrap_up_started is not None:
+            left = self.wrap_up_started + WRAP_UP_SECONDS - time.monotonic()
+            return max(1.0, min(self.read_seconds, left))
+        if self.remaining() <= 0:
+            raise OutOfTime(f"the scenario's deadline had passed before {what}")
+        return min(DEFAULT_TIMEOUT_SECONDS, self.remaining())
+
+    def call_timed_out(self, what: str, seconds: float) -> StepFailure:
+        """The failure for a call that its limit ended: the deadline's, or a hang with the deadline still far."""
+        if self.wrap_up_started is None and self.remaining() <= 0:
+            return OutOfTime(f"the scenario's deadline came during {what}, which had run {seconds:.0f} s")
+        return StepFailure(f"{what} did not return within {seconds:.0f} s")
 
 
 def make_plan(*, run_id: str, workdir: Path, cli_image: str, files: int, target_bytes: int, smoke: bool,
@@ -468,10 +558,12 @@ COUNTER_KEYS = ("cpu_pressure_some_usec", "io_pressure_some_usec", "io_pressure_
 
 
 def counter_growth(rows: Sequence[Mapping[str, Any]], label: str) -> dict[str, int | None]:
-    """How far each cgroup counter grew in the ticks labelled `label`; None where no such tick read it.
+    """How far each cgroup counter grew in the ticks labelled `label`; None where no such tick measured it.
 
-    A tick's share is the growth since the tick before it that read the counter, whatever its label; the first
-    reading counts from 0. A counter that fell is a restarted pod, and its new value counts from 0.
+    A tick's share is the growth since the tick before it that read the counter, whatever its label. The first
+    reading of a counter is its baseline: the pod served earlier steps, so what it counted before the run is no
+    phase's, and a phase whose only reading is the baseline has no growth to report. A counter that fell is a
+    restarted pod, and its new value counts from 0.
     """
     last: dict[str, int] = {}
     grown: dict[str, int] = {}
@@ -480,8 +572,8 @@ def counter_growth(rows: Sequence[Mapping[str, Any]], label: str) -> dict[str, i
             value = row.get(key)
             if value is None:
                 continue
-            if row["label"] == label:
-                before = last.get(key, 0)
+            if row["label"] == label and key in last:
+                before = last[key]
                 grown[key] = grown.get(key, 0) + (value - before if value >= before else value)
             last[key] = value
     return {key: grown.get(key) for key in COUNTER_KEYS}
@@ -541,15 +633,40 @@ class Agent:
     """The MCP client of the person's agent. Each call opens its own session, so a restart of the
     cell between calls costs a retry and nothing more."""
 
-    def __init__(self, client: TenantClient) -> None:
+    def __init__(self, client: TenantClient, plan: LargeImportPlan | None = None) -> None:
         self.client = client
+        self.plan = plan  # when set, no call outlives the scenario's deadline
+        self.where = ""  # what the caller is doing (the folder, the call's number), named when the deadline ends a call
         self.retries: list[str] = []
         self.seconds: dict[str, list[float]] = {}
         self.refusals: list[dict[str, Any]] = []
 
     async def call(self, name: str, arguments: dict[str, Any], *, kind: str = "",
                    tolerated: frozenset[str] = frozenset()) -> tuple[dict, float]:
-        """One tool call; an error code in `tolerated` comes back as `{"error_code": ...}` instead of failing."""
+        """One tool call, with its retries, ended at the scenario's deadline: `OutOfTime` names the call, where the
+        run was and what the call had met. An error code in `tolerated` comes back as `{"error_code": ...}`."""
+        if self.plan is None:
+            return await self._call(name, arguments, kind, tolerated)
+        label = f"{name}.{kind}" if kind else name
+        left = self.plan.remaining()
+        if left <= 0:
+            raise OutOfTime(f"the scenario's deadline had passed before {label} ({self.where})")
+        started, retried, refused = time.monotonic(), len(self.retries), len(self.refusals)
+        limit = asyncio.timeout(left)
+        try:
+            async with limit:
+                return await self._call(name, arguments, kind, tolerated)
+        except TimeoutError:
+            if not limit.expired():
+                raise
+        retries, refusals = self.retries[retried:], refusal_counts(self.refusals[refused:])
+        raise OutOfTime(
+            f"the scenario's deadline came during {label} ({self.where}) after {time.monotonic() - started:.1f} s in the call; "
+            f"{len(retries)} transport retries{f', the last {retries[-1]}' if retries else ''}; "
+            f"{refusals['count']} busy refusals by cause {refusals['by_cause']}")
+
+    async def _call(self, name: str, arguments: dict[str, Any], kind: str,
+                    tolerated: frozenset[str]) -> tuple[dict, float]:
         label = f"{name}.{kind}" if kind else name
         last = "no attempt"
         attempt = busy = 0
@@ -837,105 +954,112 @@ async def read_run(agent: Agent, run_id: str) -> dict[str, Any]:
 
 
 def start_call_cpu(before: Mapping[str, Any] | None, after: Mapping[str, Any] | None, wall_seconds: float) -> dict[str, Any]:
-    """The CPU that the cell's threads used during the `start` call, read in the cell before and after it.
+    """The thread CPU of the cell's `start` call, from its row in the cell's call ledger.
 
-    The call is the same work on every host (one scan of the same stage), so its CPU seconds say how fast the
-    cell's own CPU ran it. They calibrate the file seconds, which the runner's zlib calibration does not follow
-    (it said 1.2 times between two runners that ran this call 1.38 times apart). Nothing else runs in the cell
-    during the call, the cell's filer standing aside for an agent that files, so the busiest thread is the call's.
-    A reading that failed leaves the CPU None, never 0.
+    `before` and `after` are readings of the ledger (`LEDGER_SCRIPT`) just before and just after the call. The call
+    is the one row that ran (`ok`) among those the ledger gained between them; a refused attempt that the agent
+    repeated leaves a row too. The CPU is the thread CPU of that row's `command.body` span, the instrument of
+    `REFERENCE_START_CPU_SECONDS`. The call is the same work on every host (one scan of the same stage), so its CPU
+    says how fast the cell's own CPU ran it. It calibrates the file seconds, which the runner's zlib calibration does not
+    follow (it said 1.2 times between two runners that ran this call 1.38 times apart). A reading that failed, no row
+    that ran or several (another caller's call in the window), or a row with no body span leaves the CPU None, never 0.
     """
-    ticks = [{"label": "before", "threads": (before or {}).get("threads")},
-             {"label": "start", "threads": (after or {}).get("threads")}]
-    by_thread = thread_cpu(ticks, "start") if all(tick["threads"] is not None for tick in ticks) else None
-    busiest = next(iter(by_thread.items()), None) if by_thread else None
+    gained = None
+    if before is not None and after is not None:
+        # `ok` is the ledger's own outcome for a call that ran; the other outcomes are refusals and errors.
+        gained = [row for row in after["rows"] if row["sequence"] > before["head"] and row["outcome"] == "ok"]
+    cpu_us = gained[0]["command_body_thread_cpu_us"] if gained is not None and len(gained) == 1 else None
     return {
         "wall_seconds": round(wall_seconds, 1),
-        "busiest_thread": busiest[0] if busiest else None,
-        "busiest_thread_cpu_seconds": busiest[1] if busiest else None,
-        "all_threads_cpu_seconds": round(sum(by_thread.values()), 1) if by_thread else None,
-        "cpu_seconds_by_thread": dict(list(by_thread.items())[:8]) if by_thread else None,
-        "what": "CPU seconds per thread name of the other processes in the cell's container between a reading just "
-                "before the `start` call and one just after it (the eight busiest names); the busiest one calibrates",
-        "source": "/proc/<pid>/task/<tid>/stat in the cell's pod, the same read as cpu_seconds_by_thread",
+        "ledger_rows_gained": None if gained is None else len(gained),
+        "command_body_thread_cpu_seconds": None if cpu_us is None else round(cpu_us / 1e6, 2),
+        "what": "the thread CPU of the `command.body` span of the `start` call's row in the cell's call ledger, "
+                "read from the ledger just before and just after the call; `ledger_rows_gained` is how many calls "
+                "that ran were in between (the CPU is known only when it is 1)",
+        "source": "ledger.jsonl in the cell's pod, the instrument of the reference run's figure",
     }
 
 
 def record_paging(folder: Folder, pages: Mapping[str, dict[str, Any]], plan: LargeImportPlan) -> None:
-    """The report's view of the `file` calls so far: each page, the seconds by page and the projection.
-
-    Called before each deadline check as well as at the end, so a run that the deadline stops still reports each call.
-    """
+    """Report completed file calls and the time left when filing and status reads end."""
     calls = list(pages.values())
+    for page in calls:
+        page["files_per_second"] = files_per_second(page["file_steps"])
     folder.report["pages"] = calls
     folder.report["file_seconds_by_page"] = file_seconds_by_page(calls)
-    folder.report["file_projection"] = import_projection(calls, deadline_seconds_left=plan.deadline - time.monotonic())
+    folder.report["file_projection"] = import_projection(calls, deadline_seconds_left=max(0.0, plan.remaining()))
 
 
 async def file_pages(agent: Agent, plan: LargeImportPlan, folder: Folder,
-                     read_threads: Callable[[], Awaitable[dict[str, Any] | None]] | None = None) -> dict[str, list[str]]:
+                     read_ledger: Callable[[], Awaitable[dict[str, Any] | None]] | None = None) -> dict[str, list[str]]:
     """File the stage with `file` calls, each repeated with the continuation of the reply before, as an agent does.
 
     A cell with no Knowledge Base yet refuses `file`, so the first folder's first scan is a `start` that
-    bootstraps it; `file` then carries on that run. `read_threads` reads the cell's threads, to measure the CPU
+    bootstraps it; `file` then carries on that run. `read_ledger` reads the cell's call ledger, to measure the CPU
     of that `start` call (`start_call_cpu`). Returns the problems found, by criterion.
     """
     stage_path = f"{fixture.STAGE_DIR}/{folder.import_id}"
     collection = CELL_COLLECTION[folder.name]
     problems: dict[str, list[str]] = {"manifest_proof": [], "no_space_failure": [], "filing": [], "compact_reply": []}
     if folder.name == "notes":
-        before = await read_threads() if read_threads else None
+        agent.where = f"{folder.name} folder, start call"
+        before = await read_ledger() if read_ledger else None
         _, started_in = await agent.import_op("start", path=stage_path, collection=collection, initialize_kb=True)
-        folder.report["start_call"] = start_call_cpu(before, await read_threads() if read_threads else None, started_in)
+        folder.report["start_call"] = start_call_cpu(before, await read_ledger() if read_ledger else None, started_in)
     pages: dict[str, dict[str, Any]] = {}
     fields: dict[str, Any] = {"path": stage_path, "collection": collection}
     filed_before: int | None = 0
-    while True:
+    try:
+        while True:
+            plan.require_time(f"the {folder.name} folder was filed")
+            agent.where = (f"{folder.name} folder, file call {sum(len(page['file_steps']) for page in pages.values()) + 1}, "
+                           f"{len(pages)} pages so far")
+            reply, took = await agent.import_op("file", **fields)
+            page = pages.setdefault(reply["run_id"], {"page": len(pages) + 1, "run_id": reply["run_id"], "file_seconds": 0.0,
+                                                      "file_steps": []})
+            step = file_step(reply, took, before=filed_before)
+            page["file_steps"].append(step)
+            page["file_seconds"] = round(page["file_seconds"] + took, 2)
+            filed_before = step["filed"]
+            if reply["filing"] == "stopped":
+                needs = [item.get("need") for item in reply.get("person") or []]
+                problems["no_space_failure" if "free_space" in needs else "filing"].append(
+                    f"page {page['page']}: filing stopped: {json.dumps(reply.get('stop'))[:400]}")
+                break
+            if reply["filing"] == "done":
+                break
+            if not reply.get("continuation"):
+                raise StepFailure(f"page {page['page']}: a working reply carried no continuation; keys {sorted(reply)}")
+            fields = {"path": stage_path, "collection": collection, "continuation": reply["continuation"]}
+        failed = (reply.get("progress") or {}).get("failed")
+        if failed:
+            problems["filing"].append(f"{failed} files failed to file")
+        consumed = 0
+        for page in pages.values():
+            agent.where = f"{folder.name} folder, status read of page {page['page']}"
+            stored = await read_run(agent, page["run_id"])
+            rows = stored.get("inventory") or []
+            recorded = stored.get("finish") or {}
+            page.update({"rows": len(rows), "row_bytes": sum(int(row.get("bytes") or 0) for row in rows),
+                         "hidden_files_skipped": stored.get("hidden_files_skipped"), "consumed": recorded.get("consumed"),
+                         "filed_not_consumed": unconsumed_files(page["file_steps"], recorded.get("consumed"))})
+            if stored.get("stage") != {"stage": folder.import_id, "proof": folder.proof}:
+                problems["manifest_proof"].append(
+                    f"page {page['page']} recorded the stage as {stored.get('stage')}, not its manifest proof")
+            consumed += int(recorded.get("consumed") or 0)
+            # Only finish removes empty folders. The compact done reply re-reads the residual from the stage.
+            held = {key: value for key, value in (recorded.get("residual") or {}).items() if key != "removed_empty_folders"}
+            if reply["filing"] == "done" and page["run_id"] == reply["run_id"] and recorded \
+                    and (held or None) != (reply.get("filed") or {}).get("residual"):
+                problems["compact_reply"].append(
+                    f"the compact done reply carried residual {reply['filed'].get('residual')!r}, "
+                    f"the run holds {recorded.get('residual')!r}")
+    finally:
         record_paging(folder, pages, plan)
-        plan.require_time(f"the {folder.name} folder was filed")
-        reply, took = await agent.import_op("file", **fields)
-        page = pages.setdefault(reply["run_id"], {"page": len(pages) + 1, "run_id": reply["run_id"], "file_seconds": 0.0,
-                                                  "file_steps": []})
-        step = file_step(reply, took, before=filed_before)
-        page["file_steps"].append(step)
-        page["file_seconds"] = round(page["file_seconds"] + took, 2)
-        filed_before = step["filed"]
-        if reply["filing"] == "stopped":
-            needs = [item.get("need") for item in reply.get("person") or []]
-            problems["no_space_failure" if "free_space" in needs else "filing"].append(
-                f"page {page['page']}: filing stopped: {json.dumps(reply.get('stop'))[:400]}")
-            break
-        if reply["filing"] == "done":
-            break
-        if not reply.get("continuation"):
-            raise StepFailure(f"page {page['page']}: a working reply carried no continuation; keys {sorted(reply)}")
-        fields = {"path": stage_path, "collection": collection, "continuation": reply["continuation"]}
-    failed = (reply.get("progress") or {}).get("failed")
-    if failed:
-        problems["filing"].append(f"{failed} files failed to file")
-    consumed = 0
     for page in pages.values():
-        stored = await read_run(agent, page["run_id"])
-        rows = stored.get("inventory") or []
-        recorded = stored.get("finish") or {}
-        page.update({"rows": len(rows), "row_bytes": sum(int(row.get("bytes") or 0) for row in rows),
-                     "hidden_files_skipped": stored.get("hidden_files_skipped"), "consumed": recorded.get("consumed"),
-                     "files_per_second": files_per_second(page["file_steps"]),
-                     "filed_not_consumed": unconsumed_files(page["file_steps"], recorded.get("consumed"))})
-        if stored.get("stage") != {"stage": folder.import_id, "proof": folder.proof}:
-            problems["manifest_proof"].append(f"page {page['page']} recorded the stage as {stored.get('stage')}, not its manifest proof")
-        consumed += int(recorded.get("consumed") or 0)
-        # A done reply re-reads the newest page's residual from the stage; a newest page that closed has none to compare.
-        # Only `finish` removes empty folders, so only its residual counts them: that count is left out of the comparison.
-        held = {key: value for key, value in (recorded.get("residual") or {}).items() if key != "removed_empty_folders"}
-        if reply["filing"] == "done" and page["run_id"] == reply["run_id"] and recorded \
-                and (held or None) != (reply.get("filed") or {}).get("residual"):
-            problems["compact_reply"].append(
-                f"the compact done reply carried residual {reply['filed'].get('residual')!r}, the run holds {recorded.get('residual')!r}")
         print(f"[rehearsal] large-import {folder.name} page {page['page']}: {page['rows']} rows, "
               f"{len(page['file_steps'])} file calls in {page['file_seconds']}s ({page['files_per_second']} files per call second), "
               f"consumed {page['consumed']}, filed but not consumed {page['filed_not_consumed']}", flush=True)
-    record_paging(folder, pages, plan)
     print(f"[rehearsal] large-import {folder.name} projection: {folder.report['file_projection']}", flush=True)
     folder.residual = (reply.get("filed") or {}).get("residual")
     folder.consumed = consumed
@@ -953,14 +1077,17 @@ async def page_stage(ctx: Context, agent: Agent, plan: LargeImportPlan, folder: 
     """
     refused_before, journal_before = len(agent.refusals), await read_refusal_journal(ctx)
 
-    async def read_threads() -> dict[str, Any] | None:
+    async def read_ledger() -> dict[str, Any] | None:
         try:
-            return await asyncio.to_thread(read_cell, ctx)
+            return await asyncio.to_thread(exec_json, ctx, LEDGER_SCRIPT, attempts=1)
         except Exception:  # noqa: BLE001 - a reading that failed leaves the call's CPU unknown
             return None
 
     try:
-        return await file_pages(agent, plan, folder, read_threads)
+        return await file_pages(agent, plan, folder, read_ledger)
+    except StepFailure:
+        plan.start_wrap_up()  # the reads in `finally` are evidence of a failed run: each is cut short
+        raise
     finally:
         folder.report["paging_refusals"] = {
             "journal": journal_refusals(journal_before, await read_refusal_journal(ctx)),
@@ -1038,17 +1165,23 @@ def space_waits(log_text: str) -> dict[str, Any]:
 
     Public readiness shows only that a rebuild waits; the bytes it needed and found free are in the
     `lexical_repair_finished` event, which is where the report reads them. A line that is not JSON is skipped.
+    A stretch with no `lexical_repair_finished` event at all, such as a tail cut after the repairs, says nothing
+    about waits: its count and last are None (unknown), never 0.
     """
     waits: list[Mapping[str, Any]] = []
+    repairs_seen = False
     for line in log_text.splitlines():
         try:
             record = json.loads(line)
         except ValueError:
             continue
         fields = record.get("fields") if isinstance(record, dict) else None
-        if isinstance(fields, dict) and record.get("event") == "lexical_repair_finished" \
-                and fields.get("result") == "waiting_for_space":
-            waits.append(fields)
+        if isinstance(fields, dict) and record.get("event") == "lexical_repair_finished":
+            repairs_seen = True
+            if fields.get("result") == "waiting_for_space":
+                waits.append(fields)
+    if not repairs_seen:
+        return {"count": None, "last": None}
     return {"count": len(waits), "last": ({key: waits[-1].get(key) for key in ("space_needed_bytes", "space_free_bytes")}
                                           if waits else None)}
 
@@ -1084,11 +1217,32 @@ async def keep_cell_app_logs(ctx: Context, label: str) -> dict[str, Any]:
 
 
 async def read_refusal_journal(ctx: Context) -> dict[str, Any] | None:
-    """The cell's mutation journal counts now, or None when the pod could not answer."""
+    """The cell's mutation journal counts now, or None when the pod could not answer.
+
+    No failure of the read escapes: `page_stage` reads it in a `finally`, where a kubectl error would replace
+    the deadline or failure that ended the paging.
+    """
     try:
         return await asyncio.to_thread(exec_json, ctx, REFUSAL_SCRIPT, attempts=2)
-    except StepFailure:
+    except Exception as error:  # noqa: BLE001 - an unread journal leaves the refusal count unknown
+        print(f"[rehearsal] large-import: the refusal journal could not be read: {type(error).__name__}: {str(error)[:300]}", flush=True)
         return None
+
+
+async def collect_hang_evidence(ctx: Context, agent: Agent, sampler: Sampler) -> dict[str, Any]:
+    """What the cell was doing when the deadline ended a call: the writer boundary's holder and the journal's last rows
+    (`HANG_SCRIPT`), the newest sample's readiness with its repair and retrieval state, and the agent's refusals.
+    A read that fails says so and costs only itself; the cell's logs and the ledger row are kept beside this."""
+    last = sampler.rows[-1] if sampler.rows else None
+    evidence: dict[str, Any] = {
+        "last_sample": {key: last.get(key) for key in ("at", "label", "ready", "cell_error")} if last else None,
+        "agent_calls": {"refusals": refusal_counts(agent.refusals), "last_retries": agent.retries[-5:]},
+    }
+    try:
+        evidence["boundary"] = await asyncio.to_thread(exec_json, ctx, HANG_SCRIPT, attempts=1)
+    except Exception as error:  # noqa: BLE001 - an unread boundary is reported as unread
+        evidence["boundary"] = {"error": f"{type(error).__name__}: {str(error)[:300]}"}
+    return evidence
 
 
 async def wait_import_state(ctx: Context, import_id: str, state: str, timeout: float) -> dict:
@@ -1173,6 +1327,7 @@ async def run_folder(ctx: Context, agent: Agent, plan: LargeImportPlan, out: dic
     def phase(step: str) -> Iterator[None]:
         label = f"{name}.{step}"
         sampler.label = label
+        agent.where = label
         started = time.monotonic()
         print(f"[rehearsal] large-import {label}: start", flush=True)
         try:
@@ -1227,8 +1382,12 @@ async def volume_state(ctx: Context) -> dict[str, Any]:
             "pvc_storage_class": pvc["spec"].get("storageClassName"), "cell_row_storage_gib": cell.get("storage_gib")}
 
 
-# The busiest thread's CPU seconds of the `start` call (`start_call_cpu`) on the notes folder of a full-size run: scale only.
-# Only the ratio of two runs' calls matters, so it fixes the unit of `file_seconds_per_start_calibration`.
+# The thread CPU of the notes folder's `start` call on a full-size run, read as `start_call_cpu` reads it: the
+# `command.body` span's `thread_cpu_us` (19271524) of the call's row in the cell's call ledger.
+# The reference run is GitHub Actions run 45964287999 (workflow "Cloud rehearsal") at commit
+# f18c2fea77ef33de1b4c73d8d85879bbfd7f0bdc; its row is sequence 2 of the ledger saved in its diagnostics as
+# `cell-app-end-ledger.jsonl`. Scale only: only the ratio of two runs' calls matters, so it fixes the unit of
+# `file_seconds_per_start_calibration`.
 REFERENCE_START_CPU_SECONDS = 19.27
 
 
@@ -1248,7 +1407,7 @@ def calibrated_timings(out: Mapping[str, Any], environment: Mapping[str, Any]) -
 
     # The `start` call of a smoke run scans a smaller stage, so only a full run's call matches the reference.
     start = (out["folders"].get("notes") or {}).get("start_call") or {}
-    start_cpu = start.get("busiest_thread_cpu_seconds") if out.get("mode") == "full" else None
+    start_cpu = start.get("command_body_thread_cpu_seconds") if out.get("mode") == "full" else None
 
     def per_start(seconds: float | None) -> float | None:
         return host_speed.per_calibration(seconds, start_cpu, REFERENCE_START_CPU_SECONDS)
@@ -1269,10 +1428,10 @@ def calibrated_timings(out: Mapping[str, Any], environment: Mapping[str, Any]) -
             "basis": "start_call_thread_cpu", "mode": out.get("mode"), "start_call_cpu_seconds": start_cpu,
             "reference_start_call_cpu_seconds": REFERENCE_START_CPU_SECONDS,
             "calibration_ratio": None if start_ratio is None else round(start_ratio, 3),
-            "what": "the CPU seconds that the cell's busiest thread used in the notes folder's `start` call, over the "
+            "what": "the thread CPU seconds of the `command.body` span of the notes folder's `start` call, over the "
                     "reference of a full-size run; None for a smoke run, whose stage is smaller, and when the reading failed. "
                     "The `file_seconds_per_start_calibration` values divide the raw file seconds by this ratio",
-            "source": "folders.notes.start_call, read in the cell's pod before and after the call",
+            "source": "folders.notes.start_call, read from the cell's call ledger before and after the call",
         },
         "page_file_seconds_per_start_calibration": {
             name: [{"page": page.get("page"), "file_seconds": page.get("file_seconds"),
@@ -1324,7 +1483,16 @@ def measurements(out: dict, sampler: Sampler, environment: Mapping[str, Any]) ->
 
 
 async def run_large_import(ctx: Context, plan: LargeImportPlan) -> None:
-    """The stage body: write into `report.stages["large_import"]` as it goes, so partial results survive."""
+    """The stage: its call limits apply while it runs, and stop with it."""
+    plan.begin_stage()
+    try:
+        await _stage_body(ctx, plan)
+    finally:
+        plan.end_stage()
+
+
+async def _stage_body(ctx: Context, plan: LargeImportPlan) -> None:
+    """Write into `report.stages["large_import"]` as it goes, so partial results survive."""
     out = ctx.report.stages["large_import"]
     out.update({
         "mode": "smoke" if plan.smoke else "full", "seed": plan.seed, "ceiling_bytes": plan.ceiling, "import_reserve_bytes": plan.reserve,
@@ -1342,7 +1510,7 @@ async def run_large_import(ctx: Context, plan: LargeImportPlan) -> None:
     if in_cell != [plan.ceiling, plan.reserve]:
         raise RuntimeError(f"the cell's adoption ceiling and import reserve are {in_cell}, "
                            f"the fixture and the volume were sized for {[plan.ceiling, plan.reserve]}")
-    agent, sampler = Agent(ctx.a.client), Sampler(ctx, plan)
+    agent, sampler = Agent(ctx.a.client, plan), Sampler(ctx, plan)
     task = asyncio.create_task(sampler.run())
     space: dict[str, int] = {}
     folders: dict[str, dict[str, list[str]] | None] = {"notes": None, "media": None}
@@ -1351,14 +1519,19 @@ async def run_large_import(ctx: Context, plan: LargeImportPlan) -> None:
         for name in folders:
             folders[name] = await run_folder(ctx, agent, plan, out, sampler, name, space)
     except StepFailure as error:
+        plan.start_wrap_up()
         out["findings"].append({"phase": sampler.label, "message": str(error)[:1500], "deadline": isinstance(error, OutOfTime)})
         with contextlib.suppress(Exception):
-            latest = await ctx.fetchrow("SELECT * FROM exomem_cloud_imports WHERE cell_id = $1 ORDER BY created_at DESC LIMIT 1",
-                                        ctx.a.cell_id)
+            async with asyncio.timeout(plan.call_limit("the ledger read")):
+                latest = await ctx.fetchrow("SELECT * FROM exomem_cloud_imports WHERE cell_id = $1 ORDER BY created_at DESC LIMIT 1",
+                                            ctx.a.cell_id)
             out["findings"][-1]["latest_import"] = import_summary(latest or {})
+        if isinstance(error, OutOfTime):
+            out["hang_evidence"] = await collect_hang_evidence(ctx, agent, sampler)
         with contextlib.suppress(Exception):
             out["import_failure_evidence"] = await asyncio.to_thread(save_import_failure_evidence, ctx)
     finally:
+        plan.start_wrap_up()
         await sampler.stop(task)
         with contextlib.suppress(Exception):
             volume["after"] = await volume_state(ctx)

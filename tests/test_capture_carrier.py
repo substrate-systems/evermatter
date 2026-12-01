@@ -279,8 +279,7 @@ def test_stateless_http_sends_the_block_once_per_token_and_again_after_a_change(
             packet = call(client, "recall_context", {"turn": TURN, **({"continuity": token} if token else {})})
             token = packet["continuity"]
             delivered.append("capture_policy" in packet)
-        before = call(client, "inspect_memory", {"operation": "settings.inspect", "arguments": {}})
-        call(client, "configure_memory", {"action": "set", "prominence": "light", "expected_revision": before["revision"]})
+        call(client, "memory_settings", {"change": {"involvement": "light"}})
         changed = call(client, "recall_context", {"turn": TURN, "continuity": token})
 
     assert delivered == [True, False, False, False]

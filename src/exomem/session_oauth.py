@@ -36,6 +36,7 @@ from .auth_sessions import (
     SessionAuthority,
     SessionIdentity,
     SessionStoreUnavailable,
+    defer_validation_cache,
 )
 from .governance.principal import OriginSessionBinding
 
@@ -58,6 +59,7 @@ class ExomemSessionAccessToken(AccessToken):
     # The authority that verified this bearer, so the request revalidates its
     # origin through the same store and stale-grace cache. Never serialized.
     _verifier: Any = PrivateAttr(default=None)
+    _login_family: str | None = PrivateAttr(default=None)
 
 
 class SessionStoreUnavailableMiddleware:
@@ -182,7 +184,8 @@ class ExomemSessionOAuthProxy(OAuthProxy):
         # dying server-side, the second is a client that has stopped
         # presenting one. Without this line, silence is ambiguous rather than
         # reassuring.
-        record = await self._session_authority.validate(token)
+        with defer_validation_cache():
+            record = await self._session_authority.validate(token)
         if record is None:
             logger.info("event=credential_presented outcome=rejected")
             return None
@@ -207,6 +210,7 @@ class ExomemSessionOAuthProxy(OAuthProxy):
             },
         )
         verified._verifier = self._session_authority
+        verified._login_family = record.family_id
         return verified
 
     @override

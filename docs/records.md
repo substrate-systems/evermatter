@@ -38,6 +38,14 @@ the decider moves it with `edit_plan_item`, and the finding clears
 when the item leaves the open state, the binding is removed, or the joined
 records are gone.
 
+A manifest may also declare a top-level `recurrence` binding: a link field,
+the page predicates a link target must satisfy (matched as `claims.match`
+matches), a date field, an enum outcome field, the settled values and a
+`settle` mode of `row` or `streak`. Rows linking the same qualifying page form
+a group, and a group at the declared threshold feeds the Epistemic Inbox's
+`recurring_outcomes` family. The runtime never links a row or edits it to
+resolve anything.
+
 The comparison itself lives in `list_review_items(queue="plan_progress")`, which
 reaches Records only as an ordinary governed reader — released manifest,
 authorized saved view, default-deny envelope — and takes counts rather than
@@ -98,6 +106,9 @@ the recent activity log shows `null`.
 
 Use `query_records`, `add_record` and `edit_record`, and the `records` operations of `inspect_memory` and `manage_memory`, for collection actions:
 
+Read `rows` in a standard `query_records` reply. To include an export, pass a supported format in
+`options.output_format`, such as `json`, `markdown` or `csv`.
+
 | Action | Use it for |
 | --- | --- |
 | `inspect` | Report a collection's contract, direct-edit drift, schema issues, template availability, or bounded audit gaps. It never repairs canonical data. |
@@ -113,6 +124,30 @@ Use `query_records`, `add_record` and `edit_record`, and the `records` operation
 | `import` | Manage a resumable collection import. |
 | `discard` | Discard a held candidate with a reason. |
 | `describe` / `validate` | Read the contract or validate a proposed collection without committing it. |
+
+### Find a work by its exact title
+
+Pass `title` to `query_records` to find matching rows across native Records collections that declare a title field.
+For example, `{"title":"The Glass Harbor"}` matches that exact spelling and case. Add `collection` to check one collection.
+Each match carries the title, the released details, and references to the record and its collection.
+
+`coverage` reports whether the lookup checked all visible Records collections, checked some, or could not check any.
+A collection with no title declaration, one stored as files, or one whose rules vary by row leaves coverage partial, and the summary counts them. If the reply includes `next_cursor`, pass it as `more`
+with the same title, collection and limit to read the next page.
+
+To include a native Records collection, declare its title field and a single-field index on it in the manifest.
+The title must be a string field. Choose optional scalar details that help a reader distinguish rows with the same title.
+
+```yaml
+title_lookup:
+  field: work_name
+  details: [edition]
+indexes:
+  by_title:
+    keys: [{field: work_name}]
+```
+
+The index must be ready before the lookup can check the collection. Use the ordinary manifest revision to set up an existing collection.
 
 ## Collections in the store
 
@@ -164,6 +199,36 @@ alike, so a refusal never confirms that the row once existed. A collection that
 renders one view file per row, and a collection that keeps file authority,
 refuse with `RETRACT_UNAVAILABLE`, because the file would remain.
 
+A collection in the store also keeps when each value took effect, apart from
+when it was written. `describe` returns the whole `timeline` contract with a
+worked example.
+
+- `effective_at` on `append`, `update` and `bulk_upsert` states when the
+  written values took effect: a date such as 2026-03-07, or an RFC 3339 instant
+  with its offset, no later than the write. Without it, the values take effect
+  when the write is made, with basis `written`.
+- An `update` earlier than a field's latest point records a past value and
+  keeps the current value. `append` and `bulk_upsert` refuse such a time with
+  `EFFECTIVE_BEFORE_CURRENT`.
+- `corrects` on `update` takes the `transition_id` of the write to replace,
+  which its reply's `timeline` block, a timeline span and `history` each name.
+  `history` keeps both writes, and each names the other.
+- `query` with `timeline: {field, value?, at? or from?/to?, changes?}` lists one
+  field's spans: each value with the effective times it held from and to.
+  `filters` select rows by their current values. A withheld field is refused as
+  an undeclared one, and a withheld row adds no span, total or continuation.
+- A selection whose rows hold more versions than the bound that `describe`
+  names reads the field's span index. The first such query starts the build and
+  answers `TIMELINE_WARMING` with `retry_after_ms` and its progress. It never
+  answers with an empty or partial list. Once a collection keeps four indexes, whoever
+  started them, only its owner starts another. Anyone else gets
+  `TIMELINE_INDEX_LIMIT` and is told to ask the owner.
+  `inspect` lists each built index under `timeline_indexes` with its state.
+
+File-canonical, dataset and derived collections keep no timeline. They refuse
+`effective_at`, `corrects` and `timeline` with `TIMELINE_UNAVAILABLE`, and an
+export preview names the timeline facts that an export drops.
+
 One service holds the writer lease. Two independent writers against the same
 store are unsupported. Backups use the collection backup command.
 A direct copy of an open SQLite file can omit
@@ -183,7 +248,7 @@ Natural routing stays simple:
 
 Use remote `maintain_memory(mode="reconcile", dry_run=true)` to preview derived-index
 repair, then start it as a maintenance job with the preview's `plan_id` and a `why` (the
-host CLI is `exomem maintain --reconcile`); never use it as a way to rewrite or
+host CLI is `evermatter maintain --reconcile`); never use it as a way to rewrite or
 reinterpret a person's canonical history.
 
 ## Human-owned storage

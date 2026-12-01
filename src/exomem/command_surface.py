@@ -19,6 +19,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from anyio import CapacityLimiter, to_thread
+from anyio.lowlevel import RunVar
 from pydantic import Field, TypeAdapter, ValidationError, WithJsonSchema
 
 from . import (
@@ -151,39 +153,91 @@ def _retry_scope_hash(retry_scope: str | None) -> str | None:
     return hashlib.sha256(retry_scope.encode("utf-8")).hexdigest()[:16]
 
 
+_RECEIPT_WORKERS = RunVar[CapacityLimiter]("exomem_receipt_workers")
+
+
+async def run_exact_receipt_work(operation: Callable[..., typing.Any], /, *args, **kwargs) -> typing.Any:
+    """Keep signed receipt proofs and leaf execution out of the normal request pool."""
+    from .write_intake_access import _ISSUER_RELEASE_CAPACITY
+
+    limiter = _RECEIPT_WORKERS.get(None)
+    if limiter is None:
+        limiter = CapacityLimiter(_ISSUER_RELEASE_CAPACITY)
+        _RECEIPT_WORKERS.set(limiter)
+    return await to_thread.run_sync(functools.partial(operation, *args, **kwargs), limiter=limiter)
+
+
+def exact_receipt_worker_tool(bound: Callable[..., typing.Any]) -> Callable[..., typing.Any]:
+    """Keep the registered tool's schema and bound body while selecting its worker."""
+    @functools.wraps(bound)
+    async def run(**arguments):
+        from .write_intake import preparing_reference
+
+        if preparing_reference():
+            return await run_exact_receipt_work(bound, **arguments)
+        return await to_thread.run_sync(functools.partial(bound, **arguments))
+
+    # Python 3.14 wraps copies __annotate__, while bind_vault publishes resolved
+    # annotations explicitly for FastMCP's schema adapter.
+    run.__annotations__ = dict(bound.__annotations__)
+    return run
+
+
+def _emit_tool_diagnostics(record: Callable, /, *args, **kwargs) -> None:
+    from .write_intake import preparing_reference, receipt_diagnostics_deferred
+
+    if preparing_reference() or receipt_diagnostics_deferred():
+        from .governance.authorization_transport import submit_exact_observation
+
+        submit_exact_observation(functools.partial(record, *args, **kwargs))
+    else:
+        record(*args, **kwargs)
+
+
 def _log_tool_failure(
     *,
     tool: str,
     request_id: str,
     code: str,
-    duration_ms: float,
+    duration_ms: float | None,
     message: str,
     retry_scope: str | None = None,
+    record_breadcrumb: bool = True,
 ) -> None:
-    try:
-        from . import metrics
-        from .log_events import log_event
+    from .write_intake import preparing_reference
 
-        log_event(
-            _log,
-            logging.WARNING,
-            "tool_failure",
-            fields={
-                "tool": tool,
-                "request_id": request_id,
-                "code": code,
-                "duration_ms": duration_ms,
-                "scope": _scope_kind(retry_scope),
-                "retry_scope_hash": _retry_scope_hash(retry_scope),
-            },
-            content={"message": str(message)[:300]},
-        )
-        metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "failure"})
-        metrics.inc_counter("exomem_tool_failures_total", {"tool": tool, "code": code})
-        metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
-    except Exception:  # noqa: BLE001 - observability must never break a tool call
-        pass
-    _record_tool_failure(_MCP_CALL_TOKEN.get() or request_id, code)
+    if preparing_reference():
+        return
+
+    def record() -> None:
+        try:
+            from . import metrics
+            from .log_events import log_event
+
+            log_event(
+                _log,
+                logging.WARNING,
+                "tool_failure",
+                fields={
+                    "tool": tool,
+                    "request_id": request_id,
+                    "code": code,
+                    "duration_ms": duration_ms,
+                    "scope": _scope_kind(retry_scope),
+                    "retry_scope_hash": _retry_scope_hash(retry_scope),
+                },
+                content={"message": str(message)[:300]},
+            )
+            metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "failure"})
+            metrics.inc_counter("exomem_tool_failures_total", {"tool": tool, "code": code})
+            if duration_ms is not None:
+                metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
+        except Exception:  # noqa: BLE001 - observability must never break a tool call
+            pass
+
+    _emit_tool_diagnostics(record)
+    if record_breadcrumb:
+        _record_tool_failure(_MCP_CALL_TOKEN.get() or request_id, code)
 
 
 def _log_tool_success(
@@ -192,24 +246,32 @@ def _log_tool_success(
     """Count a successful MCP tool call. Exactly one of `_log_tool_success`
     or `_log_tool_failure` runs per call, both from this same wrapper, so a
     call is counted exactly once."""
-    try:
-        from . import metrics
-        from .log_events import log_event
+    from .write_intake import preparing_reference
 
-        log_event(
-            _log,
-            logging.DEBUG,
-            "tool_success",
-            fields={
-                "tool": tool,
-                "duration_ms": duration_ms,
-                "retry_scope_hash": _retry_scope_hash(retry_scope),
-            },
-        )
-        metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "success"})
-        metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
-    except Exception:  # noqa: BLE001 - observability must never break a tool call
-        pass
+    if preparing_reference():
+        return
+
+    def record() -> None:
+        try:
+            from . import metrics
+            from .log_events import log_event
+
+            log_event(
+                _log,
+                logging.DEBUG,
+                "tool_success",
+                fields={
+                    "tool": tool,
+                    "duration_ms": duration_ms,
+                    "retry_scope_hash": _retry_scope_hash(retry_scope),
+                },
+            )
+            metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "success"})
+            metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
+        except Exception:  # noqa: BLE001 - observability must never break a tool call
+            pass
+
+    _emit_tool_diagnostics(record)
 
 # Text-write ops -> the argument field(s) whose value must not be a base64 binary
 # blob. The model pays for those characters as output tokens before the request
@@ -394,6 +456,12 @@ class Command:
     #: step or a credential must not run later than its caller expects. Within a declaring command,
     #: `commands.busy_intake_applies` decides per operation (`OperationEntry.queues_when_busy`).
     busy_intake: bool = False
+    #: A queueable save (`busy_intake`) that can set any frontmatter field of an existing page it names,
+    #: a collection manifest's declared fields included. Queued, it can change what a collection declares
+    #: before a later save replays, so `commands.declared_refusal_before_queueing` refuses nothing behind
+    #: it. A save that writes only fixed fields of its own, such as a supersession's `status` and
+    #: `superseded_by`, leaves it unset.
+    sets_any_frontmatter_field: bool = False
     #: Resolve read-only handles before writer admission; the leaf revalidates the bound guards.
     prepare_arguments: Callable[..., dict[str, typing.Any]] | None = field(
         default=None, compare=False, hash=False
@@ -778,6 +846,11 @@ def current_rendering() -> str | None:
     return _MCP_RENDERING.get()
 
 
+def serves_no_rendered() -> bool:
+    """True on the MCP `query_records` seam, the one surface that never serves `rendered`."""
+    return current_rendering() == "query_records"
+
+
 def pending_rendering_refusal() -> BaseException | None:
     """The refusal that translation recorded for this request, if it refused."""
     return _MCP_RENDERING_REFUSAL.get()
@@ -939,6 +1012,23 @@ def bind_vault(
     )
     # Raw transport consumes credentials before validation; tools advertise task inputs only.
     new_sig = sig.replace(parameters=visible)
+    defaults = {p.name: p.default for p in visible if p.default is not inspect.Parameter.empty}
+
+    def set_arguments(kwargs):
+        """The arguments the caller set, which the refusal spells its retry from.
+
+        FastMCP passes every default, and a default that the public tool lacks makes the retry unspellable
+        for it. A selector stays even at its default, because it names the public tool: the one egress
+        registers, and each rendering's (`read_media`'s `media`, `browse_memory`'s `mode`).
+        """
+        from .governance.egress import selector_for_command
+
+        selectors = {selector_for_command(command.name)} if command is not None else set()
+        selectors.update(rendering.selector for rendering in getattr(command, "renderings", ()) if rendering.selector)
+        return {
+            key: value for key, value in kwargs.items()
+            if key in selectors or key not in defaults or value != defaults[key]
+        }
 
     def wrapper(**kwargs):
         from .governance import authorization_request
@@ -964,10 +1054,18 @@ def bind_vault(
                 return leaf(*injected, **kwargs)
             if command.executor == "control_plane":
                 # The gateway answers these before the cell sees them. A call that
-                # arrives anyway is refused here, ahead of the read-only
-                # classifier, the call ledger, the writer lease and any vault
-                # access, so a read-only or paused cell answers the same way.
+                # arrives anyway is refused here, ahead of the call ledger, the
+                # writer lease and any vault access, so a read-only or paused
+                # cell answers the same way. The effect comes from the command's
+                # own classification, as the invoke path below derives it.
                 started = time.perf_counter()
+                from .commands import invocation_is_read_only
+                from .governance.egress import SelectorCoverageError
+
+                try:
+                    gateway_write = not invocation_is_read_only(command, kwargs)
+                except SelectorCoverageError:
+                    gateway_write = True
                 refusal = gateway_required_error(command.name).as_public_dict()
                 _log_tool_failure(
                     tool=command.name,
@@ -982,9 +1080,9 @@ def bind_vault(
                     refusal,
                     None,
                     command.name,
-                    kwargs,
+                    set_arguments(kwargs),
                     (p.name for p in visible),
-                    write=False,
+                    write=gateway_write,
                     default_detail=getattr(command, "response_detail", None),
                 )
             from .commands import invocation_is_read_only, invocation_writes_outside_writer
@@ -1087,6 +1185,14 @@ def bind_vault(
                     except Exception:  # noqa: BLE001 - telemetry must not change the response
                         pass
                 if isinstance(result, dict):
+                    if (
+                        serves_no_rendered()
+                        and kwargs.get("output_format") is None
+                        and "rendered" in result
+                    ):
+                        # The structured reply already carries the released rows. An explicit
+                        # export keeps its rendering, as do calls through the grouped command.
+                        result = {key: value for key, value in result.items() if key != "rendered"}
                     # The leaves author a route as a grouped call; the host calls the tool its surface lists.
                     result = capabilities.project_call_routes(result, strict=False)
                 if getattr(command, "names_pages", False) and isinstance(result, dict):
@@ -1095,6 +1201,14 @@ def bind_vault(
                     # After the dispatcher's release, so the filter judged the paths it names.
                     result = page_names.name_released_reply(
                         injected[0], result, keep_paths=kwargs.get("detail") == "full"
+                    )
+                if tool_name == "activate_context" and isinstance(result, dict):
+                    # The recall projection lives at the MCP seam only: REST and the
+                    # CLI receive the full packet with `user_summary` and `limits`.
+                    from . import recall_summary
+
+                    result = recall_summary.project(
+                        result, str(kwargs.get("response_detail") or "compact")
                     )
                 # Last, after the egress filter: the notice is the gateway's own text, never vault content.
                 result = with_service_notice(result)
@@ -1105,6 +1219,10 @@ def bind_vault(
                     duration_ms=round((time.perf_counter() - t0) * 1000, 2),
                     retry_scope=retry_scope,
                 )
+                if tool_name == "review_memory":
+                    from . import write_intake
+
+                    return write_intake.prepare_reference_result(result)
                 return result
             except Exception as error:
                 from . import cli_ops
@@ -1140,7 +1258,7 @@ def bind_vault(
                     refusal,
                     error,
                     command.name,
-                    kwargs,
+                    set_arguments(kwargs),
                     (p.name for p in visible),
                     write=not invocation_read_only,
                     default_detail=getattr(command, "response_detail", None),
@@ -1230,7 +1348,9 @@ def mcp_session_id() -> str | None:
             and _mcp_transport(dependencies.get_http_headers(include_all=True)) == "stdio"
         ):
             return _STDIO_SESSION_ID
-        return str(context.session_id)
+        # A null session id must not collapse every caller into a "None" entry.
+        session_id = context.session_id
+        return str(session_id) if session_id else None
     except (AttributeError, LookupError, RuntimeError, ValueError):
         return None
 
@@ -1596,10 +1716,15 @@ def mcp_request_context(
 
 async def mcp_preview_warming(context, arguments, surface_descriptor=None):
     """Render the same content-free preview retry at either MCP boundary."""
-    from . import cli_ops
     from .reclassify_source import preview_warming
 
-    error = preview_warming()
+    return await mcp_read_refusal(context, arguments, preview_warming(), surface_descriptor)
+
+
+async def mcp_read_refusal(context, arguments, error, surface_descriptor=None):
+    """Apply the normal MCP format when release refuses a read."""
+    from . import cli_ops
+
     name = context.message.name
     tool = await context.fastmcp_context.fastmcp.get_tool(name)
     surface = capabilities.active_surface(surface_descriptor) if surface_descriptor is not None else nullcontext()

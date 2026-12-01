@@ -403,11 +403,10 @@ def build_packages(
             path.parent.mkdir()
             _validate_claude_manifest(manifest)
             path.write_bytes(_json_bytes(manifest))
-            # The Cloud plugin keeps the server key `exomem` for now: renaming it signs every
-            # Claude Code install out once, and that move is the operator's decision (tasks 3.1, 3.4).
-            # A new edition names its own key, which signs nobody out.
+            # The server key, the plugin name and the address changed together in one release
+            # (rename-agent-surfaces-to-evermatter D6, D7), so a Cloud user signs in once.
             if bundles_server:
-                server_key = identity_override.get("server_key", "exomem")
+                server_key = identity_override.get("server_key", definition["server_key"])
                 resource = identity_override.get("resource", definition["resource"])
                 (target / ".mcp.json").write_bytes(
                     _json_bytes({"mcpServers": {server_key: {"type": "http", "url": resource}}})
@@ -462,14 +461,15 @@ def build_packages(
                 },
             }
             (target / "plugin.json").write_bytes(_json_bytes(manifest))
-            # Same as the Claude edition above: the server key stays `exomem` until the operator
-            # decides how the Cloud plugin's sign-in moves.
             (target / "mcp.json").write_bytes(
                 _json_bytes(
                     {
                         "$schema": _SCHEMA_BASE + "mcp.schema.json",
                         "mcpServers": {
-                            "exomem": {"type": "streamable-http", "url": definition["resource"]}
+                            definition["server_key"]: {
+                                "type": "streamable-http",
+                                "url": definition["resource"],
+                            }
                         },
                     }
                 )

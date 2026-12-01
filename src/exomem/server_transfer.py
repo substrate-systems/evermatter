@@ -72,24 +72,78 @@ log = logging.getLogger(__name__)
 _header_count = upload_sessions.header_count
 
 
+@dataclass(frozen=True, slots=True)
+class _AllowanceAnswer:
+    """What the media allowance answers an upload before its bytes are kept: a refusal (413) or busy (503)."""
+
+    status: int
+    body: dict
+    headers: dict[str, str]
+
+    def response(self) -> JSONResponse:
+        return JSONResponse(self.body, status_code=self.status, headers=self.headers)
+
+
+class _AllowanceStop(Exception):  # deliberately no ValueError, which claim_upload callers answer as an unusable ticket
+    """A ticket's before-body allowance answer, raised through `claim_upload` so the ticket stays usable."""
+
+    def __init__(self, answer: _AllowanceAnswer) -> None:
+        super().__init__(answer.body["code"])
+        self.answer = answer
+
+
+class _AllowanceSessionError(upload_sessions.SessionError):
+    """A resumable session's allowance answer, with the headers that a busy answer carries."""
+
+    def __init__(self, answer: _AllowanceAnswer) -> None:
+        super().__init__(answer.body["code"], answer.body["reason"], answer.status)
+        self.headers = answer.headers
+
+
+async def _ticket_admission(vault_root: Path, request: Request, lane: str) -> None:
+    """A ticket's before-body allowance check, which `claim_upload` runs before it spends the ticket (D5).
+
+    Content-Length less the framing allowance is the least the file can hold. With no name yet, only a Source
+    upload can be refused here; any other request reads its form and asks again after the claim.
+    """
+    declared = _header_count(request.headers.get("content-length", ""))
+    if declared is not None and declared > _FORM_OVERHEAD_BYTES:
+        answer = await _allowance_refused(
+            vault_root, declared - _FORM_OVERHEAD_BYTES, None, lane, most_bytes=declared, before_body=True)
+        if answer is not None:
+            raise _AllowanceStop(answer)
+
+
 async def _allowance_refused(
     vault_root: Path, file_bytes: int | None, filename: str | None, lane: str, *, most_bytes: int | None = None,
-) -> dict[str, str] | None:
-    """The refusal body for an upload that the media allowance cannot hold, read before its bytes are kept (D10).
+    before_body: bool,
+) -> _AllowanceAnswer | None:
+    """The answer for an upload that the media allowance cannot hold now, read before its bytes are kept (D10).
 
     In the Evidence lane the file's name decides whether it charges the allowance. A multipart body names its
     file only in the body, so the multipart lanes ask once the form is read, before they hold or file a byte. The
     ticket lane also asks before the body, from Content-Length, with no name: that can refuse only a Source upload.
     A resumable session names its file at creation, before any byte. A request without a size carries nothing to
-    admit here; offload's own admission then keeps its original local.
+    admit here; offload's own admission then keeps its original local. In store mode an allowance that is still
+    counting a large backlog answers busy (503 with `Retry-After`) and admits nothing when the check runs before
+    the body (`before_body`), so the client keeps its bytes and its ticket. After the body it admits as unknown.
     """
     from . import media_allowance, media_store
 
     if file_bytes is None:
         return None
     reason = await run_in_threadpool(
-        media_store.upload_refusal, vault_root, file_bytes, filename, lane, most_bytes=most_bytes)
-    return None if reason is None else {"code": media_allowance.MEDIA_ALLOWANCE_EXCEEDED, "reason": reason}
+        media_store.upload_refusal, vault_root, file_bytes, filename, lane, most_bytes=most_bytes,
+        before_body=before_body)
+    if reason is None:
+        return None
+    if isinstance(reason, media_store.UploadBusy):
+        return _AllowanceAnswer(503, {
+            "code": media_store.STORE_BUSY_CODE,
+            "reason": f"the media allowance is still counting recent changes; retry after {reason.retry_after} seconds",
+            "diagnostics": {"audit_rows": reason.rows},
+        }, {"Retry-After": str(reason.retry_after)})
+    return _AllowanceAnswer(413, {"code": media_allowance.MEDIA_ALLOWANCE_EXCEEDED, "reason": reason}, {})
 
 
 def _flag(value: str) -> bool | None:
@@ -142,7 +196,6 @@ def _media_processing_module():
 
 
 def _preserve_under_guard(
-    manager: Any,
     vault_root: Path,
     preserve_stream: Any,
     *,
@@ -170,12 +223,40 @@ def _preserve_under_guard(
             vault_root, stream, limit=limit, too_large=lambda: preserve_module.too_large(limit),
             pooled=preserve_module.pools_evidence_original(vault_root, artifact.name),
         ) as staged:
-            with manager.absorbing_mutation_guard(vault_root, operation="upload_preserve"):
-                return preserve_stream(vault_root, staged=staged, defer_fanout_to_terminal=True, **kwargs)
+            return _commit_on_writer(
+                vault_root, writer_lease.UPLOAD_PRESERVE,
+                lambda: preserve_stream(vault_root, staged=staged, defer_fanout_to_terminal=True, **kwargs).as_dict(),
+            )
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
-    return {**result.as_dict(), "derived_sync": fanout.derived_sync}
+    return {**result, "derived_sync": fanout.derived_sync}
+
+
+def _commit_on_writer(vault_root: Path, operation: str, commit: Any) -> Any:
+    """Run one upload's commit under the absorbing vault guard, on the thread where the vault commits.
+
+    In a store-mode vault only the store thread may commit, and a worker thread that took the guard
+    itself is refused. Off that thread, the command dispatcher hops there, as it does for `save_evidence`.
+    `operation` is a narrow-boundary command, so the dispatcher takes no boundary and never runs the commit again:
+    only the guard's acquire waits out contention. The caller stages the bytes first, on its own
+    thread, so the commit only plans and installs them.
+    """
+    from .command_surface import Command
+    from .vault_store import media as store_media
+    from .writer_lease import get_manager, invoke_command
+
+    def leaf(root: Path) -> Any:
+        with get_manager().absorbing_mutation_guard(root, operation=operation):
+            return commit()
+
+    if not store_media.off_store_thread(vault_root):
+        # File mode commits here. The dispatcher would refuse this unkeyed write while the service warms up.
+        return leaf(vault_root)
+    return invoke_command(
+        Command(name=operation, leaf=leaf, params=(), surfaces=frozenset(), cli_writes=True, response_detail="legacy"),
+        vault_root,
+    )
 
 
 def _restaged_once(attempt: Any, stream: Any) -> Any:
@@ -193,14 +274,14 @@ def _restaged_once(attempt: Any, stream: Any) -> Any:
         return attempt()
 
 
-def _preserve_members_under_guard(manager: Any, vault_root: Path, **kwargs: Any) -> tuple[dict, bool]:
+def _preserve_members_under_guard(vault_root: Path, **kwargs: Any) -> tuple[dict, bool]:
     """Expand an archive's members outside the guard; commit its manifest under it, and fan it out after."""
     from . import archive_members, writer_lease
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         receipt, stored = archive_members.preserve_members(
             vault_root,
-            guard=lambda: manager.absorbing_mutation_guard(vault_root, operation="upload_manifest"),
+            commit=lambda manifest_commit: _commit_on_writer(vault_root, writer_lease.UPLOAD_MANIFEST, manifest_commit),
             defer_fanout_to_terminal=True,
             **kwargs,
         )
@@ -208,7 +289,6 @@ def _preserve_members_under_guard(manager: Any, vault_root: Path, **kwargs: Any)
 
 
 def _capture_source_under_guard(
-    manager: Any,
     vault_root: Path,
     source_schema: Any,
     *,
@@ -243,28 +323,27 @@ def _capture_source_under_guard(
             too_large=lambda: ValueError("TOO_LARGE: upload exceeds the configured limit"),
             pooled=_source_pools_original(add_module, vault_root, filename),
         ) as staged:
-            with manager.absorbing_mutation_guard(vault_root, operation="upload_capture"):
-                return add_module.add(
-                    vault_root,
-                    source_schema,
-                    content="",
-                    title=title,
-                    source_type=source_type,
-                    domain=domain,
-                    artifact=add_module.SourceArtifact(
-                        staged_path=staged.path,
-                        filename=filename,
-                        content_type=content_type,
-                        staged=staged,
-                        diarize=diarize,
-                    ),
-                    raw_protection=raw_protection,
-                    defer_fanout_to_terminal=True, custody_before_commit=True, corpus_advisories=False,
-                )
+            return _commit_on_writer(vault_root, writer_lease.UPLOAD_CAPTURE, lambda: add_module.add(
+                vault_root,
+                source_schema,
+                content="",
+                title=title,
+                source_type=source_type,
+                domain=domain,
+                artifact=add_module.SourceArtifact(
+                    staged_path=staged.path,
+                    filename=filename,
+                    content_type=content_type,
+                    staged=staged,
+                    diarize=diarize,
+                ),
+                raw_protection=raw_protection,
+                defer_fanout_to_terminal=True, custody_before_commit=True, corpus_advisories=False,
+            ).as_dict())
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
-    return {**_source_upload_receipt(vault_root, result.as_dict()), "derived_sync": fanout.derived_sync}
+    return {**_source_upload_receipt(vault_root, result), "derived_sync": fanout.derived_sync}
 
 
 def _source_pools_original(add_module: Any, vault_root: Path, filename: str) -> bool:
@@ -534,7 +613,6 @@ def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager
         with part.open("rb") as stream:
             if target.get("archive") == ARCHIVE_MEMBERS:
                 receipt, _stored = _preserve_members_under_guard(
-                    manager,
                     vault_root,
                     scope=target["scope"],
                     category=target["category"],
@@ -548,7 +626,6 @@ def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager
                 return receipt
             try:
                 result = _preserve_under_guard(
-                    manager,
                     vault_root,
                     preserve_module.preserve_stream,
                     scope=target["scope"],
@@ -887,11 +964,34 @@ class _OriginalDownloadResponse(Response):
 
 async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dict) -> JSONResponse:
     """Receive one claimed ticket's file into a held upload; the ticket fixes lane and limit."""
-    status, body = await _hold_ticket_upload(vault_root, request, ticket)
+    try:
+        status, body = await _hold_ticket_upload(vault_root, request, ticket)
+    except BaseException:
+        # The claim spent the ticket, and the break may come after the save committed: the state is unknown.
+        if "destination" in ticket:
+            upload_handoff.update_status(
+                vault_root, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest(),
+                state="unknown", code="UPLOAD_SEND_FAILED")
+        raise
+    if "destination" in ticket:
+        _record_send_outcome(vault_root, ticket, status, body)
     if status != 201:
         # The claim spent the ticket, so a refusal must say that a retry needs a new upload.
         body = {**body, "reason": f"{body['reason']}. {upload_handoff.SPENT_REMEDY}"}
     return JSONResponse(body, status_code=status)
+
+
+def _record_send_outcome(vault_root: Path, ticket: dict, status: int, body: dict) -> None:
+    """Move a destination ticket's status to what its one send settled: refused, held or saved."""
+    key = hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
+    if status != 201:
+        upload_handoff.update_status(vault_root, key, state="refused", code=body.get("code"))
+    elif body.get("save") is not None:
+        # A save whose outcome is unknown may have kept the file, so its status never reads "held".
+        state = "unknown" if body["save"].get("state") == "unknown" else "held"
+        upload_handoff.update_status(vault_root, key, state=state, code=body["save"].get("code"), file=body.get("file"))
+    else:
+        upload_handoff.update_status(vault_root, key, state="saved", receipt=body)
 
 
 async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) -> tuple[int, dict]:
@@ -917,13 +1017,7 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
     declared = _header_count(request.headers.get("content-length", ""))
     if declared is not None and declared > maximum + _FORM_OVERHEAD_BYTES:
         return 413, {"code": "TOO_LARGE", "reason": "upload exceeds the handoff limit"}
-    # Content-Length less the framing allowance is the least the file can hold. With no name yet, only a
-    # Source upload can be refused here; any other request reads its form and asks again below.
-    if declared is not None and declared > _FORM_OVERHEAD_BYTES:
-        refused = await _allowance_refused(
-            vault_root, declared - _FORM_OVERHEAD_BYTES, None, ticket["lane"], most_bytes=declared)
-        if refused is not None:
-            return 413, refused
+    # The allowance's before-body check ran in `claim_upload`, before the ticket was spent (`_ticket_admission`).
     try:
         async with multipart_upload.form(
             bounded, vault_root, max_files=1, max_fields=3, max_part_size=_FORM_OVERHEAD_BYTES,
@@ -942,8 +1036,9 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
                 # The cause alone: the refusal's remedy is the spent ticket's, which the caller adds.
                 return 401, {"code": "UPLOAD_HANDOFF_UNAVAILABLE", "reason": upload_handoff.UNAVAILABLE_REASON}
             filename = str(form.get("filename") or upload.filename or "")
-            if (refused := await _allowance_refused(vault_root, upload.size, filename, ticket["lane"])) is not None:
-                return 413, refused
+            if (answer := await _allowance_refused(
+                    vault_root, upload.size, filename, ticket["lane"], before_body=False)) is not None:
+                return answer.status, answer.body
             with principal_module.request_scope(ticket["principal"]):
                 held = await run_in_threadpool(
                     held_uploads.hold, vault_root, upload.file,
@@ -997,9 +1092,11 @@ form.onsubmit = async (event) => {
     const refusal = ((receipt.save && receipt.save.reason) || receipt.reason || "the server refused it").replace(/[.\s]+$/, "");
     out.textContent = receipt.stored_path
       ? "Saved: " + receipt.stored_path + " (SHA-256 " + receipt.hash + ")"
-      : "Not saved: " + refusal + ". Tell the assistant.";
+      : receipt.save && receipt.save.state === "unknown"
+        ? "Sent. Whether it was saved is not known yet. Tell the assistant."
+        : "Not saved: " + refusal + ". Tell the assistant.";
   } catch (error) {
-    out.textContent = "Not saved: the server did not answer. Tell the assistant.";
+    out.textContent = "Whether it was saved is not known: the server did not answer. Tell the assistant.";
   }
 };
 """
@@ -1010,7 +1107,7 @@ SEND_PAGE_HTML = f"""<!doctype html><meta charset=utf-8>
 <style>body{{font:16px system-ui;max-width:34rem;margin:2rem auto;padding:0 1rem}}
 input,button{{font:inherit;margin-top:1rem}}#out{{margin-top:1rem;overflow-wrap:anywhere}}</style>
 <h1>Save a file as evidence</h1>
-<form id=f><label for=file>File. Cover any card number, security code or password first.</label><br>
+<form id=f><label for=file>File. Best to cover any payment card number, security code or password.</label><br>
 <input id=file type=file name=file required><br><button type=submit>Save</button></form>
 <div id=out></div>
 <script>{_SEND_PAGE_SCRIPT}</script>"""
@@ -1045,16 +1142,28 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
     """
     from . import commands
     from .cli_ops import OpError
+    from .vault_store import media as store_media
+    from .writer_lease import invoke_command
+
+    def preserve(**arguments: Any) -> dict:
+        if not store_media.off_store_thread(vault_root):
+            return commands.op_preserve_artifacts(vault_root, **arguments)
+        # Only the store thread may commit a store-mode vault; the dispatcher that `save_evidence` uses hops there.
+        command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "preserve_artifacts")
+        return invoke_command(command, vault_root, response_detail="full", **arguments)
 
     def save(handle: dict) -> dict:
         try:
-            result = commands.op_preserve_artifacts(
-                vault_root, scope=destination["scope"], category=destination["category"],
+            result = preserve(
+                scope=destination["scope"], category=destination["category"],
                 files=[handle], description=destination.get("description"),
             )
             return dict(result["files"][0])
-        except (OpError, ValueError, OSError) as exc:
-            return {"state": "failed", "code": getattr(exc, "code", type(exc).__name__), "reason": str(exc)[:300]}
+        except OpError as exc:
+            state = "unknown" if (exc.details or {}).get("status") == "uncertain" else "failed"
+            return {"state": state, "code": exc.code, "reason": exc.message[:300]}
+        except (ValueError, OSError) as exc:
+            return {"state": "failed", "code": type(exc).__name__, "reason": str(exc)[:300]}
 
     row = save(held["file"])
     from . import preserve as preserve_module
@@ -1104,7 +1213,10 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path, cell_bear
             return JSONResponse({"code": "CLOUD_CELL_READ_ONLY", "reason": "this Evermatter Cloud cell is serving read-only"}, status_code=503)
         with cloud_origin.bound(request_origin):
             try:
-                claimed = await upload_handoff.claim_upload(vault_root, ticket)
+                claimed = await upload_handoff.claim_upload(
+                    vault_root, ticket, admit_ticket=functools.partial(_ticket_admission, vault_root, request))
+            except _AllowanceStop as stop:  # answered before the claim, so the ticket stays usable
+                return stop.answer.response()
             except ValueError:
                 return _handoff_unavailable()
             return await _receive_ticket_upload(vault_root, request, claimed)
@@ -1284,7 +1396,10 @@ def register_transfer_routes(
         presented = header[len("Bearer "):].strip() if header.startswith("Bearer ") else ""
         if presented.startswith(upload_handoff.TOKEN_PREFIX):
             try:
-                ticket = await upload_handoff.claim_upload(vault_root, presented)
+                ticket = await upload_handoff.claim_upload(
+                    vault_root, presented, admit_ticket=functools.partial(_ticket_admission, vault_root, request))
+            except _AllowanceStop as stop:  # answered before the claim, so the ticket stays usable
+                return stop.answer.response()
             except ValueError:
                 return _handoff_unavailable()
             return await _receive_ticket_upload(vault_root, request, ticket)
@@ -1365,8 +1480,9 @@ def register_transfer_routes(
                 status_code=400,
             )
         lane = str(form.get("lane") or "evidence").strip() if hold else _upload_lane(request)
-        if (refused := await _allowance_refused(vault_root, getattr(upload, "size", None), filename, lane)) is not None:
-            return JSONResponse(refused, status_code=413)
+        if (answer := await _allowance_refused(
+                vault_root, getattr(upload, "size", None), filename, lane, before_body=False)) is not None:
+            return answer.response()
         if hold:
             # `preserve-attachment-originals`: hold the bytes for a file-handle
             # command instead of preserving them. Only a verified local grant
@@ -1419,7 +1535,6 @@ def register_transfer_routes(
             if archive:
                 receipt, stored = await run_in_threadpool(
                     _preserve_members_under_guard,
-                    manager,
                     vault_root,
                     scope=scope,
                     category=category,
@@ -1440,7 +1555,6 @@ def register_transfer_routes(
                 title = str(form.get("title") or "").strip() or filename
                 result = await run_in_threadpool(
                     _capture_source_under_guard,
-                    manager,
                     vault_root,
                     schema_module.load_source_schema(vault_root),
                     title=title,
@@ -1457,7 +1571,6 @@ def register_transfer_routes(
             else:
                 result = await run_in_threadpool(
                     _preserve_under_guard,
-                    manager,
                     vault_root,
                     preserve_module.preserve_stream,
                     scope=scope,
@@ -1686,8 +1799,9 @@ def register_transfer_routes(
                     )
             if diarize is not None:
                 target["diarize"] = diarize
-            if (refused := await _allowance_refused(vault_root, declared, target["filename"], lane)) is not None:
-                raise upload_sessions.SessionError(refused["code"], refused["reason"], 413)
+            if (answer := await _allowance_refused(
+                    vault_root, declared, target["filename"], lane, before_body=True)) is not None:
+                raise _AllowanceSessionError(answer)
 
         async def admit_source(who: principal_module.RequestPrincipal) -> None:
             if declared > session_max_bytes:
@@ -1731,7 +1845,8 @@ def register_transfer_routes(
         except add.AddError as exc:
             return _tus_refusal(exc.code, exc.reason, 400)
         except upload_sessions.SessionError as exc:
-            return _tus_refusal(exc.code, exc.reason, exc.status, handoff_spent=ticket is not None)
+            return _tus_refusal(exc.code, exc.reason, exc.status, handoff_spent=ticket is not None,
+                                **getattr(exc, "headers", {}))
         except OSError:
             if ticket is None:
                 raise
@@ -1865,7 +1980,7 @@ def register_transfer_routes(
 
         html = f"""<!doctype html><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
-<title>exomem upload</title>
+<title>Evermatter upload</title>
 <style>body{{font:16px system-ui;max-width:34rem;margin:2rem auto;padding:0 1rem}}
 label{{display:block;margin:.75rem 0 .2rem}}input,textarea{{width:100%;padding:.5rem;font:inherit}}
 button{{margin-top:1rem;padding:.6rem 1rem;font:inherit}}#out{{margin-top:1rem;white-space:pre-wrap}}</style>

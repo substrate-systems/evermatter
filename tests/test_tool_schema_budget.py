@@ -85,54 +85,81 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # compiled type take a link review, in `add_observation`, `create_note`, `edit_note` and `supersede_note`.
 # Together they added 315 B on 2026-11-27 (default-dated-observations-to-a-rich-kind): the wire measures 32,278 B, and
 # their four ceilings rise to 1,940 B, 1,900 B, 3,760 B and 1,410 B, and the total to 32,300 B.
-TOTAL_BUDGET = 32_300
+# The optional `sensitivity` list on `create_note`, `save_source`, `save_evidence`, `save_episode` and `add_record`, through which the
+# agent that reads the material names its classes, added 739 B on 2026-11-25 (classify-sensitive-material-at-capture).
+# The door operation `files.classify`, which changes a kept page's classes later without touching its bytes, added
+# 31 B to the tool surface the same day, 21 B of it in the two door enums (classify-sensitive-material-at-capture).
+# With the dated-observation wording above, the wire measures 33,051 B, and the `create_note` ceiling rises to 2,060 B.
+# The per-file `tracks` declaration of separate microphones on the `save_source` and `save_evidence` file handles added
+# 328 B on 2026-11-27 (keep-speech-results-in-cloud): with the `sensitivity` list above, the wire measures 33,379 B,
+# the two ceilings rise to 1,850 B and 1,650 B, and the total to 33,400 B. The handle names the shape that
+# `media.process` publishes, in 164 B each.
+# `response_detail` (compact|full) on recall_context added exactly 176 wire B on 2026-12-01
+# (speak-plainly-to-agents) — the only growth the design's budget decision allows.
+# Publishing the leaf's own save_episode contract (subject required, worked_on, decided, per-item
+# length and count bounds) grew the wire to 33,867 B on 2026-11-30 (speak-plainly follow-ups);
+# the total rounds the measurement up to 10.
+# `memory_settings` (add-plain-settings-tool) added 1,009 wire B and the five moved door
+# operation names left the door enums; the wire measures 34,783 B, the tool's ceiling is its
+# measured size rounded up to 10, and the total rounds the measurement up to 10.
+# `about`'s item bound on save_episode and the two envelope settings memory_settings gained
+# (link_suggestions, structure_suggestions) grew the wire to 34,808 B (PR #3477 review
+# follow-ups); each ceiling rounds the measurement up to 10, and so does the total.
+# `upload_files.files`, the attached file handles the call routes through the save tools, and the read door's
+# `uploads.status` operation joined on 2026-11-30 (route-attachments-on-upload).
+# `effective_at` on `add_record` and `edit_record`, `corrects` in `edit_record.options` and
+# `query_records.timeline` added 456 B (record-value-timeline). Merged with this file's own growth the
+# wire measures 36,006 B and query_records 1,322 B; the total and that ceiling round up to 10.
+TOTAL_BUDGET = 36_010
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
     "add_observation": 1940,
     "add_plan_item": 500,
-    "add_record": 940,
+    # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
+    "add_record": 1500,
     "cancel_uploads": 600,
-    "create_note": 1900,
-    "decide_review_item": 1000,
+    "create_note": 2060,
+    "decide_review_item": 1030,
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
     # (add-unit-level-supersession).
     "edit_note": 3760,
     "edit_plan_item": 750,
-    "edit_record": 850,
+    "edit_record": 1040,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
-    # (add-face-search) took it to 2,265 B.
-    "inspect_memory": 2300,
+    # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
+    # (classify-sensitive-material-at-capture).
+    "inspect_memory": 2320,
     "list_review_items": 750,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
-    "manage_memory": 2700,
+    # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
+    "manage_memory": 2760,
+    "memory_settings": 1030,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).
-    "query_records": 1150,
-    "read_instructions": 750,
-    "read_page": 700,
-    "recall_context": 2800,
-    "save_episode": 1100,
-    "save_evidence": 1320,
-    "save_source": 1550,
+    "query_records": 1330,
+    "read_instructions": 780,
+    "read_page": 800,
+    "recall_context": 2930,
+    "save_episode": 1600,
+    "save_evidence": 1650,
+    "save_source": 1850,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 940,
+    "upload_files": 1730,
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only
 #: control-plane tools, so its budget is the local one re-based on exactly those differences.
 #: The only new numbers are the ceilings of the two tools that no other surface lists.
-# observe_transfer step 3 names the `file` call and the older-server fallback, so it measured 1,959 B. It adds the
-# filing view that reports a stage the cell files by itself (file-imports-on-the-cell), 138 B, and the `wait` false
-# call that registers a stage, 48 B, so it measures 2,145 B and its ceiling rounds to 2,150 B.
+# Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
 CLOUD_ONLY_CEILINGS: dict[str, int] = {
-    "observe_transfer": 2150,
+    "observe_transfer": 2160,
     "transfer_memory": 1650,
 }
 
@@ -290,7 +317,7 @@ def test_cli_help_and_rest_point_to_the_contract_but_the_mcp_wire_does_not(
     monkeypatch.setenv("EXOMEM_REST_API_KEY", "synthetic-test-key")
     server = _build_server(monkeypatch, tmp_path)
     pointer = semantic_authoring.CLI_REST_POINTER
-    assert 'bootstrap(profile="full")' in pointer and "exomem bootstrap --profile full" in pointer
+    assert 'bootstrap(profile="full")' in pointer and "evermatter bootstrap --profile full" in pointer
     assert all(pointer not in str(wire) for wire in _wires(server))
 
     openapi = (

@@ -230,6 +230,8 @@ STORE_FIGURES = (
     "derived_failed",
     "derived_failed_by_code",
     "oldest_derivation_age_seconds",
+    "unit_anchors",
+    "wal",
 )
 
 
@@ -258,6 +260,14 @@ def status(vault_root: Path) -> dict:
     (``current``), wait for the store thread (``behind``), or hold an intent that failed its retries
     (``failed``), with ``derived_pending``, ``derived_failed`` by reason code and the age of the
     oldest intent; a store that has no queue yet reports ``unknown``.
+    ``wal`` is the store thread's last record of the write-ahead log frames that a reader's snapshot
+    kept it from copying: ``pending_frames`` against ``limit_frames`` at ``at``, and the ``oldest_pin``
+    (a tool's name) with its age in seconds among the read snapshots that the service holds. It is
+    written while frames wait past the limit and once more when they are back under it, so
+    ``pending_frames`` at or below the limit says the log is clear and None says the service never recorded
+    one. A store thread that starts after a stop that left frames waiting writes the clear record on its
+    first turns. A null ``oldest_pin`` beside waiting frames means a reader outside the service holds
+    them, or a records query reader of the service, which the registry of read snapshots does not name.
     ``vault_marker`` is what the replica under the vault says: ``store`` makes a file-mode start
     on another state root refuse. ``vault_decision`` is the newest store-mode decision that this
     root's store or the replica carries (``n``, ``mode``, ``id``, ``at`` and its ``source``), and
@@ -297,13 +307,13 @@ def _reason(error: Exception) -> str:
 
 
 def _store_figures(vault_root: Path) -> dict:
-    from . import derivation, read, rederive
+    from . import derivation, read, rederive, unit_anchors, wal_record
 
     reader, _ = connection._open_read_only(
         connection.store_path(vault_root), connection.BUSY_TIMEOUT_MS
     )
     with closing(reader):
-        registry = rederive.read(reader)
+        registry = rederive.read(reader, include_link_proof=True)
         waiting = rederive.waiting_on(reader, vault_root)
         revision, release, changed_at = reader.execute(
             "SELECT revision, release, changed_at FROM store_mode WHERE id = 1"
@@ -335,6 +345,11 @@ def _store_figures(vault_root: Path) -> dict:
             reader.execute("SELECT kind, COUNT(*) FROM store_held GROUP BY kind").fetchall()
         )
         unowned = read.unowned_sweep(reader)
+        wal = wal_record.read(reader)
+        anchors = (
+            unit_anchors.figures(vault_root, reader)
+            if "store_unit_anchor_requests" in present else UNKNOWN
+        )
     return {
         "revision": revision,
         "release": release,
@@ -358,4 +373,6 @@ def _store_figures(vault_root: Path) -> dict:
         "parser_version": registry.parser_version if registry.parser_version is not None else UNKNOWN,
         "required_parser_version": semantic_index.PARSER_VERSION,
         "unowned_rows_as_of": unowned.get("at"),
+        "unit_anchors": anchors,
+        "wal": wal,
     }

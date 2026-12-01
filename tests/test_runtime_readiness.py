@@ -9,12 +9,37 @@ from pathlib import Path
 import pytest
 from cellctl_cell_readiness import cell_readiness
 
+from exomem import readiness
 from exomem.runtime_readiness import (
     HTTP_TRANSPORT,
     RETRIEVAL_STATE_LAGGING,
     RUNTIME_CONTRACT,
     build_runtime_readiness,
 )
+from exomem.vault_store import mode
+
+
+def test_disabled_file_event_indexes_keep_admission_after_a_transient_mode_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")
+    mode_observations = iter([OSError("mode temporarily unreadable"), False])
+
+    def store_mode(_root):
+        observation = next(mode_observations)
+        if isinstance(observation, OSError):
+            raise observation
+        return observation
+
+    monkeypatch.setattr(mode, "store_mode_for_reads", store_mode)
+    readiness.reset()
+    readiness.manage_runtime()
+    readiness.mark_ready("retrieval_catalog")
+    try:
+        assert not readiness.retrieval_admission(tmp_path)["admitted"]
+        assert readiness.retrieval_admission(tmp_path)["admitted"]
+    finally:
+        readiness.reset()
 
 
 def test_standalone_runtime_is_ready_without_multi_host_coordination() -> None:
@@ -828,6 +853,25 @@ def test_runtime_readiness_publishes_the_live_cutover_block(monkeypatch) -> None
         assert snapshot["cutover"]["components"]["graph_snapshot"] == "waiting"
     finally:
         service_standby.reset_for_tests()
+        readiness.reset()
+
+
+@pytest.mark.parametrize("state", ["running", "finished", "skipped", "failed", None])
+def test_runtime_readiness_publishes_the_matrix_warm_state_and_nothing_before_activation(state) -> None:
+    """The unattended install tells a worker that predates the field (no key) from one that is
+    warming (running): the key must follow the registry and never default to a state."""
+    from exomem import readiness, runtime_readiness
+
+    readiness.reset()
+    try:
+        if state is not None:
+            readiness.set_matrix_warm(state)
+        snapshot = runtime_readiness.runtime_readiness(mcp_tool_surface_sha256="a" * 64)
+        if state is None:
+            assert "matrix_warm" not in snapshot
+        else:
+            assert snapshot["matrix_warm"] == {"state": state}
+    finally:
         readiness.reset()
 
 

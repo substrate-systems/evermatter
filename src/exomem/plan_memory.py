@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal, Never
 
-from . import collection_refs, operation_entries, planning
+from . import collection_refs, operation_entries, planning, request_budget, structured_collections
 from .cli_ops import OpError, action_argument_contract
 from .query_compat import public_filter_annotation
 from .structured_collections import CollectionError, collection_remediation
@@ -15,6 +16,9 @@ _QueryFilters = public_filter_annotation()
 
 #: The Planning spec caps every Planning refusal message at 512 UTF-8 bytes.
 _REFUSAL_MESSAGE_MAX_BYTES = 512
+
+# A busy save may spend this much SQL proving its first refusal. Full collection authorisation
+# can grow with held candidates. If it needs more work, leave the refusal to the normal writer.
 
 # The operation entries are the one table of what each action accepts and requires.
 ACTIONS = operation_entries.PLANS.actions()
@@ -110,13 +114,22 @@ def plan_memory(
     values.update(guards)
     plan_id = values["plan_id"]
     _validate_arguments(action, values)
-    absent = [name for name in ("plan_id", "expected_container_hash", "expected_item_version") if values[name] is None]
-    if action in {"update", "triage"} and absent:
-        _invalid_arguments("update and triage need item_id, or plan_id with both guards; missing: " + ", ".join(absent))
+    _require_plan_guards(action, values)
+    assigned_id = None
+    if action in {"create", "validate"} and collection is None and isinstance(manifest_text, str):
+        manifest_text, assigned_id = structured_collections.assign_missing_id(manifest_text)
+        values["manifest_text"] = manifest_text
+    elif action in {"validate", "revise"} and isinstance(manifest_text, str):
+        selected = collection_refs.selected_collection_id(vault_root, collection)
+        manifest_text = structured_collections.fill_collection_id(manifest_text, selected)
+        values["manifest_text"] = manifest_text
     try:
         # nosemgrep: ep-word-membership -- plan_memory's closed write actions (see ACTIONS).
         if action in {"add", "update", "triage"}:
-            return _write(vault_root, action, values)
+            from .collection_store import record_inputs
+
+            with record_inputs.guards_rebound() if guards else nullcontext():
+                return _write(vault_root, action, values)
         if action == "inspect" and collection is None:
             from .record_governance import inventory_collections
 
@@ -125,18 +138,22 @@ def plan_memory(
 
         selected, result = preview.dispatch(vault_root, "planning", action, values)
         if selected:
-            return result
+            return structured_collections.note_assigned_id(result, action, assigned_id)
         if action == "inspect":
             assert collection is not None
             return planning.inspect(vault_root, collection)
         if action == "validate":
             assert manifest_text is not None
-            return planning.validate(
-                vault_root,
-                mode="revision" if collection is not None else "create",
-                manifest_text=manifest_text,
-                manifest_path=manifest_path,
-                collection=collection,
+            return structured_collections.note_assigned_id(
+                planning.validate(
+                    vault_root,
+                    mode="revision" if collection is not None else "create",
+                    manifest_text=manifest_text,
+                    manifest_path=manifest_path,
+                    collection=collection,
+                ),
+                action,
+                assigned_id,
             )
         if action == "create":
             assert manifest_path is not None and manifest_text is not None and why is not None
@@ -240,8 +257,7 @@ def _bound_item(
     """The plan id and guards that `item_id` stands for, read through this command's own query."""
     if item_id is None:
         return {}
-    if action not in {"update", "triage"} or any(value is not None for value in given):
-        _invalid_arguments("item_id applies to update and triage and replaces plan_id and both guards")
+    _require_item_id_alone(action, given)
     bound = collection_refs.bind_item(
         lambda **kw: plan_memory(vault_root, "query", lifecycle="all", **kw),
         collection=str(collection), item_id=item_id, profile="planning",
@@ -260,7 +276,26 @@ def validate_arguments(action: object, arguments: Mapping[str, Any]) -> None:
     """
     values: dict[str, Any] = dict.fromkeys(operation_entries.PLANS.every_field(), None)
     values.update(arguments)
+    # How an update names its item is the request's alone, so a busy save is refused for it before it queues.
+    if values["item_id"] is not None:
+        _require_item_id_alone(action, (values["plan_id"], values["expected_container_hash"],
+                                        values["expected_item_version"]))
     _validate_arguments(action, values)
+    if values["item_id"] is None:
+        _require_plan_guards(action, values)
+
+
+def _require_item_id_alone(action: object, given: tuple[str | None, ...]) -> None:
+    """item_id names the item an update or triage writes, in place of plan_id and both guards."""
+    if action not in {"update", "triage"} or any(value is not None for value in given):
+        _invalid_arguments("item_id applies to update and triage and replaces plan_id and both guards")
+
+
+def _require_plan_guards(action: object, values: Mapping[str, Any]) -> None:
+    """Without item_id, an update or triage names its item by plan_id and holds both guards."""
+    absent = [name for name in ("plan_id", "expected_container_hash", "expected_item_version") if values[name] is None]
+    if action in {"update", "triage"} and absent:
+        _invalid_arguments("update and triage need item_id, or plan_id with both guards; missing: " + ", ".join(absent))
 
 
 def _write(vault_root: Path, action: str, values: Mapping[str, Any], *, _prepare=None, request_id=None, history_binding=None, _validate_inputs=None) -> dict[str, Any]:
@@ -318,6 +353,78 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
     if action == "query" and values["plan_id"] is not None and supplied - {"collection", "plan_id"}:
         _invalid_arguments("a query with plan_id reads that one item and its body, so it takes only collection; "
                            "remove " + ", ".join(sorted(supplied - {"collection", "plan_id"})))
+
+
+def value_refusal(
+    vault_root: Path, arguments: Mapping[str, Any], budget: request_budget.RequestBudget
+) -> OpError | None:
+    """The refusal that an add's `item`, an update's `changes` or a triage's `transition` gets from what the vault
+    declares: its Planning values and the collection's declared fields. None where that is not certain.
+
+    The busy intake raises it instead of queueing a save whose replay would refuse the same value
+    (`commands.declared_refusal_before_queueing`, which also decides whether a queued save may change the
+    declaration first). It takes no lock, never waits on the store thread, and reads within `budget`: the
+    manifest and the Planning values. An update or a triage is refused only once its values are refused
+    without the item it names and again with that item as the store holds it, read by its key at the caller's
+    version (`row_binding.edited_row_values`): the commit finds that item before it judges a value, and a
+    store's commit checks its version first too. File-backed saves queue for their own checks at replay.
+    A value's refusal is given only where the store route is open and it is the commit's first refusal.
+    """
+    from .collection_store import preview
+
+    action = arguments.get("action")
+    values = (
+        arguments.get("item") if action == "add"
+        else arguments.get("changes") if action == "update"
+        else arguments.get("transition") if action == "triage"
+        else None
+    )
+    collection = arguments.get("collection")
+    if not isinstance(values, Mapping) or not values or type(collection) is not str:
+        return None
+    root = Path(vault_root)
+
+    def decide(selector: str, manifest: structured_collections.CollectionManifest) -> CollectionError | None:
+        writer = preview.selected_writer(root, manifest)
+        if writer is None:
+            return None
+        planning.require_planning_profile(manifest)
+        refusal = planning.supplied_value_refusal(root, manifest, values, adding=action == "add")
+        if refusal is not None and action != "add":
+            stored = _edited_item(writer, manifest, arguments)
+            refusal = None if stored is None else planning.supplied_value_refusal(
+                root, manifest, values, stored=stored)
+        if refusal is None:
+            return None
+        dispatch_values = {name: value for name, value in arguments.items() if name != "action"}
+        dispatch_values["collection"] = selector
+        first = preview.row_save_refusal(root, "planning", action, dispatch_values, released_manifest=manifest)
+        same = first is not None and (first.code, first.reason) == (refusal.code, refusal.reason)
+        return refusal if same else None
+
+    refusal = collection_refs.decide_on_declaration(root, collection, budget, profile="planning", decide=decide)
+    if refusal is None:
+        return None
+    code = _public_error_code(refusal)
+    return OpError(code, _public_error_message(refusal, code), collection_refs.RESEND_WITH_A_DECLARED_VALUE)
+
+
+def _edited_item(
+    writer, manifest: structured_collections.CollectionManifest, arguments: Mapping[str, Any]
+) -> Mapping[str, Any] | None:
+    """The values of the item that an update or a triage names by its plan id and both guards, where the store that
+    owns the collection reads it by its key at that version; None otherwise.
+
+    An `item_id` answers None: only the store thread's head map binds one without a collection scan, and the commit
+    refuses a stale or ambiguous one before it judges a value, so its save queues."""
+    from .collection_store import row_binding
+
+    plan_id, version, container = (
+        arguments.get(name) for name in ("plan_id", "expected_item_version", "expected_container_hash"))
+    if not all(type(value) is str for value in (plan_id, version, container)):
+        return None
+    return row_binding.edited_row_values(
+        writer, manifest, item_key=plan_id, expected_item_version=version, expected_container_hash=container)
 
 
 def refuse_arguments(detail: str) -> Never:

@@ -56,6 +56,8 @@ import time
 from functools import cache
 from pathlib import Path
 
+from .hook_stamp import STAMP_NAME
+
 _HOOK_DIR_SRC = Path(__file__).parent / "_hooks"
 # (python script, bash wrapper, hook event) — the hooks this installs.
 _HOOK_SPECS = (
@@ -1442,7 +1444,7 @@ def check_hooks(
 
 def render_check_human(report: dict) -> str:
     lines = [
-        "exomem hook check",
+        "evermatter hook check",
         f"overall: {'PASS' if report.get('success') else 'FAIL'}",
     ]
     for client in report.get("clients", []):
@@ -1979,7 +1981,7 @@ def install_hook(
         if not (_HOOK_DIR_SRC / name).exists():
             raise FileNotFoundError(
                 f"bundled hook file missing at {_HOOK_DIR_SRC / name} — "
-                "is the exomem install intact?"
+                "is the Evermatter install intact?"
             )
     hook_dir = (
         Path(hook_dir).expanduser()
@@ -2094,7 +2096,40 @@ def install_hook(
             for source in _alternate_sources(sp)
             if source.name != written
         ]
+        result["stamp"] = _record_stamp(hook_dir, sp, client, activation_mode, home)
     return result
+
+
+def _record_stamp(
+    hook_dir: Path, settings_path: Path, client: str, activation_mode: str | None, home: Path
+) -> dict:
+    """Stamp the release and upgrade route beside the scripts (`hook_stamp`).
+
+    Never raises: the scripts and wiring are already in place, and a missing stamp only costs
+    the later reminder that the hooks are stale. The failure comes back as a warning.
+    """
+    from . import hook_stamp
+
+    try:
+        hook_stamp.record(
+            hook_dir, settings_path, client=client, activation_mode=activation_mode, hook_home=home
+        )
+    except Exception as error:  # noqa: BLE001 - advisory file; the install already succeeded
+        return {
+            "written": False,
+            "warning": f"could not write {hook_stamp.STAMP_NAME} ({type(error).__name__}: {error}); "
+            "this profile will not be told when its hooks are older than the service",
+        }
+    return {"written": True, "warning": None}
+
+
+def stamp_warning(result: dict) -> str | None:
+    """The warning from a failed stamp write in an `install_hook` result, else None.
+
+    Every caller that discards the rest of the result shows this, so a person is told that the
+    profile will not be reminded when its hooks go stale.
+    """
+    return (result.get("stamp") or {}).get("warning")
 
 
 def install_all_hooks(
@@ -2460,6 +2495,7 @@ _DEPLOYED_NAMES = (
     _CONTINUATION_WRAPPER,
     _LOCAL_CREDENTIAL_SCRIPT,
     "exomem_refresh_metadata.v1.json",
+    STAMP_NAME,
     *_CONTINUATION_LEGACY,
     "kb_capture_nudge.py",
     "kb-capture-nudge.sh",
@@ -2768,11 +2804,11 @@ def render_uninstall_human(report: dict) -> str:
     count = report["removed_entries"]
     if report["config_changed"]:
         noun = "entry" if count == 1 else "entries"
-        lines.append(f"Removed {count} exomem hook {noun} from {report['settings']}.")
+        lines.append(f"Removed {count} evermatter hook {noun} from {report['settings']}.")
     elif report["settings_error"]:
         lines.append(f"Could not update {report['settings']}: {report['settings_error']}")
     else:
-        lines.append(f"No exomem hook entries were wired in {report['settings']}.")
+        lines.append(f"No evermatter hook entries were wired in {report['settings']}.")
     for row in report["alternates"]:
         if row["error"]:
             lines.append(f"  ! yadm alternate {row['path']}: {row['error']}")

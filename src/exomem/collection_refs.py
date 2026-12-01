@@ -10,12 +10,18 @@ no row id: it names no version, so it guards no edit, and the leaf refuses it an
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
-from . import collection_profiles, memory_refs, page_ids, record_governance, vault
+from . import collection_profiles, memory_refs, page_ids, record_governance, request_budget, vault
+from . import structured_collections as collections
 from .cli_ops import OpError
+
+log = logging.getLogger(__name__)
+
+_Decision = TypeVar("_Decision")
 
 #: Pages of rows read to find one id. A collection larger than this refuses rather than guess.
 _MAX_SCAN_PAGES = 20
@@ -24,7 +30,16 @@ _SCAN_LIMIT = 500
 #: They are this tool's own reply names, not data, so code fixes them.
 _ID_SLOTS = ("id", "row_id")
 #: Where a reply puts a row's id, said once for each message that sends a caller to it.
-_ID_SLOT_RULE = f"`{_ID_SLOTS[0]}` (`{_ID_SLOTS[1]}` where the collection declares its own `{_ID_SLOTS[0]}` field)"
+ID_SLOT_RULE = f"`{_ID_SLOTS[0]}` (`{_ID_SLOTS[1]}` where the collection declares its own `{_ID_SLOTS[0]}` field)"
+
+
+def is_record_key(value: str) -> bool:
+    """Whether `value` is a bare record key, which names no version of its row and so no edit's guard.
+
+    This reads the value's shape alone and no page. Any other string, a row id that no row carries
+    yet or a form that the commit binds, is left to the commit.
+    """
+    return memory_refs.normalize_id(value) is not None
 
 
 def names_a_manifest(selector: str) -> bool:
@@ -35,6 +50,19 @@ def names_a_manifest(selector: str) -> bool:
         or "/" in selector
         or memory_refs.normalize_id(selector) is not None
     )
+
+
+def selected_collection_id(vault_root: Path, selector: str | None) -> str | None:
+    """The id of the existing collection `selector` names, or None when it names none this caller can read."""
+    if selector is None:
+        return None
+    named = memory_refs.normalize_id(selector.strip())
+    if named is not None:
+        return named
+    try:
+        return record_governance.resolve_collection(vault_root, selector).collection_id
+    except Exception:  # noqa: BLE001 - an unresolved selector gets the leaf's own refusal
+        return None
 
 
 def resolve_collection(
@@ -95,6 +123,18 @@ def mark_rows(result: Any, *, profile: str) -> Any:
     return result
 
 
+def mark_receipt(receipt: dict[str, Any], key: object, version: object) -> None:
+    """Put on a committed row write's reply the id that the next edit of the row takes, under `id`.
+
+    The id is the row's key at the version this write committed, which the reply already carries as
+    `item_key` and `after_item_hash`. A reply carries no collection columns, so `id` cannot collide
+    with one and `row_id` is never needed. A write that leaves no row at a version (a retraction) or
+    commits no single row names none.
+    """
+    if isinstance(key, str) and isinstance(version, str):
+        receipt[_ID_SLOTS[0]] = page_ids.part_id(key, version)
+
+
 def id_head(item_id: str) -> str:
     """The head that `item_id` asks for: a record id is a row's key, whose head is the key's own."""
     key = memory_refs.normalize_id(item_id)
@@ -119,7 +159,7 @@ def bound_row(
             raise OpError(
                 "ITEM_ID_IS_KEY",
                 f"{item_id} is the row's {label}. It names the row but no version of it, so it cannot guard an "
-                f"edit. Edit by the row's {_ID_SLOT_RULE}. A query returns it beside {label}, and it changes "
+                f"edit. Edit by the row's {ID_SLOT_RULE}. A query returns it beside {label}, and it changes "
                 "with each edit.",
             )
         matches = []
@@ -178,3 +218,54 @@ def bind_item(
     return bound_row(
         item_id, [(row[column], row["item_version"]) for row in found], snapshot, profile=profile, stale_ok=stale_ok
     )
+
+
+#: The remediation of a busy save's refusal for a value its collection does not declare.
+RESEND_WITH_A_DECLARED_VALUE = (
+    "Nothing was saved and nothing is held. Send the call again with a value the collection declares. If a change"
+    " that declares this value is still being saved, send the same value again once that change has committed."
+)
+
+
+# The optional proof cannot spend work proportional to a store's holdings.
+_DECLARATION_SQL_STEPS = 16_000
+
+
+def decide_on_declaration(
+    vault_root: Path,
+    collection: str,
+    budget: request_budget.RequestBudget,
+    *,
+    profile: str,
+    decide: Callable[[str, collections.CollectionManifest], _Decision],
+) -> _Decision | None:
+    """`decide` over the manifest that `collection` names, as a request thread reads it now; None where that is unknown.
+
+    A title, path, UUID or reference resolves as a read of `profile` resolves it. A collection that the store
+    owns is read from the store's last commit beside the store thread (`read_served`): it never queues behind
+    that thread and never reads the projected `_collection.md`, which can lag the store. `decide` runs inside the
+    same read, so whatever else it reads comes from that snapshot too. The read stops at `budget` and answers
+    None for any refusal, such as a busy or unserved store or a title that several collections carry. It records
+    no release: a refusal it answers None for reaches no caller, and a mutation's own resolution of its
+    collection records none either. Its decisions go to a collector that nothing emits, which a nested read with
+    its own receipt boundary joins instead of opening one that it would emit.
+    """
+    from .collection_store import runtime as store_runtime
+    from .governance import egress
+
+    def read() -> _Decision:
+        with egress.disclosure_boundary(vault_root, "record_value_check", sink=True):
+            path = resolve_collection(vault_root, collection, profile=profile)
+            return decide(path, record_governance.resolve_collection_without_receipt(vault_root, path))
+
+    try:
+        check = request_budget.ReadCheckpoint(budget, bound_store_reads=True, store_sql_steps=_DECLARATION_SQL_STEPS)
+        with request_budget.checking(check):
+            result = store_runtime.read_served(vault_root, read)
+            check()
+            return result
+    except request_budget.ReadBudgetExhausted:
+        return None
+    except Exception as error:  # noqa: BLE001 - an unknown, withheld or unreadable collection keeps the replay's own refusal
+        log.debug("a busy %s save could not read its collection's declaration: %s", profile, type(error).__name__)
+        return None

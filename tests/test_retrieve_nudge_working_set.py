@@ -337,8 +337,8 @@ def test_the_header_says_the_turn_is_already_activated() -> None:
     not its own thread. The header says so on one line."""
     header = hook._WORKING_SET_HEADER
     assert "\n" not in header
-    assert "already activated for this turn" in header
-    assert "trigger=task_refresh" in header
+    assert "already recalled" in header
+    assert "task_refresh" in header
     assert "original turn" in header and "conversation.focus" in header
 
 
@@ -1867,7 +1867,9 @@ def test_an_ordinary_control_prompt_is_still_filtered(
     assert output.strip() == ""
 
 
-@pytest.mark.parametrize("ceiling", [900, 700, 600, 520])
+# The tightest case keeps the room the header leaves over: the header grew to 366
+# characters in speak-plainly-to-agents, so 600 here is the old 520's residual.
+@pytest.mark.parametrize("ceiling", [900, 700, 600])
 def test_a_tight_ceiling_keeps_the_menu_and_cuts_recent_context_instead(
     ceiling: int,
 ) -> None:
@@ -2302,7 +2304,7 @@ def test_an_episode_entry_renders_as_a_session_line_with_its_summary() -> None:
     assert lines == [f"- session: Harbor Lamp purchase — summary: Chose the brass lamp. [{path}]"]
     # The header still routes a session line to `read_page` (reworded when
     # it gained the already-activated sentence, round-2 ruling Q1).
-    assert "`read_page` a `unit`, `pointer`, `state` or `session` line" in hook._WORKING_SET_HEADER
+    assert "a unit, pointer, state or session line with read_page" in hook._WORKING_SET_HEADER
 
 
 def test_the_deployed_retrieve_hook_still_matches_the_packaged_one() -> None:
@@ -2521,7 +2523,7 @@ def test_status_only_block_renders_one_line() -> None:
     packet["upkeep"] = {"status": "failed", "since": "2026-09-20T08:00:00Z"}
     block = hook._format_working_set_block(packet, 4000)
     assert _upkeep_lines(block) == [
-        "- upkeep: the background pass is failing since 2026-09-20T08:00:00Z; see exomem status."
+        "- upkeep: the background pass is failing since 2026-09-20T08:00:00Z; see evermatter status."
     ]
     both = {**_packet(), "upkeep": {"status": "failed", "since": "x", "items": [_upkeep_item()]}}
     assert len(_upkeep_lines(hook._format_working_set_block(both, 4000))) == 2

@@ -2862,9 +2862,9 @@ def exact_full_status(vault_root: Path, relative: str) -> dict[str, Any]:
 def full_status(vault_root: Path | None) -> dict[str, Any]:
     result = _status(vault_root, table="full_upserts")
     command = (
-        f'exomem index --vault "{vault_root}" --scope vault'
+        f'evermatter index --vault "{vault_root}" --scope vault'
         if vault_root is not None
-        else "exomem index --scope vault"
+        else "evermatter index --scope vault"
     )
     return {
         **result,
@@ -2969,7 +2969,7 @@ def inspect_embedding_freshness(
     if not sidecar.is_file():
         return result
     try:
-        from . import access, embedding_index, embeddings, find, semantic_index
+        from . import access, embedding_index, embeddings, find, picture_terms, semantic_index
 
         before_sidecar = _sidecar_state(sidecar)
         wal_exists = before_sidecar[1][0]
@@ -2980,6 +2980,8 @@ def inspect_embedding_freshness(
         disk_mtimes: dict[str, float] = {}
         disk_identities: dict[str, tuple[int, int, int, int]] = {}
         chunked: dict[str, bool] = {}
+        # Picture pages: their chunks also carry picture terms, so a page cut with older terms is stale.
+        pictures: set[str] = set()
         parent_states: dict[str, Any] = {}
         for rel in rels:
             path = vault_root / rel
@@ -2990,6 +2992,8 @@ def inspect_embedding_freshness(
                 if page is None or not access.is_indexable(vault_root, rel):
                     continue
                 chunked[rel] = bool(embeddings._chunks_for_page(vault_root, page))
+                if picture_terms.is_picture(page.frontmatter):
+                    pictures.add(rel)
                 try:
                     parent_states[rel] = semantic_index.build_parent_index_state(
                         vault_root, path
@@ -3023,6 +3027,7 @@ def inspect_embedding_freshness(
             conn.execute("PRAGMA busy_timeout=0")
             stored: dict[str, float] = {}
             stored_units: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+            stored_terms: dict[str, int] = {}
             for offset in range(0, len(rels), 400):
                 batch = rels[offset : offset + 400]
                 rows = conn.execute(
@@ -3038,6 +3043,8 @@ def inspect_embedding_freshness(
             ).fetchone()
             if has_unit_table:
                 stored_units = embedding_index.stored_parent_states(conn, rels)
+            if pictures:
+                stored_terms = embedding_index.stored_picture_terms(conn, sorted(pictures))
         finally:
             conn.close()
             if snapshot_dir is not None:
@@ -3061,6 +3068,10 @@ def inspect_embedding_freshness(
                 mtime_current = row_mtime is not None and disk_mtime == row_mtime
             file_current = (
                 mtime_current
+                and (
+                    rel not in pictures
+                    or stored_terms.get(rel) == picture_terms.PICTURE_TERMS_VERSION
+                )
                 if chunked.get(rel, False)
                 else row_mtime is None
             )

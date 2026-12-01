@@ -66,6 +66,7 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     "stale_review",
     "unprocessed_source",
     "relation_debt",
+    audit_module.RELATIONSHIP_ORPHAN,
     "entity_type_unregistered",
     # Last, and deliberately not mid-list: this queue fires on a binding a person
     # authored in a manifest, which is the `prediction_window` argument for being
@@ -73,6 +74,9 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     # them. A vault that declares no binding never sees it.
     "unreflected_outcomes",
     "unreflected_observations",
+    # Same authored-binding argument as `unreflected_outcomes`, newest of them:
+    # a vault with no `recurrence` declaration never sees it.
+    "recurring_outcomes",
     "artifact_role_promotion",
     "transient_state_review",
     # An owner edit of a store collection view that edit-back held instead of applying. It
@@ -581,6 +585,12 @@ def _decided_findings(vault_root: Path, findings: list[AuditFinding]) -> list[Au
     the caller that decides whether the summary is dropped, not the filter.
     """
     from .governance import egress
+    from .governance.principal import effective_principal
+
+    if any(finding.category == audit_module.RELATIONSHIP_ORPHAN for finding in findings):
+        if not egress.unrestricted_content_access(vault_root, effective_principal()):
+            findings = [finding for finding in findings if finding.category != audit_module.RELATIONSHIP_ORPHAN]
+            findings.extend(audit_module._unit_referrer_findings(vault_root, owner=False))
 
     visible = egress.visible_page_filter(Path(vault_root))
     if visible is None:
@@ -932,6 +942,47 @@ def item_by_ref(
         )
 
 
+def continue_unit_referrers(vault_root: Path, reference: str, continuation: str) -> dict:
+    """Continue the referring links or pages of an already admitted unit review item."""
+    from .governance import egress
+    from .governance.principal import effective_principal
+    from .vault_store import block_names, read, referrer_review
+
+    if (cursor := referrer_review.cursor_subject(continuation)) is not None:
+        subject, after = cursor
+        wanted = review_state_module.parse_review_ref(reference)
+        owner = egress.unrestricted_content_access(vault_root, effective_principal())
+        family = audit_module.RELATIONSHIP_ORPHAN
+        excluded, _ = _excluded_families(_review_state_payload(vault_root), requested={family}, state="all")
+        with _whole_lookup(), read.request_snapshot(vault_root), read.snapshot(vault_root) as snapshot:
+            if not referrer_review.ready(snapshot.connection):
+                raise OpError(read.DERIVED_BEHIND, "the unit references are being derived", "Retry this review read.")
+            page = next(referrer_review.pages(
+                vault_root, snapshot.connection, owner=owner, subject=subject, after=after,
+            ), None)
+            if page is None or family in excluded:
+                raise OpError("REVIEW_ITEM_NOT_FOUND", f"no current review item for {reference}")
+            target_ref = review_state_module.refs_for_paths(vault_root, [subject.path])[subject.path]
+            if review_state_module.item_id(target_ref, partition=subject.partition) != wanted:
+                raise OpError("INVALID_CURSOR", "use the continuation from this unit reference review item")
+        return {
+            "ref": review_state_module.review_ref(wanted), "unit_fragment": subject.fragment,
+            "referring_pages": page.as_dict(),
+        }
+    item = item_by_ref(vault_root, reference)
+    name = next((
+        (reason.get("meta") or {}).get("block_name") for reason in item.reasons
+        if (reason.get("meta") or {}).get("block_name") is not None
+    ), None)
+    if not isinstance(name, str):
+        raise OpError("INVALID_CURSOR", "use the continuation from a block-name review item")
+    with read.snapshot(vault_root) as snapshot:
+        if not block_names.review_current(snapshot.connection):
+            raise OpError(read.DERIVED_BEHIND, "the block-name references are being derived", "Retry this review read.")
+        links = block_names.review_link_page(snapshot.connection, item.path, name, continuation)
+    return {"ref": item.ref, "block_name": name, "referring_links": links}
+
+
 @contextmanager
 def _whole_lookup() -> Iterator[None]:
     """Run a lookup of one item over the review queues inside the request budget, or refuse it.
@@ -1229,9 +1280,8 @@ def _apply_review_state(
             for reason in item.reasons
             if (reason.get("meta") or {}).get("review_partition")
         }
-        if len(partitions) == 1:
-            identity = f"{identity}:{next(iter(partitions))}"
-        review_id = review_state_module.item_id(identity)
+        partition = next(iter(partitions)) if len(partitions) == 1 else None
+        review_id = review_state_module.item_id(identity, partition=partition)
         related_paths = sorted(
             {
                 path

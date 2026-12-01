@@ -165,9 +165,9 @@ VXLAN's 50 bytes.
    done
    ```
 
-Expected result: each run reports "Require flannel.1 and new pods at the
-configured MTU" as passed, and step 6 prints `1350` and `FLANNEL_MTU=1350` on
-every node. A pod that started before its node's run keeps the old MTU until it
+Expected result: each run reports "Require the flannel device and new pods at
+the configured MTU" as passed, and step 6 prints `1350` and `FLANNEL_MTU=1350`
+on every node. A pod that started before its node's run keeps the old MTU until it
 restarts, which matters only for traffic to a pod on another node. With the
 server as the only node, which is production until an agent token is
 selected, no pod traffic crosses nodes, so skip step 7.
@@ -184,6 +184,94 @@ Cloud network's MTU, in a reviewed commit, and repeat steps 4 to 7. Flannel
 then sends 1450-byte packets again, as it did with the value unset. The role
 refuses 1450 once a vSwitch or WireGuard host is in the inventory, and it
 refuses to unset the value once it has applied one.
+
+## Switch the flannel backend
+
+Run this once per cluster, in an operator window, after
+[Roll out the flannel MTU](#roll-out-the-flannel-mtu). It moves pod traffic
+between nodes from VXLAN, which carries it in clear, to flannel's
+`wireguard-native` backend, which encrypts it. Switch while the server is the
+only node, before the first agent joins. Then only the server restarts, and no
+pod traffic crosses a wire during the switch. A later agent joins with the
+backend already in force.
+
+The switch is a reviewed commit that sets `k3s_flannel_backend:
+wireguard-native` in `infra/ansible/roles/k3s/defaults/main.yml`. When the
+signing cap is ready (`make-cloud-cells-operator-resistant` task 4.8), the same
+commit also sets `k3s_cluster_signing_duration: 1h`. The cap also restarts the
+server, so the window pays for one restart.
+
+A node's run with the commit refuses a node whose kernel cannot load the
+`wireguard` module, before it changes anything there. It admits UDP 51830 from
+each other node, deletes the rules for VXLAN's UDP 8472 and installs
+`wireguard-tools`. It writes the flannel configuration with `Type: wireguard`,
+and `flannel-backend` on the server. It then recreates the flannel device: it
+stops K3s, deletes `flannel.1` and `flannel-wg`, and starts K3s. Cell pods keep
+running while K3s is stopped. The run fails unless `flannel-wg` and
+`FLANNEL_MTU` both read 1320, which is 1400 less WireGuard's 80 bytes, and no
+`flannel.1` is left.
+
+A step marked *Rehearsed* runs on the pinned K3s version in the `Cloud k3s-link
+rehearsal` workflow. The number is the check in
+[the rehearsal's README](../../infra/cloud-rehearsal/README.md#private-link-rehearsal-k3s-link).
+The rehearsal runs the steps of the role's handler, not Ansible, and has no
+firewall and no cells. The role's contract tests cover the run and the firewall
+rules.
+
+1. On each node, check that flannel runs at the MTU rollout's 1350: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu'`. If it does not, finish the MTU rollout first.
+2. Do not start a platform deploy or a cell image release until the last step is done.
+3. Merge the reviewed commit only now: after the merge, every `site.yml` run switches each node it reaches.
+4. Converge the server, with the command of step 4 of the MTU rollout: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit exomem-alpha`. *Rehearsed: k3s-link check 13.*
+5. If the cluster has agents, run the same command without `--limit`. `site.yml` converges every node's firewall first, then the server, then each agent one at a time. Do not converge an agent with `--limit`: its join check reads every node's firewall, and a node outside the limit still admits only the old backend's port. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 13.*
+6. Read every node's flannel backend: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
+7. On each node, read flannel's WireGuard device and its peers: `ssh exomem-admin@<node> 'sudo wg show flannel-wg listen-port; sudo wg show flannel-wg endpoints; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
+8. On each node, list the inter-node UDP rules: `ssh exomem-admin@<node> 'sudo ufw show added' | grep 'Exomem K3s inter-node' | grep udp`.
+9. List the cell pods: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell`. For a pod that is not `Running` and `1/1` ready, follow [Cell unavailable](#cell-unavailable).
+10. Only if the cluster has agents, and outside the 02:00–05:00 UTC backup window, restart the platform workloads on the pod network with the loop of step 7 of the MTU rollout. *Rehearsed: k3s-link check 14.*
+
+Expected result: each run reports "Require the flannel device and new pods at
+the configured MTU" as passed. Step 6 prints `wireguard` for every node. Step 7
+prints `51830`, one endpoint for each other node at its private address and
+port 51830, `1320` and `FLANNEL_MTU=1320`, and no `flannel.1` in the device
+list. With the server as the only node, step 7 prints no endpoint. Step 8
+prints one rule on port 51830 for each other node, and no rule on 8472. Step 9
+shows every cell pod running and ready.
+
+The rehearsal also shows what the live checks cannot. A capture on the link
+during a cross-node HTTP request holds only flannel's WireGuard UDP and
+host-network traffic, with no HTTP in clear (check 15). Inside a WireGuard
+private link, a pod packet at the pod MTU crosses unfragmented (check 16).
+
+Cells take the new MTU when cellctl next recreates their pods, as after the
+MTU rollout. Do not delete a cell's pod by hand.
+
+If a run fails at the device check, run the same command again. Every run reads
+each node's flannel device, and recreates it while it differs from the
+configuration or a device of the other backend is left.
+
+### Roll the backend back
+
+Roll back in an operator window when the switch fails its checks, or pod
+traffic between nodes fails after it. The rollback is a reviewed commit that
+sets `k3s_flannel_backend` back to `vxlan` and keeps `k3s_flannel_mtu` set. If
+the switch commit also set the signing cap, keep the cap. A run then writes the
+flannel configuration with `Type: vxlan`, admits UDP 8472 from each other node
+and deletes the rules for 51830. It recreates the device: it deletes
+`flannel-wg` and `flannel.1`, and K3s creates `flannel.1` again.
+
+1. Do not start a platform deploy or a cell image release until the last step is done.
+2. Merge the rollback commit only now.
+3. Converge the server with the command of step 4 above, then, if the cluster has agents, run it without `--limit` as in step 5 above. *Rehearsed: k3s-link check 17.*
+4. Read every node's flannel backend with the command of step 6 above. *Rehearsed: k3s-link check 17.*
+5. On each node, read the device: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 17.*
+6. Check the UDP rules and the cell pods with the commands of steps 8 and 9 above.
+7. Only if the cluster has agents, and outside the backup window, restart the pod-network workloads as in step 10 above. *Rehearsed: k3s-link check 17.*
+8. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
+
+Expected result: step 4 prints `vxlan` for every node. Step 5 prints `1350`
+and `FLANNEL_MTU=1350`, and no `flannel-wg` in the device list. Step 6 shows
+one rule on 8472 for each other node and none on 51830, and every cell pod
+running and ready.
 
 ## Add the host
 
@@ -843,7 +931,7 @@ CA. `--force` skips K3s's own checks, so the helper first checks that the new
 key matches its certificate. The new key never leaves the server. K3s keeps it in
 its datastore, encrypted with the escrowed server token, as it keeps the client
 CA it replaces. The `Cloud k3s-link rehearsal` workflow rehearses steps 3 to 7
-on a disposable cluster. In place of the everyday operator certificate, it
+on a disposable cluster. In place of the probe certificate, it
 presents a copy of the agent's kubelet client certificate before and after.
 
 Only the client CA changes. The join token's CA hash, the agent token,
@@ -859,8 +947,8 @@ ServiceAccount tokens and the CA that pods trust stay the same. These change:
   cell because its node is NotReady.
 - K3s rewrites the admin kubeconfig, `/etc/rancher/k3s/k3s.yaml`, when the
   server restarts. A copy taken before the rotation is refused.
-- The everyday operator certificate and every break-glass certificate are
-  refused from step 4. Step 9 issues a new everyday operator certificate.
+- Every client certificate, break-glass included, is refused from step 4.
+  The routine reader's token is not a certificate and keeps working.
 - An etcd snapshot taken before the rotation holds the old client CA. A
   restore from one brings the old client CA back: follow the warning in
   [Restore etcd from an older snapshot](cloud-node-loss.md#restore-etcd-from-an-older-snapshot).
@@ -875,17 +963,49 @@ Preconditions:
   token. Otherwise the disk's token gets certificates from the new client CA.
 - Every node is Ready, and `ansible k3s_agents -m ansible.builtin.ping`, run in
   `infra/ansible`, reaches every agent.
-- The everyday operator certificate on the server is not expired. Step 1 uses
-  it as a certificate from before the rotation. If it has expired, issue it
-  again as in
-  [cloud-operator-access.md](cloud-operator-access.md#issue-the-everyday-operator-certificate).
 
 Steps:
 
-1. On the server, present the everyday operator certificate, which the old client CA signed. Expect the node list:
+1. On the server as root, issue a one-hour probe certificate from the old client CA. It has no group and no binding, so it can only ask who it is. Expect `exomem-client-ca-probe` and its `notAfter`; finish step 8 before that time, or an expired probe passes step 8 for the wrong reason:
 
    ```bash
-   ssh exomem-admin@<server> 'sudo k3s kubectl --kubeconfig /root/.kube/exomem-operator.kubeconfig get nodes'
+   (
+   set -euo pipefail
+   umask 077
+   admin() { k3s kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml "$@"; }
+   probe=/root/.kube/client-ca-probe.kubeconfig
+   work=$(mktemp -d)
+   trap 'rm -rf -- "$work"' EXIT
+   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/key.pem"
+   openssl req -new -key "$work/key.pem" -subj "/CN=exomem-client-ca-probe" -out "$work/csr.pem"
+   csr="exomem-client-ca-probe-$(date -u +%Y%m%dt%H%M%S)"
+   admin apply -f - <<EOF
+   apiVersion: certificates.k8s.io/v1
+   kind: CertificateSigningRequest
+   metadata:
+     name: ${csr}
+   spec:
+     request: $(base64 -w0 < "$work/csr.pem")
+     signerName: kubernetes.io/kube-apiserver-client
+     expirationSeconds: 3600
+     usages: [digital signature, client auth]
+   EOF
+   admin certificate approve "$csr"
+   for _ in $(seq 30); do
+     certificate=$(admin get csr "$csr" -o jsonpath='{.status.certificate}')
+     [ -n "$certificate" ] && break
+     sleep 1
+   done
+   test -n "$certificate"
+   printf '%s' "$certificate" | base64 -d > "$work/cert.pem"
+   openssl x509 -in "$work/cert.pem" -noout -enddate
+   admin config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$work/ca.pem"
+   k3s kubectl --kubeconfig "$probe" config set-cluster exomem --server="$(admin config view --raw -o jsonpath='{.clusters[0].cluster.server}')" --certificate-authority="$work/ca.pem" --embed-certs=true >/dev/null
+   k3s kubectl --kubeconfig "$probe" config set-credentials probe --client-certificate="$work/cert.pem" --client-key="$work/key.pem" --embed-certs=true >/dev/null
+   k3s kubectl --kubeconfig "$probe" config set-context probe --cluster=exomem --user=probe >/dev/null
+   k3s kubectl --kubeconfig "$probe" config use-context probe >/dev/null
+   k3s kubectl --kubeconfig "$probe" auth whoami -o jsonpath='{.status.userInfo.username}'; echo
+   )
    ```
 
 2. Take an etcd snapshot now, and record the name it prints: `ssh exomem-admin@<server> 'sudo k3s etcd-snapshot save --name pre-client-ca-rotation'`.
@@ -904,13 +1024,10 @@ the API server refuses that agent's kubelet. Do steps 4 to 6 without a pause.
 6. Restart K3s on every agent at once: `cd infra/ansible && ansible k3s_agents --forks 20 -m ansible.builtin.systemd_service -a 'name=k3s-agent state=restarted'`.
 7. Check that every node is Ready, with the admin kubeconfig on the server: `ssh exomem-admin@<server> 'sudo k3s kubectl get nodes'`.
 
-   The everyday operator certificate does not work here: the server refuses it from step 4 until step 9 issues a new one.
+8. Present the probe certificate again: `ssh exomem-admin@<server> 'sudo k3s kubectl --kubeconfig /root/.kube/client-ca-probe.kubeconfig auth whoami'`. Then delete it: `ssh exomem-admin@<server> 'sudo rm -f /root/.kube/client-ca-probe.kubeconfig'`.
+9. When you accept the rotation, delete the directory that step 3 printed, which holds the old client CA's key, and the local copy of the step 2 snapshot, which scheduled pruning never removes: `ssh exomem-admin@<server> 'sudo rm -rf <directory> && sudo rm -f /var/lib/rancher/k3s/server/db/snapshots/<name>'`. Check that `<name>` is the full name step 2 printed: the second command removes one file only.
 
-8. Present the everyday operator certificate again, as in step 1.
-9. Issue a new everyday operator certificate, as in [cloud-operator-access.md](cloud-operator-access.md#issue-the-everyday-operator-certificate).
-10. When you accept the rotation, delete the directory that step 3 printed, which holds the old client CA's key, and the local copy of the step 2 snapshot, which scheduled pruning never removes: `ssh exomem-admin@<server> 'sudo rm -rf <directory> && sudo rm -f /var/lib/rancher/k3s/server/db/snapshots/<name>'`. Check that `<name>` is the full name step 2 printed: the second command removes one file only.
-
-Expected result: step 1 lists the nodes. Step 2 logs `Snapshot <name> saved.`
+Expected result: step 1 prints `exomem-client-ca-probe`. Step 2 logs `Snapshot <name> saved.`
 twice with the same name: once for the local copy and once for the S3 copy. One
 line means the S3 upload failed and only the local copy exists. Step 3 prints the SHA-256 fingerprints of the old and
 the new client CA, and the directory that keeps the old pair. Step 4 prints
@@ -936,9 +1053,8 @@ step 2. The agents have not
 restarted yet, so they still hold certificates from the old client CA.
 
 To undo the rotation after step 7, load the old pair again, then repeat steps
-4 to 7 and step 9. The cluster then accepts the old client CA's certificates
-again, the lost disk's among them. It refuses an everyday operator certificate
-that step 9 issued on the new client CA, which is why step 9 runs again:
+4 to 7. The cluster then accepts the old client CA's certificates again, the
+lost disk's among them:
 
 ```bash
 ssh exomem-admin@<server> 'sudo /usr/local/sbin/exomem-k3s-rotate-client-ca --restore <directory>'

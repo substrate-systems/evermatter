@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from .find_types import ParsedPage, RankingPage
+from .find_types import ParsedPage, RankingInputs
 from .semantic_blocks import _HEADING_RE as ATX_HEADING
 from .semantic_units import SemanticUnit
 
@@ -84,7 +84,7 @@ def transcript_ts_for_hit(
     return best
 
 
-def stem_tokens_present(page: ParsedPage | RankingPage, query_norm: str) -> bool:
+def stem_tokens_present(page: ParsedPage | RankingInputs, query_norm: str) -> bool:
     """All-tokens-present check using Snowball stems on both sides.
 
     Recovers morphological matches that the literal substring gate misses.
@@ -199,7 +199,7 @@ def semantic_excerpt(
     return keyword_excerpt or ""
 
 
-def literal_tokens_present(page: ParsedPage | RankingPage, query_norm: str) -> bool:
+def literal_tokens_present(page: ParsedPage | RankingInputs, query_norm: str) -> bool:
     """The exact substring predicate shared by excerpts and catalogue graph seeds."""
     return all(tok in page.title_norm or tok in page.body_norm for tok in query_norm.split())
 

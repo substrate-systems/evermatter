@@ -1,8 +1,8 @@
 ---
 name: evermatter
-description: 'The user''s long-term memory (Evermatter, formerly Exomem). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s message (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. Source and Evidence stay immutable; vault content outside the managed Knowledge Base stays read-only.'
+description: 'The user''s long-term memory (Evermatter, formerly Exomem). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: bf9aa6a127035ab5df81c265245a1cd7b7b1627792259859192f1c8af2cd7f6f
+  skill_contract: 354710681e653781e9ecbb52ae84f757253d24a65d9ebfe21699958373028c00
   version: "0.32.0"
 ---
 
@@ -38,6 +38,8 @@ A degree of belief is a `## Belief` unit that records what its holder stated, wi
 field: see [page-types](references/page-types.md).
 Name a specific relation on every edge. When none fits, propose a new relation type;
 a plain link is the last resort, and a write that adds the generic relation is refused.
+Between any two entity pages, concepts included, a plain link is refused too: name how they
+relate, or leave the link out.
 Use product tools so validation, indexes, logs, and provenance stay governed.
 
 ## Loading the tools
@@ -56,8 +58,9 @@ vault configuration/registry state changes. Inspect the exposed `read_instructio
 if the server rejects the session profile or argument, request compact once.
 `session_profile_unavailable` marks compact fallback, not loaded session rules. The static skill
 cannot tell you a user's current overrides. Generic MCP clients without this skill
-obtain their portable operating contract from compact `read_instructions`. Use
-`profile="diagnostics"` only when investigating compute, timing, reranking, or
+obtain their portable operating contract from compact `read_instructions`.
+Use only the tools this connection lists, even when a workflow names another.
+Use `profile="diagnostics"` only when investigating compute, timing, reranking, or
 retrieval configuration.
 Never recommend an unavailable command: `available_product_tools` belongs to the
 active adapter, identified by `active_capabilities.active_capability_sha256`;
@@ -98,15 +101,18 @@ the only installed skill.
 
 ## Portable operating rules
 
+Ground what you say in memory. Before you recommend a purchase or say what the person owns, has ordered or has decided, check their Records with query_records and read the newest notes on it; a newer outcome, such as an order, beats an earlier recommendation. When memory says it could not check something, check it with the tool it names, or tell the person what was not checked; an incomplete search never means they have none. A price, stock level or offer from memory holds only for its date: give the date, or check a live source in this turn, and save a price only from a source you read in this turn, with its date.
+
 Before the first operation, load live state as "Loading the tools" says, and honor
 `engagement.envelope` and `available_product_tools`. If the applicable local procedure
 cannot be read, obtain the portable compact contract; do not improvise a write.
 
 Do not invoke tools absent from `available_product_tools`; use the live capability list even when a bundled workflow mentions a withheld operation.
 
-Use `manage_memory` `settings.set` or `settings.clear` only for an explicit user request to change saved engagement.
-Recall, capture, installation and missing hooks use the existing preference;
-none authorizes changing it. Inspect first when the user requests a change.
+Use `memory_settings` only for an explicit user request to change saved engagement.
+Call it with nothing to show the settings and what Evermatter is doing now. Recall,
+capture, installation and missing hooks use the existing preference; none authorizes
+changing it.
 
 Sources/Evidence content is immutable; their pointers change only through governed
 moves and pointer corrections. Vault content outside the managed Knowledge Base is
@@ -176,6 +182,10 @@ A routing skill is an owner skill that holds a pick-by-problem table. Its descri
 the table covers, and each row names one problem and the sources to read first. Its body tells the agent
 to name the matched row, read that row's sources first, and answer without the table when no row fits.
 
+A skill's result carries a `skill` block: how to follow the skill, and the skills its steps link. When you follow a skill, read each linked skill with `read_page` when you reach its step. A file a skill bundles is named by a path relative to the skill's folder, and a linked skill is a wiki link; the two are different.
+
+A note that a skill produces lists the steps that ran only when the skill's done check asks for it. Keep step lists out of Records rows: a collection rejects fields it does not declare.
+
 An owner skill holds the owner's method for a kind of task: what to look for, where it lands (a Records
 collection, a note type, an entity) and the owner's standards. The shipped skills hold how Evermatter
 does the task: the calls, their order and these rules. When an owner skill covers the task, read it and
@@ -187,8 +197,8 @@ Save a method as an owner skill when the user asks to keep a way of working they
 when you offer it after they repeat one:
 
 1. Look for an owner skill that already covers it, in `skills` or with `search_memory`; revise that one instead of adding a second.
-2. Write the body: what the method is for, when it applies, its steps in the owner's terms, and each destination by name. Name the workflow it builds on ("Builds on evermatter-ingest") instead of restating calls or rules.
-3. Save it with `manage_memory(operation="files.create", arguments={"path": "Knowledge Base/Skills/<name>/SKILL.md", "frontmatter": {"name": "<name>", "description": "<when it applies, in the user's words>"}, "content": "<body>"})`. The description decides when the skill is picked, so say when, not only what.
+2. Write the body: what the method is for, when it applies, its steps in the owner's terms, and each destination by name. Name the workflow it builds on ("Builds on evermatter-ingest") instead of restating calls or rules. Link a skill the method reuses in the step that uses it, with a wiki link to its page path, as in "Run [[Skills/check-against-earlier-notes/SKILL]] on the result"; never copy its steps, because the link always reads the linked skill's current text. End the body with its done check: what must be true when the method has run.
+3. Save it with `manage_memory(operation="files.create", arguments={"path": "Knowledge Base/Skills/<name>/SKILL.md", "frontmatter": {"name": "<name>", "description": "<when it applies, in plain words>"}, "content": "<body>"})`. The description decides when the skill is picked, so say when, not only what.
 4. Revise it later with `edit_note(note="Knowledge Base/Skills/<name>/SKILL.md", action="replace_text", old_text=..., new_text=..., why=...)`.
 
 The next `recall_context` lists the new skill.
@@ -224,7 +234,9 @@ inside the agent's turn, never as an implied background job.
 A landing includes a durable conclusion, a recurring entity with reusable facts,
 a method actually carried out for which the user reports the result, an explicit
 intent/commitment, or an observed event. A reusable method, parameter comparison,
-and diagnosed failure route respectively to a how-to note, experiment, and failure.
+and diagnosed failure route respectively to a how-to note, experiment, and failure. A tried approach's outcome
+is an experiment note, as the capture disposition allows: see "Recording a tried approach" in
+[page-types](references/page-types.md).
 A landing also includes, saved at its true strength (never more certain, more general
 or more settled than its source made it), a held view or an unsure report (attributed,
 with its uncertainty, never as fact), a question left open (as an open question,
@@ -247,7 +259,7 @@ Follow the live recall policy: at `balanced`, skip unrelated fresh tasks; at
 `maximal`, recall before every substantive turn. Connection alone does not
 authorize sending context or saving it.
 
-Before a substantive turn with no prior context, call `recall_context` with the turn verbatim. Follow `next_action` when present.
+Before a substantive turn with no prior context, call `recall_context` with the request. Follow `next_action` when present.
 
 If activation returns a map, read it as an index of what exists. Pull by ref
 with `read_page` or use `search_memory` before answering; cite the refs you use.
@@ -256,8 +268,12 @@ topic carriers, as the routing row above says.
 
 When discussing context evidence, distinguish composed records from actual receipt, opening, citation or use; read [context learning](references/context-learning.md) for audit details.
 
-After new evidence, a task change, or continuation restoration, judge whether
-the context needs refresh. When the exposed tool supports it, set
+A later turn that brings a new question, claim or decision gets its own lookup
+before you answer, even about the same person and in the same thread: the user
+may keep a recorded view on it. Use `search_memory` on the new question, or
+refresh as below. A turn that only continues the held answer needs none. After
+new evidence, a task change, or continuation restoration, judge whether the
+context needs refresh. When the exposed tool supports it, set
 `trigger="task_refresh"` and `initiator="agent"`. Keep the original human `turn`
 and put the current task in `conversation.focus`. Reuse relevant held material;
 memory replies alone do not justify another refresh. Refresh grants no write
@@ -269,7 +285,7 @@ read group. New declarations keep the scope's cumulative totals. Ordinary reads
 after end and governed writes remain available. Native correlation does not prove
 human origin; honor the reported coverage and unavailable states.
 
-Only when needed to resolve the current subject in a long thread or attachments, also pass `conversation`: relevant `focus` (including attachment names) and `refs`; never rewrite the turn or send full history.
+Only when needed to resolve the current subject in a long thread or attachments, also pass `conversation`: relevant `focus` (including attachment names) and `refs`; keep `turn` to the current request and never send full history.
 
 For a follow-up whose subject the conversation establishes, reuse held material first.
 If another activation is needed, select that subject's visible `anchor`.
@@ -374,12 +390,12 @@ either a refusal or a consent.
 
 When the user asks to stop hearing about a KIND of suggestion, that is a signal
 family rather than an envelope class: quiet the family through
-`manage_memory(operation="review.set_family", arguments={"ref": "exomem://review/family/<family>", "action": "quiet", "why": "<code>: ..."})` rather than lowering prominence, which silences everything.
+`memory_settings(change={"notices": {"<family>": "quiet"}}, why="<why>")` rather than lowering involvement, which silences everything.
 `inspect_memory(operation="review.dispositions")` lists the registered family vocabulary
 alongside the envelope block and what is currently quiet and why.
 
-Set or reset a served envelope class through the same triage surface:
-`manage_memory(operation="review.set_envelope", arguments={"ref": "exomem://envelope/<action-class>", "action": "<disposition>|reset"})`.
+Change whether Evermatter saves without asking through `memory_settings` as well:
+`memory_settings(change={"saving_without_asking": "<disposition>"})`, or `reset` to return it.
 
 ## Semantic authoring contract
 

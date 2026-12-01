@@ -582,14 +582,19 @@ Bootstrap and the shipped scaffold SHALL teach agents to name only resolved enti
 
 ### Requirement: The engagement guidance teaches reason codes and family dispositions
 
-The bootstrap engagement guidance SHALL teach that a dismissal carries a reason code as the leading token of its why, name the closed vocabulary, and instruct that a user's request to stop hearing about a kind of signal is answered by quieting that family through triage with a reason, never by lowering prominence. The guidance SHALL state that a quiet family is silent on the carriers but still reviewable on request, and that a due-state block omitting a family is not evidence the family is clean. The guidance SHALL stay within the compact bootstrap byte ceiling.
+The bootstrap engagement guidance SHALL teach that a dismissal carries a reason code as the leading token of its why, and name the closed vocabulary. A user's request to stop hearing about a kind of signal SHALL be answered by quieting that family, never by lowering prominence: over MCP through `memory_settings` notices, elsewhere through triage with a reason. The guidance SHALL state that a quiet family is silent on the carriers but still reviewable on request.
 
 #### Scenario: The bootstrap payload names the vocabulary and the family route
 
 - **WHEN** bootstrap is requested at the compact detail
 - **THEN** the engagement guidance lists the reason codes
-- **AND** names the family review reference form and the three disposition actions
+- **AND** names the route for the surface: `memory_settings` notices on MCP, otherwise the family review reference form and the three disposition actions
 - **AND** the payload size remains under the compact ceiling
+
+#### Scenario: A missing family is not a clean family
+
+- **WHEN** the guidance describes a due-state block that omits a family
+- **THEN** it says the omission is not evidence that the family is clean
 
 ### Requirement: The agent contract teaches pre-write destination choice
 
@@ -1343,12 +1348,12 @@ A vault whose episodes hold several revision files SHALL keep working after upgr
 
 At a stepping stone, the capture predicate SHALL include four classes besides the durable conclusion, the recurring entity and the executed method. The agent SHALL save each class at its true strength: the agent SHALL NOT write a claim more certain, more general or more settled than its source made it.
 
-- a held view, which is a view someone holds, such as an interpretation or a working hypothesis that the evidence does not settle, saved attributed to its holder with its uncertainty and never as an established fact; a remark made in passing is not a held view;
+- a held view, which is a view someone holds, such as an interpretation or a working hypothesis that the evidence does not settle, saved attributed to its holder with its uncertainty and never as an established fact; a momentary reaction is not a held view;
 - a person's unsure report that later work could use, saved as unsure and attributed to that person, with its doubt, and never as a fact, an event or a baseline;
 - a question the work leaves open, saved as an open question, including whether something happened at all;
 - the concrete values a task settled, such as times, prices, terms, contacts and limits, saved in full and never as a pointer to a working file.
 
-Trivia and one-offs get no note, because nothing later needs them. A remark with no reuse value, and mid-thought exploration or a tangent, SHALL remain unwritten. The reason is reuse value, not uncertainty. A tentative claim SHALL NOT be written as an event that happened.
+Trivia, one-offs and momentary reactions get no note, because nothing later needs them. A remark with no reuse value, and mid-thought exploration or a tangent, SHALL remain unwritten. The reason is reuse value, not uncertainty. A tentative claim SHALL NOT be written as an event that happened.
 
 The activation `capture_policy` block, at every disposition except `off`, SHALL carry these classes and the rule, as `context-activation` states. So SHALL each of these scaffold surfaces: `_Schema/SKILL.md`, `references/engagement.md`, `workflow-skills/exomem-capture/SKILL.md` and `workflow-skills/exomem-reflect/SKILL.md`. The bootstrap core SHALL NOT state that tentative or unresolved material in general stays unwritten. A copyable custom-instruction block SHALL NOT state that tentative or unresolved material in general stays unwritten. A held view, an unsure report, an open question or settled values SHALL count as a stepping stone even when nothing was decided. A write SHALL NOT mention material that a capture rule leaves unwritten, not even to say that it was left out.
 
@@ -1423,3 +1428,34 @@ The per-turn capture policy SHALL carry only the identity rule; the document-for
 - **WHEN** a search result names a PDF as an article and the PDF's opening shows a different work
 - **THEN** the agent saves it under the document's own identity, or does not save it as that article
 - **AND** the user does not have to point out the mismatch
+
+### Requirement: The capture predicate covers what the person says about themselves, whatever the task
+
+When the person tells the agent something lasting about their aims, priorities, the people they know, their belongings or their past, which a later session would need, the agent SHALL save it in that turn, whatever the task, at its true strength and under `proactive_capture`. A named relationship SHALL go on that person's Entity when one resolves uniquely. Incidental associations and momentary reactions SHALL stay unwritten, as `durable-personal-baseline-capture` states.
+
+#### Scenario: A durable statement in passing is saved whatever the task
+
+- **WHEN** a session's task is operational, such as coordinating other sessions or watching CI, and the person mentions in passing that a colleague they know built a tool with a partner, and that they think they started their current project in the spring
+- **THEN** under `silent` the agent saves both statements in that turn, the second attributed to the person with its hedge, and under `advisory` it offers the save in one line
+- **AND** it saves the relationship on the colleague's Entity when one resolves uniquely, without being asked
+- **AND** the agent judges what counts; no word list or detector decides it
+
+#### Scenario: A momentary reaction about a person stays unwritten
+
+- **WHEN** the person says during an operational task that a colleague's new dashboard looks great today
+- **THEN** the agent performs no durable write for that reaction
+
+### Requirement: The native MCP activation nudge states the capture rule for what the person says
+
+At `balanced` and `maximal`, the native MCP activation nudge SHALL carry one sentence that states this capture rule itself, not a pointer to a rule a recall served, because after a compaction the agent may no longer hold that rule. At `light`, which writes only on request, the nudge SHALL NOT carry it. The served capture `rules` SHALL stay within the hook's 1,000-character `rules` bound.
+
+#### Scenario: The rule reaches an agent that no longer holds the recalled rule
+
+- **WHEN** at `balanced` a session was compacted after its last `recall_context`, and the person then states a lasting fact about themselves during an operational task
+- **THEN** the activation nudge for that turn carries the capture sentence
+- **AND** the sentence names the classes and the true-strength condition without referring to an earlier recall
+
+#### Scenario: The light level leaves the sentence out
+
+- **WHEN** the hook's level is `light` and the native MCP activation nudge is sent
+- **THEN** the nudge does not carry the capture sentence

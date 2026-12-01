@@ -16,11 +16,11 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
 from functools import partial
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any
 
-from .. import access, capabilities, find_corpus, vault
+from .. import access, capabilities, find_corpus, sensitivity_classes, state_paths, vault
 from .. import structured_collections as collections
 from ..find_types import ParsedPage
 from ..governance import authorization_session_authority as authority
@@ -37,7 +37,8 @@ from ..governance import (
 from ..governance.decisions import Decision, decide
 from ..governance.principal import RequestPrincipal, effective_principal
 from ..planning_values import PlanningValues
-from . import tokens, types
+from ..vocabulary import registry
+from . import connection, tokens, types
 from .summary import SUMMARY
 
 #: Row decisions one summary release may stream when policy varies by row; past it, a typed refusal.
@@ -46,6 +47,9 @@ MAX_SUMMARY_ROW_DECISIONS = 100_000
 #: rows carry more is decided row by row instead, so a filter's cost stays within one read's budget.
 MAX_FILTER_METADATA = 1_000
 RELEASE_LIMIT = "COLLECTION_RELEASE_LIMIT"
+#: The optional key of a subject's governance metadata that holds its sensitivity classes. It is the item field
+#: and manifest key of the same name, and no membership selector reads it.
+SENSITIVITY = sensitivity_classes.FIELD
 #: The owner's refusal on a connection whose write the host's connector boundary limits. Its words
 #: depend only on the collection's manifest, so they show the connection no hidden row.
 CONNECTOR_LIMITED = "COLLECTION_CONNECTOR_LIMITED"
@@ -62,19 +66,27 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def manifest_metadata(text: str) -> str:
+def manifest_metadata(text: str, *, vault_root: Path | None = None) -> str:
+    """The manifest's governance metadata. A `vault_root` also checks the declared `sensitivity` floor against
+    the registry; stored manifests are read without it, because the registry may have retired a class since."""
     data, _, _ = vault.parse_frontmatter(text, strict=True)
     if not isinstance(data, dict):
         raise ValueError("canonical manifest metadata is invalid")
-    for name in ("tags", "classes"):
+    for name in ("tags", "classes", SENSITIVITY):
         if name in data and data[name] is not None and not isinstance(data[name], list):
             raise ValueError("canonical manifest metadata is invalid")
     page = ParsedPage(Path("_collection.md"), "_collection.md", data, "", "", 0)
-    return _json({
+    metadata: dict[str, list[str]] = {
         "projects": sorted({value.lower() for value in find_corpus.all_projects(data)}),
         "tags": sorted(set(page.tags)),
         "classes": sorted({str(value).lower() for value in (data.get("classes") or [])}),
-    })
+    }
+    if vault_root is not None and data.get(SENSITIVITY):
+        try:
+            sensitivity_classes.validated(vault_root, data[SENSITIVITY])
+        except sensitivity_classes.SensitivityError as error:
+            raise collections.CollectionError(error.code, error.reason) from error
+    return _json(_with_sensitivity(metadata, data.get(SENSITIVITY) or []))
 
 
 def row_metadata(schema: collections.ItemSchema, values: Mapping[str, Any], metadata: str) -> str:
@@ -88,8 +100,32 @@ def row_metadata(schema: collections.ItemSchema, values: Mapping[str, Any], meta
     classes = selected.get("classes") or []
     if not isinstance(classes, list):
         raise ValueError("canonical row classes must be a list")
-    return _json({"projects": projects, "tags": sorted(set(page.tags)),
-                  "classes": sorted({str(value).lower() for value in classes})})
+    sensitivity = [*floor_of(metadata), *_own_classes(schema, values)]
+    return _json(_with_sensitivity({"projects": projects, "tags": sorted(set(page.tags)),
+                                    "classes": sorted({str(value).lower() for value in classes})}, sensitivity))
+
+
+def require_registered(vault_root: Path, schema: collections.ItemSchema, values: Mapping[str, Any]) -> None:
+    """Refuse a row that names a `sensitivity` class the registry does not hold. A revision does not call this:
+    a stored row keeps a class that the registry has since retired."""
+    if own := _own_classes(schema, values):
+        try:
+            sensitivity_classes.validated(vault_root, own)
+        except sensitivity_classes.SensitivityError as error:
+            raise collections.CollectionError(error.code, error.reason) from error
+
+
+def classification(
+    row_json: str, schema: collections.ItemSchema, values: Mapping[str, Any]
+) -> sensitivity_classes.Classification:
+    """The classes a stored row carries and where they came from: its own field, else its collection's floor."""
+    classes = tuple(_metadata(row_json).get(SENSITIVITY, ()))
+    own = bool(_own_classes(schema, values))
+    if not classes:
+        return sensitivity_classes.Classification()
+    return sensitivity_classes.Classification(
+        classes, sensitivity_classes.BASIS_DECLARED if own else sensitivity_classes.BASIS_COLLECTION_FLOOR
+    )
 
 
 def held_metadata(schema: collections.ItemSchema, candidate: Mapping[str, Any], metadata: str,
@@ -108,16 +144,43 @@ def held_metadata(schema: collections.ItemSchema, candidate: Mapping[str, Any], 
 def reprojected(captured: str, metadata: str) -> str:
     """``captured`` metadata under a revised manifest: its own tags and classes, the manifest's projects.
 
-    A revise gives this to material it does not validate again, so its release follows the new projects.
+    A revise gives this to material it does not validate again, so its release follows the new projects. It
+    keeps the sensitivity classes it holds and adds the revised manifest's floor.
     """
     preserved = _metadata(captured)
     preserved["projects"] = _metadata(metadata)["projects"]
-    return _json(preserved)
+    return _json(_with_sensitivity(preserved, [*preserved.pop(SENSITIVITY, ()), *floor_of(metadata)]))
 
 
-def projects_changed(before: str, after: str) -> bool:
-    """Whether two manifest metadata values name different projects."""
-    return _metadata(before)["projects"] != _metadata(after)["projects"]
+def floor_of(metadata: str) -> tuple[str, ...]:
+    """The sensitivity classes that a manifest's governance metadata sets as every row's floor."""
+    return tuple(_metadata(metadata).get(SENSITIVITY, ()))
+
+
+def inherited_changed(before: str, after: str) -> bool:
+    """Whether two manifest metadata values differ in what every row inherits: its projects or its sensitivity floor."""
+    old, new = _metadata(before), _metadata(after)
+    return old["projects"] != new["projects"] or old.get(SENSITIVITY, []) != new.get(SENSITIVITY, [])
+
+
+def _own_classes(schema: collections.ItemSchema, values: Mapping[str, Any]) -> list[str]:
+    """The classes a row names in its `sensitivity` field. Only an array of strings is that field: a column of
+    the same name and another type is an ordinary column, and no class."""
+    spec = schema.fields.get(SENSITIVITY)
+    if spec is None or spec.type != "array" or spec.items is None or spec.items.type != "string":
+        return []
+    if values.get(SENSITIVITY) is None:
+        return []
+    collections.validate_field_value(SENSITIVITY, values[SENSITIVITY], spec)
+    return list(values[SENSITIVITY])
+
+
+def _with_sensitivity(metadata: dict[str, list[str]], classes: Iterable[object]) -> dict[str, list[str]]:
+    """``metadata`` with its `sensitivity` classes as registry keys, sorted. A subject without any keeps no key, so
+    metadata written before the field existed keeps its exact bytes. The key form is the registry's token form,
+    so `Tax ID` and `TAX_ID` store as the `tax-id` that a policy selecting the class names."""
+    normalized = sorted({registry.token(str(value)) for value in classes} - {""})
+    return {**metadata, SENSITIVITY: normalized} if normalized else metadata
 
 
 def _pass_release_limit(error: collections.CollectionError) -> None:
@@ -128,7 +191,7 @@ def _pass_release_limit(error: collections.CollectionError) -> None:
 
 def _metadata(raw: str) -> dict[str, list[str]]:
     data = json.loads(raw)
-    if not isinstance(data, dict) or set(data) != {"projects", "tags", "classes"}:
+    if not isinstance(data, dict) or set(data) - {SENSITIVITY} != {"projects", "tags", "classes"}:
         raise ValueError("canonical subject metadata is missing or invalid")
     for values in data.values():
         if not isinstance(values, list) or any(not isinstance(value, str) or value != value.lower()
@@ -354,6 +417,7 @@ class _QuerySourceState:
     manifest: CanonicalSubject
     sources: tuple[tuple[str, str], ...]
     contributors: tuple[tuple[str, str, str], ...]
+    summary_release_basis: tuple | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,6 +436,7 @@ class _CanonicalInspectionEvidence:
     inventory: bool = False
     history: _QueryHistoryState | None = None
     query_sources: _QuerySourceState | None = None
+    title_lookup: object | None = None
 
     def __reduce__(self) -> object:
         raise TypeError("canonical inspection evidence is process-local")
@@ -428,6 +493,47 @@ def _metadata_evidence(value: Any) -> _CanonicalInspectionEvidence | _CanonicalC
 def _inspection_evidence(value: Any) -> _CanonicalInspectionEvidence | None:
     evidence = _metadata_evidence(value)
     return evidence if type(evidence) is _CanonicalInspectionEvidence else None
+
+
+def records_query_release_proof(value: Any) -> _CanonicalInspectionEvidence | None:
+    """Keep the authenticated contributors when public rendering drops its proof."""
+    evidence = _inspection_evidence(value)
+    return evidence if evidence is not None and evidence.query_sources is not None else None
+
+
+def recheck_records_query_release(
+    root: Path, handle, evidence: _CanonicalInspectionEvidence,
+) -> str:
+    """Set the source cutoff and prove the complete page in one read transaction."""
+    try:
+        with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
+              policy.bounded_empty_release_policy(root) as qualified, connection.store_reader(handle.path) as reader):
+            if not qualified:
+                OperationAuthorization.refuse(_StaleQueryHistoryProjection)
+            access_state = access.bounded_policy_state(root)
+            if access_state is None or access_state[1]["excluded"]:
+                OperationAuthorization.refuse(_StaleQueryHistoryProjection)
+            reader.execute("BEGIN")
+            with (access.bind_bounded_policy(root, access_state),
+                  closing(OperationAuthorization(root, reader, mutation=False, tombstones=frozenset(),
+                                                 access_state=access_state)) as operation):
+                operation._validate_evidence_binding(handle, evidence)
+                state = evidence.query_sources
+                if (state is None or state.summary_release_basis is None
+                        or not connection.records_snapshot_eligible(reader, state.collection_id)
+                        or not operation.permits_records_snapshot()
+                        or operation._release_dependency() != state.summary_release_basis
+                        or operation.uniform_summary_snapshot(state.collection_id) is None):
+                    operation.refuse(_StaleQueryHistoryProjection)
+                operation._require_query_sources(state, owner_only=True)
+            return access_state[0]
+    except _StaleQueryHistoryProjection:
+        raise
+    except (collections.CollectionError, connector_boundary.BoundaryUnavailable):
+        OperationAuthorization.refuse(_StaleQueryHistoryProjection)
+    except sqlite3.Error as error:
+        connection.refuse_locked_release(error)
+        raise
 
 
 def _inspection_reference(value, location):
@@ -575,19 +681,28 @@ def _below(folder: str, path: str | None) -> bool:
 _BELOW_SQL = "coalesce(substr(view_path,1,?)=? AND substr(view_path,-3)='.md',0)"
 
 
+_SUBJECT_COLUMNS = (
+    "c.manifest_path,c.source_path,c.layout,c.manifest_version,m.manifest_hash,m.governance_json,"
+    "c.type_name,c.type_version,t.declaration_hash,t.declaration_json,ct.builtin,c.view_mode"
+)
+_SUBJECT_TABLES = (
+    "FROM collections c JOIN collection_manifests m "
+    "ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version "
+    "JOIN collection_type_versions t ON t.name=c.type_name AND t.version=c.type_version "
+    "JOIN collection_types ct ON ct.name=c.type_name"
+)
+
+
 def subject_factory(conn: sqlite3.Connection, cid: str, logical_vault_id: str):
     """Load one canonical contract for streamed or selected subject construction."""
-    row = conn.execute(
-        "SELECT c.manifest_path,c.source_path,c.layout,c.manifest_version,m.manifest_hash,m.governance_json,"
-        "c.type_name,c.type_version,t.declaration_hash,t.declaration_json,ct.builtin,c.view_mode "
-        "FROM collections c JOIN collection_manifests m "
-        "ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version "
-        "JOIN collection_type_versions t ON t.name=c.type_name AND t.version=c.type_version "
-        "JOIN collection_types ct ON ct.name=c.type_name WHERE c.collection_id=?", (cid,),
-    ).fetchone()
-    store_identity = conn.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()
-    if row is None or store_identity is None or not store_identity[0]:
+    row = conn.execute(f"SELECT {_SUBJECT_COLUMNS} {_SUBJECT_TABLES} WHERE c.collection_id=?", (cid,)).fetchone()
+    identity = conn.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()
+    if row is None or identity is None or not identity[0]:
         raise ValueError("canonical subject is unavailable")
+    return _subject_contract(cid, logical_vault_id, identity[0], row)
+
+
+def _subject_contract(cid, logical_vault_id, store_id, row):
     (path, source_path, layout, version, content_hash, metadata, name, type_version, declaration_hash,
      declaration, builtin, view_mode) = row
     declared = types.parse_declaration(json.loads(declaration), builtin=bool(builtin))
@@ -603,7 +718,7 @@ def subject_factory(conn: sqlite3.Connection, cid: str, logical_vault_id: str):
             policy_path, (ref,), tuple(meta["projects"]), tuple(meta["tags"]),
             (item_type.lower(),), tuple(meta["classes"]),
         )
-        basis = CanonicalGrantBasis(logical_vault_id, store_identity[0], ref, row_version, payload,
+        basis = CanonicalGrantBasis(logical_vault_id, store_id, ref, row_version, payload,
                                     subject, audience, version, content_hash,
                                     name, type_version, declaration_hash, domain, bool(quarantined))
         return CanonicalSubject(cid, row_id, basis)
@@ -611,24 +726,62 @@ def subject_factory(conn: sqlite3.Connection, cid: str, logical_vault_id: str):
     return path, source_path, layout, view_mode, manifest_meta, declared, make, metadata, version, content_hash
 
 
-def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
-                  view_path=None, row_key=None, row_ids=None, include_held=True, batch_size=128,
-                  query_order=False, retained=False) -> Iterator[CanonicalSubject]:
-    """Stream canonical metadata; a row key or a set of row ids selects no manifest or held candidate.
+def manifest_catalogue(operation, collection_ids, *, store_id, check):
+    """Read the manifest subjects and exact declaration bytes in one bounded catalogue batch."""
+    rows = operation.conn.execute(
+        f"SELECT c.collection_id,m.manifest_text,c.item_key_scheme,{_SUBJECT_COLUMNS} {_SUBJECT_TABLES} "
+        "WHERE c.collection_id IN (SELECT value FROM json_each(?)) ORDER BY c.collection_id",
+        (_json(collection_ids),),
+    )
+    remaining = set(collection_ids)
+    logical_vault_id = operation.logical_vault_id
+    for cid, text, key_scheme, *row in rows:
+        check()
+        remaining.remove(cid)
+        contract = _subject_contract(cid, logical_vault_id, store_id, row)
+        path, _, _, _, _, _, make, metadata, version, content_hash = contract
+        subject = make(path, None, path, "collection", metadata, version, content_hash, "manifest")
+        yield subject, contract, text, key_scheme
+    if remaining:
+        operation.refuse()
 
-    ``row_ids`` selects the rows of a set from one statement, so a reader that decides many known rows
-    reads their subjects once instead of once a row.
+
+def _subject_batches(cursor, batch_size, record_visits):
+    if record_visits is None:
+        yield from iter(partial(cursor.fetchmany, batch_size), [])
+        return
+    from .. import request_budget
+
+    deadline, limit = record_visits
+    while True:
+        request_budget.checkpoint()
+        count = min(batch_size, deadline.remaining_record_visits(limit) + 1)
+        if not (batch := cursor.fetchmany(count)):
+            return
+        deadline.charge_record_visits(len(batch), limit)
+        yield batch
+
+
+def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
+                  view_path=None, row_key=None, row_ids=None, item_keys=None, held_ids=None, include_held=True,
+                  batch_size=128, query_order=False, retained=False, record_visits=None) -> Iterator[CanonicalSubject]:
+    """Stream canonical metadata; a row key, a set of row ids or a set of item keys selects no manifest or held candidate.
+
+    ``row_ids`` and ``item_keys`` select the rows of a set from one statement, so a reader that decides
+    many known rows reads their subjects once instead of once a row.
+    ``held_ids`` selects only the named held candidates.
     ``retained`` also yields a retracted row, which only a reader that judges that row's history or holds
     may ask for; every other caller sees the current rows of the ``items`` view.
     """
     if type(batch_size) is not int or not 1 <= batch_size <= 128:
         raise ValueError("canonical subject batches must contain 1 to 128 rows")
-    if sum(selector is not None for selector in (identity, view_path, row_key, row_ids)) > 1:
+    if sum(selector is not None for selector in (identity, view_path, row_key, row_ids, item_keys, held_ids)) > 1:
         raise ValueError("canonical subject lookup must have one selector")
+
     contract = subject_factory(conn, cid, logical_vault_id)
     (path, source_path, layout, view_mode, manifest_meta, declared, make,
      metadata, version, content_hash) = contract
-    if identity in (None, path) and row_key is None and row_ids is None:
+    if identity in (None, path) and row_key is None and row_ids is None and item_keys is None and held_ids is None:
         yield make(path, None, path, "collection", metadata, version, content_hash, "manifest")
     item_key = identity.rsplit("/", 1)[-1] if identity and identity.startswith(f"exomem://{declared.item_type}/{cid}/") else None
     held_key = identity.rsplit("/", 1)[-1] if identity and identity.startswith(f"exomem://collection-held/{cid}/") else None
@@ -643,18 +796,23 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         item_filter, item_args = " AND item_key=?", (row_key,)
     elif row_ids is not None:
         item_filter, item_args = " AND row_id IN (SELECT value FROM json_each(?))", (json.dumps(list(row_ids)),)
-    # Admission needs no result ordering; item keys follow the existing index
-    # without a sorter whose spill files escape the private TEMP-table quota.
-    item_order = "item_key" if query_order else "row_id"
-    with closing(conn.execute(
-        f"SELECT {_ROW_COLUMNS} "
-        "FROM " + ("item_rows" if retained else "items") + " WHERE collection_id=?" + item_filter + " ORDER BY " + item_order,
-        (cid, *item_args),
-    )) as cursor:
-        while batch := cursor.fetchmany(batch_size):
-            for row in batch:
-                yield _row_subject(cid, contract, row)
-    if not include_held or row_key is not None or row_ids is not None:
+    elif item_keys is not None:
+        item_filter, item_args = " AND item_key IN (SELECT value FROM json_each(?))", (json.dumps(list(item_keys)),)
+    if held_ids is not None:
+        held_filter, held_args = " AND held_id IN (SELECT value FROM json_each(?))", (json.dumps(held_ids),)
+    else:
+        # Admission needs no result ordering; item keys follow the existing index
+        # without a sorter whose spill files escape the private TEMP-table quota.
+        item_order = "item_key" if query_order else "row_id"
+        with closing(conn.execute(
+            f"SELECT {_ROW_COLUMNS} " + ("FROM item_rows" if retained else "FROM items")
+            + " WHERE collection_id=?" + item_filter + " ORDER BY " + item_order,
+            (cid, *item_args),
+        )) as cursor:
+            for batch in _subject_batches(cursor, batch_size, record_visits):
+                for row in batch:
+                    yield _row_subject(cid, contract, row)
+    if not include_held or row_key is not None or row_ids is not None or item_keys is not None:
         return
     # Legacy summary corrections have no persisted floor; canonical source ownership supplies the same held basis.
     with closing(conn.execute(
@@ -666,10 +824,35 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         "WHERE collection_id=?" + held_filter + " ORDER BY held_id",
         (cid, *held_args),
     )) as cursor:
-        while batch := cursor.fetchmany(batch_size):
+        for batch in _subject_batches(cursor, batch_size, record_visits):
             for held_id, path, raw_metadata, payload, quarantined in batch:
                 yield make(f"exomem://collection-held/{cid}/{held_id}", held_id, path,
                            "held-record", raw_metadata, 1, payload, "held", quarantined)
+
+
+def _queued_held_subjects(conn, cid, logical_vault_id, record_visits):
+    from .. import request_budget
+
+    deadline, limit = record_visits
+    # The collection filter has no leading index, so bound the census before filtering.
+    candidates = conn.execute(
+        "SELECT collection_id,held_id FROM held_candidates LIMIT ?",
+        (deadline.remaining_record_visits(limit) + 1,),
+    ).fetchall()
+    deadline.charge_record_visits(len(candidates), limit)
+    ids = sorted(held_id for collection, held_id in candidates if collection == cid)
+    deadline.charge_record_visits(len(ids), limit)
+    for offset in range(0, len(ids), 128):
+        request_budget.checkpoint()
+        yield from iter_subjects(conn, cid, logical_vault_id, held_ids=ids[offset:offset + 128])
+
+
+def _queued_record_visits():
+    from ..query_engine import runtime
+
+    if runtime.current_queued_checkpoint() is not None and (deadline := runtime.current_deadline()) is not None:
+        return deadline, runtime.PROFILES["records"]["max_row_visits"]
+    return None
 
 
 def held_item_key(candidate_json: str) -> str | None:
@@ -692,21 +875,69 @@ def held_shows_every_row(candidate_json: str) -> bool:
     return isinstance(candidate, dict) and candidate.get("view") == "log"
 
 
+def _held_target_input(candidate_json: str) -> tuple[str | None, bool] | None:
+    try:
+        return held_item_key(candidate_json), held_shows_every_row(candidate_json)
+    except ValueError:
+        return None
+
+
+def _queued_retained_targets(conn, cid, logical_vault_id, keys, whole_log, record_visits):
+    """Load retained target rows once and keep a malformed row local to its key."""
+    if not keys and not whole_log:
+        return {}, ()
+    try:
+        contract = subject_factory(conn, cid, logical_vault_id)
+    except ValueError:
+        return dict.fromkeys(keys), None
+    batch_size = 128
+    ordered = sorted(keys) if not whole_log else ()
+    batches = ((),) if whole_log else (ordered[offset:offset + batch_size]
+                                      for offset in range(0, len(ordered), batch_size))
+    by_key = {}
+    whole = []
+    complete = True
+    for batch in batches:
+        condition = " AND item_key IN (" + ",".join("?" for _ in batch) + ")" if batch else ""
+        with closing(conn.execute(
+            f"SELECT {_ROW_COLUMNS} FROM item_rows WHERE collection_id=?" + condition,
+            (cid, *batch),
+        )) as cursor:
+            for rows in _subject_batches(cursor, batch_size, record_visits):
+                for row in rows:
+                    key = row[1]
+                    try:
+                        subject = _row_subject(cid, contract, row)
+                    except ValueError:
+                        subject = None
+                        complete = False
+                    if key in keys:
+                        by_key[key] = (subject,) if subject is not None else None
+                    if whole_log and subject is not None:
+                        whole.append(subject)
+    return by_key, tuple(whole) if complete else None
+
+
 def held_targets(conn: sqlite3.Connection, hold: CanonicalSubject) -> tuple[CanonicalSubject, ...]:
     """The items a hold would change or show: its one item, every row for a whole log view,
     or none when it proposes a new item.
 
     A retracted row stays a target: the held values were written against it, so its release still bounds them.
     """
+    record_visits = _queued_record_visits()
+    if record_visits is not None:
+        deadline, limit = record_visits
+        deadline.charge_record_visits(1, limit)
     row = conn.execute("SELECT candidate_json FROM held_candidates WHERE collection_id=? AND held_id=?",
                        (hold.collection_id, hold.row_id)).fetchone()
     key = None if row is None else held_item_key(row[0])
     if key is not None:
         return tuple(islice(iter_subjects(conn, hold.collection_id, hold.basis.logical_vault_id, row_key=key,
-                                          retained=True), 1))
+                                          retained=True, record_visits=record_visits), 1))
     if row is not None and held_shows_every_row(row[0]):
         return tuple(subject for subject in iter_subjects(conn, hold.collection_id, hold.basis.logical_vault_id,
-                                                          include_held=False, retained=True)
+                                                          include_held=False, retained=True,
+                                                          record_visits=record_visits)
                      if subject.basis.domain == "row")
     return ()
 
@@ -1046,7 +1277,7 @@ class ReleaseCache:
             raise ValueError("canonical subject is unavailable")
         return row
 
-    def state(self, cid, *, full=False):
+    def state(self, cid, *, full=False, record_visits=None):
         """The collection's release state; ``full`` callers also need every row subject."""
         self.check()
         epoch = self.epoch(cid)
@@ -1058,7 +1289,14 @@ class ReleaseCache:
         unexplained = self.pending is not None and self.unmanaged
         if current is None or current.epoch != epoch or unexplained:
             self.inspections.discard(cid)
-            entries = {s.basis.identity: s for s in subjects(self.conn, cid, "unbound")}
+            if record_visits is None:
+                stream = subjects(self.conn, cid, "unbound")
+            else:
+                stream = chain(
+                    iter_subjects(self.conn, cid, "unbound", include_held=False, record_visits=record_visits),
+                    _queued_held_subjects(self.conn, cid, "unbound", record_visits),
+                )
+            entries = {s.basis.identity: s for s in stream}
             occupied = Counter(collections._portable_path_key(subject.basis.subject.path)
                                for subject in entries.values() if isinstance(subject.row_id, int))
             current = _CollectionState(epoch, entries, OrderedDict(), occupied)
@@ -1070,6 +1308,9 @@ class ReleaseCache:
                 self.replacements[cid] = current
             else:
                 self._remember_state(cid, current)
+        elif record_visits is not None:
+            deadline, limit = record_visits
+            deadline.charge_record_visits(len(current.subjects) - 1, limit)  # Exclude the manifest.
         return current
 
     def overlay(self, cid):
@@ -1103,20 +1344,25 @@ class OperationAuthorization:
     """One policy/time/access/authority snapshot, with grants grouped by subject."""
 
     def __init__(self, root: Path, conn: sqlite3.Connection, *, mutation: bool, cache=None,
-                 ownership_proof=None) -> None:
+                 ownership_proof=None, tombstones: frozenset[str] | None = None,
+                 access_state: tuple[str, dict[str, list[str]], bool] | None = None) -> None:
         self.root, self.conn, self.mutation = root, conn, mutation
         self.cache = cache or ReleaseCache(conn)
         self.policy = policy.load(root)
         self.who = effective_principal()
         self.now = int(time.time())
-        self.tombstones = lifecycle.tombstoned_paths(root)
-        self.access_fingerprint, self.access, self.access_blocked = access._policy_state(root)
+        self.tombstones = lifecycle.tombstoned_paths(root) if tombstones is None else tombstones
+        self.bounded_access = access_state is not None
+        self.access_fingerprint, self.access, self.access_blocked = access_state or access._policy_state(root)
         self.context = self.who.verified_authorization_session
         self.purpose = self.who.purpose
         self.authority = None
         self.grants = {}
         self.catalogs = {}
         self.file_decisions = {}
+        # The lattice's answer per scope set for a file that no session grant names: policy, caller and purpose are
+        # fixed for the snapshot, so many files in the same scopes evaluate it once.
+        self.scope_decisions: dict[frozenset[str], Decision] = {}
         self._presentation_wikilinks = None
         # A relationship value's resolved target, by value (`views.presentation_identity`).
         self._presentation_identities: dict[str, str] = {}
@@ -1288,23 +1534,90 @@ class OperationAuthorization:
         that every selector of the item withholds it from. ``mutation`` decides for a read or a
         write instead of this operation's own kind.
         """
-        if subject.basis.quarantined and not (raw_protection.is_owner(self.who)
-                                               and raw_protection.has_unrestricted_access(self.root, self.who)):
-            return Decision(0)
-        decision = self._subject_decision(subject, session=session, mutation=mutation)
+        decision = self._base_decision(subject, session=session, mutation=mutation)
         if decision.level == 0 or subject.basis.domain != "held":
             return decision
         try:
             targets = held_targets(self.conn, subject)
         except ValueError:
+            targets = None
+        return self._finish_held_decision(decision, targets, session=session, mutation=mutation)
+
+    def _base_decision(self, subject, *, session=True, mutation=None):
+        if subject.basis.quarantined and not (raw_protection.is_owner(self.who)
+                                               and raw_protection.has_unrestricted_access(self.root, self.who)):
+            return Decision(0)
+        return self._subject_decision(subject, session=session, mutation=mutation)
+
+    def _finish_held_decision(self, decision, targets, *, session=True, mutation=None, check=None):
+        if targets is None:
             # A hold whose item cannot be read could follow any item, so only the owner sees it.
             owner = raw_protection.is_owner(self.who) and raw_protection.has_unrestricted_access(self.root, self.who)
             return decision if owner else Decision(0)
         if not targets:
             return decision
         # A held whole log view is released as the log view is: only when every row it shows is.
-        return egress._meet_decisions((decision, *(self._subject_decision(target, session=session, mutation=mutation)
-                                                   for target in targets)))
+        decisions = [decision]
+        for index, target in enumerate(targets):
+            if check is not None and index % 128 == 0:
+                check()
+            decisions.append(self._subject_decision(target, session=session, mutation=mutation))
+        result = egress._meet_decisions(decisions)
+        if check is not None:
+            check()
+        return result
+
+    def _queued_held_decisions(self, cid, holds, *, session=True, record_visits, candidates=None):
+        """Batch only holds with a nonzero base decision. Keep their independent proof states."""
+        from .. import request_budget
+
+        deadline, limit = record_visits
+        decisions = {}
+        visible = []
+        for index, subject in enumerate(holds):
+            if index % 128 == 0:
+                request_budget.checkpoint()
+            before = self.undecided
+            base = self._base_decision(subject, session=session)
+            decisions[subject.basis.identity] = base, before == self.undecided
+            if base.level:
+                visible.append(subject)
+        candidates = {} if candidates is None else candidates
+        missing = (subject for subject in visible if subject.row_id not in candidates)
+        loaded = {held_id: _held_target_input(candidate)
+                  for held_id, candidate in self._held_refresh_rows(cid, missing, record_visits)}
+        loaded.update(candidates)
+        keys = set()
+        whole_log = False
+        for subject in visible:
+            view = loaded.get(subject.row_id)
+            if view is None:
+                continue
+            key, shows_log = view
+            if key is not None:
+                keys.add(key)
+            else:
+                whole_log |= shows_log
+        by_key, whole = _queued_retained_targets(self.conn, cid, self.logical_vault_id, keys, whole_log, record_visits)
+        whole_checked = False
+        for subject in visible:
+            view = loaded.get(subject.row_id, (None, False))
+            if view is None:
+                targets = None
+            else:
+                key, shows_log = view
+                targets = by_key.get(key, ()) if key is not None else (whole if shows_log else ())
+                if key is None and shows_log and whole:
+                    # Reusing the scan still visits every retained row for another hold's decision.
+                    if whole_checked:
+                        deadline.charge_record_visits(len(whole), limit)
+                    whole_checked = True
+            identity = subject.basis.identity
+            base, proved = decisions[identity]
+            before = self.undecided
+            decision = self._finish_held_decision(base, targets, session=session, check=request_budget.checkpoint)
+            decisions[identity] = decision, proved and before == self.undecided
+        return decisions
 
     def _subject_decision(self, subject: CanonicalSubject, *, session=True, mutation: bool | None = None) -> Decision:
         basis = subject.basis
@@ -1367,6 +1680,13 @@ class OperationAuthorization:
                 and not (self.mutation and self.access["readonly"])
                 and self.context is None and not self.failed)
 
+    def permits_records_snapshot(self) -> bool:
+        """Only an unrestricted owner can use this bounded uniform read."""
+        return (not self.access_blocked and self.uniform_release()
+                and (self.bounded_access
+                     or access.publication_policy_exclusions(self.root) == (self.access_fingerprint, False))
+                and egress.unrestricted_content_access(self.root, self.who))
+
     def summary_release(self, cid: str) -> SummaryRelease | None:
         """Decide a summary collection without a row-subject state; None for an items collection.
 
@@ -1392,11 +1712,75 @@ class OperationAuthorization:
         False for an items collection and wherever a policy can vary by row: the caller then decides
         each row it reads, which costs what it reads instead of the collection's row count.
         """
+        return self.uniform_summary_snapshot(cid) is not None
+
+    def uniform_summary_snapshot(self, cid: str) -> str | None:
+        """Return the complete summary's snapshot if its release needs no row census."""
         head = self.summary_manifest(cid)
-        if head is None:
+        if head is not None:
+            selection = self._summary_policy_release(cid, head)
+            if selection.uniform_rows_complete and all(decision.level >= 6 for _s, decision in selection.held):
+                return selection.container
+        return None
+
+    def _summary_held_subjects(self, cid, record_visits):
+        if record_visits is not None:
+            yield from _queued_held_subjects(self.conn, cid, self.logical_vault_id, record_visits)
+            return
+        for (held_id,) in self.conn.execute(
+                "SELECT held_id FROM held_candidates WHERE collection_id=? ORDER BY held_id", (cid,)).fetchall():
+            yield from subjects(self.conn, cid, self.logical_vault_id,
+                                identity=f"exomem://collection-held/{cid}/{held_id}")
+
+    def admits_all_native_summary_rows(self, manifest, contract, *, check, row_metadata: bool) -> bool:
+        """Prove a native summary's committed row admission without reading any of its rows or holds.
+
+        It runs the reporting proof (`_summary_row_variation`, `_every_placement_released`) on a
+        synthetic row in place of the first committed one, so an empty collection proves alike.
+        ``row_metadata`` is this collection's answer from `collections_declaring_row_metadata`.
+        """
+        if (manifest.view_mode != "summary" or manifest.derived or manifest.storage.strategy != collections.SQLITE_STORAGE
+                or self.context is not None or self.failed or self.policy.blocked or self.mutation):
+            return False  # A write reads its capture membership as a whole, so only a read is proved here.
+        path, _source, _layout, mode, metadata, declaration, make = contract[:7]
+        if mode != "summary" or path != manifest.path:
             return False
-        selection = self._summary_policy_release(cid, head)
-        return bool(selection.uniform_rows_complete) and all(decision.level >= 6 for _s, decision in selection.held)
+        cid = manifest.collection_id
+        prefix = f"exomem://{declaration.item_type}/{cid}/"
+        # Rows carry tags and classes only from declared fields; `_summary_row_variation` treats any
+        # such selector as varying when some manifest version declared one, so the sample omits them.
+        sample = make(prefix, 0, path, declaration.item_type,
+                      _json({"projects": metadata["projects"], "tags": [], "classes": []}), 1, "", "row")
+        if self.decision(sample, session=False, mutation=False).level < egress.LEVEL_FULL:
+            return False
+        check()
+        varying, named = self._summary_row_variation(cid, prefix, row_metadata=row_metadata)
+        return not named and (not varying or self._every_placement_released(sample, varying))
+
+    def collections_declaring_row_metadata(self, cids: Iterable[str]) -> frozenset[str]:
+        """Those of ``cids`` where some manifest version declared a ``tags`` or ``classes`` field.
+
+        Only such rows can carry tags or classes (``row_metadata``). One statement answers every
+        collection, and none runs while no scope selects by tag or class.
+        """
+        if not any(scope.tags or scope.classes or scope.exclude_tags or scope.exclude_classes
+                   for scope in self.policy.scopes.values()):
+            return frozenset()
+        return frozenset(cid for (cid,) in self.conn.execute(
+            "SELECT DISTINCT collection_id FROM collection_manifests WHERE collection_id IN "
+            "(SELECT value FROM json_each(?)) AND (json_type(schema_json,'$.fields.tags') IS NOT NULL "
+            "OR json_type(schema_json,'$.fields.classes') IS NOT NULL)", (_json(sorted(set(cids))),)))
+
+    def _summary_row_variation(self, cid: str, prefix: str, *, row_metadata: bool | None = None,
+                               ) -> tuple[tuple[str, ...], bool]:
+        """Every decision input that can tell one summary row from another.
+
+        The varying scopes, and whether a grant or tombstone names rows of this collection. Reporting
+        and title lookup both read row admission from this one list.
+        """
+        named = (any(identity.startswith(prefix) for identity in self.grants)
+                 or any(cid in tombstone.casefold() for tombstone in self.tombstones))
+        return self._summary_varying_scopes(cid, prefix, row_metadata=row_metadata), named
 
     def _summary_policy_release(self, cid, head):
         """Share row variation, held decisions and representative admission with reporting."""
@@ -1409,17 +1793,17 @@ class OperationAuthorization:
             "JOIN collection_types ct ON ct.name=c.type_name WHERE c.collection_id=?", (cid,),
         ).fetchone()
         item_type = types.parse_declaration(json.loads(declaration), builtin=bool(builtin)).item_type
-        held = []
-        for (held_id,) in self.conn.execute(
-                "SELECT held_id FROM held_candidates WHERE collection_id=? ORDER BY held_id", (cid,)).fetchall():
-            for subject in subjects(self.conn, cid, self.logical_vault_id,
-                                    identity=f"exomem://collection-held/{cid}/{held_id}"):
-                held.append((subject, self.decision(subject)))
+        record_visits = _queued_record_visits()
+        held_subjects = self._summary_held_subjects(cid, record_visits)
+        if record_visits is None:
+            held = tuple((subject, self.decision(subject)) for subject in held_subjects)
+        else:
+            held_subjects = tuple(held_subjects)
+            decisions = self._queued_held_decisions(cid, held_subjects, record_visits=record_visits)
+            held = tuple((subject, decisions[subject.basis.identity][0]) for subject in held_subjects)
         container = tokens.container_hash(cid, generation, audit_head)
         prefix = f"exomem://{item_type}/{cid}/"
-        varying = self._summary_varying_scopes(cid, prefix)
-        named = (any(identity.startswith(prefix) for identity in self.grants)
-                 or any(cid in tombstone.casefold() for tombstone in self.tombstones))
+        varying, named = self._summary_row_variation(cid, prefix)
         varies = bool(varying) or named
         derived = self.conn.execute("SELECT derived FROM collections WHERE collection_id=?", (cid,)).fetchone()[0]
         derived_rows = None
@@ -1448,16 +1832,29 @@ class OperationAuthorization:
                 uniform_rows_complete = self.decision(sample).level >= 6
         elif not named and self._released_in_any_scopes(cid, prefix, varying):
             uniform_rows_complete = True
-        return _SummaryPolicyRelease(manifest, decision, prefix, tuple(held), container,
+        return _SummaryPolicyRelease(manifest, decision, prefix, held, container,
                                      uniform_rows_complete, derived_rows)
 
     def _materialize_summary_release(self, cid, selection, memo):
-        rows = (selection.derived_rows if selection.derived_rows is not None else
-                self.conn.execute("SELECT COUNT(*) FROM items WHERE collection_id=?", (cid,)).fetchone()[0])
+        from ..query_engine import runtime
+
+        query = runtime.current_deadline() if runtime.current_queued_checkpoint() is not None else None
+        if selection.derived_rows is not None:
+            rows = selection.derived_rows
+        elif query is None:
+            rows = self.conn.execute("SELECT COUNT(*) FROM items WHERE collection_id=?", (cid,)).fetchone()[0]
+        else:
+            limit = runtime.PROFILES["records"]["max_row_visits"]
+            rows = self.conn.execute(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM items WHERE collection_id=? LIMIT ?)",
+                (cid, query.remaining_record_visits(limit) + 1),
+            ).fetchone()[0]
+            query.charge_record_visits(rows, limit)
         visible = hashlib.sha256(b"exomem.collection-summary-visible.v1\0" + selection.manifest.basis.fingerprint.encode())
         if selection.uniform_rows_complete is not None:
             released = rows if selection.uniform_rows_complete else 0
         else:
+            runtime.charge_queued_record_visits(rows)
             released = visited = 0
             with closing(iter_subjects(self.conn, cid, self.logical_vault_id, identity=None, view_path=None,
                                        include_held=False)) as stream:
@@ -1492,23 +1889,22 @@ class OperationAuthorization:
         return (selection.uniform_rows_complete
                 and all(decision.level >= 6 for _subject, decision in selection.held))
 
-    def _summary_varying_scopes(self, cid: str, prefix: str) -> tuple[str, ...]:
+    def _summary_varying_scopes(self, cid: str, prefix: str, *, row_metadata: bool | None = None) -> tuple[str, ...]:
         """The configured scopes that can select some summary rows and not others.
 
         Rows share the manifest's path, projects and type. They differ only by
         their own ref, and by tags or classes taken from a declared ``tags`` or
         ``classes`` field (``row_metadata``), so a tag or class selector varies
-        only where some manifest version of this collection declared one.
+        only where some manifest version of this collection declared one. A caller that read that
+        for many collections at once passes it as ``row_metadata``.
         """
         scopes = self.policy.scopes
         varying = {scope_id for scope_id, scope in scopes.items()
                    if any(ref.startswith(prefix) for ref in (*scope.refs, *scope.exclude_refs))}
         selecting = {scope_id for scope_id, scope in scopes.items()
                      if scope.tags or scope.classes or scope.exclude_tags or scope.exclude_classes}
-        if selecting - varying and self.conn.execute(
-                "SELECT 1 FROM collection_manifests WHERE collection_id=? AND (json_type(schema_json,'$.fields.tags') "
-                "IS NOT NULL OR json_type(schema_json,'$.fields.classes') IS NOT NULL) LIMIT 1", (cid,),
-        ).fetchone() is not None:
+        if selecting - varying and (cid in self.collections_declaring_row_metadata((cid,))
+                                    if row_metadata is None else row_metadata):
             varying |= selecting
         return tuple(sorted(varying))
 
@@ -1531,8 +1927,13 @@ class OperationAuthorization:
         if first is None:
             return True
         sample = next(iter(subjects(self.conn, cid, self.logical_vault_id, identity=prefix + first[0])))
-        if self.decision(sample).level < 6:
-            return False
+        return self.decision(sample).level >= 6 and self._every_placement_released(sample, varying)
+
+    def _every_placement_released(self, sample, varying: tuple[str, ...]) -> bool:
+        """Whether a row decided like ``sample`` is released in each scope placement that ``varying`` allows.
+
+        Callers decide only reads: a write reads its capture membership as a whole.
+        """
         residual = self.policy.residual_scope_id
         alone = sorted({*self.cache.scopes(sample, self.policy), *varying, *((residual,) if residual else ())})
         return all(self._scopes_released(sample.basis, scope_ids)
@@ -1691,13 +2092,35 @@ class OperationAuthorization:
         manifest = self.manifest_subject(cid)
         return manifest, self.decision(manifest)
 
-    def _release_selection(self, cid: str, *, full=False):
+    def _held_refresh_rows(self, cid, subjects, record_visits):
+        from .. import request_budget
+
+        if record_visits is None:
+            yield from self.conn.execute(
+                "SELECT held_id,candidate_json FROM held_candidates WHERE collection_id=?", (cid,),
+            )
+            return
+        deadline, limit = record_visits
+        ids = [subject.row_id for subject in subjects if isinstance(subject.row_id, str)]
+        deadline.charge_record_visits(len(ids), limit)
+        for offset in range(0, len(ids), 128):
+            request_budget.checkpoint()
+            batch = ids[offset:offset + 128]
+            placeholders = ",".join("?" for _ in batch)
+            yield from self.conn.execute(
+                f"SELECT held_id,candidate_json FROM held_candidates "  # noqa: S608 - bound keys and fixed schema
+                f"WHERE collection_id=? AND held_id IN ({placeholders})", (cid, *batch),
+            )
+
+    def _release_selection(self, cid: str, *, full=False, record_visits=None):
         """Reuse base policy work, then overlay this operation's fresh grants."""
-        state = self.cache.state(cid, full=full)
+        if record_visits is None:
+            record_visits = _queued_record_visits()
+        state = self.cache.state(cid, full=full, record_visits=record_visits)
         self._load_grants()
         dependency = self._release_dependency()
         if dependency not in state.summaries and not state.complete:
-            state = self.cache.state(cid, full=True)
+            state = self.cache.state(cid, full=True, record_visits=record_visits)
         manifest = _bound(state.subjects[state.epoch[0]], self.logical_vault_id)
         manifest_decision = self.decision(manifest)
         if manifest_decision.level < 6:
@@ -1705,32 +2128,49 @@ class OperationAuthorization:
         summary = state.summaries.get(dependency)
         if summary is None:
             undecided = self.undecided
-            summary = ({identity for identity, subject in state.subjects.items() if subject.row_id is not None
-                        and self.decision(subject, session=False).level < 6}, {})
+            held = (self._queued_held_decisions(
+                cid, (subject for subject in state.subjects.values() if subject.basis.domain == "held"),
+                session=False, record_visits=record_visits,
+            ) if record_visits is not None else {})
+            denied = {identity for identity, subject in state.subjects.items()
+                      if subject.row_id is not None and (held[identity][0] if identity in held
+                                                         else self.decision(subject, session=False)).level < 6}
+            summary = denied, {}
             # A denial that an unreadable connector input decided would outlive the input's repair.
             if self.undecided == undecided:
                 self.cache._remember(state.summaries, dependency, summary, 16)
         denied, dirty = summary
         changed = {identity.rsplit("/", 1)[-1] for identity, subject in dirty.items()
                    if subject is not None and isinstance(subject.row_id, int)}
+        candidates = {}
         if changed:
             # An item changes without its holds, whose decisions follow it, so they are decided again.
-            for held_id, candidate in self.conn.execute(
-                    "SELECT held_id,candidate_json FROM held_candidates WHERE collection_id=?", (cid,)):
-                identity = f"exomem://collection-held/{cid}/{held_id}"
-                try:
-                    follows = held_item_key(candidate) in changed or held_shows_every_row(candidate)
-                except ValueError:
+            for held_id, candidate in self._held_refresh_rows(cid, state.subjects.values(), record_visits):
+                target = _held_target_input(candidate)
+                if record_visits is not None:
+                    candidates[held_id] = target
+                if target is None:
                     continue  # An unreadable hold follows no item; its decision cannot change with one.
-                if follows and identity in state.subjects:
+                key, shows_log = target
+                identity = f"exomem://collection-held/{cid}/{held_id}"
+                if (key in changed or shows_log) and identity in state.subjects:
                     dirty.setdefault(identity, state.subjects[identity])
+        held = (self._queued_held_decisions(
+            cid, (subject for subject in dirty.values() if subject is not None and subject.basis.domain == "held"),
+            session=False, record_visits=record_visits, candidates=candidates,
+        ) if record_visits is not None else {})
         for identity, subject in list(dirty.items()):
             undecided = self.undecided
-            if subject is not None and self.decision(subject, session=False).level < 6:
+            if identity in held:
+                decision, proved = held[identity]
+            else:
+                decision = self.decision(subject, session=False) if subject is not None else None
+                proved = self.undecided == undecided
+            if decision is not None and decision.level < 6:
                 denied.add(identity)
             else:
                 denied.discard(identity)
-            if self.undecided == undecided:  # Else it stays dirty, so the next selection decides it again.
+            if proved:  # Else it stays dirty, so the next selection decides it again.
                 del dirty[identity]
         return state, denied, self.cache.overlay(cid), manifest, manifest_decision
 
@@ -1751,8 +2191,13 @@ class OperationAuthorization:
         A row's body, its history and its file view can carry what any field holds, so only such a
         reader gets them; a reader of some fields gets the query's released projection instead.
         """
-        return (subject is not None and self.decision(subject).level >= egress.LEVEL_FULL
-                and self.holds_every_field(self.field_manifest(cid)))
+        return subject is not None and subject.row_id in self.whole_rows(cid, (subject,))
+
+    def whole_rows(self, cid: str, subjects: Iterable[CanonicalSubject]) -> set[int | str | None]:
+        """The row ids among ``subjects`` that this caller reads whole (`reads_whole_row`), with the fields decided
+        once for all of them."""
+        full = {subject.row_id for subject in subjects if self.decision(subject).level >= egress.LEVEL_FULL}
+        return full if full and self.holds_every_field(self.field_manifest(cid)) else set()
 
     def require_complete_fields(self, cid: str) -> None:
         # Partial field readers cannot guard full-state writes; a false refusal costs them a retry by the owner.
@@ -1776,6 +2221,15 @@ class OperationAuthorization:
             self.refuse()
         if head is not None:  # Its manifest is withheld from this caller.
             self.refuse_manifest(head[0])
+        if not complete:
+            from ..query_engine.runtime import current_queued_checkpoint
+
+            if current_queued_checkpoint() is not None:
+                # Admit the manifest by point read. The adapter pays for the catalog when it reads rows.
+                manifest = self.manifest_subject(cid)
+                if self.decision(manifest).level < 6:
+                    self.refuse()
+                return (manifest,)
         if complete:
             try:
                 state, denied, overlay, _manifest, _decision = self._release_selection(cid)
@@ -1809,10 +2263,12 @@ class OperationAuthorization:
             self.refuse()
         return catalog
 
-    def released_subjects(self, cid: str) -> tuple[CanonicalSubject, ...]:
+    def released_subjects(self, cid: str, *, record_visits=None) -> tuple[CanonicalSubject, ...]:
         """Current released identities, without loading payloads or rebinding every row."""
         try:
-            state, denied, overlay, _manifest, _decision = self._release_selection(cid, full=True)
+            state, denied, overlay, _manifest, _decision = self._release_selection(
+                cid, full=True, record_visits=record_visits,
+            )
             return self._released_subjects(state, denied, overlay)[1]
         except (ValueError, TypeError, sqlite3.Error,
                 authorization_session_lifecycle.AuthorizationSessionUnavailable):
@@ -1956,7 +2412,14 @@ class OperationAuthorization:
         identity_field = profile_for(manifest.semantic_profile).item_id_property
         owners = {(row[identity_field], row["item_version"]) for row in result.rows}
         owners.update(contributors)
-        current_manifest, current = self._query_source_metadata(manifest, owners)
+        detached = getattr(writer.handle, "query_snapshot", None) is not None
+        summary_release_basis = None
+        if detached:
+            if self.uniform_summary_snapshot(manifest.collection_id) is None:
+                raise connection.RecordsSnapshotIneligible
+            # Preserve the release conditions of the pinned page. A concurrent append can leave them intact.
+            summary_release_basis = self._release_dependency()
+        current_manifest, current = self._query_source_metadata(manifest, owners, owner_only=detached)
         sources = tuple((entry["path"], entry["hash"]) for entry in payload["source_versions"])
         expected = {(manifest.path, manifest.manifest_version.hash)}
         if manifest.storage.strategy == "markdown-log":
@@ -1969,7 +2432,7 @@ class OperationAuthorization:
         paths = {path for path, _version in sources}
         state = _QuerySourceState(
             manifest.collection_id, manifest.path, manifest.semantic_profile, payload["snapshot"],
-            current_manifest, sources, tuple(owner for owner in current if owner[1] in paths),
+            current_manifest, sources, tuple(owner for owner in current if owner[1] in paths), summary_release_basis,
         )
         history = payload.get("agent_history")
         history_state = None if history is None else _QueryHistoryState(
@@ -1980,7 +2443,7 @@ class OperationAuthorization:
         evidence = self._inspection_proof(writer.handle, (), (), history=history_state, query_sources=state)
         return _seal_metadata_projection(payload, evidence)
 
-    def _query_source_metadata(self, manifest, owners):
+    def _query_source_metadata(self, manifest, owners, *, owner_only=False):
         from .reader import row_source
 
         self._load_grants()
@@ -1989,38 +2452,50 @@ class OperationAuthorization:
             identity=manifest.path, include_held=False), None)
         if current_manifest is None or self.decision(current_manifest).level < 6:
             self.refuse(_StaleQueryHistoryProjection)
-        plan = self.field_plan(manifest)
-        owners = sorted(owners)
-        rows = []
-        for key, _version in owners:
-            subject = next(iter_subjects(self.conn, manifest.collection_id, self.logical_vault_id,
-                                         row_key=key, include_held=False), None)
-            if subject is None or self.decision(subject).level < 6:
+        if owner_only:
+            owner = raw_protection.is_owner(self.who) and raw_protection.has_unrestricted_access(self.root, self.who)
+            if not owner:
                 self.refuse(_StaleQueryHistoryProjection)
-            fields = "row_id,collection_id,item_key,row_version,payload_hash,view_path"
-            if not plan.owner:
-                fields += ",values_json"
-            cursor = self.conn.execute(
-                f"SELECT {fields} FROM items WHERE collection_id=? AND item_key=?",
-                (manifest.collection_id, key))
-            rows.append(dict(zip((column[0] for column in cursor.description), cursor.fetchone(), strict=True)))
-        if not plan.owner:
+        else:
+            owner = self.field_plan(manifest).owner
+        owners = sorted(owners)
+        if not owners:
+            return current_manifest, ()
+        fields = "row_id,collection_id,item_key,row_version,payload_hash,view_path"
+        if not owner:
+            fields += ",values_json"
+        keys = {key for key, _version in owners}
+        with closing(self.conn.execute(
+            f"SELECT {fields} FROM items WHERE collection_id=? AND item_key IN (SELECT value FROM json_each(?))",
+            (manifest.collection_id, json.dumps(sorted(keys))),
+        )) as cursor:
+            names = tuple(column[0] for column in cursor.description)
+            by_key = {row[2]: dict(zip(names, row, strict=True)) for row in cursor}
+        if by_key.keys() != keys:
+            self.refuse(_StaleQueryHistoryProjection)
+        row_ids = {row["row_id"] for row in by_key.values()}
+        if self.released_rows(manifest.collection_id, row_ids) != row_ids:
+            self.refuse(_StaleQueryHistoryProjection)
+        rows = [by_key[key] for key, _version in owners]
+        if not owner:
             rows, _snapshot = self.field_rows(manifest.collection_id, rows, "")
         current = []
         for (key, version), row in zip(owners, rows, strict=True):
             public_version = (tokens.item_version(manifest.collection_id, key, row["row_version"], row["payload_hash"])
-                              if plan.owner else row["public_version"])
+                              if owner else row["public_version"])
             if public_version != version:
                 self.refuse(_StaleQueryHistoryProjection)
             current.append((key, row_source(manifest, row), public_version))
         return current_manifest, tuple(current)
 
-    def _inspection_proof(self, handle, selections, references, *, inventory=False, history=None, query_sources=None):
+    def _inspection_proof(self, handle, selections, references, *, inventory=False, history=None, query_sources=None,
+                          title_lookup=None):
         from . import views
 
         return _CanonicalInspectionEvidence(
             self.root.resolve(), handle._inspection_identity, tuple(sorted(views.store_identity(self.conn).items())),
             self.who, self.purpose, selections, references, "", _METADATA_SEAL, inventory, history, query_sources,
+            title_lookup,
         )
 
     def validate_inspection_projection(self, payload, handle, *, writer=None):
@@ -2035,22 +2510,15 @@ class OperationAuthorization:
                 if (payload.get("collection_id") != state.collection_id
                         or payload.get("snapshot") != state.snapshot):
                     self.refuse()
-                try:
-                    from .preview import selected_writer
+                from .preview import selected_writer
 
+                try:
                     admitted = selected_writer(self.root, state.collection_id)
-                    if admitted is None or admitted.handle._inspection_identity is not handle._inspection_identity:
-                        self.refuse(_StaleQueryHistoryProjection)
-                    # The manifest and selected row metadata suffice; a catalog would load unreturned owners.
-                    manifest = self.field_manifest(state.collection_id)
-                    current_manifest, contributors = self._query_source_metadata(
-                        manifest, ((key, version) for key, _path, version in state.contributors))
-                    if (manifest.path != state.manifest_path or manifest.semantic_profile != state.profile
-                            or current_manifest != state.manifest
-                            or contributors != state.contributors):
-                        self.refuse(_StaleQueryHistoryProjection)
                 except collections.CollectionError:
                     self.refuse(_StaleQueryHistoryProjection)
+                if admitted is None or admitted.handle._inspection_identity is not handle._inspection_identity:
+                    self.refuse(_StaleQueryHistoryProjection)
+                self._require_query_sources(state, owner_only=state.summary_release_basis is not None)
             if evidence.history is not None:
                 from .history import agent_history
 
@@ -2096,16 +2564,34 @@ class OperationAuthorization:
             return evidence
         except _StaleQueryHistoryProjection:
             raise
-        except (ValueError, TypeError, KeyError, sqlite3.Error):
+        except (ValueError, TypeError, KeyError, sqlite3.Error) as error:
+            if isinstance(handle, connection.SnapshotHandle) and handle.query_deadline is not None:
+                connection.refuse_locked_release(error)
             self.refuse()
 
+    def _require_query_sources(self, state: _QuerySourceState, *, owner_only: bool = False) -> None:
+        # The manifest and selected row metadata suffice; a catalogue would load unreturned owners.
+        try:
+            manifest = self.field_manifest(state.collection_id)
+            current_manifest, contributors = self._query_source_metadata(
+                manifest, ((key, version) for key, _path, version in state.contributors), owner_only=owner_only)
+            if (manifest.path != state.manifest_path or manifest.semantic_profile != state.profile
+                    or current_manifest != state.manifest or contributors != state.contributors):
+                self.refuse(_StaleQueryHistoryProjection)
+        except collections.CollectionError:
+            self.refuse(_StaleQueryHistoryProjection)
+
     def _validate_metadata_binding(self, payload, handle, evidence):
+        if evidence.payload_hash != hashlib.sha256(_json(payload).encode()).hexdigest():
+            self.refuse()
+        self._validate_evidence_binding(handle, evidence)
+
+    def _validate_evidence_binding(self, handle, evidence):
         from . import views
 
         if (evidence.root != self.root.resolve()
                 or evidence.principal != self.who or evidence.purpose != self.purpose
-                or evidence.store_identity != tuple(sorted(views.store_identity(self.conn).items()))
-                or evidence.payload_hash != hashlib.sha256(_json(payload).encode()).hexdigest()):
+                or evidence.store_identity != tuple(sorted(views.store_identity(self.conn).items()))):
             self.refuse()
         if evidence.handle is not handle._inspection_identity:
             # Only authentic query evidence may retry across a retired handle.
@@ -2475,6 +2961,82 @@ class OperationAuthorization:
             return projection.level >= 6
         return self._allows_path_metadata(path, content_sha256)
 
+    def allows_files(self, paths: Iterable[str]) -> dict[str, bool]:
+        """`allows_file` for each of `paths`, deciding together the simple pages that stored facts prove (store D13).
+
+        Such a page takes its scopes from one keyed read for every `KEYS_PER_QUERY` pages, and the policy decides each
+        scope set once. Every other path takes `allows_file`, and so does every path under an authorization session or
+        outside a store request. Each answer is the one `allows_file` gives in this operation.
+        """
+        from ..query_engine import runtime
+
+        wanted = list(dict.fromkeys(paths))
+        found = self._allows_simple_pages(wanted)
+        deadline = runtime.current_deadline()
+        answers: dict[str, bool] = {}
+        for path in wanted:
+            if path not in found:
+                # Each page decided alone spends the read's budget, as a batch of simple pages does.
+                if deadline is not None and (expired := deadline.expired()) is not None:
+                    raise runtime.records_refusal(expired, deadline)
+                found[path] = self.allows_file(path)
+            answers[path] = found[path]
+        return answers
+
+    def _allows_simple_pages(self, paths: list[str]) -> dict[str, bool]:
+        # Debt: `egress._stored_admission_many` batches the same facts without the access-exclusion floor or this
+        # operation's `file_decisions`; one decider should serve both (record-value-timeline D8).
+        """`allows_file`'s answer for each of `paths` that the request's stored facts prove a simple page."""
+        from ..cli_ops import OpError
+        from ..governance import page_admission
+        from ..query_engine import runtime
+        from ..vault_store import read as store_read
+        from . import ownership
+
+        # A session grant binds to each page's bytes, and the facts describe only a store request's pinned snapshot.
+        if self.authority is not None or store_read.request_memo(self.root) is None:
+            return {}
+        try:
+            # `allows_file` reads the ownership proof for every path, so its failure is every path's.
+            self.projection_ownership()
+        except (*_PROJECTION_RELEASE_ERRORS, OpError):
+            return {}
+        admit = connector_boundary.scopes_filter(self.root, self.who)
+        # A RAW marking or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
+        plain = [path for path in paths if not raw_protection.marked(path) and not ownership.relevant(path)]
+        deadline = runtime.current_deadline()
+        answers: dict[str, bool] = {}
+        for start in range(0, len(plain), store_read.KEYS_PER_QUERY):
+            if deadline is not None and (expired := deadline.expired()) is not None:
+                raise runtime.records_refusal(expired, deadline)
+            chunk = plain[start:start + store_read.KEYS_PER_QUERY]
+            for path, scopes in page_admission.scopes_many(self.root, chunk, self.policy).items():
+                if not admit(path, scopes):
+                    answers[path] = False
+                    continue
+                decision = self.file_decisions.get(path)
+                if decision is None:
+                    decision = self.file_decisions[path] = (
+                        self._scope_decision(scopes) if self._floors_admit(path) else Decision(0))
+                answers[path] = decision.level >= 6
+        return answers
+
+    def _floors_admit(self, path: str) -> bool:
+        """The read floors of a file that no collection places: a readable snapshot, policy, access file and caller,
+        and no access exclusion or tombstone over `path`."""
+        return not (self.failed or self.policy.blocked or self.access_blocked
+                    or (not self.who.resolved and not self.policy.empty)
+                    or not content_available(path, None, self.access, self.access_blocked, self.tombstones))
+
+    def _scope_decision(self, scopes: frozenset[str]) -> Decision:
+        """The lattice's answer for a file in `scopes` that no session grant names, decided once per scope set."""
+        decision = self.scope_decisions.get(scopes)
+        if decision is None:
+            decision = self.scope_decisions[scopes] = decide(
+                scopes, audience=self.who.audience_id, purpose=self.purpose, policy=self.policy,
+                active_grants=list(self.policy.grants))
+        return decision
+
     def allows_history_path(self, path: str) -> bool:
         """Gate audit topology, not file bytes, including deleted legacy paths."""
         from ..governance import raw_protection
@@ -2485,6 +3047,14 @@ class OperationAuthorization:
         if targets:
             return all(self.decision(subject).level >= 6 for subject in targets)
         return self._allows_path_metadata(path)
+
+    def _page_present(self, path: str) -> bool:
+        """Whether `path` names a page that exists; a path that cannot be checked counts as present, so its bytes decide."""
+        try:
+            vault.resolve_under_vault(self.root, path, must_exist=True, must_be_file=True)
+        except vault.VaultPathError as error:
+            return error.code != "NOT_FOUND"
+        return True
 
     def _allows_path_metadata(
         self, path: str, content_sha256: str | Callable[[], str] | None = None, *, metadata=None,
@@ -2503,20 +3073,23 @@ class OperationAuthorization:
             return self.file_decisions[key].level >= 6
         decision = Decision(0)
         try:
-            if (self.failed or self.policy.blocked or self.access_blocked
-                    or (not self.who.resolved and not self.policy.empty)
-                    or not content_available(path, None, self.access, self.access_blocked, self.tombstones)):
+            if not self._floors_admit(path):
                 return False
             # A renderer supplies canonical metadata; otherwise the path places the file when it can.
             if metadata is not None:
                 scope_ids = membership.evaluate_metadata(metadata, self.policy)
             else:
-                outcome = membership.evaluate_path_only(self.root, path, self.policy)
-                if outcome.state == "classified":
+                # A Markdown page's tags, type, identity and container claim are in its bytes, so under a policy
+                # with scopes its bytes decide below, exactly as a page read does. Other files, and a deleted
+                # page whose history only its path can place, keep the path placement.
+                markdown = (egress._is_markdown_path(path) and not self.policy.empty and bool(self.policy.scopes)
+                            and self._page_present(path))
+                outcome = None if markdown else membership.evaluate_path_only(self.root, path, self.policy)
+                if outcome is not None and outcome.state == "classified":
                     scope_ids = outcome.require_classified()
                 else:
-                    # A scope that selects by page metadata places a Markdown page as a read of it does,
-                    # from its own bytes; anything else it cannot place stays withheld. A caller's proof
+                    # A Markdown page is placed as a read of it places it, from its own bytes; anything else
+                    # that the path cannot place stays withheld. A caller's proof
                     # must name the bytes classified here, or the caller would use other bytes.
                     found = egress.page_scopes(self.root, path, self.policy)
                     if found is None:
@@ -2557,8 +3130,11 @@ class OperationAuthorization:
                 grants.extend(policy.StandingGrant(grant.grant_id, "authorization-session", grant.scope_ids,
                                                   grant.audience, grant.ceiling)
                               for identity, grant in matched if identity == path and current[0] in grant.membership)
-            decision = decide(scope_ids, audience=self.who.audience_id, purpose=self.purpose,
-                              policy=self.policy, active_grants=grants)
+            if len(grants) == len(self.policy.grants):
+                decision = self._scope_decision(frozenset(scope_ids))
+            else:
+                decision = decide(scope_ids, audience=self.who.audience_id, purpose=self.purpose,
+                                  policy=self.policy, active_grants=grants)
         except (membership.MembershipUnresolved, vault.VaultPathError, OSError, ValueError,
                 sqlite3.Error, authorization_session_lifecycle.AuthorizationSessionUnavailable):
             pass
@@ -2628,17 +3204,27 @@ class OperationAuthorization:
 
     def authorized_rows(self, cid: str) -> tuple[list[dict[str, Any]], str, set[str]]:
         """Decode only released rows; the manifest is an independent L6 gate."""
+        from ..query_engine import runtime
+
         release = self._release_or_refuse(cid)
         if release is not None:
             return self._summary_rows(cid, release)
-        allowed = self.released_subjects(cid)
+        record_visits = None
+        if runtime.current_queued_checkpoint() is not None and (deadline := runtime.current_deadline()) is not None:
+            record_visits = deadline, runtime.PROFILES["records"]["max_row_visits"]
+        allowed = self.released_subjects(cid, record_visits=record_visits)
         rows = []
         row_ids = [subject.row_id for subject in allowed if isinstance(subject.row_id, int)]
+        runtime.charge_queued_record_visits(len(row_ids))
         for offset in range(0, len(row_ids), 512):
             batch = row_ids[offset:offset + 512]
             cursor = self.conn.execute(f"SELECT * FROM items WHERE row_id IN ({','.join('?' for _ in batch)})", batch)
             names = [column[0] for column in cursor.description]
             rows.extend(dict(zip(names, row, strict=True)) for row in cursor)
+        if record_visits is not None:
+            from . import typed_storage
+
+            runtime.charge_queued_record_visits(sum(row["encoding"] != typed_storage.JSON_V1 for row in rows))
         rows, snapshot = self.field_rows(cid, rows, self.visible_snapshot(cid, allowed))
         rows.sort(key=_view_order)
         return rows, snapshot, {
@@ -2667,7 +3253,14 @@ class OperationAuthorization:
         Larger reads page through a collection query with its continuation;
         this never returns some of the rows as if they were all of them.
         """
-        from ..query_engine.runtime import Deadline, QueryLimits, current_deadline, records_refusal
+        from ..query_engine.runtime import (
+            Deadline,
+            QueryLimits,
+            charge_queued_record_visits,
+            current_deadline,
+            current_queued_checkpoint,
+            records_refusal,
+        )
         limits = QueryLimits()
         if release.released > limits.max_row_visits:
             raise collections.CollectionError(
@@ -2696,17 +3289,32 @@ class OperationAuthorization:
             raise refused("a whole-collection row read", repair="read its rows with a collection query: "
                           + capabilities.active_call_text("record_memory", {"action": "query", "query": {"version": 1}}))
         if release.released:
+            charge_queued_record_visits(release.rows)
             uniform = release.released == release.rows
+            batch_subjects = not uniform and query is not None and current_queued_checkpoint() is not None
+            if batch_subjects:
+                # The filtered payload pass revisits canonical policy metadata for each row.
+                charge_queued_record_visits(release.rows)
             with closing(self.conn.execute("SELECT * FROM items WHERE collection_id=? ORDER BY row_id", (cid,))) as cursor:
                 names = [column[0] for column in cursor.description]
                 while batch := cursor.fetchmany(512):
                     check()
                     batch = [dict(zip(names, row, strict=True)) for row in batch]
-                    if not uniform:
+                    if batch_subjects:
+                        with closing(iter_subjects(
+                            self.conn, cid, self.logical_vault_id, row_ids=[row["row_id"] for row in batch],
+                        )) as subjects:
+                            allowed = {subject.row_id for subject in subjects if self.decision(subject).level >= 6}
+                        batch = [row for row in batch if row["row_id"] in allowed]
+                    elif not uniform:
                         batch = [row for row in batch if self._summary_row_released(release, row)]
                     rows.extend(batch)
         rows.sort(key=_key_order)
         held = {subject.row_id for subject, decision in release.held if decision.level >= 6}
+        if current_queued_checkpoint() is not None:
+            from . import typed_storage
+
+            charge_queued_record_visits(sum(row["encoding"] != typed_storage.JSON_V1 for row in rows))
         rows, snapshot = self.field_rows(cid, rows, release.snapshot, check=check if query else lambda: None)
         return rows, snapshot, held
 

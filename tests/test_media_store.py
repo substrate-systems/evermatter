@@ -521,6 +521,55 @@ def test_a_write_takes_the_boundary_while_the_offload_scan_walks_the_vault(
     assert all(ledger.get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE) for path in paths)
 
 
+@pytest.mark.parametrize("complete", [True, False], ids=["known-allowance", "unreadable-note"])
+def test_an_existing_allowance_refusal_does_not_make_the_census_hold_up_a_write(
+    vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch, complete: bool,
+) -> None:
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from exomem import media_allowance, media_jobs, media_store, media_worker, writer_lease
+
+    path = _preserved(vault)
+    ledger = media_jobs.MediaJobStore(vault)
+    values, config = selected_store
+    config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": 0}}}))
+    assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+    refused = ledger.get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE)
+    assert media_allowance.MEDIA_ALLOWANCE_EXCEEDED in refused.last_error
+    config.write_text(json.dumps({"vaults": {str(vault): values}}))
+    if not complete:
+        _malformed_notes(vault, 1)
+
+    counting = Event()
+    resume = Event()
+    walk = media_allowance.bound_references
+
+    def paused_walk(*args, **kwargs):
+        counting.set()
+        assert resume.wait(10), "the foreground write did not finish"
+        yield from walk(*args, **kwargs)
+
+    def take_write_boundary() -> None:
+        with writer_lease.get_manager().consistency_guard(vault, operation="foreground_probe", holder_kind="foreground"):
+            pass
+
+    monkeypatch.setattr(media_allowance, "bound_references", paused_walk)
+    with ThreadPoolExecutor(2) as workers:
+        scan = workers.submit(media_store.enqueue_offloads, vault)
+        try:
+            assert counting.wait(5), "the scan did not reach the allowance census"
+            workers.submit(take_write_boundary).result(timeout=2)
+        finally:
+            resume.set()
+        assert scan.result(timeout=10) == int(complete)
+
+    retained = ledger.get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE)
+    assert retained.do_offload
+    assert retained.state == ("pending" if complete else "failed")
+
+
 def test_an_allowance_refusal_recorded_during_the_offload_scan_takes_no_census_under_its_hold(
     vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3769,6 +3818,31 @@ def test_a_batch_charges_each_version_it_publishes_to_its_census(vault: Path, se
     assert refused.value.code == "MEDIA_ALLOWANCE_EXCEEDED"
     assert originals.original_state(vault, third).reference is None
     assert len(reads) == 1
+
+
+def test_with_no_allowance_offload_reaches_its_unknown_refusal_without_a_census(
+        vault: Path, selected_store, monkeypatch):
+    """Catches an offload, a refusal status or an offload scan that walks every note to reach an unknown no census changes.
+
+    Each walk holds the mutation boundary for as long as the vault is large, and saves wait behind it.
+    """
+    from exomem import media_jobs, media_store
+
+    [path] = _filed(vault, 1)
+    values, config = selected_store
+    without_allowance = {key: value for key, value in values.items() if key != "allowance_bytes"}
+    config.write_text(json.dumps({"vaults": {str(vault): without_allowance}}))
+    reads = _count_censuses(monkeypatch)
+
+    with pytest.raises(media_store.MediaStoreError) as refused:
+        media_store.offload(vault, path, batch=media_store.OffloadBatch(vault))
+    [shown] = media_jobs.tool_status(vault)["offload_refusals"]
+    queued = media_store.enqueue_offloads(vault)
+
+    assert refused.value.code == shown["code"] == "MEDIA_ALLOWANCE_UNKNOWN"
+    assert queued == 0
+    assert originals.original_state(vault, path).reference is None
+    assert reads == []
 
 
 def test_a_batch_member_whose_reference_changed_before_publication_is_refused(vault: Path, selected_store, monkeypatch):

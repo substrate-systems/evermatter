@@ -67,6 +67,9 @@ from .log_events import log_event
 
 if TYPE_CHECKING:
     from .graph_sync import GraphSyncCheckpoint
+    from .vault_store.relationships import Change as RelationshipChange
+    from .vault_store.unit_anchors import AnchorLanding
+    from .vault_store.write import Expect as StoreExpectation
 
 if os.name == "nt":  # pragma: no cover - imported only on Windows
     import msvcrt
@@ -232,6 +235,11 @@ def excluded_frontmatter_reason(field: str) -> str | None:
     return f"`{field}` is a schema-excluded frontmatter field. {remedy} Omit this field."
 
 
+def canonical_outcome(value: str) -> str:
+    """The key that an accepted `outcome` spelling stores: trimmed and casefolded."""
+    return value.strip().casefold()
+
+
 def governed_frontmatter_reason(
     field: str,
     value: Any,
@@ -272,7 +280,7 @@ def governed_frontmatter_reason(
         else semantic_language_registry.core_registry()
     ).label_keys(semantic_labels.VERDICTS)
     # An outcome takes a key only; a unit verdict also takes a label.
-    if not isinstance(value, str) or value.strip().casefold() not in keys:
+    if not isinstance(value, str) or canonical_outcome(value) not in keys:
         return (
             f"`outcome:` must be exactly one of {', '.join(keys)}. "
             f"{semantic_units.NO_CONFIDENCE_RULE}"
@@ -483,7 +491,27 @@ _FM_OPEN = "(?:\ufeff)?---\\r?\\n"
 _FM_CLOSE = r"(?:\r?\n|(?<=\n))---(?:\r?\n|\Z)"
 _FM_PATTERN = re.compile(r"^" + _FM_OPEN + r"(.*?)" + _FM_CLOSE + r"(.*)", re.DOTALL)
 _FM_OPEN_BYTES = re.compile((r"^" + _FM_OPEN).encode("utf-8"))
+_BYTE_ORDER_MARK = b"\xef\xbb\xbf"
 _FM_CLOSE_BYTES = re.compile(_FM_CLOSE.encode("utf-8"))
+# The grammar above allows one byte-order mark, so a fence behind several never matches it.
+# Such a page opens a fence all the same: its metadata is ambiguous, never proof of none.
+_FM_FENCE_OPENING = re.compile(r"^\ufeff*---\r?\n")
+_FM_FENCE_OPENING_BYTES = re.compile(rb"^(?:\xef\xbb\xbf)*---\r?\n")
+_REPEATED_MARKS_MESSAGE = (
+    "frontmatter fence sits behind more than one byte-order mark: "
+    "remove the extra byte-order marks before the opening fence"
+)
+
+
+def opens_frontmatter_fence(data: str | bytes) -> bool:
+    """Whether a page opens a frontmatter fence behind any run of byte-order marks.
+
+    A caller asks it only after the grammar (`_FM_PATTERN`, `_FM_OPEN_BYTES`) refused the page: then a
+    fence that is still there means unreadable metadata (an unclosed block, or marks beyond the one
+    the grammar skips), which no caller may take as a page without metadata.
+    """
+    pattern = _FM_FENCE_OPENING_BYTES if isinstance(data, bytes) else _FM_FENCE_OPENING
+    return pattern.match(data) is not None
 _LOCK_NAMESPACES = frozenset(
     {"activation-manifest", "semantic-creation", "lexical-catalog-publication"}
 )
@@ -3495,6 +3523,7 @@ class _BatchWorkspace:
                                     device = os.fstat(parent.descriptor).st_dev
                                     chunks = copied.enter_context(contextlib.closing(media_capacity.metered_chunks(
                                         artifact.allocation_vault, device, chunks,
+                                        upload_size=os.fstat(artifact.descriptor).st_size,
                                     )))
                             published = held_fs.publish_bytes(
                                 filesystem,
@@ -4678,6 +4707,7 @@ def _bounded_directory_entries(
     include_internal_state: bool = False,
 ) -> tuple[PathIdentity, ...]:
     """Capture a bounded descriptor-relative directory census."""
+    request_budget.checkpoint()
     try:
         descriptor = _open_directory_path(path)
     except OSError as error:
@@ -4693,6 +4723,7 @@ def _bounded_directory_entries(
         residue_names: list[str] = []
         ordinary_names: list[str] = []
         for entry in iterator:
+            request_budget.checkpoint()
             name = entry.name
             entry_relative = f"{relative}/{name}" if relative else name
             if admission is not None and not admission(entry_relative):
@@ -4712,6 +4743,7 @@ def _bounded_directory_entries(
         iterator = None
 
         for name in sorted(residue_names):
+            request_budget.checkpoint()
             if admission is not None and not admission(f"{relative}/{name}"):
                 raise PathGuardError("PATH_GUARD_CHANGED", "guarded directory admission changed")
             _classify_batch_residue(path, descriptor, name)
@@ -4720,6 +4752,7 @@ def _bounded_directory_entries(
 
         entries: list[PathIdentity] = []
         for name in sorted(ordinary_names):
+            request_budget.checkpoint()
             if admission is not None and not admission(f"{relative}/{name}"):
                 raise PathGuardError("PATH_GUARD_CHANGED", "guarded directory admission changed")
             try:
@@ -4814,6 +4847,27 @@ class DirectoryCensusGuard:
     admission: Callable[[str], bool] | None = None
     # Destructive undo must bind retained internal history; ordinary scans still omit it.
     include_internal_state: bool = False
+    # None for a census of the disk. A folder that the store owns has no disk census: this says
+    # whether the store held a page below it when it was read, and the guard binds nothing on disk.
+    stored_held: bool | None = None
+
+    @classmethod
+    def of_stored(cls, target: str, *, held: bool, max_entries: int) -> DirectoryCensusGuard:
+        """The census of a folder that the store owns, read in the caller's own store snapshot.
+
+        The store thread serializes writers and the commit binds each exact page that the caller
+        names, so the guard rechecks nothing on disk, where the projection trails the store.
+        """
+        return cls(
+            "/".join(_safe_guard_target(target)), (), (), None, (), max_entries, stored_held=held
+        )
+
+    @property
+    def exists(self) -> bool:
+        """Whether the folder exists: on disk, or below a stored page."""
+        if self.stored_held is not None:
+            return self.stored_held
+        return self.directory_identity is not None
 
     @classmethod
     def capture(
@@ -4887,6 +4941,8 @@ class DirectoryCensusGuard:
 
     def recheck_identity(self, vault_root: Path) -> None:
         """Re-prove retained directories without admission or child enumeration."""
+        if self.stored_held is not None:
+            return
         root = Path(vault_root)
         for expected in self.ancestors:
             path = root if expected.relative_path == "." else root / expected.relative_path
@@ -4921,6 +4977,8 @@ class DirectoryCensusGuard:
         *,
         allowed_changes: Iterable[Path] = (),
     ) -> None:
+        if self.stored_held is not None:
+            return
         root = Path(vault_root)
         self.recheck_identity(root)
         if self.directory_identity is None:
@@ -6067,6 +6125,8 @@ def sibling_name_variants(parent: Path, name: str) -> list[str]:
 def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
     """One warning per folder on the way to `directory` that already has a variant sibling.
 
+    A variant shares the folder's `vault_name_key`, or is a folder that shares its `folder_lookalike_key`.
+
     An old split never blocks a write; it is named so the owner can merge it.
     """
     try:
@@ -6077,9 +6137,19 @@ def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
 
     warnings: list[str] = []
     current = Path(vault_root)
-    for part in relative.parts:
-        variants = sibling_name_variants(current, part)
-        if variants and (current / part).is_dir():
+    for index, part in enumerate(relative.parts):
+        try:
+            with os.scandir(current) as entries:
+                listed = {entry.name: entry.is_dir() for entry in entries}
+        except OSError:
+            listed = {}
+        separated = separator_rule_applies("/".join(relative.parts[:index]))
+        variants = sorted(
+            set(held_fs.name_variants(listed, part))
+            | {name for name in folder_variants(listed, part) if separated and listed[name]}
+        )
+        # A folding volume may answer for a spelling it does not list.
+        if variants and (listed[part] if part in listed else (current / part).is_dir()):
             preview_call = active_call_text("maintain_memory", {"mode": "path-variants"})
             warnings.append(
                 f"folder '{part}' also exists as {', '.join(repr(v) for v in variants)}; "
@@ -6366,6 +6436,9 @@ def batch_atomic_write(
     _retained_original: PathGuard | None = None,
     _payload_custody: _BatchPayloadCustody | None = None,
     _file_commit_witness: _BatchFileWitness | None = None,
+    _relationship_change: RelationshipChange | None = None,
+    _store_expectations: Mapping[str, StoreExpectation] | None = None,
+    _anchor_landings: tuple[AnchorLanding, ...] = (),
 ) -> list[Path] | DeferredGraphCompletion:
     """Commit one batch while serializing all in-process vault writers.
 
@@ -6405,12 +6478,19 @@ def batch_atomic_write(
                     validate_prepared_bindings=_validate_prepared_bindings, prepare=_prepare,
                     publish_originals=_publish_originals, retained_original=_retained_original,
                     file_commit_witness=_file_commit_witness,
+                    relationship_change=_relationship_change,
+                    lifecycle=store_batch.Lifecycle(expect=_store_expectations) if _store_expectations else None,
+                    anchor_landings=_anchor_landings,
                 )
             except store_batch.NoStoreChange:
                 # Only files that the store does not hold (a curation run's JSON): file-mode's.
                 pass
     if _retained_original is not None:
         raise ValueError("retained import original requires its canonical store writer")
+    if _relationship_change is not None:
+        raise ValueError("stored relationships require the canonical store writer")
+    if _store_expectations or _anchor_landings:
+        raise ValueError("unit identity changes require the canonical store writer")
     with _BATCH_COMMIT_LOCK, ExitStack() as custody_stack:
         if defer_graph_completion and (post_commit_fanout or vault_root is None):
             raise ValueError(
@@ -7717,7 +7797,7 @@ def _respelled_against_disk(root: Path, relative: str) -> str | None:
     return "/".join(spelled)
 
 
-def canonical_vault_rel(vault_root: Path, rel: str) -> str:
+def canonical_vault_rel(vault_root: Path, rel: str, *, resolved_root: Path | None = None) -> str:
     """Return `rel` re-spelled with the real on-disk casing under `vault_root`.
 
     On a case-insensitive filesystem (Windows NTFS, macOS APFS by default) a
@@ -7743,6 +7823,9 @@ def canonical_vault_rel(vault_root: Path, rel: str) -> str:
     path that escapes the root) returns `rel` unchanged — exactly today's
     behavior. On a case-sensitive filesystem this is an identity transform for
     existing paths.
+
+    A batch caller may supply the resolved form of this same root. Each
+    candidate still goes through the same path and casing checks.
     """
     try:
         root = Path(vault_root)
@@ -7750,7 +7833,9 @@ def canonical_vault_rel(vault_root: Path, rel: str) -> str:
 
         if read.serves(root, rel):
             return resolve_under_vault(root, rel)[1]
-        canonical = (root / rel).resolve().relative_to(root.resolve()).as_posix()
+        candidate = (root / rel).resolve()
+        base = root.resolve() if resolved_root is None else resolved_root
+        canonical = candidate.relative_to(base).as_posix()
     except (OSError, ValueError, VaultPathError):
         return rel
     if not canonical or canonical == ".":
@@ -7773,7 +7858,61 @@ def canonical_vault_rel(vault_root: Path, rel: str) -> str:
     return canonical
 
 
-def respell_new_path(vault_root: Path, rel: str, *, replacing: str | None = None) -> str:
+def folder_lookalike_key(name: str) -> str:
+    """The identity key of a folder name for writes and merges: `vault_name_key` without its separators.
+
+    The key drops every Unicode space separator, dash and connector (such as `_`), so `Garden Tools`,
+    `garden-tools` and `garden_tools` share it. A leading run of connectors stays, because a leading
+    underscore marks a system folder (`_Schema`) and `Schema` is another name. Letters, digits and
+    every other character stay, so `C++` and `C` differ. A separator between two digits stays as one
+    `-`, so `Week 1-2` and `Week 12` differ. Keys apply to folders: a file name keeps
+    `vault_name_key`, because `a-b.md` and `ab.md` can be different pages.
+    """
+    key = vault_name_key(name)
+    leading = next((i for i, char in enumerate(key) if unicodedata.category(char) != "Pc"), len(key))
+    kept = list(key[:leading])
+    separated = False
+    for char in key[leading:]:
+        # The categories are fixed by the Unicode standard (Zs spaces, Pd dashes, Pc connectors), not a word list of ours.
+        if not char.isalnum() and unicodedata.category(char) in ("Zs", "Pd", "Pc"):
+            separated = True
+            continue
+        if separated and kept and kept[-1].isdigit() and char.isdigit():
+            # A separator between two digits divides two numbers: `Week 1-2` is not `Week 12`.
+            kept.append("-")
+        separated = False
+        kept.append(char)
+    return "".join(kept)
+
+
+def separator_rule_applies(parent: str) -> bool:
+    """Whether sibling folders under the vault-relative folder `parent` join by `folder_lookalike_key`.
+
+    Not at the vault top or the managed root, where code reads folders by exact spelling, and not in
+    the Sources tree, whose kind and domain folders the source taxonomy names and a Source commits
+    to by their exact label.
+    """
+    from .source_taxonomy import SOURCES_ROOT
+
+    root = managed_root_rel()
+    sources = f"{root}/{SOURCES_ROOT}"
+    return parent not in {"", root} and parent != sources and not parent.startswith(f"{sources}/")
+
+
+def folder_variants(names: Iterable[str], name: str) -> list[str]:
+    """The names in `names` other than `name` that share its `folder_lookalike_key`, sorted.
+
+    A name whose key is empty (one made only of separators) has no look-alike.
+    """
+    key = folder_lookalike_key(name)
+    if not key:
+        return []
+    return sorted(other for other in names if other != name and folder_lookalike_key(other) == key)
+
+
+def respell_new_path(
+    vault_root: Path, rel: str, *, replacing: str | None = None, leaf_is_folder: bool = False
+) -> str:
     """The spelling under which a path that a writer is about to create joins the vault.
 
     A component that does not exist as spelled, but matches an existing sibling
@@ -7787,6 +7926,10 @@ def respell_new_path(vault_root: Path, rel: str, *, replacing: str | None = None
     key) keeps the host's spelling, so a split that already exists on a
     case-sensitive volume keeps two identities.
 
+    A folder that the walk would create, because more path follows it or the caller says the leaf
+    is a folder (`leaf_is_folder`), takes the spelling of an existing sibling folder with the same
+    `folder_lookalike_key` (`_steered_folder`). A file leaf keeps its spelling.
+
     `replacing` is the path that a move vacates. It is not a sibling to land
     on, so a move that changes only the case or Unicode form of a name still
     renames it. Each component costs one `lstat`, and each folder on the way
@@ -7794,7 +7937,7 @@ def respell_new_path(vault_root: Path, rel: str, *, replacing: str | None = None
     existing file. Fails open to `rel` when a component cannot be read.
     """
     parts = [part for part in str(rel).replace("\\", "/").split("/") if part]
-    stored = _respell_in_store(Path(vault_root), parts, replacing)
+    stored = _respell_in_store(Path(vault_root), parts, replacing, leaf_is_folder)
     if stored is not None:
         return stored
     root = Path(vault_root)
@@ -7819,7 +7962,13 @@ def respell_new_path(vault_root: Path, rel: str, *, replacing: str | None = None
             spelled.append(part)
             current = current / part
             continue
-        variant = _sibling_spelling(_listed(current), part, "/".join(spelled), replacing)
+        names = _listed(current)
+        prefix = "/".join(spelled)
+        variant = _sibling_spelling(names, part, prefix, replacing)
+        if variant is None and (index + 1 < len(parts) or leaf_is_folder):
+            variant = _steered_folder(
+                root, names, part, prefix, replacing, lambda name, base=current: _disk_entries(base / name)
+            )
         if variant is None:
             spelled.extend(parts[index:])
             break
@@ -7867,10 +8016,7 @@ def canonical_variant(
     counts = {name: len(found) for name in spellings if (found := entries(name)) is not None}
     if not counts:
         return None
-    from . import layout, project_keys
-
-    declared = layout.declared_folders(vault_root)
-    registered = set(project_keys.load_project_registry(vault_root).project_to_folder.values())
+    declared, registered = _exact_spellings(vault_root)
     if parent in {"", managed_root_rel()} and not any(
         (f"{parent}/{name}" if parent else name) in declared for name in counts
     ):
@@ -7900,7 +8046,8 @@ def _split_spelling(
 ) -> str:
     """The spelling an existing folder `part` on a destination's way takes.
 
-    Without a listed variant sibling it is `part`. With one it is the split's canonical spelling,
+    Without a listed variant sibling (one with the same `vault_name_key` or `folder_lookalike_key`)
+    it is `part`. With one it is the split's canonical spelling,
     unless the destination is a file that already exists under `part` (`exists`): a write to it
     must not fork it into the other spelling. A destination folder that exists is steered, so a
     caller that respells only a folder lands in the canonical one.
@@ -7909,9 +8056,10 @@ def _split_spelling(
     if part not in listed:
         # A folding volume answered for a spelling it does not list: no split here.
         return part
+    lookalikes = set(folder_variants(listed, part)) if separator_rule_applies(prefix) else set()
     variants = [
         name
-        for name in held_fs.name_variants(listed, part)
+        for name in sorted(set(held_fs.name_variants(listed, part)) | lookalikes)
         if (f"{prefix}/{name}" if prefix else name) != replacing
     ]
     if not variants or exists(part):
@@ -7934,16 +8082,70 @@ def _sibling_spelling(
     return variants[0] if variants else None
 
 
-def _respell_in_store(vault_root: Path, parts: list[str], replacing: str | None) -> str | None:
+def _exact_spellings(vault_root: Path) -> tuple[frozenset[str], frozenset[str]]:
+    """The vault-relative folders the layout declares, and the folder names the project registry names.
+
+    Code reads these folders by their exact spelling, so a write keeps it and a split converges on it.
+    """
+    from . import layout, project_keys
+
+    registered = frozenset(project_keys.load_project_registry(vault_root).project_to_folder.values())
+    return layout.declared_folders(vault_root), registered
+
+
+def _steered_folder(
+    vault_root: Path,
+    names: Iterable[str],
+    part: str,
+    prefix: str,
+    replacing: str | None,
+    entries: Callable[[str], set[str] | None],
+) -> str | None:
+    """The spelling of the sibling folder that a folder `part`, which the walk would create, lands in.
+
+    The siblings are `names` under `prefix`. A target is an existing folder (`entries` is not None)
+    with the same `folder_lookalike_key`; the path that a move vacates is no target. One target gives
+    its spelling. Several give their canonical spelling (`canonical_variant`), so the write adds no
+    third spelling. None keeps the caller's spelling: no target, a parent where the rule does not apply
+    (`separator_rule_applies`), a folder the layout declares, or a project
+    folder the registry names in the research folder, the one place code reads it by exact spelling.
+    """
+    if not separator_rule_applies(prefix):
+        return None
+    targets = [
+        name
+        for name in folder_variants(names, part)
+        if (f"{prefix}/{name}") != replacing and entries(name) is not None
+    ]
+    if not targets:
+        return None
+    from . import project_keys
+
+    declared, registered = _exact_spellings(vault_root)
+    if f"{prefix}/{part}" in declared or (part in registered and prefix == project_keys.research_parent_rel()):
+        return None
+    return targets[0] if len(targets) == 1 else canonical_variant(vault_root, prefix, targets, entries)
+
+
+def _respell_in_store(
+    vault_root: Path, parts: list[str], replacing: str | None, leaf_is_folder: bool
+) -> str | None:
     """``respell_new_path`` for a stored page, reading folders from the store and the disk.
 
-    It returns None for a path that the store does not serve. A stored page may have no file yet,
+    It returns None for a path that the store does not serve: a page that it owns, or with
+    `leaf_is_folder` a folder whose pages it owns. A stored page may have no file yet,
     so a folder that only the store knows would read as new. A folder that holds no page (one with
     only binaries) is not in the store, so the disk adds its names.
     """
-    from .vault_store import read
+    from .vault_store import mode, ownership, read
 
-    if not read.serves(vault_root, "/".join(parts)):
+    rel = "/".join(parts)
+    served = (
+        ownership.owns_folder(rel) and mode.store_mode_for_reads(vault_root)
+        if leaf_is_folder and parts
+        else read.serves(vault_root, rel)
+    )
+    if not served:
         return None
     spelled: list[str] = []
     with read.snapshot(vault_root) as view:
@@ -7970,6 +8172,13 @@ def _respell_in_store(vault_root: Path, parts: list[str], replacing: str | None)
                 spelled.append(part)
                 continue
             variant = _sibling_spelling(names, part, prefix, replacing)
+            if variant is None and (index + 1 < len(parts) or leaf_is_folder):
+                variant = _steered_folder(
+                    vault_root, names, part, prefix, replacing,
+                    lambda name, prefix=prefix: folder_entries(
+                        vault_root, view, f"{prefix}/{name}" if prefix else name
+                    ),
+                )
             if variant is None:
                 spelled.extend(parts[index:])
                 break
@@ -8145,6 +8354,16 @@ def admit_write_target(vault_root: Path, lexical: str, resolved: Path | None = N
         raise VaultPathError(code="WRITE_REFUSED", reason="target is unavailable") from None
 
 
+def _path_exists(path: Path) -> bool:
+    """Whether ``path`` exists; a name too long for the filesystem names nothing, as Python 3.14 and later answer."""
+    try:
+        return path.exists()
+    except OSError as error:
+        if error.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+
+
 def resolve_under_vault(
     vault_root: Path,
     path: str,
@@ -8249,7 +8468,7 @@ def resolve_under_vault(
             raise VaultPathError(
                 code="INVALID_PATH",
                 reason=(
-                    f"path is outside Knowledge Base/: {raw!r} — exomem only "
+                    f"path is outside Knowledge Base/: {raw!r} — Evermatter only "
                     "writes governed content under Knowledge Base/"
                 ),
             ) from None
@@ -8264,18 +8483,18 @@ def resolve_under_vault(
             is_dir = not is_file and view.holds_below(key)
         exists = is_file or is_dir
     if must_exist and (
-        not (exists if stored else candidate.exists())
+        not (exists if stored else _path_exists(candidate))
         or (refuse_withheld and _write_target_withheld(vault_root, resolved, vault_resolved))
     ):
         raise VaultPathError(code="NOT_FOUND", reason=missing_path_reason(rel))
-    if must_be_file and (exists if stored else candidate.exists()) and not (
+    if must_be_file and (exists if stored else _path_exists(candidate)) and not (
         is_file if stored else candidate.is_file()
     ):
         raise VaultPathError(
             code="NOT_A_FILE",
             reason=f"path is not a regular file: {rel}",
         )
-    if must_be_dir and (exists if stored else candidate.exists()) and not (
+    if must_be_dir and (exists if stored else _path_exists(candidate)) and not (
         is_dir if stored else candidate.is_dir()
     ):
         raise VaultPathError(
@@ -8468,8 +8687,13 @@ def read_frontmatter_header(
     # A failed opener is ordinary prose, including an arbitrarily long first line.
     header = bytearray()
     header.extend(read(3))
-    if header == b"\xef\xbb\xbf":
-        header.extend(read(3))
+    while header and len(header) % 3 == 0 and header == _BYTE_ORDER_MARK * (len(header) // 3):
+        if len(header) >= max_bytes:
+            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter exceeds its byte budget")
+        more = read(3)
+        if not more:
+            return b""  # a file of byte-order marks alone is an empty note
+        header.extend(more)
     if not header.endswith(b"---"):
         return b""
     header.extend(read(1))
@@ -8477,6 +8701,8 @@ def read_frontmatter_header(
         header.extend(read(1))
     opening = _FM_OPEN_BYTES.fullmatch(header)
     if opening is None:
+        if opens_frontmatter_fence(bytes(header)):
+            raise FrontmatterError("INVALID_FRONTMATTER", _REPEATED_MARKS_MESSAGE)
         return b""
     start = len(header)
     while True:
@@ -8520,8 +8746,12 @@ def parse_frontmatter(
     m = _FM_PATTERN.match(text)
     if not m:
         # These delimiters are the fixed frontmatter format, not a rule about prose meaning.
-        if custody and text.removeprefix("\ufeff").startswith(("---\n", "---\r\n")):
-            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter block is not terminated")
+        if custody and opens_frontmatter_fence(text):
+            repeated = text.startswith("\ufeff\ufeff")
+            raise FrontmatterError(
+                "INVALID_FRONTMATTER",
+                _REPEATED_MARKS_MESSAGE if repeated else "frontmatter block is not terminated",
+            )
         return {}, text, None
     fm_text = m.group(1)
     body = m.group(2)

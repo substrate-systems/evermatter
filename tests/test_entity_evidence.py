@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from exomem import (
+    access,
     audit,
     call_spans,
     entity_evidence,
@@ -389,18 +390,33 @@ def test_a_sweep_its_deadline_stops_keeps_the_pages_it_extracted(
 
     After a release reset the store, each review request re-read the whole vault and lost it all.
     """
-    vault = _build(tmp_path)
+    # Each read can be cached, regardless of the order the filesystem returns the pages.
+    vault = tmp_path / "vault"
+    bodies = (
+        "Cobalt Works is an organization.",
+        "organization: Cobalt Works.",
+        "Membership: Cobalt Works.",
+    )
+    for index, body in enumerate(bodies):
+        _write(
+            vault,
+            f"{NOTES}/note-{index}.md",
+            _page(f"Note {index}", body, sources=(f"Source {index}",)),
+        )
     _, cold = _stored_sweep(vault, None)
     entity_evidence.reset(vault)
     budget = request_budget.RequestBudget(seconds=50)
-    extracted: list[object] = []
+    cached_paths: list[str] = []
     page_evidence = entity_recurrence.page_evidence
 
     def stop_after_two(page, **kwargs):
-        extracted.append(page)
-        if len(extracted) == 2:
-            request_budget.current().deadline = 0.0
-        return page_evidence(page, **kwargs)
+        evidence = page_evidence(page, **kwargs)
+        # An excluded or raw-protected page is read live and cannot be reused by the next sweep.
+        if access.is_indexable(vault, page.rel_path) and not raw_protection.marked(page.rel_path):
+            cached_paths.append(page.rel_path)
+            if len(cached_paths) == 2:
+                request_budget.current().deadline = 0.0
+        return evidence
 
     monkeypatch.setattr(entity_recurrence, "page_evidence", stop_after_two)
     _reset_caches()
@@ -411,7 +427,9 @@ def test_a_sweep_its_deadline_stops_keeps_the_pages_it_extracted(
     assert stopped.findings == []
     findings, warm = _stored_sweep(vault, None)
     assert warm["pages_reextracted"] == cold["pages_reextracted"] - 2
-    assert findings == _full_sweep(vault, None)
+    expected = _full_sweep(vault, None)
+    assert json.loads(expected)
+    assert findings == expected
 
 
 def test_a_stored_row_that_does_not_decode_never_changes_an_answer(tmp_path: Path) -> None:

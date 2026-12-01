@@ -17,7 +17,7 @@ import re
 import threading
 import time
 import unicodedata
-from collections import ChainMap
+from collections import ChainMap, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -30,7 +30,7 @@ from typing import IO, TYPE_CHECKING
 
 from rpds import HashTrieMap, HashTrieSet
 
-from . import call_spans, foreground_priority, held_fs, request_budget
+from . import build_record, call_spans, foreground_priority, held_fs, request_budget
 from .cli_ops import OpError
 from .kbdir import managed_join, managed_root_rel, managed_split_parts
 
@@ -47,10 +47,14 @@ ORIGINAL_POOL_OWNER = "original_pool"
 # An upload's bytes wait here, on the vault's own filesystem, between their one copy and the commit that renames them in.
 UPLOAD_STAGE_DIRNAME = "_UploadStage"
 UPLOAD_STAGE_DESCRIPTOR_ID = "upload-stage"
+WRITE_INTAKE_INPUTS_DIRNAME = ".write-intake-inputs"
 MEDIA_PREVIEWS_DIRNAME = ".media-previews"
 # Closed portable security artifact; its contents carry no connector authority.
 CONNECTOR_BOUNDARY_DESCRIPTOR_ID = "connector-boundary"
 CONNECTOR_BOUNDARY_REQUIREMENT_NAME = ".connector-boundary.json"
+# Fixed suffix for the owner's portable relationship files.
+RELATIONS_FILE_DESCRIPTOR_ID = "store-relationships"
+RELATIONS_FILE_SUFFIX = ".evermatter-relations.jsonl"
 # Face search keeps two databases in one owner-only store: the index is rebuilt by a re-scan, the people store
 # holds the owner's names and corrections, which nothing else records.
 FACES_DIRNAME = "faces"
@@ -547,6 +551,10 @@ _REGISTRY = (
         trees=("_compiled",),
     ),
     InternalStateDescriptor(
+        RELATIONS_FILE_DESCRIPTOR_ID, "vault_store.relationships", StatePlacement.VAULT_CANONICAL,
+        leaf_patterns=(re.compile(r".+\.md" + re.escape(RELATIONS_FILE_SUFFIX)),),
+    ),
+    InternalStateDescriptor(
         CONNECTOR_BOUNDARY_DESCRIPTOR_ID,
         "governance.connector_boundary",
         StatePlacement.VAULT_CANONICAL,
@@ -690,6 +698,7 @@ _REGISTRY = (
         # Queued saves are not derived: losing the store loses saves the caller was told are held.
         rebuildable=False,
         exact=_sqlite_family(".write-intake.sqlite"),
+        trees=(WRITE_INTAKE_INPUTS_DIRNAME,),
     ),
     InternalStateDescriptor(
         "idempotency-store",
@@ -1530,6 +1539,100 @@ def _require_literal_source_entries(
                 raise ReservedPathLeafError("IDENTITY_CHANGED")
 
 
+#: Keep the two 10,000-page fixture folders with room for ancestors. Count empty listings
+#: and oversized-folder markers as one name so they also have a bound.
+_FOLDER_NAME_LIMIT = 32_768
+
+
+@dataclass(slots=True)
+class _FolderListing:
+    version: held_fs.FileVersion
+    by_leaf: dict[str, tuple[str, ...]] | None
+    cost: int
+
+
+@dataclass(slots=True)
+class _FolderListingCache:
+    entries: OrderedDict[held_fs.StableIdentity, _FolderListing] = field(default_factory=OrderedDict)
+    cost: int = 0
+
+    def lookup(self, version: held_fs.FileVersion) -> _FolderListing | None:
+        listing = self.entries.pop(version.identity, None)
+        if listing is None:
+            return None
+        if listing.version != version:
+            self.cost -= listing.cost
+            return None
+        self.entries[version.identity] = listing
+        return listing
+
+    def add(self, listing: _FolderListing) -> None:
+        while self.cost + listing.cost > _FOLDER_NAME_LIMIT:
+            _, oldest = self.entries.popitem(last=False)
+            self.cost -= oldest.cost
+        self.entries[listing.version.identity] = listing
+        self.cost += listing.cost
+
+
+_FOLDER_LISTINGS: ContextVar[_FolderListingCache | None] = ContextVar(
+    "reserved_paths_folder_listings", default=None,
+)
+#: A folder changed this recently can change again within one timestamp tick, so its version cannot
+#: prove a listing current. Two seconds covers the coarsest change-time granularity a vault may sit on.
+_SETTLED_FOLDER_NS = 2_000_000_000
+
+
+@contextmanager
+def folder_listing_scope() -> Iterator[None]:
+    """Reuse one listing of each unchanged folder to resolve physical names within this scope.
+
+    A build that resolves thousands of pages in one flat folder would otherwise list the folder once
+    per page. A listing is reused only while the folder keeps the same held identity and change times,
+    and never outside the scope that made it.
+    """
+    token = _FOLDER_LISTINGS.set(_FolderListingCache())
+    try:
+        yield
+    finally:
+        _FOLDER_LISTINGS.reset(token)
+
+
+def _scoped_leaf_names(
+    filesystem: held_fs.HeldFilesystem, parent: held_fs.HeldDirectory, leaf: str,
+) -> tuple[tuple[str, ...], held_fs.FileVersion] | None:
+    """The matching physical names and the version of their scoped listing."""
+    listings = _FOLDER_LISTINGS.get()
+    if listings is None:
+        return None
+    before = filesystem.directory_version(parent)
+    if not before.ok:
+        return None
+    version = before.require()
+    kept = listings.lookup(version)
+    if kept is not None:
+        return None if kept.by_leaf is None else (kept.by_leaf.get(leaf, ()), version)
+    if time.time_ns() - max(version.mtime_ns, version.change_time_ns) < _SETTLED_FOLDER_NS:
+        return None
+    grouped: dict[str, list[str]] = {}
+    count = 0
+    try:
+        for count, name in enumerate(filesystem.iter_names(parent), 1):
+            if count > _FOLDER_NAME_LIMIT:
+                # Never use a partial listing. The marker avoids another cache
+                # fill attempt while calls use the full path at this version.
+                listings.add(_FolderListing(version, None, 1))
+                return None
+            grouped.setdefault(unicodedata.normalize("NFKC", name), []).append(name)
+    except held_fs.HeldFsError:
+        return None
+    after = filesystem.directory_version(parent)
+    if not after.ok or after.require() != version:
+        return None
+    by_leaf = {key: tuple(names) for key, names in grouped.items()}
+    listings.add(_FolderListing(version, by_leaf, max(1, count)))
+    return by_leaf.get(leaf, ()), version
+
+
 def _physical_leaf_candidates(
     filesystem: held_fs.HeldFilesystem,
     parent: held_fs.HeldDirectory,
@@ -1546,10 +1649,18 @@ def _physical_leaf_candidates(
     so a caller can require exactly one before trusting it.
     """
 
-    children = filesystem.children(
-        parent,
-        name_filter=lambda name: unicodedata.normalize("NFKC", name) == leaf,
-    )
+    scoped = _scoped_leaf_names(filesystem, parent, leaf)
+    children = None
+    if scoped is not None:
+        names, version = scoped
+        selected = filesystem.children(parent, names=names)
+        after = filesystem.directory_version(parent)
+        if after.ok and after.require() == version:
+            children = selected
+    if children is None:
+        children = filesystem.children(
+            parent, name_filter=lambda name: unicodedata.normalize("NFKC", name) == leaf,
+        )
     if not children.ok:
         code = children.error.code if children.error is not None else "IO_REFUSED"
         raise ReservedPathLeafError(code)
@@ -2743,6 +2854,7 @@ def _list_candidate_records(
             checkpoint()
         _require_current_generic_directory(filesystem, directory)
         def admit_name(name: str) -> bool:
+            foreground_priority.yield_in_bulk()
             if checkpoint is not None:
                 checkpoint()
             relative = f"{prefix}/{name}" if prefix else name
@@ -2781,7 +2893,7 @@ def _list_candidate_records(
             if any(name in missing and name not in opened for name in filesystem.iter_names(directory)):
                 raise ReservedPathLeafError("UNSAFE_PATH")
             observed = sorted((*observed, *found), key=lambda record: record.relative_path)
-        for record in observed:
+        for record in foreground_priority.yielding_in_bulk(observed):
             if checkpoint is not None:
                 checkpoint()
             relative = (
@@ -3144,7 +3256,7 @@ def _iter_generic_tree_held(
                     raise ReservedPathLeafError(code)
                 records = enumerated.require()
             candidates: list[tuple[held_fs.SagaRecord, str]] = []
-            for record in records:
+            for record in foreground_priority.yielding_in_bulk(records):
                 if checkpoint is not None:
                     checkpoint()
                 if any(
@@ -3171,7 +3283,8 @@ def _iter_generic_tree_held(
                 select([(record.relative_path, record.identity.kind) for record, _ in candidates])
             )
             selected_versions: dict[str, held_fs.FileVersion] = {}
-            for record, child in candidates:
+            # Bulk readers yield before taking a file handle and parser reservation.
+            for record, child in foreground_priority.yielding_in_bulk(candidates):
                 if checkpoint is not None:
                     checkpoint()
                 if chosen is not None and record.relative_path not in chosen:
@@ -3325,7 +3438,7 @@ def _iter_generic_tree_held(
                 )
                 if current_records != records:
                     raise ReservedPathLeafError("IDENTITY_CHANGED")
-                for child, version in selected_versions.items():
+                for child, version in foreground_priority.yielding_in_bulk(selected_versions.items()):
                     if checkpoint is not None:
                         checkpoint()
                     parent_path, leaf = _leaf_spelling(child)
@@ -3678,6 +3791,8 @@ class _BaselineFlight:
 
 
 _BASELINE_IDENTITY_FLIGHTS: dict[str, _BaselineFlight] = {}
+#: When the running build started and how the last ones failed, for a warming diagnostic.
+_IDENTITY_BUILDS = build_record.BuildRecord()
 
 #: How long a follower may wait on the one build already running.  Deliberately
 #: NOT the mutation-gate budget: a follower waits on an in-process Event, which
@@ -3762,6 +3877,53 @@ def identity_catalogue_ready(vault_root: Path) -> bool:
     """Whether a private-identity inventory is available without building one."""
 
     return _warm_baseline_identity_catalogue(vault_root) is not None
+
+
+def identity_catalogue_warm_state(vault_root: Path) -> dict[str, object]:
+    """The inventory build's state for a warming diagnostic (`build_record.BuildRecord.state`)."""
+
+    return _IDENTITY_BUILDS.state(_vault_identity_key(vault_root), ready=identity_catalogue_ready(vault_root))
+
+
+#: How often a reader looks for the background build before that build has registered its flight.
+_WARM_FLIGHT_POLL_SECONDS = 0.05
+
+
+@call_spans.timed("reserved.identity.warm_wait")
+def await_identity_catalogue_warm(vault_root: Path, timeout: float) -> bool:
+    """Wait at most ``timeout`` seconds for the background inventory build; True once one is ready.
+
+    A fresh process has no inventory until its first warm finishes, which takes seconds on a small
+    vault. Waiting that long lets the first turn get its context instead of a warming outcome. The
+    reader only waits on the build already scheduled: it never starts or leads one. For a reader that
+    holds no boundary.
+    """
+
+    if _identity_coordination_active(vault_root):
+        # The build needs the identity coordination this caller holds: waiting would only run out the clock.
+        return identity_catalogue_ready(vault_root)
+    vault_key = _vault_identity_key(vault_root)
+    deadline = time.monotonic() + max(0.0, timeout)
+    # The build registers its flight on its own thread, so it can be absent for a moment after scheduling.
+    followed = False
+    # The caller is a read holding no boundary, so it leaves the in-flight count rather than releasing
+    # every bulk pass: other requests keep their priority while it waits.
+    with foreground_priority.outside_foreground():
+        while not identity_catalogue_ready(vault_root):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            with _PUBLISHED_IDENTITY_LOCK:
+                flight = _BASELINE_IDENTITY_FLIGHTS.get(vault_key)
+            if flight is not None:
+                followed = True
+                flight.done.wait(left)
+            elif followed:
+                # The build ended without an inventory (it failed or was stopped): nothing more is coming.
+                return False
+            else:
+                time.sleep(min(_WARM_FLIGHT_POLL_SECONDS, left))
+    return True
 
 
 def revalidate_identity_catalogue_generation(vault_root: Path) -> bool:
@@ -3970,9 +4132,14 @@ def _baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
         # This task already holds identity coordination, so it cannot wait on
         # another task's build: the leader needs the same boundary to prove its
         # snapshot.  Build inline under the boundary already held instead.
-        return _install_baseline_identity_catalogue(
-            vault_key, _build_baseline_identity_catalogue(vault_root)
-        )
+        try:
+            built = _build_baseline_identity_catalogue(vault_root)
+        except BaseException as error:
+            if not isinstance(error, foreground_priority.BulkCancelled):
+                _IDENTITY_BUILDS.failed(vault_key, error)
+            raise
+        _IDENTITY_BUILDS.succeeded(vault_key)
+        return _install_baseline_identity_catalogue(vault_key, built)
 
     # A follower's budget is one deadline across its waits, set when it first follows. When the leader's
     # own stop ended the build, a follower with no request budget (a background caller) claims the
@@ -3998,6 +4165,7 @@ def _baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
                         raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE")
                     leading = True
                     _BASELINE_IDENTITY_FLIGHTS[vault_key] = flight
+                    _IDENTITY_BUILDS.started(vault_key)
                 else:
                     flight = running
 
@@ -4013,14 +4181,17 @@ def _baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
             flight.catalogue = _install_baseline_identity_catalogue(
                 vault_key, _build_baseline_identity_catalogue(vault_root)
             )
+            _IDENTITY_BUILDS.succeeded(vault_key)
         except BaseException as error:
             # A leader's stop is its own: it is a BaseException that a follower's caller may not
             # handle, and it says nothing about the inventory. Followers build it themselves.
             if leading:
                 if isinstance(error, foreground_priority.BulkCancelled):
                     flight.cancelled = True
+                    _IDENTITY_BUILDS.ended(vault_key)
                 else:
                     flight.error = error
+                    _IDENTITY_BUILDS.failed(vault_key, error)
             raise
         finally:
             if leading:

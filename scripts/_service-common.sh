@@ -45,7 +45,7 @@ exomem_resolve_setting() {
             # The closed set of settings that choose where data lives, defined by the package itself.
             case "$suffix" in
                 VAULT_PATH|STATE_ROOT|HOSTED_STATE_ROOT)
-                    echo "EVERMATTER_$suffix and EXOMEM_$suffix are set to different values in $source, so it is unclear which to use. Delete one name of each pair, then run it again." >&2
+                    echo "EVERMATTER_$suffix and EXOMEM_$suffix are set to different values in $source, so it is unclear which to use. Set each value once, under its EVERMATTER_ name, and remove or unset the other name, then run it again." >&2
                     return 2
                     ;;
             esac
@@ -553,8 +553,9 @@ def atomic_write(path: Path, data: bytes) -> None:
 # The binding may be named under any of the state root's names. The rule is
 # exomem_resolve_setting's (read EXOMEM_, else EVERMATTER_, else KB_MCP_; refuse
 # EXOMEM_ against EVERMATTER_ with different values), kept in step by
-# tests/test_setting_names_in_step.py. The writer below adds EXOMEM_STATE_ROOT only when none is set.
+# tests/test_setting_names_in_step.py. The writer below persists the binding as EVERMATTER_STATE_ROOT.
 NAMES = ("EXOMEM_STATE_ROOT", "EVERMATTER_STATE_ROOT", "KB_MCP_STATE_ROOT")
+EMITTED = NAMES[1]
 
 def resolve_existing(found: dict[str, str], source: str) -> str:
     found = {name: value.strip() for name, value in found.items()}
@@ -562,7 +563,8 @@ def resolve_existing(found: dict[str, str], source: str) -> str:
     if explicit is not None and NAMES[1] in found and found[NAMES[1]] != explicit:
         raise SystemExit(
             f"{NAMES[1]} and {NAMES[0]} are set to different values in {source}, "
-            "so it is unclear which to use. Delete one name of each pair, then run it again."
+            "so it is unclear which to use. Set each value once, under its EVERMATTER_ name, "
+            "and remove or unset the other name, then run it again."
         )
     return next((found[name] for name in NAMES if name in found), "")
 
@@ -611,24 +613,31 @@ if mode == "select":
 if mode != "bind":
     raise SystemExit("invalid state-root binding mode")
 
-# An empty binding is filled under the name the file already uses; EXOMEM_STATE_ROOT is
-# appended only when the file names the state root under no name, never beside an
-# EVERMATTER_ line that would then differ from it.
+# A binding that this writes is persisted as EVERMATTER_STATE_ROOT. An empty binding under
+# any name is filled in that name's place and the file's other names for it are removed, so
+# the file never holds two names for the state root. A binding that is already set is left
+# as the file wrote it.
 if platform == "Darwin":
     if not existing:
-        for name in [n for n in NAMES if n in environment] or [NAMES[0]]:
-            environment[name] = selected
+        for name in NAMES:
+            environment.pop(name, None)
+        environment[EMITTED] = selected
         atomic_write(unit, plistlib.dumps(payload, sort_keys=False))
 else:
     if not existing:
         rendered = selected.replace("\\", "\\\\").replace('"', r'\"')
-        named = [i for i, line in enumerate(lines) if line.partition("=")[0] in NAMES]
-        for i in named:
-            lines[i] = f'{lines[i].partition("=")[0]}="{rendered}"'
-        if not named:
-            lines.append(f'EXOMEM_STATE_ROOT="{rendered}"')
+        written = False
+        kept = []
+        for line in lines:
+            if line.partition("=")[0] not in NAMES:
+                kept.append(line)
+            elif not written:
+                kept.append(f'{EMITTED}="{rendered}"')
+                written = True
+        if not written:
+            kept.append(f'{EMITTED}="{rendered}"')
         env_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(env_path, ("\n".join(lines) + "\n").encode())
+        atomic_write(env_path, ("\n".join(kept) + "\n").encode())
 print(selected)
 PY
 }
@@ -723,14 +732,28 @@ exomem_dotenv_file_lookup() {
     local name="$1" env_file="$2"
     [[ -f "$env_file" ]] || return 1
     grep -Eq "^[[:space:]]*${name}[[:space:]]*=" "$env_file" || return 1
+    # A name set twice takes its last value, as python-dotenv (the service's own reader) does.
     sed -n "s|^[[:space:]]*${name}[[:space:]]*=[[:space:]]*||p" "$env_file" \
-        | head -n1 | sed 's|^"\(.*\)"$|\1|; s|^'"'"'\(.*\)'"'"'$|\1|'
+        | tail -n1 | sed 's|^"\(.*\)"$|\1|; s|^'"'"'\(.*\)'"'"'$|\1|'
 }
 
 # Read one setting out of an exact dotenv file under any of its names, or nothing.
 exomem_dotenv_file_value() {
     local env_file="$1" name="$2"
     exomem_resolve_setting exomem_dotenv_file_lookup "$env_file" "$name" "$env_file"
+}
+
+# Refuse an EXOMEM_/EVERMATTER_ conflict on the hosted state root in the process environment
+# or in any dotenv file named here. Call it with the vault and state-root reads, before the
+# service stops or anything is published: the first process that reads the hosted state root
+# refuses a conflict, and by then the service is down. Prints the resolver's message (both
+# variables, no value) and returns its status.
+exomem_refuse_hosted_state_root_conflicts() {
+    local dotenv_file
+    for dotenv_file in "$@"; do
+        exomem_dotenv_file_value "$dotenv_file" EXOMEM_HOSTED_STATE_ROOT > /dev/null || return $?
+    done
+    exomem_process_setting EXOMEM_HOSTED_STATE_ROOT > /dev/null
 }
 
 # Read one setting out of <repo>/.env, or nothing.
@@ -855,27 +878,53 @@ exomem_sync_uv_cli() {
     local tool
     tool="$(exomem_uv_tool_name || echo evermatter)"
     echo "Aligning lean uv-tool CLI to $tool==$service_version..."
-    # `--force` also replaces an operator-owned launcher (a regular file, where
-    # uv would put a symlink) in uv's bin directory. Keep those and put them back.
-    local bin_dir saved name
+    # uv installs the entry points into a private directory, and this links them into uv's public bin
+    # directory. An entry point uv wrote into the public directory would replace a launcher the operator
+    # keeps there, and every later reinstall or uninstall deletes each path uv's receipt names.
+    local bin_dir private_dir saved name entry status=0
     bin_dir="$(uv tool dir --bin 2>/dev/null || true)"
+    private_dir="$(exomem_uv_cli_bin_dir)"
+    mkdir -p "$private_dir"
+    # The first install into the private directory deletes the entry points that the old receipt names
+    # in the public one, an operator launcher among them. Keep those and put them back.
     saved="$(mktemp -d)"
     for name in evermatter exomem kb; do
         if [[ -n "$bin_dir" && -f "$bin_dir/$name" && ! -L "$bin_dir/$name" ]]; then
             cp -p "$bin_dir/$name" "$saved/$name"
         fi
     done
-    local status=0
-    uv tool install --force "$tool==$service_version" --compile-bytecode || status=$?
+    UV_TOOL_BIN_DIR="$private_dir" uv tool install --force "$tool==$service_version" --compile-bytecode || status=$?
     for name in evermatter exomem kb; do
         if [[ -f "$saved/$name" ]]; then
             rm -f "$bin_dir/$name"
             mv "$saved/$name" "$bin_dir/$name"
-            echo "Kept the operator launcher $bin_dir/$name"
         fi
     done
     rmdir "$saved" 2>/dev/null || true
+    # Link through the private entry, so a later reinstall into the private directory needs no relink.
+    if [[ -n "$bin_dir" ]]; then
+        mkdir -p "$bin_dir"
+        for entry in "$private_dir"/*; do
+            [[ -e "$entry" ]] || continue
+            name="${entry##*/}"
+            if [[ -e "$bin_dir/$name" && ! -L "$bin_dir/$name" ]]; then
+                echo "Kept the operator launcher $bin_dir/$name"
+                continue
+            fi
+            ln -sfn "$entry" "$bin_dir/$name"
+        done
+    fi
     return "$status"
+}
+
+# The private directory that the managed CLI sync gives uv for the CLI's entry points.
+exomem_uv_cli_bin_dir() {
+    printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/evermatter/cli-bin"
+}
+
+# The repair command that a CLI verification failure names: the same install the sync runs.
+exomem_uv_cli_repair_command() {
+    printf "UV_TOOL_BIN_DIR='%s' uv tool install --force %s==%s" "$(exomem_uv_cli_bin_dir)" "$1" "$2"
 }
 
 exomem_managed_manifest_path() {
@@ -945,15 +994,15 @@ exomem_verify_visible_clis() {
             [[ -n "$executable" ]] || continue
             found=1
             if ! output="$("$executable" --version --json 2>&1)"; then
-                echo "CLI verification failed: $executable does not support --version --json. Repair with: uv tool install --force $tool==$expected" >&2
+                echo "CLI verification failed: $executable does not support --version --json. Repair with: $(exomem_uv_cli_repair_command "$tool" "$expected")" >&2
                 return 1
             fi
             if ! actual="$(printf '%s' "$output" | "$python" -c 'import json,sys; print(json.load(sys.stdin).get("version", ""))')"; then
-                echo "CLI verification failed: $executable returned invalid version JSON. Repair with: uv tool install --force $tool==$expected" >&2
+                echo "CLI verification failed: $executable returned invalid version JSON. Repair with: $(exomem_uv_cli_repair_command "$tool" "$expected")" >&2
                 return 1
             fi
             if [[ "$actual" != "$expected" ]]; then
-                echo "CLI/service split: $executable reports '$actual' while the live service reports '$expected'. Repair with: uv tool install --force $tool==$expected" >&2
+                echo "CLI/service split: $executable reports '$actual' while the live service reports '$expected'. Repair with: $(exomem_uv_cli_repair_command "$tool" "$expected")" >&2
                 return 1
             fi
             echo "Verified $executable -> exomem $actual"
@@ -963,4 +1012,146 @@ exomem_verify_visible_clis() {
         echo "CLI sync completed but none of evermatter, exomem or kb is visible on PATH. Run 'uv tool update-shell', open a new shell, and retry." >&2
         return 1
     fi
+}
+
+# --- Unattended launcher refresh (upgrade.sh --unattended / --refresh-launcher) ----------------
+
+# The supervisor revision of the venv that interpreter $1 runs: a digest of its installed supervisor
+# and operator modules, read as files and never imported. Fails when the venv cannot be read.
+exomem_supervisor_revision() {
+    "$1" "$EXOMEM_SERVICE_COMMON_DIR/supervisor-revision.py" digest 2>/dev/null
+}
+
+# Whether release $2 is newer than release $3, read by interpreter $1: 0 when it is, 1 when it is not,
+# 2 when either version cannot be read. Never a version comparison by `sort -V`: a pre-release sorts wrong.
+exomem_release_is_newer() {
+    local status=0
+    "$1" "$EXOMEM_SERVICE_COMMON_DIR/supervisor-revision.py" newer "$2" "$3" 2>/dev/null || status=$?
+    return "$status"
+}
+
+# The extras of an install profile, from the one table the managed operator stages releases by. Printed
+# without brackets; empty for `lean`. Fails for a profile that table does not define.
+exomem_profile_extras() {
+    local python="$1" profile="$2"
+    "$python" -c 'import sys; from exomem.service_upgrade import PROFILES; print(PROFILES[sys.argv[1]])' "$profile" 2>/dev/null
+}
+
+# Stop a managed unit that has `Restart=always`, so that no automatic restart begins. `systemctl stop`
+# alone signals the supervisor and its worker at once, and the worker has seconds to answer what the
+# supervisor still forwards. So signal the main process alone, wait for it to exit, then stop the unit at
+# once, inside the unit's RestartSec. Args: service id, the captured main pid, seconds to wait for the pid.
+# A main process that outlives the wait is stopped by the unit's own stop.
+# Returns 2 when no signal reached the main process: then nothing was stopped, and the unit still serves.
+# Returns 1 when the unit's stop failed after the signal.
+exomem_stop_managed_unit() {
+    local service_id="$1" main_pid="$2" wait_seconds="$3" polls
+    polls=$(( wait_seconds * 5 ))
+    if ! systemctl --user kill --kill-whom=main --signal=SIGTERM "$service_id"; then
+        echo "systemctl could not signal the main process of $service_id; signalling pid $main_pid directly." >&2
+        # Only a process id: `kill` reads 0 and negative numbers as process groups.
+        [[ "$main_pid" =~ ^[1-9][0-9]*$ ]] || return 2
+        kill -TERM "$main_pid" || return 2
+    fi
+    while (( polls > 0 )) && exomem_pid_alive "$main_pid"; do
+        sleep 0.2
+        polls=$(( polls - 1 ))
+    done
+    exomem_stop_service "$service_id" || return 1
+}
+
+# Whether $1 names one unit's cgroup: an absolute path below the root, with no parent step. A caller
+# checks this before a stop, because an empty or malformed value cannot prove anything after it.
+exomem_cgroup_is_usable() {
+    [[ "$1" == /* && "$1" != "/" && "$1" != *..* ]]
+}
+
+# Prove that no process remains in the stopped unit's cgroup. The service id's ControlGroup is read
+# before the stop, as it is gone after. An absent cgroup directory is a proof of its own.
+exomem_assert_cgroup_empty() {
+    local group="$1" root procs
+    if ! exomem_cgroup_is_usable "$group"; then
+        echo "invalid service cgroup '$group'; maintenance refused." >&2
+        return 1
+    fi
+    root="/sys/fs/cgroup$group"
+    [[ -d "$root" ]] || return 0
+    while IFS= read -r procs; do
+        if grep -q . "$procs" 2>/dev/null; then
+            echo "service cgroup $group still has processes; maintenance refused." >&2
+            return 1
+        fi
+    done < <(find "$root" -name cgroup.procs 2>/dev/null)
+}
+
+# The report of the latest unattended install, in the managed runtime directory. `exomem doctor`
+# reads it as `upgrade.unattended`. The name is managed_runtime.UNATTENDED_REPORT, which the shell cannot
+# import; tests/test_unattended_install.py fails when the two differ.
+EXOMEM_UNATTENDED_REPORT_NAME="unattended-install.json"
+
+# Write the report: owner-only (0600) in the owner-only runtime directory, replaced atomically.
+# Args: interpreter, runtime directory, then key=value pairs. `refreshed` is a boolean and `triggers`
+# a comma-separated list; every other value is text. An empty value is left out.
+exomem_write_unattended_report() {
+    local python="$1" runtime="$2"
+    shift 2
+    "$python" - "$runtime" "$EXOMEM_UNATTENDED_REPORT_NAME" "$@" <<'PY'
+import json
+import os
+import sys
+import tempfile
+
+runtime, name, *pairs = sys.argv[1:]
+info = os.lstat(runtime)
+if info.st_uid != os.getuid() or info.st_mode & 0o077:
+    raise SystemExit("the runtime directory is not owner-only; the report was not written")
+report = {"schema": 1}
+for pair in pairs:
+    key, _, value = pair.partition("=")
+    if not value:
+        continue
+    if key == "refreshed":
+        report[key] = value == "true"
+    elif key == "triggers":
+        report[key] = value.split(",")
+    else:
+        report[key] = value
+descriptor, temporary = tempfile.mkstemp(prefix=".unattended-", dir=runtime)
+try:
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(report, handle, sort_keys=True, indent=2)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, os.path.join(runtime, name))
+except BaseException:
+    try:
+        os.unlink(temporary)
+    except FileNotFoundError:
+        pass
+    raise
+PY
+}
+
+# Print the report's outcome, failed step and next step, or nothing when there is no report.
+exomem_print_unattended_report() {
+    local python="$1" runtime="$2"
+    "$python" - "$runtime/$EXOMEM_UNATTENDED_REPORT_NAME" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        report = json.load(handle)
+except (OSError, ValueError):
+    raise SystemExit(0)
+line = "Unattended install: " + str(report.get("outcome", "unknown"))
+if report.get("step"):
+    line += " at " + str(report["step"])
+print(line)
+for key, label in (("detail", "Detail"), ("restored_version", "Launcher restored to"), ("warm_state", "Matrix warm"), ("next_step", "Next step")):
+    if report.get(key):
+        print(f"  {label}: {report[key]}")
+PY
 }

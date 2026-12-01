@@ -25,7 +25,12 @@
 - [x] 4.2 Give the caption model the decoded image instead of the path
 - [x] 4.3 Add a synthetic portrait DNG to the media samples and the Cloud image gate
 
-## 5. Acceptance
+## 5. Finding the view from search
 
-- [ ] 5.1 After release, show two stored photos through `read_media` in Claude and confirm the model describes them
-- [ ] 5.2 After the ChatGPT connector refresh, show the same two photos in ChatGPT
+- [x] 5.1 Give a search result with a picture or video hit the next action with state `media_view`: the complete call that shows the first hit, and the download call in its text
+- [x] 5.2 Offer no such move on a surface that withholds the hit's kind, and test that an agent who follows the move as written sees the picture
+
+## 6. Acceptance
+
+- [ ] 6.1 After release, show two stored photos through `read_media` in Claude and confirm the model describes them
+- [ ] 6.2 After the ChatGPT connector refresh, show the same two photos in ChatGPT

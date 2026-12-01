@@ -50,6 +50,7 @@ from . import (
     semantic_units,
     source_custody,
     structured_filters,
+    unit_rows,
     view_lag,
 )
 from . import ranking_config as _ranking_config
@@ -5287,7 +5288,7 @@ def _resolve_relation_filter(
     snapshot: FreshnessSnapshot,
     keep: Callable[[str], bool] | None = None,
     anchor_visible: Callable[[str], bool] | None = None,
-) -> tuple[frozenset[str] | None, dict[str, Any], tuple[dict[str, str], ...]]:
+) -> tuple[frozenset[str] | None, Mapping[str, Any], tuple[dict[str, str], ...]]:
     """Resolve the relation filter to a participant path set (None when inactive),
     plus per-path provenance and advisory findings. `keep` is the request's content
     admission (`None` for the owner); the edges resolve in the view that adds the
@@ -5348,7 +5349,7 @@ def _resolve_relation_filter(
         # Debt (make-epistemic-language-dynamic design): the outcome advises a retry, though after a
         # direct file edit only a reconcile ends this state.
         raise RetrievalIndexWarming(site="relation_graph_rebuilding", status="warming")
-    return result.paths, dict(result.provenance), plan.findings
+    return result.paths, result.provenance, plan.findings
 
 
 def _request_resolver(
@@ -5975,6 +5976,7 @@ def _managed_page_metadata(
     include_ranking: bool = False,
     include_occurrences: bool = False,
     include_structure: bool = False,
+    ordering_only: bool = False,
     recall_checkpoint: Any | None = None,
 ) -> dict[str, Any]:
     """Resolve current page metadata without opening canonical page files.
@@ -6005,6 +6007,7 @@ def _managed_page_metadata(
             include_ranking=include_ranking,
             include_occurrences=include_occurrences,
             include_structure=include_structure,
+            ordering_only=ordering_only,
             recall_checkpoint=recall_checkpoint,
         )
         if not result.readiness.complete:
@@ -6063,16 +6066,17 @@ def _managed_page_metadata(
                         if include_occurrences:
                             selected_by_key = {unit.occurrence_key: unit for unit in parent.structure.units}
                             values = []
-                            for order, raw in enumerate(semantic_units.candidate_units(state.candidates)):
-                                key = semantic_units.occurrence_key(raw.form, raw.span, raw.source_hash)
+                            candidates = semantic_units.candidate_units(state.candidates)
+                            for raw, built in zip(candidates, unit_rows.build(rel, state, candidates=candidates), strict=True):
+                                key = built.occurrence_key
                                 selected_unit = selected_by_key.get(key)
                                 if selected_unit is None or selected_unit.unit_ref is None:
                                     continue
                                 row = (
-                                    key, rel, state.parent_ref, state.parent_generation, state.parent_source_hash,
-                                    state.parser_version, raw.form, raw.category_raw, raw.category_key, raw.content,
-                                    json.dumps(raw.tags), raw.context, raw.source_hash, raw.anchor,
-                                    raw.line, raw.end_line, order,
+                                    key, built.path, built.parent_ref, built.parent_generation, built.parent_source_hash,
+                                    built.parser_version, built.form, built.category_raw, built.category_key, built.content,
+                                    built.tags_json, built.context, built.unit_source_hash, built.anchor,
+                                    built.line, built.end_line, built.ordinal,
                                     # `lexstore._OCCURRENCE_COLUMNS` order; the stored page date the index keeps.
                                     page.updated or lexstore.UNDATED,
                                 )
@@ -6914,6 +6918,7 @@ def _browse_hits(
             media_type=page.media_type,
             media_file=page.media_file,
             capture_date_source=page.capture_date_source,
+            label=page.picture_label,
             status=page.status,
             superseded_by=page.superseded_by,
             snapshot_hash=page.snapshot_hash,
@@ -7005,7 +7010,7 @@ def _keyword_hit(
     hit = Hit(
         path=page.rel_path, type=page.page_type, scope=page.scope, title=page.title,
         updated=page.updated, excerpt=excerpt, media_type=page.media_type, media_file=page.media_file,
-        capture_date_source=page.capture_date_source,
+        capture_date_source=page.capture_date_source, label=page.picture_label,
         status=page.status, superseded_by=page.superseded_by,
         scene_frame=scene_frame, scene_frame_ts=scene_frame_ts if scene_frame else None,
         snapshot_hash=page.snapshot_hash, **(part_match or {}),
@@ -7417,7 +7422,7 @@ def _find_semantic(
     def _keyword_lane(vault_root_arg: Path, *args: Any, **kwargs: Any) -> list[str]:
         return _keyword_match_paths(vault_root_arg, *args, pending=pending, allowed_paths=eligible_paths, **kwargs)
 
-    def _ranking_metadata(paths: set[str]) -> dict[str, find_types.RankingPage | None]:
+    def _ranking_metadata(paths: set[str]) -> dict[str, find_types.RankingInputs | None]:
         # The selection owns membership; the frozen overlay owns replacements.
         # Final output still goes through `_resolve_page` and its exact hash.
         admitted = snapshot.recall_paths(recall_scope or scope)
@@ -7425,7 +7430,7 @@ def _find_semantic(
             admitted = admitted & admitted_paths
         rows = _managed_page_metadata(
             vault_root, paths & admitted, scope=scope, freshness_key=lexical_freshness,
-            pending=pending, include_ranking=True,
+            pending=pending, include_ranking=True, ordering_only=True,
         )
         return {rel: row.ranking for rel, row in rows.items() if rel in admitted}
 
@@ -7450,6 +7455,7 @@ def _find_semantic(
                 degraded_out.append("graph")
             return None
 
+    store_rows = lexstore.store_rows_serve(vault_root)
     try:
         bundle = find_candidates.collect_candidates(
             vault_root,
@@ -7474,10 +7480,10 @@ def _find_semantic(
             # A store-mode vault's rows are this call's snapshot, so they rank without a parse.
             ranking_metadata=(
                 _ranking_metadata
-                if (snapshot.requires_live_recall and lexstore._catalog_usable())
-                or lexstore.store_rows_serve(vault_root)
+                if (snapshot.requires_live_recall and lexstore._catalog_usable()) or store_rows
                 else None
             ),
+            bounded_ranking=store_rows,
             keyword_match_paths=_keyword_lane,
             outbound_wikilink_paths=_outbound_wikilink_paths,
             get_query_resolver=_optional_graph_resolver,
@@ -7567,7 +7573,6 @@ def _find_semantic(
         )
         return fallback_hits
 
-    fused = bundle.fused
     vector_ranking = bundle.vector_ranking
     bm25_ranking = bundle.bm25_ranking
     keyword_ranking = bundle.keyword_ranking
@@ -7658,7 +7663,7 @@ def _find_semantic(
     chunk_refs = {path: ref for path, ref in chunk_text_by_path.items() if isinstance(ref, ChunkRef)}
     chunk_text_by_path = {path: text for path, text in chunk_text_by_path.items() if isinstance(text, str)}
 
-    def _supported_stems(page: ParsedPage | find_types.RankingPage) -> bool:
+    def _supported_stems(page: ParsedPage | find_types.RankingInputs) -> bool:
         present, total, content_present = find_policy.stem_word_coverage(
             page.stem_set, coverage_query_words
         )
@@ -7671,7 +7676,7 @@ def _find_semantic(
         )
 
     def ranked_paths() -> Iterable[str]:
-        for path, _score in fused:
+        for path, _score in bundle.in_order():
             if path in seen:
                 continue
             seen.add(path)
@@ -7702,7 +7707,7 @@ def _find_semantic(
     if (
         select_pages is not None and not may_rerank
         and not any((types, projects, tags, speakers, file_types, exclude_file_types))
-        and all(bundle.ranking_pages.get(path) is not None for path, _score in fused)
+        and bundle.every_fused_page_has_row()
     ):
         prefix = []
         for path in paths:
@@ -7876,6 +7881,7 @@ def _find_semantic(
                 media_type=page.media_type,
                 media_file=page.media_file,
                 capture_date_source=page.capture_date_source,
+                label=page.picture_label,
                 status=page.status,
                 superseded_by=page.superseded_by,
                 bm25_rank=bm25_rank_by_path.get(rel_path),
@@ -8535,6 +8541,7 @@ def _find_outside_kb(
                     media_type=page.media_type,
                     media_file=page.media_file,
                     capture_date_source=page.capture_date_source,
+                    label=page.picture_label,
                     status=page.status,
                     superseded_by=page.superseded_by,
                     outside_kb=True,
@@ -8558,7 +8565,7 @@ def _find_outside_kb(
     return finish(exclude_paths)
 
 
-def _any_stem_present(page: ParsedPage | find_types.RankingPage, query_norm: str) -> bool:
+def _any_stem_present(page: ParsedPage | find_types.RankingInputs, query_norm: str) -> bool:
     """True if at least ONE query stem appears in title+body.
 
     The relaxed counterpart to `_stem_tokens_present` (which requires ALL).
@@ -8865,7 +8872,7 @@ def _keyword_match_paths(
 
 
 def _outbound_wikilink_paths(
-    page: ParsedPage | find_types.RankingPage,
+    page: ParsedPage | find_types.RankingInputs,
     vault_root: Path,
     resolver=None,
     *,
@@ -8894,9 +8901,9 @@ def _outbound_wikilink_paths(
     out: list[str] = []
     seen: set[str] = set()
     targets = (
-        page.outbound_targets
-        if isinstance(page, find_types.RankingPage)
-        else find_results.wikilink_targets(page.body)
+        find_results.wikilink_targets(page.body)
+        if isinstance(page, ParsedPage)
+        else page.outbound_targets
     )
     for target in targets:
         if not target or target.endswith("/"):

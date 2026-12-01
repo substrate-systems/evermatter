@@ -93,12 +93,14 @@ from . import (
     reserved_paths,
     state_paths,
 )
-from .find_types import ParsedPage, RankingPage
+from .find_types import ParsedPage, RankingInputs, RankingPage
+from .find_types import emitted_parent as page_emitted_parent
 from .kbdir import managed_join, managed_root, managed_root_rel, managed_split_parts
 from .log_events import log_event
 from .published_admission import Admission, admission_of, deciding
 
 if TYPE_CHECKING:
+    from . import unit_rows as unit_rows_module
     from .semantic_index import SemanticParentIndexState
 
 log = logging.getLogger(__name__)
@@ -111,6 +113,9 @@ class _CatalogReadView:
     connection: sqlite3.Connection | None
     checkpoints: Mapping[str, object]
     semantic_identity: str
+    #: The Source retirement generation read before the snapshot pinned, for a request-held view only
+    #: (`retain_request_view`). None for a selection's own view, which closes before provider work.
+    retired_through: int | None = None
     page_hashes: dict[str, str | None] = field(default_factory=dict)
     incomplete: bool = False
     owner_thread: int = field(default_factory=threading.get_ident)
@@ -172,6 +177,15 @@ class _CatalogReadView:
                 conn.rollback()
             finally:
                 conn.close()
+
+    def retired(self) -> bool:
+        """Whether a Source erasure started after this request-held view read the generation; its snapshot may hold
+        the erased rows."""
+        from . import source_custody
+
+        return self.retired_through is not None and source_custody.retired_since(
+            self.store.vault_root, self.retired_through
+        )
 
 
 _ADMITTED_CATALOG: ContextVar[
@@ -411,11 +425,116 @@ def _admitted_catalog_view(vault_root: Path) -> _CatalogReadView | None:
     return view
 
 
+@dataclass
+class _RequestCatalog:
+    """One request's slot for the catalogue read view its exact reads share (`request_catalog_view`)."""
+
+    root: Path
+    owner_thread: int = field(default_factory=threading.get_ident)
+    #: The monotonic deadline of the budget the slot opened under; no view binds past it.
+    deadline: float | None = None
+    view: _CatalogReadView | None = None
+    lagging: tuple[str, ...] = ()
+    #: The checkpoint state a bind found no view for, so a second bind at that state does not capture again.
+    declined: object | None = None
+
+    def expired(self) -> bool:
+        return self.deadline is not None and time.monotonic() >= self.deadline
+
+
+_REQUEST_CATALOG: ContextVar[_RequestCatalog | None] = ContextVar("request_catalog_view", default=None)
+
+
+@contextlib.contextmanager
+def request_catalog_view(vault_root: Path, *, lag_dispatch: Callable[[Path], None]):
+    """Let one request's exact catalogue reads share one read view, then close it.
+
+    The slot opens empty; `retain_request_view` binds a view at the request's checkpoint. A read at that
+    checkpoint then reads the view's snapshot, so a publication by another write during the request cannot
+    turn the read stale. The view is never the request's ambient admission (`_ADMITTED_CATALOG`): only a read
+    that names the view's checkpoint borrows it, and a lexical selection scope inside the request. The view
+    holds a WAL reader until the request ends, which the request budget stops cooperatively, and no view binds
+    past that budget's deadline. On exit the view closes first, then a lag the view showed when it bound is
+    dispatched, so the repair never meets this reader.
+    """
+    budget = request_budget.current()
+    slot = _RequestCatalog(Path(vault_root).resolve(), deadline=None if budget is None else budget.deadline)
+    token = _REQUEST_CATALOG.set(slot)
+    try:
+        yield
+    finally:
+        _REQUEST_CATALOG.reset(token)
+        view, slot.view = slot.view, None
+        try:
+            if view is not None:
+                view.close()
+        finally:
+            if slot.lagging:
+                lag_dispatch(slot.root)
+
+
+def retain_request_view(vault_root: Path, checkpoint: object) -> object | None:
+    """Bind this request's catalogue read view at `checkpoint`; the kb checkpoint the bound view holds, or None.
+
+    A view binds only when its kb catalogue state equals `checkpoint`'s. No delta is applied to make them match:
+    a view at another state is not a read at this checkpoint. None without a request slot, off the slot's
+    thread (SQLite handles cannot follow a context to another thread) or past the slot's deadline. A request
+    whose view did not bind reads as it did before, and a second bind at a state that found no view returns
+    None without a second capture. A bound view stays bound, so a second call returns its checkpoint.
+    """
+    from . import freshness as freshness_module
+
+    root = Path(vault_root).resolve()
+    slot = _REQUEST_CATALOG.get()
+    if slot is None or slot.root != root or slot.owner_thread != threading.get_ident() or slot.expired():
+        return None
+    if slot.view is not None:
+        return slot.view.checkpoints.get("kb")
+    state = checkpoint_state(checkpoint)
+    if state is None or state == slot.declined:
+        return None
+    view = get_store(root)._capture_read_view(fenced=True)
+    if view is None or checkpoint_state(view.checkpoints.get("kb")) != state:
+        if view is not None:
+            view.close()
+        slot.declined = state
+        return None
+    slot.view = view  # The slot closes it from here, also when the lag check below raises.
+    slot.lagging = tuple(
+        scope for scope, held in view.checkpoints.items()
+        if freshness_module.live_recall_checkpoint(root, scope) != held
+    )
+    return view.checkpoints.get("kb")
+
+
+def _request_catalog_view(vault_root: Path) -> _CatalogReadView | None:
+    """The read view this request bound for `vault_root`, on the thread that bound it, or None."""
+    slot = _REQUEST_CATALOG.get()
+    if slot is None or slot.root != Path(vault_root).resolve():
+        return None
+    view = slot.view
+    if view is None or view.owner_thread != threading.get_ident() or view.connection is None:
+        return None
+    return view
+
+
+def request_view_checkpoint(vault_root: Path) -> object | None:
+    """The kb checkpoint of the read view this request bound (`retain_request_view`), or None."""
+    view = _request_catalog_view(vault_root)
+    return None if view is None else view.checkpoints.get("kb")
+
+
 @contextlib.contextmanager
 def catalog_selection_scope(
-    vault_root: Path, *, lag_dispatch: Callable[[Path], None] | None = None
+    vault_root: Path, *, lag_dispatch: Callable[[Path], None] | None = None,
+    borrow_request_view: bool = False,
 ):
-    """Admit and retain SQL selection, closing before provider work begins."""
+    """Admit and retain SQL selection, closing before provider work begins.
+
+    With `borrow_request_view`, inside a request that holds a read view (`request_catalog_view`), the selection
+    reads that view and the request closes it. The request accounted for that view's lag when it bound, so the
+    selection reports none: a publication after the bind is the view's age, not catalogue lag.
+    """
     from . import freshness as freshness_module
 
     root = Path(vault_root).resolve()
@@ -423,21 +542,24 @@ def catalog_selection_scope(
     if current is None or current[0] != root:
         raise RuntimeError("catalogue selection requires its request scope")
     store = get_store(root)
-    view = store._capture_read_view()
+    held = _request_catalog_view(root) if borrow_request_view else None
+    view = held if held is not None else store._capture_read_view()
     if view is None:
         yield None
         return
     token = _ADMITTED_CATALOG.set((root, view.checkpoints, view))
     lagging: tuple[str, ...] = ()
     try:
-        lagging = tuple(
-            scope for scope, checkpoint in view.checkpoints.items()
-            if freshness_module.live_recall_checkpoint(root, scope) != checkpoint
-        )
+        if view is not held:
+            lagging = tuple(
+                scope for scope, checkpoint in view.checkpoints.items()
+                if freshness_module.live_recall_checkpoint(root, scope) != checkpoint
+            )
         yield RecallProjectionAdmission(dict(view.checkpoints), lagging)
     finally:
         try:
-            view.close()
+            if view is not held:
+                view.close()
         finally:
             _ADMITTED_CATALOG.reset(token)
         if lagging:
@@ -754,7 +876,9 @@ def _ranking_frontmatter(authored: str, memo: dict[str, dict] | None) -> dict:
 class _RankingFrontmatter(Mapping[str, Any]):
     """One request's exact structural YAML, with its existing typed status projection."""
 
-    def __init__(self, authored: str, status: list[Any] | None, memo: dict[str, dict] | None) -> None:
+    def __init__(
+        self, authored: str | Callable[[], str], status: list[Any] | None, memo: dict[str, dict] | None
+    ) -> None:
         self._authored = authored
         self._status = status
         self._memo = memo
@@ -762,7 +886,8 @@ class _RankingFrontmatter(Mapping[str, Any]):
 
     def _load(self) -> dict:
         if self._decoded is None:
-            self._decoded = _ranking_frontmatter(self._authored, self._memo)
+            authored = self._authored() if callable(self._authored) else self._authored
+            self._decoded = _ranking_frontmatter(authored, self._memo)
         return self._decoded
 
     def __getitem__(self, key: str) -> Any:
@@ -802,7 +927,158 @@ def _ranking_metadata(
     return RankingPage(frontmatter=frontmatter, **payload)
 
 
-def _unit_eligibility_columns(unit: object) -> tuple[str | None, ...]:
+# The fields of a stored ranking row that ordering a candidate reads. SQLite extracts them, so a pool
+# of candidates costs no decode of the page text; the other fields decode when a consumer asks.
+# nosemgrep: ep-word-set -- The ranking payload's own field names, a closed set that `_ranking_metadata_json` fixes.
+_ORDERING_FIELDS = (
+    "page_type", "updated", "media_type", "parent_media", "media_file", "frame_ts", "part_of",
+    "superseded_by",
+)
+_ORDERING_FIELDS_SQL = ", ".join(f"'$.{name}'" for name in _ORDERING_FIELDS)
+
+
+# The stored text fields whose JSON type `_ranking_metadata` requires before it builds a page; the same
+# set, so a slim read declines where the full one does. A closed set that the ranking payload fixes.
+# nosemgrep: ep-word-set -- The ranking payload's own field names and JSON types.
+_RANKING_TEXT_TYPES = (("title", ("text",)), ("stem_set", ("array",)), ("outbound_targets", ("array",)))
+# Proving a field's type costs about what one more column does, and does not decode the text. Proving the
+# elements of its lists, and the YAML of the front matter, costs about what the decode does, so those are
+# checked on first read.
+_RANKING_TEXT_SHAPE_SQL = " AND ".join(
+    f"json_type(p.ranking_json, '$.{name}') IN ({', '.join(repr(kind) for kind in kinds)})"
+    for name, kinds in _RANKING_TEXT_TYPES
+)
+
+
+class _OrderedRankingPage:
+    """A stored row's ranking inputs: the fields that order a candidate, and the page's text decoded on first read.
+
+    Ordering a pool reads each candidate's type, status, date and media links; only a candidate that is
+    emitted or corroborated reads its text, so the pool never pays for the rest.
+    """
+
+    def __init__(
+        self, fields: dict[str, Any], raw: str, status: list[Any], frontmatter_memo: dict[str, dict] | None
+    ) -> None:
+        self.page_type: str | None = fields["page_type"]
+        self.updated: str = fields["updated"]
+        self.media_type: str | None = fields["media_type"]
+        self.parent_media: str | None = fields["parent_media"]
+        self.media_file: str | None = fields["media_file"]
+        self.frame_ts: float | None = fields["frame_ts"]
+        self.part_of: str | None = fields["part_of"]
+        self.superseded_by: tuple[str, ...] = fields["superseded_by"]
+        self.frontmatter: Mapping[str, Any] = _RankingFrontmatter(
+            lambda: json.loads(raw)["frontmatter_yaml"], status, frontmatter_memo,
+        )
+        self._raw, self._status = raw, status
+        self._full: RankingPage | None = None
+
+    @property
+    def emitted_parent(self) -> str | None:
+        return page_emitted_parent(self.parent_media, self.part_of)
+
+    def _text(self) -> RankingPage:
+        if self._full is None:
+            self._full = _ranking_metadata(self._raw, None, status_view={"status": self._status})
+        return self._full
+
+    @property
+    def title(self) -> str:
+        return self._text().title
+
+    @property
+    def title_norm(self) -> str:
+        return self._text().title_norm
+
+    @property
+    def body_norm(self) -> str:
+        return self._text().body_norm
+
+    @property
+    def stem_set(self) -> frozenset[str]:
+        return self._text().stem_set
+
+    @property
+    def letter_script(self) -> str | None:
+        return self._text().letter_script
+
+    @property
+    def outbound_targets(self) -> tuple[str, ...]:
+        return self._text().outbound_targets
+
+
+def _ordered_ranking_page(
+    raw: str, ordering: str, status: str, frontmatter_memo: dict[str, dict] | None
+) -> RankingInputs:
+    fields = dict(zip(_ORDERING_FIELDS, json.loads(ordering), strict=True))
+    superseded = fields["superseded_by"]
+    if not isinstance(superseded, list) or not all(isinstance(value, str) for value in superseded):
+        raise ValueError("invalid ranking text projection")
+    fields["superseded_by"] = tuple(superseded)
+    return _OrderedRankingPage(fields, raw, json.loads(status), frontmatter_memo)
+
+
+# Both ranking reads take the requested pages and their emitted parents that the vault holds. A page the
+# catalogue holds with a content hash has a ranking row; one that has no hash has none.
+_WANTED_PAGES_SQL = (
+    "WITH requested AS (SELECT value AS path FROM json_each(?)), "
+    "wanted AS (SELECT path FROM requested UNION "
+    "SELECT emitted_parent_path FROM pages WHERE path IN (SELECT path FROM requested)) "
+    "SELECT {columns} FROM wanted w CROSS JOIN pages p ON p.path = w.path WHERE p.in_vault = 1"
+)
+
+
+def _wanted_page_rows(conn: sqlite3.Connection, paths: set[str], columns: str) -> list[tuple]:
+    return conn.execute(
+        _WANTED_PAGES_SQL.format(columns=columns), (json.dumps(sorted(paths), ensure_ascii=False),)
+    ).fetchall()
+
+
+def _require_ranking_row(ranking_json: str | None, content_hash: str | None) -> None:
+    if ranking_json is None and content_hash is not None:
+        raise ValueError("missing ranking metadata")
+
+
+def _ordering_metadata_query(
+    conn: sqlite3.Connection, paths: set[str]
+) -> dict[str, EligibilityMetadata]:
+    """Ranking rows of stored pages for ordering: no filter view, no decode of the page text.
+
+    A row with no stored filter view has no typed status to read, so it takes the full decode. A row
+    whose text fields have the wrong JSON type declines the read, as the full decode does.
+    """
+    rows = _wanted_page_rows(
+        conn, paths,
+        "p.path, p.emitted_parent_path, p.updated, p.ranking_json, p.content_hash, "
+        f"json_extract(p.ranking_json, {_ORDERING_FIELDS_SQL}), "
+        "json_quote(json_extract(p.eligibility_view_json, '$.view.status')), "
+        f"p.eligibility_view_json IS NULL, {_RANKING_TEXT_SHAPE_SQL}",
+    )
+    result = {}
+    frontmatter_memo: dict[str, dict] = {}
+    try:
+        for path, parent, updated, raw, content_hash, ordering, status, no_view, text_shaped in rows:
+            _require_ranking_row(raw, content_hash)
+            if raw is None:
+                result[str(path)] = EligibilityMetadata(None, parent, updated, None, None, content_hash=content_hash)
+                continue
+            if not text_shaped:
+                raise ValueError("invalid ranking text projection")
+            ranking = (
+                _ranking_metadata(raw, frontmatter_memo) if no_view
+                else _ordered_ranking_page(raw, ordering, status, frontmatter_memo)
+            )
+            result[str(path)] = EligibilityMetadata(
+                None, parent, updated, ranking.media_file, ranking.frame_ts, ranking=ranking,
+                content_hash=content_hash,
+            )
+    except (ValueError, TypeError, KeyError, AttributeError) as error:
+        raise sqlite3.DatabaseError("invalid eligibility metadata snapshot") from error
+    return result
+
+
+def unit_eligibility_columns(unit: object) -> tuple[str | None, ...]:
     """`(verdict, check_by_day, check_by_json, tags_canonical_json)` for one unit.
 
     Read off `structured_filters.unit_view`, the same adapter the evaluator
@@ -1079,7 +1355,9 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
 #: `capture_day` now holds the source-date fallback of a media sidecar that records no evidence date. A v18
 #: catalogue is rebuilt from canonical pages, which also derives both for every sidecar that exists.
 #: 20: `unit_row_keys` projects authored governed key presence; `title_fts` indexes title contact without BM25 statistics.
-SCHEMA_VERSION = 20
+#: 21: a picture's stemmed text also holds its metadata terms (`ParsedPage.metadata_terms`). A v20 catalogue
+#: is rebuilt from canonical pages, which also derives the terms of every picture that exists.
+SCHEMA_VERSION = 21
 
 #: FTS5 tokenizer for every pre-stemmed full-text column. Tokens arrive
 #: already NFKC-casefolded and stemmed; unicode61 must store each one verbatim:
@@ -1088,7 +1366,9 @@ SCHEMA_VERSION = 20
 _FTS_TOKENIZE = "tokenize=\"unicode61 remove_diacritics 0 categories 'L* N* Co M*'\""
 CATALOG_FOREGROUND_DELTA_CAP = 32
 #: Steps a lagging-delta catch-up may take beyond the ones its first lag needs.
-#: A lag that outgrows them keeps the full pass, which publishes under writes.
+#: A round that no longer fits them is not started; the rounds before it record
+#: their checkpoint and a lag-only catch-up continues. Only a catch-up with no
+#: complete round to record keeps the full pass, which publishes under writes.
 _CATCH_UP_SLACK_STEPS = 2
 #: A rebuild temp untouched this long, and held open by no connection, is the
 #: leftover of a killed build; the next rebuild removes it.
@@ -1234,12 +1514,17 @@ _SPACE_CHECK_EVERY = 64
 
 
 class _RebuildWaitingForSpace(Exception):
-    """A running rebuild found the volume's free bytes below the import reserve; the pass declines to wait."""
+    """A running rebuild found the volume's free bytes below the import reserve; the pass declines to wait.
 
-    def __init__(self, needed: int, free: int) -> None:
-        super().__init__(f"{free} bytes free, {needed} needed")
-        self.needed = needed
+    `footprint` is the bytes that the build's own temp and its journal held when it stopped. The build measures
+    them where it raises, because the rollback that follows gives back what an open transaction had written.
+    """
+
+    def __init__(self, reserve: int, free: int, footprint: int) -> None:
+        super().__init__(f"{free} bytes free, below the {reserve} reserve")
+        self.reserve = reserve
         self.free = free
+        self.footprint = footprint
 
 
 #: Progress floor of a full repair's rebuild (`foreground_priority.PassBudget`).
@@ -1407,7 +1692,9 @@ def _log_repair_finished(
     yields for foreground work, such as an apply that holds the mutation boundary.
     `declined_for` names the bound that ended a pass that declined for a moving
     source, or the refusal that left a catch-up's lag to a full pass, and is
-    absent for any other result. `space_wait` is the (needed, free) bytes of a pass that waits for space.
+    absent for any other result. `space_wait` is the (needed, free) bytes of a pass that waits for space: the
+    reserve plus the room the stopped build had taken, and the volume's free bytes when it stopped
+    (`_note_space_stop`).
     """
     fields: dict[str, object] = {
         "kind": kind,
@@ -1538,6 +1825,8 @@ _OCCURRENCE_COLUMNS = (
 #: Occurrence rows interpreted per batch. Batches are transport: a row the
 #: selected interpretation rejects never counts toward a result or a cap.
 _OCCURRENCE_TRANSPORT_BATCH = 256
+#: Paths bound in one `IN (...)` lookup: under SQLite's smallest default host-parameter limit.
+_PATH_BATCH = 500
 
 
 def _unit_hit(row: tuple, unit: Any, score: float | None) -> SemanticUnitLexicalHit:
@@ -2475,7 +2764,17 @@ def runtime_retrieval_catalog_current(
     require_live_projection: bool = True,
     schedule_repair: bool = True,
 ) -> bool:
-    """Whether :func:`runtime_retrieval_catalog_proof` can bind both scopes."""
+    """Whether retrieval can bind both scopes to the vault's serving catalogue."""
+    from . import find_corpus
+
+    if find_corpus.store_serves(vault_root):
+        from .vault_store import read
+
+        # Store readers pin these rows to the same snapshot as the pages. They
+        # report derived lag separately, without waiting on the file catalogue.
+        with read.snapshot(vault_root):
+            return True
+
     return (
         runtime_retrieval_catalog_proof(
             vault_root,
@@ -2916,7 +3215,14 @@ def _admit_if_current(vault_root: Path) -> bool:
     from . import freshness as freshness_module
 
     if _is_configured_runtime_vault(vault_root):
-        return _mark_runtime_retrieval_ready_if_current(vault_root)
+        from . import readiness
+
+        proof: dict[str, object] = {}
+        if _mark_runtime_retrieval_ready_if_current(vault_root, proof_out=proof):
+            return True
+        # A completed proof can lose publication to another admission. A
+        # revocation clears the readiness event, so it still needs repair.
+        return bool(proof) and readiness.is_ready("retrieval_catalog")
     existing = runtime_retrieval_catalog_proof(
         vault_root,
         require_live_projection=freshness_module.event_indexes_enabled(),
@@ -3873,7 +4179,7 @@ def _page_identity(context: bytes, content_hash: str | None, text: str | None) -
     """What stands for a page's stemmed text, a fixed 17 bytes: change the text and the identity changes.
 
     `_insert_page` writes `fts.stemmed` and `pages.content_hash` from one parse of one byte string. The text is
-    `tokenize(title + search_body)`, and the title, the body and the origin-carrier rule read only those bytes,
+    `tokenize(ParsedPage.lexical_text)`, and the title, the body, the metadata terms and the origin-carrier rule read only those bytes,
     the page path and the KB folder name. So, with `context` keying it, the hash of the bytes names the text
     without reading it. A page with no hash is an unparseable one, whose text is its identity.
     """
@@ -4230,6 +4536,12 @@ class _PageRow(NamedTuple):
     #: admitted corpus fingerprint hashes it. Both are None for a page with no full-text row.
     identity: bytes | None
     framed: bytes | None
+    #: The row's id, which keys the page's rows in both full-text tables (`_FTS_PAGES`). A write
+    #: that gives a path another row is a page write, which moves the generation and the journal,
+    #: so a kept state never holds an old id.
+    rowid: int
+    updated: str
+    is_nav: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -4271,7 +4583,7 @@ def _read_catalogue_rows(
     )
     found = conn.execute(
         "SELECT p.path, p.title, p.emitted_parent_path, p.in_vault, p.in_kb, "
-        f"(1{raw_clause}), p.content_hash, {has_text} FROM {pages_from}",
+        f"(1{raw_clause}), p.content_hash, {has_text}, p.rowid, p.updated, p.is_nav FROM {pages_from}",
         (*raw_params, *wanted),
     ).fetchall()
     # A page with no content hash is an unparseable one, whose text is its identity (`_page_identity`).
@@ -4282,11 +4594,12 @@ def _read_catalogue_rows(
         (json.dumps(unparsed, ensure_ascii=False),),
     )) if unparsed else {}
     pages: dict[str, _PageRow] = {}
-    for path, title, parent, in_vault, in_kb, carried, content_hash, has_row in found:
+    for path, title, parent, in_vault, in_kb, carried, content_hash, has_row, rowid, updated, is_nav in found:
         identity = _page_identity(key, content_hash, texts.get(path)) if has_row else None
         pages[path] = _PageRow(
             title, parent, in_vault, in_kb, carried, identity,
             _framed(path, identity) if identity is not None else None,
+            rowid, updated, is_nav,
         )
     revisions_from = (
         "unit_revisions" if paths is None
@@ -5595,7 +5908,7 @@ class EligibilityMetadata:
     media_file: str | None
     frame_ts: float | None
     units: tuple[dict[str, Any], ...] = ()
-    ranking: RankingPage | None = None
+    ranking: RankingInputs | None = None
     occurrences: tuple[tuple[SemanticUnitLexicalHit, Any, Mapping[str, Any], str], ...] = ()
     content_hash: str | None = None
     selected_parent: Any | None = None
@@ -5638,9 +5951,14 @@ def eligibility_metadata_result(
     include_ranking: bool = False,
     include_occurrences: bool = False,
     include_structure: bool = False,
+    ordering_only: bool = False,
     recall_checkpoint: Any | None = None,
 ) -> CatalogQueryResult[dict[str, EligibilityMetadata]]:
     """Exact filter views and parent hints from one proven catalogue snapshot.
+
+    `ordering_only` asks for the ranking rows alone, as `include_ranking` shapes them, with no filter
+    view; a store-mode vault answers them without decoding each page's text, and another vault
+    answers as `include_ranking` does.
 
     `parents_only` reads no filter view: its rows carry only the parent and
     `updated`, for a caller that decides on parents alone (recall admission).
@@ -5654,11 +5972,15 @@ def eligibility_metadata_result(
     return get_store(vault_root)._serve_from_ready_catalog_result(
         scope,
         freshness,
-        lambda conn: _eligibility_metadata_query(
-            vault_root, conn, paths, include_units=include_units, parents_only=parents_only,
-            include_ranking=include_ranking,
-            include_occurrences=include_occurrences,
-            include_structure=include_structure,
+        lambda conn: (
+            _ordering_metadata_query(conn, paths)
+            if ordering_only and store_rows_serve(vault_root)
+            else _eligibility_metadata_query(
+                vault_root, conn, paths, include_units=include_units, parents_only=parents_only,
+                include_ranking=include_ranking,
+                include_occurrences=include_occurrences,
+                include_structure=include_structure,
+            )
         ),
         "lexical eligibility metadata query failed (%s); filter eligibility declines",
         recall_checkpoint=recall_checkpoint,
@@ -5682,14 +6004,9 @@ def _eligibility_metadata_query(
     view = "NULL" if parents_only else "p.eligibility_view_json"
     ranking = "p.ranking_json" if include_ranking else "NULL"
     content_hash = "p.content_hash" if include_ranking or include_occurrences or include_structure else "NULL"
-    rows = conn.execute(
-        "WITH requested AS (SELECT value AS path FROM json_each(?)), "
-        "wanted AS (SELECT path FROM requested UNION "
-        "SELECT emitted_parent_path FROM pages WHERE path IN (SELECT path FROM requested)) "
-        f"SELECT p.path, {view}, p.emitted_parent_path, p.updated, {ranking}, {content_hash} "
-        "FROM wanted w CROSS JOIN pages p ON p.path = w.path WHERE p.in_vault = 1",
-        (json.dumps(sorted(paths), ensure_ascii=False),),
-    ).fetchall()
+    rows = _wanted_page_rows(
+        conn, paths, f"p.path, {view}, p.emitted_parent_path, p.updated, {ranking}, {content_hash}"
+    )
     result = {}
     frontmatter_memo: dict[str, dict] = {}
     stored_ranking = include_ranking and store_rows_serve(vault_root)
@@ -5701,8 +6018,8 @@ def _eligibility_metadata_query(
                 if payload is None
                 else {key: _decode_filter_value(value) for key, value in payload["view"].items()}
             )
-            if include_ranking and content_hash is not None and ranking is None:
-                raise ValueError("missing ranking metadata")
+            if include_ranking:
+                _require_ranking_row(ranking, content_hash)
             result[str(path)] = EligibilityMetadata(
                 view,
                 parent,
@@ -6013,6 +6330,31 @@ def record_payload_commit(vault_root: Path, rel_paths: Iterable[str]) -> bool:
     if not wanted or not lexical_path(vault_root).exists():
         return True
     return get_store(vault_root).record_payload_commit(wanted)
+
+
+def page_file_types(vault_root: Path, rel_paths: Iterable[str]) -> dict[str, str]:
+    """The stored `pages.file_type` of each path that has a row, in one query; a path without a row is left out.
+
+    An unusable or absent catalogue answers nothing, so a caller that only enriches its answer
+    leaves the enrichment out.
+    """
+    wanted = list(dict.fromkeys(str(rel) for rel in rel_paths))
+    if not wanted or not _custody_catalogue_live(vault_root):
+        return {}
+    return get_store(vault_root).page_file_types(wanted)
+
+
+def paths_of_file_type(vault_root: Path, file_type: str, *, after: str = "", limit: int) -> list[str] | None:
+    """One page of catalogued paths whose `pages.file_type` is `file_type`, in path order after `after`.
+
+    The caller pages by keyset, so no listing grows with the library. None while the catalogue cannot say.
+
+    None (absent, unusable, unreadable or mid-rebuild) is not "no such pages": a caller that must
+    see every page waits for a catalogue that can answer.
+    """
+    if not _custody_catalogue_live(vault_root):
+        return None
+    return get_store(vault_root).paths_of_file_type(file_type, after=after, limit=limit)
 
 
 def page_eligibility_rows(
@@ -6449,6 +6791,8 @@ class PageRows:
     body_lower: str
     structure_json: str | None
     units: tuple[SemanticUnitRow, ...]
+    #: The unit rows that `units` project from. The graph's candidate nodes project from them too.
+    unit_rows: tuple[unit_rows_module.UnitRow, ...] = ()
 
 
 def page_rows(
@@ -6473,7 +6817,8 @@ def page_rows(
     destination file itself.
     """
     from . import bm25 as bm25_module
-    from . import recall_policy, semantic_language_registry, semantic_units
+    from . import recall_policy
+    from . import unit_rows as unit_rows_module
     from .semantic_index import structural_metadata
 
     if not recall_policy.admits_markdown_content(vault_root, rel, raw):
@@ -6482,7 +6827,7 @@ def page_rows(
         title = page.title
         title_lower = page.title_norm if title else ""
         body_lower = page.body_norm
-        stemmed = " ".join(bm25_module.tokenize((title or "") + " " + page.search_body))
+        stemmed = " ".join(bm25_module.tokenize(page.lexical_text))
         updated = page.updated or UNDATED
         # Scene-frame children carry the parent video they collapse into;
         # unparseable rows (page is None) stay NULL like ordinary pages.
@@ -6524,60 +6869,20 @@ def page_rows(
     }
     structure_json = None
     units: list[SemanticUnitRow] = []
+    built: tuple[unit_rows_module.UnitRow, ...] = ()
     if page is not None and state is not None and state.candidates is not None:
         structure_json = json.dumps(structural_metadata(state), sort_keys=True)
-        authored_keys = {
-            occurrence.key: tuple(
-                key for key in semantic_units.GOVERNED_UNIT_METADATA_KEYS if key in occurrence.metadata
+        built = unit_rows_module.build(rel, state)
+        units = [
+            SemanticUnitRow(
+                unit_rows_module.lexical_columns(row, columns),
+                " ".join(bm25_module.tokenize(row.content)),
+                row.row_keys,
             )
-            for occurrence in semantic_units.structural_occurrences(state.candidates)
-        }
-        for source_order, unit in enumerate(semantic_units.candidate_units(state.candidates)):
-            verdict, check_by_day, check_by_json, tags_canonical_json = (
-                _unit_eligibility_columns(unit)
-            )
-            units.append(
-                SemanticUnitRow(
-                    {
-                        "record_type": "structural_occurrence",
-                        "unit_ref": semantic_units.occurrence_key(
-                            unit.form, unit.span, unit.source_hash
-                        ),
-                        "parent_path": state.path,
-                        "parent_ref": state.parent_ref,
-                        "parent_generation": state.parent_generation,
-                        "parent_source_hash": state.parent_source_hash,
-                        "parser_version": state.parser_version,
-                        "form": unit.form,
-                        "category_raw": unit.category_raw,
-                        "category_key": unit.category_key,
-                        "category": semantic_language_registry.normalize_label(unit.category_raw),
-                        "kind": unit.kind_key,
-                        "content": unit.content,
-                        "tags_json": json.dumps(
-                            list(unit.tags), ensure_ascii=False, separators=(",", ":")
-                        ),
-                        "context": unit.context,
-                        "unit_source_hash": unit.source_hash,
-                        "anchor": unit.anchor,
-                        "line": unit.line,
-                        "end_line": unit.end_line,
-                        "fingerprint": None,
-                        "source_order": source_order,
-                        "updated": updated,
-                        "in_kb": int(in_kb),
-                        "in_vault": int(in_vault),
-                        "verdict": verdict,
-                        "check_by_day": check_by_day,
-                        "check_by_json": check_by_json,
-                        "tags_canonical_json": tags_canonical_json,
-                    },
-                    " ".join(bm25_module.tokenize(unit.content)),
-                    authored_keys[semantic_units.occurrence_key(unit.form, unit.span, unit.source_hash)],
-                )
-            )
+            for row in built
+        ]
     return PageRows(columns, stemmed, " ".join(bm25_module.tokenize(title or "")),
-                    title_lower, body_lower, structure_json, tuple(units))
+                    title_lower, body_lower, structure_json, tuple(units), built)
 
 
 def _membership_of_parts(rel_parts: tuple[str, ...]) -> tuple[bool, bool]:
@@ -6825,6 +7130,10 @@ class LexicalStore:
         # The (free bytes it needs, free bytes the volume has) of the last full pass that declined to wait for
         # space (`_rebuild_space_wait`); None for any other result.
         self._last_space_wait: tuple[int, int] | None = None
+        # The free bytes the next rebuild start must find, learned from the last build that a volume with too little
+        # room stopped mid-way (`_note_space_stop`); 0 until one does. It lives in memory, and a published rebuild
+        # clears it.
+        self._space_need_floor = 0
         self._last_catch_up_decline: CatchUpDecline | None = None
         # Seconds the last rebuild waited at its yields for foreground work:
         # requests and every wait for or hold of a mutation boundary.
@@ -6872,13 +7181,28 @@ class LexicalStore:
 
     # -------------------------------------------------------------- plumbing
 
-    def _capture_read_view(self) -> _CatalogReadView | None:
-        """Capture both published scopes from one already-pinned transaction."""
+    def _capture_read_view(self, *, fenced: bool = False) -> _CatalogReadView | None:
+        """Capture both published scopes from one already-pinned transaction.
+
+        `fenced` is for the request-held view (`retain_request_view`), which a Source erasure retires
+        (`_CatalogReadView.retired`) and which is captured only on a WAL connection. A selection's own view closes
+        before provider work and is neither fenced nor limited to WAL.
+        """
         from . import freshness as freshness_module
+        from . import source_custody
         from .vocabulary.registry import RegistryError
 
         if backend() == "python" or self._failed or not self.path.exists():
             return None
+        retired_through: int | None = None
+        if fenced:
+            # Read before the transaction pins its snapshot. An eraser advances the generation again after it
+            # drops the rows, so a value read after the pin could pair that advance with rows from before the drop.
+            retired_through = source_custody.retirement_generation(self.vault_root)
+            if retired_through is None:
+                # An unreadable generation cannot rule out a Source erasure, as in `rebuild_atomic`. The cost when
+                # it fires wrongly: the request reads as it did before this view existed.
+                return None
         conn: sqlite3.Connection | None = None
         try:
             conn = self._connect()
@@ -6890,6 +7214,13 @@ class LexicalStore:
                     or self._meta_catalog_identity(conn) != identity
                 ):
                     return None
+                if fenced:
+                    # `_connect_setup` soft-fails WAL on a journal-hostile filesystem. In rollback-journal mode
+                    # a held read transaction keeps a SHARED lock, so every catalogue commit would wait behind
+                    # the request's whole compilation. The read above fixed the mode for this transaction.
+                    mode = conn.execute("PRAGMA journal_mode").fetchone()
+                    if not mode or str(mode[0]).lower() != "wal":
+                        return None
                 checkpoints: dict[str, object] = {}
                 for scope in freshness_module.SCOPES:
                     checkpoint = self._meta_checkpoint(conn, scope)
@@ -6914,7 +7245,9 @@ class LexicalStore:
                     )
                 ):
                     return None
-            view = _CatalogReadView(self, conn, MappingProxyType(checkpoints), identity)
+            view = _CatalogReadView(
+                self, conn, MappingProxyType(checkpoints), identity, retired_through=retired_through
+            )
             conn = None  # The selection scope now owns rollback and close.
             return view
         except RegistryError:
@@ -6929,12 +7262,17 @@ class LexicalStore:
     def _catalogue_view_status(
         self, view: _CatalogReadView, scope: str, checkpoint: object | None = None
     ) -> CatalogReadiness:
-        """Validate interpretation while ordinary publication may advance."""
+        """Validate interpretation while ordinary publication may advance.
+
+        A Source erasure that started after a request-held view read the generation retires it
+        (`_CatalogReadView.retired`): its snapshot may still hold the erased rows.
+        """
         conn = view.connection
         target = view.checkpoints.get(scope)
         valid = (
             view.store is self and conn is not None and conn.in_transaction
             and target is not None
+            and not view.retired()
             and (checkpoint is None or checkpoint_state(checkpoint) == checkpoint_state(target))
             and _checkpoint_policy_current(self.vault_root, target)
             and self._schema_is_current(conn)
@@ -9179,7 +9517,11 @@ class LexicalStore:
         settled by an earlier one (`_settled_catch_up_paths`, re-read under the
         last step's barrier). A step whose source moves rolls back and settles
         nothing; its paths stay in the lag. Steps beyond the first lag's need
-        come from `_CATCH_UP_SLACK_STEPS`; a lag that outgrows them returns False.
+        come from `_CATCH_UP_SLACK_STEPS`. A round starts only when the steps
+        left cover all of it. Otherwise the catch-up records the checkpoint its
+        complete rounds reached and returns False, with `_last_catch_up_advanced`
+        set so that the worker queues a lag-only catch-up. It declines as
+        outpaced only when no complete round can be recorded.
         """
         from . import freshness as freshness_module
 
@@ -9199,22 +9541,33 @@ class LexicalStore:
             # settled but unstamped, one more step carries the stamp.
             pending = sorted(lagging - self._settled_catch_up_paths(steps))
             pending = pending or sorted(lagging)[:cap]
-            while pending:
-                if taken >= budget:
-                    # Writes outran the round, but its steps may still have
-                    # applied everything up to a registry checkpoint.
-                    if self._stamp_outpaced_round(plans, steps, rows_at_start):
-                        self._last_catch_up_advanced = True
-                        log.info(
-                            "lexical catch-up advanced (outpaced) paths=%d steps=%d;"
-                            " queueing a lag-only catch-up",
-                            len(lagging),
-                            taken,
-                        )
-                        return False
-                    return _log_catch_up_decline(
-                        self, CatchUpDecline.OUTPACED, paths=len(lagging), steps=taken
+            if -(-len(pending) // cap) > budget - taken:
+                # The step budget stops a catch-up that writes keep outrunning,
+                # and the stop sits before a round, never inside one. A round
+                # that stopped partway holds rows for pages that the checkpoint
+                # of the rounds before it did not hold, so no checkpoint could be
+                # recorded and the worker would rebuild the whole catalogue
+                # (O(vault) reads and hashes) in the middle of an import.
+                # Stopping here records the last complete round and queues a
+                # lag-only catch-up.
+                # When the stop was not needed, because the writes were about to
+                # slow, the cost is one more catch-up: search trails the registry
+                # by about one round of writes while writes outrun the replay. The
+                # person searching during the import pays; the import's writes
+                # never wait.
+                if self._stamp_outpaced_round(plans, steps, rows_at_start):
+                    self._last_catch_up_advanced = True
+                    log.info(
+                        "lexical catch-up advanced (outpaced) paths=%d steps=%d;"
+                        " queueing a lag-only catch-up",
+                        len(lagging),
+                        taken,
                     )
+                    return False
+                return _log_catch_up_decline(
+                    self, CatchUpDecline.OUTPACED, paths=len(lagging), steps=taken
+                )
+            while pending:
                 taken += 1
                 chunk, pending = pending[:cap], pending[cap:]
                 # Taken before the step reads any file: an edit after it has an
@@ -10055,28 +10408,34 @@ class LexicalStore:
         setting that guards a volume against a full disk). A temp that is a plain copy or a first build then
         needs about one copy; a rebuild that parses every page again can need more, and `_watching_space` stops it
         at the reserve. The rebuild waits: that costs a stale search, where an early start would cost saves.
+        A build that a volume stopped mid-way raises the need to the reserve plus the room that its own temp and
+        journal had taken (`_space_need_floor`), so the retry does not copy the catalogue again only to stop at the
+        same place. Bytes that another writer took meanwhile are not part of that room. A floor
+        that outlives the pressure that set it, such as an import's pages since deleted, makes the rebuild wait for room
+        it no longer needs: search stays stale until the volume holds the floor or the process restarts, and the person
+        searching pays. A published rebuild clears the floor.
         A volume whose free space cannot be read does not wait: that is no evidence that space is short.
         """
         from . import cloud_import
 
         wal, _shm = self._wal_shm_paths(self.path)
-        needed = cloud_import.reserve_bytes_from_env()
-        for member in (self.path, wal):
-            with contextlib.suppress(OSError):  # a missing member holds no bytes
-                needed += member.stat().st_size
+        needed = cloud_import.reserve_bytes_from_env() + self._bytes_held(self.path, wal)
+        needed = max(needed, self._space_need_floor)
         try:
             free = shutil.disk_usage(self.path.parent).free
         except OSError:
             return None
         return None if free >= needed else (needed, free)
 
-    def _watching_space(self, items: Iterable[_Item]) -> Iterator[_Item]:
+    def _watching_space(self, items: Iterable[_Item], temp_path: Path) -> Iterator[_Item]:
         """Yield `items`; stop the build when the volume's free bytes fall below the import reserve.
 
         It wraps a rebuild's bulk loops, so the check runs at the loops' own yield points and costs one `statvfs`
         for each `_SPACE_CHECK_EVERY` pages. It covers a build that outgrows its first estimate, such as one that
         parses every page again, and a chunk of an import that starts while the build runs (the import's own
         check happens at its start only). A volume whose free space cannot be read does not stop the build.
+        The stop carries the bytes that the build's own `temp_path` family holds, measured here before the
+        rollback that follows gives back its open transaction.
         """
         from . import cloud_import
 
@@ -10088,8 +10447,32 @@ class LexicalStore:
                 except OSError:
                     free = None
                 if free is not None and free < reserve:
-                    raise _RebuildWaitingForSpace(reserve, free)
+                    journal = temp_path.with_name(f"{temp_path.name}-journal")
+                    footprint = self._bytes_held(temp_path, *self._wal_shm_paths(temp_path), journal)
+                    raise _RebuildWaitingForSpace(reserve, free, footprint)
             yield item
+
+    @staticmethod
+    def _bytes_held(*members: Path) -> int:
+        """The bytes that the named files hold; a missing one holds none."""
+        total = 0
+        for member in members:
+            with contextlib.suppress(OSError):
+                total += member.stat().st_size
+        return total
+
+    def _note_space_stop(self, stop: _RebuildWaitingForSpace) -> None:
+        """Record what a build that ran out of room needed, as the next start check measures it.
+
+        The next start needs the reserve plus the room that this build's own temp and journal had taken, to get
+        as far; that figure is the floor, and the log's `space_needed_bytes` carries it with the volume's free
+        bytes when the build stopped. The volume's drop since the start check is not the build's need: an import
+        that fills the volume while the build runs takes bytes that the build never held, and counting them would
+        keep the repair waiting for room that the build does not need. The footprint is `stop.footprint`, measured
+        where the build stopped: the temp's size after the rollback would miss what that rollback gave back.
+        """
+        self._space_need_floor = stop.reserve + stop.footprint
+        self._last_space_wait = (self._space_need_floor, stop.free)
 
     @call_spans.timed("lexical.rebuild_atomic")
     def rebuild_atomic(self) -> bool:
@@ -10224,8 +10607,8 @@ class LexicalStore:
                         self._last_parked_seconds = foreground_priority.pass_waited() - parked_before
             except _RebuildWaitingForSpace as e:
                 # The temp is removed below; the worker retries on its schedule, and the gate above waits until
-                # the volume holds one more copy of the catalogue and the reserve.
-                self._last_space_wait = (e.needed, e.free)
+                # the volume holds what this build had taken plus the reserve.
+                self._note_space_stop(e)
                 return self._decline_rebuild(_WAITING_FOR_SPACE)
             except sqlite3.Error as e:
                 if classify_sqlite_error(e) == "transient":
@@ -10249,6 +10632,7 @@ class LexicalStore:
 
         if published:
             self._last_rebuild_result = "published"
+            self._space_need_floor = 0
             with self._lock:
                 # A published current catalog clears the disposable-failure flag
                 # and every stale attestation; the persisted meta triples let the
@@ -10513,6 +10897,9 @@ class LexicalStore:
         """
         conn = self._connect_setup(temp_path)
         try:
+            # The refusal keeps a write-ahead log from holding the catalogue twice, which the one-copy space gate
+            # (`_rebuild_space_wait`) does not count. Fired wrongly, on a filesystem that cannot switch modes, every
+            # rebuild fails and search stays stale until the filesystem changes: the person searching pays.
             if not self._use_rollback_journal(conn):
                 raise sqlite3.OperationalError("lexical build temp refused rollback-journal mode")
         except BaseException:
@@ -10568,7 +10955,7 @@ class LexicalStore:
                 if counts is None:
                     pages = foreground_priority.yielding_in_bulk(members.items())
                     for path, (in_kb, in_vault) in (
-                        self._watching_space(pages) if watch_space else pages
+                        self._watching_space(pages, temp_path) if watch_space else pages
                     ):
                         if cancel is not None and cancel.is_set():
                             raise _DetachedBuildCancelled
@@ -10642,7 +11029,7 @@ class LexicalStore:
             basis = self._seed_from_live(conn, identity)
             if basis is None:
                 counts = self._reconcile_catalog(
-                    conn, members, signatures, watch_space=watch_space
+                    conn, members, signatures, watch_temp=temp_path if watch_space else None
                 )
                 if counts is not None:
                     return counts, "current"
@@ -10761,7 +11148,7 @@ class LexicalStore:
         members: dict[Path, list[bool]],
         signatures: dict,
         *,
-        watch_space: bool = False,
+        watch_temp: Path | None = None,
     ) -> tuple[int, int, int, int] | None:
         """Bring a catalogue's page rows to one walk, parsing only the pages that moved.
 
@@ -10780,8 +11167,9 @@ class LexicalStore:
 
         Returns the (reparsed, removed, inserted, unchanged) page counts, or None
         when an owner row lacks its full-text row (`_index_rows_missing`). With
-        ``watch_space`` the walk loop raises `_RebuildWaitingForSpace` when the
-        volume's free bytes fall below the import reserve (`_watching_space`).
+        ``watch_temp``, the temp file that `conn` holds, the walk loop raises
+        `_RebuildWaitingForSpace` when the volume's free bytes fall below the
+        import reserve (`_watching_space`).
         """
         from . import freshness as freshness_module
         from . import semantic_index
@@ -10847,7 +11235,7 @@ class LexicalStore:
             # lock or boundary.
             pages = foreground_priority.yielding_in_bulk(walk.items())
             for rel, (path, mtime_ns, in_kb, in_vault) in (
-                self._watching_space(pages) if watch_space else pages
+                self._watching_space(pages, watch_temp) if watch_temp is not None else pages
             ):
                 row = stored.get(rel)
                 if row is None:
@@ -12014,7 +12402,9 @@ class LexicalStore:
         if view is not None and view.store is self:
             ready = self._catalogue_view_status(view, scope)
             if not ready.complete:
-                _schedule_repair(self.vault_root)
+                if not view.retired():
+                    _schedule_repair(self.vault_root)
+                # A retired view schedules nothing: the eraser drops the rows from the catalogue itself.
                 return None
             # Legacy content lanes borrow A too; reconciliation would replace its proof.
             return query_fn(view.connection)
@@ -12505,6 +12895,26 @@ class LexicalStore:
             with self._term_frequency_cache_lock:
                 if self._catalogue_row_fills.get(key) is fill:
                     del self._catalogue_row_fills[key]
+
+    def _stored_page_rows(self, conn: sqlite3.Connection) -> Mapping[str, _PageRow] | None:
+        """Every page row at `conn`'s pinned snapshot, when the catalogue is the store's own rows.
+
+        A reader that a caller narrows to a set of paths takes each path's row from these kept
+        rows, so it joins no page row again for a path that every step of the request names. None
+        for a file-built sidecar, whose readers keep their own queries, and outside a transaction,
+        where a later statement could read rows that these no longer describe.
+        """
+        if not self._reads_store() or not conn.in_transaction:
+            return None
+        generation = self._snapshot_generation(conn)
+        # Every write to a page row or its full-text row moves the generation (the frequency
+        # revision's triggers), so a state kept at this generation holds these rows, wherever the
+        # journal stands. A request that finds one reads no journal row.
+        with self._term_frequency_cache_lock:
+            for state in reversed(self._catalogue_row_states.values()):
+                if state.generation == generation:
+                    return state.pages
+        return self._catalogue_rows(conn, generation).pages
 
     @staticmethod
     def _read_catalogue_state(
@@ -13146,6 +13556,22 @@ class LexicalStore:
                         ),
                     )
                 )
+                pages = None if postings is None or excluded_clause else self._stored_page_rows(conn)
+                if pages is not None:
+                    # The pool holds admitted pages alone, so no other page's row can match.
+                    pool = self._pool_rowids(
+                        pages, col,
+                        admitted_paths if allowed_paths is None
+                        else (path for path in allowed_paths if path in admitted_paths),
+                    )
+                    paths = [
+                        pool[rowid]
+                        for rowid, _rank in self._pool_matches(conn, ranking_params[0], pool, ranked=False)
+                    ]
+                    call_spans.measure(call_spans.CANDIDATES, len(paths))
+                    return admitted.score_counts(
+                        admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
+                    )
                 columns = "p.path, fts.stemmed" if postings is None else "p.path"
                 rows = conn.execute("SELECT " + columns + " " + ranked_rows, ranking_params)
                 try:
@@ -13182,6 +13608,16 @@ class LexicalStore:
                 params[corroboration_at:corroboration_end],
                 k,
             )
+        pages = None if allowed_paths is None or excluded_clause else self._stored_page_rows(conn)
+        if pages is not None:
+            # The statement below, for a store's pool of paths: its rows, scores and order. The
+            # rank is the same MATCH's bm25 over the catalogue, and ties order by path, whose
+            # binary collation is Python's string order.
+            pool = self._pool_rowids(pages, col, allowed_paths)
+            ranked = sorted(
+                (rank, pool[rowid]) for rowid, rank in self._pool_matches(conn, match, pool, ranked=True)
+            )
+            return [(path, -float(rank)) for rank, path in (ranked if k < 0 else ranked[:k])]
         params.append(k)
         rows = conn.execute(
             "SELECT p.path, -bm25(fts) AS score "
@@ -13191,6 +13627,32 @@ class LexicalStore:
             params,
         ).fetchall()
         return [(p, float(s)) for p, s in rows]
+
+    @staticmethod
+    def _pool_rowids(pages: Mapping[str, _PageRow], col: str, paths: Iterable[str]) -> dict[int, str]:
+        """The row id of each of `paths` that the kept rows hold in the scope `col` names, with its path."""
+        in_scope = operator.attrgetter(col)
+        return {
+            row.rowid: path for path in paths
+            if (row := pages.get(path)) is not None and in_scope(row) == 1
+        }
+
+    @staticmethod
+    def _pool_matches(
+        conn: sqlite3.Connection, match: str, pool: Mapping[int, str], *, ranked: bool,
+    ) -> list[tuple[int, float | None]]:
+        """`(row id, bm25)` for each row of `fts` that `match` selects and `pool` names.
+
+        The pool is a store's kept page rows by row id (`_pool_rowids`), so this reads the
+        full-text index alone and joins no page row. On `+fts.rowid`, which keeps the pool test
+        out of the full-text cursor: pushed into it, each row of the pool runs the MATCH again.
+        A reader that scores the rows itself passes `ranked=False` and gets None for each bm25.
+        """
+        return conn.execute(
+            f"SELECT fts.rowid, {'bm25(fts)' if ranked else 'NULL'} FROM fts "
+            "WHERE fts MATCH ? AND +fts.rowid IN (SELECT value FROM json_each(?))",
+            (match, json.dumps(list(pool))),
+        ).fetchall()
 
     @staticmethod
     def _corroborated_in_rank_order(
@@ -13497,6 +13959,48 @@ class LexicalStore:
             for rel, row in rows.items()
         }
 
+    def page_file_types(self, rel_paths: list[str]) -> dict[str, str]:
+        """Stored `pages.file_type` per path that has a row and a file type: one query per batch of paths."""
+        found: dict[str, str] = {}
+        if self._sidecar_unreadable():
+            return found
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return found
+                for start in range(0, len(rel_paths), _PATH_BATCH):
+                    batch = rel_paths[start : start + _PATH_BATCH]
+                    marks = ", ".join("?" for _path in batch)
+                    for path, file_type in conn.execute(
+                        f"SELECT path, file_type FROM pages WHERE path IN ({marks})",  # noqa: S608 - placeholders only
+                        batch,
+                    ):
+                        if file_type is not None:
+                            found[str(path)] = str(file_type)
+                return found
+        except sqlite3.Error as error:
+            self._note_query_failure(error, "lexical file-type probe declined (%s)")
+            return {}
+
+    def paths_of_file_type(self, file_type: str, *, after: str, limit: int) -> list[str] | None:
+        """Up to `limit` paths after `after` whose stored `pages.file_type` is `file_type`; None when this catalogue cannot answer."""
+        if self._sidecar_unreadable():
+            return None
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return None
+                return [
+                    str(path)
+                    for (path,) in conn.execute(
+                        "SELECT path FROM pages WHERE path > ? AND file_type = ? ORDER BY path LIMIT ?",
+                        (after, file_type, int(limit)),
+                    )
+                ]
+        except sqlite3.Error as error:
+            self._note_query_failure(error, "lexical file-type listing declined (%s)")
+            return None
+
     def page_eligibility_rows(
         self, rel_paths: list[str]
     ) -> dict[str, tuple[str | None, ...] | None]:
@@ -13606,6 +14110,10 @@ class LexicalStore:
         """
         from . import duplicates
 
+        if self._reads_store():
+            # The commit derived these rows in its own transaction. Reading a page file that store mode
+            # never wrote would flag the catalogue stale, and the next lookup would walk the whole vault.
+            return True
         if self._failed:
             self._payload_stale = True
             return False
@@ -14284,19 +14792,31 @@ class LexicalStore:
             if served is not None:
                 return served
         view = _admitted_catalog_view(self.vault_root)
+        if view is None and recall_checkpoint is not None:
+            held = _request_catalog_view(self.vault_root)
+            target = None if held is None else held.checkpoints.get(scope)
+            if target is not None and checkpoint_state(recall_checkpoint) == checkpoint_state(target):
+                # The request's own snapshot at exactly this checkpoint, which a later publication cannot move.
+                view = held
         if view is not None:
             try:
                 with call_spans.span("lexical.readiness"):
                     readiness = self._catalogue_view_status(view, scope, recall_checkpoint)
                 if not readiness.complete:
-                    # Only metadata disagrees (view, checkpoint, policy, schema or
-                    # identity); the worker's catch-up must prove the catalogue
-                    # exactly current, or the full pass runs.
-                    _schedule_runtime_catalog_repair(
-                        self.vault_root, lag_only=True, cause=RepairCause.CATALOGUE_LAG
-                    )
+                    if not view.retired():
+                        # Only metadata disagrees (view, checkpoint, policy, schema or
+                        # identity); the worker's catch-up must prove the catalogue
+                        # exactly current, or the full pass runs.
+                        _schedule_runtime_catalog_repair(
+                            self.vault_root, lag_only=True, cause=RepairCause.CATALOGUE_LAG
+                        )
+                    # A retired view schedules nothing: the eraser drops the rows from the catalogue itself.
                     return CatalogQueryResult(None, readiness)
-                return self._query_within_budget(view.connection, query_fn, readiness)
+                result = self._query_within_budget(view.connection, query_fn, readiness)
+                if result.readiness.complete and view.retired():
+                    # A Source erased while the query ran may be in the rows it read from the older snapshot.
+                    return CatalogQueryResult(None, CatalogReadiness("stale", False, readiness.backend))
+                return result
             except RegistryError:
                 return CatalogQueryResult(
                     None, CatalogReadiness("definitions_unavailable", False, backend())
@@ -15025,6 +15545,13 @@ class LexicalStore:
         the whole JSON array for each, so a few hundred candidates cost ~0.2 s.
         """
         col = "in_vault" if scope == "vault" else "in_kb"
+        pages = self._stored_page_rows(conn)
+        if pages is not None:
+            in_scope = operator.attrgetter(col)
+            return {
+                path: row.emitted_parent for path in paths
+                if (row := pages.get(path)) is not None and in_scope(row) == 1
+            }
         rows = conn.execute(
             "SELECT p.path, p.emitted_parent_path FROM json_each(?) requested "
             "CROSS JOIN pages p ON p.path = requested.value "
@@ -15175,11 +15702,15 @@ class LexicalStore:
 
     @staticmethod
     def _substring_predicate(
-        tokens: list[str], scope: str,
+        tokens: list[str], scope: str, *, page_filters: bool = True,
     ) -> tuple[list[str], list[object]]:
-        """The shared trigram accelerator and exact all-token substring predicate."""
+        """The shared trigram accelerator and exact all-token substring predicate.
+
+        `page_filters=False` leaves the scope and navigation tests out, for a reader that applies
+        them to its paths before the query and reads `tri` alone.
+        """
         col = "in_vault" if scope == "vault" else "in_kb"
-        clauses: list[str] = [f"p.{col} = 1", "p.is_nav = 0"]
+        clauses: list[str] = [f"p.{col} = 1", "p.is_nav = 0"] if page_filters else []
         params: list[object] = []
         long_tokens = [t for t in tokens if len(t) >= 3]
         if long_tokens:
@@ -15217,6 +15748,9 @@ class LexicalStore:
         allowed_paths: set[str] | None = None,
     ) -> list[str]:
         """Return the recency-ordered exact substring matches, capped after ordering."""
+        pages = None if allowed_paths is None else self._stored_page_rows(conn)
+        if pages is not None:
+            return self._pool_substring_query(conn, tokens, scope, k, allowed_paths, pages)
         if allowed_paths is None:
             clauses, params = self._substring_predicate(tokens, scope)
             source = "FROM tri JOIN pages p ON p.rowid = tri.rowid WHERE " + " AND ".join(clauses)
@@ -15235,6 +15769,40 @@ class LexicalStore:
             params,
         ).fetchall()
         return [r[0] for r in rows]
+
+    def _pool_substring_query(
+        self, conn: sqlite3.Connection, tokens: list[str], scope: str, k: int | None,
+        allowed_paths: Set[str], pages: Mapping[str, _PageRow],
+    ) -> list[str]:
+        """`_substring_query` for a store's pool of paths: the same matches, in the same order.
+
+        The kept rows decide scope and navigation and name each page's row id, so the query tests
+        only the pool's rows of `tri` and joins no page row. The kept `updated` values order the
+        matches as `ORDER BY p.updated DESC, p.path DESC` does: both columns are text, and the
+        binary collation of text is Python's string order.
+        """
+        in_scope = operator.attrgetter("in_vault" if scope == "vault" else "in_kb")
+        pool = {
+            row.rowid: (row.updated, path) for path in allowed_paths
+            if (row := pages.get(path)) is not None and in_scope(row) == 1 and row.is_nav == 0
+        }
+        clauses, params = self._substring_predicate(tokens, scope, page_filters=False)
+        matches = bool(clauses) and clauses[0] == "tri MATCH ?"
+        # MATCH stays first, as above. The unary plus keeps the pool test out of the full-text
+        # cursor, which would otherwise run the MATCH again for each row of the pool. Without a
+        # MATCH the pool leads, and each of its rows is one probe by row id.
+        clauses.insert(int(matches), ("+" if matches else "") + "tri.rowid IN (SELECT value FROM json_each(?))")
+        params.insert(int(matches), json.dumps(list(pool)))
+        rows = conn.execute("SELECT tri.rowid FROM tri WHERE " + " AND ".join(clauses), params)
+        matched: list[tuple[str, str]] = []
+        try:
+            while batch := rows.fetchmany(request_budget.CHECKPOINT_EVERY):
+                request_budget.checkpoint()
+                matched.extend(pool[rowid] for (rowid,) in batch)
+        finally:
+            rows.close()
+        matched.sort(reverse=True)
+        return [path for _updated, path in (matched if k is None else matched[:max(0, int(k))])]
 
     def _keyword_groups_query(
         self, conn: sqlite3.Connection, tokens: list[str], scope: str, limit: int,

@@ -11,6 +11,7 @@ import base64
 import gzip
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -20,9 +21,11 @@ from types import SimpleNamespace
 import pytest
 from cellctl.imports import JOB_FAILED_LOG_PHRASE
 
-from cloud_rehearsal import large_import, platform
+from cloud_rehearsal import infra, large_import, large_import_fixture, platform, scenarios, shell
+from cloud_rehearsal.infra import K3s
 from cloud_rehearsal.mcp_client import ToolResult
-from cloud_rehearsal.report import StepFailure
+from cloud_rehearsal.report import Report, StepFailure
+from cloud_rehearsal.shell import CommandFailed
 
 CLEAN = {"manifest_proof": [], "sources": [], "consumed": []}
 
@@ -153,9 +156,23 @@ def test_counter_growth_charges_a_phase_only_what_grew_in_it_and_restarts_from_z
 
     paging, index = large_import.counter_growth(rows, "paging"), large_import.counter_growth(rows, "index")
 
-    assert paging["io_read_bytes"] == 400 and paging["io_pressure_some_usec"] == 5
+    assert paging["io_read_bytes"] == 300 and paging["io_pressure_some_usec"] == 0  # the first reading is the baseline
     assert index["io_read_bytes"] == 50 + 30 and index["io_pressure_some_usec"] == 4 + 1
     assert paging["io_write_bytes"] is None and large_import.counter_growth(rows, "blind")["io_read_bytes"] is None
+
+
+def test_counter_growth_does_not_charge_the_first_phase_with_what_the_pod_did_before_the_run():
+    """Catches a pod that served earlier steps: its counters stand far above 0 at the first tick, and that history is not the phase's."""
+    rows = [{"label": "setup", "io_read_bytes": 9_000, "io_pressure_some_usec": 7_000},
+            {"label": "setup", "io_read_bytes": 9_050, "io_pressure_some_usec": 7_000},
+            {"label": "paging", "io_read_bytes": 9_200, "io_pressure_some_usec": 7_300}]
+
+    setup, paging = large_import.counter_growth(rows, "setup"), large_import.counter_growth(rows, "paging")
+
+    assert (setup["io_read_bytes"], setup["io_pressure_some_usec"]) == (50, 0)
+    assert (paging["io_read_bytes"], paging["io_pressure_some_usec"]) == (150, 300)
+    # A phase whose only reading is the baseline has no growth to report: unknown, not 0.
+    assert large_import.counter_growth(rows[:1], "setup")["io_read_bytes"] is None
 
 
 # --- filing ---------------------------------------------------------------------------------
@@ -251,29 +268,79 @@ def test_the_first_folder_bootstraps_the_knowledge_base_with_one_start_and_the_s
     assert "start" not in [kind for kind, _ in media.asked]
 
 
-def test_the_start_call_reports_the_cpu_the_cells_threads_used_during_it():
-    """Catches a calibration that charges the call with CPU the cell used before it, or reads a failed reading as 0."""
-    before = {"threads": {"7": ["worker", 5_000_000], "9": ["index", 2_000_000]}}
-    after = {"threads": {"7": ["worker", 24_000_000], "9": ["index", 3_000_000], "11": ["new", 1_000_000]}}
+def _ledger(*rows):
+    """A reading of the cell's call ledger as `LEDGER_SCRIPT` prints it, from (sequence, outcome, `command.body` thread CPU in microseconds)."""
+    return {"head": max((sequence for sequence, _, _ in rows), default=0),
+            "rows": [{"sequence": sequence, "outcome": outcome, "command_body_thread_cpu_us": cpu} for sequence, outcome, cpu in rows]}
+
+
+def test_the_start_call_reports_the_thread_cpu_of_its_own_ledger_row():
+    """Catches a calibration read from another instrument than its reference: the call's `command.body` thread CPU, not the cell's threads."""
+    earlier = (1, "refused", 17_000)
     done = _done("r1", filed=1, residual=_residual(0, {}))
     agent = Scripted({"start": [{"run_id": "r1"}], "file": [done],
                       STATUS: [_stored(["a"], finish=_recorded(1, residual=_residual(0, {})))]})
-    readings = iter([before, after])
+    readings = iter([_ledger(earlier), _ledger(earlier, (2, "ok", 19_271_524))])
 
-    async def read_threads():
+    async def read_ledger():
         return next(readings)
 
     notes, media = _folder(name="notes"), _folder(name="media")
-    asyncio.run(large_import.file_pages(agent, _plan(), notes, read_threads))
+    asyncio.run(large_import.file_pages(agent, _plan(), notes, read_ledger))
 
     start = notes.report["start_call"]
-    assert (start["busiest_thread"], start["busiest_thread_cpu_seconds"], start["all_threads_cpu_seconds"]) == ("worker", 19.0, 21.0)
-    assert start["cpu_seconds_by_thread"] == {"worker": 19.0, "index": 1.0, "new": 1.0} and start["wall_seconds"] == 0.5
-    # A reading that failed leaves the CPU unknown, and the second folder has no `start` call to measure.
-    unread = large_import.start_call_cpu(None, after, 3.0)
-    assert unread["busiest_thread_cpu_seconds"] is None and unread["all_threads_cpu_seconds"] is None
-    asyncio.run(large_import.file_pages(Scripted({"file": [done], STATUS: [_stored(["a"])]}), _plan(), media, read_threads))
+    assert (start["command_body_thread_cpu_seconds"], start["ledger_rows_gained"], start["wall_seconds"]) == (19.27, 1, 0.5)
+    # The second folder has no `start` call to measure, so it reads the ledger no more.
+    asyncio.run(large_import.file_pages(Scripted({"file": [done], STATUS: [_stored(["a"])]}), _plan(), media, read_ledger))
     assert "start_call" not in media.report
+
+
+@pytest.mark.parametrize("before, after", [
+    pytest.param(None, _ledger((1, "ok", 5_000_000)), id="the reading before the call failed"),
+    pytest.param(_ledger((1, "ok", 5_000_000)), None, id="the reading after the call failed"),
+    pytest.param(_ledger((1, "ok", 5_000_000)), _ledger((1, "ok", 5_000_000)), id="the call left no row"),
+    pytest.param(_ledger((1, "ok", 5_000_000)), _ledger((1, "ok", 5_000_000), (2, "ok", 6_000_000), (3, "ok", 7_000_000)),
+                 id="another caller's call is in the window"),
+    pytest.param(_ledger((1, "ok", 5_000_000)), _ledger((1, "ok", 5_000_000), (2, "ok", None)), id="the row kept no body span"),
+])
+def test_a_start_call_whose_ledger_row_is_not_one_clear_row_leaves_its_cpu_unknown_not_zero(before, after):
+    assert large_import.start_call_cpu(before, after, 3.0)["command_body_thread_cpu_seconds"] is None
+
+
+def test_a_start_call_that_was_refused_and_repeated_reports_the_row_that_ran():
+    """Catches the agent's wait-and-repeat after a refused write, which leaves a refused row beside the one that ran."""
+    before = _ledger((1, "ok", 5_000_000))
+    after = _ledger((1, "ok", 5_000_000), (2, "refused", 20_000), (3, "ok", 19_271_524))
+
+    start = large_import.start_call_cpu(before, after, 21.0)
+
+    assert (start["command_body_thread_cpu_seconds"], start["ledger_rows_gained"]) == (19.27, 1)
+
+
+def test_the_ledger_script_reads_the_command_body_thread_cpu_of_each_row_and_skips_a_torn_line(tmp_path):
+    """Catches a read of CPU from the wrong level of a ledger row: it sits in the `command.body` span's `fields`."""
+    stub = tmp_path / "stub"
+    (stub / "exomem").mkdir(parents=True)
+    (stub / "exomem" / "__init__.py").write_text("")
+    # `ledger_path` is the one function of `exomem.call_ledger` that the script uses.
+    (stub / "exomem" / "call_ledger.py").write_text(
+        "from pathlib import Path\n\n\ndef ledger_path():\n    return Path(__file__).parents[1] / 'ledger.jsonl'\n")
+    rows = [{"sequence": 1, "tool": "observe_transfer", "outcome": "refused", "spans": None},
+            {"sequence": 2, "tool": "adoption_studio", "outcome": "ok", "spans": [
+                {"count": 1, "ms": 20458.14, "name": "command.leaf"},
+                {"count": 1, "fields": {"process_cpu_us": 19404851, "thread_cpu_us": 19271524, "thread_waits": 65918},
+                 "ms": 20417.39, "name": "command.body"}]}]
+    (stub / "ledger.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows) + '{"sequence": 3, "tool": "adopt')
+
+    def read():
+        script = subprocess.run([sys.executable, "-c", large_import.LEDGER_SCRIPT], capture_output=True, text=True, check=True,
+                                timeout=60, env={**os.environ, "PYTHONPATH": str(stub)})
+        return json.loads(script.stdout)
+
+    assert read() == {"head": 2, "rows": [{"sequence": 1, "outcome": "refused", "command_body_thread_cpu_us": None},
+                                          {"sequence": 2, "outcome": "ok", "command_body_thread_cpu_us": 19271524}]}
+    (stub / "ledger.jsonl").unlink()
+    assert read() == {"head": 0, "rows": []}  # a cell that has served no call has no ledger yet
 
 
 def test_a_stop_for_lack_of_space_ends_filing_and_is_reported():
@@ -379,7 +446,7 @@ def test_a_page_without_a_finish_count_leaves_its_unconsumed_files_unknown_not_z
 
 
 def test_a_deadline_that_stops_filing_still_reports_the_calls_made():
-    """Catches the report that lost every page because the deadline check came before the pages were recorded."""
+    """Keep observed page rates and the expired projection when the deadline stops filing."""
     agent = Scripted({"file": [_working("r1", filed=40, token="a"), _working("r1", filed=90, token="b")]})
     folder = _folder(name="media")
     plan = _plan()
@@ -388,6 +455,7 @@ def test_a_deadline_that_stops_filing_still_reports_the_calls_made():
     def require_time(what, *, seconds=0):
         checks.append(what)
         if len(checks) == 3:
+            plan.deadline = time.monotonic()
             raise large_import.OutOfTime(f"the scenario's deadline came before {what}")
 
     plan.require_time = require_time
@@ -397,9 +465,32 @@ def test_a_deadline_that_stops_filing_still_reports_the_calls_made():
 
     (page,) = folder.report["pages"]
     assert [step["files"] for step in page["file_steps"]] == [40, 50]
-    assert folder.report["file_projection"]["files_filed"] == 90  # kept current before the deadline check, as the pages are
+    assert page["files_per_second"] == 90.0
+    assert folder.report["file_projection"]["files_filed"] == 90
+    assert folder.report["file_projection"]["deadline_seconds_left"] == 0
     assert folder.report["file_seconds_by_page"] == [
         {"page": 1, "calls": 2, "file_seconds": 1.0, "longest_call_seconds": 0.5}]
+
+
+def test_a_deadline_during_the_final_status_read_keeps_the_filing_result(monkeypatch):
+    """A status timeout must not leave the time before that status read in the report."""
+    agent = Scripted({"file": [_done("r1", filed=90)]})
+    folder = _folder(name="media")
+    plan = _plan()
+
+    async def read_run(agent, run_id):
+        plan.deadline = time.monotonic()
+        raise large_import.OutOfTime("the scenario's deadline came during status")
+
+    monkeypatch.setattr(large_import, "read_run", read_run)
+
+    with pytest.raises(large_import.OutOfTime, match="during status"):
+        asyncio.run(large_import.file_pages(agent, plan, folder))
+
+    (page,) = folder.report["pages"]
+    assert page["files_per_second"] == 180.0
+    assert folder.report["file_projection"]["files_filed"] == 90
+    assert folder.report["file_projection"]["deadline_seconds_left"] == 0
 
 
 def test_a_deadline_that_stops_paging_still_reports_the_refusals_counted_so_far(monkeypatch):
@@ -438,6 +529,39 @@ def test_a_deadline_that_stops_paging_still_reports_the_refusals_counted_so_far(
     assert reported["agent_calls"]["count"] == 1 and reported["agent_calls"]["by_cause"] == {"holder_overdue": 1}
 
 
+def test_a_journal_read_that_fails_after_the_paging_does_not_replace_the_error_that_ended_it(capsys):
+    """Catches the kubectl failure of the closing journal read that took the place of the deadline that ended the paging."""
+    pod_lookups = []
+
+    def runtime_pod(cell_id):
+        pod_lookups.append(cell_id)
+        if len(pod_lookups) > 1:  # the first journal read answers, the closing one finds kubectl failing
+            raise CommandFailed(["kubectl", "get", "pods"], 1, "", "the connection to the server was refused")
+        return {"metadata": {"name": "cell-0"}}
+
+    journal = json.dumps({"rows": 5, "busy_by_command": {}, "inode": 7})
+    ctx = SimpleNamespace(a=SimpleNamespace(cell_id="c-1"), runtime_pod=runtime_pod,
+                          exec_in=lambda *command: SimpleNamespace(stdout=journal))
+    agent = Scripted({"file": [_working("r1", filed=40, token="a")]})
+    agent.refusals = []
+    folder = _folder(name="media")
+    plan = _plan()
+    checks = []
+
+    def require_time(what, *, seconds=0):
+        checks.append(what)
+        if len(checks) == 2:
+            raise large_import.OutOfTime(f"the scenario's deadline came before {what}")
+
+    plan.require_time = require_time
+
+    with pytest.raises(large_import.OutOfTime):
+        asyncio.run(large_import.page_stage(ctx, agent, plan, folder))
+
+    assert folder.report["paging_refusals"]["journal"] == {"count": None, "by_command": None}
+    assert "refusal journal" in capsys.readouterr().out  # the failed read is logged, not lost
+
+
 def test_a_reply_without_counts_leaves_its_files_and_the_rate_unknown_not_zero():
     steps = [large_import.file_step({"progress": {"filed": 10}}, 2.0, before=0),
              large_import.file_step({}, 2.0, before=10)]
@@ -449,12 +573,17 @@ def test_a_reply_without_counts_leaves_its_files_and_the_rate_unknown_not_zero()
 # --- the agent's calls across a restarting cell ---------------------------------------------
 
 
+HANGS = object()  # a call that the cell never answers
+
+
 class Session:
     def __init__(self, script):
         self.script = script
 
     async def call(self, name, arguments):
         step = self.script.pop(0)
+        if step is HANGS:
+            await asyncio.Event().wait()
         if isinstance(step, Exception):
             raise step
         return step
@@ -614,6 +743,16 @@ def test_a_rebuild_waiting_for_space_shows_its_byte_figures_from_the_app_log_not
     assert kept["exomem.log"]["space_waits"] == {"count": 2, "last": {"space_needed_bytes": 900, "space_free_bytes": 400}}
 
 
+def test_a_log_tail_with_no_repair_event_reports_its_space_waits_as_unknown_not_zero(monkeypatch, tmp_path):
+    log = "\n".join([json.dumps({"event": "http_request", "fields": {"status": 200}}), "not json at all"]).encode()
+    ctx = SimpleNamespace(stack=SimpleNamespace(workdir=tmp_path))
+    monkeypatch.setattr(large_import, "exec_json", lambda *_args, **_kwargs: _log_in_the_pod(log))
+
+    kept = asyncio.run(large_import.keep_cell_app_logs(ctx, "end"))
+
+    assert kept["exomem.log"]["space_waits"] == {"count": None, "last": None}
+
+
 def test_the_ceiling_and_the_import_reserve_come_from_one_run_of_the_image(monkeypatch):
     calls = []
 
@@ -701,3 +840,218 @@ def test_the_app_log_is_kept_before_the_discard_replaces_the_pod(monkeypatch):
     asyncio.run(large_import.discard(Cell(), Refusing(), _plan(), _folder()))
 
     assert events.index("app log kept for notes") < events.index("transfer_memory")
+
+
+# --- a hung call ends at the deadline and leaves its evidence --------------------------------
+
+
+def _plan_with(seconds):
+    plan = _plan()
+    plan.deadline = time.monotonic() + seconds
+    return plan
+
+
+def test_a_call_the_cell_never_answers_is_ended_at_the_deadline_and_named():
+    """Catches the hang that the between-calls deadline check could not see: one call that never returned held the run
+    until the step's own timeout killed it, and the report and the cell's evidence went with it."""
+    agent = large_import.Agent(Client([HANGS]), _plan_with(0.2))
+    agent.where = "media folder, file call 7, 3 pages so far"
+    started = time.monotonic()
+
+    with pytest.raises(large_import.OutOfTime) as ended:
+        asyncio.run(asyncio.wait_for(agent.import_op("file", path="p"), timeout=5))
+
+    assert time.monotonic() - started < 3
+    message = str(ended.value)
+    assert "manage_memory.file" in message and "media folder, file call 7, 3 pages so far" in message
+    assert re.search(r"after \d+\.\d s", message)
+
+
+def test_a_call_that_the_boundary_keeps_refusing_names_the_cause_when_the_deadline_ends_it():
+    """Catches a retry chain that is its own hang: each refusal is retried after its pause, so no single request is slow."""
+    agent = large_import.Agent(Client([_busy("holder_overdue") for _ in range(5)]), _plan_with(0.3))
+
+    with pytest.raises(large_import.OutOfTime) as ended:
+        asyncio.run(asyncio.wait_for(agent.call("manage_memory", {}, kind="file"), timeout=5))
+
+    assert "holder_overdue" in str(ended.value) and len(agent.refusals) >= 1
+
+
+def test_a_call_made_after_the_deadline_is_not_sent():
+    agent = large_import.Agent(Client([_reply({"ok": True})]), _plan_with(-1))
+
+    with pytest.raises(large_import.OutOfTime, match="search_memory"):
+        asyncio.run(agent.call("search_memory", {"query": "q"}))
+
+
+def _the_container(tmp_path, seconds=3):
+    """Stands for the K3s container: it runs what `docker exec <container>` was given, with a `kubectl` that takes
+    `seconds`. The host's own `timeout` is the container's, and the docker client's death is not modelled: only the
+    command's own limit can end the call."""
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text(f"#!/bin/sh\nsleep {seconds}\n")
+    kubectl.chmod(0o755)
+
+    def run(command, **kwargs):
+        inner = command[command.index("c") + 1:]
+        return shell.run([str(kubectl) if word == "kubectl" else word for word in inner],
+                         check=kwargs.get("check", True), timeout=None)
+
+    return run
+
+
+@pytest.mark.parametrize("check", [True, False])
+def test_a_kubectl_call_that_outlives_the_scenarios_time_is_ended_in_the_container_and_named(monkeypatch, tmp_path, check):
+    """Catches a kubectl that the docker client's death left running: `timeout` inside the container ends it, and its
+    exit status reads as the call's limit, with the call named."""
+    plan = _plan_with(0.3)
+    plan.begin_stage()
+    monkeypatch.setattr(infra, "run", _the_container(tmp_path))
+    ctx = SimpleNamespace(large_import=plan, stack=SimpleNamespace(k3s=K3s(container="c", ip="10.0.0.1")))
+    started = time.monotonic()
+
+    with pytest.raises(large_import.OutOfTime, match="kubectl exec"):
+        scenarios.Context.kubectl(ctx, "exec", "--namespace", "cell-a", "pod", "--", "python3", check=check)
+
+    assert time.monotonic() - started < 2.5
+
+
+def test_the_log_snapshots_of_a_large_import_end_a_read_that_the_cluster_does_not_answer(monkeypatch, tmp_path):
+    """Catches `snapshot_logs` reading with the 900-second default once the stage had ended: six reads of a cluster
+    that stopped answering held the report for up to 90 minutes."""
+    plan = _plan_with(-1)
+    plan.read_seconds = 0.3
+    monkeypatch.setattr(infra, "run", _the_container(tmp_path))
+    ctx = SimpleNamespace(large_import=plan, stack=SimpleNamespace(k3s=K3s(container="c", ip="10.0.0.1")),
+                          tenants=[], log_snapshots=[])
+    started = time.monotonic()
+
+    with pytest.raises(StepFailure, match="kubectl logs"):
+        scenarios.snapshot_logs(ctx)
+
+    assert time.monotonic() - started < 2.5
+
+
+BOUNDARY = {"state": "held", "operation": "lexical_repair", "holder_kind": "background", "age_seconds": 1500.0}
+
+
+def _stage_ctx(monkeypatch, tmp_path, plan, run_folder):
+    """A context that `run_large_import` can run on: the cell's reads are stubs and `run_folder` stands for both folders.
+    Returns it with the list of what the run kept."""
+    plan.sizing = large_import_fixture.Sizing(
+        notes_bytes=1, media_bytes=1, volume_gib=17, files_notes=1, files_media=1, scaled=False,
+        proves_one_copy_only=True, note="", fullest_volume_bytes=1, staged_copies_peak_bytes=1)
+    kept = []
+
+    async def fetchrow(*_args):
+        return {"observed_state": "importing"}
+
+    ctx = SimpleNamespace(
+        report=SimpleNamespace(stages={"large_import": {}}, environment={}), a=SimpleNamespace(cell_id="c", session=None),
+        stack=SimpleNamespace(workdir=tmp_path), resolver=None, browser=None, substrate=SimpleNamespace(redirect_uri=""),
+        large_import=plan, fetchrow=fetchrow)
+
+    async def volume(_ctx):
+        return {"pvc_request": "17Gi", "pvc_request_bytes": 17 * large_import_fixture.GIB, "cell_row_storage_gib": 17}
+
+    async def first_session(*_args, **_kwargs):
+        return []
+
+    async def app_logs(_ctx, label):
+        kept.append(f"app log {label}")
+        return {}
+
+    def probe(_ctx, script, *_args, **_kwargs):
+        return {"boundary": BOUNDARY, "journal_tail": []} if script == large_import.HANG_SCRIPT else [plan.ceiling, plan.reserve]
+
+    monkeypatch.setattr(large_import, "TenantClient", lambda *_args: Client([HANGS]))
+    monkeypatch.setattr(large_import, "first_session", first_session)
+    monkeypatch.setattr(large_import, "exec_json", probe)
+    monkeypatch.setattr(large_import, "read_cell", lambda _ctx: {"ready": {"status": "starting", "repair": {"phase": "rebuilding"}}})
+    monkeypatch.setattr(large_import, "run_folder", run_folder)
+    monkeypatch.setattr(large_import, "volume_state", volume)
+    monkeypatch.setattr(large_import, "measurements", lambda *_args: {})
+    monkeypatch.setattr(large_import, "save_import_failure_evidence", lambda _ctx: kept.append("failure evidence") or {})
+    monkeypatch.setattr(large_import, "save_cell_logs", lambda _ctx: kept.append("pod log"))
+    monkeypatch.setattr(large_import, "keep_cell_app_logs", app_logs)
+    return ctx, kept
+
+
+def test_a_hung_call_ends_the_stage_with_the_call_named_and_the_cells_state_collected(monkeypatch, tmp_path):
+    """The workflow's one proof: a call that never returns still yields a finding that names it, the evidence of what the
+    cell was held by, and the logs the run keeps, because the stage ends instead of waiting for the step's timeout."""
+
+    async def hangs(_ctx, agent, _plan, _out, sampler, _name, _space):
+        sampler.label = "notes.paging"
+        agent.where = "notes folder, file call 5, 2 pages so far"
+        await agent.import_op("file", path="p")
+
+    plan = _plan_with(0.3)
+    ctx, kept = _stage_ctx(monkeypatch, tmp_path, plan, hangs)
+
+    asyncio.run(asyncio.wait_for(large_import.run_large_import(ctx, plan), timeout=20))
+
+    stage = ctx.report.stages["large_import"]
+    (finding,) = stage["findings"]
+    assert finding["deadline"] is True and finding["phase"] == "notes.paging"
+    assert "manage_memory.file" in finding["message"] and "notes folder, file call 5, 2 pages so far" in finding["message"]
+    assert finding["latest_import"] == {"observed_state": "importing"}
+    assert stage["hang_evidence"]["boundary"] == {"boundary": BOUNDARY, "journal_tail": []}
+    assert stage["hang_evidence"]["last_sample"]["ready"]["repair"] == {"phase": "rebuilding"}
+    assert {"failure evidence", "pod log", "app log end"} <= set(kept)
+    assert stage["verdict"] == "fail"
+
+
+@pytest.mark.parametrize("how", ["passes", "hangs"])
+def test_the_stages_call_limits_end_with_the_stage(monkeypatch, tmp_path, how):
+    """Catches the wrap-up limits outliving the stage: a kubectl read after it (the post checks) kept the 60-second limit
+    or the one-second floor, so a healthy cluster failed the run with exit status 2."""
+
+    async def folder(_ctx, agent, _plan, _out, sampler, _name, _space):
+        sampler.label = "notes.paging"
+        if how == "hangs":
+            await agent.import_op("file", path="p")
+        return {"manifest_proof": [], "sources": [], "consumed": []}
+
+    plan = _plan_with(0.3 if how == "hangs" else 60)
+    ctx, _kept = _stage_ctx(monkeypatch, tmp_path, plan, folder)
+    limits = []
+    ctx.stack.k3s = SimpleNamespace(kubectl=lambda *_args, **kwargs: limits.append(kwargs.get("timeout")))
+
+    asyncio.run(asyncio.wait_for(large_import.run_large_import(ctx, plan), timeout=20))
+    scenarios.Context.kubectl(ctx, "get", "pods")
+
+    assert limits == [None]
+
+
+def test_the_report_and_the_kept_diagnostics_leave_before_the_post_checks_read_the_cluster(monkeypatch, tmp_path):
+    """Catches post checks that stalled on a cluster which stopped answering ahead of the report's first write: the
+    step's own timeout then killed the run, and the report and the cell's logs went with it."""
+    from cloud_rehearsal import __main__ as entry
+
+    report = Report(run_id="r")
+    report.stages["large_import"] = {"verdict": "fail"}
+    report_path = tmp_path / "out" / "report.json"
+    work = tmp_path / "work"
+    (work / "diagnostics").mkdir(parents=True)
+    (work / "diagnostics" / "cell-pod.log").write_text("the cell's log")
+    artifacts = tmp_path / "artifacts"
+    monkeypatch.setenv("REHEARSAL_DIAGNOSTICS_DIR", str(artifacts))
+    on_disk = {}
+
+    async def steps(_ctx, only=None):
+        return None
+
+    def stalls(_ctx):
+        on_disk["report"] = json.loads(report_path.read_text())["stages"] if report_path.exists() else None
+        on_disk["log"] = (artifacts / "cell-pod.log").exists()
+        raise TimeoutError("the cluster did not answer")
+
+    monkeypatch.setattr(entry, "run_steps", steps)
+    monkeypatch.setattr(entry, "close_clients", steps)
+    monkeypatch.setattr(entry, "post_checks", stalls)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(entry._steps_then_checks(SimpleNamespace(), report, report_path, work, None))
+
+    assert on_disk == {"report": {"large_import": {"verdict": "fail"}}, "log": True}

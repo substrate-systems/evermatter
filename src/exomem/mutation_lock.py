@@ -349,6 +349,37 @@ def absorbing_busy() -> Iterator[None]:
         _ABSORBING_BUSY.reset(token)
 
 
+#: The wait that a reply's optional guidance may spend on held boundaries, all its holds together.
+#: Ordinary contention is another save's hold of the same reserved state, which lasts milliseconds, so
+#: one second covers a pile of them. A scan or a stuck holder keeps a boundary for seconds: its cost is
+#: the advice, which a queued recovery job delivers later, and never a reply that waits out
+#: `EXOMEM_MUTATION_TIMEOUT` (tens of seconds on a service) once per hold.
+OPTIONAL_WAIT_SECONDS = 1.0
+
+_WAIT_DEADLINE: ContextVar[float | None] = ContextVar("exomem_optional_wait_deadline", default=None)
+
+
+def optional_wait_deadline() -> float:
+    """The `time.monotonic()` deadline for one reply's optional guidance, started now."""
+    return time.monotonic() + OPTIONAL_WAIT_SECONDS
+
+
+@contextmanager
+def waiting_until(deadline: float) -> Iterator[None]:
+    """Run optional work whose holds share one deadline instead of each waiting out the full timeout.
+
+    A hold that the deadline cuts short, or that starts after it, raises `_Contended`: no refusal is
+    logged, as no client sees one, and the work's own optional-failure handling absorbs it. A hold that
+    the boundary grants at once is unaffected. An enclosing window keeps its nearer deadline.
+    """
+    outer = _WAIT_DEADLINE.get()
+    token = _WAIT_DEADLINE.set(deadline if outer is None else min(deadline, outer))
+    try:
+        yield
+    finally:
+        _WAIT_DEADLINE.reset(token)
+
+
 #: Called once after THIS thread acquires a vault mutation boundary at depth
 #: 0->1 (`on_boundary_acquired`). For a keyed write whose queue turn ends the
 #: moment its attempt holds the boundary, not when its command returns: the
@@ -2419,6 +2450,10 @@ class VaultMutationCoordinator:
         # never memoised: `hold` reads their real state every time.
         self.state_root = state_paths.resolved_vault_path(state_root)
         self.identity = canonical_mutation_identity(vault_or_cell)
+        # A string names an opaque cell, which has no vault whose mode a hold's population could ask.
+        self.vault_path = (
+            state_paths.resolved_vault_path(vault_or_cell) if isinstance(vault_or_cell, os.PathLike) else None
+        )
         digest = hashlib.sha256(self.identity.encode("utf-8")).hexdigest()
         lock_root = self.state_root / "mutation-locks"
         self.lock_path = lock_root / f"{digest}.lock"
@@ -2431,6 +2466,22 @@ class VaultMutationCoordinator:
         self.name = name
         # Keyed writes that wait their turn outside `hold()`, which no waiter count can see.
         self._queued_writers = queued_writers
+
+    def _feed_hold_bar(self, operation: str | None, holder_kind: str, hold_ms: float) -> None:
+        """Give a released vault-boundary hold to the governed-write hold bar (`latency_watch.observe_hold`)."""
+        if self.kind != COORDINATOR_VAULT_BOUNDARY or self.vault_path is None:
+            return
+        try:
+            from . import latency_watch
+
+            latency_watch.observe_hold(
+                self.vault_path,
+                operation=_safe_label(operation, fallback=UNKNOWN_LABEL),
+                holder_kind=holder_kind,
+                hold_ms=hold_ms,
+            )
+        except Exception:  # noqa: BLE001 - observability must never break a mutation
+            pass
 
     def current_thread_holds_boundary(self) -> bool:
         """Whether this thread owns this vault/cell's exact mutation boundary."""
@@ -2685,6 +2736,8 @@ class VaultMutationCoordinator:
         if timeout < 0:
             raise ValueError("mutation lock timeout must be non-negative")
         wait_start = time.monotonic()
+        if (ceiling := _WAIT_DEADLINE.get()) is not None:
+            timeout, probe = min(timeout, max(0.0, ceiling - wait_start)), True
         # Clear any prior hold's timing so a mutation that fails BEFORE
         # acquiring can never journal a previous mutation's wait/hold values.
         _forget_timing(self)
@@ -2723,6 +2776,7 @@ class VaultMutationCoordinator:
         if not entered:
             raise _Contended() if probe else self._refused(wait_start)
         released_work: tuple[Callable[[], None], ...] = ()
+        released_hold: tuple[str | None, str, float] | None = None
         try:
             handle = self._open_lock_file(self.lock_path)
             metadata_handle = self._open_lock_file(self.metadata_lock_path)
@@ -2881,11 +2935,15 @@ class VaultMutationCoordinator:
                         operation, holder_kind, wait_ms=wait_ms, hold_ms=hold_ms
                     )
                 _observe_boundary_ms("exomem_boundary_hold_ms", hold_ms)
+                released_hold = (operation, holder_kind, hold_ms)
         finally:
             state.guard.release()
             # A waiting borrower waits on `turn`, not on the guard (`_enter_or_borrow`).
             with state.turn:
                 state.turn.notify_all()
+            # After the guard: the bar's scan of its samples must never make a waiting thread wait longer.
+            if released_hold is not None:
+                self._feed_hold_bar(*released_hold)
             for work in released_work:
                 try:
                     work()

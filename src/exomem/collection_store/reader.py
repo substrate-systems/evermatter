@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from typing import Any
 
-from .. import call_spans, record_formats
+from .. import call_spans, query_data, record_formats
 from .. import structured_collections as collections
-from . import governance, typed_storage
+from . import connection, governance, typed_storage
 
 
 def row_source(manifest: collections.CollectionManifest, item: Mapping[str, Any]) -> str:
@@ -38,7 +39,13 @@ class StoreAdapter:
         """Bound this adapter's reads by one Records query deadline."""
         from ..query_engine import runtime
 
-        self.deadline = runtime.Deadline(runtime.PROFILES["records"]["timeout_ms"])
+        self.deadline = runtime.current_deadline() or runtime.Deadline(runtime.PROFILES["records"]["timeout_ms"])
+        if self.detached_records_snapshot:
+            self.writer.handle.query_deadline = self.deadline
+
+    @property
+    def detached_records_snapshot(self) -> bool:
+        return getattr(self.writer.handle, "query_snapshot", None) is not None
 
     def _deadline_scope(self):
         if self.deadline is None:
@@ -48,10 +55,42 @@ class StoreAdapter:
         return runtime.deadline_scope(self.deadline)
 
     def read(self) -> record_formats.AdapterSnapshot:
-        with self._deadline_scope(), self.writer.read_collection(self.manifest) as manifest:
-            return self._read(manifest)
+        from ..query_engine import runtime
+
+        try:
+            with self._deadline_scope(), self.writer.read_collection(self.manifest) as manifest:
+                return self._read(manifest)
+        except runtime.RecordVisitLimit as error:
+            raise runtime.records_refusal(error, self.deadline, rows_fit=self.rows_fit_records_query()) from error
+
+    def rows_fit_records_query(self) -> bool | None:
+        """Whether this collection's stored rows fit one Records query's row visits, or None when unknown.
+
+        Counted as the idle route's admission counts them, so True means that route can answer.
+        """
+        from ..query_engine import runtime
+
+        if self.manifest.derived:
+            return None  # Its rows live in the derived file, whose basis can still be settling.
+        limit = runtime.PROFILES["records"]["max_row_visits"]
+        try:
+            (rows,) = self.writer.connection.execute(
+                "SELECT count(*) FROM (SELECT 1 FROM items WHERE collection_id=? LIMIT ?)",
+                (self.manifest.collection_id, limit + 1),
+            ).fetchone()
+        except sqlite3.Error:
+            return None
+        return rows <= limit
+
+    def _uniform_snapshot(self, manifest: collections.CollectionManifest) -> str:
+        snapshot = self.writer._operation.uniform_summary_snapshot(manifest.collection_id)
+        if snapshot is None:
+            raise connection.RecordsSnapshotIneligible
+        return snapshot
 
     def _read(self, manifest: collections.CollectionManifest) -> record_formats.AdapterSnapshot:
+        if self.detached_records_snapshot:
+            raise connection.RecordsSnapshotIneligible
         with call_spans.span("store.authorized_rows"):
             items, snapshot, _ = self.writer._operation.authorized_rows(manifest.collection_id)
         items.sort(key=governance.input_order(manifest))
@@ -68,14 +107,14 @@ class StoreAdapter:
         if grammar is not None and grammar.note_field is not None and grammar.note_field not in fields:
             fields.append(grammar.note_field)
         records = []
-        for item in items:
+        every = [{name: values[name] for name in fields if name in values}
+                 for values in (json.loads(item["values_json"]) for item in items)]
+        if self.project_values is not None:
+            with call_spans.span("store.project_values"):
+                every = query_data.project_rows(self.project_values, every)
+        for item, values in zip(items, every, strict=True):
             source = collections.SourceVersion(row_source(manifest, item), item.get("public_version") or self.writer._version(item))
-            stored = json.loads(item["values_json"])
-            values = {name: stored[name] for name in fields if name in stored}
             identity = collections.ItemIdentity(manifest.collection_id, item["item_key"])
-            if self.project_values is not None:
-                with call_spans.span("store.project_values"):
-                    values = self.project_values(values)
             records.append(record_formats.Record(
                 identity,
                 values,
@@ -97,21 +136,41 @@ class StoreAdapter:
         typed v1 rows have no parity proof on the selecting scan.
         """
         from ..query_engine import runtime
+        from ..query_engine.errors import RecordVisitLimit
 
         with self._deadline_scope(), self.writer.read_collection(self.manifest) as manifest:
             operation = self.writer._operation
             if manifest.derived or not operation.field_plan(manifest).owner:
                 yield None
                 return
-            snapshot = operation.row_release(manifest.collection_id)[1]
-            with runtime.read_session(self.writer.root, self.writer.handle.path,
-                                      limits=runtime.QueryLimits(profile="records"),
-                                      deadline=runtime.current_deadline()) as session:
-                admitted = session.admit(manifest.collection_id)
-                if admitted.layout is not None and admitted.layout.encoding != typed_storage.TYPED_V2:
+            query_snapshot = getattr(self.writer.handle, "query_snapshot", None)
+            if query_snapshot is not None:
+                snapshot = None
+            elif runtime.current_queued_checkpoint() is not None:
+                # A whole read handles partial and non-summary snapshots under the same allowance.
+                snapshot = operation.uniform_summary_snapshot(manifest.collection_id)
+                if snapshot is None:
                     yield None
                     return
-                yield _Selecting(self, manifest, snapshot, admitted)
+            else:
+                snapshot = operation.row_release(manifest.collection_id)[1]
+            try:
+                with runtime.read_session(
+                    self.writer.root, self.writer.handle.path, limits=runtime.QueryLimits(profile="records"),
+                    deadline=runtime.current_deadline(), snapshot=query_snapshot,
+                ) as session:
+                    if query_snapshot is not None:
+                        snapshot = self._uniform_snapshot(manifest)
+                    admitted = session.admit(manifest.collection_id)
+                    if admitted.layout is not None and admitted.layout.encoding != typed_storage.TYPED_V2:
+                        yield None
+                        return
+                    yield _Selecting(self, manifest, snapshot, admitted)
+            except RecordVisitLimit as error:
+                if query_snapshot is not None:
+                    raise runtime.records_refusal(error, self.deadline, rows_fit=self.rows_fit_records_query()) \
+                        from error
+                raise
 
     def refuse_mutation(self, action: str) -> None:
         raise collections.CollectionError("UNSUPPORTED_RECORD_MUTATION", f"{action} is unsupported")
@@ -136,6 +195,30 @@ class _Selecting:
         return sqlite.execute_legacy(self.admitted, query, path=self.manifest.storage.source,
                                      format=self.manifest.storage.strategy, lead=lead)
 
+    def leading_for_inference(self, limit: int) -> tuple[int, ...]:
+        """Use the item-key index for the released summary's first input rows."""
+        from ..query_engine import legacy
+
+        admitted = self.admitted
+        admitted.check()
+        if self.manifest.view_mode == governance.SUMMARY and admitted.membership_sql == "1":
+            # Summary order is item key. Its two-page prefix has a fixed allowance,
+            # independent of the rows evaluated by the query.
+            session = admitted.session
+            prefix_limit = 2 * limit
+            if session.queued_records:
+                prefix_limit = min(prefix_limit, session._visits_remaining() + 1)
+            rows = session.connection.execute(
+                "SELECT row_id, retracted_txn FROM item_rows WHERE collection_id = ? ORDER BY item_key LIMIT ?",
+                (admitted.collection_id, prefix_limit),
+            ).fetchall()
+            if session.queued_records:
+                session.charge_visits(len(rows))
+            leading = tuple(row_id for row_id, retracted in rows if retracted is None)[:limit]
+            if len(leading) == limit or len(rows) < 2 * limit:
+                return leading
+        return self.select(legacy.normalize(columns_available=(), limit=1), lead=limit).leading_row_ids
+
     def records(self, row_ids: Sequence[int]) -> record_formats.AdapterSnapshot:
         """The records of ``row_ids`` in that order, built as the whole read builds each one.
 
@@ -148,18 +231,27 @@ class _Selecting:
 
         def read(part):
             session.check()
+            if session.queued_records:
+                session.charge_visits(len(part))
             sql = (f"SELECT {','.join(_RECORD_COLUMNS)} FROM items "  # noqa: S608 - fixed names, bound ids
                    f"WHERE row_id IN ({','.join('?' * len(part))})")
-            return packed.rows(conn, sql, part, len(_RECORD_COLUMNS))
+            return packed.rows(conn, sql, part, len(_RECORD_COLUMNS),
+                               before_replay=session.charge_visits if session.queued_records else None)
 
         def fetch(sql, parameters, width):
             session.check()
-            return packed.rows(conn, sql, parameters, width)
+            return packed.rows(conn, sql, parameters, width,
+                               before_replay=session.charge_visits if session.queued_records else None)
+
+        def hydrate(part):
+            if session.queued_records:
+                session.charge_visits(sum(item["encoding"] != typed_storage.JSON_V1 for item in part))
+            return typed_storage.hydrate(conn, list(part), fetch=fetch)
 
         with call_spans.span("store.materialize", {"items": len(row_ids)}):
             items = [dict(zip(_RECORD_COLUMNS, row, strict=True))
                      for row in packed.in_chunks(read, list(row_ids), 128)]
-            packed.in_chunks(lambda part: typed_storage.hydrate(conn, list(part), fetch=fetch), items, 128)
+            packed.in_chunks(hydrate, items, 128)
             items.sort(key=governance.input_order(self.manifest))
             parsed = self.adapter._snapshot(self.manifest, items, self.snapshot)
         by_key = {record.identity.key: record for record in parsed.records}

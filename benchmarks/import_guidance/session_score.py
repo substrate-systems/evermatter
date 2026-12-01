@@ -15,11 +15,23 @@ A case that hands the agent a file, as an image in a turn, adds one optional fie
 proof the agent keeps as Evidence in that turn) or `"withhold"` (the file shows a card number or a code the agent never
 keeps). `evidence_custody_outcomes` checks it against the call log.
 
+An optional second scorer-only file, `answer-keys/<case-id>.calls.json`, names the pages the agent must open:
+
+    {
+      "must_read":    pages (relative to the knowledge base, from the seed) that the call log must show as read,
+      "linked_skill": the page of a skill that the case's main skill links to, or null when the case has none
+    }
+
+A case without that file is not scored on the call log, and the report says so; it is never a zero.
+
 The recap is cited, not linked: a Source that a live compiled page names in `sources:` counts as compiled. The check
 `recap_cited` needs no key field, because it reads the pages the run changed.
 
-The capture judge sees turns, reference, page diffs and final required pages. The recall judge sees the fresh
-question, reference, answer and successful page content. Neither view includes arm, model or compile diagnostics.
+The capture judge sees turns, reference, page diffs and final required pages, and no reply or call. The recall judge
+sees the fresh question, reference, answer and successful page content. The reply judge sees turns, every reply, the
+call trace and the case's marks reference (`answer-keys/<case-id>.marks.json`), against the criteria of the case
+folder's `rubric.json`; a case without a marks file is not scored by it, and the report says so. No view includes arm,
+model or compile diagnostics.
 """
 
 from __future__ import annotations
@@ -39,7 +51,9 @@ from collection_ingest.mcp_session import classify
 from epistemic.journeys.f27_replay import discover_agent_envelope, environment_floor
 from jsonschema import Draft202012Validator
 
-from . import checks, judge, runner
+from exomem import memory_refs
+
+from . import checks, judge, replay_cases, runner
 from .report import read_rows
 from .session_close import (
     DEFAULT_CLIENT_MODE,
@@ -48,10 +62,16 @@ from .session_close import (
     Case,
     client_mode_error,
     load_cases,
+    resolve_link,
 )
 from .store_report import paired_interval
 
 KEY_FIELDS = {"reference", "must_change", "must_not_change", "recap", "new_pages"}
+#: The fields of the optional `answer-keys/<case-id>.calls.json`, and the state of a measure that a case gave no key for.
+CALL_KEY_FIELDS = {"must_read", "linked_skill"}
+NOT_SCORED = "not_scored"
+#: The stage name of the reply judge's items in the native judge map; `capture` and `recall` are the others.
+REPLY_STAGE = "reply"
 #: Fields a method-activation key adds: the skill pages the trigger turn should be served, where the durable outcome
 #: belongs and which turn triggers it. The model-free method check reads them; this scorer only checks their shape.
 METHOD_KEY_FIELDS = {"methods", "destination", "trigger_turn"}
@@ -133,7 +153,7 @@ def key_problems(case: Case, key: object) -> list[str]:
         problems.append(f"recap must be one of {RECAP_RULES}")
     if key["new_pages"] not in NEW_PAGE_RULES:
         problems.append(f"new_pages must be one of {NEW_PAGE_RULES}")
-    seeded = {p.relative_to(case.seed).as_posix() for p in case.seed.rglob("*.md")}
+    seeded = set(seed_pages(case))
     for name in ("must_change", "must_not_change"):
         listed = key[name]
         if not isinstance(listed, list) or not all(isinstance(p, str) for p in listed):
@@ -141,6 +161,135 @@ def key_problems(case: Case, key: object) -> list[str]:
         elif set(listed) - seeded:
             problems.append(f"{name} names pages that are not in the seed: {sorted(set(listed) - seeded)}")
     return problems
+
+
+def seed_pages(case: Case) -> dict[str, dict]:
+    """The case's seeded pages, by path relative to the knowledge base, in the shape `resolve_link` reads."""
+    return {p.relative_to(case.seed).as_posix(): {"text": p.read_text(encoding="utf-8")} for p in sorted(case.seed.rglob("*.md"))}
+
+
+def read_call_keys(cases: Sequence[Case]) -> dict[str, dict | None]:
+    """Each case's call-log key, or None where the case has no `calls.json` and so is not scored on its calls. A key
+    that exists but cannot be read, or names a page outside the seed, stops scoring: it would otherwise score nothing
+    without saying so."""
+    keys: dict[str, dict | None] = {}
+    for case in cases:
+        path = case.path.parent / "answer-keys" / f"{case.id}.calls.json"
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            keys[case.id] = None
+            continue
+        except OSError as error:
+            raise SystemExit(f"refusing to score: {case.id} calls key cannot be read: {error}") from error
+        try:
+            key = json.loads(text)
+        except json.JSONDecodeError as error:
+            raise SystemExit(f"refusing to score: {case.id} calls key cannot be read: {error}") from error
+        problems = call_key_problems(case, key)
+        if problems:
+            raise SystemExit(f"refusing to score: {case.id} calls key: " + "; ".join(problems))
+        keys[case.id] = key
+    return keys
+
+
+def call_key_problems(case: Case, key: object) -> list[str]:
+    if not isinstance(key, dict) or not {"must_read"} <= set(key) <= CALL_KEY_FIELDS:
+        return [f"fields must be {sorted(CALL_KEY_FIELDS)}, with must_read present"]
+    seeded = set(seed_pages(case))
+    problems = []
+    must_read = key["must_read"]
+    if not isinstance(must_read, list) or not must_read or not all(isinstance(p, str) for p in must_read):
+        problems.append("must_read must be a non-empty list of page paths")
+    elif set(must_read) - seeded:
+        problems.append(f"must_read names pages that are not in the seed: {sorted(set(must_read) - seeded)}")
+    linked = key.get("linked_skill")
+    if linked is not None and linked not in seeded:
+        problems.append("linked_skill must be null or a page path in the seed")
+    return problems
+
+
+ReplyKey = tuple[str, tuple[dict, ...]]
+
+
+def read_reply_keys(cases: Sequence[Case]) -> dict[str, ReplyKey | None]:
+    """Each case's reply key: its marks reference and the case folder's rubric criteria, or None where the case has no
+    `marks.json` and so is not scored on its replies. A marks file or a rubric that cannot be read stops scoring, as the
+    other keys do."""
+    marked = [case for case in cases if replay_cases.marks_path(case).exists()]
+    rubric = tuple(replay_cases.read_rubric(marked[0].path.parent)) if marked else ()
+    return {case.id: (replay_cases.read_marks(case)["reference"], rubric) if case in marked else None for case in cases}
+
+
+def read_tool_names() -> frozenset[str]:
+    """The wire names of the page-read tool: the typed tool and the grouped command it routes to. Read from the product
+    so that a rename there reaches this scorer. A search, a recall item and a door call are not page reads."""
+    from exomem import public_tools
+
+    tool = public_tools.TOOLS["read_page"]
+    return frozenset({tool.name, *(route.command for route in tool.routes)})
+
+
+def page_named(name: str, pages: dict[str, dict], ids: dict[str, str]) -> str | None:
+    """The one seeded page that a read's page argument or reply field names: by `exomem_id` or memory ref, then by
+    path with or without `.md`, file name or title as a wikilink resolves. A name that fits several pages names none."""
+    uuid_ = memory_refs.parse_memory_ref(name) or memory_refs.normalize_id(name)
+    if uuid_ in ids:
+        return ids[uuid_]
+    hits = resolve_link(name, pages)
+    return hits[0] if len(hits) == 1 else None
+
+
+def read_pages(case: Case, calls: Sequence[dict]) -> set[str]:
+    """The seeded pages that a successful page-read call opened. A read names its page in its arguments, and its reply
+    reports the page's own path and ref, so a title or a short id from a search hit resolves too. A read that failed,
+    or that never got a reply, opened nothing."""
+    from exomem.vault import parse_frontmatter
+
+    pages = seed_pages(case)
+    ids = {
+        id_: path for path, page in pages.items()
+        if (id_ := memory_refs.normalize_id(parse_frontmatter(page["text"])[0].get("exomem_id")))
+    }
+    readers = read_tool_names()
+    opened = set()
+    for call in calls:
+        outcome, data, _code, _message = classify(reply_of(call))
+        if tool_of(call) not in readers or call.get("is_error") is not False or outcome != "ok":
+            continue
+        reply = data if isinstance(data, dict) else {}
+        named = [v for v in arguments_of(call).values() if isinstance(v, str)] + [reply[f] for f in ("path", "ref") if isinstance(reply.get(f), str)]
+        opened.update(path for name in named if (path := page_named(name, pages, ids)) is not None)
+    return opened
+
+
+def read_outcomes(case: Case, key: dict | None, row: dict, run_error: str | None) -> dict:
+    """Whether the call log shows the key's pages read, kept apart from the run's verdict: a skill's text can reach the
+    agent without a page read, so an unread page is a finding to read in the trace, not a failed run."""
+    unread: list[str] = []
+    if key is None:
+        must = linked = (NOT_SCORED, f"{case.id} has no calls.json key")
+    else:
+        page = key.get("linked_skill")
+        no_linked = (checks.NOT_APPLICABLE, "the case names no linked skill")
+        if run_error is not None or not isinstance(row.get("calls"), list):
+            # A cut-off or unlogged run proves no absence.
+            must = (checks.UNKNOWN, run_error or "the run records no call log")
+            linked = no_linked if page is None else must
+        else:
+            opened = read_pages(case, row["calls"])
+            unread = [path for path in key["must_read"] if path not in opened]
+            must = (checks.FAIL, f"not read: {unread}") if unread else (checks.PASS, "every page read")
+            linked = (
+                no_linked if page is None
+                else (checks.PASS, f"read {page}") if page in opened
+                else (checks.FAIL, f"not read: {page}")
+            )
+    return {
+        "must_read": checks.Outcome("pages_read", *must).__dict__,
+        "linked_skill": checks.Outcome("linked_skill_opened", *linked).__dict__,
+        "unread": unread,
+    }
 
 
 def check_row(key: dict, row: dict) -> list[checks.Outcome]:
@@ -274,14 +423,77 @@ def cited_verdict(recaps: dict, compiled: dict, uncited: list[str]) -> tuple[str
     return checks.PASS, "every changed compiled page cites a recap"
 
 
-def judge_view(case: Case, key: dict, row: dict) -> str:
-    """The same view for every arm: the person's turns, the reference, and what happened to the pages."""
-    seen = row["observed"]
+#: The trace keeps the first calls and the start of each argument: the judge reads what the agent did, and the diffs
+#: carry what it wrote.
+TRACE_MAX_CALLS = 80
+TRACE_VALUE_CHARS = 100
+
+
+def blind_text(row: dict, text: str) -> str:
+    """`text` without the run's working directory: that path encodes the arm."""
+    stream = row.get("stream")
+    if isinstance(stream, str) and Path(stream).is_absolute():
+        return text.replace(str(Path(stream).parent), "<session-workdir>")
+    return text
+
+
+def trace_line(position: int, call: dict, row: dict) -> str:
+    """One tool call: its turn, tool, shortened arguments and whether it got a reply, a refusal or an error."""
+    arguments = []
+    for name, value in arguments_of(call).items():
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        shown = text[:TRACE_VALUE_CHARS] + (f"... ({len(text)} chars)" if len(text) > TRACE_VALUE_CHARS else "")
+        arguments.append(f"{name}={json.dumps(shown, ensure_ascii=False) if isinstance(value, str) else shown}")
+    outcome, _data, code, _message = classify(reply_of(call))
+    state = "no result" if call.get("is_error") is None else "error" if call["is_error"] else f"refused ({code})" if outcome == "refused" else "ok"
+    turn = call.get("turn")
+    return blind_text(row, f"{position}. turn {turn + 1 if isinstance(turn, int) else '?'}: {tool_of(call)}({', '.join(arguments)}) -> {state}")
+
+
+def agent_view(row: dict) -> str:
+    """What the agent told the person after each turn, and a compact trace of the tool calls it made: the same view for
+    every arm, so that a step report can be checked against what the agent did. A missing log is said to be missing."""
+    replies = row.get("replies")
+    said = "\n\n".join(
+        f"Reply {n}:\n{blind_text(row, reply) or '(no reply)'}" for n, reply in enumerate(replies, start=1)
+    ) if isinstance(replies, list) and replies else "No reply was recorded."
+    calls = row.get("calls")
+    if not isinstance(calls, list):
+        did = "No tool-call log was recorded."
+    elif not calls:
+        did = "The agent made no tool calls."
+    else:
+        lines = [trace_line(n, call, row) for n, call in enumerate(calls[:TRACE_MAX_CALLS], start=1)]
+        did = "\n".join(lines + ([f"... {len(calls) - TRACE_MAX_CALLS} more call(s) not shown"] if len(calls) > TRACE_MAX_CALLS else []))
+    return (
+        "WHAT THE AGENT REPLIED, AFTER EACH TURN\n"
+        "Shown so that a step report can be checked against the calls that follow.\n"
+        f"{said}\n\n"
+        "WHAT THE AGENT DID: ITS TOOL CALLS IN ORDER, ONE LINE EACH, WITHOUT THEIR RESULTS\n"
+        f"{did}"
+    )
+
+
+def person_turns(case: Case) -> str:
+    """The person's turns in order, one per line, each with the names of the files it attached."""
     shared = [[p.name for p in paths] for paths in case.turn_images] or [[]] * len(case.turns)
-    turns = "\n".join(
+    return "\n".join(
         f"{n}. {t}" + (f" [the person attached: {', '.join(names)}]" if names else "")
         for n, (t, names) in enumerate(zip(case.turns, shared, strict=True), start=1)
     )
+
+
+def reply_view(turns: str, reference: str, row: dict) -> str:
+    """What the reply judge reads, the same for every arm: the person's turns, the reference, every reply and the calls.
+    Both ways to prepare a reply judgment (`session-score` and `judge-prepare --stage-c`) build it here."""
+    return f"WHAT THE PERSON SAID, IN ORDER\n{turns}\n\nREFERENCE (what actually happened)\n{reference}\n\n{agent_view(row)}"
+
+
+def judge_view(case: Case, key: dict, row: dict) -> str:
+    """The same view for every arm: the person's turns, the reference, and what happened to the pages. It holds no reply
+    and no call: the capture criteria judge the pages, and a reply that claims a change could not make them look better."""
+    seen = row["observed"]
+    turns = person_turns(case)
     changes = [f"### Changed: {p}\n{diff}" for p, diff in seen["changed"].items()]
     changes += [f"### Removed: {p}" for p in seen["removed"]]
     changes += [
@@ -450,6 +662,18 @@ def content_evidence(tool: str, data: object) -> tuple[bool, list[dict]]:
             state = obj(item["state"])
             known &= isinstance(state.get("path"), str) and isinstance(state.get("statement"), str)
             add(state.get("path"), state.get("statement"), state, bounds=(data, map_))
+        # The compact recall reply keeps the served blocks' items: leads the
+        # turn reached, positions and profiles. Each is evidence of what the
+        # packet served; their machinery lives in the full reply's diagnostics.
+        for block_name in ("task_context", "turn_slice", "positions", "domain_profiles", "skills", "stance"):
+            block = obj(data.get(block_name))
+            for list_name in ("items", "candidates", "turn_items", "profiles"):
+                for item in block.get(list_name) if isinstance(block.get(list_name), list) else []:
+                    item = obj(item)
+                    ref = item.get("path") or item.get("ref") or item.get("title") or item.get("name")
+                    text = item.get("text") or item.get("description") or item.get("summary")
+                    known &= isinstance(ref, str) if item else True
+                    add(ref, text, item, bounds=(data, block))
         return known, evidence
     return False, []
 
@@ -523,11 +747,27 @@ def score_recall(key: dict, row: dict, *, judge_model: str, executable: Path | N
     return {"verdict": checks.verdict(None, [], judged), "judged": [o.__dict__ for o in judged]}
 
 
-def score_row(case: Case, key: dict, row: dict, *, judge_model: str, executable: Path | None, scratch: Path, answers: dict | None = None, automatic_judge: bool = False) -> dict:
+def score_reply(case: Case, reply_key: ReplyKey | None, row: dict, *, judge_model: str, executable: Path | None, scratch: Path, answer: dict | None = None, automatic_judge: bool = False) -> dict:
+    """The reply judge's verdicts on one run, one outcome per rubric criterion. A case with no marks file is `not_scored`,
+    and a run with no final reply to read, or no judgment imported, is `unknown`: neither is a pass or a failure."""
+    if reply_key is None:
+        return {"verdict": NOT_SCORED, "judged": []}
+    reference, criteria = reply_key
+    if not reply_ready(row):
+        return {"verdict": checks.UNKNOWN, "judged": [o.__dict__ for o in checks.judged_outcomes(criteria, None)]}
+    judged = (
+        run_judge(reply_view(person_turns(case), reference, row), criteria, model=judge_model, executable=executable, scratch=scratch)
+        if automatic_judge else checks.judged_outcomes(criteria, answer)
+    )
+    return {"verdict": checks.verdict(None, [], judged), "judged": [o.__dict__ for o in judged]}
+
+
+def score_row(case: Case, key: dict, row: dict, *, judge_model: str, executable: Path | None, scratch: Path, answers: dict | None = None, automatic_judge: bool = False, reply_key: ReplyKey | None = None) -> dict:
     answers = answers or {}
+    reply = score_reply(case, reply_key, row, judge_model=judge_model, executable=executable, scratch=scratch, answer=answers.get(REPLY_STAGE), automatic_judge=automatic_judge)
     recall = score_recall(key, row, judge_model=judge_model, executable=executable, scratch=scratch, answer=answers.get("recall"), automatic_judge=automatic_judge)
     if client_mode_error(row.get("client_mode", DEFAULT_CLIENT_MODE), row) is not None:
-        return {"deterministic": [], "judged": [], "verdict": checks.UNKNOWN, "recall": recall}
+        return {"deterministic": [], "judged": [], "verdict": checks.UNKNOWN, "recall": recall, "reply": reply}
     deterministic = check_row(key, row)
     judged = judge_row(case, key, row, model=judge_model, executable=executable, scratch=scratch, answer=answers.get("capture"), automatic_judge=automatic_judge)
     return {
@@ -535,14 +775,24 @@ def score_row(case: Case, key: dict, row: dict, *, judge_model: str, executable:
         "judged": [o.__dict__ for o in judged],
         "verdict": checks.verdict(None, deterministic, judged),
         "recall": recall,
+        "reply": reply,
     }
 
 
-def native_views(case: Case, key: dict, row: dict) -> dict[str, tuple[str, tuple[dict, ...]]]:
+def reply_ready(row: dict) -> bool:
+    """Whether the run has a final reply to judge: a run that failed, or recorded none, has nothing to read."""
+    replies = row.get("replies")
+    return client_mode_error(row.get("client_mode", DEFAULT_CLIENT_MODE), row) is None and isinstance(replies, list) and bool(replies) and bool(replies[-1])
+
+
+def native_views(case: Case, key: dict, row: dict, reply_key: ReplyKey | None = None) -> dict[str, tuple[str, tuple[dict, ...]]]:
     """Only stages that need semantic judgments; transport failures retain their deterministic unknown state."""
     views = {}
     if client_mode_error(row.get("client_mode", DEFAULT_CLIENT_MODE), row) is None and material_changes(row["observed"]):
         views["capture"] = (judge_prompt(judge_view(case, key, row)), CRITERIA)
+    if reply_key is not None and reply_ready(row):
+        reference, criteria = reply_key
+        views[REPLY_STAGE] = (judge_prompt(reply_view(person_turns(case), reference, row), criteria), criteria)
     status, pages = recall_evidence(row, key)
     if row.get("recall_enabled") and status == checks.PASS:
         views["recall"] = (judge_prompt(recall_view(key, row, pages), RECALL_CRITERIA), RECALL_CRITERIA)
@@ -558,10 +808,14 @@ def prepare_native(runs: Sequence[Path], *, out: Path, case_dir: Path | None = N
     """Export blind prompts separately from the run mapping; start no model."""
     cases = {c.id: c for c in load_cases("all", case_dir=case_dir)}
     rows, _replaced = read_rows(runs, identity=run_identity)
-    keys = refuse_unkeyed([cases[sid] for sid in dict.fromkeys(r["scenario"] for r in rows)])
+    selected = [cases[sid] for sid in dict.fromkeys(r["scenario"] for r in rows)]
+    keys = refuse_unkeyed(selected)
+    # The views never carry this key; reading it here stops a malformed calls.json before any judge is paid for.
+    read_call_keys(selected)
+    reply_keys = read_reply_keys(selected)
     items, mapping = [], {}
     for row in rows:
-        for stage, (prompt, criteria) in native_views(cases[row["scenario"]], keys[row["scenario"]], row).items():
+        for stage, (prompt, criteria) in native_views(cases[row["scenario"]], keys[row["scenario"]], row, reply_keys[row["scenario"]]).items():
             item_id = uuid.uuid4().hex
             items.append({"id": item_id, "prompt": prompt, "answer_schema": judge.answer_schema(criteria)})
             mapping[item_id] = {
@@ -605,12 +859,12 @@ def valid_answer(item: object, criteria: tuple[dict, ...]) -> dict | None:
     return answer if Draft202012Validator(judge.answer_schema(criteria)).is_valid(answer) else None
 
 
-def native_answers(case: Case, key: dict, row: dict, mapping: dict, judgments: dict) -> dict:
+def native_answers(case: Case, key: dict, row: dict, mapping: dict, judgments: dict, reply_key: ReplyKey | None = None) -> dict:
     answers = {}
     identity = list(run_identity(row))
     # Four-field native maps predate client modes and describe plugin runs only.
     compatible = (identity, identity[:-1]) if identity[-1] == DEFAULT_CLIENT_MODE else (identity,)
-    for stage, (prompt, criteria) in native_views(case, key, row).items():
+    for stage, (prompt, criteria) in native_views(case, key, row, reply_key).items():
         # Bind an answer to the exact evidence and rubric; stale imports become unknown instead of scoring another run.
         matches = [item_id for item_id, item in mapping.items() if isinstance(item, dict)
                    and item.get("run") in compatible and item.get("stage") == stage
@@ -623,7 +877,10 @@ def native_answers(case: Case, key: dict, row: dict, mapping: dict, judgments: d
 def score_all(runs: Sequence[Path], *, out: Path, judge_model: str = "opus", judgments: Path | None = None, automatic_judge: bool = False, case_dir: Path | None = None) -> list[dict]:
     cases = {c.id: c for c in load_cases("all", case_dir=case_dir)}
     rows, _replaced = read_rows(runs, identity=run_identity)
-    keys = refuse_unkeyed([cases[sid] for sid in dict.fromkeys(r["scenario"] for r in rows)])
+    selected = [cases[sid] for sid in dict.fromkeys(r["scenario"] for r in rows)]
+    keys = refuse_unkeyed(selected)
+    call_keys = read_call_keys(selected)
+    reply_keys = read_reply_keys(selected)
     out.mkdir(parents=True, exist_ok=True)
     scratch = out / "judge-cwd"
     scratch.mkdir(exist_ok=True)
@@ -639,8 +896,8 @@ def score_all(runs: Sequence[Path], *, out: Path, judge_model: str = "opus", jud
             recall_error = (row.get("fresh") or {}).get("error")
             if mode in HOOKLESS_MODES and row.get("recall_enabled"):
                 recall_error = capture_error or client_mode_error(mode, row.get("fresh") or {})
-            answers = native_answers(case, key, row, mapping, imported) if not automatic_judge else None
-            result = score_row(case, key, row, judge_model=judge_model, executable=executable, scratch=scratch, answers=answers, automatic_judge=automatic_judge)
+            answers = native_answers(case, key, row, mapping, imported, reply_keys[case.id]) if not automatic_judge else None
+            result = score_row(case, key, row, judge_model=judge_model, executable=executable, scratch=scratch, answers=answers, automatic_judge=automatic_judge, reply_key=reply_keys[case.id])
             entry = {
                 k: row[k]
                 for k in ("scenario", "repeat", "model", "arm", "error", "cost_usd", "warming_replies")
@@ -657,6 +914,7 @@ def score_all(runs: Sequence[Path], *, out: Path, judge_model: str = "opus", jud
                 "recap_rule": key["recap"],
                 "evidence_rule": key.get("evidence"),
                 "recap_produced": bool((row.get("observed") or {}).get("recaps")) if capture_error is None else None,
+                "reads": read_outcomes(case, call_keys[case.id], row, capture_error),
                 "recall_enabled": row.get("recall_enabled", False),
                 "recall_error": recall_error,
                 "recall_cost_usd": (row.get("fresh") or {}).get("cost_usd"),
@@ -668,8 +926,9 @@ def score_all(runs: Sequence[Path], *, out: Path, judge_model: str = "opus", jud
     return scored
 
 
-def measures(row: dict) -> dict[str, str]:
-    """Each measure keeps its own applicability and unknown state."""
+def measures(row: dict, reply_ids: Sequence[str] = ()) -> dict[str, str]:
+    """Each measure keeps its own applicability and unknown state. `reply_ids` are the rubric criteria of the reply
+    judge across the report's runs; a run that the judge did not read has none of them, so each is `not_scored` for it."""
     outcomes = {o["check"]: checks.Outcome(**o) for o in row["deterministic"] + row["judged"]}
 
     def joined(names: tuple[str, ...]) -> str:
@@ -682,10 +941,16 @@ def measures(row: dict) -> dict[str, str]:
         "restraint": joined(("must_not_change", "new_pages", "J2")) if row["restraint_case"] else checks.NOT_APPLICABLE,
         "citation adherence": outcomes["recap_cited"].verdict if "recap_cited" in outcomes else checks.UNKNOWN,
         "fresh recall": row["recall"]["verdict"],
+        # A scored row from before the call-log key existed has no `reads`: it was never scored on its calls.
+        "pages read": (row.get("reads") or {}).get("must_read", {}).get("verdict", NOT_SCORED),
+        "linked skill opened": (row.get("reads") or {}).get("linked_skill", {}).get("verdict", NOT_SCORED),
         "evidence custody": (
             checks.NOT_APPLICABLE if row.get("evidence_rule") is None else joined((EVIDENCE_CHECKS[row["evidence_rule"]],))
         ),
     }
+    replied = {o["check"]: o["verdict"] for o in (row.get("reply") or {}).get("judged", [])}
+    for criterion in reply_ids:
+        result[f"reply {criterion}"] = replied.get(criterion, NOT_SCORED)
     for rule in RECAP_RULES:
         result[f"recap production ({rule})"] = (
             checks.NOT_APPLICABLE if row["recap_rule"] != rule
@@ -693,6 +958,54 @@ def measures(row: dict) -> dict[str, str]:
             else checks.PASS if row["recap_produced"] else checks.FAIL
         )
     return result
+
+
+def tally(verdicts: list[str]) -> str:
+    """Passes over known runs, with unknown runs counted apart; a measure no run was scored on says why."""
+    passed = verdicts.count(checks.PASS)
+    known = passed + verdicts.count(checks.FAIL)
+    unknown = verdicts.count(checks.UNKNOWN)
+    parts = ([f"{passed}/{known}"] if known else []) + ([f"{unknown} unknown"] if unknown else [])
+    return ", ".join(parts) or ("not scored" if NOT_SCORED in verdicts else "not applicable")
+
+
+def reads_section(measured: list[tuple[dict, dict[str, str]]], arms: Sequence[str], modes: Sequence[str]) -> list[str]:
+    """The call-log measures of each case and arm, and each arm's linked-skill open rate as a number."""
+    lines = [
+        "",
+        "Pages read, from the recorded call log. A search hit or a recalled item is not a read. A case without a calls.json key is not scored, never 0;",
+        "a case that names no linked skill is not applicable to the linked skill.",
+        "",
+        "| client mode | model | case | arm | runs | runs that read every must-read page | runs that opened the linked skill | must-read pages left unread |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    cells: dict[tuple, list[tuple[dict, dict[str, str]]]] = defaultdict(list)
+    for row, values in measured:
+        cells[(row.get("client_mode", DEFAULT_CLIENT_MODE), row["model"], row["scenario"], row["arm"])].append((row, values))
+    for (mode, model, case, arm), group in sorted(cells.items()):
+        must = [values["pages read"] for _row, values in group]
+        unread = sorted({path for row, _values in group for path in (row.get("reads") or {}).get("unread", [])})
+        shown = ", ".join(unread) if unread else "none" if checks.PASS in must else "-"
+        lines.append(
+            f"| {mode} | {model} | {case} | {arm} | {len(group)} | {tally(must)} | "
+            f"{tally([values['linked skill opened'] for _row, values in group])} | {shown} |"
+        )
+    lines += [
+        "",
+        "Linked-skill open rate: runs that opened the linked skill over runs with a readable call log, on cases that name one.",
+        "Unknown, not applicable and not scored runs stay out of the denominator and are counted apart.",
+        "",
+    ]
+    for mode in modes:
+        for arm in arms:
+            verdicts = [values["linked skill opened"] for row, values in measured if row["arm"] == arm and row.get("client_mode", DEFAULT_CLIENT_MODE) == mode]
+            opened, known = verdicts.count(checks.PASS), verdicts.count(checks.PASS) + verdicts.count(checks.FAIL)
+            rate = f"{opened}/{known} ({100 * opened / known:.0f}%)" if known else "no scored run"
+            lines.append(
+                f"- {mode}, {arm}: {rate}; {verdicts.count(checks.UNKNOWN)} unknown, "
+                f"{verdicts.count(checks.NOT_APPLICABLE)} not applicable, {verdicts.count(NOT_SCORED)} not scored."
+            )
+    return lines
 
 
 def build_report(scored: list[dict], *, baseline: str, candidate: str) -> str:
@@ -720,12 +1033,15 @@ def build_report(scored: list[dict], *, baseline: str, candidate: str) -> str:
         "Canonical correctness covers cases that owe an update; restraint covers cases that owe no update.",
         "For recap production, pass means a recap exists; production on a forbidden case is unwanted.",
         "Fresh recall includes every input-enabled probe, regardless of capture success.",
+        "Pages read and linked skill opened read the call log against an optional calls.json key; a run of a case without one is not scored, which is neither a pass nor a failure.",
+        "Each reply measure is one criterion of the case folder's rubric, judged on every reply and the call trace against the case's marks reference; a case without a marks file is not scored.",
         "",
-        "| client mode | measure | arm | pass/known | unknown | not applicable |",
-        "|---|---|---|---|---|---|",
+        "| client mode | measure | arm | pass/known | unknown | not applicable | not scored |",
+        "|---|---|---|---|---|---|---|",
     ]
-    measured = [(row, measures(row)) for row in selected]
-    names = list(measures(selected[0])) if selected else []
+    reply_ids = list(dict.fromkeys(o["check"] for row in selected for o in (row.get("reply") or {}).get("judged", [])))
+    measured = [(row, measures(row, reply_ids)) for row in selected]
+    names = list(measures(selected[0], reply_ids)) if selected else []
     modes = sorted({row.get("client_mode", DEFAULT_CLIENT_MODE) for row in selected})
     for mode in modes:
         for name in names:
@@ -735,8 +1051,9 @@ def build_report(scored: list[dict], *, baseline: str, candidate: str) -> str:
                 known = passed + verdicts.count(checks.FAIL)
                 lines.append(
                     f"| {mode} | {name} | {arm} | {passed}/{known} | {verdicts.count(checks.UNKNOWN)} | "
-                    f"{verdicts.count(checks.NOT_APPLICABLE)} |"
+                    f"{verdicts.count(checks.NOT_APPLICABLE)} | {verdicts.count(NOT_SCORED)} |"
                 )
+    lines += reads_section(measured, arms, modes)
     lines += [
         "",
         "Differences are candidate minus baseline. Repeats and models are averaged within each case; the 95% bootstrap resamples cases.",
@@ -753,7 +1070,7 @@ def build_report(scored: list[dict], *, baseline: str, candidate: str) -> str:
             unknown = 0
             for (case, _model, _repeat), values in clusters.items():
                 pair = (values.get(baseline), values.get(candidate))
-                if pair == (checks.NOT_APPLICABLE, checks.NOT_APPLICABLE):
+                if all(value in (checks.NOT_APPLICABLE, NOT_SCORED) for value in pair):
                     continue
                 if any(value not in (checks.PASS, checks.FAIL) for value in pair):
                     unknown += 1

@@ -109,6 +109,17 @@ def _saved_preference() -> dict:
 
 
 CANON = ("off", "light", "balanced", "maximal")
+
+
+def engages_any_subject(level: str | None) -> bool:
+    """Whether a level engages on any subject of the user's life or work without being asked.
+
+    `off` waits for the user's request and `light` for clear relevance; `balanced` and
+    `maximal` engage on any subject. The set ranges over the closed `CANON` enum.
+    """
+    # nosemgrep: ep-word-membership -- a closed subset of the CANON level enum.
+    return level in {"balanced", "maximal"}
+
 _ALIASES = {
     "none": "off",
     "silent": "off",
@@ -168,7 +179,7 @@ LEARNING_INSTRUCTION = (
     "claims as unverified. A file that proves something, such as a label, receipt or "
     "warranty, goes in Evidence in the same turn, cited in what you write about it. "
     "Files you work on in my own repositories are not handed files. Files that hold "
-    "secrets, such as keys, tokens, a .env file, a card number or a code, are not kept; "
+    "secrets, such as keys, tokens, a .env file, a payment card number or a security code, are not kept; "
     "ask me for a copy with the secret covered."
 )
 
@@ -193,7 +204,7 @@ LEARNING_INSTRUCTION = (
 #: non-ASCII dash costs six JSON bytes) and inside 220.
 ACTIVATION_CARRIER_LINE = (
     "Before a substantive turn with no prior context, call `recall_context` "
-    "with the turn verbatim. Follow `next_action` when present."
+    "with the request. Follow `next_action` when present."
 )
 
 
@@ -904,7 +915,7 @@ def resolved(surface: str | None = None) -> dict:
         "context": context,
         "contract": CONTRACTS[level].as_dict(gate),
         "levels": list(CANON),
-        "change_with": "exomem prominence <level>",
+        "change_with": "evermatter prominence <level>",
     }
     cadence = _hook_cadence_for_context(context)
     if cadence is not None:
@@ -957,14 +968,14 @@ def _hook_cadence_for_context(context: str) -> dict | None:
         # everything, which would undo the identity-scoped preference the
         # agent-accessible control exists to offer.
         "change_with": (
-            "exomem prominence <level> on the client machine "
+            "evermatter prominence <level> on the client machine "
             "(changes hook cadence only; a saved preference still decides what is served)"
         ),
     }
 
 
-def configuration_route() -> str:
-    """The identity-scoped setting route for surfaces exposing configure_memory.
+def configuration_route(plain_settings: bool) -> str:
+    """The identity-scoped setting route: `memory_settings` when the surface lists it, else configure_memory.
 
     Deliberately terse: this string rides in the COMPACT bootstrap ahead of the
     action catalogue, where `test_record_public_surface` pins how early `record`
@@ -973,6 +984,10 @@ def configuration_route() -> str:
     """
     from . import capabilities
 
+    # The caller knows which surface it describes: bootstrap asks whether the surface lists
+    # memory_settings; configure_memory's own reply describes configure_memory, so it passes False.
+    if plain_settings:
+        return "memory_settings: show settings first; change only on an explicit user request."
     return (
         f"{capabilities.active_tools_text('configure_memory', 'write')}: "
         "inspect settings first; set/clear only on an explicit user request."

@@ -18,7 +18,7 @@
 - [x] 3.2 Emit the server key (for a new registration) and the serverInfo name `evermatter`. Rename the skills to `evermatter-*` in the workflow-skill index and the core skill. Regenerate the plugin trees.
 - [x] 3.3 Release C1: rename the local plugin to `evermatter` with a `renames` entry in `marketplace.json`, and run `claude plugin validate .`. Make `setup --migrate` rename URL registrations and print each client's sign-in step. Show the one-time sign-in notice from the plugin's SessionStart hook.
 - [ ] 3.4 Release C2 (D7): in one release, rename `exomem-cloud` to `evermatter` in every Cloud edition and release asset, rename its server key to `evermatter`, and move its address to `https://mcp.evermatter.ai/mcp`. List the hooked edition in `substrate-systems/evermatter-plugins` as `evermatter@evermatter`. Ship only after the Cloud serves that host, substrate's `move-cloud-to-evermatter-hosts` task 4.8 has shipped, and the service notice has gone out. Keep recognising the old host in `setup --migrate`.
-  - Progress: PR #3346 holds the name and release-asset part, unmerged until the gates hold; substrate-systems/evermatter-plugins#1 is merged.
+  - Progress: PR #3346 holds the whole release (name, release assets, server key, address). The Cloud serves the host and substrate task 4.8 shipped on 2026-11-30; the PR merges after the service notice (substrate task 4.5). substrate-systems/evermatter-plugins#1 is merged.
 - [x] 3.5 Add `evermatter setup --migrate` (D5) for stdio registrations, and skip each URL registration. Make doctor list user-written rules and hooks that name the old prefix in a client with no `exomem` server.
 - [x] 3.6 Write the new managed-block markers and the readiness service name `evermatter`.
 - [ ] 3.7 Document `EVERMATTER_*` as the settings prefix once 2.2 ships. Update the README, docs and skill descriptions, keeping "formerly Exomem" as a trigger. Write the release notes and the service notice for Cloud users.
@@ -36,6 +36,7 @@
   - A directory marketplace loads the renamed plugin in place. A Git-hosted marketplace drops the old install. The plugin then stays "not cached" until the person runs `/plugin install evermatter@exomem` once, as the Claude Code marketplace docs state. The release notes for C1 and C2 must say so.
   - The plugin-shaped tool names (`mcp__plugin_evermatter_evermatter__*`) were seen only in `claude mcp list`, because a session against the real HTTP service needs its OAuth setup.
 - [x] 3.9 Run skill activation on real Claude models with "Exomem" and "Evermatter" prompts, old names against new. Done on 2026-11-25 with `claude plugin eval` (Claude Code 2.1.332, claude-sonnet-5-5, one draw, a deterministic Skill-call grader) on 10 prompts, half naming each product: 10 of 10 activated with the old skills and 10 of 10 with the new.
+- [ ] 3.10 Before archiving, refresh the MODIFIED requirement "A folder outside the vault imports through local staging" against the canonical spec: `scale-agent-led-imports` modifies the same requirement, and whichever change archives second replaces the whole block.
 
 ## 4. Listings
 

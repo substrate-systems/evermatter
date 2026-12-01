@@ -24,6 +24,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
@@ -67,6 +68,10 @@ _collections_settled = False
 #: What a collections pre-import leaves of the warm budget, so that it settles before the
 #: supervisor discards a standby that never reported cutover readiness.
 COLLECTIONS_PREIMPORT_MARGIN_SECONDS = 10.0
+
+#: A readable canonical snapshot needs no file-sidecar proof or promotion carry.
+_STORE_GRAPH_READY = "canonical_store_readable"
+
 #: This release's lexical catalogue, built beside the serving worker's live one,
 #: held until promotion adopts it or a stop discards it.
 _detached_catalog: Any = None
@@ -228,7 +233,7 @@ def cutover_components() -> dict[str, str]:
         # worker rebuilds it whether it cut over or cold started. Promotion
         # records it `unproven` with the decline and carries no graph handoff.
         snapshot_ready = _proved_token is not None or bool(
-            _adoption is not None and _adoption.conclusive
+            _adoption is not None and (_adoption.conclusive or _adoption.reason == _STORE_GRAPH_READY)
         )
         corpus_settled = _corpus_attempted
         catalogue_built = _detached_built
@@ -343,8 +348,48 @@ def _proof_stopped() -> bool:
     return _promoting or _promoted or _discarded
 
 
+def _prove_store_graph(vault_root: Path) -> bool | None:
+    """Settle the store's graph read. Only a known file vault uses the file proof."""
+    global _proved_token, _adoption, _proof_signal
+    global _attempt_signal, _attempt_stat, _attempt_ended_at
+    from . import epistemic_graph
+    from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
+    from .state_migration import StateMigrationManifestError
+    from .vault_store import mode, read
+
+    uses_store, unreadable = mode.store_mode_or_unreadable(vault_root)
+    if not uses_store and unreadable is None:
+        return None
+    reason = "store_graph_unreadable"
+    if uses_store:
+        if not epistemic_graph.graph_enabled():
+            reason = epistemic_graph.ADOPTION_DECLINE_GRAPH_DISABLED
+        else:
+            try:
+                # Each commit publishes the store's graph in its own transaction. The old epoch
+                # has no authority here, and an empty store can still open a valid snapshot.
+                with read.snapshot(vault_root, join_request=False) as view:
+                    view.connection.execute("SELECT node_key FROM graph_nodes LIMIT 1").fetchone()
+                    view.connection.execute("SELECT edge_key FROM graph_edges LIMIT 1").fetchone()
+            except (
+                CollectionStoreError, CollectionStoreUnavailable, StateMigrationManifestError,
+                OSError, sqlite3.Error,
+            ):
+                log.debug("standby canonical graph read is unavailable", exc_info=True)
+            else:
+                reason = _STORE_GRAPH_READY
+    with _lock:
+        if _promoting or _promoted or _discarded:
+            return False
+        _adoption = epistemic_graph.SnapshotAdoption(False, reason=reason)
+        _proved_token = _proof_signal = None
+        _attempt_signal = _attempt_stat = None
+        _attempt_ended_at = _clock()
+        return reason == _STORE_GRAPH_READY or _adoption.conclusive
+
+
 def prove_graph_snapshot(vault_root: Path, *, prior_reads: Any = None) -> bool:
-    """Prove and adopt the inherited snapshot, retaining what it established.
+    """Open the canonical graph or adopt a file snapshot and retain its proof.
 
     Adoption is what makes the promoted worker's first governed write
     incremental: it proves the sidecar against disk over a maintenance read and
@@ -372,6 +417,9 @@ def prove_graph_snapshot(vault_root: Path, *, prior_reads: Any = None) -> bool:
     from . import epistemic_graph
 
     vault_root = Path(vault_root)
+    store_ready = _prove_store_graph(vault_root)
+    if store_ready is not None:
+        return store_ready
     # Sampled before the proof, so movement during it still earns a re-proof
     # and whole-vault debt raised during it is never retired on its account.
     stat = _graph_stat(vault_root)
@@ -492,7 +540,10 @@ def _invalidate_graph_proof() -> bool:
 
 
 def _prove_reseeded_graph_snapshot(vault_root: Path) -> bool:
-    """Prime the resolver at this registry's checkpoint, then restore its proof."""
+    """Read the store graph or prime the file resolver before proving its snapshot."""
+    store_ready = _prove_store_graph(vault_root)
+    if store_ready is not None:
+        return store_ready
     from . import find
 
     try:
@@ -506,7 +557,7 @@ def _prove_reseeded_graph_snapshot(vault_root: Path) -> bool:
 
 
 def reprove_graph_snapshot_if_due(vault_root: Path) -> bool:
-    """Re-run the graph proof when the graph moved and the interval passed.
+    """Recheck a store read after the interval or a file proof after its graph moves.
 
     True only when this call re-proved and its proof is now the one held. The
     2026-09-27 upgrade is why this exists: the standby's single proof declined
@@ -535,6 +586,9 @@ def reprove_graph_snapshot_if_due(vault_root: Path) -> bool:
         last_stat = _attempt_stat
     if ended is not None and _clock() - ended < REPROVE_INTERVAL_SECONDS:
         return False
+    store_ready = _prove_store_graph(vault_root)
+    if store_ready is not None:
+        return store_ready
     stat = _graph_stat(vault_root)
     if last_stat is not None and stat == last_stat:
         return False
@@ -673,9 +727,11 @@ def prove_retrieval_catalog(vault_root: Path) -> bool:
     rebuild the whole catalogue while ingress waits. A build that ran and
     failed falls back to this proof, which is as good as this standby can do.
     """
-    from . import freshness, lexstore
+    from . import find_corpus, freshness, lexstore
 
     try:
+        if find_corpus.store_serves(vault_root):
+            return lexstore.runtime_retrieval_catalog_current(vault_root, schedule_repair=False)
         if not lexstore.maintained_content_index_enabled():
             # No maintained content index to prove; nothing gates retrieval.
             return True
@@ -719,10 +775,10 @@ def prepare_detached_catalog(vault_root: Path) -> bool:
     publishes.
     """
     global _detached_catalog, _detached_built, _detached_attempted
-    from . import freshness, lexstore
+    from . import find_corpus, freshness, lexstore
 
     try:
-        if not lexstore.maintained_content_index_enabled():
+        if find_corpus.store_serves(vault_root) or not lexstore.maintained_content_index_enabled():
             return False
         vault_root = Path(vault_root)
         assessment = lexstore.assess_live_catalog(
@@ -1169,7 +1225,9 @@ def _promote_owned(
     watcher = arm(deadline=deadline) if callable(arm) and time.monotonic() < deadline else None
     record["snapshot"] = "unproven"
     if proved is None:
-        if adoption is not None and adoption.reason:
+        if adoption is not None and adoption.reason == _STORE_GRAPH_READY:
+            record["snapshot"] = "canonical-store"
+        elif adoption is not None and adoption.reason:
             record["proof_declined"] = adoption.reason
     else:
         current = snapshot_token(vault_root)

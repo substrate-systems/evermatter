@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from difflib import get_close_matches
 from typing import Any
 
-from . import operation_entries
+from . import operation_entries, wire_refusal
 from .operation_entries import Effect, Rendering
 from .public_tools import TOOLS, Context, Refusal, WireTool
 
@@ -38,10 +38,25 @@ PASSTHROUGH_COMMANDS: dict[str, str] = {  # nosemgrep: ep-word-dict -- closed pu
 DOORS: dict[Effect, str] = {"read": "inspect_memory", "write": "manage_memory"}  # nosemgrep: ep-word-dict -- the two door names, one per effect.
 
 #: Operations a door never carries because a typed tool or another operation replaces them.
-#: `audit` is a maintenance finding list; `compilation` is `compile_source`'s draft.
+#: `audit` is a maintenance finding list; `compilation` is `compile_source`'s draft. The five
+#: settings operations leave the doors for `memory_settings`, and `_SETTINGS_MOVED` gives each
+#: call's retry.
 _DROPPED: frozenset[tuple[str, str]] = frozenset({  # nosemgrep: ep-word-set -- closed review modes the surface retires.
     ("review_memory", "audit"), ("review_memory", "compilation"),
+    ("configure_memory", "settings"), ("configure_memory", "set"), ("configure_memory", "clear"),
+    ("triage_memory", "set-family"), ("triage_memory", "set-envelope"),
 })
+
+#: Door operation name -> (command, rendering, kind), for every settings operation that moved to
+#: `memory_settings`. A call to one is refused with a retry naming `memory_settings` and its
+#: matching arguments, spelled by the moved operation's own rendering.
+_SETTINGS_MOVED: dict[str, tuple[str, str, str]] = {  # nosemgrep: ep-word-dict -- the closed set of moved door operations.
+    "settings.inspect": ("configure_memory", "bootstrap", "settings"),
+    "settings.set": ("configure_memory", "change_settings", "set"),
+    "settings.clear": ("configure_memory", "change_settings", "clear"),
+    "review.set_family": ("triage_memory", "triage_memory", "set-family"),
+    "review.set_envelope": ("triage_memory", "triage_memory", "set-envelope"),
+}
 
 #: The area that prefixes each converted command's door operations. A closed API name set.
 _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names of the door operations.
@@ -54,6 +69,7 @@ _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names o
     "record_memory": "records", "plan_memory": "plans", "approve_procedure": "procedures", "manage_faces": "faces",
     "observe_memory": "observations", "bootstrap": "instructions",
     "inspect_captured_sources": "sources",
+    "transfer_artifact": "uploads",
     "inspect_name_drift": "maintenance",
     "inspect_capture_erasure_policy": "sources",
     "reserve_source_capture": "sources", "settle_source_capture": "sources", "erase_captured_source": "sources",
@@ -71,7 +87,7 @@ _KIND_NAMES: dict[tuple[str, str], str] = {  # nosemgrep: ep-word-dict -- the cl
     ("manage_memory_file", "files"): "list", ("manage_memory_file", "trash-list"): "trash",
     ("manage_memory_file", "propose-reclassification"): "reclassify",
     ("manage_memory_file", "validate-create"): "create", ("manage_memory_file", "validate-append"): "append",
-    ("manage_memory_file", "validate-move"): "move",
+    ("manage_memory_file", "validate-move"): "move", ("manage_memory_file", "validate-classify"): "classify",
     ("adopt_vault", "scan-only"): "scan",
     ("maintain_memory", "collections-store"): "collections", ("maintain_memory", "collections-cutover"): "cutover",
     ("maintain_memory", "maintenance-job"): "job", ("maintain_memory", "maintenance-job-cancel"): "cancel_job",
@@ -226,7 +242,7 @@ class PublicSurface:
             try:
                 wire = tool.model.model_validate(body).model_dump(exclude_none=True)
             except Exception as error:  # noqa: BLE001 - pydantic's ValidationError; its input is withheld below
-                raise _wire_refusal(name, error, tool=tool) from None
+                raise wire_refusal.refusal(name, error, tool=tool, tools=self.tools) from None
             try:
                 command_name, leaf = tool.translate(wire, _CONTEXT)
             except Refusal as refusal:
@@ -241,6 +257,9 @@ class PublicSurface:
         door = next((effect for effect, label in DOORS.items() if label == name), None)
         if door is None:
             raise OpError("INVALID_OPERATION", f"{name} is not a tool of this server.")
+        moved = body.get("operation")
+        if isinstance(moved, str) and moved in _SETTINGS_MOVED:
+            self._refuse_moved_settings(name, moved, body.get("arguments"), commands)
         operations = {op.name: op for op in self.door_operations(name, commands)}
         elsewhere = {op.name: other for other in DOORS.values() if other != name
                      for op in self.door_operations(other, commands)}
@@ -260,6 +279,54 @@ class PublicSurface:
                 error.wire_arguments = wire
             raise
 
+    def _refuse_moved_settings(
+        self, door: str, operation: str, arguments: Any, commands: Sequence[Any]
+    ) -> None:
+        """Refuse a settings operation that moved to `memory_settings`, with its mapped retry.
+
+        The refusal is raised as the `memory_settings` command's own, so the retry is spelled
+        as a `memory_settings` call. A `settings.set` or `settings.clear` carrying a valid
+        `expected_revision` seeds the session guard with it, exactly as a show would have
+        recorded it.
+        """
+        from . import memory_settings as memory_settings_module
+        from .cli_ops import OpError
+        from .command_surface import mcp_session_id, resolve_command
+
+        command_name, rendering_name, kind = _SETTINGS_MOVED[operation]
+        command = resolve_command("memory_settings", commands)
+        if command is None:
+            # A surface that withholds the settings command refuses the moved operation plainly.
+            refusal = OpError("INVALID_OPERATION", f"{door} has no operation {operation!r}.")
+            refusal.writes = door == DOORS["write"]
+            raise refusal
+        retry_call = memory_settings_module.removed_op_retry(operation, arguments)
+        if operation in ("settings.set", "settings.clear"):
+            import json
+
+            fields = arguments
+            if isinstance(fields, str):
+                try:
+                    fields = json.loads(fields)
+                except ValueError:
+                    fields = {}
+            if isinstance(fields, dict):
+                memory_settings_module.seed(mcp_session_id(), fields.get("expected_revision"))
+        rendering = next(
+            (item for item in self._renderings.get(command_name, ()) if item.name == rendering_name),
+            None,
+        )
+        refusal = OpError(
+            "SETTINGS_OPERATION_MOVED",
+            "This is now done with memory_settings.",
+            details={"retry_call": retry_call, "retryable": True},
+        )
+        refusal.command = command
+        refusal.arguments = {}
+        refusal.rendering = rendering
+        refusal.wire_arguments = {"operation": {"kind": kind}}
+        raise refusal
+
     def _checked(self, name: str, command: Any, leaf: dict[str, Any], *, strict: bool) -> dict[str, Any]:
         """The leaf call after the grouped command's own argument rules and types accept it."""
         from .cli_ops import OpError
@@ -277,14 +344,45 @@ class PublicSurface:
             command.argument_rules.validate(entry.action, fields)
             unexpected = sorted(key for key, value in fields.items() if value is not None and key not in entry.fields)
             missing = sorted(key for key in entry.required if fields.get(key) is None)
-            if unexpected:
-                raise OpError("INVALID_ARGUMENT", f"{name}: unexpected {', '.join(unexpected)}.")
-            if missing:
-                raise OpError("MISSING_ARGUMENT", f"{name}: needs {', '.join(missing)}.")
+            if unexpected or missing:
+                raise self._unfit(name, unexpected, missing)
         wrong = _type_errors(command, leaf, skip=skip, strict=strict)
         if wrong:
             raise OpError("INVALID_ARGUMENT", f"wrong type in {name}: {'; '.join(wrong)}")
         return leaf
+
+    def _unfit(self, name: str, unexpected: Sequence[str], missing: Sequence[str]) -> Exception:
+        """One refusal for the leaf fields that the grouped command's operation does not take or lacks.
+
+        The grouped command names a field its own way (`item_id`); the refusal names it as the typed
+        tool does (`record`), and drops one the tool never takes, because the server derives it.
+        """
+        from .cli_ops import OpError
+
+        tool = self.tools[name]
+        spelled = {leaf: wire for route in tool.routes for leaf, wire in route.inverse.items()}
+        derived = {leaf for route in tool.routes for leaf in route.derived}
+        bags = [route.bag for route in tool.routes if route.bag]
+
+        def own(leaf: str) -> str | None:
+            wire = spelled.get(leaf, leaf)
+            if wire in tool.model.model_fields:
+                return wire
+            # A field the caller sent in the tool's rare-settings bag keeps the bag's path.
+            return None if leaf in derived or not bags else f"{bags[0]}.{leaf}"
+
+        no = [wire for leaf in unexpected if (wire := own(leaf))]
+        needs = [wire for leaf in missing if (wire := own(leaf))]
+        parts = []
+        if no:
+            parts.append(f"{wire_refusal.names(no)} {'does' if len(no) == 1 else 'do'} not go with the other arguments of this call.")
+        if needs:
+            parts.append(f"{wire_refusal.names(needs)} {'is' if len(needs) == 1 else 'are'} required for this call.")
+        refusal = OpError("INVALID_ARGUMENT" if unexpected else "MISSING_ARGUMENT",
+                          f"{name}: {' '.join(parts) or 'the call does not fit one operation of this tool.'}")
+        refusal.remediation = None
+        refusal.writes = tool.effect == "write"
+        return refusal
 
     # --- Spelling ---------------------------------------------------------------------------
 
@@ -350,7 +448,11 @@ class PublicSurface:
         for side, door in DOORS.items():
             if effect in (None, side) and any(op.command == command for op in self.doors[door].values()):
                 names.append(door)
-        return tuple(dict.fromkeys(names)) or (command,)
+        if names:
+            return tuple(dict.fromkeys(names))
+        # A rendered command lists its carriers; only a command without renderings
+        # is listed under its own spelling.
+        return () if self._renderings.get(command) else (command,)
 
     def unspell(self, tool: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
         """The grouped command and flat arguments that a public call stands for, or None.
@@ -389,29 +491,6 @@ class PublicSurface:
 
 def _ops_of(command: str):
     return operation_entries.register_operations(command)
-
-
-def _wire_refusal(name: str, error: Exception, *, tool: WireTool | None = None):
-    """A refusal of a call whose shape no tool takes: the first failing field, its input withheld."""
-    from pydantic import ValidationError
-
-    from .cli_ops import OpError
-
-    refusal = OpError("INVALID_ARGUMENT", f"{name} did not accept the call.")
-    refusal.writes = tool is not None and tool.effect == "write"
-    if isinstance(error, ValidationError):
-        first = error.errors(include_url=False)[0]
-        where = ".".join(str(part) for part in first["loc"])
-        known = sorted(tool.model.model_fields) if tool is not None else []
-        if first["type"] == "extra_forbidden" and known:
-            close = get_close_matches(str(first["loc"][-1]), known, n=3) or known[:5]
-            refusal.details["candidates"] = close
-        reason = {"missing": "is required", "extra_forbidden": "is not a field of this tool"}.get(
-            first["type"], first["msg"]
-        )
-        refusal.message = f"{name}: {where or 'the call'} {reason}."
-        refusal.args = (f"{refusal.code}: {refusal.message}",)
-    return refusal
 
 
 def _door_call(
@@ -476,7 +555,7 @@ def _door_call(
 
 _IMPORT_GUIDE = (
     "Send a folder to a personal server as one archive, in three steps, from a client that can run a shell command or has a networked sandbox. "
-    "A client with neither cannot: give the person `exomem import <folder>`. Evermatter Cloud refuses lane `import`; its folders go through `exomem cloud import <folder>`. "
+    "A client with neither cannot: give the person `evermatter import <folder>`. Evermatter Cloud refuses lane `import`; its folders go through `evermatter cloud import <folder>`. "
     "1. From the folder's parent, pack the folder as one archive, such as `tar -czf folder.tgz folder`, and take its SHA-256. "
     "2. Call upload_files with lane `import` and that expected_sha256, then run the `shell` line of the reply's `next` send step, "
     "with `<token>` and `<archive>` filled in, to send the archive. "
@@ -486,12 +565,14 @@ _IMPORT_GUIDE = (
     "A refused archive names the member and leaves nothing unpacked."
 )
 _FILE_GUIDE = (
-    "Keep one file from this client's disk, not an attached file handle, as its original bytes, in four steps. "
+    "Keep one file as its original bytes. Holding the file as an attachment? Pass it in `files` of "
+    "save_source (an original, with a title) or save_evidence (proof, with scope and category) — no upload needed. "
+    "With no file handle, keep a file from this client's disk in four steps. "
     "1. Take the file's SHA-256. "
     "2. Call upload_files with lane `source` (an original) or `evidence` (proof) and that expected_sha256. "
     "The digest holds the upload for this session, so `hold` is optional. The reply is a handoff that stores nothing yet. "
-    "3. Send the bytes: save the reply as JSON and run `exomem attach <file> --handoff-file <json> --root .`, "
-    "or, from a sandbox with no `exomem`, run the `shell` line of the reply's `next` send step with `<token>` and `<file>` filled in. "
+    "3. Send the bytes: save the reply as JSON and run `evermatter attach <file> --handoff-file <json> --root .`, "
+    "or, from a sandbox with no `evermatter`, run the `shell` line of the reply's `next` send step with `<token>` and `<file>` filled in. "
     "The token is a secret: never show it to the person. The send returns a held `file` handle. "
     "4. Call save_source or save_evidence with that handle in `files`. A held upload lasts an hour and only the same session can redeem it. "
     "The save's receipt proves the file is kept: check each row's `hash` against the digest of step 1 before you tell the person it is saved. "
@@ -506,8 +587,40 @@ def _curation_examples() -> list[dict[str, Any]]:
     return examples()
 
 
+def _import_contract() -> dict[str, Any]:
+    from .collection_store.importer import contract
+
+    return contract()
+
+
+def _import_examples() -> list[dict[str, Any]]:
+    """Two worked calls: preview a Markdown table with its own total, then start the same import."""
+    request = {
+        "source_ref": "<the Evidence path that save_evidence returned>",
+        "format": "markdown-table",
+        "mapping": {
+            "table": 0,
+            "fields": {"ref": "Ref", "entry_date": {"from": "Date", "type": "date"}, "entry_date_text": "Date",
+                       "amount": {"from": "Amount", "type": "number"}},
+            "on_invalid": "skip",
+            "coverage": {name: {"classification": None} for name in ("Ref", "Date", "Amount")},
+        },
+    }
+    return [
+        {"name": "preview a Markdown table and check its total", "tool": "inspect_memory",
+         "call": {"operation": "records.import", "arguments": {
+             "collection": "<collection>",
+             "import_request": {"mode": "preview", **request, "check_sum": {"field": "amount"}}}}},
+        {"name": "start the import, then poll with status until the job is complete", "tool": "manage_memory",
+         "call": {"operation": "records.import", "arguments": {
+             "collection": "<collection>", "import_request": {"mode": "start", **request}}}},
+    ]
+
+
 #: Worked examples that read_instructions adds to an operation whose argument is a whole plan.
-_EXAMPLES = {"curation.propose": _curation_examples}
+_EXAMPLES = {"curation.propose": _curation_examples, "records.import": _import_examples}
+#: A contract that read_instructions adds to an operation whose arguments live in a nested request.
+_CONTRACTS = {"records.import": _import_contract}
 
 
 def help_for(topic: str | None, commands: Sequence[Any]) -> dict[str, Any]:
@@ -526,6 +639,15 @@ def help_for(topic: str | None, commands: Sequence[Any]) -> dict[str, Any]:
         return {"tool": topic, "arguments": tool_schema(tool)["properties"],
                 **({"example": dict(tool.example)} if tool.example else {}),
                 **({"guide": _GUIDES[topic]} if topic in _GUIDES else {})}
+    passthrough = next((command for command in commands
+                        if PASSTHROUGH_COMMANDS.get(command.name) == topic and topic in listed), None)
+    if passthrough is not None:
+        # A passthrough tool keeps its grouped command's own arguments, so its table is the command's.
+        return {"tool": topic,
+                "arguments": {param.name: {**({"description": param.help} if param.help else {}),
+                                           **({"enum": list(param.choices)} if param.choices else {})}
+                              for param in passthrough.params},
+                "required": [param.name for param in passthrough.params if param.required]}
     if topic in DOORS.values() and topic in listed:
         ops = surface.door_operations(topic, commands, listed=True)
         areas: dict[str, list[str]] = {}
@@ -539,15 +661,24 @@ def help_for(topic: str | None, commands: Sequence[Any]) -> dict[str, Any]:
     if len(served) == 1:
         return _door_help(surface, served[0], commands)
     if served:
-        # An operation that both doors carry reads on one and writes on the other: show each its own arguments.
-        return {"operation": topic, "tools": [_door_help(surface, op, commands) for op in served]}
+        # An operation that both doors carry reads on one and writes on the other: show each its own arguments,
+        # and its teaching once.
+        return {"operation": topic, "tools": [_door_help(surface, op, commands, teach=False) for op in served],
+                **_teaching(topic)}
     names = sorted({*listed, *(op.name for door in DOORS.values()
                                for op in surface.door_operations(door, commands, listed=True))})
     raise OpError("INVALID_OPERATION", f"{topic!r} is not a tool or an operation of this server.",
                   details={"candidates": get_close_matches(topic, names, n=5) or list(listed)[:5]})
 
 
-def _door_help(surface: PublicSurface, op: DoorOp, commands: Sequence[Any]) -> dict[str, Any]:
+def _teaching(name: str) -> dict[str, Any]:
+    """What read_instructions adds to an operation beyond its arguments: a guide, a contract and worked examples."""
+    return {**({"guide": _GUIDES[name]} if name in _GUIDES else {}),
+            **({"contract": _CONTRACTS[name]()} if name in _CONTRACTS else {}),
+            **({"examples": _EXAMPLES[name]()} if name in _EXAMPLES else {})}
+
+
+def _door_help(surface: PublicSurface, op: DoorOp, commands: Sequence[Any], *, teach: bool = True) -> dict[str, Any]:
     from .operation_schema import operation_schema
 
     command = next(c for c in commands if c.name == op.command)
@@ -572,11 +703,7 @@ def _door_help(surface: PublicSurface, op: DoorOp, commands: Sequence[Any]) -> d
             required = result["alternatives"][0].get("required", [])
             result.setdefault("note", "Send the fields of one alternative as `arguments`.")
     result["example"] = {"operation": op.name, "arguments": {key: f"<{key}>" for key in required}}
-    if op.name in _GUIDES:
-        result["guide"] = _GUIDES[op.name]
-    if op.name in _EXAMPLES:
-        result["examples"] = _EXAMPLES[op.name]()
-    return result
+    return {**result, **(_teaching(op.name) if teach else {})}
 
 
 def _without_kind(alternative: Mapping[str, Any]) -> dict[str, Any]:
@@ -618,7 +745,10 @@ def door_schema(door: str, operations: Sequence[DoorOp]) -> dict[str, Any]:
     writes = door == DOORS["write"]
     properties: dict[str, Any] = {
         "operation": {"type": "string", "enum": [op.name for op in operations],
-                      "description": "area.action; read_instructions(topic=<operation>) lists its fields."},
+                      "description": (
+                          "Which change to make, such as records.create." if writes
+                          else "Which read to run, such as records.describe."
+                      )},
         "arguments": {"type": "object", "description": "The operation's fields."},
     }
     if writes:
@@ -628,12 +758,9 @@ def door_schema(door: str, operations: Sequence[DoorOp]) -> dict[str, Any]:
 
 _DOOR_TEXT = {
     "read": ("Inspect memory",
-             "Read-only fallback for files, schema, governance, imports, maintenance, connections, reviews, "
-             "episodes, media, collections and plans."),
+             "Read what no other tool covers, such as files, schema, sharing rules, imports, connections, media, collections and plans. read_instructions gives an operation's arguments."),
     "write": ("Manage memory",
-              "Operations that change memory and that no typed tool covers: files, schema, governance, imports, "
-              "repairs, connections, episodes, media, collection and plan structure. Preview with the "
-              "inspect_memory operation of the same name, when it has one."),
+              "Change what no other tool covers, such as files, schema, sharing rules, imports, repairs, connections, media and the structure of collections and plans. Run the inspect_memory read of the same name first to see what will change."),
 }
 
 

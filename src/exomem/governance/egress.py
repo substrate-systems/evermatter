@@ -41,7 +41,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -53,7 +53,9 @@ from .. import (
     activation_result,
     call_spans,
     capture_metadata,
+    context_refs,
     find_corpus,
+    held_fs,
     memory_refs,
     originals,
     request_budget,
@@ -103,10 +105,40 @@ from .principal import (
     RequestPrincipal,
     current_principal,
     effective_principal,
+    invocation_served,
     request_scope,
 )
 
 log = logging.getLogger(__name__)
+_PROFILE_FIT_SOURCE = object()
+
+
+@dataclass
+class _ProfileFitRelease:
+    purpose: str | None
+    deliveries: list[Callable[[dict[str, Any]], None]] = field(default_factory=list)
+    observe: Callable[[Any, BaseException | None], None] | None = None
+
+
+def _profile_fit_release(vault_root: Path) -> _ProfileFitRelease | None:
+    invocation = invocation_served()
+    return invocation.get((_PROFILE_FIT_SOURCE, vault_root)) if invocation is not None else None
+
+
+def profile_fit_deliveries(vault_root: Path) -> list[Callable[[dict[str, Any]], None]] | None:
+    """Once-only notices wait when dispatch still has to authorize the fitted reply."""
+    release = _profile_fit_release(vault_root)
+    return release.deliveries if release is not None else None
+
+
+def defer_activation_observation(
+    vault_root: Path, observe: Callable[[Any, BaseException | None], None],
+) -> bool:
+    release = _profile_fit_release(vault_root)
+    if release is None:
+        return False
+    release.observe = observe
+    return True
 
 
 class SelectorCoverageError(RuntimeError):
@@ -163,6 +195,12 @@ class DisclosureCollector:
     credential_purpose: str | None = None
     #: A collector that nothing emits (`disclosure_boundary(sink=True)`): a decision made inside it records no outcome.
     sink: bool = False
+
+    def discard_release_outcomes(self) -> None:
+        """Keep withheld outcomes and credential redactions for a rejected whole reply."""
+        released = ("released", "release_authorized")  # Closed decisions from the disclosure receipt protocol.
+        self.outcomes[:] = [outcome for outcome in self.outcomes if outcome.value.get("decision") not in released]
+        self.path_outcomes = {outcome for outcome in self.path_outcomes if outcome[1] not in released}
 
 
 def _published_paths(entries: Any, field_name: str) -> set[str] | None:
@@ -280,6 +318,30 @@ _DISCLOSURE_BOUNDARY_OWNERS: ContextVar[tuple[bool, ...]] = ContextVar(
 )
 
 
+@dataclass
+class _DisclosureRetry:
+    vault_root: Path
+    parent: DisclosureCollector | None
+    boundary_id: str
+    credential_committed: bool = False
+
+    def mark_credential_committed(self) -> None:
+        self.credential_committed = True
+
+
+_DISCLOSURE_RETRY: ContextVar[_DisclosureRetry | None] = ContextVar("disclosure_retry", default=None)
+
+
+@contextmanager
+def disclosure_retry_scope(vault_root: Path) -> Iterator[None]:
+    """Retain one boundary identity and committed audit across internal rereads."""
+    token = _DISCLOSURE_RETRY.set(_DisclosureRetry(vault_root, _collector(), uuid.uuid4().hex))
+    try:
+        yield
+    finally:
+        _DISCLOSURE_RETRY.reset(token)
+
+
 @contextmanager
 def disclosure_boundary(
     vault_root: Path, command_name: str, *, join_existing: bool = False, sink: bool = False,
@@ -296,11 +358,14 @@ def disclosure_boundary(
     if join_existing and existing is not None and existing.vault_root != root:
         raise RuntimeError("nested disclosure boundary cannot use a different vault")
     owns_collector = not (join_existing and existing is not None)
-    collector = (
-        existing
-        if not owns_collector
-        else DisclosureCollector(root, uuid.uuid4().hex, command_name, sink=sink)
-    )
+    collector = existing
+    if owns_collector:
+        retry = _DISCLOSURE_RETRY.get()
+        boundary_id = (
+            retry.boundary_id if retry is not None and retry.vault_root == root and retry.parent is existing and not sink
+            else uuid.uuid4().hex
+        )
+        collector = DisclosureCollector(root, boundary_id, command_name, sink=sink)
     token = _DISCLOSURE_COLLECTOR.set(collector) if owns_collector else None
     owners = _DISCLOSURE_BOUNDARY_OWNERS.set((*_DISCLOSURE_BOUNDARY_OWNERS.get(), owns_collector))
     try:
@@ -316,23 +381,20 @@ def _collector() -> DisclosureCollector | None:
 
 
 @contextmanager
-def decide_without_receipt() -> Iterator[None]:
+def decide_without_receipt(vault_root: Path) -> Iterator[None]:
     """Decide as the request would, but record no outcome and claim no path outcome.
 
     For a lookup that releases nothing, such as resolving a title to a page. A receipt row claims its
     path once, so a lookup's row would be the one kept and would hide the page's own, later release row
-    with its hash, size and ref.
+    with its hash, size and ref. A nested canonical read joins the same sink.
     """
-    token = _DISCLOSURE_COLLECTOR.set(None)
-    try:
+    with disclosure_boundary(vault_root, "decision_only", sink=True):
         yield
-    finally:
-        _DISCLOSURE_COLLECTOR.reset(token)
 
 
 def _record_outcome(value: Mapping[str, Any]) -> None:
     collector = _collector()
-    if collector is None:
+    if collector is None or collector.sink:
         return
     collector.outcomes.append(DisclosureOutcome(dict(value)))
 
@@ -340,6 +402,8 @@ def _record_outcome(value: Mapping[str, Any]) -> None:
 def _claim_path_outcome(
     collector: DisclosureCollector, identity: str, outcome: str, level: int | None,
 ) -> bool:
+    if collector.sink:
+        return False
     key = (identity, outcome, level)
     if key in collector.path_outcomes:
         return False
@@ -489,7 +553,7 @@ def _outcome_for_decision(
             and not raw_protection.marked(rel_path)):
         return
     # Nothing emits a sink's outcomes, so claiming a path in it would only hash the page for nobody.
-    if collector is None or collector.sink or not _claim_path_outcome(
+    if collector is None or not _claim_path_outcome(
         collector, rel_path, outcome, decision.level if decision is not None else None,
     ):
         return
@@ -549,16 +613,42 @@ def _receipt_bytes(vault_root: Path, rel_path: str) -> bytes | None:
         return None
 
 
-def emit_boundary_receipt(collector: DisclosureCollector) -> None:
-    """Synchronously append evidence after the final representation is fixed."""
+def emit_boundary_receipt(
+    collector: DisclosureCollector, *, admit: Callable[[], AbstractContextManager[None]] | None = None,
+    on_disclosure_commit: Callable[[], None] | None = None,
+    bounded_evidence: bool = False,
+) -> bool:
+    """Synchronously append evidence. Report whether the disclosure receipt committed."""
     owners = _DISCLOSURE_BOUNDARY_OWNERS.get()
-    if not owners or not owners[-1]:
-        return
+    if collector.sink or not owners or not owners[-1]:
+        return False
+
+    committed = False
+
+    def committed_disclosure() -> None:
+        nonlocal committed
+        committed = True
+        if on_disclosure_commit is not None:
+            on_disclosure_commit()
+
+    def append(**event):
+        with ExitStack() as commit:
+            # Credential audits keep the receipt deadline. Only page disclosure
+            # runs the page's source proof and chooses its cutoff.
+            if admit is not None and event["event_type"] == "disclosure":
+                event["admit"] = lambda: commit.enter_context(admit())
+            if bounded_evidence:
+                event["bounded_evidence"] = True
+            receipts.append_event(collector.vault_root, **event)
+
+    retry = _DISCLOSURE_RETRY.get()
+    if retry is not None and retry.boundary_id != collector.boundary_id:
+        retry = None
     try:
-        if collector.credential_redactions:
-            receipts.append_event(
-                collector.vault_root,
+        if collector.credential_redactions and not (retry is not None and retry.credential_committed):
+            append(
                 event_type="credential_block",
+                **({"on_commit": retry.mark_credential_committed} if retry is not None else {}),
                 event_id=uuid.uuid5(uuid.NAMESPACE_URL, f"credential:{collector.boundary_id}").hex,
                 payload={
                     "count": collector.credential_redactions,
@@ -584,14 +674,20 @@ def emit_boundary_receipt(collector: DisclosureCollector) -> None:
         # refuses a probe of a withheld one. Nothing can be withheld from any
         # other caller, so it keeps the receipt-free path.
         if collector.outcomes or caller_restricted(collector.vault_root):
-            receipts.append_event(
-                collector.vault_root,
+            append(
                 event_type="disclosure",
                 event_id=collector.boundary_id,
                 payload={"outcomes": _bounded_outcomes(collector.outcomes)},
+                **({"on_commit": committed_disclosure} if on_disclosure_commit is not None else {}),
             )
+            return True
     except (receipts.ReceiptError, OSError, sqlite3.Error) as exc:
+        if committed:
+            # The sidecar already recorded this disclosure. Cleanup cannot refuse its page.
+            log.warning("Records disclosure cleanup failed after commit", exc_info=True)
+            return True
         raise ReceiptUnavailableError() from exc
+    return False
 
 
 def _bounded_outcomes(
@@ -844,6 +940,9 @@ _HIT_FIELDS: frozenset[str] = frozenset(
         "media_type",
         "media_file",
         "capture_date_source",
+        "label",
+        "pictures",
+        "pictures_truncated",
         "clip_match_at",
         "scene_frame",
         "scene_match_at",
@@ -899,7 +998,7 @@ _UNIT_FIELDS: frozenset[str] = frozenset(
 
 # Fields whose value may name one or more vault paths, and how to read them.
 _PATH_LIST_FIELDS = ("superseded_by", "parent_superseded_by")
-_PATH_DICT_LIST_FIELDS = ("matched_units",)
+_PATH_DICT_LIST_FIELDS = ("matched_units", "pictures")
 
 
 # ---------------------------------------------------------------------------
@@ -950,6 +1049,7 @@ _FULL_ONLY_PROJECTORS: frozenset[str] = frozenset(
         "record_template",
         "record_mutation",
         "record_history",
+        "record_timeline",
         "planning_query",
         "planning_inspection",
         "planning_mutation",
@@ -1109,6 +1209,7 @@ def direct_text_references_verdict(
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
     resolved_here: Callable[[str], tuple[str, ...]] | None = None,
+    local_page: str | None = None,
 ) -> str:
     """Prove every wikilink in returned direct-read text remains releasable.
 
@@ -1123,14 +1224,21 @@ def direct_text_references_verdict(
     `resolved_here` answers, for a name as the text wrote it that the index does not
     resolve, the paths the caller proved it names (a page the index no longer lists).
     Such a path is still decided like any other, so it must name a page that exists.
+    `local_page` binds fragment-only links in an admitted page image to their parent.
     """
     root = Path(vault_root)
     policy = policy_module.load(root)
     who = principal if principal is not None else effective_principal()
+    targets = []
     for reference in _WIKILINK_ANYWHERE.findall(text):
         target, _ = _unwrap_reference(reference, is_wikilink_target=True)
+        if not target and local_page is not None:
+            page, fragment = vault.split_wikilink_target(reference)
+            if not page and len(fragment) > 1:
+                target = local_page
         if not content_permits(root, target, who):
             return TEXT_REFUSED
+        targets.append(target)
     if _file_policy_empty(root, policy):
         return TEXT_RELEASED
     if policy.blocked or not who.resolved:
@@ -1139,11 +1247,7 @@ def direct_text_references_verdict(
 
     paths: set[str] = set()
     names: set[str] = set()
-    for raw in _WIKILINK_ANYWHERE.findall(text):
-        # `raw` is already bracket-stripped by the regex capture, so the
-        # alias/heading split needs `is_wikilink_target=True` -- see
-        # `_unwrap_reference`'s docstring.
-        target, _explicit = _unwrap_reference(raw, is_wikilink_target=True)
+    for target in targets:
         if not target:
             return TEXT_REFUSED
         if target.endswith(".md"):
@@ -2115,6 +2219,13 @@ def unrestricted_source_access(
     return policy_empty_without_writer(vault_root, policy) and unrestricted_content_access(vault_root, who)
 
 
+def _current_unrestricted_source_access(
+    vault_root: Path, *, purpose: str | None, principal: RequestPrincipal | None = None,
+) -> bool:
+    with state_paths.outside_resolution_scope(), policy_module.outside_request_policy_snapshot():
+        return unrestricted_source_access(vault_root, purpose=purpose, principal=principal)
+
+
 def _independent_content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                                  snapshot: bytes | None = None, derived: bool = False, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> bool:
     """Independent content floors cannot be widened by owner status or grants."""
@@ -2149,9 +2260,14 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
     if snapshot is None and artifact_copy is None and not derived:
         held = _held_fast_evidence(vault_root, path)
         if held is not None:
-            # A held proof means these exact bytes have no container binding; its scopes replay
-            # against the live ceiling so a connector change still narrows the row.
-            return (connector_boundary.permits_scope_sets(vault_root, path, who, tuple(held.scopes))
+            from .. import document_containers
+
+            # Held scopes replay against the live ceiling so a connector change still narrows the row,
+            # and a container member's current parents meet every content floor first.
+            parents = document_containers.parent_paths(held.parent) or ()
+            return (all(content_permits(vault_root, parent, who, on_unavailable=on_unavailable)
+                        for parent in parents)
+                    and connector_boundary.permits_scope_sets(vault_root, path, who, tuple(held.scopes))
                     and raw_protection.permits(vault_root, path, who))
     return (_container_parents_permit(vault_root, path, who, snapshot=snapshot, artifact_copy=artifact_copy,
                                       on_unavailable=on_unavailable)
@@ -2296,13 +2412,18 @@ _DECIDE_PATH_BATCH = Batch(
 def container_parent_allows(
     vault_root: Path, rel_path: str, *, policy: Policy, principal: RequestPrincipal,
     purpose: str | None, content: bytes | None = None,
-    artifact_copy: reserved_paths.GenericFileCopy | None = None,
+    artifact_copy: reserved_paths.GenericFileCopy | None = None, binding: originals.BinaryBinding | None = None,
 ) -> bool:
-    """Meet current parent authority before any cached child disclosure or model scoring."""
+    """Meet current parent authority before any cached child disclosure or model scoring.
+
+    ``binding`` is a container member's parent that release already validated from held evidence,
+    so the member's own bytes need no second read; it is still rechecked below.
+    """
     from .. import document_containers
 
     try:
-        parent = document_containers.parent_binding_for_path(vault_root, rel_path, content=content, artifact_copy=artifact_copy)
+        parent = binding if binding is not None else document_containers.parent_binding_for_path(
+            vault_root, rel_path, content=content, artifact_copy=artifact_copy)
         if parent is None:
             return True
         # Recheck the validated binding before using its fingerprint without a local inode.
@@ -2395,6 +2516,7 @@ def _stored_admission_many(
     identity: Callable[[], object], scalar: Callable[[str, bool], tuple[bool, bool]],
     purpose: str | None = None, tombstones: frozenset[str] = frozenset(), content_only: bool = False,
     record_outcomes: bool = False, within_request: Callable[[], object] | None = None,
+    minimum_level: int = RELEASE_FLOOR,
 ) -> dict[str, tuple[bool, bool]]:
     """Decide each ordinary scope class once; unknown facts and caller views remain scalar.
 
@@ -2413,7 +2535,7 @@ def _stored_admission_many(
     collector = _collector()
     recording = record_outcomes and collector is not None and not collector.sink
     scope_sets = {} if named is None else page_admission.scopes_many(root, paths, policy)
-    classes = memo.setdefault(("scope-admission", named, content_only), {})
+    classes = memo.setdefault(("scope-admission", named, content_only, minimum_level), {})
     denied = connector_boundary.admission_identity(root, who, policy)[0] if scope_sets else frozenset()
     check_tombstones = bool(tombstones) and not content_only
     answers = {}
@@ -2430,8 +2552,8 @@ def _stored_admission_many(
                     scopes, policy=policy, audience=who.audience_id, purpose=purpose,
                     active_grants=policy.grants,
                 )
-                # A simple page has no bridge; resolving L4 can only lower it below the release floor.
-                permitted = decision.level >= RELEASE_FLOOR
+                # A simple page has no bridge that could change this decision.
+                permitted = decision.level >= minimum_level
             classes[scopes] = (permitted, decision)
         permitted, decision = classes[scopes]
         tombstoned = check_tombstones and lifecycle.is_tombstoned_in(tombstones, path)
@@ -2527,9 +2649,10 @@ def _decide_path(
         note_checked_hash(rel_path, live_content_hash)
         if expected_content_hash is not None and expected_content_hash != live_content_hash:
             return None
-    if held is None and not container_parent_allows(
+    if (held is None or held.parent is not None) and not container_parent_allows(
             vault_root, rel_path, policy=policy, principal=who,
-            purpose=purpose, content=raw, artifact_copy=artifact_copy):
+            purpose=purpose, content=raw, artifact_copy=artifact_copy,
+            binding=held.parent if held is not None else None):
         return Decision(DISCLOSURE_MIN)
     canonical = projection_decision(
         vault_root, rel_path, policy=policy, audience=audience, purpose=purpose,
@@ -3377,6 +3500,67 @@ def _withhold_borrowed(
     return frozenset(refused)
 
 
+def _lends(decision: Decision | None) -> bool:
+    """Whether a page decided so may supply content to another page's hit.
+
+    A page released only with some identities stripped cannot lend its text: a borrowed excerpt is not stripped.
+    """
+    return decision is not None and decision.level >= RELEASE_FLOOR and not decision.release_strip
+
+
+def releases_body(decision: Decision | None) -> bool:
+    """Whether a hit released so shows its reader the whole body; no decision means no policy applies."""
+    return decision is None or (decision.level >= LEVEL_FULL and not decision.release_strip)
+
+
+def pointer_release(
+    vault_root: Path,
+    *,
+    principal: RequestPrincipal | None = None,
+    purpose: str | None = None,
+) -> Callable[[str, str | None], bool]:
+    """Whether this caller may receive, on another page's hit, a pointer that names a page and shows its label and file.
+
+    The verdict is the one `annotate_hits` gives a page that lent a hit its content, and it is
+    decided for each pointer on its own: a refused pointer is dropped and nothing else on the hit
+    changes. The second argument pins the page's snapshot, as a lent page's pin does. Policy,
+    caller and tombstones are read once.
+    """
+    vault_root = Path(vault_root)
+    policy = policy_module.load(vault_root)
+    who = principal if principal is not None else effective_principal()
+    tombstones = lifecycle.tombstoned_paths(vault_root)
+
+    def floored(path: str) -> bool:
+        return lifecycle.is_tombstoned_in(tombstones, path) or not content_permits(vault_root, path, who)
+
+    if _file_policy_empty(vault_root, policy):
+        return lambda path, _pin: not floored(path)
+    if policy.blocked or not who.resolved:
+        return lambda _path, _pin: False
+    declared_purpose = _declared_purpose(vault_root, who, purpose)
+    grants_hash = _grants_hash(policy)
+
+    def releasable(path: str, pin: str | None) -> bool:
+        # `_decide_path` applies the tombstone and content floors itself.
+        return _lends(
+            _decide_path(
+                vault_root,
+                path,
+                policy=policy,
+                principal=who, audience=who.audience_id,
+                purpose=declared_purpose,
+                grants_hash=grants_hash,
+                authorization_session=who.authorization_session_id,
+                authorization_context=who.verified_authorization_session,
+                expected_content_hash=pin,
+                tombstones=tombstones,
+            )
+        )
+
+    return releasable
+
+
 def annotate_hits(
     vault_root: Path,
     hits: list[Any],
@@ -3505,9 +3689,7 @@ def annotate_hits(
     released = permitted[:effective_limit]
 
     def releasable(path: str, pin: str | None) -> bool:
-        decision = decide(path, pin)
-        # A page released only with some identities stripped cannot lend its text: a borrowed excerpt is not stripped.
-        return decision is not None and decision.level >= RELEASE_FLOOR and not decision.release_strip
+        return _lends(decide(path, pin))
 
     refused_sources = _withhold_borrowed(released, releasable)
     # D4: notices occupy a slot only once the over-fetch pool is exhausted —
@@ -4250,8 +4432,11 @@ def _packet_release(
     if ctx.policy_decides:
         ctx.grants_hash = _grants_hash(policy)
         ctx.declared_purpose = _declared_purpose(vault_root, who, purpose)
-        for rel_path in sorted(path for path in named_paths if path):
-            ctx.decide(rel_path)
+        named = sorted(path for path in named_paths if path)
+        # Announced, the store decides every named page on one request instead of one per page.
+        with deciding(named):
+            for rel_path in named:
+                ctx.decide(rel_path)
 
     # A candidate the guard could not resolve to a single real page has
     # a SET of interpretations instead (R3): a plain string containing `#`
@@ -4409,8 +4594,9 @@ def page_text_bounds(
         tombstoned=set(), withheld=set(), prose_resolved={},
         declared_purpose=_declared_purpose(root, who, purpose), grants_hash=_grants_hash(policy),
     )
-    for rel_path in wanted:
-        ctx.decide(rel_path)
+    with deciding(wanted):
+        for rel_path in wanted:
+            ctx.decide(rel_path)
     return {
         rel_path: page_text_bound(None if ctx.decisions[rel_path] is None else ctx.decisions[rel_path].level)
         for rel_path in wanted
@@ -4464,6 +4650,7 @@ def guard_working_set(
         # A slice is restored only beside the map it was compiled with, so one without a map is never served.
         guarded.pop("turn_slice", None)
         guarded.pop("task_context", None)
+    profile_order_requires_full_source = False
     if "map" in guarded:
         from .. import context_views
 
@@ -4508,7 +4695,9 @@ def guard_working_set(
             if "domain_profiles" in guarded:
                 from .. import domain_profiles
 
-                guarded["domain_profiles"] = domain_profiles.guard_block(vault_root, caller, guarded["domain_profiles"])
+                guarded["domain_profiles"], profile_order_requires_full_source = domain_profiles.guard_block(
+                    vault_root, caller, guarded["domain_profiles"],
+                )
             if "positions" in guarded:
                 from .. import positions
 
@@ -4521,12 +4710,13 @@ def guard_working_set(
         item.get("links") or item.get("links_omitted")
         for item in (guarded.get("task_context") or {}).get("candidates", ())
     )
-    if task_connections or working_set.packet_has_graph_quotes(guarded):
-        # Task links and graph quotes require unrestricted source access. If it narrowed
+    if profile_order_requires_full_source or task_connections or working_set.packet_has_graph_quotes(guarded):
+        # Direct-first profiles, task links and graph quotes require unrestricted source access. If it narrowed
         # during compilation, refuse the stale packet rather than releasing old material.
-        with state_paths.outside_resolution_scope(), policy_module.outside_request_policy_snapshot():
-            if not unrestricted_source_access(vault_root, purpose=purpose, principal=who):
-                return None
+        if not _current_unrestricted_source_access(vault_root, purpose=purpose, principal=who):
+            return None
+    if profile_order_requires_full_source and (invocation := invocation_served()) is not None:
+        invocation[_PROFILE_FIT_SOURCE, vault_root] = _ProfileFitRelease(purpose)
 
     ctx = _packet_release(
         vault_root,
@@ -4649,14 +4839,15 @@ def guard_working_set(
         # A relisted row may be one this packet never named, so nothing above
         # decided it. It is decided here for this caller, like every named path,
         # rather than trusted to the compiler's own view of the reader.
-        for entry in relisted:
-            rel_path = str(entry.get("path") or "")
-            if not rel_path or rel_path in decisions or rel_path in withheld:
-                continue
-            if _floor_withholds(vault_root, rel_path, who):
-                withheld.add(rel_path)
-            elif ctx.policy_decides:
-                ctx.decide(rel_path)
+        relisted_paths = [str(entry.get("path") or "") for entry in relisted]
+        with deciding(path for path in relisted_paths if path and path not in decisions and path not in withheld):
+            for rel_path in relisted_paths:
+                if not rel_path or rel_path in decisions or rel_path in withheld:
+                    continue
+                if _floor_withholds(vault_root, rel_path, who):
+                    withheld.add(rel_path)
+                elif ctx.policy_decides:
+                    ctx.decide(rel_path)
         guarded["anchors"] = [
             anchor
             for anchor in guarded["anchors"]
@@ -6491,12 +6682,15 @@ def exact_report_paths(paths: frozenset[str]) -> Iterator[None]:
 class _HeldEvidenceScope:
     """One request's held release proofs plus its lazily computed release identity."""
 
-    __slots__ = ("evidence", "identity", "identity_ready")
+    __slots__ = ("evidence", "identity", "identity_ready", "parents", "proven")
 
     def __init__(self, evidence: Mapping[str, Any]) -> None:
         self.evidence = evidence
         self.identity: str | None = None
         self.identity_ready = False
+        self.parents = membership_module.ParentSubjects()
+        # Reuse container binding checks. Part and frame proofs share parent subjects instead.
+        self.proven: dict[str, Any] = {}
 
 
 _HELD_REPORT_EVIDENCE: ContextVar[_HeldEvidenceScope | None] = ContextVar(
@@ -6520,8 +6714,9 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
     Held evidence is accepted only for an exact report row whose file is byte-identical to the one
     the job proved: not on native Windows, not tombstoned now, the same stat witness as the job
     read, and a release-admission identity recomputed under the current policy, principal, purpose
-    and tombstones that equals the one held. Anything else — and any error — means None, which
-    sends the row down the ordinary full-proof path.
+    and tombstones that equals the one held. A row that inherits scopes gets them again from its
+    parent, never from its own bytes, and a container member's parent binding is validated again.
+    Anything else — and any error — means None, which sends the row down the ordinary full-proof path.
     """
     try:
         scope = _HELD_REPORT_EVIDENCE.get()
@@ -6532,8 +6727,7 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
             return None
         if lifecycle.is_tombstoned(vault_root, rel_path):
             return None
-        info = os.stat(Path(vault_root) / rel_path)
-        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != tuple(held.witness):
+        if held_fs.stat_witness(os.stat(Path(vault_root) / rel_path)) != tuple(held.witness):
             return None
         if not scope.identity_ready:
             scope.identity_ready = True
@@ -6546,7 +6740,19 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
             ))
         if scope.identity is None or scope.identity != held.identity:
             return None
-        return held
+        if held.inherits is None:
+            return held
+        if rel_path in scope.proven:
+            membership_module.require_current_held_payload(Path(vault_root), held.inherits)
+            return scope.proven[rel_path]
+        inherited, parent = membership_module.live_inherited_scopes(
+            Path(vault_root), rel_path, held.inherits, policy_module.load(Path(vault_root)),
+            parents=scope.parents,
+        )
+        proof = replace(held, scopes=(held.scopes[0] | inherited,), parent=parent)
+        if parent is not None:
+            scope.proven[rel_path] = proof
+        return proof
     except Exception:  # noqa: BLE001 - any unprovable dependency takes the full path
         return None
 
@@ -6791,6 +6997,52 @@ def postfilter(
         return value
 
 
+def _record_served_activation(
+    vault_root: Path, packet: dict[str, Any], request_kwargs: Mapping[str, Any] | None,
+) -> None:
+    from .. import context_views, served_context
+
+    with call_spans.span("working_set.served_context"):
+        served_context.finalize(
+            vault_root, packet, session=(request_kwargs or {}).get("session"),
+            purpose=(request_kwargs or {}).get("purpose"),
+        )
+    if "map" in packet and isinstance(packet.get("budget"), dict):
+        packet["budget"]["serialized_chars"] = context_views.serialized_chars(packet)
+
+
+def finish_profile_activation(
+    vault_root: Path, packet: Any, *,
+    request_kwargs: Mapping[str, Any] | None = None, failure: BaseException | None = None,
+) -> Any:
+    """Finish a fitted activation after the dispatcher re-proves ownership."""
+    vault_root = Path(vault_root)
+    invocation = invocation_served()
+    release = invocation.pop((_PROFILE_FIT_SOURCE, vault_root), None) if invocation is not None else None
+    if release is None:
+        return packet
+    try:
+        if failure is not None or not isinstance(packet, dict) or packet.get("abstained"):
+            return packet
+        if not _current_unrestricted_source_access(vault_root, purpose=release.purpose):
+            from .. import activation_result, working_set
+
+            packet = working_set.abstained_packet(
+                reason=activation_result.WITHHELD, max_chars=packet["budget"]["limit_chars"], generation={},
+            )
+            return packet
+        for deliver in release.deliveries:
+            deliver(packet)
+        _record_served_activation(vault_root, packet, request_kwargs)
+        return packet
+    except BaseException as error:
+        failure = error
+        raise
+    finally:
+        if release.observe is not None:
+            release.observe(packet if failure is None else None, failure)
+
+
 def _postfilter(
     command_name: str,
     result: Any,
@@ -6892,6 +7144,7 @@ def _postfilter(
     from ..collection_store import governance as canonical_governance
 
     metadata_evidence = canonical_governance._metadata_evidence(result)
+    title_projection = result if getattr(metadata_evidence, "title_lookup", None) is not None else None
     # Free text and nested resource/prompt strings have no structural entry
     # for the cross-check to drop. Resolve those only after structural paths
     # have been removed; scanning an ordinary released page body would change
@@ -6930,21 +7183,14 @@ def _postfilter(
     ):
         cleaned.pop("evidence_version", None)
     if command_name == "activate_context" and isinstance(cleaned, dict):
-        from .. import context_views, served_context
-
-        with call_spans.span("working_set.served_context"):
-            served_context.finalize(
-                vault_root, cleaned, session=(request_kwargs or {}).get("session"),
-                purpose=(request_kwargs or {}).get("purpose"),
-            )
         if "positions" in cleaned:
             # The block leads the response. Real-model replays of two incident conversations, on a leading yes/no
             # question that presupposes a default cause: mid-packet, the block was passed over, and last it opened
             # the first answer in 1 of 8 replays. First, every first answer opened with the person's position
             # (4 of 4), with no "Yes" before it. Do not move it back to the end or the middle.
             cleaned = {"positions": cleaned.pop("positions"), **cleaned}
-        if "map" in cleaned and isinstance(cleaned.get("budget"), dict):
-            cleaned["budget"]["serialized_chars"] = context_views.serialized_chars(cleaned)
+        if _profile_fit_release(vault_root) is None:
+            _record_served_activation(vault_root, cleaned, request_kwargs)
     if material_projection is not None and isinstance(cleaned, dict):
         from ..episode_recovery import EpisodeInputOwner
 
@@ -6955,8 +7201,56 @@ def _postfilter(
     from .. import origin_bindings
 
     cleaned = origin_bindings.release_origin_response(vault_root, cleaned)
+    if title_projection is not None:
+        from ..collection_store import title_lookup
+
+        if cleaned != title_projection or title_lookup.release_expired():
+            return title_lookup.unavailable("QUERY_RELEASE_CHANGED")
+    # Status added below is not release-filtered content, so it comes after the title projection comparison.
+    cleaned = _release_pending_write_refs(command_name, vault_root, cleaned, request_kwargs or {})
+    if command_name == "activate_context":
+        from ..write_intake import with_unsettled_writes
+
+        # A recall reply names the caller's saves that are not confirmed, as a save reply does.
+        cleaned = with_unsettled_writes(vault_root, cleaned)
     return (canonical_governance._seal_metadata_projection(cleaned, metadata_evidence)
             if metadata_evidence is not None else cleaned)
+
+
+def _release_pending_write_refs(command, vault_root, result, arguments):
+    """Append scoped status at release without adding proposed content to the read."""
+    # nosemgrep: ep-word-set -- fixed tool names in the read protocol.
+    if command not in {"ask_memory", "activate_context", "read_memory"} or not isinstance(result, dict):
+        return result
+    refs = arguments.get("pending_write_refs")
+    direct = False
+    if command == "read_memory":
+        from ..write_intake import REF_PREFIX
+
+        path = arguments.get("path")
+        if isinstance(path, str) and path.startswith(REF_PREFIX):
+            refs, direct = [path], True
+    if refs is None:
+        return result
+    from ..write_intake import MODE, pending_refs
+
+    pending = pending_refs(vault_root, refs, principal=effective_principal())
+    result = {**result, "pending_write_refs": pending}
+    if direct:
+        from .. import capabilities
+
+        # The read reports only waiting saves, so every summary names the receipt route that gives the outcome.
+        # Each summary is the same for every ref in its state, so the reply differs only where the status does.
+        route = capabilities.active_call_text("review_memory", {"mode": MODE})
+        if pending is None:
+            summary = (f"Evermatter could not read whether this save is still waiting. "
+                       f"Check it with {route} and this ref.")
+        elif pending:
+            summary = f"Evermatter accepted this save and it is still waiting. Check its outcome with {route} and this ref."
+        else:
+            summary = f"No save of yours is waiting under this ref. Check whether it landed with {route} and this ref."
+        result["user_summary"] = summary
+    return result
 
 
 #: An error's human-readable payload, wherever the codebase parks it —
@@ -7127,6 +7421,7 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         # Server/lease/health state — no vault items named.
         "coordination_status",
         "configure_memory",
+        "memory_settings",
         "bootstrap",
         "connect_memory",
         # Governance inspection returns policy ids/counts only; authoring
@@ -7349,6 +7644,17 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "apply-proposal": "mutation",
         "acknowledge": "mutation",
     },
+    ("transfer_artifact", "operation"): {
+        # An upload prepares a held or saving send of new bytes: a write.
+        "upload": "mutation",
+        # A download changes no page: it holds the stored original open and returns a handoff whose bytes
+        # `release_allows_download` gates, the same gate as the explicit `download` tombstone route.
+        "download": "binary",
+        # A cancellation releases this session's held uploads; `invocation_writes_outside_writer` keeps it off the lease.
+        "cancel": "mutation",
+        # A status read returns only the bound session's own record fields.
+        "status": "structure",
+    },
     ("process_media", "operation"): {
         "process": "mutation",
         "status": "structure",
@@ -7360,8 +7666,11 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
     },
     ("observe_memory", "operation"): {
         "add": "mutation",
+        "insert": "mutation",
         "update": "mutation",
         "remove": "mutation",
+        "embed": "mutation",
+        "move": "mutation",
         "validate": "structure",
         # A claim correction with `validate_only` is its preview, which writes nothing.
         "supersede": "validation",
@@ -7377,6 +7686,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "maintenance-job": "structure",
         "maintenance-job-cancel": "mutation",
         "held-resolve": "mutation",
+        "unit-reference-resolve": "mutation",
         "structured-files": "apply-conditional",
         "curation": "mutation",
         "tag-variants": "apply-conditional",
@@ -7398,6 +7708,8 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "reclassify": "mutation",
         "propose-reclassification": "structure",
         "revert-reclassification": "mutation",
+        # A classify with `validate_only` is its preview, which writes nothing.
+        "classify": "validation",
     },
     ("schema_memory", "operation"): {
         "infer": "save-conditional",
@@ -7427,6 +7739,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "inspect": "structure",
         "create": "mutation",
         "query": "structure",
+        "find_title": "structure",
         "append": "mutation",
         "bulk_upsert": "mutation",
         "update": "mutation",
@@ -7898,6 +8211,39 @@ def release_level_for(
     return level
 
 
+def full_release_among(
+    vault_root: Path, paths: Iterable[str], *, require_unstripped: bool = False,
+) -> frozenset[str]:
+    """Admit unit endpoints through the existing release decision without emitting receipts."""
+    wanted = list(dict.fromkeys(paths))
+    if not wanted:
+        return frozenset()
+    policy = policy_module.load(vault_root)
+    who = effective_principal()
+    tombstones = lifecycle.tombstoned_paths(vault_root)
+    purpose = _declared_purpose(vault_root, who, None)
+    grants_hash = _grants_hash(policy)
+    # The scope-class route proves the page has no bridge or carrier that can strip a full release.
+    # For other pages, use the same scalar release and strip decisions as the ordinary reader.
+    strip_for = release_strip_resolver(vault_root) if require_unstripped else None
+
+    def identity() -> tuple | None:
+        return _release_admission_identity(
+            vault_root, policy, who, purpose, grants_hash, tombstones, within_request=True,
+        )
+
+    def scalar(path: str, _publish: bool) -> tuple[bool, bool]:
+        level = release_level_for(
+            vault_root, path, principal=who, policy=policy, tombstones=tombstones, record=False,
+        )
+        return (level is not None and level >= LEVEL_FULL and not (strip_for and strip_for(path)), False)
+
+    return frozenset(path for path, (allowed, _) in _stored_admission_many(
+        vault_root, wanted, False, policy=policy, who=who, purpose=purpose,
+        tombstones=tombstones, identity=identity, scalar=scalar, minimum_level=LEVEL_FULL,
+    ).items() if allowed)
+
+
 def release_strip_resolver(
     vault_root: Path,
     *,
@@ -8180,7 +8526,6 @@ def _binary_boundary(
 #: scrubber's notice: a per-item description would itself carry information.
 WITHHELD_REFERENCE = "[withheld]"
 
-_WRAPPED_ARTIFACT_REFERENCE = re.compile(r"\[\[[^\[\]]+\]\]|exomem://[^\s\"'<>)\]]+", re.IGNORECASE)
 class _ArtifactReferenceGate:
     """Resolve and gate references against the vault's actual artifact set.
 
@@ -8431,7 +8776,7 @@ class _ArtifactReferenceGate:
                 return WITHHELD_REFERENCE
             return token
 
-        out = _WRAPPED_ARTIFACT_REFERENCE.sub(lambda match: _replace_token(match.group(0)), text)
+        out = context_refs.ARTIFACT_REFERENCE_TOKEN.sub(lambda match: _replace_token(match.group(0)), text)
         spans = artifact_census.literal_alias_spans(
             out, (*self.census.literals, self.tombstone_literals)
         )
@@ -9845,7 +10190,22 @@ def filter_withheld_entries(
                 explicit_reference_markup=explicit_reference_markup,
                 _current_parent_binding=_current_parent_binding), read_only=True, wake_maintenance=False)
         metadata_evidence = operation.validate_coverage_projection(payload, writer)
-    if inspection_evidence is not None:
+    title_read = getattr(inspection_evidence, "title_lookup", None)
+    if title_read is not None:
+        from ..collection_store import title_lookup
+
+        if (inspection_evidence.root != vault_root.resolve()
+                or inspection_evidence.principal != (principal if principal is not None else effective_principal())
+                or not title_lookup.same_projection(payload, inspection_evidence)):
+            return title_lookup.unavailable("QUERY_RELEASE_CHANGED")
+        if title_read.verified:
+            return payload  # The dispatcher already repeated canonical scope and field admission.
+        if writer is None:
+            return title_lookup.unavailable("QUERY_RELEASE_CHANGED")
+        metadata_evidence = title_lookup.revalidate(writer, payload, inspection_evidence)
+        if metadata_evidence is None:
+            return title_lookup.unavailable("QUERY_RELEASE_CHANGED")
+    elif inspection_evidence is not None:
         if operation is None:
             from ..collection_store import runtime as store_runtime
 
@@ -10365,6 +10725,8 @@ def filter_withheld_entries(
             for resolved in _resolve_vault_item(candidate)
         )
     filtered = _walk(payload)
+    if title_read is not None and filtered != payload:
+        return title_lookup.unavailable("QUERY_RELEASE_CHANGED")
     if _item_receipt and writer is not None and isinstance(filtered, dict) and isinstance(payload, Mapping):
         filtered = _name_committed_store_row(writer, payload, filtered)
     if _item_receipt and policy.empty and who.resolved and writer is None and isinstance(filtered, dict):

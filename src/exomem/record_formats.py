@@ -12,13 +12,13 @@ import json
 import math
 import re
 import stat
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import call_spans, memory_refs, query_data, record_item_cache, vault
+from . import call_spans, memory_refs, query_data, record_item_cache, request_budget, vault
 from .governance import egress
 from . import structured_collections as collections
 from .collection_profiles import profile_for
@@ -323,6 +323,7 @@ class MarkdownLogAdapter(_BaseAdapter):
         )
         entries: list[_Heading] = []
         for item in headings:
+            request_budget.checkpoint()
             if (
                 section_heading.end <= item.start < section_end
                 and item.level == grammar.level
@@ -336,6 +337,7 @@ class MarkdownLogAdapter(_BaseAdapter):
         records: list[Record] = []
         child_count = 0
         for index, item in enumerate(entries):
+            request_budget.checkpoint()
             end = entries[index + 1].start if index + 1 < len(entries) else section_end
             block = data[item.start : end]
             values = _log_values(item.title, grammar)
@@ -443,9 +445,12 @@ class MarkdownItemsAdapter(_BaseAdapter):
         pending = [root_guard]
         candidates = 0
         public_candidates = 0
+        check = request_budget.current_checkpoint()
         while pending:
             directory_guard = pending.pop()
             for entry in directory_guard.entries:
+                if check is not None:
+                    check()
                 candidates += 1
                 if candidates > _MAX_RAW_ITEM_ENTRIES:
                     raise collections.CollectionError(
@@ -480,6 +485,8 @@ class MarkdownItemsAdapter(_BaseAdapter):
                     paths.append(entry.relative_path)
         paths.sort()
         for relative in paths:
+            if check is not None:
+                check()
             # The raw walk ceiling above is deliberately separate from public
             # file/byte limits. Never open an unreleased candidate merely to
             # discover whether it is malformed or large.
@@ -1455,7 +1462,7 @@ def presentation_relationship_resolver(
                 # The reader's filter runs before candidates are counted, so a page it may not
                 # see never makes a name ambiguous or takes a path another page left. Counting
                 # releases nothing, so it records no receipt; the target's own check below does.
-                with egress.decide_without_receipt():
+                with egress.decide_without_receipt(root):
                     canonical, _warning = vault.normalize_wikilink(
                         link_target,
                         root,
@@ -2011,6 +2018,9 @@ class RecordQueryResult:
     # The returned link fields whose memory references and bare titles were left out unchecked,
     # because no published link index could be borrowed for this query.
     unresolved_links: tuple[str, ...] = ()
+    # The saved link values that the reply shows as text because they name no page the reader can open,
+    # sorted; only a reader that nothing could be withheld from gets such a value back.
+    links_without_page: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2504,14 +2514,6 @@ def _source_versions_for_returned_rows(
     )
 
 
-def _field_is_link(spec: collections.FieldSpec) -> bool:
-    """True for a link field or an array of links -- the only types link
-    governance ever transforms; every other type passes through unchanged."""
-    if spec.type == "link":
-        return True
-    return spec.type == "array" and spec.items is not None and spec.items.type == "link"
-
-
 def is_profile_aggregate(aggregate: object) -> bool:
     """Whether `aggregate` asks for a profile, which reads every column."""
     return isinstance(aggregate, str) and aggregate.strip() == "profile"
@@ -2557,7 +2559,17 @@ def selection_columns(
     return roots
 
 
-def _selection_roots(
+def _selection_roots(manifest: collections.CollectionManifest, **query: Any) -> set[str] | None:
+    """The top-level columns a store query's selection reads, when link projection changes none of them.
+
+    None where it could: selection then needs the projected rows. This selects an optimization only;
+    existing validation owns every public refusal. `query` is `_selection_reads`'s.
+    """
+    roots = _selection_reads(manifest, **query)
+    return None if roots is None or projected_roots(manifest, roots) else roots
+
+
+def _selection_reads(
     manifest: collections.CollectionManifest,
     *,
     filters: list[dict] | None,
@@ -2569,10 +2581,8 @@ def _selection_roots(
     expand_children: bool,
     expand_child: str | None,
 ) -> set[str] | None:
-    """The top-level columns a store query's selection reads, when link projection changes none of them.
-
-    None where it could: selection then needs the projected rows. This selects an optimization only;
-    existing validation owns every public refusal.
+    """The top-level columns a store query's selection reads, or None for every cause that keeps
+    `_selection_roots` from selecting but the last: a link, list or object field among them (`projected_roots`).
     """
     system = _profile_system_fields(manifest)
     fields = manifest.schema.fields
@@ -2588,11 +2598,16 @@ def _selection_roots(
         op = predicate.get("op", query_data.DEFAULT_OP)
         if type(op) is not str or op not in query_data._OPS:
             return None
+    return roots
+
+
+def projected_roots(manifest: collections.CollectionManifest, roots: set[str]) -> list[str]:
+    """The selection columns that only the rows as the caller reads them decide: a link, list or object field."""
+    system = _profile_system_fields(manifest)
+    fields = manifest.schema.fields
     # Reuse the field schema's closed scalar types; arrays, objects and links can change selection.
     scalars = collections._PRESENTATION_SCALAR_TYPES - {"link"}
-    if all(name in system or (name in fields and fields[name].type in scalars) for name in roots):
-        return roots
-    return None
+    return sorted(name for name in roots if not (name in system or (name in fields and fields[name].type in scalars)))
 
 
 def _continuation_offset(
@@ -2664,8 +2679,7 @@ def _selected_query(
             cols = None
             if date_column is None and (date_from or date_to or aggregate) and DEFAULT_DATE_COLUMN in store.fields:
                 # The default date column applies only when the default columns hold it.
-                cols = inferred(store.select(legacy.normalize(columns_available=(), limit=1),
-                                             lead=query_data.INFERENCE_ROWS).leading_row_ids)
+                cols = inferred(store.leading_for_inference(query_data.INFERENCE_ROWS))
             infer = cols is None and (bool(aggregate) or not columns)
             selection = store.select(legacy.normalize(columns_available=cols or (), **arguments),
                                      lead=query_data.INFERENCE_ROWS if infer else 0)
@@ -2688,6 +2702,8 @@ def _selected_query(
     except runtime.QueryError as error:
         if error.code in {"QUERY_TIMEOUT", "QUERY_CANCELLED"}:
             raise runtime.records_refusal(error, adapter.deadline) from error
+        if isinstance(error, runtime.RecordVisitLimit) and runtime.current_queued_checkpoint() is not None:
+            raise runtime.records_refusal(error, adapter.deadline, rows_fit=adapter.rows_fit_records_query()) from error
         # Busy readers, a value past the decode cap, or a refusal the whole read reports in its own words.
         return None
 
@@ -2746,10 +2762,7 @@ def _late_link_projection_safe(
     effective_date_column = date_column or (DEFAULT_DATE_COLUMN if (date_from or date_to) else None)
     if effective_date_column:
         roots.add(effective_date_column.split(".", 1)[0])
-    return not any(
-        name in fields and (_field_is_link(fields[name]) or fields[name].type == "array")
-        for name in roots
-    )
+    return not any(name in fields and fields[name].type in ("link", "array") for name in roots)
 
 
 def _late_projected_result(
@@ -2814,7 +2827,7 @@ def _late_projected_result(
         date_column=date_column,
         string_columns=string_columns,
     )
-    governed = [project_values(row) for row in windowed.rows]
+    governed = query_data.project_rows(project_values, list(windowed.rows))
     if columns:
         out_rows = [{c: query_data._get_field(r, c) for c in columns} for r in governed]
         out_cols = list(columns)
@@ -2855,8 +2868,11 @@ def query_collection(
     late_link_projection: bool = False,
     stage_store_projection: bool = False,
     readable: collections.CollectionManifest | None = None,
+    reserve: int = 0,
 ) -> RecordQueryResult:
     """Query a fresh canonical adapter snapshot with a snapshot-bound cursor.
+
+    The rendered page keeps `reserve` bytes of the response cap free for what the caller adds to the reply.
 
     `readable` is `manifest` after the caller's field plan. A query that names a column or a
     child table may name only one of `readable`, so a withheld one refuses as an undeclared
@@ -2951,6 +2967,18 @@ def query_collection(
         authorize_path=authorize_path,
         project_values=None if use_late_projection or use_staged_projection else project_values,
     )
+    if getattr(adapter, "detached_records_snapshot", False):
+        from .collection_store.connection import RecordsSnapshotIneligible
+
+        if roots is None or roots & _profile_system_fields(manifest):
+            raise RecordsSnapshotIneligible
+        # A link can need live corpus, retired-path or prior-claim evidence. Decide
+        # before selection so a fallback cannot repeat an already charged scan.
+        link_fields = {link.path[0] for link in collections.declared_links(checked.schema)}
+        reads_all = (not columns or aggregate is not None
+                     or date_column is None and (date_from is not None or date_to is not None))
+        if link_fields and (reads_all or any(name.split(".", 1)[0] in link_fields for name in columns)):
+            raise RecordsSnapshotIneligible
     query: dict[str, Any] = {
         "filters": filters or [],
         "columns": columns,
@@ -2994,15 +3022,20 @@ def query_collection(
     else:
         parsed = adapter.read()
         _enforce_selected_child_cap(parsed.records, selected_child, manifest)
+        shown = manifest if readable is None else readable
+        if project_child_value is not None and project_values is not None and shown.child_tables:
+            # `project_child_value` projects through `project_values`, which an adapter that read raw values did not
+            # prime, so every record's child rows are primed before any is projected. Only the child rows: a late
+            # projection decides the other link fields for the rows it returns.
+            child_fields = [table.field for table in shown.child_tables]
+            query_data.prime_rows(project_values, [
+                {name: record.values[name] for name in child_fields if name in record.values}
+                for record in parsed.records
+            ])
         parsed = replace(
             parsed,
             records=tuple(
-                replace(
-                    record,
-                    values=_safe_presentation_values(
-                        record.values, manifest if readable is None else readable, project_child_value
-                    ),
-                )
+                replace(record, values=_safe_presentation_values(record.values, shown, project_child_value))
                 for record in parsed.records
             ),
         )
@@ -3092,13 +3125,14 @@ def query_collection(
         )
         rendered = render_query_result(response, output_format=output_format)
         size = len(rendered.encode("utf-8"))
-        if size <= query_data.MAX_RESPONSE_BYTES:
+        cap = query_data.MAX_RESPONSE_BYTES - reserve
+        if size <= cap:
             return replace(response, rendered=rendered)
         if aggregate is not None or len(kept) <= 1:
             raise collections.CollectionError(
                 "RECORD_RESPONSE_TOO_LARGE", "rendered query exceeds the response cap"
             )
-        kept = kept[: max(1, min(len(kept) - 1, len(kept) * query_data.MAX_RESPONSE_BYTES // size))]
+        kept = kept[: max(1, min(len(kept) - 1, len(kept) * cap // size))]
 
 
 @dataclass(frozen=True, slots=True)
@@ -3109,11 +3143,24 @@ class _Heading:
     end: int
 
 
+def _budgeted_log_lines(data: bytes) -> Iterator[bytes]:
+    """Yield the original lines, checking the current budget during long parse passes."""
+    check = request_budget.current_checkpoint()
+    lines = data.splitlines(keepends=True)
+    if check is None:
+        yield from lines
+        return
+    for index, line in enumerate(lines):
+        if index % request_budget.CHECKPOINT_EVERY == 0:
+            check()
+        yield line
+
+
 def _headings_outside_fences(data: bytes) -> list[_Heading]:
     headings: list[_Heading] = []
     offset = 0
     fence: tuple[bytes, int] | None = None
-    for line in data.splitlines(keepends=True):
+    for line in _budgeted_log_lines(data):
         if fence is not None:
             if _closes_fence(line, fence):
                 fence = None
@@ -3467,7 +3514,7 @@ def _child_rows(
     rows: list[ChildRow] = []
     offset = block_start
     fence: tuple[bytes, int] | None = None
-    for raw in block.splitlines(keepends=True):
+    for raw in _budgeted_log_lines(block):
         try:
             line = raw.decode("utf-8").strip()
         except UnicodeDecodeError as error:
@@ -3500,7 +3547,9 @@ def _marker_outside_fences(block: bytes) -> re.Match[bytes] | None:
     fence: tuple[bytes, int] | None = None
     marker: re.Match[bytes] | None = None
     seen_content = False
-    for raw in block.splitlines(keepends=True)[1:]:
+    lines = _budgeted_log_lines(block)
+    next(lines, None)
+    for raw in lines:
         if fence is not None:
             if _closes_fence(raw, fence):
                 fence = None
@@ -3568,17 +3617,18 @@ def _mark_ambiguous(
     records: list[Record],
 ) -> tuple[list[Record], tuple[collections.CollectionDiagnostic, ...]]:
     counts: dict[str, int] = {}
+    inferred_keys: set[str] = set()
     for record in records:
-        counts[record.identity.key] = counts.get(record.identity.key, 0) + 1
+        request_budget.checkpoint()
+        key = record.identity.key
+        counts[key] = counts.get(key, 0) + 1
+        if record.identity.inferred:
+            inferred_keys.add(key)
     ambiguous = {key for key, count in counts.items() if count > 1}
     diagnostics = tuple(
         collections.CollectionDiagnostic(
-            "AMBIGUOUS_RECORD_KEY"
-            if any(record.identity.inferred and record.identity.key == key for record in records)
-            else "DUPLICATE_RECORD_ID",
-            "legacy natural key is not unique"
-            if any(record.identity.inferred and record.identity.key == key for record in records)
-            else "explicit record key is duplicated",
+            "AMBIGUOUS_RECORD_KEY" if key in inferred_keys else "DUPLICATE_RECORD_ID",
+            "legacy natural key is not unique" if key in inferred_keys else "explicit record key is duplicated",
         )
         for key in sorted(ambiguous)
     )

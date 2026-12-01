@@ -45,6 +45,21 @@ When the store replaces a unit's reference, by writing its anchor or moving the 
 - **WHEN** a unit that a soft reference named is anchored and then moved twice
 - **THEN** the saved reference resolves to the unit with one alias lookup
 
+#### Scenario: One of two identical units gains an anchor
+- **WHEN** a saved reference pins the first of two unanchored units with identical text
+- **THEN** the saved reference resolves to the first unit
+- **AND** a fresh reference to the second resolves to the second
+
+#### Scenario: A queued pin would reach another occurrence
+- **WHEN** a deferred anchor names the first of two identical unanchored units and a hand edit removes it
+- **THEN** the store ends the request without writing an anchor or alias
+
+#### Scenario: The old home reuses a moved name
+- **WHEN** a hand edit gives a moved unit's prior name to a different unit at its old home
+- **THEN** Evermatter resolves the prior name through its alias
+- **AND** a fresh read does not issue that address for the different unit
+- **AND** the owner sees a review item for links that still use the name
+
 ### Requirement: The store itself writes an anchor only for a named unit
 The store itself SHALL write an anchor, in the unit's own anchor form, only into a unit that carries no anchor and that becomes either end of its first stored relationship or the target of its first embed, in the governed write that adds it, or that a saved soft reference names, in a deferred write. A caller's governed write may still author anchors.
 
@@ -57,7 +72,7 @@ The store itself SHALL write an anchor, in the unit's own anchor form, only into
 - **THEN** the page bytes do not change
 
 ### Requirement: Unit rows reproduce file mode and change with their page
-For the same bytes, the unit rows SHALL reproduce file mode's lexical semantic-unit rows and graph unit nodes. Typed edges SHALL be able to start or end at a unit as well as at a page. A governed write that changes a unit SHALL change the page bytes and the unit row in the same transaction.
+For the same bytes, the unit rows SHALL reproduce file mode's lexical semantic-unit rows and graph unit nodes. Typed edges SHALL be able to start or end at a unit as well as at a page. A governed write that changes a unit SHALL commit the page bytes and its derivation intent together. The derived unit row SHALL follow that intent.
 
 #### Scenario: A link reaches the exact unit
 - **WHEN** a page links to another page's unit by the anchor that unit carries
@@ -65,11 +80,13 @@ For the same bytes, the unit rows SHALL reproduce file mode's lexical semantic-u
 
 #### Scenario: Refuting one claim changes one unit
 - **WHEN** a governed write marks one claim on a page as refuted
-- **THEN** the page bytes and that unit's verdict commit in one transaction
-- **AND** the other units on the page keep their identities and verdicts
+- **THEN** the page bytes and derivation intent commit together
+- **AND** a later read sees the new verdict or reports derivation lag
+- **AND** the other units keep their verdicts and anchored identities
+- **AND** anonymous units with the same signature can receive new occurrence-bound references
 
 ### Requirement: Agents change a unit by its reference
-A writer SHALL be able to update, insert, retire, move and embed a unit by its reference, as a page write that binds the revision it read, a caller's revision being optional. An operation on an unanchored unit SHALL write its anchor in the same commit and reply with the anchored reference. A stale reference SHALL refuse with `STALE_UNIT_REFERENCE`. A move SHALL keep the unit id and rewrite inbound embeds and unit links up to a configured bound, else refuse with `UNIT_MOVE_TOO_WIDE`.
+Writers SHALL update, insert, retire, move and embed by unit reference. Each write SHALL bind the revision it read. A caller revision is optional. The write SHALL anchor a previously unanchored unit in the same commit and return its anchored reference. A stale reference SHALL refuse with `STALE_UNIT_REFERENCE`. A move SHALL keep the unit id and rewrite writable inbound links and embeds in scope with a valid target. It SHALL refuse with `UNIT_MOVE_TOO_WIDE` above the configured page bound.
 
 #### Scenario: An edited unit keeps its reference
 - **WHEN** an agent updates the text of a unit without an anchor three times through `observe_memory`
@@ -226,7 +243,7 @@ The importer SHALL import a changed file of a page that holds referenced units o
 - **THEN** the importer commits once, after the saves stop
 
 ### Requirement: Cross-page unit answers apply two-ended visibility
-Embed expansion, the referenced-unit refusal, the move count and review items SHALL answer a page that the caller may not see as absent and SHALL NOT count it. A reference whose alias names a unit the caller may not see SHALL answer as it would without its alias. A unit move SHALL rewrite referring pages only within `MoverView.scope` and only those it may write; any other page SHALL keep its link, resolved through the alias, and SHALL appear in an owner review item.
+Embed expansion, preflight, move counts and review items SHALL treat invisible pages as absent. A hidden alias target SHALL stay missing even after reuse of the old address. A move SHALL rewrite only writable pages within `MoverView.scope`. Other pages SHALL keep their links through the alias and appear in an owner review item.
 
 #### Scenario: An invisible home expands to nothing
 - **WHEN** a reader expands an embed whose home page the reader may not see
@@ -267,7 +284,7 @@ Every table and index that this change adds SHALL be an owner object under `vaul
 - **AND** when a build with them returns, the aliases resolve and the requests run
 
 ### Requirement: Aliases survive a rollback to file mode
-Before it projects, rollback to file mode SHALL rewrite, as governed writes, every embed and unit-level link that resolves only through an alias to the unit's current reference. It SHALL refuse when it cannot rewrite one, unless `--export-aliased` exports their list. It SHALL export the aliases beside the vault with its other exports, and a later migration SHALL load them.
+Before it projects, rollback to file mode SHALL rewrite, as governed writes, every embed and unit-level link that resolves only through an alias to the unit's current reference. It SHALL refuse when it cannot rewrite one, unless `--export-aliased` exports their list. It SHALL export aliases and the mapping from anchors to unit IDs. A later migration SHALL restore the unit IDs before it loads the aliases.
 
 #### Scenario: A page left on an alias matches after rollback
 - **WHEN** a restricted move leaves a hidden page's embed on the alias and the vault rolls back to file mode
@@ -285,7 +302,7 @@ Before it projects, rollback to file mode SHALL rewrite, as governed writes, eve
 ## MODIFIED Requirements
 
 ### Requirement: Semantic units are first-class store rows
-In store mode, once stage 2 ships, each semantic unit of a page SHALL be one store row with its identity, its page, its ordinal and exact byte span in the page bytes, its category, kind and text, its provenance, its verdict and its lifecycle. The identity SHALL follow the existing semantic unit identity rule: the authored anchor when the page carries one, otherwise the fingerprint-bound reference. The store SHALL derive the identity from the page bytes.
+In store mode, derived unit rows and the page summary SHALL support selection and reference binding. The summary SHALL keep candidate spans as code-point offsets into the parsed body. The identity SHALL follow the existing semantic unit identity rule: the authored anchor when the page carries one, otherwise the fingerprint-bound reference. The store SHALL derive identity facts from the page bytes, and the reader SHALL bind the reference under the page's selected registries.
 
 #### Scenario: A unit without an anchor keeps today's identity
 - **WHEN** a governed write adds a unit that carries no authored anchor and no stored relationship

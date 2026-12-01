@@ -108,7 +108,9 @@ async def eventually(predicate, timeout=10):
 
 
 @asynccontextmanager
-async def live_fixture(tmp_path, *, env_file=None, warm_seconds="30", hold_ready=False):
+async def live_fixture(
+    tmp_path, *, env_file=None, warm_seconds="30", hold_ready=False, drain_env=None
+):
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
@@ -127,6 +129,7 @@ async def live_fixture(tmp_path, *, env_file=None, warm_seconds="30", hold_ready
             # Keep the standby warm budget inside the suite's own patience; the
             # production default is minutes.
             "EXOMEM_STANDBY_WARM_SECONDS": warm_seconds,
+            **(drain_env or {}),
         }
     )
     if hold_ready:
@@ -595,6 +598,61 @@ def test_a_standby_warms_beside_the_serving_worker_and_is_promoted(tmp_path):
             # The record carries the window nobody was served in, which is what
             # an operator compares across releases.
             assert 0 < handoff["unavailable_ms"] < 20_000, handoff
+
+    asyncio.run(scenario())
+
+
+def test_a_request_that_outlasts_one_drain_is_waited_out_with_the_same_standby(tmp_path):
+    """A held drain resumes the serving worker and retries with the warm standby (D9)."""
+    from fastmcp import Client
+
+    # The start age equals the drain, so the request that held the first drain is waited out before the
+    # second. 3.5 s leaves the standby time to report readiness on a loaded machine.
+    drain_env = {"EXOMEM_FIXTURE_DRAIN_SECONDS": "3.5", "EXOMEM_FIXTURE_DRAIN_START_AGE": "3.5"}
+
+    def started(kind, marker=None):
+        return any(
+            entry["kind"] == kind and (marker is None or entry.get("marker") == marker)
+            for entry in events(tmp_path)
+        )
+
+    async def scenario():
+        async with live_fixture(tmp_path, drain_env=drain_env) as (url, token, _):
+            async with Client(url, auth=token, mode="auto", timeout=20) as client:
+                serving = (await client.call_tool("counted", {"marker": "before"})).data["pid"]
+                # The standby warms but cannot report cutover readiness yet.
+                (tmp_path / "hold-ready").touch()
+                accepted = await control(tmp_path, "upgrade")
+                assert accepted["accepted"] is True, accepted
+                await eventually(lambda: started("standby-start"))
+                # Outlasts the first 3.5 s drain, which starts while it is younger than 3.5 s.
+                held = asyncio.create_task(
+                    client.call_tool("counted", {"marker": "private-marker", "delay": 8})
+                )
+                await eventually(lambda: started("start", "private-marker"))
+                (tmp_path / "hold-ready").unlink()
+                async with asyncio.timeout(60):
+                    while True:
+                        recorded = (await control(tmp_path, "status"))["last_transition"]
+                        if recorded and recorded["transition"] == accepted["transition"]:
+                            break
+                        await asyncio.sleep(0.05)
+                assert (await held).data["pid"] == serving
+                assert recorded["ok"] is True, recorded
+                drain = recorded["handoff"]["drain"]
+                assert drain["attempts"] == 2, drain
+                assert [holder["call"] for holder in drain["holders"]] == ["POST /mcp counted"]
+                assert drain["holders"][0]["age_s"] >= 2
+                assert "private-marker" not in json.dumps(recorded)
+                after = await client.call_tool("counted", {"marker": "after"})
+                assert after.data["pid"] != serving
+            kinds = [entry["kind"] for entry in events(tmp_path)]
+            assert kinds.count("standby-start") == 1
+            assert kinds.count("promoted") == 1
+            assert sum(
+                entry["kind"] == "done" and entry.get("marker") == "private-marker"
+                for entry in events(tmp_path)
+            ) == 1
 
     asyncio.run(scenario())
 

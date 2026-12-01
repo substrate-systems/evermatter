@@ -16,7 +16,8 @@ fused into one ranking. A natural-language query reaches pages that do not conta
   governance.
 - **Records and Planning rows are not in search.** Search finds a collection, not its items. For an
   event, a state or a planned item, use `query_records` or `query_plan_items`
-  ([Planning and Records](planning-records.md)). A search miss says nothing about a collection's rows.
+  ([Planning and Records](planning-records.md)). A search miss says nothing about a collection's rows. When a turn
+  names a collection, `recall_context` carries its newest rows in a `records` block, or a header with the call to run.
 - **A miss is not absence.** It means "not found in what I searched". Try adjacent terms, the vault
   scope, or `read_page` on a page you suspect. A refusal because the index is warming is not a miss.
 - **Filter-only lookups.** An empty query with `filters` lists the matching pages by recency.
@@ -39,15 +40,14 @@ Use a rare knob only when its need is clear:
 The `filters` field takes typed `page.*`, frontmatter and `unit.*` predicates.
 `read_instructions(topic="search_memory")` lists the fields.
 
-Read diagnostics with care:
+Read diagnostics with care. A recall reply leads with `user_summary` and `limits`; asking for
+`response_detail="full"` adds `diagnostics` for debugging.
 
 - Leave `rerank` unset in normal use. The service chooses by compute mode.
 - An `explain` value is not a confidence. A lane that did not take part has no score, not a zero.
 - Read timings with the compute mode, embedding backend, cache state and rerank flag the reply names.
   One slow CPU rerank does not make the service slow. `read_instructions(profile="diagnostics")`
   describes the compute setup.
-- A `budget` block means the deadline left no time for the stages it names. The result is complete
-  for every stage that ran. Ask again with fewer options when you need the rest.
 - A `latency` block on a `read_instructions` reply means this client's recent recalls were slow.
   It names the stage responsible.
 - A relation filter can be refused while the typed graph rebuilds. Retry, or drop the filter.
@@ -64,8 +64,8 @@ the original, see [tools](tools.md#recover-a-stored-original).
 
 ## Read what the packet leaves open
 
-Use relevant held context first. Activation selects bounded working context; its `roles`, `missing`
-and `budget` say what it left out. An omitted role does not show that the vault lacks the answer.
+Use relevant held context first. A recall reply's `user_summary` and `limits` say what it left out.
+An omitted lead does not show that the vault lacks the answer.
 
 - Use a focused `search_memory` for each remaining question, and `read_page` when a source's
   qualifications or whole contents matter.
@@ -128,13 +128,16 @@ after activation, use `search_memory` and then `read_page` on selected refs.
   subject resolved.
 - **Episode reminder.** An `episode_due` block asks for a recap at the next stopping point. It is
   advice, not permission ([engagement](engagement.md)).
+- **Recurring rows.** A `recurrence` block means earlier attempts at this are still open: tell the
+  person the count and the span the pointer's `line` gives, and read the latest rows before you
+  propose work. Do not propose again a fix that those rows say failed.
 - **Learning.** A `learning` advisory is handled in
   [engagement](engagement.md#activation-conventions-and-learning-from-corrections).
 
 ## Refresh within a turn
 
 Refresh with `trigger="task_refresh"` only when new evidence or a task change makes held context
-incomplete. Keep the human `turn` verbatim and put the task in `conversation.focus`
+incomplete. Keep `turn` as the person's request and put the task in `conversation.focus`
 ([engagement](engagement.md#passing-the-conversation-to-activation) gives the bounds). The packet
 follows that focus, and `intent_resolution` qualifies the human request separately. A focus is your
 cue: an ambiguous human referent stays ambiguous until you have evidence for a visible choice.

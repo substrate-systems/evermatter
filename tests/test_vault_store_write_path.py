@@ -21,10 +21,20 @@ from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, vaul
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_workflow_contracts import _proposal as workflow_contract_proposal
 
-from exomem import bm25, commands, deferred_index, mode, note, workflow_contracts
+from exomem import (
+    bm25,
+    commands,
+    curation,
+    curation_witness,
+    deferred_index,
+    mode,
+    note,
+    workflow_contracts,
+)
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview, runtime
+from exomem.curation import CurationError
 from exomem.governance import artifact_census
 from exomem.vault_store import availability, derivation, projection, read, verify, write
 from exomem.vault_store import batch as store_batch
@@ -128,7 +138,7 @@ def test_source_capture_stores_sealed_original_declarations_without_manifest_fil
         served, writer, source_schema, selected_store, monkeypatch):  # noqa: F811
     from test_media_store import _offload
 
-    from exomem import add, media_store, source_custody, writer_lease
+    from exomem import add, media_bindings, media_store, source_custody, writer_lease
 
     monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     original = b"Sealed transcript retained by the canonical store.\n"
@@ -148,6 +158,8 @@ def test_source_capture_stores_sealed_original_declarations_without_manifest_fil
     retained, _ = source_custody.read_manifest(served, saved.ref)
     assert retained.originals == manifest.originals
     path = served / saved.artifact_path
+    # The watcher's reconcile thread makes the allowance's projection current; this test runs no watcher.
+    assert media_bindings.recover(served)
     _offload(served, path)
     assert media_store.evict(served, path)
     writer.connection.execute("BEGIN")
@@ -168,7 +180,7 @@ def test_unenrolled_original_hydration_preserves_a_callers_sql_transaction(
         served, writer, source_schema, selected_store, monkeypatch):  # noqa: F811
     from test_media_store import _offload
 
-    from exomem import add, media_store, source_custody, writer_lease
+    from exomem import add, media_bindings, media_store, source_custody, writer_lease
 
     monkeypatch.delenv("EXOMEM_SOURCE_ERASURE_POLICY", raising=False)
     original = b"Ordinary original with Source custody disabled.\n"
@@ -177,6 +189,8 @@ def test_unenrolled_original_hydration_preserves_a_callers_sql_transaction(
             artifact=add.SourceArtifact(io.BytesIO(original), "ordinary.txt", "text/plain"))
     assert source_custody.read_manifest(served, saved.ref)[0] is None
     path = served / saved.artifact_path
+    # The watcher's reconcile thread makes the allowance's projection current; this test runs no watcher.
+    assert media_bindings.recover(served)
     _offload(served, path)
     assert media_store.evict(served, path)
     writer.connection.execute("BEGIN")
@@ -730,6 +744,174 @@ def test_a_relocation_of_two_pages_seals_and_completes_in_a_store_mode_vault(ser
             assert "project: meadow" in view.page(rel).body.decode()
 
 
+MOVED = {
+    ALPHA: "Knowledge Base/Notes/Alpha Moved.md",
+    BETA: "Knowledge Base/Notes/Beta Moved.md",
+}
+
+
+def propose_moves(root, *pages):
+    """A sealed run that moves each page to its new path."""
+    plan = {
+        "version": 1,
+        "title": "Rename pages",
+        "steps": [
+            {
+                "step_id": f"move-{number:04d}",
+                "kind": "move",
+                "args": {"old_path": page, "new_path": MOVED[page]},
+            }
+            for number, page in enumerate(pages, 1)
+        ],
+    }
+    return commands.op_maintain_memory(root, mode="curation", curation_action="propose", plan=plan)
+
+
+def curation_status(root, proposed):
+    return commands.op_maintain_memory(
+        root, mode="curation", curation_action="status", run_id=proposed["run_id"]
+    )
+
+
+def block_on_a_move_that_committed_without_its_witness(root, monkeypatch, *pages):
+    """The state that every store-mode move once left: the page moved, its witness never committed."""
+    proposed = propose_moves(root, *pages)
+    with monkeypatch.context() as patch:
+        patch.setattr(curation_witness, "augment_batch", lambda writes, **_: (writes, None))
+        with pytest.raises(CurationError) as blocked:
+            apply_curation_run(root, proposed)
+    assert blocked.value.code == "CURATION_OUTCOME_UNCERTAIN"
+    with read.snapshot(root) as view:
+        assert view.page(pages[0]) is None and view.page(MOVED[pages[0]]) is not None
+    return proposed
+
+
+def test_a_curation_move_that_changes_a_pages_path_completes_in_a_store_mode_vault(served):
+    """A store-mode move lands its page in the store transaction, not as a planned write, so its
+    witness never committed with it: the page moved and the run blocked as uncertain."""
+    proposed = propose_moves(served, ALPHA)
+
+    done = apply_curation_run(served, proposed)
+
+    assert done["phase"] == "completed"
+    with read.snapshot(served) as view:
+        assert view.page(ALPHA) is None and view.page(MOVED[ALPHA]) is not None
+    receipts = curation_status(served, proposed)["receipts"]
+    assert [(r["step_id"], r["outcome"]) for r in receipts] == [("move-0001", "committed")]
+
+
+def test_an_undo_of_a_store_mode_move_moves_the_page_back(served):
+    """The inverse move lands its page in the store transaction too, so its witness needs the same
+    landed bytes: an undo that blocked would leave the page at its new path with no way back."""
+    proposed = propose_moves(served, ALPHA)
+    assert apply_curation_run(served, proposed)["phase"] == "completed"
+    before = {"run_id": proposed["run_id"]}
+
+    undo = commands.op_maintain_memory(
+        served, mode="curation", curation_action="propose-compensation", **before
+    )
+    result = commands.op_maintain_memory(
+        served, mode="curation", curation_action="apply-compensation", **before,
+        plan_id=undo["plan_id"], expected_plan_fingerprint=undo["plan_fingerprint"],
+        why="Undone in the test.",
+    )
+    while result["phase"] == "executing":
+        result = commands.op_maintain_memory(
+            served, mode="curation", curation_action="resume", **before, plan_id=undo["plan_id"]
+        )
+
+    assert result["phase"] == "compensated"
+    with read.snapshot(served) as view:
+        assert view.page(ALPHA) is not None and view.page(MOVED[ALPHA]) is None
+
+
+def test_a_run_blocked_by_a_move_that_committed_without_its_witness_finishes_on_resume(
+    served, monkeypatch
+):
+    """A run that the missing witness blocked: resume stopped on a stale binding and wrote a failed
+    receipt for a move that had committed, and status offered that resume."""
+    proposed = block_on_a_move_that_committed_without_its_witness(
+        served, monkeypatch, ALPHA, BETA
+    )
+    assert curation_status(served, proposed)["next_action"] == "resume"
+
+    done = commands.op_maintain_memory(
+        served, mode="curation", curation_action="resume",
+        run_id=proposed["run_id"], plan_id=proposed["plan_id"],
+    )
+    while done["phase"] == "executing":
+        done = commands.op_maintain_memory(
+            served, mode="curation", curation_action="resume",
+            run_id=proposed["run_id"], plan_id=proposed["plan_id"],
+        )
+
+    assert done["phase"] == "completed"
+    with read.snapshot(served) as view:
+        for page in (ALPHA, BETA):
+            assert view.page(page) is None and view.page(MOVED[page]) is not None
+    receipts = curation_status(served, proposed)["receipts"]
+    assert [(r["step_id"], r["outcome"], r["effect"].get("reconciled")) for r in receipts] == [
+        ("move-0001", "recovered-committed", "postcondition"),
+        ("move-0002", "committed", None),
+    ]
+
+
+def test_a_blocked_move_whose_page_never_moved_is_retried_by_the_resume(served, monkeypatch):
+    """Failure caught: every move step blocked as uncertain with no rename intent was reconciled as
+    a move that had landed, so a step that stopped before its page moved failed for good on resume
+    and status offered none, where it once retried the step and completed the run."""
+    proposed = propose_moves(served, ALPHA)
+    with monkeypatch.context() as patch:
+        def stop_uncertain(*_arguments, **_keywords):
+            raise CurationError("CURATION_OUTCOME_UNCERTAIN", "the leaf stopped before it moved the page")
+
+        patch.setattr(curation, "_dispatch_step", stop_uncertain)
+        with pytest.raises(CurationError):
+            apply_curation_run(served, proposed)
+    blocked = curation_status(served, proposed)
+    assert blocked["phase"] == "blocked" and blocked["next_action"] == "resume"
+
+    done = commands.op_maintain_memory(
+        served, mode="curation", curation_action="resume",
+        run_id=proposed["run_id"], plan_id=proposed["plan_id"],
+    )
+    while done["phase"] == "executing":
+        done = commands.op_maintain_memory(
+            served, mode="curation", curation_action="resume",
+            run_id=proposed["run_id"], plan_id=proposed["plan_id"],
+        )
+
+    assert done["phase"] == "completed"
+    with read.snapshot(served) as view:
+        assert view.page(ALPHA) is None and view.page(MOVED[ALPHA]) is not None
+    receipts = curation_status(served, proposed)["receipts"]
+    assert [(r["outcome"], r["effect"].get("reconciled")) for r in receipts] == [("committed", None)]
+
+
+def test_a_blocked_move_whose_page_changed_after_it_moved_stays_blocked_with_no_receipt(
+    served, writer, monkeypatch  # noqa: F811
+):
+    """Reconciling a move that its page's later edit changed would record a step that the vault does
+    not show: it stays blocked and says what differs."""
+    proposed = block_on_a_move_that_committed_without_its_witness(served, monkeypatch, ALPHA)
+    edit = write.PagePut(MOVED[ALPHA], b"---\ntitle: Alpha\n---\n# Alpha\n\nEdited after the move.\n")
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(edit,)))
+
+    status = curation_status(served, proposed)
+    assert status["next_action"] is None
+    assert MOVED[ALPHA] in status["needs_inspection"]
+    with pytest.raises(CurationError) as refused:
+        commands.op_maintain_memory(
+            served, mode="curation", curation_action="resume",
+            run_id=proposed["run_id"], plan_id=proposed["plan_id"],
+        )
+
+    assert refused.value.code == "CURATION_OUTCOME_UNCERTAIN"
+    assert MOVED[ALPHA] in refused.value.reason
+    after = curation_status(served, proposed)
+    assert after["phase"] == "blocked" and after["receipts"] == []
+
+
 def test_a_binary_delete_that_the_disk_already_made_queues_no_removal(stored, writer):  # noqa: F811
     """A delete of a binary's record that also queues the removal of a file that is already gone,
     so that a file restored before the projector runs is taken away."""
@@ -846,6 +1028,66 @@ def test_a_stored_split_is_merged_into_its_canonical_spelling(served):
     assert rows == [("Knowledge Base/Notes/Stored Only/Epsilon.md",)]
 
 
+def _store_pages(root, folder, stems):
+    for stem in stems:
+        vault_module.batch_atomic_write(
+            [planned(root, f"{folder}/{stem}.md", GAMMA_TEXT, create_only=True)],
+            vault_root=root,
+            post_commit_fanout=False,
+        )
+
+
+def test_a_folder_that_only_the_store_holds_takes_a_write_that_differs_by_a_separator(served):
+    """Defect: the store walk steers only the case, so `stored only/` opens beside the stored `Stored-Only/`."""
+    _store_pages(served, "Knowledge Base/Notes/Stored-Only", ["Gamma"])
+    assert not (served / "Knowledge Base/Notes/Stored-Only").exists()
+
+    assert (
+        vault_module.respell_new_path(served, "Knowledge Base/Notes/stored only/Delta.md")
+        == "Knowledge Base/Notes/Stored-Only/Delta.md"
+    )
+
+
+def test_a_folder_leaf_that_only_the_store_holds_is_steered_when_the_caller_names_a_folder(served):
+    """Defect: a leaf folder is judged by the disk alone, so a stored `Stored-Only` is invisible to its own look-alike."""
+    _store_pages(served, "Knowledge Base/Notes/Stored-Only", ["Gamma"])
+    assert not (served / "Knowledge Base/Notes/Stored-Only").exists()
+
+    assert (
+        vault_module.respell_new_path(served, "Knowledge Base/Notes/stored only", leaf_is_folder=True)
+        == "Knowledge Base/Notes/Stored-Only"
+    )
+
+
+def test_a_stored_group_never_gains_a_third_spelling(served):
+    """Defect: the store walk takes the first look-alike by name, so the smaller stored side keeps growing."""
+    _store_pages(served, "Knowledge Base/Notes/stored_only", ["Gamma", "Delta", "Epsilon"])
+    _store_pages(served, "Knowledge Base/Notes/Stored-Only", ["Zeta"])
+
+    assert (
+        vault_module.respell_new_path(served, "Knowledge Base/Notes/storedonly/Eta.md")
+        == "Knowledge Base/Notes/stored_only/Eta.md"
+    )
+
+
+def test_a_stored_separator_pair_is_merged_into_its_canonical_spelling(served):
+    """Defect: the merge groups stored folders by case only, so a stored pair that differs by a hyphen stays two."""
+    from exomem import path_variants
+
+    _store_pages(served, "Knowledge Base/Notes/Stored-Only", ["Gamma", "Delta"])
+    _store_pages(served, "Knowledge Base/Notes/stored only", ["Epsilon"])
+
+    preview = path_variants.preview(served)
+    assert [unit["from"] for unit in preview["moves"]] == ["Knowledge Base/Notes/stored only/Epsilon.md"]
+    result = path_variants.apply(served, plan_id=preview["plan_id"], why="merge the stored pair")
+
+    assert result["moved"] == [
+        {"from": "Knowledge Base/Notes/stored only/Epsilon.md", "to": "Knowledge Base/Notes/Stored-Only/Epsilon.md"}
+    ]
+    rows = store_rows(served, "SELECT path FROM store_pages WHERE path LIKE ?", "Knowledge Base/Notes/%Epsilon.md")
+    assert rows == [("Knowledge Base/Notes/Stored-Only/Epsilon.md",)]
+
+
 def test_the_rows_that_governed_commands_commit_equal_a_cold_derivation_from_the_files(
     served, tmp_path
 ):
@@ -886,3 +1128,33 @@ def test_the_rows_that_governed_commands_commit_equal_a_cold_derivation_from_the
         comparison = verify.compare_tables(store, expected)
     assert comparison.tables, "the comparison must cover tables for this check to mean anything"
     assert comparison.differences == ()
+
+
+def test_a_file_capture_finds_its_duplicate_without_walking_the_vault(served, tmp_path, monkeypatch):
+    """Each file of a batch commits under the mutation guard; a whole-catalogue reconcile there grows with the vault."""
+    from exomem import client_artifacts, lexstore, schema
+    from exomem.governance.principal import owner_principal, request_scope
+
+    def walk(self):
+        raise AssertionError("a store-mode capture reconciled the whole catalogue under the mutation guard")
+
+    monkeypatch.setattr(lexstore.LexicalStore, "ensure_fresh", walk)
+
+    def capture(*contents):
+        staged = {}
+        for index, content in enumerate(contents):
+            path = tmp_path / f"staged-{index}"
+            path.write_bytes(content)
+            staged[index] = client_artifacts.StagedArtifact(
+                "transfer", path, len(content), hashlib.sha256(content).hexdigest(), "text/plain", f"log-{index}.txt"
+            )
+        with request_scope(owner_principal()):
+            return client_artifacts._commit_staged_sources(
+                served, source_schema=schema.load_source_schema(served), title="Harbour log",
+                staged=staged, outcomes=[None] * len(contents), source_fields={"source_type": "session"},
+            )["files"]
+
+    first, second = capture(b"tide at dawn\n", b"tide at dusk\n")
+    assert [first["outcome"], second["outcome"]] == ["stored", "stored"]
+    [again] = capture(b"tide at dawn\n")
+    assert again["state"] == "already_stored" and again["ref"] == first["ref"]

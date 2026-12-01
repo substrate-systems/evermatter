@@ -26,9 +26,11 @@ import math
 import os
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from queue import Empty, Queue
+from typing import Protocol, TypeVar
 
 _log = logging.getLogger(__name__)
 
@@ -408,6 +410,22 @@ def bound_to(seconds: float | None) -> Iterator[RequestBudget]:
         yield current()
 
 
+@contextmanager
+def window(seconds: float) -> Iterator[RequestBudget]:
+    """Run under a budget of `seconds` from now, whatever the call has left of its own.
+
+    For a step that a write must finish before it can commit, such as a relationship proof. Under
+    `bound_to` a call deadline that the earlier stages already spent leaves such a step nothing, so
+    it refuses at once and discards the preparation before it. For a save that the write intake can
+    queue, the call's own deadline still decides whether the commit may start (`commit_may_start`);
+    this step bounds only its own wait.
+    """
+    parent = current() or RequestBudget(seconds=budget_seconds())
+    now = time.monotonic()
+    with _running_until(parent, now + max(0.0, seconds), now):
+        yield current()
+
+
 class ReadBudgetExhausted(BaseException):
     """Stop owned read work without converting interruption into a fallback scan."""
 
@@ -420,20 +438,108 @@ _READ_CHECKPOINT: ContextVar[ReadCheckpoint | None] = ContextVar(
 class ReadCheckpoint:
     """The same allowance on the caller and its accepted read batches."""
 
-    def __init__(self, budget: RequestBudget, *, bound_disclosure: bool = False) -> None:
+    #: Whether the allowance starts only when the store thread takes the read (``take``).
+    starts_on_take = False
+    #: Whether a store reader opened under the allowance waits, within it, for a brief SQLite lock.
+    waits_for_store_locks = False
+
+    def __init__(self, budget: RequestBudget, *, bound_disclosure: bool = False,
+                 bound_store_reads: bool = False, store_sql_steps: int | None = None,
+                 wait_for_store_read_slot: bool = False) -> None:
         self.budget = budget
         self.bound_disclosure = bound_disclosure
+        self.bound_store_reads = bound_store_reads
+        self.wait_for_store_read_slot = wait_for_store_read_slot
+        self._store_sql_steps = store_sql_steps
 
     def remaining(self) -> float:
         return self.budget.remaining()
 
     def __call__(self) -> None:
-        if self.remaining() <= 0:
+        if self.remaining() <= 0 or (self._store_sql_steps is not None and self._store_sql_steps <= 0):
             raise ReadBudgetExhausted()
+
+    def store_sql_progress(self, steps: int) -> None:
+        if self._store_sql_steps is not None:
+            self._store_sql_steps -= steps
+
+    def result_ready(self) -> None:
+        """Check the allowance before returning the completed read."""
+        self()
+
+    def begin_receipt_append(self, *, releases_result: bool) -> None:
+        """Check the allowance before appending a receipt at the release boundary."""
+        self()
+
+    def completion_requires_wait(self) -> bool:
+        """Whether a caller must wait for accepted work to unwind at its deadline."""
+        return True
+
+    def take(self) -> None:
+        """Start an allowance that ``starts_on_take``; the store thread calls this as it takes the read."""
+
+
+_Result = TypeVar("_Result")
+
+
+class _BlockingSlots(Protocol):
+    def acquire(self, *, timeout: float) -> bool: ...
+
+    def release(self) -> None: ...
+
+
+def bounded_blocking_call(
+    operation: Callable[[], _Result], *, remaining: Callable[[], float], slots: _BlockingSlots, wait_for_slot: bool = True,
+    slot_seconds: float | None = None,
+) -> _Result:
+    """Limit the caller's wait and keep a slot until blocking I/O actually ends.
+
+    `slot_seconds` bounds the wait for a slot when it is shorter than the remaining time.
+    """
+    seconds = remaining()
+    wait = (seconds if slot_seconds is None else min(seconds, slot_seconds)) if wait_for_slot else 0
+    if seconds <= 0 or not slots.acquire(timeout=wait):
+        raise TimeoutError()
+    result: Queue[_Result | BaseException] = Queue(maxsize=1)
+
+    def run() -> None:
+        value: _Result | BaseException
+        try:
+            value = operation()
+        except BaseException as error:  # noqa: BLE001 - deliver worker failure to the waiting caller
+            value = error
+        finally:
+            slots.release()
+        result.put(value)
+
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except BaseException:
+        slots.release()
+        raise
+    try:
+        value = result.get(timeout=max(0, remaining()))
+    except Empty as error:
+        raise TimeoutError() from error
+    if remaining() <= 0:
+        raise TimeoutError()
+    if isinstance(value, BaseException):
+        raise value
+    return value
 
 
 def current_checkpoint() -> ReadCheckpoint | None:
     return _READ_CHECKPOINT.get()
+
+
+def store_read_checkpoint() -> ReadCheckpoint | None:
+    check = current_checkpoint()
+    return check if check is not None and check.bound_store_reads else None
+
+
+def store_read_lock(lock):
+    """Keep passive store reads within their allowance when a lock is held."""
+    return locked(lock) if store_read_checkpoint() is not None else lock
 
 
 def checkpoint() -> None:

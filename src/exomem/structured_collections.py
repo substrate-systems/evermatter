@@ -7,6 +7,7 @@ import functools
 import hashlib
 import itertools
 import json
+import logging
 import math
 import os
 import re
@@ -27,6 +28,8 @@ from .planning_values import PlanningValues, Unavailable
 
 if TYPE_CHECKING:
     from .governance.artifact_census import VaultListing
+
+log = logging.getLogger(__name__)
 
 COLLECTION_VERSION = 1
 #: The file that defines a Records collection: structure, not a saved record.
@@ -67,6 +70,9 @@ _SUPPORTED_FIELD_TYPES = frozenset(
 _PRESENTATION_SCALAR_TYPES = frozenset(
     {"string", "integer", "number", "boolean", "date", "datetime", "enum", "link"}
 )
+_NON_LINK_SCALAR_TYPES = _PRESENTATION_SCALAR_TYPES - {"link"}
+#: The scalar field types whose values read as plain text or numbers, for a reader that shows a row's values.
+NON_LINK_SCALAR_TYPES = _NON_LINK_SCALAR_TYPES
 _MAX_DISCOVERY_CANDIDATES = 512
 _MAX_SCHEMA_FIELDS = 128
 _MAX_SCHEMA_DEPTH = 8
@@ -84,6 +90,7 @@ _MAX_RECORD_PRESENTATION_TABLES = 8
 _MAX_RECORD_PRESENTATION_COLUMNS = 16
 _MAX_ITEM_FILENAME_FIELDS = 8
 _MAX_ITEM_PRESENTATION_FIELDS = 16
+_MAX_TITLE_LOOKUP_DETAILS = 16
 _MAX_CLAIMS_PER_LIST = 24
 _CLAIM_LISTS = ("tags", "terms", "entity_types", "evidence_kinds")
 #: Page frontmatter a `claims.match` predicate may test. Closed: a predicate over
@@ -93,6 +100,18 @@ _MAX_CLAIM_MATCH_VALUES = 24
 #: `capture` keys. One today: the vault page that holds how to capture into this collection.
 _CAPTURE_KEYS = ("method",)
 MAX_CAPTURE_METHOD_CHARS = 512
+#: The manifest key that declares how the rows that cite one page add up (`parse_subject`).
+SUBJECT_KEY = "subject"
+MAX_SUBJECT_SHOW = 4
+MAX_SUBJECT_RECENT = 10
+DEFAULT_SUBJECT_RECENT = 3
+#: The declared field types each `subject` role accepts. They are the schema's own closed type tokens.
+_SUBJECT_MEASURE_TYPES = ("integer", "number")
+# nosemgrep: ep-word-set -- the item schema's closed field type tokens that hold one exact value to group by.
+_SUBJECT_STATE_TYPES = ("enum", "string", "boolean", "integer")
+_SUBJECT_ORDER_TYPES = ("date", "datetime")
+# A link is left out: its value names a page the caller may not be able to read, and the row's own ref rides with it.
+_SUBJECT_SHOW_TYPES = tuple(sorted(_NON_LINK_SCALAR_TYPES))
 _MUTABLE_FILENAME_FIELDS = frozenset(
     {
         "status",
@@ -230,6 +249,7 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
             "items": {"$ref": "#/$defs/field"},
             "units": {"type": "array", "items": {"type": "string"}},
             "link_kind": {"type": "string"},
+            "description": {"type": "string"},
             # A `link` field's relation names a registry relation whose origins include
             # `collection_link`; create and revise list the admissible keys when it names another.
             "relation": {"type": "string"},
@@ -260,7 +280,6 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
         "type": "object",
         "required": [
             "type",
-            "exomem_id",
             "title",
             "semantic_profile",
             "collection_version",
@@ -271,7 +290,11 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
         ],
         "properties": {
             "type": {"const": "collection"},
-            "exomem_id": {"type": "string", "format": "uuid"},
+            "exomem_id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "Leave it out of a new collection: create assigns one and returns it as collection_id.",
+            },
             "title": {"type": "string", "minLength": 1},
             "semantic_profile": {"enum": profiles},
             "collection_version": {"enum": [COLLECTION_VERSION]},
@@ -327,6 +350,9 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
             "item_presentation": _item_presentation_json_schema(),
             "claims": _claims_json_schema(),
             "capture": _capture_json_schema(),
+            "recurrence": {"type": "object"},
+            SUBJECT_KEY: _subject_json_schema(),
+            "title_lookup": _title_lookup_json_schema(),
         },
         "additionalProperties": True,
         "$defs": {"field": field_schema},
@@ -422,6 +448,32 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
                 "Routing never depends on it"
             ),
         },
+        "recurrence": {
+            "keys": ["group", "occurred", "outcome", "settled", "settle", "threshold"],
+            "available_when": "semantic_profile=records",
+            "purpose": (
+                "declares that rows group by the pages one link field resolves to. group.field is a "
+                "declared link field; group.target holds frontmatter predicates matched as claims.match "
+                "matches, so a link forms a group when its page satisfies every predicate; occurred is a "
+                "declared date field, outcome a declared enum field, settled the outcome values that close "
+                "a row, and settle is row (each row settles itself) or streak (a settled row closes every "
+                "earlier row). threshold is the open-row count a finding needs, default 3. An invalid "
+                "binding is reported as unevaluated by the audit and leaves the manifest readable"
+            ),
+        },
+        SUBJECT_KEY: {
+            "keys": list(_SUBJECT_KEYS),
+            "required": ["field", "measure"],
+            "purpose": (
+                "how the rows that cite one page add up for that page. field is a declared link field; "
+                "measure a declared integer or number field its rows sum; state an optional declared field "
+                "whose values split the sums; order an optional date or datetime field that ranks the newest "
+                f"rows; show up to {MAX_SUBJECT_SHOW} more fields each newest row carries; recent how many "
+                f"newest rows to list (0 to {MAX_SUBJECT_RECENT}, default {DEFAULT_SUBJECT_RECENT}). When a "
+                "turn names a page these rows cite and touches this collection's claims, recall serves the "
+                "page's sums, unknown counts and newest rows. A field description says what the measure means"
+            ),
+        },
         "item_representation": {
             "available_when": "storage.strategy=markdown-items",
             "filename_version": 1,
@@ -513,7 +565,6 @@ def _manifest_authoring_examples(*, store: bool = False) -> dict[str, dict[str, 
     )
     minimal_text = f"""---
 type: collection
-exomem_id: 15dd81cd-9ae2-488c-bd9e-14771d86343e
 title: Observed events
 semantic_profile: records
 collection_version: 1
@@ -540,7 +591,6 @@ item_schema:
 """
     laboratory_text = f"""---
 type: collection
-exomem_id: 372ff95a-36f0-4859-9e11-9e487dd94f4b
 title: Laboratory panels
 semantic_profile: records
 collection_version: 1
@@ -575,7 +625,6 @@ Each panel is one observed event. Child analytes preserve reported values and pr
 """
     readable_text = """---
 type: collection
-exomem_id: 68297085-14fd-4c00-8a95-6814ea671c99
 title: Readable observations
 semantic_profile: records
 collection_version: 1
@@ -630,7 +679,6 @@ The frontmatter is canonical; the managed Markdown block is a readable projectio
 """
     state_ledger_text = f"""---
 type: collection
-exomem_id: a865a192-7c7a-4b7f-9b5d-03c807b205e2
 title: Observed state ledger
 semantic_profile: records
 collection_version: 1
@@ -800,6 +848,55 @@ def _capture_json_schema() -> dict[str, Any]:
     }
 
 
+def _subject_json_schema() -> dict[str, Any]:
+    name = {"type": "string", "minLength": 1, "maxLength": 128}
+    return {
+        "type": "object",
+        "required": ["field", "measure"],
+        "properties": {
+            "field": name,
+            "measure": name,
+            "state": name,
+            "order": name,
+            "show": {"type": "array", "maxItems": MAX_SUBJECT_SHOW, "uniqueItems": True, "items": name},
+            "recent": {"type": "integer", "minimum": 0, "maximum": MAX_SUBJECT_RECENT},
+        },
+        "additionalProperties": False,
+        "description": (
+            "Sums the rows that cite one page through a link field, for a turn that names that page and "
+            "touches this collection's claims. Every key names a declared field of this collection."
+        ),
+    }
+
+
+#: `subject` keys: the link field whose rows a named page's ledger summary covers, and how to sum them. The
+#: published schema holds them, so the parser and the schema cannot disagree.
+_SUBJECT_KEYS = tuple(_subject_json_schema()["properties"])
+
+
+def _title_lookup_json_schema() -> dict[str, Any]:
+    from .query_engine.ir import ITEM_KEY_FIELD
+
+    name = {"type": "string", "minLength": 1, "maxLength": 128, "not": {"const": ITEM_KEY_FIELD}}
+    return {
+        "type": "object",
+        "required": ["field"],
+        "properties": {
+            "field": name,
+            "details": {"type": "array", "maxItems": _MAX_TITLE_LOOKUP_DETAILS,
+                        "uniqueItems": True, "items": name},
+        },
+        "additionalProperties": False,
+        "description": (
+            "Opts a native Records collection into exact-title lookup. Name an indexed string field "
+            "and any non-link scalar fields that help distinguish matching rows."
+        ),
+    }
+
+
+_TITLE_LOOKUP_KEYS = frozenset(_title_lookup_json_schema()["properties"])
+
+
 def _record_presentation_json_schema() -> dict[str, Any]:
     """Expose the parser's closed, bounded v1 authoring shape."""
     descriptor = {
@@ -955,6 +1052,9 @@ class FieldSpec:
     properties: Mapping[str, FieldSpec] = field(default_factory=lambda: MappingProxyType({}))
     depends_on: tuple[str, ...] = ()
     references: FieldReference | None = None
+    #: What the author says the field means, as written. A reader shows it beside the value (a ledger's
+    #: amount says which sign means what); it never changes what a value is, so it is no part of equality.
+    description: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1129,6 +1229,33 @@ class RecordPresentation:
 
 
 @dataclass(frozen=True, slots=True)
+class SubjectDeclaration:
+    """`subject`: how the rows that cite one page through a link field add up for that page.
+
+    `field` is a top-level link field; `measure` the number its rows sum; `state` splits the sums by its
+    values; `order` ranks the newest rows; `show` names up to four more fields a newest row carries; and
+    `recent` how many newest rows a summary lists.
+    """
+
+    field: str
+    measure: str
+    state: str | None = None
+    order: str | None = None
+    show: tuple[str, ...] = ()
+    recent: int = DEFAULT_SUBJECT_RECENT
+
+
+@dataclass(frozen=True, slots=True)
+class TitleLookup:
+    """The collection's authored title field and the scalar details that distinguish namesakes."""
+
+    field: str
+    details: tuple[str, ...] = ()
+    #: Whether the manifest declares an index on just the title field, which exact-title lookup reads.
+    indexed: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class CollectionManifest:
     collection_id: str
     title: str
@@ -1158,6 +1285,18 @@ class CollectionManifest:
     claim_match: Mapping[str, tuple[str, ...]] | None = None
     #: `capture.method`: the wiki link or ref of the one vault page that holds how to capture here, as authored.
     capture_method: str | None = None
+    #: `recurrence`: the authored binding that groups rows by the pages they link, raw as declared.
+    #: Validity is an evaluation verdict (`recurrence.parse_binding`), never a parse refusal, so an
+    #: invalid binding leaves the manifest readable.
+    recurrence: object = None
+    #: `subject`: how the rows citing one page add up for that page, as declared; None when undeclared.
+    subject: SubjectDeclaration | None = None
+    #: Why the manifest's `subject` value was ignored, for a create or revise to refuse (`require_valid_subject`).
+    subject_refusal: CollectionError | None = field(default=None, compare=False, repr=False)
+    title_lookup: TitleLookup | None = None
+    #: The sensitivity classes the definition declares as a floor for every row. Only a store collection can
+    #: carry it, in its rows' governance metadata, so a file collection refuses it.
+    sensitivity: tuple[str, ...] = ()
     #: `items` (default) renders a view per row; `summary` keeps rows store-only.
     view_mode: str = "items"
     #: A derived summary collection takes rows only from imports and rebuilds them from its import log.
@@ -1315,6 +1454,45 @@ _MANIFEST_PARSE_CACHE: dict[
 _MANIFEST_PARSE_CACHE_CAP = 256
 
 
+def assign_missing_id(manifest_text: str) -> tuple[str, str | None]:
+    """Give a new collection's manifest an exomem_id when it names none.
+
+    A client with no shell has no UUID source, so create mints the id. Returns the text to use
+    and the assigned id, or the text unchanged and None when the manifest has no frontmatter or
+    names an id already: the parser then refuses a malformed id as before.
+    """
+    try:
+        rendered, identity = memory_refs.add_id_to_markdown(manifest_text)
+    except (memory_refs.ReferenceError, vault.FrontmatterError):
+        return manifest_text, None
+    return (rendered, identity) if rendered != manifest_text else (manifest_text, None)
+
+
+def fill_collection_id(manifest_text: str, collection_id: str | None) -> str:
+    """Give a revision's manifest that names no id the revised collection's own.
+
+    A manifest written from an id-less example keeps no id after create, so revising it with the
+    same text would otherwise fail. A manifest that names another id is left as it is and refused.
+    """
+    if collection_id is None:
+        return manifest_text
+    try:
+        return memory_refs.add_id_to_markdown(manifest_text, exomem_id=collection_id)[0]
+    except (memory_refs.ReferenceError, vault.FrontmatterError):
+        return manifest_text
+
+
+def note_assigned_id(result: Any, action: str, assigned_id: str | None) -> Any:
+    """Tell a validate caller that the id it sees is a placeholder: create mints its own."""
+    if assigned_id is None or action != "validate" or not isinstance(result, dict):
+        return result
+    note = {
+        "code": "COLLECTION_ID_ASSIGNED_AT_CREATE",
+        "message": "the manifest names no exomem_id, so create assigns one and reports it as collection_id",
+    }
+    return {**result, "warnings": [*result.get("warnings", []), note]}
+
+
 def parse_manifest_bytes(
     vault_root: Path,
     path: Path | str,
@@ -1451,7 +1629,6 @@ def discover_collections_with_errors(
     root = Path(vault_root)
     from .collection_store import ownership
     from .collection_store.preview import UNSERVED, bound_writer, production_bound, store_notice
-    from .list_trash import TRASH_SUBPATH
 
     writer = bound_writer(root)
     proof = ownership_proof
@@ -1467,7 +1644,6 @@ def discover_collections_with_errors(
     kb = vault.kb_root(root)
     if not kb.is_dir():
         return stored, store_errors
-    trash_root = kb / TRASH_SUBPATH
     authorize = authorize_path or (lambda _path: True)
     notice = store_notice(root, authorize)
     manifests: list[CollectionManifest] = list(stored)
@@ -1484,8 +1660,40 @@ def discover_collections_with_errors(
                                                  UNSERVED, entry["semantic_profile"]))
     if len(stored) + len(unreadable) > max_raw_candidates:
         raise CollectionError("COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect")
-    from .governance import artifact_census
+    manifests.extend(discover_file_manifests(
+        root, proof, authorize, unreadable, listing=listing,
+        max_raw_candidates=max_raw_candidates - len(stored), max_candidates=max_candidates - len(stored)))
+    if reject_duplicates:
+        identities = [manifest.collection_id for manifest in manifests]
+        if writer is not None and semantic_profile is not None:
+            # The store pass left out the other profile, so a physical manifest reusing its identity is checked here.
+            files = {manifest.collection_id for manifest in manifests[len(stored):]}
+            identities.extend(writer.released_identities(sorted(files - visible), authorize_path=authorize_path))
+        raise_duplicate_ids(identities)
+    return tuple(manifests), tuple(unreadable)
 
+
+def discover_file_manifests(
+    root: Path,
+    proof,
+    authorize: Callable[[str], bool],
+    unreadable: list[UnreadableManifest],
+    *,
+    listing: VaultListing | None = None,
+    max_raw_candidates: int = _MAX_DISCOVERY_CANDIDATES,
+    max_candidates: int = _MAX_DISCOVERY_CANDIDATES,
+) -> list[CollectionManifest]:
+    """Load the plain-file manifests that canonical ownership (``proof``) does not select: the file half of discovery.
+
+    It appends each manifest it cannot read to ``unreadable``, whose rows already count against both bounds.
+    """
+    from .governance import artifact_census
+    from .list_trash import TRASH_SUBPATH
+
+    kb = vault.kb_root(root)
+    if not kb.is_dir():
+        return []
+    trash_root = kb / TRASH_SUBPATH
     candidates = []
     # The Knowledge Base's listing only proposes: `_declared_candidate_rel` still drops whatever lies
     # outside the Knowledge Base first, and the later guards read the disk. Sorted before the bound.
@@ -1501,10 +1709,11 @@ def discover_collections_with_errors(
         if not _is_plain_file_path(root, rel) or not authorize(rel):
             continue
         candidates.append(candidate)
-        if len(candidates) + len(stored) + len(unreadable) > max_raw_candidates:
+        if len(candidates) + len(unreadable) > max_raw_candidates:
             raise CollectionError(
                 "COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect"
             )
+    manifests: list[CollectionManifest] = []
     for candidate in candidates:
         safe = _safe_candidate_rel(root, candidate)
         if safe is None:
@@ -1520,14 +1729,7 @@ def discover_collections_with_errors(
             manifests.append(load_manifest(root, candidate))
         except CollectionError as error:
             unreadable.append(UnreadableManifest(rel, error.code, error.reason))
-    if reject_duplicates:
-        identities = [manifest.collection_id for manifest in manifests]
-        if writer is not None and semantic_profile is not None:
-            # The store pass left out the other profile, so a physical manifest reusing its identity is checked here.
-            files = {manifest.collection_id for manifest in manifests[len(stored):]}
-            identities.extend(writer.released_identities(sorted(files - visible), authorize_path=authorize_path))
-        raise_duplicate_ids(identities)
-    return tuple(manifests), tuple(unreadable)
+    return manifests
 
 
 def discover_legacy_trackers(
@@ -2165,6 +2367,15 @@ def _manifest_from_frontmatter(
     claim_match = _parse_claim_match(frontmatter.get("claims"))
     capture_method = parse_capture(frontmatter.get("capture"))
     derived = _parse_derived(frontmatter.get("derived", False), view_mode)
+    title_lookup = _parse_title_lookup(frontmatter, profile, storage, schema, derived=derived)
+    try:
+        subject, subject_refusal = parse_subject(frontmatter.get(SUBJECT_KEY), schema, derived=derived,
+                                                 profile=profile), None
+    except CollectionError as error:
+        # A manifest that used the key before it declared a ledger stays readable: a reader ignores the value,
+        # and only a create or a revise refuses it.
+        log.debug("collection %s: subject ignored: %s", collection_id, error.reason)
+        subject, subject_refusal = None, error
     if derived and (found := declared_references(schema)):
         raise CollectionError(
             "INVALID_FIELD_REFERENCE",
@@ -2197,10 +2408,31 @@ def _manifest_from_frontmatter(
         claims=claims,
         claim_match=claim_match,
         capture_method=capture_method,
+        recurrence=(
+            _freeze_mapping(raw_recurrence, "recurrence")
+            if isinstance(raw_recurrence := frontmatter.get("recurrence"), Mapping)
+            else raw_recurrence
+        ),
+        subject=subject,
+        subject_refusal=subject_refusal,
+        title_lookup=title_lookup,
         view_mode=view_mode,
         derived=derived,
         ignored_recipes=ignored_recipes,
+        sensitivity=_parse_sensitivity(frontmatter.get("sensitivity")),
     )
+
+
+def _parse_sensitivity(value: object) -> tuple[str, ...]:
+    """`sensitivity: [class, ...]`: the shape only. The registry that holds the class keys checks them on create and revise."""
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        raise CollectionError(
+            "INVALID_COLLECTION_MANIFEST", "sensitivity must be a list of class keys",
+            {"field": "sensitivity", "received": value, "example": "sensitivity: [health]"},
+        )
+    return tuple(value)
 
 
 def _parse_derived(value: object, view_mode: str) -> bool:
@@ -3070,6 +3302,48 @@ def _parse_item_filename(
     return ItemFilename(1, names)
 
 
+def _parse_title_lookup(frontmatter: Mapping[str, Any], profile: str, storage: StorageSpec,
+                        schema: ItemSchema, *, derived: bool) -> TitleLookup | None:
+    from .query_engine.indexes import IndexDeclarationError, normalize_indexes
+    from .query_engine.ir import ITEM_KEY_FIELD
+
+    value = frontmatter.get("title_lookup")
+    if value is None:
+        return None
+    if profile != "records" or storage.strategy != SQLITE_STORAGE or derived:
+        raise CollectionError(
+            "INVALID_TITLE_LOOKUP", "Remove title_lookup unless this is a native Records collection with stored rows."
+        )
+    if not isinstance(value, Mapping) or value.keys() - _TITLE_LOOKUP_KEYS:
+        raise CollectionError("INVALID_TITLE_LOOKUP", "Set title_lookup to a mapping with field and optional details.")
+    name = value.get("field")
+    if name == ITEM_KEY_FIELD:
+        raise CollectionError("INVALID_TITLE_LOOKUP", f"Choose a title field other than {ITEM_KEY_FIELD}, which names row identity.")
+    if type(name) is not str or name not in schema.fields or schema.fields[name].type != "string":
+        raise CollectionError("INVALID_TITLE_LOOKUP", "Set title_lookup.field to a declared string field.")
+    details = value.get("details", [])
+    if isinstance(details, list) and ITEM_KEY_FIELD in details:
+        raise CollectionError("INVALID_TITLE_LOOKUP", f"Remove {ITEM_KEY_FIELD} from title_lookup.details.")
+    if (not isinstance(details, list) or len(details) > _MAX_TITLE_LOOKUP_DETAILS
+            or any(type(detail) is not str or detail == name or detail not in schema.fields
+                   or schema.fields[detail].type not in _NON_LINK_SCALAR_TYPES
+                   or schema.fields[detail].references is not None for detail in details)
+            or len(set(details)) != len(details)):
+        raise CollectionError(
+            "INVALID_TITLE_LOOKUP",
+            f"Set title_lookup.details to at most {_MAX_TITLE_LOOKUP_DETAILS} distinct non-link scalar fields "
+            "other than the title field.",
+        )
+    if schema.fields[name].references is not None:
+        raise CollectionError("INVALID_TITLE_LOOKUP", "Set title_lookup.field to a string field without a row reference.")
+    try:
+        indexes = normalize_indexes(frontmatter["item_schema"]["fields"], frontmatter.get("indexes", {}))
+    except IndexDeclarationError as error:
+        raise CollectionError(error.code, f"{error.reason} at {error.at}") from error
+    indexed = any(len(index.keys) == 1 and index.keys[0].field == name for index in indexes)
+    return TitleLookup(name, tuple(details), indexed)
+
+
 def _parse_item_presentation(
     value: object,
     storage: StorageSpec,
@@ -3393,7 +3667,9 @@ def _parse_field_spec(value: object, depth: int = 0, at: str = "item_schema.fiel
     return FieldSpec(kind, required, enum, items, tuple(units_raw), link_kind, relation, offset, classification,
                      MappingProxyType({name: _parse_field_spec(spec, depth + 1, f"{at}.properties.{name}")
                                        for name, spec in properties.items()}),
-                     tuple(dependencies), references=_parse_field_reference(raw.get("references"), at))
+                     tuple(dependencies), references=_parse_field_reference(raw.get("references"), at),
+                     # Free text that field declarations have always accepted unread; a non-string stays unread.
+                     description=description if type(description := raw.get("description")) is str else None)
 
 
 def _parse_field_reference(value: object, at: str) -> FieldReference | None:
@@ -3604,6 +3880,99 @@ def parse_capture(value: object) -> str | None:
             "INVALID_COLLECTION_CAPTURE", f"capture.method exceeds {MAX_CAPTURE_METHOD_CHARS} characters"
         )
     return method.strip()
+
+
+def _subject_error(key: str, message: str, received: object, expected: str, example: str) -> CollectionError:
+    return CollectionError("INVALID_COLLECTION_SUBJECT", f"subject.{key} {message}",
+                           {"field": f"subject.{key}", "received": received, "expected": expected,
+                            "example": f"subject: {{{example}}}"})
+
+
+def _subject_field(value: object, key: str, schema: ItemSchema, kinds: tuple[str, ...], example: str) -> str:
+    """One `subject` role's field: a declared top-level field of one of `kinds`, named exactly."""
+    candidates = sorted(name for name, spec in schema.fields.items() if spec.type in kinds)
+    if type(value) is not str or value not in schema.fields or schema.fields[value].type not in kinds:
+        found = schema.fields.get(value) if type(value) is str else None
+        problem = "names no declared field" if found is None else f"names the {found.type} field {value}"
+        expected = f"a declared {' or '.join(kinds)} field"
+        if candidates:
+            expected += f", one of: {', '.join(candidates)}"
+        raise _subject_error(key, f"{problem}; it must name {expected}", value, expected, example)
+    return value
+
+
+def require_valid_subject(manifest: CollectionManifest) -> None:
+    """Refuse a manifest being created or revised whose `subject` every reader ignores, naming what to change."""
+    refused = manifest.subject_refusal
+    if refused is not None:
+        raise CollectionError(refused.code, refused.reason, refused.details)
+
+
+def parse_subject(value: object, schema: ItemSchema, *, derived: bool = False,
+                  profile: str = "records") -> SubjectDeclaration | None:
+    """Parse `subject` against the collection's own fields; every name it holds must be declared and of its kind.
+
+    Nothing here knows a field name or a state value: the declaration names them, and the schema types them.
+    """
+    if value is None:
+        return None
+    example = "field: person, measure: amount, state: status, order: date"
+    if not isinstance(value, Mapping):
+        raise CollectionError(
+            "INVALID_COLLECTION_SUBJECT",
+            f"subject must be a mapping of {', '.join(_SUBJECT_KEYS)}; offending entry: {value!r}",
+            {"field": "subject", "received": value, "expected": "a mapping", "example": f"subject: {{{example}}}"},
+        )
+    unknown = sorted(str(key) for key in value if key not in _SUBJECT_KEYS)
+    if unknown:
+        raise CollectionError(
+            "INVALID_COLLECTION_SUBJECT",
+            f"subject has unknown key {unknown[0]}; remove it (subject takes only {', '.join(_SUBJECT_KEYS)})",
+            {"field": f"subject.{unknown[0]}", "received": unknown[0], "allowed": list(_SUBJECT_KEYS),
+             "example": f"subject: {{{example}}}"},
+        )
+    if profile != "records":
+        raise CollectionError(
+            "INVALID_COLLECTION_SUBJECT",
+            "only a Records collection declares subject; remove it",
+            {"field": "subject", "received": f"semantic_profile: {profile}", "expected": "semantic_profile: records",
+             "example": "remove the subject declaration"},
+        )
+    if derived:
+        raise CollectionError(
+            "INVALID_COLLECTION_SUBJECT",
+            "a derived collection keeps its rows outside the store, so no page's rows can be summed; remove subject",
+            {"field": "subject", "received": "derived: true", "expected": "a collection whose rows live in the store",
+             "example": "remove the subject declaration"},
+        )
+    for required in ("field", "measure"):
+        if required not in value:
+            raise _subject_error(required, "is required", None, "a declared field name", example)
+    links = [d.dotted for d in declared_links(schema)]
+    field_name = value["field"]
+    if type(field_name) is not str or field_name not in links:
+        expected = "a declared link field" + (f", one of: {', '.join(links)}" if links else "; declare one first")
+        found = schema.fields.get(field_name) if type(field_name) is str else None
+        problem = "names no declared field" if found is None else f"names the {found.type} field {field_name}"
+        raise _subject_error("field", f"{problem}; it must name {expected}", field_name, expected, example)
+    measure = _subject_field(value["measure"], "measure", schema, _SUBJECT_MEASURE_TYPES, example)
+    state = (_subject_field(value["state"], "state", schema, _SUBJECT_STATE_TYPES, example)
+             if value.get("state") is not None else None)
+    order = (_subject_field(value["order"], "order", schema, _SUBJECT_ORDER_TYPES, example)
+             if value.get("order") is not None else None)
+    show_raw = value.get("show", [])
+    if not isinstance(show_raw, list) or len(show_raw) > MAX_SUBJECT_SHOW:
+        raise _subject_error("show", f"must be a list of at most {MAX_SUBJECT_SHOW} field names", show_raw,
+                             f"a list of at most {MAX_SUBJECT_SHOW} declared fields", "..., show: [note]")
+    show = tuple(_subject_field(name, "show", schema, _SUBJECT_SHOW_TYPES, "..., show: [note]") for name in show_raw)
+    if len(set(show)) != len(show):
+        raise _subject_error("show", "names a field twice; list each field once", show_raw,
+                             "distinct declared fields", "..., show: [note]")
+    recent = value.get("recent", DEFAULT_SUBJECT_RECENT)
+    if type(recent) is not int or not 0 <= recent <= MAX_SUBJECT_RECENT:
+        raise _subject_error("recent", f"must be a whole number from 0 to {MAX_SUBJECT_RECENT}", recent,
+                             f"an integer 0..{MAX_SUBJECT_RECENT}", "..., recent: 3")
+    return SubjectDeclaration(field_name, measure, state, order, show, recent)
 
 
 def _parse_templates(root: Path, manifest_rel: str, value: object) -> tuple[TemplateSpec, ...]:
