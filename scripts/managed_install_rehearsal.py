@@ -37,6 +37,7 @@ import os
 import secrets
 import shlex
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -54,17 +55,19 @@ import store_mode_rehearsal as isolation  # noqa: E402
 from store_mode_rehearsal import Refusal  # noqa: E402
 
 from exomem.env_compat import rename_settings  # noqa: E402
-from exomem.install_info import DISTRIBUTION_NAMES  # noqa: E402
+from exomem.install_info import DISTRIBUTION_NAMES, distribution_probe  # noqa: E402
+from exomem.managed_runtime import UNATTENDED_REPORT  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent
 UPGRADE_SH = SCRIPTS / "upgrade.sh"
 SERVICE_ID = "exomem-rehearsal"
-UNATTENDED_REPORT = "unattended-install.json"
 
 #: The doc's four bounds.
 READY_AFTER_LIMIT_MS = 120_000
 OBSERVATION_SECONDS = 2700
 PROBE_INTERVAL_SECONDS = 30
+#: How long the probe loop gets to finish the pair in flight once the stop marker exists.
+PROBE_STOP_SECONDS = 180
 #: Tools the run starts. A missing one refuses before anything is created.
 TOOLS = ("bash", "curl", "restic", "systemctl", "uv")
 #: What the unit may inherit from the user manager, besides the env file's own settings. The unit
@@ -79,9 +82,9 @@ SOCKET_NAME = "worker-standby.sock"
 SOCKET_LIMIT = 104
 
 #: The probe loop of the runbook, character for character, with the runbook's `/tmp/xr` and `LOCAL_PORT`.
-#: tests/test_managed_install_rehearsal.py keeps it equal to the runbook's block.
-PROBE_LOOP = r"""rm -f /tmp/xr/stop-probes
-TOKEN=$(cat /tmp/xr/home/local-token); : > /tmp/xr/calls.log
+#: tests/test_managed_install_rehearsal.py keeps it equal to the runbook's block. The loop never removes
+#: the stop marker: the run removes it before the loop starts, so a marker written at once still stops it.
+PROBE_LOOP = r"""TOKEN=$(cat /tmp/xr/home/local-token); : > /tmp/xr/calls.log
 while [ ! -e /tmp/xr/stop-probes ]; do
   NOW=$(date -u +%H:%M:%S)
   for CALL in "read {\"name\":\"search_memory\",\"arguments\":{\"query\":\"rehearsal probe\"}}" "write {\"name\":\"save_episode\",\"arguments\":{\"subject\":\"Rehearsal probe\",\"summary\":\"Disposable rehearsal write at $NOW UTC.\",\"worked_on\":[\"rehearsal probe\"]}}"; do
@@ -189,12 +192,7 @@ def _probe(python: Path, code: str, *args: str) -> str:
     return done.stdout.strip()
 
 
-_VERSION_PROBE = (
-    "import importlib.metadata as m\n"
-    "for name in ('evermatter', 'exomem'):\n"
-    "    try:\n        print(m.version(name)); break\n"
-    "    except m.PackageNotFoundError:\n        continue\n"
-)
+_VERSION_PROBE = distribution_probe("found") + "if found is not None:\n    print(found)\n"
 _EXTRAS_PROBE = (
     "import sys; from exomem.service_upgrade import PROFILES; print(PROFILES[sys.argv[1]])"
 )
@@ -894,25 +892,52 @@ def judge(
 # --- The run -----------------------------------------------------------------------------------
 
 
+def stop_probes(plan: Plan, probe: subprocess.Popen[bytes]) -> None:
+    """End the probe loop: write the stop marker, let the pair in flight finish, then end what is left.
+
+    The loop runs in its own session, so the kill reaches its `curl` and its `sleep` as well.
+    """
+    # A marker that cannot be written leaves the loop running; the bound below then ends it.
+    with contextlib.suppress(OSError):
+        plan.stop_marker.write_text("", encoding="utf-8")
+    try:
+        probe.wait(timeout=PROBE_STOP_SECONDS)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(probe.pid, signal.SIGKILL)
+        probe.wait()
+
+
 def stop_unit(plan: Plan) -> list[str]:
     """Runbook step 22. Stops the copy's unit and removes its link; returns what went wrong, for the report."""
-    problems = []
+    unit = f"{SERVICE_ID}.service"
+    failed = []
     for command in (
-        ["systemctl", "--user", "stop", f"{SERVICE_ID}.service"],
-        ["systemctl", "--user", "disable", "--runtime", f"{SERVICE_ID}.service"],
+        ["systemctl", "--user", "stop", unit],
+        ["systemctl", "--user", "disable", "--runtime", unit],
         ["systemctl", "--user", "reset-failed", f"exomem-unattended-upgrade-{SERVICE_ID}.service"],
         ["systemctl", "--user", "daemon-reload"],
     ):
         done = subprocess.run(
             command, env=closed_env(plan), capture_output=True, text=True, timeout=120, check=False
         )
-        # A unit that never loaded, a link never made and a run that never failed are not problems.
-        if done.returncode != 0 and not any(
-            word in done.stderr
-            for word in ("not loaded", "not found", "does not exist", "not failed")
-        ):
-            problems.append(f"{' '.join(command[2:])}: {done.stderr.strip()[-200:]}")
-    return problems
+        if done.returncode != 0:
+            failed.append(f"{' '.join(command[2:])}: {done.stderr.strip()[-200:]}")
+    # A unit that never loaded, a link never made and a run that never failed make these commands fail, and
+    # none of them is a problem. The unit's own state says whether it still runs; an error text does not.
+    state = subprocess.run(
+        ["systemctl", "--user", "show", unit, "--property", "ActiveState", "--value"],
+        env=closed_env(plan),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    # `inactive` and `failed` are the two values of systemd's ActiveState for a unit that runs nothing.
+    if state.returncode == 0 and state.stdout.strip() in ("inactive", "failed"):
+        return []
+    observed = state.stdout.strip() or "unreadable"
+    return [f"{unit} is not stopped: its ActiveState is {observed}", *failed]
 
 
 def rehearse(
@@ -949,12 +974,14 @@ def rehearse(
         wait_settled(plan, args.step_timeout, args.poll_interval)
         selected = time.time()
         probe_started = time.time()
+        plan.stop_marker.unlink(missing_ok=True)
         probe = subprocess.Popen(
             ["bash", "-c", probe_loop_command(plan, args.probe_interval)],
             env=closed_env(plan),
             cwd=plan.cwd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            start_new_session=True,
         )
         upgrade_env = closed_env(
             plan,
@@ -1019,9 +1046,7 @@ def rehearse(
             if time.time() >= end:
                 break
             time.sleep(min(args.poll_interval, max(0.0, end - time.time())))
-        plan.stop_marker.write_text("", encoding="utf-8")
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            probe.wait(timeout=180)
+        stop_probes(plan, probe)
         probes = parse_probes(
             plan.calls_log.read_text(encoding="utf-8", errors="replace"), probe_started
         )
@@ -1040,12 +1065,8 @@ def rehearse(
         report["verdict"] = "hold"
         report["error"] = str(error)
     finally:
-        if probe is not None and probe.poll() is None:
-            plan.stop_marker.write_text("", encoding="utf-8")
-            try:
-                probe.wait(timeout=180)
-            except subprocess.TimeoutExpired:
-                probe.kill()
+        if probe is not None:
+            stop_probes(plan, probe)
         report["unit_stop_problems"] = stop_unit(plan)
     return report
 

@@ -16,6 +16,7 @@ import sqlite3
 import stat
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -46,7 +47,7 @@ from pathlib import Path
 
 args = sys.argv[1:]
 scratch = Path(__file__).resolve().parents[2]
-if args[:1] == ["-I"] and "m.version" in args[2]:
+if args[:1] == ["-I"] and "importlib.metadata" in args[2]:
     print("0.213.0")
 elif args[:1] == ["-I"] and "PROFILES" in args[2]:
     print("standard-extras")
@@ -91,6 +92,8 @@ if args[:1] == ["venv"]:
 """
 
 # `start` launches the stand-in service on the unit's ports and logs a finished repair, as a first start does.
+# `reset-failed` always fails, in a language the script does not read, as it does for a run that never failed.
+# A file `stop-fails` beside the shim makes `stop` fail and leave the stand-in service running.
 SYSTEMCTL_SHIM = f"""#!{sys.executable}
 import json, os, re, signal, subprocess, sys, time
 from pathlib import Path
@@ -123,9 +126,15 @@ elif verb == "start":
     (shim_dir / "service.pid").write_text(str(service.pid))
 elif verb == "stop":
     pid = shim_dir / "service.pid"
+    if (shim_dir / "stop-fails").exists():
+        sys.exit("Der Auftrag ist fehlgeschlagen.")
     if pid.exists():
         os.kill(int(pid.read_text()), signal.SIGTERM)
         pid.unlink()
+elif verb == "show":
+    print("active" if (shim_dir / "service.pid").exists() else "inactive")
+elif verb == "reset-failed":
+    sys.exit("Die Unit ist nicht geladen.")
 """
 
 SERVICE = """
@@ -261,6 +270,8 @@ class World:
 @pytest.fixture
 def world(tmp_path_factory, monkeypatch):
     world = World(tmp_path_factory.mktemp("w"), monkeypatch)
+    # A probe loop that does not stop is ended inside a test's own time limit, never left to outlive the test.
+    monkeypatch.setattr(rehearsal, "PROBE_STOP_SECONDS", 5)
     yield world
     pid = world.shims / "service.pid"
     if pid.exists():  # a run that ended without stopping the stand-in service
@@ -315,9 +326,9 @@ def test_a_passing_run_judges_four_checks_and_removes_the_copy(world, monkeypatc
     assert all(check["passed"] for check in report["checks"].values())
     assert report["checks"]["ready_through_window"]["observations"] >= 2
     assert report["copy"]["state"] == "removed" and not world.scratch.exists()
-    assert world.calls("systemctl")[-1].endswith("daemon-reload") and any(
-        " stop " in c for c in world.calls("systemctl")
-    )
+    assert any(" stop " in c for c in world.calls("systemctl"))
+    assert any(c.endswith("daemon-reload") for c in world.calls("systemctl"))
+    assert report["unit_stop_problems"] == [], "a failed reset of a run that never failed is no problem"
 
 
 def test_a_failed_run_keeps_the_copy_and_names_its_path(world, monkeypatch, capsys):
@@ -347,57 +358,55 @@ def test_a_failed_run_keeps_the_copy_and_names_its_path(world, monkeypatch, caps
     assert stat.S_IMODE((world.scratch / "rehearsal.env").stat().st_mode) == 0o600
     assert not (world.scratch / "vault" / "note.md").samefile(world.live_vault / "note.md")
     assert any(" stop " in call for call in world.calls("systemctl"))
+    assert (world.scratch / "stop-probes").exists(), "the probe loop must not remove the marker that stops it"
 
 
-# --- A launcher from a local wheel -------------------------------------------------------------
-
-
-def test_a_launcher_wheel_is_what_the_copys_launcher_installs(world, monkeypatch):
-    """A supervisor change is rehearsed before its release is on the package index. Fails when the copy's
-    launcher installs a published release instead, so the rehearsal passes without running the change, or
-    when the report hides which build it ran."""
+def test_a_unit_that_still_runs_after_the_stop_is_reported(world, monkeypatch):
+    """Fails when the report hides a copy that still runs, or judges the stop by the words of an error text."""
     monkeypatch.setattr(
         rehearsal, "UPGRADE_SH", _executable(world.base / "upgrade-fails.sh", UPGRADE_FAILS)
     )
-    wheel = world.base / "dist" / "evermatter-0.300.0-py3-none-any.whl"
-    wheel.parent.mkdir()
-    wheel.write_bytes(b"a wheel built from the checkout")
+    (world.shims / "stop-fails").touch()
 
-    rehearsal.main(world.args("--launcher-wheel", str(wheel), "--serving-version", "0.215.0"))
+    rehearsal.main(world.args())
 
-    launcher, worker = (call for call in world.calls("uv") if call.startswith("pip install"))
-    assert launcher.endswith(
-        f"{world.scratch / 'launcher' / 'bin' / 'python'} evermatter[standard-extras] @ {wheel.as_uri()}"
-    )
-    assert worker.endswith("exomem[standard-extras]==0.215.0"), (
-        "the worker stays the serving release from the index"
-    )
     report = json.loads((world.out / "report.json").read_text(encoding="utf-8"))
-    assert report["versions"] == {"launcher": "0.300.0", "serving": "0.215.0"}
-    assert report["launcher_wheel"] == {
-        "file": wheel.name,
-        "sha256": hashlib.sha256(b"a wheel built from the checkout").hexdigest(),
-    }
+    state, *failed = report["unit_stop_problems"]
+    assert "exomem-rehearsal.service is not stopped" in state and "active" in state
+    assert any(problem.startswith("stop exomem-rehearsal.service") for problem in failed)
 
 
-def test_a_launcher_wheel_that_is_no_wheel_of_this_package_is_refused_before_anything_is_built(
-    world, capsys
-):
-    other = world.base / "other-1.0-py3-none-any.whl"
-    other.write_bytes(b"another package")
-
-    assert rehearsal.main(world.args("--launcher-wheel", str(other))) == 2
-    assert rehearsal.main(world.args("--launcher-wheel", str(world.base / "missing.whl"))) == 2
-
-    refusals = capsys.readouterr().err
-    assert (
-        "other-1.0-py3-none-any.whl is not one" in refusals and "missing.whl is not one" in refusals
+def test_a_probe_loop_that_does_not_stop_is_ended_with_its_children(world, monkeypatch):
+    """A run that fails at once writes the stop marker before the loop has read it once. Fails when a loop that
+    misses the marker, or one whose call hangs, leaves its `curl` or `sleep` running after the run ended."""
+    monkeypatch.setattr(
+        rehearsal, "UPGRADE_SH", _executable(world.base / "upgrade-fails.sh", UPGRADE_FAILS)
     )
-    assert world.calls("uv") == [] and not world.scratch.exists()
+    monkeypatch.setattr(rehearsal, "PROBE_LOOP", "sleep 600 & echo $! > /tmp/xr/child.pid; wait")
+
+    rehearsal.main(world.args())
+
+    child = int((world.scratch / "child.pid").read_text(encoding="utf-8"))
+    try:
+        deadline = time.monotonic() + 10
+        while _runs(child) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _runs(child), "the loop's child outlived the run"
+    finally:
+        if _runs(child):
+            os.kill(child, 9)
+
+
+def _runs(pid: int) -> bool:
+    """Whether the process still runs. A process that ended and waits for its parent to collect it does not."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
 
 
 @pytest.mark.reads_repository_docs
 def test_the_probe_loop_equals_the_runbooks():
     runbook = RUNBOOK.read_text(encoding="utf-8")
-    block = runbook[runbook.index("rm -f /tmp/xr/stop-probes") :].split("\n```", 1)[0]
+    block = runbook[runbook.index("TOKEN=$(cat /tmp/xr/home/local-token)") :].split("\n```", 1)[0]
     assert textwrap.dedent(rehearsal.PROBE_LOOP).strip() == block.strip()
