@@ -23,7 +23,14 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_subject_records import LEDGER, hide_rows
 from test_working_set_index import _seed_structure
 
-from exomem import call_spans, commands, records_digest, records_rows, request_budget
+from exomem import (
+    call_spans,
+    commands,
+    recall_summary,
+    records_digest,
+    records_rows,
+    request_budget,
+)
 from exomem import structured_collections as collections
 from exomem.governance.principal import owner_principal, request_scope
 from exomem.query_engine import route, runtime
@@ -398,6 +405,20 @@ def test_a_skipped_block_never_passes_the_reply_character_limit(vault):
     # A limit a few characters under what the block spent: the block must degrade or leave, never overshoot.
     tight = skipped_block(whole["budget"]["used_chars"] - 5)
     assert tight["budget"]["used_chars"] <= tight["budget"]["limit_chars"]
+
+
+def test_a_block_with_no_room_at_all_leaves_a_gap_that_sends_the_agent_to_the_rows(vault):
+    """The failure this catches: rows a turn reached dropped without a word, so the agent answers as if none exist.
+
+    The collection comes as the chosen method, a route the reply's turn-item names never list."""
+    depot(vault)
+    method = {"kind": "collection", "source_ref": depot_lead()["path"], "name": "Depot stock", "selection": "method_fit"}
+    packet = digest(vault, packet_of(task_context={"methods": {"items": [method]}},
+                                     budget={"limit_chars": 6000, "used_chars": 5990}))
+    assert "records" not in packet
+    assert {"role": "records", "reason": "budget"} in packet["missing"]
+    recall_summary.attach(packet)
+    assert any("check query_records" in sentence for sentence in packet["limits"])
 
 
 def test_a_total_the_store_cannot_count_in_time_leaves_the_rows_and_no_zero(store, monkeypatch, corpus_cache_on):

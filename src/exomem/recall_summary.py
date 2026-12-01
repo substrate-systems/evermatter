@@ -310,7 +310,8 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
     fired["collections_reached"] = bool(reached)
     fired["incomplete_records"] = (
         any(fired[cause] for cause in ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale"))
-        and _collections_listed(packet)
+        # A records gap means the reply reached collections whose rows it left out.
+        and (_collections_listed(packet) or any(e.get("role") == "records" for e in entries))
         and not fired["collections_reached"]
     )
 

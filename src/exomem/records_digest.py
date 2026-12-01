@@ -515,7 +515,11 @@ def _attach(packet: dict[str, Any], items: list[_Item], settings: _Settings, now
     frame = {"state": "skipped", "reason": _BLOCK_SKIPPED} if skipped else {"state": "unavailable", "reason": _BLOCK_UNAVAILABLE}
     spent = len(f'"{KEY}":,') + len(_compact({**frame, "entries": [], "omitted": len(items)}))
     if spent > room:
-        log.debug("records digest: no room for %d entries", len(items))
+        # Not even the frame fits, so the reply's own gaps say rows were left out; a silent drop reads as "none held".
+        gap = {"role": KEY, "reason": "budget"}
+        missing = packet.setdefault("missing", [])
+        if gap not in missing:
+            missing.append(gap)
         return
     tail = sum(_size(each[-1]) for each in forms)
     kept: list[dict[str, Any]] = []
