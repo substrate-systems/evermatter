@@ -225,18 +225,19 @@ def read_status(vault_root: Path, name: object) -> dict:
     return answer
 
 
-def _send_step(endpoint: str, lane: str, what: str, placeholder: str) -> dict:
+def _send_step(endpoint: str, lane: str, what: str, placeholder: str, *, filename: str | None = None) -> dict:
     """The one send line of every ticket lane, with the token and the file left for the agent to fill in.
 
     The token stays out of the line: an egress scrubber rewrites a bearer value in reply text, and a
     rewritten header cannot pass the upload route. Double quotes let a shell variable stand for it.
     """
+    literal = "" if filename is None else f" --form-string {shlex.quote('filename=' + filename)}"
     return {
         "step": "send",
         "text": (f"Send {what} once, as multipart form fields. Replace <token> with this reply's `token` "
                  f"and {placeholder} with its path. A refused send also uses up this upload."),
         "shell": (f'curl -sS -H "Authorization: Bearer <token>" -F lane={lane} -F hold=1 '
-                  f"-F 'file=@{placeholder}' {shlex.quote(endpoint)}"),
+                  f"-F 'file=@{placeholder}'{literal} {shlex.quote(endpoint)}"),
     }
 
 
@@ -289,9 +290,9 @@ def _import_steps(token: str, endpoint: str) -> list[dict]:
     ]
 
 
-def _destination_steps(endpoint: str, page_url: str | None) -> list[dict]:
+def _destination_steps(endpoint: str, page_url: str | None, *, filename: str | None = None) -> list[dict]:
     """The steps after an evidence ticket that names its destination: the send saves the file, so nothing follows it."""
-    steps = [{**_send_step(endpoint, "evidence", "the file", "<file>"),
+    steps = [{**_send_step(endpoint, "evidence", "the file", "<file>", filename=filename),
               "text": "From a shell, send the file once; the server saves it as Evidence on arrival and returns "
                       "its stored_path, hash and `cite` wikilink. Replace <token> with this reply's `token` and <file> with "
                       "its path. A refused send also uses up this upload."}]
@@ -303,14 +304,14 @@ def _destination_steps(endpoint: str, page_url: str | None) -> list[dict]:
     return steps
 
 
-def _file_steps(endpoint: str, lane: str) -> list[dict]:
+def _file_steps(endpoint: str, lane: str, *, filename: str | None = None) -> list[dict]:
     """The two steps after a source or evidence ticket: send the file once, then save the held handle."""
     from . import operation_entries
 
     # The public tool that carries the command which commits this lane's hold; it raises when none does.
     tool, _ = operation_entries.spell_call(held_uploads.LANE_COMMANDS[lane], {}, "public")
     return [
-        _send_step(endpoint, lane, "the file", "<file>"),
+        _send_step(endpoint, lane, "the file", "<file>", filename=filename),
         {"step": "save", "tool": tool,
          "text": "Pass the `file` that the send returns in `files`. Check each saved row's `hash` against "
                  "expected_sha256 before you tell the person it is saved."},
@@ -395,8 +396,10 @@ def prepare_upload(
             raise _unavailable()
         if size_bytes is not None and (lane == held_uploads.IMPORT_LANE or type(size_bytes) is not int or size_bytes < 0):
             raise ValueError("INVALID_UPLOAD_HANDOFF: size_bytes must be a nonnegative Source or Evidence file size")
-        if filename is not None and (size_bytes is None or not isinstance(filename, str)
-                                     or not filename or filename != held_uploads.upload_filename(filename)):
+        # The literal name must fit one shell command when the handoff names it.
+        if filename is not None and (size_bytes is None or not isinstance(filename, str) or not filename
+                                     or filename != held_uploads.upload_filename(filename)
+                                     or filename.splitlines() != [filename] or "\0" in filename):
             raise ValueError("INVALID_UPLOAD_HANDOFF: give a file name without a folder and its size_bytes")
         if lane == "evidence" and size_bytes is not None and filename is None:
             raise ValueError("INVALID_UPLOAD_HANDOFF: give the filename with the Evidence size_bytes")
@@ -453,11 +456,11 @@ def prepare_upload(
         elif saved_to is not None:
             # A Cloud cell's byte route sits behind the gateway, which serves no page, so only a personal server offers one.
             page_url = None if route is not None else page_endpoint(endpoint) + "#" + token
-            steps = _destination_steps(endpoint, page_url)
+            steps = _destination_steps(endpoint, page_url, filename=filename)
         elif lane == held_uploads.IMPORT_LANE:
             steps = _import_steps(token, endpoint)
         else:
-            steps = _file_steps(endpoint, lane)
+            steps = _file_steps(endpoint, lane, filename=filename)
         store = private_state.store(vault_root, _SOURCE_TICKET_STORE if resumable else STORE_DIRNAME)
         with FileLock(store / ".lock"):
             now = _now()
@@ -503,6 +506,7 @@ def prepare_upload(
             "token": token, "upload_url": endpoint,
             "ttl_seconds": ttl, "hold": resumable_hold or not resumable, "lane": lane,
             "expected_sha256": expected, "max_bytes": limit,
+            **({"filename": filename} if filename is not None and not resumable else {}),
             "handoff_status": "handoff_prepared", "committed": False,
             "outcome": _outcome(lane, saved_to, resumable, resumable_hold),
             "if_transfer_fails": TRANSFER_FAILURE,

@@ -950,7 +950,8 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
             response = client.post(
                 endpoint, headers={"Authorization": f"Bearer {token}"},
                 files={"file": (name, data, mimetypes.guess_type(name)[0] or "application/octet-stream")},
-                data={"hold": "1", "lane": descriptor["lane"]},
+                data={"hold": "1", "lane": descriptor["lane"],
+                      **({"filename": name} if "filename" in descriptor else {})},
             )
     except httpx.HTTPError:
         print("attach: upload acknowledgement unavailable; prepare a new handoff before retrying", file=sys.stderr)

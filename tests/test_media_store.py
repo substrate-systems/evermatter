@@ -2493,7 +2493,7 @@ def test_cloud_upload_files_checks_the_declaration_before_issuing_a_ticket(
             **arguments, "lane": "evidence", "filename": "photo.jpg",
         }, origin)
         dataset = await _tool(client, "upload_files", {
-            **arguments, "lane": "evidence", "filename": "table.csv",
+            **arguments, "lane": "evidence", "filename": "table.c?sv",
         }, origin)
         for refused in (source, evidence):
             assert refused["error"]["code"] == "MEDIA_ALLOWANCE_EXCEEDED"
@@ -2501,7 +2501,7 @@ def test_cloud_upload_files_checks_the_declaration_before_issuing_a_ticket(
             assert "token" not in refused
         held = await client.post(
             "/upload", headers=_upload_origin(key, LOGIN_A, _ticket(dataset)),
-            files={"file": ("table.csv", data, "text/csv")}, data={"lane": "evidence", "hold": "1"},
+            files={"file": ("table.c?sv", data, "text/csv")}, data={"lane": "evidence", "hold": "1"},
         )
         assert held.status_code == 201, held.text
 
@@ -5134,6 +5134,7 @@ def test_a_suffixless_upload_of_a_pooled_archive_is_not_charged_to_the_allowance
     original_pool.enable(vault)
 
     assert media_store.upload_refusal(vault, 5_000, "LICENSE", "source") is None
+    assert media_store.upload_refusal(vault, 5_000, None, "source") is None  # the name has yet to classify it
     assert media_store.upload_refusal(vault, 5_000, "scan.pdf", "source") is not None
 
 

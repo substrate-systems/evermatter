@@ -1127,6 +1127,7 @@ form.onsubmit = async (event) => {
   const body = new FormData();
   body.append("lane", "evidence");
   body.append("hold", "1");
+  body.append("filename", file.name);
   body.append("file", file, file.name);
   form.hidden = true;
   out.textContent = "Saving...";

@@ -589,6 +589,23 @@ def test_cli_accepts_the_result_of_a_handoff_issued_after_a_write(upload_env, tm
     ) == 0
 
 
+def test_cli_sends_a_declared_name_with_quotes_literally(upload_env, tmp_path, capsys):
+    """The multipart header escapes quotes, but the file still matches its ticket."""
+    name = 'notes "spring".txt'
+    payload = b"test"
+    descriptor = _prepare(upload_env, payload, size_bytes=len(payload), filename=name)
+    handoff = tmp_path / "handoff.json"
+    handoff.write_text(json.dumps(descriptor))
+    (tmp_path / "original.txt").write_bytes(payload)
+
+    assert _attach_main(
+        ["--handoff-file", str(handoff), "--root", str(tmp_path), "--filename", name, "original.txt"],
+        transport=_ASGISyncTransport(upload_env[-1]),
+    ) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["file"]["file_name"] == name
+
+
 @pytest.mark.parametrize("lane", ["evidence", "source"])
 def test_held_audio_capture_preserves_the_per_item_diarization_choice(
     upload_env, source_schema, lane, monkeypatch,

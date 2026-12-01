@@ -1910,9 +1910,8 @@ def upload_refusal(
 
     Only an upload that offload would store charges the allowance. Preserve keeps an Evidence note or dataset
     on the volume (design D1), as does a pooled archive for a suffix-less name (`originals.resident_suffixless`).
-    The Source lane files every other upload through `add` as an offloadable original, whatever its name, so
-    a Source upload whose name is not known yet is charged. An Evidence upload whose name is not known yet
-    (`filename` None) is admitted. A size known only as a range, at least `declared_bytes` and at most
+    An Evidence upload whose name is unknown is admitted. A Source upload whose name is unknown is admitted
+    in a pooled archive, where it might stay resident. A size known only as a range, at least `declared_bytes` and at most
     `most_bytes`, is refused only when every size in it is. An artifact too large to offload stays on the volume in either lane. The recorded
     census decides first. Only a record that says the upload does not fit is confirmed by a census read now,
     and only the confirmed figure refuses. No record, an unknown figure, or a configuration, volume or ledger
@@ -1924,16 +1923,21 @@ def upload_refusal(
     A projection too far behind to count now answers `UploadBusy`, which admits nothing, only for a check that
     runs before the body arrives (`before_body`). After the body has arrived, it admits the upload as unknown (D5).
     """
-    from . import held_uploads, media_bindings, source_inspection
+    from . import held_uploads, media_bindings, original_pool, preserve, source_inspection
 
     vault = Path(vault).resolve()
     try:
         config = originals.configuration(vault)
         if config is None or config.get("enabled") is not True:
             return None
+        if lane == "source" and filename is None and original_pool.enabled(vault):
+            return None  # An unnamed Source may be a suffix-less original that stays resident.
         bounds = media_capacity.bounds_for(config, vault)
         # An import archive is unpacked into a stage and released, so it is never an offloaded original. `evidence` is
         # the upload lane token (upload_tokens.UPLOAD_LANES) whose filing keeps notes and datasets.
+        if lane == "evidence" and filename is not None:
+            # Classify the name the Evidence writer will use, including its extension.
+            filename = preserve._sanitize_filename(filename)
         stays = lane == held_uploads.IMPORT_LANE or (lane == "evidence" and (
             filename is None or originals.is_note_path(filename) or source_inspection.is_dataset_name(filename))) or (
             filename is not None and originals.resident_suffixless(vault, filename))
