@@ -7,13 +7,12 @@ Another change, `adopt-fair-source-licence`, modifies that requirement. A MODIFI
 Two findings from reading the shipped code against the moved text:
 
 - The release mechanism has changed since the text was written. The release tag now points at an isolated release commit outside the ancestry of `main`, and a write-once origin record on trusted `main` binds the tag to its source. The moved sentences about the release ref now define it by its protection and its source, and cite the `software-release` requirements for the mechanism.
-- With the deploy tier on, the chart's native Job rule refuses three kinds of cellctl Job, because they run an image other than the cell StatefulSet's. This change records that as an open point and adds a task that settles it. It does not settle it here.
+- With the deploy tier on, the chart's native Job rule refuses three kinds of cellctl Job, because they run an image other than the cell StatefulSet's. Task 4.9 settles how the deploy tier admits them, and builds it.
 
 ## What Changes
 
 - **The deploy tier moves here from the parent.** That is the requirement "Deploys cannot reach tenant content" and its scenarios, design D6 item 2 with its amendment of 2026-11-10, the "Deploy boundary" text of Batch B, and tasks 4.1 and 4.6. The text moves word for word, except the sentences about the release ref that the shipped mechanism has overtaken. The parent keeps one pointer at each place, and keeps task 4.7, which waits on 4.1 and 4.6.
-- **No new mechanism.** This change adds no policy, chart value or requirement.
-- **An open blocker.** The design lists the three Jobs that the deploy tier refuses, with their code locations, and says that the design for admitting them is not settled.
+- **Jobs that run another image.** A Job that runs only the cell's current image keeps the native rule and its property of no registry lookup. cellctl labels a Job whose image differs, and a new Kyverno policy verifies that Job's images against the cell family's release attestation. The change adds that policy and the label, and no chart value or requirement.
 - **Tasks.** Task 4.9 settles that design, with its own review, and builds it. Task 4.10 closes the evidence gaps of task 4.1 on the disposable K3s. Task 4.1's live step waits on task 4.9.
 
 ## Capabilities
@@ -29,7 +28,7 @@ None.
 ## Impact
 
 - **Tests and live steps:** task 4.10 uses the disposable K3s harness in `tests/test_hosted_k3s_admission.py`. Task 4.6 changes repository settings, as the parent planned.
-- **Platform chart:** none in this change. Task 4.9 may change `infra/helm/platform/templates/operator-deploy.yaml` after its design is settled.
+- **Platform chart and cellctl:** task 4.9 changes the native Job rule and adds the Job policy in `infra/helm/platform/templates/operator-deploy.yaml`, and labels the three Jobs in cellctl's renderers. The deploy tier stays off by default.
 - **Parent:** `make-cloud-cells-operator-resistant` loses the moved text and gains pointers to this change. Its requirement list, design and tasks otherwise stay as they are.
 - **Other changes, not edited here:** `automate-cloud-releases`, `contain-cloud-controller-compromise` and `adopt-fair-source-licence` cite the parent's task 4.1 or 4.6, or the moved requirement. Their owners update those references.
 
