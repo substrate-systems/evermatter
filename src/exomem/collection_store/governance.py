@@ -2961,6 +2961,82 @@ class OperationAuthorization:
             return projection.level >= 6
         return self._allows_path_metadata(path, content_sha256)
 
+    def allows_files(self, paths: Iterable[str]) -> dict[str, bool]:
+        """`allows_file` for each of `paths`, deciding together the simple pages that stored facts prove (store D13).
+
+        Such a page takes its scopes from one keyed read for every `KEYS_PER_QUERY` pages, and the policy decides each
+        scope set once. Every other path takes `allows_file`, and so does every path under an authorization session or
+        outside a store request. Each answer is the one `allows_file` gives in this operation.
+        """
+        from ..query_engine import runtime
+
+        wanted = list(dict.fromkeys(paths))
+        found = self._allows_simple_pages(wanted)
+        deadline = runtime.current_deadline()
+        answers: dict[str, bool] = {}
+        for path in wanted:
+            if path not in found:
+                # Each page decided alone spends the read's budget, as a batch of simple pages does.
+                if deadline is not None and (expired := deadline.expired()) is not None:
+                    raise runtime.records_refusal(expired, deadline)
+                found[path] = self.allows_file(path)
+            answers[path] = found[path]
+        return answers
+
+    def _allows_simple_pages(self, paths: list[str]) -> dict[str, bool]:
+        # Debt: `egress._stored_admission_many` batches the same facts without the access-exclusion floor or this
+        # operation's `file_decisions`; one decider should serve both (record-value-timeline D8).
+        """`allows_file`'s answer for each of `paths` that the request's stored facts prove a simple page."""
+        from ..cli_ops import OpError
+        from ..governance import page_admission
+        from ..query_engine import runtime
+        from ..vault_store import read as store_read
+        from . import ownership
+
+        # A session grant binds to each page's bytes, and the facts describe only a store request's pinned snapshot.
+        if self.authority is not None or store_read.request_memo(self.root) is None:
+            return {}
+        try:
+            # `allows_file` reads the ownership proof for every path, so its failure is every path's.
+            self.projection_ownership()
+        except (*_PROJECTION_RELEASE_ERRORS, OpError):
+            return {}
+        admit = connector_boundary.scopes_filter(self.root, self.who)
+        # A RAW marking or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
+        plain = [path for path in paths if not raw_protection.marked(path) and not ownership.relevant(path)]
+        deadline = runtime.current_deadline()
+        answers: dict[str, bool] = {}
+        for start in range(0, len(plain), store_read.KEYS_PER_QUERY):
+            if deadline is not None and (expired := deadline.expired()) is not None:
+                raise runtime.records_refusal(expired, deadline)
+            chunk = plain[start:start + store_read.KEYS_PER_QUERY]
+            for path, scopes in page_admission.scopes_many(self.root, chunk, self.policy).items():
+                if not admit(path, scopes):
+                    answers[path] = False
+                    continue
+                decision = self.file_decisions.get(path)
+                if decision is None:
+                    decision = self.file_decisions[path] = (
+                        self._scope_decision(scopes) if self._floors_admit(path) else Decision(0))
+                answers[path] = decision.level >= 6
+        return answers
+
+    def _floors_admit(self, path: str) -> bool:
+        """The read floors of a file that no collection places: a readable snapshot, policy, access file and caller,
+        and no access exclusion or tombstone over `path`."""
+        return not (self.failed or self.policy.blocked or self.access_blocked
+                    or (not self.who.resolved and not self.policy.empty)
+                    or not content_available(path, None, self.access, self.access_blocked, self.tombstones))
+
+    def _scope_decision(self, scopes: frozenset[str]) -> Decision:
+        """The lattice's answer for a file in `scopes` that no session grant names, decided once per scope set."""
+        decision = self.scope_decisions.get(scopes)
+        if decision is None:
+            decision = self.scope_decisions[scopes] = decide(
+                scopes, audience=self.who.audience_id, purpose=self.purpose, policy=self.policy,
+                active_grants=list(self.policy.grants))
+        return decision
+
     def allows_history_path(self, path: str) -> bool:
         """Gate audit topology, not file bytes, including deleted legacy paths."""
         from ..governance import raw_protection
@@ -2971,6 +3047,14 @@ class OperationAuthorization:
         if targets:
             return all(self.decision(subject).level >= 6 for subject in targets)
         return self._allows_path_metadata(path)
+
+    def _page_present(self, path: str) -> bool:
+        """Whether `path` names a page that exists; a path that cannot be checked counts as present, so its bytes decide."""
+        try:
+            vault.resolve_under_vault(self.root, path, must_exist=True, must_be_file=True)
+        except vault.VaultPathError as error:
+            return error.code != "NOT_FOUND"
+        return True
 
     def _allows_path_metadata(
         self, path: str, content_sha256: str | Callable[[], str] | None = None, *, metadata=None,
@@ -2989,20 +3073,23 @@ class OperationAuthorization:
             return self.file_decisions[key].level >= 6
         decision = Decision(0)
         try:
-            if (self.failed or self.policy.blocked or self.access_blocked
-                    or (not self.who.resolved and not self.policy.empty)
-                    or not content_available(path, None, self.access, self.access_blocked, self.tombstones)):
+            if not self._floors_admit(path):
                 return False
             # A renderer supplies canonical metadata; otherwise the path places the file when it can.
             if metadata is not None:
                 scope_ids = membership.evaluate_metadata(metadata, self.policy)
             else:
-                outcome = membership.evaluate_path_only(self.root, path, self.policy)
-                if outcome.state == "classified":
+                # A Markdown page's tags, type, identity and container claim are in its bytes, so under a policy
+                # with scopes its bytes decide below, exactly as a page read does. Other files, and a deleted
+                # page whose history only its path can place, keep the path placement.
+                markdown = (egress._is_markdown_path(path) and not self.policy.empty and bool(self.policy.scopes)
+                            and self._page_present(path))
+                outcome = None if markdown else membership.evaluate_path_only(self.root, path, self.policy)
+                if outcome is not None and outcome.state == "classified":
                     scope_ids = outcome.require_classified()
                 else:
-                    # A scope that selects by page metadata places a Markdown page as a read of it does,
-                    # from its own bytes; anything else it cannot place stays withheld. A caller's proof
+                    # A Markdown page is placed as a read of it places it, from its own bytes; anything else
+                    # that the path cannot place stays withheld. A caller's proof
                     # must name the bytes classified here, or the caller would use other bytes.
                     found = egress.page_scopes(self.root, path, self.policy)
                     if found is None:
@@ -3044,12 +3131,7 @@ class OperationAuthorization:
                                                   grant.audience, grant.ceiling)
                               for identity, grant in matched if identity == path and current[0] in grant.membership)
             if len(grants) == len(self.policy.grants):
-                scopes = frozenset(scope_ids)
-                decision = self.scope_decisions.get(scopes)
-                if decision is None:
-                    decision = self.scope_decisions[scopes] = decide(
-                        scopes, audience=self.who.audience_id, purpose=self.purpose, policy=self.policy,
-                        active_grants=grants)
+                decision = self._scope_decision(frozenset(scope_ids))
             else:
                 decision = decide(scope_ids, audience=self.who.audience_id, purpose=self.purpose,
                                   policy=self.policy, active_grants=grants)
