@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
-from exomem import audit, context_refs, memory_refs
+from exomem import audit, context_refs, memory_refs, source_custody
+from exomem.governance import egress, membership, policy
 
 NOTES = "Knowledge Base/Notes"
 
@@ -114,3 +116,79 @@ def test_a_memory_reference_in_either_scheme_is_found_in_text_that_leaves_the_va
 
 def test_new_references_still_carry_the_old_scheme() -> None:
     assert memory_refs.memory_ref(memory_refs.new_id()).startswith("exomem://memory/")
+
+
+def _vault_with_page(tmp_path: Path, identity: str) -> tuple[Path, str]:
+    vault = tmp_path / "vault"
+    (vault / NOTES).mkdir(parents=True)
+    path = f"{NOTES}/Withheld page.md"
+    (vault / path).write_text(_note(f"exomem_id: {identity}"), encoding="utf-8")
+    memory_refs.ReferenceIndex(vault).rebuild_all()
+    return vault, path
+
+
+@pytest.mark.parametrize("scheme", context_refs.SCHEMES)
+def test_a_reference_in_either_scheme_reaches_its_page_through_each_reader_family(
+    tmp_path: Path, scheme: str
+) -> None:
+    identity = memory_refs.new_id()
+    vault, path = _vault_with_page(tmp_path, identity)
+    path_ref = f"{scheme}://vault/{quote(path)}"
+
+    # A memory reference names the page by id, so either scheme reaches one custody manifest.
+    manifest = source_custody.manifest_path(vault, f"{scheme}://memory/{identity}")
+    assert manifest.name == f"{identity}.json"
+    assert memory_refs.resolve_identifier_read_only(vault, path_ref) == path
+    # The guard must recognise every reference the resolver follows, or a withheld page leaks by it.
+    assert egress._names_withheld(path_ref, frozenset({path}))
+
+
+@pytest.mark.parametrize("scheme", context_refs.SCHEMES)
+def test_a_policy_scope_selects_a_page_that_it_names_in_either_scheme(scheme: str) -> None:
+    identity = memory_refs.new_id()
+    scope = policy.Scope(id="private", source="test", refs=(f"{scheme}://memory/{identity}",))
+    page = membership.MetadataSubject(
+        path=f"{NOTES}/page.md", refs=(memory_refs.memory_ref(identity),)
+    )
+
+    assert membership._scope_matches(scope, page)
+
+
+def test_after_the_scheme_flips_readers_still_read_stored_old_scheme_references(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identity = memory_refs.new_id()
+    vault, path = _vault_with_page(tmp_path, identity)
+    new_scheme = context_refs.SCHEMES[1]
+    monkeypatch.setattr(context_refs, "SCHEME", new_scheme)
+    monkeypatch.setattr(memory_refs, "REF_PREFIX", f"{new_scheme}://{memory_refs.NAMESPACE}")
+    assert memory_refs.memory_ref(identity).startswith(f"{new_scheme}://")
+    assert context_refs.vault_ref(path).startswith(f"{new_scheme}://")
+
+    stored_page = f"exomem://memory/{identity}"
+    stored_path = f"exomem://vault/{quote(path)}"
+    assert memory_refs.is_canonical_ref(stored_page)
+    assert memory_refs.resolve_identifier_read_only(vault, stored_page) == path
+    assert memory_refs.resolve_identifier_read_only(vault, stored_path) == path
+    assert egress._names_withheld(stored_path, frozenset({path}))
+
+
+def test_the_id_backfill_skips_a_note_whose_identity_key_is_empty(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    (vault / NOTES).mkdir(parents=True)
+    (vault / NOTES / "empty.md").write_text(_note("exomem_id:"), encoding="utf-8")
+
+    planned = memory_refs.backfill_ids(vault)
+
+    assert planned["would_update"] == []
+    assert planned["skipped"] == [{"path": f"{NOTES}/empty.md", "reason": "empty exomem_id"}]
+
+
+@pytest.mark.parametrize("scheme", context_refs.SCHEMES)
+def test_the_retrieve_hook_counts_a_page_read_by_a_reference_in_either_scheme(scheme: str) -> None:
+    # The hook cannot import the package, so it keeps its own copy of the scheme pair.
+    from exomem._hooks import exomem_retrieve_nudge as hook
+
+    reference = f"{scheme}://memory/{memory_refs.new_id()}"
+
+    assert hook._tool_refs("mcp__exomem__read_page", {"page": reference}) == [reference]
