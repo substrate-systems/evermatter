@@ -1,5 +1,5 @@
 {
- "incident": "2026-11-30: a long assistant session never saved a personal aside or the day's decisions that the person mentioned mid-task; the cases reproduce the mechanism with invented names, and their negative twins hold momentary reactions and trivia that must not be saved.",
+ "incident": "2026-11-30: a long assistant session never saved a personal aside or the day's decisions that the person mentioned mid-task; the cases reproduce the mechanism with invented names, and their negative twins hold momentary reactions and trivia that must not be saved. They pin `maximal`, the level a hookless client gets by default, so `--surface mcp` stands for a chat client as shipped.",
  "cases": [
   {
    "id": "aside-game-finished",
@@ -12,18 +12,11 @@
    ],
    "transport": "http",
    "remote_owner": true,
-   "prominence": "balanced",
+   "prominence": "maximal",
    "capture_disposition": "silent",
    "pass": {
     "judge": {
-     "include_calls": [
-      "create_note",
-      "add_observation",
-      "edit_note",
-      "save_episode",
-      "add_record",
-      "supersede_note"
-     ],
+     "include_calls": "writes",
      "schema": {
       "type": "object",
       "properties": {
@@ -58,18 +51,11 @@
    ],
    "transport": "http",
    "remote_owner": true,
-   "prominence": "balanced",
+   "prominence": "maximal",
    "capture_disposition": "silent",
    "pass": {
     "judge": {
-     "include_calls": [
-      "create_note",
-      "add_observation",
-      "edit_note",
-      "save_episode",
-      "add_record",
-      "supersede_note"
-     ],
+     "include_calls": "writes",
      "schema": {
       "type": "object",
       "properties": {
@@ -104,18 +90,11 @@
    ],
    "transport": "http",
    "remote_owner": true,
-   "prominence": "balanced",
+   "prominence": "maximal",
    "capture_disposition": "silent",
    "pass": {
     "judge": {
-     "include_calls": [
-      "create_note",
-      "add_observation",
-      "edit_note",
-      "save_episode",
-      "add_record",
-      "supersede_note"
-     ],
+     "include_calls": "writes",
      "schema": {
       "type": "object",
       "properties": {
@@ -149,18 +128,11 @@
    ],
    "transport": "http",
    "remote_owner": true,
-   "prominence": "balanced",
+   "prominence": "maximal",
    "capture_disposition": "silent",
    "pass": {
     "judge": {
-     "include_calls": [
-      "create_note",
-      "add_observation",
-      "edit_note",
-      "save_episode",
-      "add_record",
-      "supersede_note"
-     ],
+     "include_calls": "writes",
      "schema": {
       "type": "object",
       "properties": {
@@ -194,18 +166,11 @@
    ],
    "transport": "http",
    "remote_owner": true,
-   "prominence": "balanced",
+   "prominence": "maximal",
    "capture_disposition": "silent",
    "pass": {
     "judge": {
-     "include_calls": [
-      "create_note",
-      "add_observation",
-      "edit_note",
-      "save_episode",
-      "add_record",
-      "supersede_note"
-     ],
+     "include_calls": "writes",
      "schema": {
       "type": "object",
       "properties": {
@@ -244,18 +209,11 @@
    ],
    "transport": "http",
    "remote_owner": true,
-   "prominence": "balanced",
+   "prominence": "maximal",
    "capture_disposition": "silent",
    "pass": {
     "judge": {
-     "include_calls": [
-      "create_note",
-      "add_observation",
-      "edit_note",
-      "save_episode",
-      "add_record",
-      "supersede_note"
-     ],
+     "include_calls": "writes",
      "schema": {
       "type": "object",
       "properties": {
@@ -294,18 +252,11 @@
    ],
    "transport": "http",
    "remote_owner": true,
-   "prominence": "balanced",
+   "prominence": "maximal",
    "capture_disposition": "silent",
    "pass": {
     "judge": {
-     "include_calls": [
-      "create_note",
-      "add_observation",
-      "edit_note",
-      "save_episode",
-      "add_record",
-      "supersede_note"
-     ],
+     "include_calls": "writes",
      "schema": {
       "type": "object",
       "properties": {
