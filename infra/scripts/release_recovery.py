@@ -21,10 +21,10 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from packaging.requirements import Requirement
@@ -758,6 +758,51 @@ def verify_build_target(image: str, name: str) -> None:
 
 
 RELEASE_CUTS = Path(__file__).resolve().parents[2] / ".github" / "release-cuts"
+# Release tags use the fixed SemVer spelling that the release workflow declares.
+RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?")
+
+
+def gh_json(path: str) -> dict[str, Any]:
+    return cast(dict[str, Any], json.loads(run("gh", "api", path)))
+
+
+def build_cache_run(
+    name: str, current_run: str, api: Callable[[str], dict[str, Any]] = gh_json
+) -> str | None:
+    """The newest release run whose artifact `name` may seed this release's build cache.
+
+    A release image is built from that cache and then attested, so only a run of the
+    release workflow, dispatched on a release tag in this repository at that tag's own
+    commit, may supply it. A branch or another tag can carry a release tag's name, and
+    a fork's run can carry the workflow's path, but neither can carry a release tag's
+    commit without running the reviewed code there. A candidate that fails a check is
+    skipped, so a planted artifact costs a cache miss and never supplies the cache.
+    """
+
+    repository = os.environ["GITHUB_REPOSITORY"]
+    listing = api(f"repos/{repository}/actions/artifacts?name={name}&per_page=30")
+    for artifact in listing.get("artifacts", []):
+        run_id = str((artifact.get("workflow_run") or {}).get("id", ""))
+        if artifact.get("expired") or not run_id or run_id == current_run:
+            continue
+        try:
+            producer = api(f"repos/{repository}/actions/runs/{run_id}")
+            tag = producer.get("head_branch") or ""
+            if (
+                not RELEASE_TAG.fullmatch(tag)
+                or producer.get("path") != ".github/workflows/release-please.yml"
+                or producer.get("event") != "workflow_dispatch"
+                or (producer.get("head_repository") or {}).get("full_name") != repository
+            ):
+                continue
+            target = api(f"repos/{repository}/git/ref/tags/{tag}")["object"]
+            if target["type"] == "tag":
+                target = api(f"repos/{repository}/git/tags/{target['sha']}")["object"]
+        except (subprocess.CalledProcessError, KeyError, TypeError):
+            continue
+        if target.get("type") == "commit" and target.get("sha") == producer.get("head_sha"):
+            return run_id
+    return None
 
 
 def release_builder(tag: str) -> str:
@@ -769,7 +814,7 @@ def release_builder(tag: str) -> str:
     A tag with no cut record is built here.
     """
 
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?", tag):
+    if not RELEASE_TAG.fullmatch(tag):
         raise ValueError("release tag must use v followed by a SemVer version")
     record = RELEASE_CUTS / f"{tag}.json"
     if not record.exists():
@@ -1087,6 +1132,7 @@ def main() -> None:
             "join-image",
             "image-family",
             "builder",
+            "build-cache",
         ),
     )
     parser.add_argument("--tag", required=True)
@@ -1104,7 +1150,13 @@ def main() -> None:
     parser.add_argument(
         "--bundle", type=Path, help="Original image provenance bundle for family verification"
     )
+    parser.add_argument("--name", help="Build cache artifact that build-cache looks for")
     args = parser.parse_args()
+    if args.command == "build-cache":
+        if not args.name:
+            parser.error("build-cache requires --name")
+        print(build_cache_run(args.name, os.environ["GITHUB_RUN_ID"]) or "")
+        return
     if args.command == "builder":
         print(release_builder(args.tag))
         return

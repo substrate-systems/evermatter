@@ -770,8 +770,8 @@ jobs:
 
       # The FFmpeg and PyAV stage rarely changes between releases, so each release keeps
       # its BuildKit cache as a run artifact for the next one. Only a run of this workflow
-      # on a release tag's own commit may supply it (release_build_cache.py), so a branch
-      # or fork cannot put a layer into a release image. Cache trouble never fails a
+      # on a release tag's own commit may supply it (release_recovery.py build-cache), so
+      # a branch, another tag or a fork cannot put a layer into a release image. Cache trouble never fails a
       # release: without a trusted artifact the stage builds from scratch.
       - name: Find the FFmpeg and PyAV build cache of an earlier release
         id: av-cache
@@ -780,8 +780,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ARCH: ${{ matrix.arch }}
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
-          run=$(python3 .release-tools/infra/scripts/release_build_cache.py --repository "$GITHUB_REPOSITORY" --name "av-lgpl-cache-$ARCH" --current-run "$GITHUB_RUN_ID")
+          run=$(python3 .release-tools/infra/scripts/release_recovery.py build-cache --tag "$TAG" --name "av-lgpl-cache-$ARCH")
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
       - name: Download the FFmpeg and PyAV build cache
@@ -821,6 +822,8 @@ jobs:
           if-no-files-found: error
           # The cache blobs are compressed already.
           compression-level: 0
+          # Rerunning a failed leg replaces only that architecture's cache.
+          overwrite: true
           retention-days: 14
 
       - name: Build and push native cloud image
