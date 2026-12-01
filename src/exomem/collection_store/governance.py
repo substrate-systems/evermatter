@@ -2596,7 +2596,9 @@ class OperationAuthorization:
                 or evidence.principal != self.who or evidence.purpose != self.purpose
                 or evidence.store_identity != tuple(sorted(views.store_identity(self.conn).items()))):
             self.refuse()
-        if evidence.handle is not handle._inspection_identity:
+        # Coverage evidence names the writer, so a pass on the store thread accepts what a snapshot beside it sealed.
+        identity = handle.writer_identity if type(evidence) is _CanonicalCoverageEvidence else handle._inspection_identity
+        if evidence.handle is not identity:
             # Only authentic query evidence may retry across a retired handle.
             error = (_StaleQueryHistoryProjection
                      if type(evidence) is _CanonicalInspectionEvidence and evidence.query_sources is not None
@@ -2612,7 +2614,8 @@ class OperationAuthorization:
         if len(references) != len(contributors):
             self.refuse()
         return _CanonicalCoverageEvidence(
-            self.root.resolve(), handle._inspection_identity, tuple(sorted(views.store_identity(self.conn).items())),
+            self.root.resolve(), handle.writer_identity,
+            tuple(sorted(views.store_identity(self.conn).items())),
             self.who, self.purpose, contributors, references, "", _METADATA_SEAL,
         )
 

@@ -315,7 +315,7 @@ class WriterConnection:
         self._owner_thread = threading.get_ident()
         self._closed = False
         self._release_cache = None
-        self._inspection_identity = object()
+        self._inspection_identity = self.writer_identity = object()
         self._write_scope, self._owns_transaction = None, False
         # Host-local import job facts (``importer``), keyed by job id: this handle's
         # proofs of bound source bytes, the store refusal blocking a running job, and
@@ -581,6 +581,9 @@ class SnapshotHandle:
         self._closed = False
         self._release_cache = None
         self._inspection_identity = object()
+        # The live handle this snapshot reads beside: coverage evidence names it, so that a later pass on the store
+        # thread, which holds the live handle and not this snapshot, still recognises the evidence as its own.
+        self.writer_identity = live._inspection_identity
         self.import_proofs = MappingProxyType(live.import_proofs)
         self.import_blocked = MappingProxyType(live.import_blocked)
         self.import_telemetry = MappingProxyType(live.import_telemetry)
