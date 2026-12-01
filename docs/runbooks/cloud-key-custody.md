@@ -225,6 +225,7 @@ A release has a key custodian image of its own when its assets include a file na
 Check the digest with
 `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest> --owner substrate-systems --source-ref refs/tags/v<version>`.
 A release without that asset runs the key custodian from the `cellctl` image, and its chart refuses the value `keyCustodian.image`.
+The key custodian Deployment has no image pull secret. Before a cluster first runs the key custodian image, set the `evermatter-key-custodian` package's visibility to public in the organisation's GitHub package settings.
 
 | Release | Content | `keyCustodian.enabled` |
 | --- | --- | --- |

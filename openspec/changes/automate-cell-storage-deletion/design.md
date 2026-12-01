@@ -8,7 +8,7 @@ The deletion path today, from `origin/main`:
   - `founder` deletes the key and every version in the legacy backup bucket, for a cell created before the key custodian;
   - `cell-data` deletes the cell's key, and hides its current backup files 7 days after the operator's first dry run;
   - `media`, after the same grace, cancels unfinished large files and deletes every version in the media bucket.
-- **Custodian.** Inside the cluster, the key custodian (`infra/cellctl/src/cellctl/custodian.py`) holds the only key that creates keys in the cell-data account. It creates one key for each cell namespace. It deletes no key of a deleted cell.
+- **Custodian.** Inside the cluster, the key custodian (`infra/key-custodian/src/keycustodian/custodian.py`) holds the only key that creates keys in the cell-data account. It creates one key for each cell namespace. It deletes no key of a deleted cell.
 - **Edge.** The media edge's key holds `readFiles` and `writeFiles` (`infra/terraform/durability/media.tf`). The edge hides a name only for `condemn`, through a durable `hide` intent, with one write per name at a time.
 - **Lifecycle.** The locked backup bucket's rule deletes a hidden version one day after the hide, once its lock lapses (`infra/terraform/cell-data/storage.tf`). The media bucket's rule deletes a hidden version after the media grace N, `cloud_media_condemned_days`.
 - **Watcher.** The key watcher runs hourly in CI (`infra/scripts/b2_key_watcher.py`). It lists keys and the media bucket's versions, and it reports with its own receiver capability. A check that could not run reports nothing, so a blind run resolves no alert. The receiver accepts that capability only for the job `b2-key-watcher`, and it alerts when a run is missed.
@@ -59,7 +59,7 @@ The grant is an Ed25519 JWT with exactly these claims:
 - An executor takes the cell ID only from the verified claims.
 - An executor skips a malformed or unverifiable entry on its own, logs the refusal, and acts on the rest. Grant handling never stops the custodian from creating keys for new cells.
 
-**Verification.** Each executor verifies a grant with a verifier in its own image. The custodian runs the `cellctl` image, which holds no `exomem` package, so it cannot import `cloud_origin.signed_claims`.
+**Verification.** Each executor verifies a grant with a verifier in its own image. The custodian runs its own image, which holds no `exomem` package, so it cannot import `cloud_origin.signed_claims`.
 - The edge's verifier lives in `src/exomem`, beside `signed_claims`, which requires an `exp`.
 - The custodian's verifier lives in `cellctl`. `pyjwt[crypto]` moves from `cellctl`'s dev group to its runtime dependencies.
 - Each verifier checks the type, key, audience, exact claim set, integer `iat` and `purge_after`, and the format of `cell_id`.

@@ -1390,7 +1390,7 @@ jobs:
           push-to-registry: true
           create-storage-record: false
 
-      # The same family assertion as cellctl's, so the image admission policy can admit this image.
+      # The same family assertion as cellctl's. No admission policy reads the key-custodian family yet.
       # An older tag's plan lists no key custodian image, so its `ref` is empty and this step is skipped.
       - name: Verify the original key custodian index and prepare its family assertion
         id: key-custodian-family
