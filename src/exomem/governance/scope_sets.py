@@ -7,23 +7,26 @@ currency proof holds (`current_rows`), and takes the set from the kernel again w
 
 The derivation writes a row where it writes the admission facts, through the unchanged kernel:
 `evaluate_subject` for a plain page, `evaluate_snapshot` for a part or a frame, which reads its
-parent. A container child, a child whose parent inherits too, a RAW-marked page and any page whose
-facts are not simple get no row; they are the named exceptions of D4.
+parent. A container child, a part or a frame whose parent is no plain page, a RAW-marked page and
+any other page whose facts are not simple get no row; they are the named exceptions of D4.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import find_corpus
+from .. import find_corpus, state_paths
 from ..find_types import ParsedPage
 from . import connector_boundary, membership, page_admission, policy, raw_protection
+
+log = logging.getLogger(__name__)
 
 #: Bump when the row shape or the rule that derives a row changes without a release: it moves every epoch.
 VERSION = 1
@@ -91,7 +94,9 @@ def current_basis(root: Path) -> Basis | None:
 
     compiled = policy.load(root)
     try:
-        inputs = membership.subject_inputs(root, compiled)
+        # The resolved root, as the store's state key uses: another spelling of the same vault
+        # (a symlink, a relative path) must not move the epoch and re-derive every row.
+        inputs = membership.subject_inputs(state_paths.resolved_vault_path(root), compiled)
     except connector_boundary.BoundaryUnavailable:
         return None
     epoch = hashlib.sha256(json.dumps(
@@ -131,17 +136,22 @@ def _parent_sha256(root: Path, parent: str) -> str | None:
 def _inheriting_row(
     conn: sqlite3.Connection, root: Path, parent: str, page: ParsedPage, raw: bytes, compiled: policy.Policy,
 ) -> _Row | None:
-    """The row of a part or a frame, or None when its parent inherits too, which is a named exception."""
+    """The row of a part or a frame, or None when its parent is no plain page, which is a named exception.
+
+    Everything the row takes from the parent follows from the parent's bytes at one hash: the fact
+    that the parent is plain, and the scopes that the kernel reads. The row records that hash, so
+    `_queue_children` knows a child by it.
+    """
+    before = _parent_sha256(root, parent)
     facts = conn.execute(
-        "SELECT simple FROM page_admission WHERE path = ? AND facts_version = ?",
-        (parent, page_admission.FACTS_VERSION),
+        "SELECT simple FROM page_admission WHERE path = ? AND sha256 = ? AND facts_version = ?",
+        (parent, before, page_admission.FACTS_VERSION),
     ).fetchone()
     if facts is None:
-        # The parent has no facts yet: a child derived before its parent. The pass retries it.
+        # The parent has no facts for its bytes yet: a child derived before its parent, whose derivation queues it.
         return _Row(UNRESOLVED, None, parent)
     if not facts[0]:
         return None
-    before = _parent_sha256(root, parent)
     try:
         scopes = membership.evaluate_snapshot(page, compiled, content_hash=hashlib.sha256(raw).hexdigest())
     except membership.MembershipUnresolved:
@@ -185,7 +195,7 @@ def replace_row(
     conn: sqlite3.Connection, root: Path, path: str, raw: bytes | None, page: ParsedPage | None,
     basis: Basis | None,
 ) -> None:
-    """Replace the page's row, or remove it with its queue entry, and queue the pages that inherit from it.
+    """Replace the page's row, or remove it with its queue entry, and queue the children that a change of it reaches.
 
     A page's own derivation never takes its queue entry away: only the pass does, once it has derived
     the page against the parent as committed. A derivation that cannot write a row queues the page
@@ -193,10 +203,7 @@ def replace_row(
     policy that recovers to the content it had before the block gives the epoch the pass already
     finished, so the queue is what makes the pass derive the page then.
     """
-    conn.execute(
-        "INSERT OR IGNORE INTO scope_set_queue(path) SELECT path FROM page_scope_set WHERE inherit_path = ?",
-        (path,),
-    )
+    _queue_children(conn, path, None if raw is None else hashlib.sha256(raw).hexdigest())
     conn.execute("DELETE FROM page_scope_set WHERE path = ?", (path,))
     if raw is None:
         conn.execute("DELETE FROM scope_set_queue WHERE path = ?", (path,))
@@ -205,6 +212,40 @@ def replace_row(
         conn.execute("INSERT OR IGNORE INTO scope_set_queue(path) VALUES (?)", (path,))
         return
     refresh_row(conn, root, path, raw, page, basis)
+
+
+def _queue_children(conn: sqlite3.Connection, path: str, sha256: str | None) -> None:
+    """Queue the children of the page at `path` whose rows its derivation at `sha256` makes old, before that row goes.
+
+    A child takes two things from its parent, and both follow from the parent's bytes
+    (`_inheriting_row`): the scopes that the kernel reads, and the fact that the parent is plain. So
+    a derivation of the bytes a child was derived against queues nothing, and a registry pass leaves
+    every child answering.
+    """
+    conn.execute(
+        "INSERT OR IGNORE INTO scope_set_queue(path) SELECT path FROM page_scope_set "
+        "WHERE inherit_path = ?1 AND inherit_sha256 IS NOT ?2",
+        (path, sha256),
+    )
+    # A child gets no row while its parent is no plain page, so no row names that parent. Such a child is
+    # owed a row once the parent's fact stops saying so, and is found by where it sits. A parent that held
+    # a plain set had no such child.
+    was_plain = conn.execute(
+        "SELECT 1 FROM page_scope_set WHERE path = ? AND state = ? AND inherit_path IS NULL", (path, RESOLVED)
+    ).fetchone()
+    facts = conn.execute(
+        "SELECT simple FROM page_admission WHERE path = ? AND facts_version = ?", (path, page_admission.FACTS_VERSION)
+    ).fetchone()
+    if was_plain is not None or (facts is not None and not facts[0]):
+        return
+    for folder in membership.inheriting_folders(path):
+        # "/" sorts immediately before "0": the range is the pages below the folder.
+        conn.execute(
+            "INSERT OR IGNORE INTO scope_set_queue(path) SELECT p.path FROM store_pages p "
+            "WHERE p.path >= ?1 AND p.path < ?2 "
+            "AND NOT EXISTS (SELECT 1 FROM page_scope_set s WHERE s.path = p.path)",
+            (folder + "/", folder + "0"),
+        )
 
 
 def refresh_row(
@@ -225,8 +266,14 @@ def _derive_safely(
 ) -> _Row | None:
     try:
         return _derive(conn, root, path, raw, page, basis)
-    except Exception:  # noqa: BLE001 - nothing reads a row yet, so a failing derivation must not fail the page's own; the row stays unresolved
-        return _Row(UNRESOLVED, None)
+    except Exception:  # noqa: BLE001 - one page's kernel error must fail neither its own derivation nor the batch it is in
+        return _failed(path)
+
+
+def _failed(path: str) -> _Row:
+    """The row of a page whose derivation raised: unresolved, so the pass tries it again, and logged at each try."""
+    log.warning("the scope set of %s could not be derived; its row stays unresolved", path, exc_info=True)
+    return _Row(UNRESOLVED, None)
 
 
 def refresh_from_facts(
@@ -235,14 +282,17 @@ def refresh_from_facts(
     """Derive a plain page's row from the admission facts that describe its bytes, which reads no page.
 
     The facts hold exactly the subject that `markdown_subject` gives the parsed page, so this row
-    equals the one `replace_row` derives from the bytes. A malformed fact leaves the row unresolved;
-    the retry derives it from the bytes.
+    equals the one `replace_row` derives from the bytes. A malformed fact or a kernel error leaves the
+    row unresolved. The retry reads the facts again, not the bytes: a malformed fact keeps the row
+    unresolved until the page's own derivation writes its facts anew.
     """
     try:
         subject = page_admission.decode_subject(subject_text, path)
         row = _Row(RESOLVED, membership.evaluate_subject(root, subject, basis.policy))
-    except (TypeError, ValueError, membership.MembershipUnresolved):
+    except membership.MembershipUnresolved:
         row = _Row(UNRESOLVED, None)
+    except Exception:  # noqa: BLE001 - one page's kernel error or malformed fact must not fail the batch or the migration it is in
+        row = _failed(path)
     _write_row(conn, path, sha256, row, basis)
 
 
@@ -265,20 +315,21 @@ def derive_files(root: Path, conn: sqlite3.Connection) -> None:
     """Migration and verification derive the rows of the owned files after `page_admission.derive_files`.
 
     A plain page takes the facts that table holds; any other page is read and parsed, because a part
-    or a frame reads its parent and a named exception is decided from the bytes.
+    or a frame reads its parent and a named exception is decided from the bytes. Every row is derived
+    against the facts as they stand, so nothing is queued. Without a basis, or under a blocked policy,
+    no row can be written and the pass derives them all later.
     """
     basis = current_basis(root)
+    if basis is None or basis.blocked:
+        return
     for path, sha256, version, simple, subject in conn.execute(
         "SELECT path, sha256, facts_version, simple, subject FROM page_admission ORDER BY path"
     ).fetchall():
-        if basis is not None and simple and version == page_admission.FACTS_VERSION:
-            if not basis.blocked:
-                refresh_from_facts(conn, root, path, sha256, subject, basis)
+        if simple and version == page_admission.FACTS_VERSION:
+            refresh_from_facts(conn, root, path, sha256, subject, basis)
             continue
         raw = (root / path).read_bytes()
-        replace_row(conn, root, path, raw, parsed_page(root, path, raw), basis)
-    # Every row above was derived against the facts as they stand now, so a child that a later parent queued is current.
-    conn.execute("DELETE FROM scope_set_queue")
+        refresh_row(conn, root, path, raw, parsed_page(root, path, raw), basis)
 
 
 # The currency proof (D3). It is the one definition a reader's view takes: checks 1, 2, 3 and 5 are
@@ -339,8 +390,9 @@ def census(conn: sqlite3.Connection, root: Path, epoch: str) -> dict:
     `other_epoch_rows` are the rows that an older epoch left for the pass. `distinct_scope_sets` counts
     the sets that resolved rows at `epoch` name. A page with no row is a named exception, counted by
     the reason that the derivation gives it (`page_admission.scope_reading`), or `raw_marked`, or
-    `multi_level_inheritance` for a child whose parent is no plain page, or `awaiting_derivation` when
-    nothing but the pass is missing. `pages` is `rows` plus `other_epoch_rows` plus the exceptions.
+    `parent_not_simple` for a part or a frame whose parent's facts say it is no plain page, whatever
+    makes it so, or `awaiting_derivation` when nothing but the pass is missing. `pages` is `rows` plus
+    `other_epoch_rows` plus the exceptions.
 
     It reads each exception page once, so it belongs to a measurement run and never to a request.
     """
@@ -362,7 +414,7 @@ def census(conn: sqlite3.Connection, root: Path, epoch: str) -> dict:
         elif raw_protection.marked(path):
             exceptions["raw_marked"] += 1
         elif parents and parents[0] in not_plain:
-            exceptions["multi_level_inheritance"] += 1
+            exceptions["parent_not_simple"] += 1
         else:
             exceptions["awaiting_derivation"] += 1
     return {
