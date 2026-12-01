@@ -767,8 +767,9 @@ Steps, with `CELL_ID` set to the cell's ID:
    OLD_PV=$(kubectl get persistentvolume -o json | jq -r --arg volume "$VOLUME" '.items[] | select(.spec.csi.volumeHandle == $volume) | .metadata.name')
    shared_key_test() {
      kubectl -n exomem-platform get secret exomem-cloud-volume-encryption -o jsonpath='{.data.encryption-passphrase}' | grep -q . || { echo "stop: cannot read the shared passphrase"; return 90; }
-     device=$(ssh "$NODE_LOGIN" ls /dev/disk/by-id/ | grep -E "_$1\$") || { echo "stop: volume $1 is not attached to this node"; return 91; }
-     kubectl -n exomem-platform get secret exomem-cloud-volume-encryption -o jsonpath='{.data.encryption-passphrase}' | base64 -d | ssh "$NODE_LOGIN" sudo -n cryptsetup open --test-passphrase "/dev/disk/by-id/$device"
+     device="/dev/disk/by-id/scsi-0HC_Volume_$1"
+     ssh "$NODE_LOGIN" test -b "$device" || { echo "stop: volume $1 is not attached to this node"; return 91; }
+     kubectl -n exomem-platform get secret exomem-cloud-volume-encryption -o jsonpath='{.data.encryption-passphrase}' | base64 -d | ssh "$NODE_LOGIN" sudo -n cryptsetup open --test-passphrase "$device"
      echo "cryptsetup exit status: $?"
    }
    shared_key_test "$VOLUME"
@@ -797,7 +798,7 @@ Steps, with `CELL_ID` set to the cell's ID:
    ```
 
 8. Confirm that the cell's own passphrase opens the new volume. The CSI driver opened the volume with the passphrase in the cell's `cell-credentials` Secret, so a cell that reached `ready` in step 5 proves it. Do not read that passphrase yourself.
-9. Test the shared passphrase against the new volume, in the shell of step 3. Set `NODE_LOGIN` to the node that step 7 showed, then run `shared_key_test "$NEW_VOLUME"`.
+9. Test the shared passphrase against the new volume, in the shell of step 3. If that shell is gone, run `set -o pipefail` and the `shared_key_test` definition from step 3 again, not the whole step: the old volume is no longer attached. Set `NODE_LOGIN` to the node that step 7 showed, then run `shared_key_test "$NEW_VOLUME"`.
 
    Expect `cryptsetup exit status: 2`: cryptsetup refused the passphrase. If it prints 0, stop: the volume is not under the cell's own key. Roll the cell back, below, and find why before another move. Any other status, or a line that starts with `stop:`, proves nothing: fix its cause and run the step again.
 10. Accept the cell as in step 5 of the move. Its governance status must match the first file, and recall must answer for an older note. One governed write must read back.
@@ -834,11 +835,10 @@ so rollback is no longer possible.
 
    If the provider refuses because a server holds the volume, stop. After an accepted move the CSI driver has detached the old volume, so something still holds it. Detach it only when both checks hold:
 
-   - Nothing on the server that holds it uses its device. Set `HOLDER_LOGIN` to your administrator login on the server that `hcloud volume describe "$VOLUME"` names. Find the device, then list it:
+   - Nothing on the server that holds it uses its device. Set `HOLDER_LOGIN` to your administrator login on the server that `hcloud volume describe "$VOLUME"` names, then list the volume's disk:
 
      ```bash
-     HOLDER_DEVICE=$(ssh "$HOLDER_LOGIN" ls /dev/disk/by-id/ | grep -E "_${VOLUME}\$")
-     ssh "$HOLDER_LOGIN" lsblk --output NAME,TYPE,MOUNTPOINTS "/dev/disk/by-id/$HOLDER_DEVICE"
+     ssh "$HOLDER_LOGIN" lsblk --output NAME,TYPE,MOUNTPOINTS "/dev/disk/by-id/scsi-0HC_Volume_$VOLUME"
      ```
 
      Expect only the disk's own line: no `crypt` child and no mount point.
