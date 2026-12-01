@@ -11,7 +11,7 @@ Five gaps stand in the way.
 
 1. Some promoted entries are second class.
    The typed note writer accepts only shipped note types (`note.py:116-118`).
-   Entity-type behaviour hangs on keys in code (`link.py`, `claims.py`, `referent_resolution.py`), so a promoted child of `decision` or `concept` misses it.
+   Entity-type behaviour hangs on keys in code (`link.py`, `claims.py`, `relation_census.py`), so a promoted child of `decision` or `concept` misses it.
    Bootstrap teaches only pack entries (`vocabulary/registry.py:223-234`).
 2. Semantic kinds and their labels cannot be promoted once the vault's registry file exists: an older save route refuses an added kind (`commands.py:14293-14306`).
 3. Keys that writers register on their own (source kinds, domains, document forms) leave no promotion record, which `referent-promotion` requires.
@@ -21,7 +21,7 @@ Five gaps stand in the way.
 ## What Changes
 
 - **Promoted note types work in the typed writer.** A promoted type inherits its parent's role and lands in its own folder with its parent's compiled behaviour. This takes over the write-side work of `add-note-type-registry` (S4b).
-- **Entity-type behaviour becomes registry data.** Claim sections, optional frontmatter and cue nouns move into the entity-type pack, so a promoted child inherits them.
+- **Entity-type behaviour becomes registry data.** Claim sections, optional frontmatter fields with their allowed values, and a closed `person` trait move into the entity-type pack, so a promoted child inherits them.
 - **Kinds and labels are promoted like other entries.** They join the shared registry contract. A kind cannot take a reserved heading.
 - **Every promotion is recorded and reverts in one call.** Self-registered keys write promotion records. The eight registries without a usage check gain one.
 - **New vault entries are taught.** Bootstrap's list of recently added keys carries each key's description, within the section's existing bound.
@@ -37,7 +37,8 @@ Existing pages are not rewritten. The skill's rule "reuse before promotion" stay
    A shipped pack of terms for a domain, such as medicine or law, would be a later change once vaults show which domains need one.
 2. **Behaviours on promoted relations.** Recommended: a promoted relation may declare behaviours from the closed set that code implements, such as `replaces` or `fallback`.
    Today a promoted relation only inherits its parent's behaviours, so a promoted relation with no parent has none, and a vault cannot mark one of its own relations as weak.
-   The risk is an agent that gives a relation a behaviour it should not have, such as `replaces`; the one-call revert undoes it.
+   The risk is an agent that gives a relation a behaviour it should not have. Example: a promoted `overrules` that declares `replaces` hides every page it points at as superseded.
+   The undo: reverting the relation deprecates it, and a deprecated vault relation drops the behaviours it declared, so its edges stop hiding pages. The edges themselves stay until someone removes them.
 
 Settled in `design.md` and open to challenge: the tie is soft (a tied entry stays valid on every page), ties live in one table rather than on each entry, and `generic`, `frontmatter_fields`, `teach` and the page-field pointer role stay pack-only.
 
@@ -58,10 +59,13 @@ Capabilities:
 - `referent-promotion`: one-call revert on every registry.
 - `domain-profiles`: the maps response serves domain registers.
 
-Related active changes, owned by another programme: this change extends `add-vocabulary-registries`, `activate-agent-led-vocabulary-evolution` and `add-note-type-registry` and edits none of them.
-By agreement with their owner, it takes over `add-vocabulary-registries` tasks 4.2, 4.3 and 5.1 and `add-note-type-registry` tasks 2.x.
-The requirement in `activate-agent-led-vocabulary-evolution` that forbids an agent to introduce semantic kinds does not carry forward.
+Related active changes: this change extends `add-vocabulary-registries`, `activate-agent-led-vocabulary-evolution` and `add-note-type-registry` and edits none of them.
+It delivers the work that `add-vocabulary-registries` tasks 4.2, 4.3 and 5.1 and `add-note-type-registry` tasks 2.x planned; those changes drop the tasks and point here.
+The line in `activate-agent-led-vocabulary-evolution` that forbids an agent to introduce semantic kinds does not carry into the canonical specs.
+Archive order: `add-note-type-registry` archives first, without its two write-side note-type requirements and its claim-store exception; this change archives after it.
+
+Additional capabilities touched: `note-type-contract` (the experiment outcome becomes a typed field) and `lifecycle-status-registry` (a caller who cannot admit the status overlay classifies against the shipped pack).
 
 Load: the store load drill's target (20,000 pages; `openspec/changes/make-vault-store-canonical/design.md`, D13).
 Ranking and register reads use the in-memory registry snapshots, bounded by each registry's cap.
-A kind or category save re-parses every page, as an owner's category save does today; task 3.4 measures that cost at the load target before agents get kind promotion.
+A kind, label or category save re-parses every page, as a category save does today. Task 3.4 measures that at the load target, with read and save latency during the re-parse, before the kind writer ships.

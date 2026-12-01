@@ -8,34 +8,37 @@ Tasks 1.x take over `add-note-type-registry` tasks 2.2-2.17 and `add-vocabulary-
 - [ ] 1.2 Add promotion under a parent that supplies role, flags, partition and stem kinds; verify promotion, history and restore through `schema.save`.
 - [ ] 1.3 Move folders, partitions, stems, required fields, statuses, sections, claim sections and typed fields onto the registry for `note.py`, `create_file`, `indexes`, `adoption_proposals`, `cloud_plugins` and `commands`. Check: the existing suites pass unchanged.
 - [ ] 1.4 Give the notes index an entry and count for a new compiled folder. Check: a promoted type's pages appear in `Notes/index.md`.
-- [ ] 1.5 Replace the sink exemption of `entity` and `production-log`, the experiment-only lifecycle, the experiment-owned `outcome` rule and the singular `project` finding for `pattern` with declared attributes or typed fields. Check: each affected report and finding is unchanged.
+- [ ] 1.5 Replace the sink exemption of `entity` and `production-log`, the experiment-only lifecycle, the experiment-owned `outcome` rule and the singular `project` finding for `pattern` with declared attributes or typed fields. Check: each affected report and finding is unchanged; `outcome` is refused at every frontmatter write boundary as before.
 - [ ] 1.6 Derive the knowledge-pack primitives from the registry. Check: every shipped pack still loads.
 - [ ] 1.7 Move each single-key comparison on `entity`, `source`, `evidence` and `collection` to a role or attribute predicate, and unify type normalisation across every predicate site. Check: a mixed-case type gives the deliberate result at each site.
 - [ ] 1.8 Bind the claim store to the note-type registry's effective digest. Check: a save and a restore change claim scope at the next claim read, without a page write or rebuild.
 - [ ] 1.9 Align statuses with the note-type admission rule: a caller who cannot admit the status overlay classifies against the shipped pack. Check: the denied-caller indistinguishability tests.
+- [ ] 1.11 Unify note-type normalisation: every site case-folds and strips before the lookup. Check: `type: Insight ` resolves as `insight` at every predicate site.
 - [ ] 1.10 Turn 1.1 green and run the full suite.
 
 ## 2. Entity-type behaviour as registry data
 
-- [ ] 2.1 Add `claim_sections`, `optional_frontmatter` and `cue_nouns` to the entity-type pack and the closed trait `person`; replace the key and family comparisons in `link.py`, `claims.py`, `referent_resolution.py` and `relation_census.py`; move decision statuses to the lifecycle-status registry. Check: a promoted child of `decision` validates its decision status and keeps its conclusion under `## Decision`; a promoted type's cue noun resolves a referent; the semgrep C6 gate passes on touched lines.
+- [ ] 2.1 Add `claim_sections`, `optional_frontmatter` with allowed values, and the closed trait `person` to the entity-type pack; replace the key and family comparisons in `link.py`, `claims.py` and `relation_census.py`; make the decision statuses the allowed values of `decision_status`. Check: a promoted child of `decision` validates its decision status and keeps its conclusion under `## Decision`; a vault type's field refuses a value it does not allow; the semgrep C6 gate passes on touched lines.
 - [ ] 2.2 Add `path_label`, `requires_url`, `reserved_path` and `working_context` to source kinds as data, make semantic-category aliases the source of working-set categories, and move the category core into a pack. Check: source-kind and working-set suites pass unchanged.
 
 ## 3. Kinds and labels
 
 - [ ] 3.1 Read saved kind and label sections through the shared contract; ship this reader one release before 3.2. Check: a registry with a saved kind section loads without an error.
 - [ ] 3.2 Save kinds and labels as deltas through `schema.save`, remove the leg that refuses an added kind, and record promotions. Check: an added kind commits on an existing registry and parses its heading.
-- [ ] 3.3 Derive the reserved headings from the relation grammar and the note-type registry; refuse a kind or alias that matches one; make a deprecated kind capture no heading. Check: the alias `relations` is refused and names the heading; a reverted used kind leaves plain Markdown.
-- [ ] 3.4 Measure the re-parse after a kind save on a generated vault at the load target. If it runs longer than ten minutes, keep kind saves to the owner and record the measurement in this change.
+- [ ] 3.3 Refuse a kind or alias that matches the relation-section heading the grammar declares; make a kind deprecated with no replacement capture no heading. Check: the alias `relations` is refused and names the heading; a reverted used kind leaves plain Markdown; a kind deprecated with a replacement still parses.
+- [ ] 3.4 Before 3.2 ships, measure on a generated vault at the load target the re-parse after a kind save and after a label save, with read and save latency while it runs. Record the result in the eval-runs collection. Check: reads and saves keep their budgets, or 3.5 runs first.
+- [ ] 3.5 Only if 3.4 fails: bind each page to the kinds whose headings it holds, so a kind save re-parses only those pages. Check: 3.4 passes.
 
 ## 4. Records and revert
 
 - [ ] 4.1 Record self-registered source kinds, domains and document forms after their write commits, and make those writers skip a deprecated key. Check: a self-registered source kind surfaces once in the next session; a deprecated document form with no replacement is written as unregistered.
-- [ ] 4.2 Add a usage check to document forms, statuses, planning values, sync providers, capture-date name formats, page fields, source formats and sensitivity classes; name a status's replacement by class. Check: a used status reverts to its class's shipped status; an unused page field is removed.
+- [ ] 4.2 Add a usage check to document forms, statuses, planning values, sync providers, capture-date name formats, page fields, source formats and sensitivity classes. Each reads a named index or projection, or a count kept at write time; none walks pages. Name a status's replacement by class, and deprecate a used root vault relation with no replacement. Check: a used status reverts to its class's shipped status; a used root relation reverts; an unused page field is removed; a query-count test shows a revert preview runs a constant number of queries.
+- [ ] 4.3 Let a vault relation declare behaviours from the closed set, and make a deprecated vault relation drop the behaviours it declared (pending the owner's decision 2). Check: a vault `fallback` relation needs a reviewed preview; a reverted `replaces` relation stops hiding pages.
 
 ## 5. Teaching and domain registers
 
-- [ ] 5.1 Carry descriptions on bootstrap's list of new keys. Check: a promoted relation shows its description in the next session; the populated-vault bootstrap bounds hold.
-- [ ] 5.2 Add the `vocabulary-topics` registry with inspect, save, history, restore, promotion record and a domain filter; count ties when a domain is removed. Check: inheritance from a parent domain; an unknown topic saves with a finding; a tie leaves every other registry hash unchanged.
+- [ ] 5.1 Carry descriptions on bootstrap's list of new keys. Add new keys with 120-character descriptions in every listed registry to the populated-vault fixture. Check: a promoted relation shows its description in the next session; the vocabulary section stays within its bound on that fixture.
+- [ ] 5.2 Add the `vocabulary-topics` registry with inspect, save, history, restore, promotion record and a domain filter; count ties when a domain is removed; ignore a tie to a missing key with a finding; serve a tie only to a caller who can admit its entry. Check: inheritance from a parent domain; an unknown topic saves with a finding; a tie leaves every other registry hash unchanged; a restricted caller does not see a tie to a private key.
 - [ ] 5.3 Rank tied relations after tier and before usage in the relation menu, from the subject page's own domain fields and their ancestors. Check: the dentistry scenario.
 - [ ] 5.4 Add `domain_registers` to the maps response. Check: a domain with ties and no profile page has a register; a new tie reaches the next response.
 - [ ] 5.5 Teach agents in the skill scaffold to tie a promoted entry to its domain when the evidence comes from one domain. Regenerate every generated copy. Check: the scaffold leak test and generated-copy checks pass.

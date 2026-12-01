@@ -21,3 +21,22 @@ A promoted type that declares no typed fields of its own SHALL need no new tool 
 #### Scenario: A new compiled folder enters the notes index
 - **WHEN** typed creation writes the first page of a vault-defined compiled type
 - **THEN** the notes index gains an entry and a count for its folder
+
+### Requirement: Every site normalises a note-type value the same way
+
+Every site that reads a page's note type SHALL case-fold it and strip surrounding whitespace before the registry lookup.
+
+#### Scenario: A mixed-case type resolves alike everywhere
+
+- **WHEN** a page carries `type: Insight `
+- **THEN** activation, ranking, bridges, curation, source closure and stable identity all treat it as `insight`
+
+### Requirement: The claim store follows the registry digest
+
+The claim store SHALL bind to the note-type registry's effective digest.
+A committed note-type save or restore SHALL change claim scope at the next claim read, without a page write or a rebuild.
+
+#### Scenario: A restore changes claim scope at once
+
+- **WHEN** the owner restores a promoted compiled type away
+- **THEN** the next claim read no longer scopes that type's pages as compiled, and no page was written
