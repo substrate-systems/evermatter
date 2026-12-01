@@ -606,7 +606,8 @@ def test_a_request_that_outlasts_one_drain_is_waited_out_with_the_same_standby(t
     """A held drain resumes the serving worker and retries with the warm standby (D9)."""
     from fastmcp import Client
 
-    drain_env = {"EXOMEM_FIXTURE_DRAIN_SECONDS": "2", "EXOMEM_FIXTURE_DRAIN_START_AGE": "1.5"}
+    # The start age leaves the standby 3.5 s to report readiness on a loaded machine.
+    drain_env = {"EXOMEM_FIXTURE_DRAIN_SECONDS": "2", "EXOMEM_FIXTURE_DRAIN_START_AGE": "3.5"}
 
     def started(kind, marker=None):
         return any(
@@ -623,9 +624,9 @@ def test_a_request_that_outlasts_one_drain_is_waited_out_with_the_same_standby(t
                 accepted = await control(tmp_path, "upgrade")
                 assert accepted["accepted"] is True, accepted
                 await eventually(lambda: started("standby-start"))
-                # Outlasts the first 2 s drain, which starts while it is younger than 1.5 s.
+                # Outlasts the first 2 s drain, which starts while it is younger than 3.5 s.
                 held = asyncio.create_task(
-                    client.call_tool("counted", {"marker": "private-marker", "delay": 4})
+                    client.call_tool("counted", {"marker": "private-marker", "delay": 6})
                 )
                 await eventually(lambda: started("start", "private-marker"))
                 (tmp_path / "hold-ready").unlink()
