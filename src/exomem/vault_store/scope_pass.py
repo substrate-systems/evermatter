@@ -37,7 +37,8 @@ DONE = "done"
 class Retry:
     """When the rows that stayed unresolved are next tried, kept in memory.
 
-    A restart tries them at once and starts the delay over, which costs one sweep and never a wrong answer.
+    One delay serves the whole vault (D2): the pass keeps no state for each page, and a sweep writes nothing
+    for a row that it leaves unresolved. A restart tries them at once and starts the delay over, which costs one sweep and never a wrong answer.
     """
 
     delay: float = RETRY_FIRST_SECONDS

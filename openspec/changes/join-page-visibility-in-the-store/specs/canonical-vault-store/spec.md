@@ -106,7 +106,7 @@ The stale route SHALL apply only to a simple page, one whose admission fact `sim
 #### Scenario: A blocked or unresolved row is retried
 
 - **WHEN** a page was derived under a blocked policy, or holds an unresolved row, or was derived before its parent
-- **THEN** the scope-set pass derives it again, an unresolved row on a doubling delay that stops at ten minutes and resets on a queue entry or an epoch move
+- **THEN** the scope-set pass derives it again, an unresolved row on one doubling delay for the vault that stops at ten minutes and resets on a queue entry for any page or an epoch move
 - **AND** the page stays absent until a row resolves, and does not wait for an edit
 
 #### Scenario: A page with no row by design is visited once for each epoch
