@@ -821,3 +821,26 @@ def test_a_committed_write_wakes_the_idle_drain_instead_of_waiting_for_its_poll(
         )
     finally:
         drain.stop()
+
+
+def test_a_workstation_service_keeps_a_store_mode_vaults_vectors_level_with_the_store(served, encoder, monkeypatch):
+    """A workstation service that starts no vector catch-up for a store-mode vault: no page is ever
+    stamped, so the vector lane withholds every store page and each read compares them all again."""
+    assert not semantic_drain.mode.service_profile_enabled()
+    monkeypatch.setattr(semantic_drain, "IDLE_POLL_SECONDS", 600.0)
+    drain = semantic_drain.start(served)
+    assert drain is not None
+    try:
+        wait_until(lambda: index_of(served).store_cursor() is not None)
+        assert not vectors.withheld(served, index_of(served)).paths
+        vault_module.batch_atomic_write(
+            [write_path.planned(served, ALPHA, HARBOUR.decode())],
+            vault_root=served,
+            post_commit_fanout=False,
+        )
+        wait_until(
+            lambda: (stamp := index_of(served).store_stamps([ALPHA]).get(ALPHA)) is not None
+            and stamp.sha256 == hashlib.sha256(HARBOUR).hexdigest()
+        )
+    finally:
+        drain.stop()
