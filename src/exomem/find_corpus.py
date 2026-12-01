@@ -1061,9 +1061,11 @@ def _parse_page_after_checkpoint(
     else:
         frontmatter = {}
         body = text
-        if text.removeprefix("\ufeff").startswith("---\n"):
+        if text.lstrip("\ufeff").startswith("---\n"):
             # An opening fence without the complete frontmatter grammar is
-            # ambiguous metadata, not proof that the page has no metadata.
+            # ambiguous metadata, not proof that the page has no metadata. The
+            # grammar allows one byte-order mark, so a fence behind several is
+            # ambiguous too.
             frontmatter_valid = False
 
     if resolved_relative is not None:

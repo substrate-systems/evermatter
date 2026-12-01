@@ -8719,7 +8719,7 @@ def parse_frontmatter(
     m = _FM_PATTERN.match(text)
     if not m:
         # These delimiters are the fixed frontmatter format, not a rule about prose meaning.
-        if custody and text.removeprefix("\ufeff").startswith(("---\n", "---\r\n")):
+        if custody and text.lstrip("\ufeff").startswith(("---\n", "---\r\n")):
             raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter block is not terminated")
         return {}, text, None
     fm_text = m.group(1)
