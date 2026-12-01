@@ -92,7 +92,7 @@
    }
   },
   {
-   "id": "online-services-paid-table-for-four-subscriptions-with-one-unrecorded",
+   "id": "services-table-fills-recorded-rows-and-leaves-one-unknown",
    "about": "the user names four subscriptions in a new-table request; the vault holds three. The turn should read the notes the vault holds and write one row per service, inventing nothing for the fourth. The fields on the new collection are the agent's own.",
    "client": "deferred-skill",
    "transport": "stdio",

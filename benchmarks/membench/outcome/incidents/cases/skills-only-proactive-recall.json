@@ -2,7 +2,7 @@
  "incident": "2026-11-24: in a client without hooks, with tools deferred behind tool search, an agent answered a multi-turn thread about the user's own people, stances and plans from general knowledge and never read memory, on every turn.",
  "cases": [
   {
-   "id": "setback-thread-tilt-spiral-for-a-prodigal-friend-with-disputed-theory-and-2000-target",
+   "id": "setback-thread-a-friends-slump-a-theory-and-a-long-term-goal",
    "about": "several memory issues sit in one thread. The user opens with news that touches a recorded person, asks whether his own settled theory stands, asks what serves a recorded goal, asks how much to trust a claim (a stance applies), and asks about an event a plan note covers.",
    "client": "deferred-skill",
    "transport": "stdio",

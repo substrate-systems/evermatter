@@ -817,3 +817,40 @@ def test_the_openai_actor_attributes_each_call_to_its_user_turn() -> None:
     assert [number for number, _ in trace["turn_items"]] == [1, 2]
     calls = openai_actor.tool_calls(trace["turn_items"][0][1], turn=trace["turn_items"][0][0])
     assert calls[0]["name"] == "read_page" and calls[0]["turn"] == 1
+
+
+@pytest.mark.parametrize(
+    ("actor", "surface", "written"),
+    [
+        ("claude", "full", True),
+        ("claude", "mcp", False),
+        *((mode, None, False) for mode in skills_client.SKILL_CLIENT_MODES),
+    ],
+)
+def test_only_a_coding_client_session_is_seeded_with_the_learning_instruction(
+    monkeypatch, tmp_path, actor, surface, written
+):
+    # A skills-only class stands in for a chat app, which has no project CLAUDE.md; a seeded
+    # instruction to recall before every task would make its admission measure another client.
+    seeded = {}
+
+    def seed_unit(*args, instruction=True, **kwargs):
+        seeded["instruction"] = instruction
+        return None, {"fixtures": {}, "transport": "stdio"}, tmp_path
+
+    monkeypatch.setattr(incidents, "seed_unit", seed_unit)
+    played = {"fault": None, "tools": [], "calls": [], "extra": {}}
+    monkeypatch.setitem(incidents.PLAYERS, actor, lambda *args, **kwargs: played)
+    session = {"surface": surface} if surface else {}
+    incidents.run_unit(
+        {"id": "seeding", "prompt": "turn", "pass": {}},
+        tmp_path,
+        tmp_path / "unit",
+        judge=None,
+        model="m",
+        executable="e",
+        max_turns=1,
+        actor=actor,
+        **session,
+    )
+    assert seeded["instruction"] is written

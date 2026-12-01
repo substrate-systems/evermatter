@@ -2176,8 +2176,10 @@ def play_unit(
     **session,
 ) -> dict:
     """Seed the unit's vault, play its session and score it (``run_unit``, once its coordinator runs)."""
-    # The bare `mcp` surface measures the server's own instructions, so the session gets no CLAUDE.md either.
-    seeded, record, work = seed_unit(case, arm, root, arm_env, store, instruction=session.get("surface") != "mcp")
+    # The bare `mcp` surface measures the server's own instructions, and the skills-only classes stand in for a
+    # chat app, which has no project CLAUDE.md: neither session gets the learning instruction.
+    instruction = session.get("surface") != "mcp" and actor not in skills_client.SKILL_CLIENT_MODES
+    seeded, record, work = seed_unit(case, arm, root, arm_env, store, instruction=instruction)
     if store:
         # Every process of the unit from here serves or reads the store, so each carries the lease settings.
         arm_env = store.environment(arm_env)
