@@ -97,24 +97,33 @@ Unavailable usage SHALL refuse removal.
 
 In a registry with no usage check, a revert SHALL deprecate the key, always, without counting usage, and SHALL list no dependants.
 Semantic kinds and the label registries (verdicts, belief levels, modalities, inference modes and dimensions) SHALL follow this rule.
-A deprecated sensitivity class SHALL keep applying to every page that carries it, a replacement of that page included, so a revert never strips a label.
 
 #### Scenario: A document form reverts without a count
 
 - **WHEN** the user asks to undo the promoted document form `field-log`
 - **THEN** the one save deprecates `field-log`, reads no usage, lists no dependants, and the registry history records the revert
 
+### Requirement: A deprecated sensitivity class stays where it is carried
+
+A deprecated sensitivity class SHALL keep applying to every page and Records row that carries it, a replacement of that page included, so a revert never strips a label.
+A write MAY keep a deprecated class that its page or row already carries, and SHALL refuse to add one.
+
 #### Scenario: A reverted sensitivity class keeps its label on a replacement
 
 - **WHEN** the user reverts the promoted sensitivity class `legal-hold`, and a page that carries it is then replaced
 - **THEN** the class is deprecated, and both the old page and its replacement still carry `legal-hold`
 
+#### Scenario: A Records row keeps a reverted class through its next write
+
+- **WHEN** the user reverts the promoted sensitivity class `legal-hold`, and the next write to a Records row that carries it changes another field
+- **THEN** the write commits and the row still carries `legal-hold`
+- **AND** a write that adds `legal-hold` to a row without it is refused
+
 ### Requirement: A deprecation names the replacement its registry needs
 
-A deprecated entry with a parent SHALL name its parent as replacement.
-A deprecated status SHALL name the first shipped status of the same `class`.
+A deprecation that a revert produces SHALL name the parent as replacement for an entry with a parent, and the first shipped status of the same `class` for a status.
 A deprecation that a revert produces for a vault relation, kind or category with no parent SHALL carry no replacement, and pages and edges that use the entry SHALL stay readable.
-Every other deprecation of a relation, kind or category SHALL keep the canonical rule: an active replacement, with rename chains allowed.
+Every other deprecation SHALL keep its registry's rule; for a relation, kind or category that is an active replacement, with rename chains allowed.
 
 #### Scenario: A used status reverts to its class's shipped status
 

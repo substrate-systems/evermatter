@@ -22,7 +22,7 @@ Five gaps stand in the way.
 
 - **Promoted note types work in the typed writer.** A promoted type inherits its parent's attributes except its folder, index row and profile flag, as one `note-type-registry` requirement states. It lands in its own folder with its parent's compiled behaviour. This takes over the write-side work of `add-note-type-registry` (S4b).
 - **Entity-type behaviour becomes registry data.** Claim sections, the allowed values of optional frontmatter fields (a new `frontmatter_values` attribute) and a closed `person` trait move into the entity-type pack, so a promoted child inherits them.
-- **Kinds and labels are promoted like other entries.** They join the shared registry contract. A kind cannot take a reserved heading. A save that adds a kind or an alias first previews how many pages' headings it would take over, and commits only from that preview.
+- **Kinds and labels are promoted like other entries.** They join the shared registry contract. A kind cannot take a reserved heading. A save that adds a heading spelling (a kind, an alias or a language label) first previews how many pages' headings it would take over, and commits only from that preview.
 - **Every promotion is recorded and reverts in one call.** Self-registered keys write promotion records. A registry without a usage check reverts by deprecation, always, without counting. A deprecated sensitivity class keeps its pages labelled.
 - **New vault entries are taught.** Bootstrap's list of recently added keys carries each key's description, within the section's existing bound.
 - **Domain registers.** One tie table, `_Schema/vocabulary-topics.yaml`, ties registry entries to domains. An untied entry is global. A domain inherits its ancestors' ties. A tie never makes an entry invalid elsewhere.
@@ -68,7 +68,7 @@ Dependency: this change builds on `name-every-relation` (open PR #3507), which a
 
 Related active changes:
 
-- `add-note-type-registry`: this change takes over its tasks 2.2 to 2.17 (the write side, S4b), and those tasks name this change as their owner. That change's owner archives it first. Its archive leaves out its two S4b requirements and its claim-store exception sentence, which this change adds. This change archives after it.
+- `add-note-type-registry`: this change takes over its tasks 2.2 to 2.17 (the write side, S4b), and those tasks name this change as their owner. This change removed that change's two S4b requirements and its claim-store exception sentence, and adds their replacements. The two changes archive in either order.
 - `add-vocabulary-registries`: this change delivers the work of its tasks 4.2, 4.3 and 5.1 and does not edit that change.
 - `activate-agent-led-vocabulary-evolution`: its line that forbids an agent to introduce semantic kinds does not carry into the canonical specs. This change does not edit that change.
 

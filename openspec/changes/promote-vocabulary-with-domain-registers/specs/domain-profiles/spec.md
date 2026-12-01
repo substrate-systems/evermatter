@@ -14,7 +14,7 @@ The block SHALL read registry data only, and a change to `vocabulary-topics` SHA
 ### Requirement: The register block fits within its own budget
 
 All registers together SHALL fit whole keys within the vault's `budgets.domain_registers_max_chars`.
-That budget SHALL be a vault-owned activation convention, as the profile budgets are, and SHALL accept a whole number in 0..8000.
+That budget SHALL be a vault-owned activation convention, as the profile budgets are. Its shipped default SHALL be 1200, the default of `budgets.domain_profile_max_chars`, and it SHALL accept a whole number in 0..8000.
 The block SHALL have its own bound. It SHALL neither reduce the request's `max_chars` nor count in `budget.used_chars`.
 
 #### Scenario: Registers leave the turn's allowance whole
@@ -26,7 +26,7 @@ The block SHALL have its own bound. It SHALL neither reduce the request's `max_c
 
 A response SHALL send a register's keys only when the caller's continuity token does not record that register's current generation.
 Otherwise the register entry SHALL be `unchanged`, with its generation and no keys, and it SHALL spend no register budget.
-The continuity token SHALL hold register generations under the same bound and decoding rules as profile generations.
+The continuity token SHALL carry the generations of at most sixteen most recently served registers, a bound of their own, separate from the sixteen profile slots. It SHALL decode register entries by the same rules as profile entries.
 
 #### Scenario: A later turn in the same domain repeats no register
 

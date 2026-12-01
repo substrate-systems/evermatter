@@ -10,7 +10,7 @@ An owner's save takes effect at once.
 The canonical `referent-promotion` spec reverts a registry addition by a `remove` save: the key is removed when nothing uses it, and deprecated otherwise.
 `remove` is allowed only where the registry declares a usage check.
 Document forms, statuses, planning values, sync providers, capture-date name formats, page fields, source formats and sensitivity classes declare none.
-A replacement of a page keeps only the sensitivity classes that are still active (`replace.py:644-649`).
+A replacement of a page keeps only the sensitivity classes that are still active (`replace.py:644-649`), and `sensitivity_classes.validated` (`sensitivity_classes.py:71-91`, used at `records.py:281`) refuses a class that is not active.
 
 The canonical `semantic-unit-language` spec lets a reviewed registry extension add a rich kind.
 The code refuses an added kind once the registry file exists (`commands.py:14293-14306`) and marks that refusal as debt.
@@ -49,7 +49,7 @@ That task's line "key relation behaviour on family" is dropped: the repository r
 Semantic kinds and the label registries (verdicts, belief levels, modalities, inference modes, dimensions) move onto the shared registry contract, beside categories.
 They save as deltas, keep history, write promotion records and revert in one call. The leg that refuses an added kind is removed.
 
-- **Takeover preview.** A save that adds a kind or an alias can turn existing headings into units, and a kind with a claim trait turns them into claims. So the save first returns a preview: how many pages have a heading that the kind or alias would take over, and up to five example paths. The save commits only when `review` holds the preview's `review_token`, the reviewed-preview pattern of a weak relation (`name-every-relation`) and of a profile page (`semantic_writes.require_profile_preview`). The count reuses the lexical store's stored-heading count (`lexstore.heading_unit_counts`), which the label-change sentence already reads (`memory_schema._stored_heading_counts`). An unknown count is reported as unknown, never as zero. Owner decision 3 asks whether a promoted kind may declare claim traits at all.
+- **Takeover preview.** A save that adds a heading spelling can turn existing headings into units, and a kind with a claim trait turns them into claims. A spelling is a kind's key, an alias or a language label (`kinds.yaml:3-6`). So every such save first returns a preview: how many pages have a heading that the spelling would take over, and up to five example paths. The save commits only when `review` holds the preview's `review_token`, the reviewed-preview pattern of a weak relation (`name-every-relation`) and of a profile page (`semantic_writes.require_profile_preview`). The count reuses the lexical store's stored-heading count (`lexstore.heading_unit_counts`), which the label-change sentence already reads (`memory_schema._stored_heading_counts`). An unknown count is reported as unknown, never as zero. Owner decision 3 asks whether a promoted kind may declare claim traits at all.
 - **Reserved heading.** A kind or alias may not match the relation-section heading that the markdown-relations grammar declares, because the relation parser consumes that section. Note-type sections and claim sections are not reserved: shipped kinds such as `claim` and `decision` already share their names by design.
 - **A reverted kind captures no heading.** A reverted kind that pages use is deprecated with no replacement, and its headings become plain Markdown again. Page bytes do not change. A kind deprecated with a replacement keeps parsing as today.
 - **Order of release.** The reader of saved kind and label sections ships one release before any writer, because older code reads those sections as errors.
@@ -66,8 +66,8 @@ A writer that meets a deprecated key with no replacement writes the value as unr
 
 A registry with a usage check keeps today's rule: remove an unused vault key, otherwise deprecate it and list the dependants.
 A registry without a usage check reverts by deprecation, always, without counting. This adds no counter and no page walk, and the revert preview (`promotion_revert.py:441`) reads no usage for it. The eight registries above, semantic kinds and the label registries follow this rule.
-A deprecated sensitivity class keeps applying to every page that carries it, so a revert never strips a label. Task 4.4 makes a replacement keep a deprecated class.
-A deprecation names a replacement where its registry needs one: the parent for an entry with a parent, and for a status the first shipped status of the same `class` (`lifecycle_statuses.pack_status_for_class`).
+A deprecated sensitivity class keeps applying to every page and Records row that carries it, so a revert never strips a label. A write may keep a deprecated class that it already carries but may not add one. Task 4.4 changes the replacement and the validator.
+A deprecation that a revert produces names a replacement where its registry needs one: the parent for an entry with a parent, and for a status the first shipped status of the same `class` (`lifecycle_statuses.pack_status_for_class`).
 A deprecation that a revert produces for a vault relation, kind or category with no parent carries no replacement; pages and edges that use it stay readable. Naming the generic relation instead would turn typed edges into plain links. Every other deprecation keeps the canonical rule: an active replacement, with rename chains allowed. The `deprecate` verb enforces that rule. The stored-registry validators (`semantic_language_registry.py:1698-1704`, `registry.validate_replacements`) accept a no-replacement deprecation of a parentless vault relation, kind or category, because the overlay does not record which verb produced it. `relation-vocabulary-evolution` gains a requirement for the relation case.
 The canonical requirement "Each promotion reverts in one call" is replaced by one requirement per behaviour, because its refusal of `remove` in a registry without a usage check no longer applies.
 
@@ -131,8 +131,8 @@ The weak-relation preview gate (`FALLBACK_RELATION_NEEDS_REVIEW`) comes from `na
 The requirement that a promoted relation may declare behaviours follows the recommendation in owner decision 2 and is withdrawn if the owner declines.
 
 This change takes over `add-note-type-registry` tasks 2.2 to 2.17 (S4b), and those tasks name this change as their owner.
-That change's delta holds the two S4b note-type requirements this change adds, and a claim-store exception sentence that task 1.8 removes.
-That change's owner archives it first, leaving out those three pieces. This change archives after it and adds them.
+This change owns the S4b write side, so it removed the two S4b note-type requirements and the claim-store exception sentence from that change's delta, and adds their replacements in its own.
+The two changes touch no common requirement, so they archive in either order.
 
 ## Out of scope
 

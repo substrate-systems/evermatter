@@ -35,16 +35,21 @@ A release SHALL read saved kind and label sections before any release writes the
 
 ### Requirement: A kind save previews the headings it takes over
 
-A save that adds a kind or an alias SHALL first return a preview.
-The preview SHALL name how many existing pages have a heading that the kind or alias would take over, with up to five example paths.
+A save that adds a heading spelling (a kind's key, an alias or a language label) SHALL first return a preview.
+The preview SHALL name how many existing pages have a heading that the spelling would take over, with up to five example paths.
 When that count cannot be read, the preview SHALL say that it is unknown and SHALL NOT report zero.
-The save SHALL commit only when `review` holds that preview's `review_token`, the reviewed-preview pattern that a weak relation uses (`name-every-relation`).
+The save SHALL commit only when `review` holds that preview's `review_token`, as a weak relation does (`name-every-relation`).
 
 #### Scenario: A kind with a claim trait commits only after its preview
 
 - **WHEN** an agent saves the kind `background` with the trait `assertion` without `review`
 - **THEN** the save changes nothing and returns a preview that names how many pages have a `## Background` heading, up to five of their paths and a `review_token`
 - **AND** the same save with the preview's `review_token` commits
+
+#### Scenario: A language label takes the same preview
+
+- **WHEN** an agent saves the German label `Hintergrund` for an existing kind without `review`
+- **THEN** the save changes nothing and returns a preview for the `## Hintergrund` headings
 
 ### Requirement: A kind cannot take a reserved heading
 
