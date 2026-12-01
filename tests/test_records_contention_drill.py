@@ -18,6 +18,7 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from test_collection_store_importer import ndjson, write_source
@@ -97,6 +98,8 @@ class Cell:
         self.lock = threading.Lock()
         self.reads, self.saves, self.units = [], [], []
         self.policy_changed_at = None
+        self.wal_frames_held = 0  # the most frames that a snapshot kept the store thread from copying
+        self.coordinator_gets = []  # seconds each passive coordinator read held the one slot that they share
         self.refusal_examples = {}  # the first message of each refusal code, so a count can be read as a cause
 
     def query(self, principal):
@@ -111,11 +114,13 @@ class Cell:
         reply, error, spans = traced(lambda: call_as(self.root, principal, self.query(principal)))
         code, returned = ("ok", len(reply.get("rows", ()))) if error is None else (outcome(error), 0)
         names = [span["name"].split("@", 1)[0] for span in spans]
+        gate_wait = next((span["ms"] for span in spans if span["name"] == "store.reader_wait"), 0.0)
         beside = next((span for span in spans if span["name"].split("@", 1)[0] == "store.read_beside"), None)
         with self.lock:
             self.reads.append({
                 "client": "restricted" if principal is RESTRICTED else "owner",
                 "ms": (time.monotonic() - started) * 1000, "outcome": code, "rows": returned,
+                "gate_wait_ms": gate_wait,
                 "route": "snapshot" if beside is not None and beside["fields"].get("served") else "queue",
                 "exits": sorted(name.removeprefix("store.read_exit.") for name in names
                                 if name.startswith("store.read_exit.")),
@@ -141,6 +146,7 @@ class Cell:
                 code = outcome(error)
             with self.lock:
                 self.saves.append({"ms": (time.monotonic() - started) * 1000, "outcome": code})
+                self.wal_frames_held = max(self.wal_frames_held, self.server._wal_pending)
             next_at += interval
             self.stop.wait(max(0.0, next_at - time.monotonic()))
 
@@ -160,7 +166,29 @@ class Cell:
             with self.lock:
                 self.units.append({"seconds": length})
 
+    def timed_coordinator_reads(self):
+        """Time each passive GET to the coordinator: it holds the sole slot that every read's samples share."""
+        from exomem import writer_lease
+
+        read_json = writer_lease.LeaseCoordinatorClient._read_json
+        cell = self
+
+        def timed(client, request):
+            started = time.monotonic()
+            try:
+                return read_json(client, request)
+            finally:
+                if request.get_method() == "GET":
+                    with cell.lock:
+                        cell.coordinator_gets.append(time.monotonic() - started)
+
+        return mock.patch.object(writer_lease.LeaseCoordinatorClient, "_read_json", timed)
+
     def run(self):
+        with self.timed_coordinator_reads():
+            self._run()
+
+    def _run(self):
         # One of the clients is restricted; the others read as the owner.
         principals = [OWNER] * (self.clients - 1) + [RESTRICTED] if self.readers else []
         threads = [threading.Thread(target=self.client, args=(principal,)) for principal in principals]
@@ -204,9 +232,15 @@ class Cell:
             "save_ms": {"p50": percentile([s["ms"] for s in self.saves], 0.5),
                         "p95": percentile([s["ms"] for s in self.saves], 0.95)},
             "units": len(self.units), "units_refused": sum("refused" in unit for unit in self.units),
-            # These need the reader gate and the WAL bound that sections 3 of the change builds.
-            "reader_gate_wait_ms_p95": {**NOT_MEASURED, "reason": "the reader gate lands with section 3"},
-            "wal_frames_held_by_snapshots": {**NOT_MEASURED, "reason": "the WAL bound lands with section 3"},
+            "reader_gate_wait_ms_p95": percentile([read["gate_wait_ms"] for read in self.reads], 0.95),
+            "wal_frames_held_by_snapshots": self.wal_frames_held,
+            # The sole slot that passive coordinator reads share caps the reads per second that any number of
+            # clients can complete: one second over (reads' GETs per read x seconds per GET). Counts come from
+            # the same instrument as the cell's reads; a transport that serialises requests adds its own wait.
+            "coordinator_gets": len(self.coordinator_gets),
+            "coordinator_get_ms_mean": (statistics.fmean(self.coordinator_gets) * 1000
+                                        if self.coordinator_gets else None),
+            "coordinator_gets_per_read": len(self.coordinator_gets) / len(self.reads) if self.reads else None,
             "sourced_append_refusals": {**NOT_MEASURED, "reason": "the cell saves no sourced append"},
         }
 
