@@ -7554,9 +7554,11 @@ def op_activate_context(
                             # A request that carries a deadline gives the activation the nearer one its operator set.
                             activation_scope.enter_context(request_budget_module.capped(activation_seconds))
                         # Owed before the body runs, so its characters come out of the map's budget
-                        # and a full map cannot starve it.
+                        # and a full map cannot starve it. Each reserve sizes itself from the room the
+                        # reserves before it leave.
+                        later_turns = read_next_action.later_turns_reserve(continuity, requested_chars)
                         capture_policy = capture_carrier_module.current(
-                            continuity, room=requested_chars - read_next_action.MAX_CHARS
+                            continuity, room=requested_chars - read_next_action.MAX_CHARS - later_turns
                         )
                         # A ledger the turn touches holds back its own room the same way, so the packet's other
                         # lanes cannot leave a named person's sums no room. Decided under the declared purpose,
@@ -7565,7 +7567,7 @@ def op_activate_context(
 
                         with principal_module.declared_purpose_scope(purpose):
                             ledger_reserve = subject_records.reserve(
-                                vault_root, turn, requested_chars - read_next_action.MAX_CHARS
+                                vault_root, turn, requested_chars - read_next_action.MAX_CHARS - later_turns
                                 - (capture_policy.reserve if capture_policy else 0),
                             )
                         packet = _op_activate_context_body(
@@ -7584,7 +7586,7 @@ def op_activate_context(
                             trigger=trigger,
                             intent_resolution=intent_resolution,
                             reserved_chars=(capture_policy.reserve if capture_policy else 0) + ledger_reserve
-                            + read_next_action.later_turns_reserve(continuity, requested_chars),
+                            + later_turns,
                             native_skills=vault_skills_module.bounded_native_names(native_skills),
                         )
                         # Spend the reserved move before optional carriers share the public ceiling.

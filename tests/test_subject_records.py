@@ -363,6 +363,30 @@ def test_a_turn_that_touches_no_ledger_holds_back_no_room(world):
     assert subject_records.reserve(world.root, TURN, 2000) == subject_records.RESERVE_FLOOR
 
 
+def test_a_turn_that_touches_no_ledgers_claims_admits_no_collection(world, monkeypatch):
+    """Every turn asks for a reserve, so a turn no ledger claims must not pay for a ledger's admission."""
+    statements = []
+    opened = runtime.read_session
+
+    @contextlib.contextmanager
+    def traced(*args, **kwargs):
+        with opened(*args, **kwargs) as session:
+            session.connection.set_trace_callback(statements.append)
+            yield session
+
+    monkeypatch.setattr(runtime, "read_session", traced)
+
+    def statements_per_call():
+        statements.clear()
+        assert subject_records.reserve(world.root, "what is Mara reading", 5700) == 0
+        return [sql for sql in statements if not sql.startswith("PRAGMA")]  # the session's own bookkeeping
+
+    # The second call is the steady cost: the first may read a manifest it has not seen. What is left is the
+    # catalogue: the link fields and the manifests that declare `subject`, with no collection admitted.
+    statements_per_call()
+    assert len(statements_per_call()) == 2
+
+
 def test_the_sums_read_the_store_twice_however_many_rows_cite_the_person(world, monkeypatch):
     statements = []
     opened = runtime.read_session

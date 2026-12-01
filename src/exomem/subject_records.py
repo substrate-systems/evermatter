@@ -80,8 +80,9 @@ _NAMED = "exact_alias"
 #: A field's description is free text with no length bound, and every entry repeats it: a longer one is cut
 #: here, so it can never crowd an entry's sums out of the packet.
 MAX_DESCRIPTION_CHARS = 200
-#: The share of a packet's room that `reserve` holds back for the block when a ledger's claim is in the turn; room
-#: the block leaves unused, as on a turn that names nobody, is room the packet does not send.
+#: The share of a packet's room that `reserve` holds back for the block when a ledger's claim is in the turn. The
+#: composed lanes give it up; room the block leaves unused, as on a turn that names nobody, stays open to the
+#: carriers charged after it.
 RESERVE_SHARE = 0.25
 #: The least `reserve` holds back: one entry's sums form with a description at `MAX_DESCRIPTION_CHARS` and the
 #: block's frame, for a ledger with two states and short titles.
@@ -114,9 +115,9 @@ class Block(NamedTuple):
 
 _UNREADABLE_BLOCK = Block({"reason": _BLOCK_UNREADABLE, "state": "unavailable"}, [], [])
 
-# Whether a manifest declares `subject`, by collection and manifest hash, so a request parses only a changed one.
-# The least recently used answer leaves first.
-_declares: OrderedDict[tuple[str, str], bool] = OrderedDict()
+# A manifest's declared claim terms when it declares `subject`, else None, by collection and manifest hash, so a
+# request parses only a changed one. The least recently used answer leaves first.
+_declares: OrderedDict[tuple[str, str], frozenset[str] | None] = OrderedDict()
 _DECLARES = 256
 _declares_lock = threading.Lock()
 
@@ -300,10 +301,11 @@ class _Reader:
         return Block({"reason": _BLOCK_WARMING, "state": "warming"} if building else {}, entries, cites)
 
     def _declaring(self) -> list[str]:
-        """The collections with a link field whose current manifest declares `subject`, in id order.
+        """The collections with a link field whose current manifest declares `subject` and a claim of the turn, in id order.
 
-        Only these are admitted, so a vault with no ledger pays one statement here and admits nothing; a manifest
-        is read and parsed once per hash.
+        Only these are admitted, so a vault with no ledger, or a turn that touches no ledger's claims, pays one
+        statement here and admits nothing; a manifest is read and parsed once per hash. The claims are tested again
+        on the admitted manifest (`_candidate`): this test only spares the admission.
         """
         connection_ = self.session.connection
         found = []
@@ -314,10 +316,11 @@ class _Reader:
                 (json.dumps(sorted(self.declared)),)).fetchall():
             key = (collection_id, digest)
             with _declares_lock:
-                declares = _declares.get(key)
-                if declares is not None:
+                known = key in _declares
+                if known:
+                    claims = _declares[key]
                     _declares.move_to_end(key)
-            if declares is None:
+            if not known:
                 from . import vault
 
                 (text,) = connection_.execute(
@@ -325,14 +328,16 @@ class _Reader:
                     key).fetchone()
                 try:
                     frontmatter = vault.parse_frontmatter(text, strict=True)[0]
-                    declares = frontmatter.get(structured_collections.SUBJECT_KEY) is not None
+                    claims = (record_governance.declared_claims(structured_collections._parse_claims(  # noqa: SLF001 - the manifest parser's own reading of `claims`
+                        frontmatter.get("claims"))) if frontmatter.get(structured_collections.SUBJECT_KEY) is not None
+                        else None)
                 except ValueError:
-                    declares = False  # a manifest that no longer parses is admitted by nothing (`ReadSession._manifest`)
+                    claims = None  # a manifest that no longer parses is admitted by nothing (`ReadSession._manifest`)
                 with _declares_lock:
                     if len(_declares) >= _DECLARES:
                         _declares.popitem(last=False)
-                    _declares[key] = declares
-            if declares:
+                    _declares[key] = claims
+            if claims and collection_claims.matched_claims(self.terms, claims):
                 found.append(collection_id)
         return found
 
