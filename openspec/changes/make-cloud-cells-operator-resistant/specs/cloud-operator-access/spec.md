@@ -88,7 +88,7 @@ The provider account owner can still regain control of a server through the prov
 
 The break-glass credential SHALL be issued on demand, through an audited certificate request, only inside a presence-checked node session. It SHALL expire within about one hour, and SHALL NOT be the default in any operator procedure.
 
-Break-glass SHALL reach one cell per opening: that cell's namespace and its scratch namespaces. No standing binding SHALL grant the break-glass group any role. Each opening SHALL bind only its own certificate user, which names the cell, to a role that grants exec on pods, reads of pods, volume claims and Jobs, and Secret reads there. That role SHALL grant no write, attach, port-forward, ephemeral container, RBAC, admission, certificate, impersonation or namespace right. Within one hour of an opening, the cluster SHALL delete its bindings and, once no opening remains in a namespace, restart the pods that ran there, so that no session or process of the opening survives. Admission SHALL refuse a binding of that role outside the namespaces of the cell its user names, to a group or to more than one subject, or with a lifetime over 55 minutes. Admission SHALL also refuse any binding whose subjects name the break-glass group. The CSR API SHALL sign no client certificate for longer than one hour.
+Break-glass SHALL reach one cell per opening: only the namespaces the opening names, each that cell's namespace or one of its scratch namespaces. No standing binding SHALL grant the break-glass group any role. Each opening SHALL bind only its own certificate user, which names the cell, to a role that grants exec on pods, reads of pods, volume claims and Jobs, and Secret reads there. That role SHALL grant no write, attach, port-forward, ephemeral container, RBAC, admission, certificate, impersonation or namespace right. Within one hour of a namespace's last opening, the cluster SHALL delete its bindings and restart the pods that ran there, so that no session or process of an opening survives. No identity other than the reaper SHALL delete a break-glass binding. Admission SHALL refuse a binding of that role outside the namespaces of the cell its user names, to a group or to more than one subject, or with a lifetime over 55 minutes. Admission SHALL also refuse any binding whose subjects name the break-glass group. The CSR API SHALL sign no client certificate for longer than one hour.
 
 The issuing request, the approval, every API request made with the credential, and every node session SHALL be submitted to the access record. Each entry carries user or key identity, verb or command class, resource, namespace and time. No entry SHALL record Secret values or vault content. Request URIs SHALL lose their query parameters before they leave the node. Request and response bodies are recorded only for namespaces, PersistentVolumeClaims and StatefulSets, and the shipped fields SHALL be checked to carry no Secret values or content.
 
@@ -101,8 +101,13 @@ Where the cluster can enforce it at admission, exec, attach, port-forward and ep
 
 #### Scenario: Break-glass access ends within the hour
 
-- **WHEN** an hour has passed since a break-glass opening for one cell, and a shell that the opening started is still active
+- **WHEN** an hour has passed since a break-glass opening for one cell, no later opening is live in that namespace, and a shell that the opening started is still active
 - **THEN** the opening's bindings are gone, the cell's pods have restarted, the shell has ended, and the credential can open no new session, whatever its certificate's expiry
+
+#### Scenario: A binding deleted by hand
+
+- **WHEN** anyone other than the reaper tries to delete a live break-glass binding
+- **THEN** admission denies it, and the restart still follows the opening
 
 #### Scenario: A credential from an earlier opening
 

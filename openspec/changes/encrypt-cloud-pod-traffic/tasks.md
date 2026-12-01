@@ -11,4 +11,5 @@
 
 ## 3. Claims
 
-- [ ] 3.1 After 2.1, update `docs/cloud-security-model.md` to state that pod traffic between servers is encrypted, with the enforcement point and the host-traffic limit. Update the privacy copy (separate repository) to match. Evidence: the copy review against this change.
+- [ ] 3.1 After 2.1, update `docs/cloud-security-model.md` to state that pod traffic between servers is encrypted, with the enforcement point, the host-traffic limit, and the limit that it does not protect against root on another node. Update the privacy copy (separate repository) to match. Evidence: the copy review against this change.
+- [ ] 3.2 Before archiving this change, check that the canonical requirement "An agent node's declared exposure is 443 and restricted SSH" names the flannel backend's port, not VXLAN's. `separate-shared-substrate-control-infrastructure` carries that line. If it has not archived yet, add a MODIFIED block rebased on the canonical text at that time. Evidence: the canonical line after archive.

@@ -42,7 +42,7 @@ The role gains `k3s_flannel_backend`, with `vxlan` as the default and `wireguard
 - `PersistentKeepaliveInterval: 25`;
 - `MTU` from `k3s_flannel_mtu`, the role's one MTU input, which it already bounds by the smallest link in use.
 
-With `wireguard-native`, the role requires `k3s_flannel_mtu` and renders the file on every node, servers and agents. It also sets `flannel-backend: wireguard-native` on servers, so an agent without the file still runs WireGuard and not VXLAN. An assert refuses any backend value other than `vxlan` and `wireguard-native`.
+With `wireguard-native`, the role requires `k3s_flannel_mtu` and renders the file on every node, servers and agents. It also sets `flannel-backend: wireguard-native` on servers, so an agent without the file still runs WireGuard and not VXLAN. An assert refuses any backend value other than `vxlan` and `wireguard-native`. It prevents a typo from leaving a node on K3s's default VXLAN, in plaintext, with no error. It fires wrongly only if K3s adds a backend this change does not use.
 
 One backend applies to the whole cluster, because flannel runs one backend per cluster. Mixed backends are not a supported state and are never planned.
 
@@ -63,10 +63,12 @@ Per-cell TLS would add a certificate authority to run. Its signing key would hav
 
 Revisit D2 if any pod hop starts to leave the cluster's nodes, or if a hop starts to cross a network that WireGuard does not cover.
 
+Per-cell TLS would also protect a cell's traffic from root on another node, which can redirect pod traffic (Risks). VXLAN has the same exposure today, and root on a node is admin-tier under the operator-resistance design. This change records that exposure as a limit; it does not close it.
+
 ### D3. Port and MTU
 
 - **Port.** `k3s_flannel_wireguard_port` defaults to 51830. Flannel's default 51820 is already `k3s_wireguard_port`, the private-link WireGuard on hosts outside the provider's network. 51821 is flannel's IPv6 default. The firewall admits the flannel port from every other cluster node on the private interface. With `wireguard-native`, the role deletes the VXLAN 8472 rule, so a stray VXLAN packet between nodes is dropped.
-- **MTU.** The WireGuard backend's `MTU` is `k3s_smallest_link_mtu`. Flannel subtracts its fixed 80 bytes, so pods run at the smallest link minus 80. On a `wgexomem` host the link is 1420, so pods run at 1340. That already accounts for the outer WireGuard, because the link MTU is the outer interface's MTU. `k3s_flannel_pod_mtu` follows the backend: minus 50 for VXLAN, minus 80 for WireGuard. Today's rule stays in force: a wrong MTU drops large packets silently, so the rehearsal probes it (D5).
+- **MTU.** The WireGuard backend's `MTU` is `k3s_flannel_mtu`, which the role bounds by `k3s_smallest_link_mtu`. Flannel subtracts its fixed 80 bytes, so pods run at that MTU minus 80. For example, over a WireGuard private link at WireGuard's default MTU of 1420, pods run at 1340. That already accounts for the outer WireGuard, because the link MTU is the outer interface's MTU. `k3s_flannel_pod_mtu` follows the backend: minus 50 for VXLAN, minus 80 for WireGuard. Today's rule stays in force: a wrong MTU drops large packets silently, so the rehearsal probes it (D5).
 
 ### D4. Rollout: one reviewed commit, in a window, server first
 
