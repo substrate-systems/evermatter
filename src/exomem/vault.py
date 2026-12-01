@@ -8690,7 +8690,10 @@ def read_frontmatter_header(
     while header and len(header) % 3 == 0 and header == _BYTE_ORDER_MARK * (len(header) // 3):
         if len(header) >= max_bytes:
             raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter exceeds its byte budget")
-        header.extend(read(3))
+        more = read(3)
+        if not more:
+            return b""  # a file of byte-order marks alone is an empty note
+        header.extend(more)
     if not header.endswith(b"---"):
         return b""
     header.extend(read(1))

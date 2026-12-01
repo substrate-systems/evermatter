@@ -104,6 +104,14 @@ def test_header_reader_refuses_a_fence_behind_repeated_byte_order_marks():
     assert vault_module.read_frontmatter_header(io.BytesIO(b"\xef\xbb\xbf\xef\xbb\xbfplain note"), 16384) == b""
 
 
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize("raw", [b"\xef\xbb\xbf", b"\xef\xbb\xbf\xef\xbb\xbf"])
+def test_header_reader_reads_a_note_of_byte_order_marks_alone_as_empty(raw):
+    """Defect: the mark loop kept reading at end of file, so an empty note saved with a byte-order mark hung
+    every census that read it."""
+    assert vault_module.read_frontmatter_header(io.BytesIO(raw), 16384) == b""
+
+
 def test_allowance_counts_large_transcripts_once_with_bounded_body_prefetch(custody, monkeypatch):
     vault, page, header = custody
     header = header.replace(b"binary_size:", b"description: " + b"x" * 9000 + b"\nbinary_size:")
