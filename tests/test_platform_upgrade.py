@@ -127,8 +127,14 @@ class Recorded:
             (self.checkout / "infra/cellctl/src/cellctl/__init__.py").write_text("")
             (self.checkout / "infra/cellctl/src/cellctl/schema_contract.py").write_text(
                 f"EXIT_CODE = {self.schema_exit}\n")
+            # cellctl imports the cell names from the key custodian package; a pod whose image
+            # predates that package has only what the archive carries.
+            (self.checkout / "infra/key-custodian/src/keycustodian").mkdir(parents=True, exist_ok=True)
+            (self.checkout / "infra/key-custodian/src/keycustodian/__init__.py").write_text("")
+            (self.checkout / "infra/key-custodian/src/keycustodian/cells.py").write_text("CELL_ID_RE = None\n")
             (self.checkout / "infra/cellctl/src/cellctl/schema_check.py").write_text(
                 "import json, os, sys\n"
+                "from keycustodian.cells import CELL_ID_RE\n"
                 "from .schema_contract import EXIT_CODE\n"
                 "print(json.dumps({'dsn': os.environ[sys.argv[-1]], 'module': __file__}))\n"
                 "sys.exit(EXIT_CODE)\n")

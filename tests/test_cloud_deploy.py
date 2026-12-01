@@ -247,7 +247,7 @@ def test_the_deploy_chart_and_release_name_the_same_cell_image_repositories() ->
         if str(step.get("with", {}).get("subject-name", "")).startswith("ghcr.io/")
     }
     newest = next(iter(cloud_deploy.CELL_IMAGE_BUILDERS))
-    assert published == {newest, f"{newest}-cellctl"}
+    assert published == {newest, f"{newest}-cellctl", f"{newest}-key-custodian"}
 
 
 @pytest.mark.parametrize("answer", ["substrate_error_image_seen", "substrate_error_release_older"])

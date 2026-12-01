@@ -107,6 +107,7 @@ from cellctl.reconcile import ClusterConfig, SecretsConfig, reconcile_once
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
 
 from .conftest import CellDatabase
+from .test_key_custodian_chart import CUSTODIAN
 
 CELLCTL_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = CELLCTL_ROOT.parents[1]
@@ -1136,7 +1137,7 @@ def test_cellctl_against_a_real_k3s_cluster(k3s: K3sCluster, cell_db: CellDataba
     # exclusions stay, because the custodian template refuses to render without them.
     custodian_documents = [
         document for document in _render_platform("templates/key-custodian.yaml",
-                                                  settings=("--set", "keyCustodian.enabled=true"))
+                                                  settings=CUSTODIAN)
         if document["kind"] not in {"Deployment", "NetworkPolicy"}
     ]
     assert {"Namespace", "ServiceAccount", "ClusterRole", "ClusterRoleBinding", "Role", "RoleBinding",

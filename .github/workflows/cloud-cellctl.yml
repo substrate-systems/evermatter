@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "infra/cellctl/**"
+      - "infra/key-custodian/**"
       - "infra/helm/platform/**"
       - "infra/scripts/helm_dependencies.py"
       - "infra/tool-versions.env"
@@ -20,6 +21,7 @@ on:
     branches: [main]
     paths:
       - "infra/cellctl/**"
+      - "infra/key-custodian/**"
       - "infra/helm/platform/**"
       - "infra/scripts/helm_dependencies.py"
       - "infra/tool-versions.env"
@@ -96,9 +98,21 @@ jobs:
       - name: Check the cloud rehearsal lockfile
         working-directory: infra/cloud-rehearsal
         run: uv lock --check
+      - name: Check the key custodian lockfile
+        working-directory: infra/key-custodian
+        run: uv lock --check
       - name: Pinned ruff
         working-directory: infra/cellctl
         run: uvx --from "ruff==${RUFF_VERSION}" ruff check src tests
+      - name: Pinned ruff on the key custodian
+        working-directory: infra/key-custodian
+        run: uvx --from "ruff==${RUFF_VERSION}" ruff check src tests
+      # The key custodian stays public when cellctl moves to a private repository, so it must
+      # import nothing from cellctl (adopt-fair-source-licence D8). Its own environment has no
+      # cellctl, so such an import fails this suite.
+      - name: Key custodian suite
+        working-directory: infra/key-custodian
+        run: uv run --frozen python -m pytest -q -p no:cacheprovider
       - name: Platform chart dependency build, lint and template
         run: |
           uv run --frozen --project infra/cellctl python infra/scripts/helm_dependencies.py infra/helm/platform
@@ -161,7 +175,7 @@ jobs:
           # is left out because release bumps touch it; chart tests pin the
           # invariants it carries. Git quotes a path with special or
           # non-ASCII characters, hence the optional leading quote.
-          LIVE_K3S_PATTERN: '^"?(infra/helm/platform/(templates/|values\.schema\.json$|values\.validation\.yaml$|Chart\.(yaml|lock)$)|infra/cellctl/src/cellctl/manifests\.py$|infra/cellctl/src/cellctl/k8s_client\.py$|infra/ansible/roles/k3s/files/audit-policy\.yaml$|infra/cellctl/tests/test_k3s_integration\.py$|infra/cellctl/tests/test_export_storage\.py$|infra/cellctl/src/cellctl/exports\.py$|infra/cellctl/src/cellctl/export_layout\.py$|src/exomem/cloud_(import[^/]*|export[^/]*)\.py$|Dockerfile$|pyproject\.toml$|uv\.lock$|\.github/workflows/cloud-cellctl\.yml$|\.github/actions/free-runner-disk/)'
+          LIVE_K3S_PATTERN: '^"?(infra/helm/platform/(templates/|values\.schema\.json$|values\.validation\.yaml$|Chart\.(yaml|lock)$)|infra/cellctl/src/cellctl/manifests\.py$|infra/cellctl/src/cellctl/k8s_client\.py$|infra/key-custodian/src/keycustodian/cells\.py$|infra/ansible/roles/k3s/files/audit-policy\.yaml$|infra/cellctl/tests/test_k3s_integration\.py$|infra/cellctl/tests/test_export_storage\.py$|infra/cellctl/src/cellctl/exports\.py$|infra/cellctl/src/cellctl/export_layout\.py$|src/exomem/cloud_(import[^/]*|export[^/]*)\.py$|Dockerfile$|pyproject\.toml$|uv\.lock$|\.github/workflows/cloud-cellctl\.yml$|\.github/actions/free-runner-disk/)'
         run: |
           case "$EVENT" in
             # Reusable workflows retain the full-CI caller's scheduled event.

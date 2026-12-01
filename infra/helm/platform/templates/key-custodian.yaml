@@ -9,9 +9,8 @@ so a compromise of cellctl reaches no key-creating credential. Until D3 is in fo
 still render a Job that reads cell-object-store-key through secretKeyRef, so it reaches a cell's
 key by that route; D3 removes the route.
 
-It runs the cellctl image with another command, in its own namespace, service account and
-credential. A separate image would add a publish and attestation pipeline without reducing
-what the process can do.
+adopt-fair-source-licence D8: it runs its own image, built from infra/key-custodian, in its own
+namespace, service account and credential. That image holds no cellctl code.
 
 automate-cell-storage-deletion D2: it also purges a deleted cell's backups, on a deletion grant
 that cellctl relays in the ConfigMap exomem-cell-deletions and that verifies against a key in
@@ -21,7 +20,7 @@ records each finished purge in its own ConfigMap exomem-key-custodian-purges.
 {{- include "exomem.requirePrivateRangesDenied" (dict "root" . "feature" "keyCustodian") }}
 {{- $custodian := .Values.keyCustodian }}
 {{- $name := "key-custodian" }}
-{{- /* namespaces.yaml already refuses an empty edge.apiServerCidrs; the schema pins the image and the bucket id when the custodian is on. */ -}}
+{{- /* namespaces.yaml already refuses an empty edge.apiServerCidrs; the schema pins the custodian's image and the bucket id when the custodian is on. */ -}}
 {{- $apiServerCidrs := .Values.edge.apiServerCidrs }}
 {{- /* The custodian touches this file every sweep, watch event and namespace attempt; the liveness probe reads its age. */ -}}
 {{- $heartbeat := "/tmp/key-custodian-heartbeat" }}
@@ -191,9 +190,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: {{ $name }}
-          image: {{ .Values.cellctl.image | quote }}
+          image: {{ $custodian.image | quote }}
           imagePullPolicy: IfNotPresent
-          command: ["python3", "-m", "cellctl.custodian"]
+          command: ["python3", "-m", "keycustodian"]
           env:
             - name: KEY_CUSTODIAN_LOG_LEVEL
               value: INFO
