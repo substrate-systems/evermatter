@@ -303,7 +303,7 @@ def resolve_current(
             # Stored refs are compared by id: the two schemes spell one page two ways.
             reference = memory_refs.ref_from_markdown(text)
             expected_id = memory_refs.parse_memory_ref(expected_ref)
-            if expected_id is not None and memory_refs.parse_memory_ref(reference) != expected_id:
+            if expected_ref is not None and memory_refs.parse_memory_ref(reference) != expected_id:
                 selected = _canonical_reference_path(root, expected_ref)
                 text, guard, metadata, marker = _read_page(root, selected, authorize)
                 reference = memory_refs.ref_from_markdown(text)

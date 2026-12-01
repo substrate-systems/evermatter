@@ -2181,7 +2181,8 @@ def with_fast_acknowledgement(
 
     applicable_advisory = advisory_sync != "not_required"
     if applicable_advisory != (
-        context_refs.parse_ref(advisory_result_ref, context_refs.WRITE_ADVISORY_RESULT) is not None
+        isinstance(advisory_result_ref, str)
+        and context_refs.parse_ref(advisory_result_ref, context_refs.WRITE_ADVISORY_RESULT) is not None
         and len(advisory_result_ref) <= 256
     ):
         raise ValueError("applicable advisory acknowledgement requires one stable result ref")
@@ -2795,6 +2796,7 @@ def project_terminal(
         advisory_ref = result.get("advisory_result_ref")
         if (
             result["advisory_sync"] != "not_required"
+            and isinstance(advisory_ref, str)
             and context_refs.parse_ref(advisory_ref, context_refs.WRITE_ADVISORY_RESULT) is not None
             and len(advisory_ref) <= 256
         ):
