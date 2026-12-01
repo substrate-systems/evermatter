@@ -29,7 +29,7 @@ from test_vault_store_scope_sets import (
 )
 
 import exomem
-from exomem import foreground_priority, runtime_resources, warmup, writer_lease
+from exomem import access, foreground_priority, runtime_resources, warmup, writer_lease
 from exomem.collection_store import connection, runtime
 from exomem.governance import (
     authorization_session_authority,
@@ -507,6 +507,43 @@ def test_a_kernel_error_for_one_page_does_not_fail_the_derivation_from_the_files
         rows = stored_rows(derived)
     assert rows[SECRET][0] == scope_sets.UNRESOLVED
     assert rows[OPEN][0] == scope_sets.RESOLVED
+
+
+def test_a_fail_closed_access_file_moves_no_epoch_and_changes_no_row(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: a derivation or an epoch that reads the access file, so that one unreadable read of it empties the
+    stored sets or re-derives every page, and its recovery does so again."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n")})
+    retry = scope_pass.Retry()
+    run_pass(stored, writer, retry)
+    before = epoch(stored)
+    healthy = stored_rows(writer.connection)
+
+    config = access.access_config_path(stored)
+    config.write_text("excluded:\n  - Private\n")
+    access._CACHE.pop(str(config), None)
+    real = type(config).read_bytes
+    unreadable = {"on": True}
+
+    def read_bytes(path):
+        if unreadable["on"] and path == config:
+            raise PermissionError(13, "sharing violation")
+        return real(path)
+
+    monkeypatch.setattr(type(config), "read_bytes", read_bytes)
+    assert access.access_tier(stored, OPEN) == access.TIER_EXCLUDED, "the access file is not fail-closed"
+
+    # A page derived while the file is fail-closed gets the row it gets otherwise.
+    commit(writer, {OPEN: page("title: Open\ntype: note\n")})
+    assert epoch(stored) == before
+    assert stored_rows(writer.connection)[OPEN] == (scope_sets.RESOLVED, kernel_set(stored, OPEN, page("title: Open\ntype: note\n")), None)
+    assert set(answering(stored, writer, [SECRET, OPEN])) == {SECRET, OPEN}
+
+    unreadable["on"] = False
+    assert access.access_tier(stored, OPEN) != access.TIER_EXCLUDED
+    assert epoch(stored) == before
+    assert scope_pass.pending(writer.connection, stored, retry) == rederive.IDLE
+    assert stored_rows(writer.connection) == {**healthy, OPEN: stored_rows(writer.connection)[OPEN]}
 
 
 def test_idle_scope_ticks_leave_the_commit_generation_and_the_idle_clock_alone(served_store):  # noqa: F811
