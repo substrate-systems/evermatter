@@ -1058,8 +1058,10 @@ def _file_mode_full(
     A Markdown page is placed by its bytes, as a read of it places it; this is the one place that
     asks, so the full-content filter and the per-item authorizer cannot disagree. `item` marks a
     Records item reader, the one caller for which the owner keeps an item whose bytes it refuses.
-    Debt: inventory counts, audit sweeps and planning validation snapshots still read items with the
-    plain verdict, so they skip such an item for its owner instead of reporting its error.
+    Debt: these item readers still decide with the plain verdict (`full_release_filter` without
+    `items_under`), so they skip such an item for its owner instead of reporting its error: the planning
+    add, update and triage validation snapshots, `plan_progress`, the `working_set_index` planning pages,
+    `agent_audit_history`, the audit-chain check and the inventory counts.
     """
     return (
         egress.release_level_for_file(
