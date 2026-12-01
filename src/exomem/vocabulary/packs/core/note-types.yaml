@@ -11,37 +11,113 @@
 # builds a file name from the slug (slug, dated or started); `index_row` is the token of
 # the type's top-index Counts row when it differs from the key; `profile: true` marks the
 # type whose pages are an owner's preference profiles. Only this pack sets them.
+#
+# The typed writer reads the rest of its behaviour from these pack-only attributes, and a
+# promoted type inherits them from its parent: `statuses` (the first is the write default;
+# a plain type takes active and draft), `project_field` (`project` stores one key, `projects` a
+# list), `fields` (the writer fields a page carries, in render order), `required_fields` (the
+# ones a write must name), `field_values` (a field's accepted values), `claim_sections` (the
+# H2 sections that carry the conclusion, lower-cased, in priority order) and `outline` (the
+# headings of a draft scaffold). `required_frontmatter` lists the fields the audit expects on
+# every page of the type; `projects_only` marks a type whose pages store the plural `projects`
+# only; `sink_exempt` marks a type whose pages legitimately gather many candidates; and
+# `trial: true` marks a type whose pages record one bounded trial.
 schema_version: 1
 registry: note-types
 entries:
   research-note:
     label: Research note
     description: Findings from a research thread in one project.
-    attributes: {role: compiled, folder: Notes/Research, sources: required, partition: project, index_row: research}
+    attributes:
+      role: compiled
+      folder: Notes/Research
+      sources: required
+      partition: project
+      index_row: research
+      project_field: single
+      claim_sections: [summary, claim, conclusion]
+      required_frontmatter: [type, project, status, created, updated]
+      outline: [Question, Findings, Relations]
   insight:
     label: Insight
     description: One durable conclusion and why it holds.
-    attributes: {role: compiled, folder: Notes/Insights, sources: required}
+    attributes:
+      role: compiled
+      folder: Notes/Insights
+      sources: required
+      project_field: list
+      claim_sections: [claim]
+      required_frontmatter: &page_frontmatter [type, status, created, updated]
+      outline: &claim_outline [Claim, Why it holds, Relations]
   failure:
     label: Failure
     description: Something that went wrong, its cause and the lesson.
-    attributes: {role: compiled, folder: Notes/Failures, sources: required}
+    attributes:
+      role: compiled
+      folder: Notes/Failures
+      sources: required
+      project_field: list
+      fields: [severity]
+      field_values: {severity: [minor, moderate, serious, critical]}
+      claim_sections: [mechanism, what happened]
+      required_frontmatter: *page_frontmatter
+      outline: [What happened, Mechanism, Detection, Mitigation, Relations]
   pattern:
     label: Pattern
     description: A recurring structure seen across several cases.
-    attributes: {role: compiled, folder: Notes/Patterns, sources: required}
+    attributes:
+      role: compiled
+      folder: Notes/Patterns
+      sources: required
+      project_field: list
+      fields: [pattern_type]
+      field_values: {pattern_type: [architectural, workflow, prompting, governance, pedagogical]}
+      claim_sections: [solution, problem]
+      required_frontmatter: *page_frontmatter
+      projects_only: true
+      outline: [Problem, Solution, When to use, When NOT to use, Relations]
   experiment:
     label: Experiment
     description: A bounded trial with a hypothesis and an outcome.
-    attributes: {role: compiled, folder: Notes/Experiments, time_bounded: true, partition: domain, stem: started}
+    attributes:
+      role: compiled
+      folder: Notes/Experiments
+      time_bounded: true
+      partition: domain
+      stem: started
+      # `concluded` says the experiment finished and its result stands; `archived` steps a page
+      # out of active rotation, which a settled result usually is not.
+      statuses: [active, draft, archived, concluded]
+      fields: [started, duration, concluded, outcome, n, hypothesis]
+      required_fields: [started, duration]
+      claim_sections: [conclusion]
+      required_frontmatter: [type, domain, status, created, updated, started, duration]
+      trial: true
+      outline: *claim_outline
   production-log:
     label: Production log
     description: The record of one produced artifact and its reception.
-    attributes: {role: compiled, folder: Notes/Productions, time_bounded: true, partition: medium, stem: dated}
+    attributes:
+      role: compiled
+      folder: Notes/Productions
+      time_bounded: true
+      partition: medium
+      stem: dated
+      statuses: [planned, recorded, edited, published, reflected, dropped, archived]
+      project_field: list
+      fields: [recorded, published, host, editor]
+      claim_sections: [summary]
+      required_frontmatter: [type, medium, status, created, updated]
+      sink_exempt: true
+      outline: *claim_outline
   procedure:
     label: Procedure
     description: A reusable way of working, with when to use it and when not to.
-    attributes: {role: compiled, folder: Notes/Procedures, sources: optional}
+    attributes:
+      role: compiled
+      folder: Notes/Procedures
+      sources: optional
+      outline: *claim_outline
     guidance: >-
       Write a `summary` that says when to use the procedure. Add a "Not for"
       section that says when it does not apply, and one `## Procedure` block
@@ -50,7 +126,11 @@ entries:
   profile:
     label: Profile
     description: The owner's standing preferences, for one domain or for all of them.
-    attributes: {role: compiled, folder: Notes/Profiles, profile: true}
+    attributes:
+      role: compiled
+      folder: Notes/Profiles
+      profile: true
+      outline: *claim_outline
     guidance: >-
       Give the page one `topics` entry for the domain it covers, or none for the
       global profile. Keep each line a short preference that the owner has
@@ -58,11 +138,15 @@ entries:
   entity:
     label: Entity
     description: A stable identity whose type lives in the entity-type registry.
-    attributes: {role: entity}
+    attributes:
+      role: entity
+      claim_sections: [summary]
+      required_frontmatter: [type, entity_type, status, created, updated]
+      sink_exempt: true
   source:
     label: Source
     description: A raw capture that compiled pages cite.
-    attributes: {role: source}
+    attributes: {role: source, required_frontmatter: [type, source_type, captured]}
   evidence:
     label: Evidence
     description: A preserved artifact that supports a claim.

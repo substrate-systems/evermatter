@@ -26,9 +26,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from . import capabilities, context_refs, guards, knowledge_packs, lifecycle_statuses
+from . import capabilities, context_refs, guards, knowledge_packs, lifecycle_statuses, note_types
 from . import get_page as get_page_module
-from . import note as note_module
 from . import relation_registry as relation_registry_module
 from . import review_state as review_state_module
 from . import vault as vault_module
@@ -313,18 +312,20 @@ def _validate_content(content: Any, findings: list[dict]) -> None:
         findings.append(_finding("BINARY_BLOB", "content", str(exc)))
 
 
-def _validate_note_type(note_type: Any, project: Any, findings: list[dict]) -> None:
-    if note_type not in note_module.NOTE_TYPES:
+def _validate_note_type(root: Path, note_type: Any, project: Any, findings: list[dict]) -> None:
+    basis = note_types.Basis(root)
+    definition = basis.resolve(note_type).note_type
+    if definition is None or not note_types.compiled(definition):
         findings.append(
             _finding(
                 "INVALID_NOTE_TYPE",
                 "note_type",
-                f"note_type {note_type!r} is not one of {list(note_module.NOTE_TYPES)}",
+                f"note_type {note_type!r} is not one of {list(basis.keys(note_types.compiled))}",
             )
         )
-    elif note_type == "research-note" and not project:
+    elif definition.partition == "project" and not project:
         findings.append(
-            _finding("MISSING_PROJECT", "project", "research-note requires a project key")
+            _finding("MISSING_PROJECT", "project", f"{note_type} requires a project key")
         )
 
 
@@ -379,7 +380,7 @@ def _validate(root: Path, kind: str, payload: dict, run: dict) -> list[dict]:
         return findings
 
     if kind == "compilation":
-        _validate_note_type(payload.get("note_type"), payload.get("project"), findings)
+        _validate_note_type(root, payload.get("note_type"), payload.get("project"), findings)
         if not str(payload.get("title") or "").strip():
             findings.append(_finding("MISSING_TITLE", "title", "title is required"))
         sources = [_clean(s) for s in (payload.get("sources") or [])]
@@ -421,7 +422,7 @@ def _validate(root: Path, kind: str, payload: dict, run: dict) -> list[dict]:
 
     elif kind == "supersession":
         _validate_supersession_target(root, payload.get("old_path"), findings)
-        _validate_note_type(payload.get("note_type"), payload.get("project"), findings)
+        _validate_note_type(root, payload.get("note_type"), payload.get("project"), findings)
         if not str(payload.get("title") or "").strip():
             findings.append(_finding("MISSING_TITLE", "title", "title is required"))
         _validate_content(payload.get("content"), findings)
@@ -449,7 +450,7 @@ def _validate(root: Path, kind: str, payload: dict, run: dict) -> list[dict]:
             _validate_relation_type(root, payload.get("relation_type") or "duplicates", findings)
         elif resolution == "supersede":
             _validate_supersession_target(root, subject, findings)
-            _validate_note_type(payload.get("note_type"), payload.get("project"), findings)
+            _validate_note_type(root, payload.get("note_type"), payload.get("project"), findings)
             _validate_content(payload.get("content"), findings)
 
     return findings

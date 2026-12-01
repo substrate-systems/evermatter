@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Final, NoReturn
 
-from . import capabilities, held_fs, trash_metadata, vault
+from . import capabilities, held_fs, note_types, trash_metadata, vault
 from .collection_profiles import PLANNING_PROFILE
 from .kbdir import managed_root, managed_split
 from .vault import (
@@ -2112,9 +2112,6 @@ def _prepare_step(
     )
     from . import move_file as move_module
     from . import (
-        note as note_module,
-    )
-    from . import (
         recover_from_trash as recover_module,
     )
     from .collection_store import curation_step
@@ -2218,7 +2215,7 @@ def _prepare_step(
 
             frontmatter, _body, _raw = parse_frontmatter(preimage, strict=True)
             # Compensation replays through the typed writer, which places only its own types.
-            if str(frontmatter.get("type") or "") not in note_module.NOTE_TYPES:
+            if not note_types.Basis(vault_root).selects(frontmatter.get("type"), note_types.compiled):
                 raise _error(
                     "CURATION_COMPENSATION_UNAVAILABLE",
                     "edit target has no history-preserving compensation leaf",
@@ -6715,16 +6712,15 @@ def compensation_descriptors(
 
 
 def _compensation_supersession_args(
-    *, current_path: str, preimage: str, step_id: str
+    vault_root: Path, *, current_path: str, preimage: str, step_id: str
 ) -> dict[str, Any]:
-    from . import note as note_module
     from .vault import parse_frontmatter
 
     frontmatter, body, _raw = parse_frontmatter(preimage, strict=True)
     note_type = str(frontmatter.get("type") or "")
     title = str(frontmatter.get("title") or "").strip()
     # `replace_memory` replays through the typed writer, which places only its own types.
-    if note_type not in note_module.NOTE_TYPES or not title:
+    if not note_types.Basis(vault_root).selects(note_type, note_types.compiled) or not title:
         raise _error(
             "CURATION_COMPENSATION_UNAVAILABLE",
             "sealed preimage cannot be restored through replace_memory",
@@ -6765,6 +6761,7 @@ def _compensation_supersession_args(
 
 
 def _compensation_args(
+    vault_root: Path,
     forward_step: Mapping[str, Any],
     binding: Mapping[str, Any],
     receipt: Mapping[str, Any],
@@ -6866,6 +6863,7 @@ def _compensation_args(
             "CURATION_COMPENSATION_UNAVAILABLE", "authored-content step lacks a sealed preimage"
         )
     return inverse, _compensation_supersession_args(
+        vault_root,
         current_path=current_path,
         preimage=preimage,
         step_id=str(forward_step["step_id"]),
@@ -6953,7 +6951,7 @@ def _propose_compensation(root: Path, *, run_id: str) -> dict[str, Any]:
             },
             drift="CURATION_BINDING_STALE",
         )
-        derived = _compensation_args(forward_step, binding, receipt, operation_identity)
+        derived = _compensation_args(root, forward_step, binding, receipt, operation_identity)
         if derived is None:
             continue
         inverse, args = derived

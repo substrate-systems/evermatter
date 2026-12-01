@@ -50,6 +50,28 @@ PARTITIONS = frozenset({"project", "domain", "medium", "none"})
 STEMS = frozenset({"slug", "dated", "started"})
 #: The one parent folder a compiled type's folder sits in.
 NOTES_FOLDER = "Notes"
+# nosemgrep: ep-word-set -- The typed writer renders these project shapes; a pack entry picks one.
+PROJECT_FIELDS = frozenset({"single", "list"})
+#: The typed arguments the writer renders, each at the position code fixes: `lead` after `updated`,
+#: `tail` after the project list. A pack entry names which of them its pages carry.
+WRITER_FIELDS: Mapping[str, str] = MappingProxyType(
+    {
+        "started": "lead",
+        "duration": "lead",
+        "concluded": "lead",
+        "outcome": "lead",
+        "n": "lead",
+        "hypothesis": "lead",
+        "recorded": "lead",
+        "published": "lead",
+        "host": "lead",
+        "editor": "lead",
+        "severity": "tail",
+        "pattern_type": "tail",
+    }
+)
+#: The status a typed write takes when the caller names none, and the one a plain type accepts.
+DEFAULT_STATUSES = ("active", "draft")
 
 
 def registry_path(root: Path) -> Path:
@@ -86,6 +108,36 @@ class NoteType:
     profile: bool = False
     #: The registered type this type was promoted under; "" for a root type.
     parent: str = ""
+    #: The statuses the typed writer accepts; the first is the write default.
+    statuses: tuple[str, ...] = DEFAULT_STATUSES
+    #: How pages record their projects: `project` (one key), `projects` (a list) or neither.
+    project_field: str | None = None
+    #: The writer fields the type's pages carry, in render order, and the ones a write must name.
+    fields: tuple[str, ...] = ()
+    required_fields: tuple[str, ...] = ()
+    #: A field's accepted values: (field, values) rows. A field without a row takes any value.
+    field_values: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: The H2 sections, lower-cased, that carry a page's conclusion, in priority order.
+    claim_sections: tuple[str, ...] = ()
+    #: The headings of a draft scaffold for the type.
+    outline: tuple[str, ...] = ()
+    #: The frontmatter fields the audit expects on every page of the type.
+    required_frontmatter: tuple[str, ...] = ()
+    #: Pages store their projects only as the plural `projects`; a singular `project` is a finding.
+    projects_only: bool = False
+    #: Pages that legitimately gather many candidates, so the episode sink report skips them.
+    sink_exempt: bool = False
+    #: Pages that record one bounded trial: a start, a window and an outcome.
+    trial: bool = False
+
+    def values_of(self, field_name: str) -> tuple[str, ...] | None:
+        """The values the type accepts for a field, or None when it takes any."""
+        return next((values for name, values in self.field_values if name == field_name), None)
+
+
+def _strings(attributes: Mapping[str, Any], name: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
+    value = attributes.get(name)
+    return default if value is None else tuple(value)
 
 
 def _note_type(entry: registry.Entry) -> NoteType:
@@ -108,6 +160,19 @@ def _note_type(entry: registry.Entry) -> NoteType:
         index_row=str(attributes.get("index_row") or entry.key),
         profile=bool(attributes.get("profile", False)),
         parent=entry.parent or "",
+        statuses=_strings(attributes, "statuses", DEFAULT_STATUSES),
+        project_field=attributes.get("project_field"),
+        fields=_strings(attributes, "fields"),
+        required_fields=_strings(attributes, "required_fields"),
+        field_values=tuple(
+            (name, tuple(values)) for name, values in (attributes.get("field_values") or {}).items()
+        ),
+        claim_sections=_strings(attributes, "claim_sections"),
+        outline=_strings(attributes, "outline"),
+        required_frontmatter=_strings(attributes, "required_frontmatter"),
+        projects_only=bool(attributes.get("projects_only", False)),
+        sink_exempt=bool(attributes.get("sink_exempt", False)),
+        trial=bool(attributes.get("trial", False)),
     )
 
 
@@ -180,6 +245,16 @@ def profile(note_type: NoteType) -> bool:
     return note_type.profile
 
 
+def sink_exempt(note_type: NoteType) -> bool:
+    """Pages that gather many candidates by design, so the episode sink report skips them."""
+    return note_type.sink_exempt
+
+
+def trial(note_type: NoteType) -> bool:
+    """Pages that record one bounded trial, whose window can close without an outcome."""
+    return note_type.trial
+
+
 def titled_name(note_type: NoteType) -> bool:
     """Set J: pages whose file name is built from their frontmatter title.
 
@@ -244,6 +319,7 @@ def _check_attributes(entry: registry.Entry) -> None:
             f"{attributes.get('partition')!r} or stem {attributes.get('stem')!r} "
             "that the typed writer does not implement"
         )
+    _check_writer_shape(entry)
     index_row = attributes.get("index_row")
     if index_row is not None and (
         not isinstance(index_row, str) or registry.token(index_row) != index_row
@@ -256,6 +332,42 @@ def _check_attributes(entry: registry.Entry) -> None:
             f"INVALID_NOTE_TYPE_FOLDER: {entry.key} declares a folder exactly when its "
             "note-type role is compiled"
         )
+
+
+def _check_writer_shape(entry: registry.Entry) -> None:
+    """Refuse a writer attribute that has the wrong shape; only the shipped pack sets them."""
+    attributes = entry.attributes
+
+    def refuse(detail: str) -> registry.RegistryError:
+        return registry.RegistryError(f"INVALID_NOTE_TYPE_ATTRIBUTE: {entry.key} {detail}")
+
+    for name in ("projects_only", "sink_exempt", "trial"):
+        if not isinstance(attributes.get(name, False), bool):
+            raise refuse(f"{name} must be true or false")
+    for name in (
+        "statuses", "fields", "required_fields", "claim_sections", "outline", "required_frontmatter"
+    ):
+        value = attributes.get(name)
+        if value is not None and not (
+            isinstance(value, list | tuple) and value and all(isinstance(item, str) for item in value)
+        ):
+            raise refuse(f"{name} must be a list of strings")
+    if attributes.get("project_field") not in {None, *PROJECT_FIELDS}:
+        raise refuse(f"project_field must be one of {', '.join(sorted(PROJECT_FIELDS))}")
+    fields = _strings(attributes, "fields")
+    if unknown := sorted(set(fields) - set(WRITER_FIELDS)):
+        raise refuse(f"fields {', '.join(unknown)} are not writer fields")
+    if unnamed := sorted(set(_strings(attributes, "required_fields")) - set(fields)):
+        raise refuse(f"required_fields {', '.join(unnamed)} are not in fields")
+    values = attributes.get("field_values") or {}
+    if not isinstance(values, Mapping) or any(
+        name not in fields
+        or not isinstance(rows, list | tuple)
+        or not rows
+        or not all(isinstance(row, str) for row in rows)
+        for name, rows in values.items()
+    ):
+        raise refuse("field_values must map each field in fields to a list of strings")
 
 
 def _check_routable(entry: registry.Entry) -> None:

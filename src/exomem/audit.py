@@ -3793,19 +3793,9 @@ def _check_tag_inconsistency(
 # ---------------- check: frontmatter_compliance ----------------
 
 
-# Required fields per page-type (per `_Schema/references/page-types.md`).
-# Optional / per-type-conditional fields aren't enforced — those depend on
-# subtype and can't be validated without parser-level type intent.
-_REQUIRED_FIELDS_BY_TYPE: dict[str, tuple[str, ...]] = {
-    "source": ("type", "source_type", "captured"),
-    "research-note": ("type", "project", "status", "created", "updated"),
-    "insight": ("type", "status", "created", "updated"),
-    "failure": ("type", "status", "created", "updated"),
-    "pattern": ("type", "status", "created", "updated"),
-    "experiment": ("type", "domain", "status", "created", "updated", "started", "duration"),
-    "production-log": ("type", "medium", "status", "created", "updated"),
-    "entity": ("type", "entity_type", "status", "created", "updated"),
-}
+# Required fields per page-type (per `_Schema/references/page-types.md`) come from the
+# note-type registry's `required_frontmatter`. Optional / per-type-conditional fields aren't
+# enforced — those depend on subtype and can't be validated without parser-level type intent.
 
 
 @call_spans.timed("audit.frontmatter_compliance")
@@ -3916,7 +3906,8 @@ def _check_frontmatter_compliance(
                         meta={"code": "unregistered_status"},
                     )
                 )
-        required = _REQUIRED_FIELDS_BY_TYPE.get(page_type)
+        definition = note_type.note_type
+        required = definition.required_frontmatter if definition is not None else ()
         if required:
             missing = [k for k in required if not fm.get(k)]
             if missing:
@@ -3961,15 +3952,20 @@ def _check_frontmatter_compliance(
                     ),
                     )
                 )
-        # Patterns should use plural `projects:`, not singular `project:`.
-        if page_type == "pattern" and fm.get("project") and not fm.get("projects"):
+        # A type that stores plural `projects:` only (patterns) should not carry singular `project:`.
+        if (
+            definition is not None
+            and definition.projects_only
+            and fm.get("project")
+            and not fm.get("projects")
+        ):
             findings.append(
                 AuditFinding(
                 category="frontmatter_compliance",
                 severity="info",
                 path=page.rel_path,
                 detail=(
-                    "pattern page uses singular `project:` instead of plural "
+                    f"{page_type} page uses singular `project:` instead of plural "
                     "`projects:` (the convention for cross-project patterns)."
                 ),
                 proposed_fix=(
@@ -5172,11 +5168,12 @@ def _check_unfinished_experiments(
     needed to write a result up decays with time.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
+    type_basis = note_types.Basis(vault_root)
     today = today or dt.date.today()
     rows: list[tuple[int, str, AuditFinding]] = []
     for page in pages:
         request_budget.checkpoint()
-        if page.page_type != "experiment":
+        if not type_basis.selects(page.page_type, note_types.trial):
             continue
         if page.path.name in ("index.md", "log.md"):
             continue

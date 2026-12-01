@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from exomem import audit as audit_module
+from exomem import note_types
 
 _FOLDER_BY_TYPE = {
     "insight": "Knowledge Base/Notes/Insights",
@@ -109,5 +110,5 @@ def test_category_is_optional_and_absent_from_the_default_sweep(tmp_path: Path) 
 
 def test_repair_pass_can_never_fabricate_provenance(tmp_path: Path) -> None:
     """`sources` must stay out of the table the repair pass backfills from."""
-    for required in audit_module._REQUIRED_FIELDS_BY_TYPE.values():
-        assert "sources" not in required
+    for definition in note_types.shipped():
+        assert "sources" not in definition.required_frontmatter

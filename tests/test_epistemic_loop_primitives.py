@@ -19,6 +19,7 @@ import pytest
 from exomem import (
     commands,
     note,
+    note_types,
     semantic_blocks,
     semantic_labels,
     semantic_language_registry,
@@ -1285,11 +1286,10 @@ def test_page_status_still_governs_a_judged_unit() -> None:
 
 
 def test_concluded_is_an_accepted_experiment_status() -> None:
-    assert "concluded" in note.STATUS_EXPERIMENT
-    assert "archived" in note.STATUS_EXPERIMENT
-    assert note.STATUS_EXPERIMENT.index("concluded") != note.STATUS_EXPERIMENT.index(
-        "archived"
-    )
+    statuses = note_types.shipped_registry().types["experiment"].statuses
+    assert "concluded" in statuses
+    assert "archived" in statuses
+    assert statuses.index("concluded") != statuses.index("archived")
 
 
 def test_experiment_outcome_shares_the_unit_verdict_vocabulary() -> None:

@@ -41,6 +41,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from dataclasses import replace as dataclass_replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from . import (
@@ -206,54 +207,19 @@ def _plan_project_registrations(
     return planned_registry, planned_write, warnings
 
 
-SEVERITY_VALUES = ("minor", "moderate", "serious", "critical")
+def _sources_required(vault_root: Path, note_type: str) -> bool:
+    """Whether the type's registry entry marks `sources:` required.
 
-PATTERN_TYPE_VALUES = (
-    "architectural",
-    "workflow",
-    "prompting",
-    "governance",
-    "pedagogical",
-)
-
-# Lifecycle status enums per type. research-note/insight/failure/pattern share
-# the basic {active, draft} pair; experiment + production-log have richer
-# lifecycles per page-types.md.
-#
-# `concluded` says the experiment finished and its result stands. That is a
-# different claim from `archived`, which steps a page out of active rotation —
-# a concluded experiment usually stays very much in rotation, because a settled
-# result is exactly what later work cites.
-STATUS_BASIC = ("active", "draft")
-STATUS_EXPERIMENT = ("active", "draft", "archived", "concluded")
-
-# An experiment's `outcome:` takes a key of the verdict registry, the same keys as a unit's
-# `verdict`; `vault.governed_frontmatter_reason` states that policy once.
-STATUS_PRODUCTION = (
-    "planned",
-    "recorded",
-    "edited",
-    "published",
-    "reflected",
-    "dropped",
-    "archived",
-)
-
-# Typed-writer types whose registry entry marks `sources:` required. Omitting
-# provenance on one of these returns a warning, never an error: a conclusion
-# drawn from live work with nothing captured is an honest empty list, and
-# inventing a source to silence a gate would be strictly worse than leaving it
-# empty.
-SOURCES_REQUIRED_TYPES = tuple(
-    note_type.key
-    for note_type in note_types.shipped(note_types.compiled)
-    if note_types.sources_required(note_type)
-)
+    Omitting provenance on such a type returns a warning, never an error: a conclusion drawn from
+    live work with nothing captured is an honest empty list, and inventing a source to silence a
+    gate would be strictly worse than leaving it empty.
+    """
+    return note_types.Basis(vault_root).selects(note_type, note_types.sources_required)
 
 
-def _empty_sources_warning(note_type: str) -> str | None:
+def _empty_sources_warning(vault_root: Path, note_type: str) -> str | None:
     """Warn when a type that should cite provenance cites none."""
-    if note_type not in SOURCES_REQUIRED_TYPES:
+    if not _sources_required(vault_root, note_type):
         return None
     return (
         f"no `sources:` cited — frontmatter marks provenance required for "
@@ -445,6 +411,7 @@ def _build_write_feedback(
     suggestions_count: int,
     suggestions_requested: bool,
 ) -> dict:
+    sources_required = _sources_required(vault_root, note_type)
     document = semantic_units.parse_semantic_units(
         body_clean,
         relation_registry=registry,
@@ -582,8 +549,8 @@ def _build_write_feedback(
             "cited": len(sources_norm),
             "present": bool(sources_norm),
             "backrefs_planned": backrefs_planned,
-            "required": note_type in SOURCES_REQUIRED_TYPES,
-            "missing": note_type in SOURCES_REQUIRED_TYPES and not sources_norm,
+            "required": sources_required,
+            "missing": sources_required and not sources_norm,
             "semantic_compilation": source_coverage.compilation_guidance(vault_root, sources_norm),
         },
         "links": {
@@ -644,15 +611,10 @@ def _legacy_note(
     except InvalidSlugError as e:
         raise NoteError(code="INVALID_SLUG", missing=["slug"], reason=str(e)) from e
 
-    # Apply per-type default status if caller didn't specify; a promoted type
-    # takes its registered parent's behaviour.
+    # Apply the type's default status if the caller didn't specify one.
     type_definition = _definition_for_write(vault_root, note_type)
     if status is None:
-        status = (
-            "planned"
-            if (type_definition.parent or note_type) == "production-log"
-            else "active"
-        )
+        status = type_definition.statuses[0]
 
     # Auto-register unknown project keys BEFORE validation. This is usually
     # driven through an LLM, so the writer shouldn't force a hand-edit of
@@ -860,6 +822,7 @@ def _legacy_note(
             log.debug("corpus-aware nudges failed (non-fatal): %s", e)
 
     note_md = _render_note(
+        definition=type_definition,
         note_type=note_type,
         title=title,
         project=project,
@@ -917,7 +880,7 @@ def _legacy_note(
         + tag_warnings
     )
     if not sources_norm:
-        provenance_warning = _empty_sources_warning(note_type)
+        provenance_warning = _empty_sources_warning(vault_root, note_type)
         if provenance_warning is not None:
             warnings.append(provenance_warning)
     # Back-refs: append the new note's wikilink to each cited source's ingested_into.
@@ -939,6 +902,7 @@ def _legacy_note(
     top_index = kb / "index.md"
     log_file = kb / "log.md"
     activity_summary = _activity_summary(
+        definition=type_definition,
         rel_note_no_ext=rel_note_no_ext,
         title=title,
         note_type=note_type,
@@ -951,6 +915,7 @@ def _legacy_note(
         status=status,
     )
     log_body = _log_entry_body(
+        definition=type_definition,
         note_type=note_type,
         title=title,
         project=project,
@@ -1051,40 +1016,22 @@ _ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _BRIDGE_SCOPE_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 
 
-def _note_type_refusal(note_type: Any) -> _Err | None:
-    if note_type in NOTE_TYPES:
-        return None
-    return _Err(
-        code="INVALID_NOTE",
-        missing=["note_type"],
-        reason=(f"note_type {note_type!r} is not supported. Valid: {list(NOTE_TYPES)}."),
-    )
-
-
 def _definition_for_write(vault_root: Path, note_type: Any) -> note_types.NoteType:
     """The type's admitted definition for a write, or the refusal an unknown type gets.
 
     Reads the vault's note-type registry, so a promoted type resolves where the shipped
     list alone would refuse it; an unregistered or withheld value is refused the same way.
     """
-    resolution = note_types.Basis(vault_root).resolve(note_type)
-    definition = resolution.require()
+    basis = note_types.Basis(vault_root)
+    definition = basis.resolve(note_type).require()
     if definition is None or not note_types.compiled(definition):
         raise NoteError(
             "INVALID_NOTE",
             ["note_type"],
-            f"note_type {note_type!r} is not supported. Valid: {list(NOTE_TYPES)}.",
+            f"note_type {note_type!r} is not supported. "
+            f"Valid: {list(basis.keys(note_types.compiled))}.",
         )
     return definition
-
-
-def note_type_refusal(note_type: Any) -> NoteError | None:
-    """The refusal of a note type that this release cannot write; it reads only the request.
-
-    The busy intake raises it instead of queueing a note that its replay would refuse.
-    """
-    unsupported = _note_type_refusal(note_type)
-    return None if unsupported is None else NoteError(unsupported.code, unsupported.missing, unsupported.reason)
 
 
 def _validate(
@@ -1172,38 +1119,15 @@ def _validate(
                     "bridge_review must be an ISO date",
                 )
 
-    # Per-type status enum.
-    if note_type == "experiment":
-        if status not in STATUS_EXPERIMENT:
-            return _Err(
-                code="INVALID_NOTE",
-                missing=["status"],
-                reason=(
-                    f"experiment status must be one of {list(STATUS_EXPERIMENT)}, got {status!r}"
-                ),
-            )
-    elif note_type == "production-log":
-        if status not in STATUS_PRODUCTION:
-            return _Err(
-                code="INVALID_NOTE",
-                missing=["status"],
-                reason=(
-                    f"production-log status must be one of {list(STATUS_PRODUCTION)}, "
-                    f"got {status!r}"
-                ),
-            )
-    else:
-        if status not in STATUS_BASIC:
-            missing.append("status")
-            reasons.append(f"status must be 'active' or 'draft', got {status!r}")
+    # The type's own status list; its first entry is the write default.
+    if status not in definition.statuses:
+        missing.append("status")
+        reasons.append(f"{note_type} status must be one of {list(definition.statuses)}, got {status!r}")
 
     registry = project_registry or _load_keys(vault_root)
     valid_keys = registry.project_to_folder
-    if note_type == "research-note":
-        if not project:
-            missing.append("project")
-            reasons.append("project is required for research-note")
-        elif project not in valid_keys:
+    if definition.project_field == "single":
+        if project and project not in valid_keys:
             # Reaching here means auto-register failed (invalid slug shape).
             return _Err(
                 code="INVALID_NOTE",
@@ -1216,10 +1140,10 @@ def _validate(
             )
         if projects:
             reasons.append(
-                "research-note uses singular `project`, not `projects`; "
+                f"{note_type} uses singular `project`, not `projects`; "
                 "the `projects` arg was ignored"
             )
-    elif note_type in ("insight", "failure", "pattern"):
+    elif definition.project_field == "list":
         if project and not projects and adjust is not None:
             # One named project is unambiguous for a type that stores a list, so apply it as one.
             projects = [project]
@@ -1243,49 +1167,8 @@ def _validate(
                         f"Existing keys: {sorted(valid_keys)}"
                     ),
                 )
-        if note_type == "failure" and severity is not None and severity not in SEVERITY_VALUES:
-            return _Err(
-                code="INVALID_NOTE",
-                missing=["severity"],
-                reason=(f"severity {severity!r} not valid. Valid: {list(SEVERITY_VALUES)}"),
-            )
-        if (
-            note_type == "pattern"
-            and pattern_type is not None
-            and pattern_type not in PATTERN_TYPE_VALUES
-        ):
-            return _Err(
-                code="INVALID_NOTE",
-                missing=["pattern_type"],
-                reason=(
-                    f"pattern_type {pattern_type!r} not valid. Valid: {list(PATTERN_TYPE_VALUES)}"
-                ),
-            )
-    elif note_type == "experiment":
-        if not domain:
-            missing.append("domain")
-            reasons.append("domain is required for experiment (becomes the subfolder)")
-        if not started:
-            missing.append("started")
-            reasons.append("started (YYYY-MM-DD) is required for experiment")
-        elif not _ISO_DATE_PATTERN.match(started):
-            return _Err(
-                code="INVALID_NOTE",
-                missing=["started"],
-                reason=f"started must be YYYY-MM-DD, got {started!r}",
-            )
-        if not duration:
-            missing.append("duration")
-            reasons.append(
-                "duration is required for experiment (e.g. '30 days', '2 weeks', 'ongoing')"
-            )
-    elif note_type == "production-log":
-        if not medium:
-            missing.append("medium")
-            reasons.append("medium is required for production-log (becomes the subfolder)")
 
-    # The closed partition and stem kinds fix which identity a type's filing needs; the
-    # key-dispatched checks above already queued the same requirement for shipped types.
+    # The closed partition kinds fix which identity a type's filing needs.
     if (
         definition.partition == "project"
         and not (project or projects)
@@ -1293,13 +1176,42 @@ def _validate(
         and "projects" not in missing
     ):
         missing.append("project")
-        reasons.append("project is required (the type files by project)")
+        reasons.append(f"project is required for {note_type} (the type files by project)")
     elif definition.partition == "domain" and not domain and "domain" not in missing:
         missing.append("domain")
-        reasons.append("domain is required (the type files by domain)")
+        reasons.append(f"domain is required for {note_type} (becomes the subfolder)")
     elif definition.partition == "medium" and not medium and "medium" not in missing:
         missing.append("medium")
-        reasons.append("medium is required (the type files by medium)")
+        reasons.append(f"medium is required for {note_type} (becomes the subfolder)")
+
+    # A type's typed fields: each value is checked against the type's own accepted list,
+    # a start date is an ISO date, and a required field must be named.
+    given = {
+        "started": started,
+        "duration": duration,
+        "severity": severity,
+        "pattern_type": pattern_type,
+    }
+    for field_name in definition.fields:
+        value = given.get(field_name)
+        allowed = definition.values_of(field_name)
+        if value is not None and allowed is not None and value not in allowed:
+            return _Err(
+                code="INVALID_NOTE",
+                missing=[field_name],
+                reason=f"{field_name} {value!r} not valid. Valid: {list(allowed)}",
+            )
+        if field_name == "started" and started and not _ISO_DATE_PATTERN.match(started):
+            return _Err(
+                code="INVALID_NOTE",
+                missing=["started"],
+                reason=f"started must be YYYY-MM-DD, got {started!r}",
+            )
+
+    for field_name in definition.required_fields:
+        if not given.get(field_name) and field_name not in missing:
+            missing.append(field_name)
+            reasons.append(f"{field_name} is required for {note_type}")
     if definition.stem == "started" and not started and "started" not in missing:
         missing.append("started")
         reasons.append("started (YYYY-MM-DD) is required (the type names by start month)")
@@ -1544,8 +1456,42 @@ def _medium_folder(medium: str) -> str:
 # ---------------- render ----------------
 
 
+# One line per writer field, from the value a caller gave; None leaves the field out. The writer
+# fields are a closed set that code renders, and a note type's data names which of them it carries.
+_FIELD_LINES: Mapping[str, Callable[[Any], str | None]] = MappingProxyType(
+    {
+        "started": lambda value: f"started: {value}",
+        "duration": lambda value: f'duration: "{value}"',
+        "concluded": lambda value: f"concluded: {value}" if value else None,
+        "outcome": lambda value: f"outcome: {yaml_scalar(value)}" if value else None,
+        "n": lambda value: f"n: {value if value is not None else 1}",
+        "hypothesis": lambda value: f'hypothesis: "{value}"' if value else None,
+        "recorded": lambda value: f"recorded: {value}" if value else None,
+        "published": lambda value: f"published: {value if value else 'null'}",
+        "host": lambda value: f'host: "{value}"' if value else None,
+        "editor": lambda value: f'editor: "{value}"' if value else None,
+        "severity": lambda value: f"severity: {value}" if value else None,
+        "pattern_type": lambda value: f"pattern_type: {value}" if value else None,
+    }
+)
+assert _FIELD_LINES.keys() == note_types.WRITER_FIELDS.keys()
+
+
+def _typed_lines(
+    definition: note_types.NoteType, values: Mapping[str, Any], position: str
+) -> list[str]:
+    """The frontmatter lines of the type's writer fields at one position, in the type's order."""
+    lines = (
+        _FIELD_LINES[name](values.get(name))
+        for name in definition.fields
+        if note_types.WRITER_FIELDS[name] == position
+    )
+    return [line for line in lines if line is not None]
+
+
 def _render_note(
     *,
+    definition: note_types.NoteType,
     note_type: str,
     title: str,
     project: str | None,
@@ -1590,38 +1536,35 @@ def _render_note(
     if sensitivity:
         lines.append(f"{sensitivity_classes.FIELD}: {yaml_flow_list(sensitivity)}")
 
-    # Type-specific required fields, ordered per fixture convention.
-    if note_type == "research-note":
+    # The identity the type files by, ordered per fixture convention.
+    if definition.project_field == "single":
         lines.append(f"project: {project}")
-    elif note_type == "experiment":
+    if definition.partition == "domain":
         lines.append(f"domain: {domain}")
-    elif note_type == "production-log":
+    elif definition.partition == "medium":
         lines.append(f"medium: {medium}")
 
     lines.append(f"status: {status}")
     lines.append(f"created: {date_iso}")
     lines.append(f"updated: {date_iso}")
 
-    # Experiment-specific dates + numerics, placed near the top so the
-    # temporal scaffolding reads naturally before the body content.
-    if note_type == "experiment":
-        lines.append(f"started: {started}")
-        lines.append(f'duration: "{duration}"')
-        if concluded:
-            lines.append(f"concluded: {concluded}")
-        if outcome:
-            lines.append(f"outcome: {yaml_scalar(outcome)}")
-        lines.append(f"n: {n if n is not None else 1}")
-        if hypothesis:
-            lines.append(f'hypothesis: "{hypothesis}"')
-    elif note_type == "production-log":
-        if recorded:
-            lines.append(f"recorded: {recorded}")
-        lines.append(f"published: {published if published else 'null'}")
-        if host:
-            lines.append(f'host: "{host}"')
-        if editor:
-            lines.append(f'editor: "{editor}"')
+    # The type's lead fields (an experiment's dates and numerics, a production's release dates),
+    # placed near the top so the temporal scaffolding reads before the body content.
+    typed = {
+        "started": started,
+        "duration": duration,
+        "concluded": concluded,
+        "outcome": outcome,
+        "n": n,
+        "hypothesis": hypothesis,
+        "recorded": recorded,
+        "published": published,
+        "host": host,
+        "editor": editor,
+        "severity": severity,
+        "pattern_type": pattern_type,
+    }
+    lines.extend(_typed_lines(definition, typed, "lead"))
 
     # Sources block (shared by all types).
     if sources:
@@ -1638,15 +1581,11 @@ def _render_note(
         lines.append(f"bridge_scope: {bridge_scope}")
         lines.append(f"bridge_review: {bridge_review}")
 
-    # Plural projects: insight, failure, pattern, production-log.
-    if note_type in ("insight", "failure", "pattern", "production-log") and projects:
+    if definition.project_field == "list" and projects:
         lines.append("projects: " + yaml_flow_list(projects))
 
     # Optional categorical fields.
-    if note_type == "failure" and severity:
-        lines.append(f"severity: {severity}")
-    if note_type == "pattern" and pattern_type:
-        lines.append(f"pattern_type: {pattern_type}")
+    lines.extend(_typed_lines(definition, typed, "tail"))
 
     if tags:
         lines.append("tags: " + yaml_flow_list(tags))
@@ -1838,6 +1777,7 @@ def _prepend_log_entry(text: str, *, date_iso: str, verb: str, rel_path: str, bo
 
 def _activity_summary(
     *,
+    definition: note_types.NoteType,
     rel_note_no_ext: str,
     title: str,
     note_type: str,
@@ -1851,27 +1791,25 @@ def _activity_summary(
 ) -> str:
     path_part = managed_relative(rel_note_no_ext)
     modifier_parts: list[str] = []
-    if note_type == "research-note" and project:
+    if definition.project_field == "single" and project:
         modifier_parts.append(project)
-    elif note_type in ("insight", "failure", "pattern") and projects:
+    elif definition.project_field == "list" and projects:
         modifier_parts.append("+".join(projects))
-    if note_type == "failure" and severity:
-        modifier_parts.append(severity)
-    if note_type == "pattern" and pattern_type:
-        modifier_parts.append(pattern_type)
-    if note_type == "experiment" and domain:
-        modifier_parts.append(domain)
-    if note_type == "production-log":
-        if medium:
-            modifier_parts.append(medium)
-        if status:
-            modifier_parts.append(status)
+    for field_name, value in (("severity", severity), ("pattern_type", pattern_type)):
+        if field_name in definition.fields and value:
+            modifier_parts.append(value)
+    partition_value = {"domain": domain, "medium": medium}.get(definition.partition)
+    if partition_value:
+        modifier_parts.append(partition_value)
+    if definition.statuses != note_types.DEFAULT_STATUSES and status:
+        modifier_parts.append(status)
     modifier = (", " + ", ".join(modifier_parts)) if modifier_parts else ""
     return f'`{path_part}` ({note_type}{modifier}, mobile via exomem) — "{title.strip()}"'
 
 
 def _log_entry_body(
     *,
+    definition: note_types.NoteType,
     note_type: str,
     title: str,
     project: str | None,
@@ -1887,11 +1825,11 @@ def _log_entry_body(
     duration: str | None = None,
 ) -> str:
     parts: list[str] = []
-    if note_type == "research-note":
+    if definition.partition == "project":
         scope = project or "unknown"
-    elif note_type == "experiment":
+    elif definition.partition == "domain":
         scope = f"domain={domain}"
-    elif note_type == "production-log":
+    elif definition.partition == "medium":
         scope = f"medium={medium}"
     elif projects:
         scope = "+".join(projects)
@@ -1900,13 +1838,14 @@ def _log_entry_body(
     parts.append(
         f'Mobile compile via exomem. note_type={note_type}. scope={scope}. "{title.strip()}".'
     )
-    if note_type == "failure" and severity:
-        parts.append(f"severity={severity}.")
-    if note_type == "pattern" and pattern_type:
-        parts.append(f"pattern_type={pattern_type}.")
-    if note_type == "experiment":
-        parts.append(f"started={started}, duration={duration}.")
-    if note_type == "production-log" and status:
+    given = {
+        "severity": severity,
+        "pattern_type": pattern_type,
+        "started": started,
+        "duration": duration,
+    }
+    parts.extend(f"{name}={given[name]}." for name in definition.fields if given.get(name))
+    if definition.statuses != note_types.DEFAULT_STATUSES and status:
         parts.append(f"status={status}.")
     if tags:
         parts.append(f"tags: {tags}.")
@@ -2127,13 +2066,8 @@ def note(
         topic_writes = topic_plan.writes
     type_basis = note_types.Basis(root)
     type_definition = type_basis.resolve(note_type).require()
-    # A promoted type takes its registered parent's field behaviour; `behaviour` is that
-    # parent's key (closed lineage), or the type's own for a root type.
-    behaviour = (
-        type_definition.parent or note_type if type_definition is not None else note_type
-    )
     if status is None:
-        status = "planned" if behaviour == "production-log" else "active"
+        status = type_definition.statuses[0] if type_definition is not None else "active"
 
     key_candidates = [value for value in ([project] + list(projects or [])) if value]
     token_value: semantic_writes.DraftToken | None = None
@@ -2146,7 +2080,7 @@ def note(
             raise NoteError(error.code, ["draft_token"], error.reason) from error
         if token_value.writer != "note" or token_value.operation != _preflight_operation:
             raise NoteError("INVALID_DRAFT_TOKEN", ["draft_token"], "draft token writer mismatch")
-        if behaviour == "experiment":
+        if type_definition is not None and type_definition.partition == "domain":
             if token_value.vocabulary_binding is None:
                 raise NoteError(
                     "STALE_VOCABULARY_BINDING",
@@ -2219,7 +2153,11 @@ def note(
     if err is not None:
         raise NoteError(err.code, err.missing, err.reason)
     projects = adjusted_arguments.get("projects", projects)
-    if behaviour == "experiment" and domain_binding is None:
+    if (
+        type_definition is not None
+        and type_definition.partition == "domain"
+        and domain_binding is None
+    ):
         try:
             domain_binding = vocabulary_resolution.resolve_notes_domain(
                 root, domain, decision=vocabulary_decision
@@ -2328,6 +2266,7 @@ def note(
     tags_clean = _clean_tags(tags)
     tag_warnings = tag_variants.advise_authored(root, tags_clean)
     source = _render_note(
+        definition=type_definition,
         note_type=note_type,
         title=title,
         project=project,
@@ -2445,7 +2384,7 @@ def note(
     if preflight.source_closure_plan is not None:
         warnings.extend(source_closure.skipped_warnings(preflight.source_closure_plan))
     if not sources_norm:
-        provenance_warning = _empty_sources_warning(note_type)
+        provenance_warning = _empty_sources_warning(root, note_type)
         if provenance_warning is not None:
             warnings.append(provenance_warning)
     for item in key_plan.introductions:
@@ -2471,6 +2410,7 @@ def note(
         rel_note_no_ext,
         render_date,
         _activity_summary(
+            definition=type_definition,
             rel_note_no_ext=rel_note_no_ext,
             title=title,
             note_type=note_type,
@@ -2484,6 +2424,7 @@ def note(
         ),
         stamp_iso,
         _log_entry_body(
+            definition=type_definition,
             note_type=note_type,
             title=title,
             project=project,
