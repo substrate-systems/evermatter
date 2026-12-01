@@ -27,6 +27,6 @@
 
 ## 4. Prove and release
 
-- [ ] 4.1 Run the decision cases blind on both arms and report the per-case difference with its interval.
-- [ ] 4.2 Release, then check on the installed release that a skill read carries the block; where the method-fit placement is on, check that a hook-delivered selected skill shows its follow text.
-- [ ] 4.3 Synchronize the delta into the canonical specs and archive the change; open the readout follow-up once `method-use-evidence` is canonical.
+- [x] 4.1 Run the decision cases blind on both arms and report the per-case difference with its interval. Done on the frozen decision cases in every client mode, judged blind. The change passed its decision criterion, and the results are kept as private evidence.
+- [x] 4.2 Release, then check on the installed release that a skill read carries the block; where the method-fit placement is on, check that a hook-delivered selected skill shows its follow text. Done on an installed release: a skill read carries the block with its follow text. That install runs with the method-fit placement off, its default, so the hook clause did not apply.
+- [x] 4.3 Synchronize the delta into the canonical specs and archive the change; open the readout follow-up once `method-use-evidence` is canonical. Done: the readout follow-up is the change `report-catalogue-skill-use`.
