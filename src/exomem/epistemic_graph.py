@@ -18346,7 +18346,9 @@ class GraphView:
             self._changes[raw_target] = changed
         return changed
 
-    def authored_edges(self, rel_path: str) -> list[dict[str, Any]] | None:
+    def authored_edges(
+        self, rel_path: str, *, dependencies: Iterable[tuple[str, str]] | None = None,
+    ) -> list[dict[str, Any]] | None:
         """Every edge `rel_path` authors in the reader's view, in authoring order.
 
         `None` when the page's links resolve as over the whole vault. The
@@ -18361,12 +18363,14 @@ class GraphView:
             self.preflight([rel_path])
             if rel_path in self.interrupted:
                 return []
+            if dependencies is None:
+                dependencies = self.conn.execute(
+                    "SELECT lookup_key, raw_target FROM graph_dependencies WHERE source_path = ? "
+                    "ORDER BY raw_target",
+                    (rel_path,),
+                )
             changed = False
-            for key, target in self.conn.execute(
-                "SELECT lookup_key, raw_target FROM graph_dependencies WHERE source_path = ? "
-                "ORDER BY raw_target",
-                (rel_path,),
-            ):
+            for key, target in dependencies:
                 self._check()
                 # A derived name is no link: the vault-wide name index, not the reader, decides it.
                 if is_name_mention_dependency(str(key), str(target)):

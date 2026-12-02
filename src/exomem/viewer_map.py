@@ -219,6 +219,7 @@ def _viewer_map(
         profiles: dict[str, traversal_profiles.TraversalProfile] = {}
         degrees: dict[str, int] = {}
         paths: dict[str, str] = {}
+        owned_paths: set[str] = set()
         inspected_pages = 0
         after = ""
         store_nodes = getattr(conn, "governed_slot", None) is not None
@@ -254,7 +255,7 @@ def _viewer_map(
                 ).fetchall()
             if not rows:
                 break
-            for key, path, _released in rows:
+            for key, path, released in rows:
                 after = str(key)
                 if expired("inspection_pages"):
                     break
@@ -270,6 +271,8 @@ def _viewer_map(
                 inspected_pages += 1
                 degrees[str(key)] = 0
                 paths[str(path)] = str(key)
+                if released:
+                    owned_paths.add(str(path))
                 result["counts"]["observed_nodes"] = len(degrees)
             if any(t["stage"] == "inspection_pages" for t in result["truncation"]):
                 break
@@ -284,13 +287,40 @@ def _viewer_map(
                 break
             view.preflight(authors[offset:offset + _BATCH])
         if keep is not None and edge_coverage:
-            for author in authors:
+            for offset in range(0, len(authors), _BATCH):
                 if expired("inspection_edges"):
                     break
-                # Ambiguous links can have dependencies without any stored edge row.
-                replacement = view.authored_edges(author)
-                if replacement is not None:
-                    changed[author] = replacement
+                batch = [path for path in authors[offset:offset + _BATCH] if path not in view.interrupted]
+                dependencies = None
+                if store_nodes and batch:
+                    dependencies = {path: [] for path in batch}
+                    with store_read.snapshot(vault_root) as snapshot, snapshot.governed(
+                        principal=effective_principal(), purpose=purpose,
+                    ) as governed:
+                        unowned_links = trusted_views.source(governed, "graph_dependencies")
+                        for path, key, target in governed.execute(
+                            f"""
+                            SELECT source_path, lookup_key, raw_target FROM released_links
+                            WHERE source_path IN (SELECT value FROM json_each(?))
+                            UNION ALL
+                            SELECT source_path, lookup_key, raw_target FROM {unowned_links}
+                            WHERE source_path IN (SELECT value FROM json_each(?))
+                            ORDER BY source_path, raw_target
+                            """, (
+                                json.dumps([path for path in batch if path in owned_paths]),
+                                json.dumps([path for path in batch if path not in owned_paths]),
+                            ),
+                        ):
+                            dependencies[path].append((key, target))
+                for author in batch:
+                    if expired("inspection_edges"):
+                        break
+                    # Ambiguous links can have dependencies without any stored edge row.
+                    replacement = view.authored_edges(
+                        author, dependencies=dependencies[author] if dependencies is not None else None,
+                    )
+                    if replacement is not None:
+                        changed[author] = replacement
         observed_after = ("", 0)
         observed_replacements: dict[str, int] = {}
 

@@ -56,6 +56,11 @@ _DERIVED = {
         "JOIN released_nodes AS d ON d.node_key = e.dst_key "
         "JOIN released_pages AS a ON a.path = e.source_path"
     ),
+    "released_links": (
+        "SELECT d.source_path, d.lookup_key, d.raw_target, d.body_link "
+        "FROM graph_dependencies AS d "
+        "JOIN released_nodes AS n ON n.path = d.source_path AND n.kind = 'file'"
+    ),
     "released_inbound": (
         "SELECT l.source_path, l.seq, l.line, l.context, l.raw_target, l.bucket_key "
         "FROM inbound_links AS l JOIN released_pages AS p ON p.path = l.source_path"
@@ -78,6 +83,7 @@ TRUSTED_SOURCES = {
     "prior_paths": "SELECT * FROM prior_paths WHERE path = path",
     # A keyed reader may need unowned candidates or metadata of already admitted graph nodes.
     "graph_nodes": f"SELECT {', '.join(_NODE_COLUMNS)} FROM graph_nodes WHERE node_key = node_key",
+    "graph_dependencies": "SELECT * FROM graph_dependencies WHERE source_path = source_path",
     # The keyed fallback identifies eligible unowned sources and preserves their release checks.
     "inbound_links": "SELECT * FROM inbound_links WHERE source_path = source_path",
     "inbound_sources": "SELECT * FROM inbound_sources WHERE path = path",
