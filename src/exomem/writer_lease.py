@@ -2133,10 +2133,11 @@ class StoredRefusal(OpError):
     first attempt outran its caller's wait. It proves that nothing committed."""
 
     def __init__(self, refusal: Mapping[str, Any]) -> None:
-        super().__init__(
-            str(refusal["code"]), str(refusal.get("message") or ""), refusal.get("remediation"),
-            details={key: value for key, value in refusal.items() if key not in ("code", "message", "remediation")},
-        )
+        details = dict(refusal)
+        code = str(details.pop("code"))
+        message = str(details.pop("message", None) or "")
+        remediation = details.pop("remediation", None)
+        super().__init__(code, message, remediation, details=details)
 
 
 def _default_state_dir() -> Path:
