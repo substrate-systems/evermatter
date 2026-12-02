@@ -835,8 +835,8 @@ with tempfile.TemporaryDirectory() as scratch:
     expected = Path(scratch) / "expected.sqlite"
     verify.derive_expected(vault, expected)
     # The product's reader registers the SQL functions that a collection's expression indexes call,
-    # so the integrity check can evaluate them.
-    conn = connection.open_reader(store)
+    # so the integrity check can evaluate them. It is the unguarded one: the comparison attaches the derivation.
+    conn = connection.open_reader(store, governed=False)
     drift = 0
     try:
         stored = dict(conn.execute("SELECT path, mtime_ns FROM pages"))

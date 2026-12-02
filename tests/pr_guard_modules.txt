@@ -13,3 +13,4 @@ tests/test_scaffold_no_leak.py
 tests/test_setting_names_in_step.py
 tests/test_timing_assertion_hygiene.py
 tests/test_uv_lock_policy.py
+tests/test_vault_store_table_registry.py

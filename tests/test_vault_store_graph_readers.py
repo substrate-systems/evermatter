@@ -69,7 +69,16 @@ from exomem.collection_store import connection, preview
 from exomem.governance import egress, lifecycle, page_admission, scope_sets
 from exomem.governance import policy as policy_module
 from exomem.governance.principal import library_scope, request_scope
-from exomem.vault_store import mode, ownership, read, rederive, scope_pass, targets, write
+from exomem.vault_store import (
+    mode,
+    ownership,
+    read,
+    rederive,
+    scope_pass,
+    store_guard,
+    targets,
+    write,
+)
 from exomem.vocabulary import instances
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
@@ -220,7 +229,7 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
     """
     events = {name: [] for name in (
         "page_io", "sidecars", "snapshots", "snapshot_threads", "request_threads", "machinery",
-        "checkpoints",
+        "checkpoints", "protected_reads",
     )}
 
     bases = (Path(root), Path(root).resolve())
@@ -370,7 +379,9 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
         patch.setattr(connection, "store_reader", counting)
         patch.setattr(read, "request_snapshot", requesting)
         patch.setattr(sqlite3, "connect", connecting)
-        yield events
+        # A protected table that a plain reader reads outside a governed view, with the view it sat in (D9).
+        with store_guard.recording() as events["protected_reads"]:
+            yield events
 
 
 @pytest.mark.timeout(500)

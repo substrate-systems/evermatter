@@ -2557,7 +2557,6 @@
         "T8"
       ],
       "graph": {
-        "edges": 458,
         "indexed_files": 148,
         "nodes": 588
       },
@@ -2616,7 +2615,6 @@
         "T9"
       ],
       "graph": {
-        "edges": 458,
         "indexed_files": 348,
         "nodes": 788
       },
