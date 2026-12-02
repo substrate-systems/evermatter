@@ -202,8 +202,10 @@ spec:
         {{ $deployProducer }}
         {{- end }}
     - name: new-or-changed-image
+      # Kyverno hands a CREATE an empty oldObject, not null, so reading oldObject.spec there is an evaluation
+      # error that denies every create. An object without a spec is a create.
       expression: >-
-        oldObject == null ||
+        oldObject == null || !has(oldObject.spec) ||
         object.spec.template.spec.containers.map(c,c.image) != oldObject.spec.template.spec.containers.map(c,c.image) ||
         (has(object.spec.template.spec.initContainers) ? object.spec.template.spec.initContainers.map(c,c.image) : []) !=
         (has(oldObject.spec.template.spec.initContainers) ? oldObject.spec.template.spec.initContainers.map(c,c.image) : [])
