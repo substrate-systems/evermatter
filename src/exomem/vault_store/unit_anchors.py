@@ -351,7 +351,7 @@ def run(writer: CollectionWriter, request: PendingAnchor, prepared: PreparedAnch
     elif isinstance(prepared, Outcome):
         outcome = prepared
     else:
-        outcome = _publish(writer, request, prepared, now)
+        outcome = _publish(writer, request, prepared, expires_at)
     if isinstance(outcome, tuple):
         return frozenset(
             reference for landing in outcome for reference in (landing.old_ref, landing.legacy_ref)
@@ -383,6 +383,7 @@ def prepare(root: Path, request: PendingAnchor, who: RequestPrincipal, now: floa
     from .. import (
         held_fs,
         memory_refs,
+        relation_review,
         request_budget,
         semantic_writes,
         vault,
@@ -431,9 +432,10 @@ def prepare(root: Path, request: PendingAnchor, who: RequestPrincipal, now: floa
                 return Outcome.ENDED
             text, landings = anchors
             primary = vault.PlannedWrite(root / rel, text, guard=vault.PathGuard.of_stored(rel, page.meta.sha256))
-            writes, guards, validate = semantic_writes.plan_anchor_lifecycle(
-                root, rel, page.body.decode("utf-8"), text, primary_guard=primary.guard,
-            )
+            with relation_review.stored_history_allowance():
+                writes, guards, validate = semantic_writes.plan_anchor_lifecycle(
+                    root, rel, page.body.decode("utf-8"), text, primary_guard=primary.guard,
+                )
             expect = write.Expect(revision=page.meta.revision, sha256=page.meta.sha256, projected=True)
             return PreparedAnchor(who, primary, version, expect, writes, guards, validate, landings)
     except (held_fs.HeldFsError, OSError, vault.PathGuardError, request_budget.ReadBudgetExhausted,
@@ -448,7 +450,7 @@ def prepare(root: Path, request: PendingAnchor, who: RequestPrincipal, now: floa
         return Outcome.ENDED
 
 
-def _publish(writer: CollectionWriter, request: PendingAnchor, prepared: PreparedAnchor, now: float):
+def _publish(writer: CollectionWriter, request: PendingAnchor, prepared: PreparedAnchor, expires_at: float | None):
     from .. import held_fs, request_budget, vault, vocabulary_auxiliaries
     from ..governance import egress, policy
     from . import batch, projector, write
@@ -458,6 +460,9 @@ def _publish(writer: CollectionWriter, request: PendingAnchor, prepared: Prepare
     try:
         with (held_fs.acquire(projector.anchor(root)).require() as filesystem, principal.request_scope(prepared.who),
               projector._holding_boundary(root, "unit-anchor"), policy.request_policy_snapshot()):
+            now = time.time()
+            if expires_at is not None and expires_at <= now:
+                return Outcome.EXPIRED
             if failure := _session_failure(root, prepared.who, int(now)):
                 return failure
             if projector.witness(filesystem, rel) != prepared.version:

@@ -612,6 +612,7 @@ class _Claim:
     #: The reply of an earlier replay of this attached Source batch that stored some files while the boundary
     #: refused others. The next replay commits only the refused files and carries the stored outcomes.
     progress: dict[str, Any] | None = None
+    requeued_refusal: str | None = None
 
 
 @dataclass
@@ -623,6 +624,7 @@ class _Replay:
     commit_reached: bool = False
     rolled_back_error: Exception | None = None
     proved_retry_refusal: Exception | None = None
+    handed_off_refusal: str | None = None
     requested_commit_confirmed: bool = False
     closed: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -707,10 +709,24 @@ def unsettled_refusal_receipts(vault_root: Path, receipt_ids: Sequence[str]) -> 
         return None
 
 
-def replay_can_reclaim() -> bool:
-    """A worker left over from an ended replay may settle its claim but cannot take another."""
+def authorize_handed_off_refusal(error: OpError) -> None:
+    """The contention dispatcher has admitted a further attempt after this refusal."""
+    from . import mutation_journal
+
     replay = _REPLAY.get()
-    return replay is None or not replay.closed
+    if replay is not None and replay.proved_retry_refusal is not None and any(
+        cause is replay.proved_retry_refusal for cause in mutation_journal._causes(error)
+    ):
+        replay.handed_off_refusal = error.code
+
+
+def replay_can_reclaim(code: str, *, protocol_retry: bool) -> bool:
+    """Require an active replay and a retry grant for this exact stored refusal."""
+    replay = _REPLAY.get()
+    if replay is None:
+        return protocol_retry
+    return not replay.closed and (protocol_retry or code == replay.claim.requeued_refusal
+                                  or code == replay.handed_off_refusal)
 
 
 def mark_replay_reached_commit() -> None:
@@ -1515,6 +1531,7 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                     replay_key=row["replay_key"] if "replay_key" in row.keys() else None,
                     replay_digest=row["replay_digest"] if "replay_digest" in row.keys() else None,
                     progress=_progress(row) if inputs is not None else None,
+                    requeued_refusal=row["error_code"] if row["state"] == QUEUED and not row["commit_reached"] else None,
                 )
                 break
     except FileNotFoundError:

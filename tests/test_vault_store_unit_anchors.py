@@ -1571,7 +1571,7 @@ def test_stored_lifecycle_primary_authorization_does_not_grow_with_denied_histor
     assert large_checks == small_checks
 
 
-@pytest.mark.parametrize("operation", ["anchor", "observation", "edit"])
+@pytest.mark.parametrize("operation", ["anchor", "observation", "edit", "append"])
 def test_denied_lifecycle_history_is_scanned_away_from_the_writer(stored, monkeypatch, operation):  # noqa: F811
     from exomem import access, relation_review
     from exomem.collection_store import edit_back, preview
@@ -1626,16 +1626,21 @@ def test_denied_lifecycle_history_is_scanned_away_from_the_writer(stored, monkey
             from test_vault_store_served import call, commit
 
             other_page = "Knowledge Base/Notes/Independent.md"
-            changed = "Log the tide table." if operation == "observation" else "Read about the dock in"
             arguments = {"path": LIFECYCLE_PAGE, "idempotency_key": "tide-table"}
             if operation == "observation":
                 tool = "observe_memory"
+                changed = "Log the tide table."
                 arguments.update(category="rule", content=changed)
-            else:
+            elif operation == "edit":
                 tool = "edit_memory"
+                changed = "Read about the dock in"
                 arguments.update(why="Clarify the dock reference.", operation={
                     "kind": "replace_string", "old_string": "The dock is described in", "new_string": changed,
                 })
+            else:
+                tool = "manage_memory_file"
+                changed = "The channel is clear."
+                arguments.update(operation="append", content=f"\n{changed}\n")
             with ThreadPoolExecutor(max_workers=1) as work:
                 save = work.submit(call, stored, tool, **arguments)
                 try:
@@ -1655,6 +1660,84 @@ def test_denied_lifecycle_history_is_scanned_away_from_the_writer(stored, monkey
 
     assert scan_threads and not any(scan_threads)
     assert stored_body(stored, denied[0]) == b"{}\n"
+
+
+def test_a_scoped_writer_cannot_add_a_decision_past_the_stored_history_limit(
+    served, writer, public_matter_writer,  # noqa: F811
+):
+    from exomem.vault_store import read
+
+    _, authenticate = public_matter_writer
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    slot = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    directory = slot.reference.removesuffix("/prepared.json")
+    with read.snapshot(served) as view:
+        existing, _, _ = relation_review._stored_slot_names(view, directory, None)
+    missing = relation_review._LIFECYCLE_MAX_DECISIONS - sum(name != "prepared.json" for name in existing)
+    withheld = tuple(f"{directory}/{index:064x}.json" for index in range(missing))
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Restore older review history.",
+        puts=tuple(write.PagePut(path, b"{}\n") for path in withheld),
+    ))
+    _deny_paths(served, f"{directory}/00000000*.json")
+    who = authenticate("limited")
+    before = stored_body(served, LIFECYCLE_PAGE)
+    source = before.decode().replace("[[Dock]]", "the harbour guide")
+    with principal.request_scope(who):
+        preview = semantic_writes.preflight_existing(
+            served, path=LIFECYCLE_PAGE, after_source=source, operation="edit", validate_only=True,
+        )
+        planned = semantic_writes.preflight_existing(
+            served, path=LIFECYCLE_PAGE, after_source=source, operation="edit",
+            transition_token=preview.transition_token, relation_disposition="reviewed_none",
+            relation_review_hash=preview.transition_hash, relation_review_reason="The tide note names no subject.",
+        )
+        assert planned.requested_decision is not None
+        with pytest.raises(semantic_writes.SemanticWriteError, match="RELATION_REVIEW_HISTORY_LIMIT"):
+            semantic_writes.commit_existing(served, preflight=planned)
+    assert stored_body(served, LIFECYCLE_PAGE) == before
+    assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) == slot
+
+
+def test_anchor_rechecks_expiry_inside_publication(served, writer, monkeypatch):  # noqa: F811
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from exomem.collection_store import edit_back
+
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    projector.Projector(served, run=lambda work: work(writer)).run_pass()
+    before = stored_body(served, LIFECYCLE_PAGE)
+    with principal.library_scope():
+        unit = next(unit for unit in semantic_index.selected_parent_index_state(
+            served, LIFECYCLE_PAGE,
+        ).document.units if unit.anchor is None)
+    who = principal.owner_principal()
+    now = time.time()
+    expires = now + 30
+    inbox = unit_anchors.AnchorInbox()
+    inbox.offer((unit_anchors.AnchorRequest(unit.unit_ref, who, now, expires),))
+    assert unit_anchors.persist(inbox, writer)
+    (request,) = unit_anchors.pending(writer.connection, now + 1)
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    prepared = unit_anchors.prepare(served, request, who, now + 1)
+    assert isinstance(prepared, unit_anchors.PreparedAnchor)
+
+    at = [now + 1]
+    real_boundary = projector._holding_boundary
+
+    @contextmanager
+    def reaching_publication(root, operation, **kwargs):
+        with real_boundary(root, operation, **kwargs) as boundary:
+            if operation == "unit-anchor":
+                at[0] = expires + 1
+            yield boundary
+
+    monkeypatch.setattr(projector, "_holding_boundary", reaching_publication)
+    monkeypatch.setattr(unit_anchors, "time", SimpleNamespace(time=lambda: at[0], monotonic=time.monotonic))
+    assert unit_anchors.run(writer, request, prepared) is None
+    assert stored_body(served, LIFECYCLE_PAGE) == before
+    assert unit_anchors.lookup(served, unit.unit_ref) is None
 
 
 @pytest.mark.parametrize("publication_check", [1, 2], ids=["entry", "completion"])

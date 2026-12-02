@@ -155,9 +155,12 @@ _NARROW_BOUNDARY_COMMANDS = frozenset(
 )
 
 
-def _needs_lifecycle_history_request(command: Any, vault_root: Path) -> bool:
-    # These two public write commands make their one lifecycle transition in commit_existing.
-    if command.name not in ("edit_memory", "observe_memory") or os.environ.get("EXOMEM_WIDE_MUTATION_BOUNDARY"):
+def _needs_lifecycle_history_request(command: Any, arguments: Mapping[str, Any], vault_root: Path) -> bool:
+    # Each of these write doors visits commit_existing for its one lifecycle transition.
+    staged = command.name in ("edit_memory", "observe_memory") or (
+        command.name == "manage_memory_file" and arguments.get("operation") == "append"
+    )
+    if not staged or os.environ.get("EXOMEM_WIDE_MUTATION_BOUNDARY"):
         return False
     from .vault_store import mode
 
@@ -4263,7 +4266,7 @@ class IdempotencyStore:
                         source_result.pin(conn, source_result_custody.mutation_pointer(key, row), row[1])
                     disposition = self._decode_disposition(row, digest, commit_evidence=commit_evidence)
                     retry_refused = (existing_only is not None and disposition[0] == "refused"
-                                     and disposition[1].retry_replay and replay_can_reclaim())
+                                     and replay_can_reclaim(disposition[1].code, protocol_retry=disposition[1].retry_replay))
                     if not retry_refused:
                         if disposition[0] != "outcome_unknown" or not reconcile_abandoned:
                             return disposition
@@ -4948,7 +4951,7 @@ class IdempotencyStore:
         from . import source_result_custody
         from .cli_ops import public_refusal
         from .write_intake import (
-            ACCEPTED_REFUSALS, UNCERTAIN_REFUSALS, note_proved_retry_refusal, refusal_receipt_binding, replay_stopping,
+            ACCEPTED_REFUSALS, UNCERTAIN_REFUSALS, note_proved_retry_refusal, refusal_receipt_binding,
         )
 
         refusal = public_refusal(error)
@@ -4969,11 +4972,10 @@ class IdempotencyStore:
         compatible = refusal["code"] in ACCEPTED_REFUSALS
         if retryable and not compatible and refusal.get("committed") is not False:
             return False
-        retry_replay = compatible or retryable and replay_stopping()
         binding = refusal_receipt_binding()
         scope, receipt = (None, None) if binding is None else binding[1:]
         try:
-            payload = json.dumps({**refusal, "committed": False, "_intake_may_retry": retry_replay},
+            payload = json.dumps({**refusal, "committed": False, "_intake_may_retry": compatible},
                                  allow_nan=False).encode("utf-8")
             with self._connect() as conn:
                 cursor = conn.execute(
@@ -4986,7 +4988,7 @@ class IdempotencyStore:
                 return False
         except Exception:  # noqa: BLE001 - the unstored refusal is today's outcome: the row goes
             return False
-        if retry_replay:
+        if compatible or retryable:
             note_proved_retry_refusal(error)
         _log_mutation_event("terminal", receipt=_receipt_tag(key))
         self._notify_waiters()
@@ -6961,7 +6963,7 @@ class LeaseManager:
                     from .collection_store.source_dependencies import request_server
 
                     server = request_server()
-                    if server is None or not _needs_lifecycle_history_request(command, server.root):
+                    if server is None or not _needs_lifecycle_history_request(command, kwargs, server.root):
                         leaf_result = command.leaf(*injected, **kwargs)
                     else:
                         from .semantic_writes import run_staged_lifecycle_leaf
@@ -8382,6 +8384,7 @@ class LeaseManager:
         the guard is first met on the store thread, where the queue wait absorbs it.
         `routed` is the first routing's store server.
         """
+        from . import write_intake
         from .collection_store import runtime as store_runtime
         from .collection_store.source_dependencies import needs_acquisition_request
 
@@ -8397,8 +8400,6 @@ class LeaseManager:
 
         def extend(completion_deadline: float) -> float | None:
             # The store has not taken the write, so it never ran: it keeps its place while its wait allows.
-            from . import write_intake
-
             if write_intake.replay_stopping() or not wait.take_slot():
                 return None
             later = min(
@@ -8415,6 +8416,8 @@ class LeaseManager:
 
         def attempt() -> Any:
             nonlocal received, current
+            if current is not None and current.preparation_retry_wanted and current.handed_off is not None:
+                write_intake.authorize_handed_off_refusal(current.handed_off)
             current = _StoreAttempt(
                 holds_ticket=wait.ticket is not None,
                 resubmission=received,
@@ -8429,7 +8432,7 @@ class LeaseManager:
                 if server is None:
                     return run()
                 call = (server.call_record_request if needs_acquisition_request(command.name, kwargs)
-                        or _needs_lifecycle_history_request(command, server.root)
+                        or _needs_lifecycle_history_request(command, kwargs, server.root)
                         else partial(server.call, read_only=False))
                 return call(
                     run,
@@ -9760,7 +9763,7 @@ def _collection_store_thread(func):
                                                   collection=kwargs.get("collection"), records_query=records_query)
                 if server is not None:
                     if not read_only and (needs_acquisition_request(command.name, kwargs)
-                                          or _needs_lifecycle_history_request(command, server.root)):
+                                          or _needs_lifecycle_history_request(command, kwargs, server.root)):
                         return server.call_record_request(
                             lambda: func(command, *injected, **kwargs),
                             on_refusal=partial(_record_store_queue_refusal, command, kwargs, server.root),

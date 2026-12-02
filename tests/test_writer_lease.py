@@ -6041,35 +6041,31 @@ def test_startup_sweep_is_bounded_and_takes_the_oldest_rows_first(
     assert swept.status_summary()["pending"] == 3
 
 
-def test_startup_sweep_reads_a_released_store_without_changing_its_schema(
-    tmp_path: Path,
-) -> None:
-    """A 0.82.0 store carries every column the sweep reads; nothing migrates."""
+def test_startup_sweep_upgrades_a_released_store_once(tmp_path: Path) -> None:
     database = tmp_path / "state" / "idempotency.sqlite"
-    released = IdempotencyStore(database)
+    database.parent.mkdir(mode=0o700)
     with sqlite3.connect(database) as conn:
-        before = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mutations'").fetchone()
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(mutations)").fetchall()}
-    assert columns == {
-        "key",
-        "digest",
-        "state",
-        "result",
-        "updated_at",
-        "owner",
-        "attempt_id",
-        "commit_token",
-        "commit_secret",
-    }
-    del released
+        conn.execute(
+            "CREATE TABLE mutations (key TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL, "
+            "result BLOB, updated_at REAL NOT NULL, owner TEXT, attempt_id TEXT, commit_token TEXT, commit_secret BLOB)"
+        )
+    if os.name != "nt":
+        database.chmod(0o600)
     _seed_idempotency_row(database, "dead:legacy", owner="4244:deadbeefdeadbeef", updated_at=1.0)
 
     IdempotencyStore(database)
 
     with sqlite3.connect(database) as conn:
-        after = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mutations'").fetchone()
-    assert after == before
+        migrated = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mutations'").fetchone()
+        assert conn.execute(
+            "SELECT refusal_scope, refusal_receipt FROM mutations WHERE key = 'dead:legacy'"
+        ).fetchone() == (None, None)
     assert _row_state(database, "dead:legacy")[0] == "completed"
+
+    IdempotencyStore(database)
+
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mutations'").fetchone() == migrated
 
 
 def test_startup_sweep_counts_stay_content_free_in_coordination_status(
@@ -6303,18 +6299,37 @@ def test_an_expired_refusal_row_is_removed_like_any_other_terminal(tmp_path: Pat
     assert _stored_state(database, "intake:1") is None
 
 
-def test_a_stopped_replay_keeps_permission_to_retry_after_a_proved_reference_refusal(tmp_path, monkeypatch):
+@pytest.mark.parametrize("permission", ["dispatcher", "requeue"])
+def test_a_proved_reference_refusal_waits_for_retry_permission(tmp_path, permission):
+    from dataclasses import replace
+
     from exomem import write_intake
+    from exomem.writer_lease import StoredRefusal
 
     store = IdempotencyStore(tmp_path / "idempotency.sqlite")
+    claim = write_intake._Claim("receipt", "episode_memory", {}, {}, None, 1, 0, None, None)
+    replay = write_intake._Replay(tmp_path, claim)
+    token = write_intake._REPLAY.set(replay)
+    error = OpError(
+        "REFERENCE_PREPARATION_UNAVAILABLE", "reference ownership could not be validated",
+        details={"status": "retryable", "committed": False},
+    )
 
-    def stopped_before_writing():
-        raise OpError("REFERENCE_PREPARATION_UNAVAILABLE", "reference ownership could not be validated",
-                      details={"status": "retryable", "committed": False})
+    def refused_before_writing():
+        raise error
 
-    with monkeypatch.context() as stopping:
-        stopping.setattr(write_intake, "replay_stopping", lambda: True)
-        with pytest.raises(OpError, match="REFERENCE_PREPARATION_UNAVAILABLE"):
-            store.run("intake:1", "digest", stopped_before_writing, existing_only=lambda: False)
-
-    assert store.run("intake:1", "digest", lambda: {"ok": True}, existing_only=lambda: True) == {"ok": True}
+    try:
+        with pytest.raises(OpError, match=error.code):
+            store.run("intake:receipt", "digest", refused_before_writing, existing_only=lambda: False)
+        with pytest.raises(StoredRefusal, match=error.code):
+            store.run("intake:receipt", "digest", lambda: pytest.fail("the terminal leaf ran again"),
+                      existing_only=lambda: True)
+        if permission == "dispatcher":
+            write_intake.authorize_handed_off_refusal(error)
+        else:
+            replay = write_intake._Replay(tmp_path, replace(claim, requeued_refusal=error.code))
+            write_intake._REPLAY.set(replay)
+        assert store.run("intake:receipt", "digest", lambda: {"ok": True},
+                         existing_only=lambda: True) == {"ok": True}
+    finally:
+        write_intake._REPLAY.reset(token)

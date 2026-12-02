@@ -2650,6 +2650,7 @@ _STORED_HISTORY: contextvars.ContextVar[dict[_StoredHistoryKey, relation_review.
 
 def run_staged_lifecycle_leaf(server, work: Callable[[], Any]) -> Any:
     """Run the existing leaf on the writer and collect any requested census beside it."""
+    from . import request_budget
     from .collection_store.source_dependencies import store_unit
     from .writer_lease import active_mutation_committed
 
@@ -2663,8 +2664,13 @@ def run_staged_lifecycle_leaf(server, work: Callable[[], Any]) -> Any:
                 # Only a prepublication yield may run a second unit of the same accepted edit.
                 if active_mutation_committed() or preparation == 2:
                     raise SemanticWriteError("STALE_SEMANTIC_WRITE", "lifecycle history changed; retry the edit") from None
-                with call_spans.span("semantic.lifecycle_census"):
-                    history[needed.request.key] = needed.request.collect()
+                try:
+                    with call_spans.span("semantic.lifecycle_census"), relation_review.stored_history_allowance():
+                        history[needed.request.key] = needed.request.collect()
+                except request_budget.ReadBudgetExhausted:
+                    raise SemanticWriteError(
+                        "STALE_SEMANTIC_WRITE", "lifecycle history could not be checked in time; retry the edit"
+                    ) from None
     finally:
         _STORED_HISTORY.reset(token)
 
