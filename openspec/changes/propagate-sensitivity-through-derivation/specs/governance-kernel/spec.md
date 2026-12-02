@@ -30,7 +30,7 @@ A vault that does not run the vault store SHALL refuse to compile a policy with 
 
 ### Requirement: Class selection stays held until restricted reads join page visibility
 
-A vault that runs the vault store SHALL refuse to compile a policy with a scope that selects by `sensitivity` until the store joins page visibility into every restricted read. The error SHALL carry `SENSITIVITY_STORE_PENDING` and tell the owner to select the pages by path, project, tag or type instead.
+A vault that runs the vault store SHALL refuse to compile a policy with a scope that selects by `sensitivity` until two conditions hold: the store joins page visibility into every restricted read, including the generated activity log and indexes and the link repair after a rename; and a Records row edited without `sources` keeps its earlier version's source bindings. The error SHALL carry `SENSITIVITY_STORE_PENDING` and tell the owner to select the pages by path, project, tag or type instead.
 
 #### Scenario: A store vault before the release
 
