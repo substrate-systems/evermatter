@@ -627,12 +627,13 @@ says how an opening ends. Run this procedure on the node with its admin kubeconf
 4. If the Deployment shows no ready pod, fix the reason that `admin -n exomem-cloud describe deployment exomem-break-glass-reaper` shows.
 5. If the reaper runs and logs `was not fully ended`, fix the API error that the line names.
 6. If the reaper cannot run soon, agree a restart window with the recovery operator for each affected namespace.
-   Finish or pause recovery safely and pause new openings for that namespace until the restart completes.
+   Finish or pause recovery safely. Keep new openings paused in that namespace until steps 7 and 8 are done.
 7. Immediately before each restart, repeat step 1 and check every opening in the namespace.
    Proceed only if the list still shows an overdue binding and every binding there has expired.
    Run `admin -n <namespace> delete pods --all` to end the sessions.
    Admission lets only the reaper delete the bindings, so they stay until the reaper runs.
-8. If the restart happened before the last affected certificate expired, repeat steps 6 and 7 after that expiry.
+8. If the restart happened before the last affected certificate expired, repeat step 7 after that expiry.
+   Check certificate expiry against the fresh binding list before deleting pods again.
    Use the `notAfter` time printed by the mint for each opening. If the time is unavailable, wait 61 minutes from that binding's creation time. The mint checks the certificate's maximum lifetime before creating its bindings.
 
 Expected result: the reaper logs `deleted <n> binding(s)`, step 1 lists no overdue binding,
