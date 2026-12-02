@@ -257,14 +257,20 @@ In store mode, a read by a caller that a filter applies to SHALL return the resu
 
 #### Scenario: Governance inspection treats a withheld path as missing
 
-- **WHEN** a non-owner uses `explain` or `simulate` for a path withheld from it at no disclosure, for any reason, and again after the path is deleted
+- **WHEN** in store mode a non-owner uses `explain` or `simulate` for a path withheld at no disclosure, for any reason, and again after the path is deleted
 - **THEN** both requests receive the same error class and text
 - **AND** a path with a terminal `release_reason` stays inspectable, and owner inspection is unchanged
 
-#### Scenario: A whole-vault maintenance pass or census is the owner's
+#### Scenario: A whole-vault maintenance pass is the owner's
 
-- **WHEN** a filtering caller runs a maintenance mode whose report or plan id reduces every page (`fix`, `backfill-ids` or `reconcile`), or the semantic census of an adoption scan
+- **WHEN** in store mode a filtering caller runs a maintenance mode whose report or plan id reduces every page (`fix`, `backfill-ids` or `reconcile`)
 - **THEN** it receives the owner-only refusal that an audit receives, decided before anything is read
+
+#### Scenario: An adoption scan refuses only its whole-vault census
+
+- **WHEN** in store mode a filtering caller requests a scan-only adoption report
+- **THEN** the scan returns its filtered overview and the owner-only refusal in its `semantic_census` field
+- **AND** the scan does not run the semantic census
 
 #### Scenario: Four cases stay exceptions
 

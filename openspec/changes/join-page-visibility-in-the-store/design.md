@@ -190,7 +190,7 @@ The authorizer guards against honest mistakes by code in this repository. It is 
 
 **Static rules** apply to every plain request reader, the owner's included:
 
-- Allow SELECT, READ, FUNCTION, RECURSIVE, TRANSACTION and a closed list of read-only PRAGMAs. FTS5 issues `data_version`. Deny every other action. A probe on a stock SQLite shows PRAGMA writes, DDL and ATTACH refused.
+- Allow SELECT, READ, FUNCTION, RECURSIVE, TRANSACTION and a closed list of reader PRAGMAs. FTS5 issues `data_version`. Only `busy_timeout` can set a connection value, so a budgeted read can stop waiting. Deny every other action, including DDL and ATTACH.
 - Allow a read of a protected table only when the innermost view is one of the connection's random-named inner views or trusted views. In the probe, a CTE named like a public view is refused, while recursive walks and counts over governed views work.
 - The rules never depend on the request, because SQLite authorizes at prepare time. A cached statement therefore stays valid across requests.
 
@@ -304,7 +304,7 @@ Four cases stay exceptions to "as if absent", as they are today. They are not am
 
 ## Parity proof
 
-1. **Equality check.** Run it on a small generated vault, for each drill caller layout and each registered read that has an argument generator: `R(vault, V) = R(vault minus V's withheld pages, V)`. Normalise revisions, cursors, receipts and timestamps first. The base-commit run lists its differences. Each one must map to a named difference or exception, or be fixed.
+1. **Equality check.** Run it on a small generated vault for each drill caller layout and each registered read that has an argument generator. Compare the read with the same read after removing the caller's withheld pages. Use the scalar release decision to identify those pages and check the fixture's known permissions. Normalise revisions, cursors, receipts and timestamps first. Each remaining difference must map to a named difference or exception, or be fixed.
 2. **Canary run.** Run every registered read, enumerated from the registry, under a filtering caller. It fails on any canary path, title or count. A new read joins it with no test of its own. The equality check also needs the read's argument generator.
 3. **Authorizer** in record mode over the same run, and the schema-walk check of D9 over a migrated store.
 4. **Old against new,** for each converted reader, recorded in its pull request.
@@ -319,7 +319,7 @@ Four cases stay exceptions to "as if absent", as they are today. They are not am
    - blocked policy and its recovery, a fail-closed access file (the recall-exclusion function excludes every path and no row changes), unresolved principal, unresolved membership and unbound worker (the view predicate raises an error);
    - migration, rollback and git revert.
 
-These run in the pull request tier only when a reader or a governance module changes, and in full on `main`.
+The pull request tier runs these checks when their test modules change. The merge queue runs the core shards for code changes. The main and Full tiers retain the complete checks.
 
 ## Scale budget
 

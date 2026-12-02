@@ -14031,15 +14031,18 @@ def op_maintain_memory(
         )
     from . import due_state as due_state_module
 
+    if mode in ("fix", "backfill-ids"):
+        from .vault_store.mode import store_mode_for_reads
+
+        _require_job_plan_arguments(mode, dry_run, plan_id, why)
+        if store_mode_for_reads(vault_root):
+            # These plans count or hash every page, including pages that the caller may not see.
+            refusal = egress_module.owner_only_aggregate(vault_root)
+            if refusal is not None:
+                return refusal
     if mode == "fix":
         from . import maintenance_jobs as maintenance_jobs_module
 
-        _require_job_plan_arguments(mode, dry_run, plan_id, why)
-        # A fix pass reads and rewrites pages across the whole vault, as reconcile does: its counts and plan id
-        # reduce pages the caller may not see, so it is the owner's (`owner_only_aggregate`).
-        refusal = egress_module.owner_only_aggregate(vault_root)
-        if refusal is not None:
-            return refusal
         # A fix pass rewrites every page it can repair, and reconcile rebuilds
         # the whole projection: both are batches, and neither should be able to
         # deliver one counters block per file it touched.
@@ -14080,11 +14083,6 @@ def op_maintain_memory(
     if mode == "backfill-ids":
         from . import maintenance_jobs as maintenance_jobs_module
 
-        _require_job_plan_arguments(mode, dry_run, plan_id, why)
-        # Assigning ids walks every page, and the plan id hashes them all: the owner's, as for `fix`.
-        refusal = egress_module.owner_only_aggregate(vault_root)
-        if refusal is not None:
-            return refusal
         with due_state_module.batch_scope(vault_root):
             try:
                 report = memory_refs_module.backfill_ids(

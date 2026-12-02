@@ -705,6 +705,14 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 with scope():
                     before[caller] = comparable(answer(command, vault, arguments, source_schema), inbound_links=links)
     expected = copy.deepcopy(before)
+    # These store-mode refusals are named in the governance-kernel delta. The owner and every other response
+    # still use the file-mode baseline, and all samples must pass the same store access checks.
+    if sample in ("govern_memory:explain", "govern_memory:simulate"):
+        expected["external"] = {"refusal": "GovernanceError", "reason": "INVALID_INSPECTION_PATH: path must be canonical"}
+    elif sample in ("maintain_memory:fix", "maintain_memory:backfill-ids"):
+        expected["external"] = {"available": False, "reason": "audience_restricted"}
+    elif sample == "adopt_vault:scan-only":
+        expected["external"]["semantic_census"] = {"available": False, "reason": "audience_restricted"}
     if sample == "observe_memory:supersede":
         # The store preview binds a stored relationship to its transition token.
         for caller, scope in callers.items():

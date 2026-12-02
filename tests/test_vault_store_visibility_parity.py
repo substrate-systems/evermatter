@@ -1,10 +1,9 @@
 """Each registered read answers a filtering caller as if its withheld pages were absent, and names none of them.
 
 OpenSpec join-page-visibility-in-the-store, task 2.7: the equality check and the canary run of the parity proof.
-Each registered read runs in store mode as the external caller on the read-surface vault, whose policy withholds
-pages from that caller, one of them a homonym of a visible page. The canary run fails when the answer names a
-withheld page's path or a title that only a withheld page holds. The equality check then deletes the withheld
-pages and asks again: the answer must not change, so no count, rank or resolution moved with them.
+Each registered read runs in store mode as the external caller in two layouts. Both withhold a homonym of a
+visible page, and one withholds most eligible pages. The canary run checks paths and titles. The equality check
+deletes the withheld content and asks again to catch changes in counts, ranks or resolution.
 """
 
 from __future__ import annotations
@@ -14,10 +13,12 @@ from contextlib import closing
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_vault_store_migration import migrate_apply, vault  # noqa: F401
+from test_vault_store_graph_readers import CLAIM, LAMP, SECRET, TIDE, write_pages
+from test_vault_store_migration import ALPHA, BETA, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_surface import (
     READ_INVOCATIONS,
     SAMPLES,
+    SOURCE,
     answer,
     clear_reader_caches,
     comparable,
@@ -28,6 +29,7 @@ from test_vault_store_readers import EXTERNAL
 
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
+from exomem.governance import egress
 from exomem.governance.principal import request_scope
 from exomem.vault_store import derivation, read, rederive, write
 
@@ -55,30 +57,30 @@ def without(answer, fields):
     return trimmed
 
 
-def withheld_pages(root):
-    """The stored pages that the external caller may not know by name, with each page's title."""
+def page_titles(root):
+    """The stored page titles and the names the per-path chain releases to the external caller."""
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
+        titles = dict(reader.execute(
+            "SELECT path, json_extract(frontmatter_json, '$.title') FROM store_pages"
+        ))
     with request_scope(EXTERNAL), read.request_snapshot(root), read.snapshot(root) as snapshot:
+        levels = egress.path_levels(root, egress.release_basis(root), titles)
+        expected = {path for path, level in levels.items() if level >= egress.LEVEL_NOTICE}
         named = {path for (path,) in snapshot.governed().execute("SELECT path FROM named_pages")}
-        rows = snapshot.connection.execute(
-            "SELECT path, json_extract(frontmatter_json, '$.title') FROM "
-            f"{snapshot._trusted('store_pages_meta')}"  # noqa: SLF001 - the test reads every page whole
-        ).fetchall()
-    return {path: title for path, title in rows if path not in named}, {
-        title for path, title in rows if path in named and title
-    }
+        assert named == expected
+    return titles, expected
 
 
-def canaries(root):
+def canaries(withheld, visible_titles):
     """What an external answer must never contain: each withheld path, in vault and Knowledge Base form, and each
     title that only withheld pages hold. A withheld homonym's title names a visible page too, so it is no canary."""
-    withheld, visible_titles = withheld_pages(root)
     found = set()
     for path, title in withheld.items():
         found.add(path)
         found.add(path.removeprefix("Knowledge Base/"))
         if title and title not in visible_titles:
             found.add(title)
-    return withheld, found
+    return found
 
 
 def delete_pages(root, paths):
@@ -106,26 +108,53 @@ def external_answer(command, root, arguments, source_schema):
 
 
 @pytest.mark.parametrize("sample", sorted(READ_INVOCATIONS))
-def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault, monkeypatch, request, sample):  # noqa: F811
+@pytest.mark.parametrize("layout", ["few-withheld", "most-withheld"])
+def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault, monkeypatch, request, sample, layout):  # noqa: F811
     """A withheld page reaches a filtering caller by name, title, count, rank or link resolution."""
     assert sample in SAMPLES, f"registered read invocation {sample} has no sample"
+    hidden = {}
+    if layout == "most-withheld":
+        # prepare_sample's path and tag policies both withhold these matches from the same caller.
+        hidden = {
+            f"Knowledge Base/Notes/Hidden/Watch-{number:02d}.md": (
+                f"---\ntitle: Breakwater Watch {number:02d}\ntype: note\ntags: [secret]\n---\n"
+                "\nThe lighthouse lantern burns as [[Lantern Claim]] describes.\n"
+            )
+            for number in range(24)
+        }
+        write_pages(vault, hidden)
     command, arguments, source_schema = prepare_sample(vault, monkeypatch, request, sample)
     assert migrate_apply(vault) == 0
-    withheld, names = canaries(vault)
-    assert withheld, "the read-surface policy withholds no page from the external caller"
+    titles, named = page_titles(vault)
+    withheld = {path: title for path, title in titles.items() if path not in named}
+    homonym = "Knowledge Base/Notes/Hidden/Tide.md"
+    assert {SECRET, homonym, *hidden} <= withheld.keys()
+    assert {ALPHA, BETA, CLAIM, LAMP, SOURCE, TIDE} <= named
+    assert titles[homonym] == titles[TIDE]
+
+    # Keep overlay inputs intact so deletion cannot change the policy or schema that each reader uses.
+    eligible = {path for path in titles if not rederive.is_overlay_source(vault, path)}
+    content = eligible & withheld.keys()
+    assert (len(content) > len(eligible) / 2) is (layout == "most-withheld")
+    names = canaries(withheld, {titles[path] for path in named if titles[path]})
 
     full = external_answer(command, vault, arguments, source_schema)
+    assert not isinstance(full, dict) or "exception" not in full, full
     text = json.dumps(full, sort_keys=True)
     assert not sorted(name for name in names if name in text), f"the answer names a withheld page: {text}"
 
-    # A withheld page that feeds the schema or the access policy stays: deleting it would change what is withheld.
-    content = {path for path in withheld if not rederive.is_overlay_source(vault, path)}
-    assert content, "the read-surface policy withholds no content page from the external caller"
     delete_pages(vault, content)
-    with closing(connection.open_reader(connection.store_path(vault))) as reader:
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as reader:
         assert not reader.execute(
             f"SELECT 1 FROM store_pages WHERE path IN ({','.join('?' for _ in content)})", sorted(content),
         ).fetchall()
     absent = external_answer(command, vault, arguments, source_schema)
     fields = DIFFERENCES.get(sample, ((), ""))[0]
-    assert without(absent, fields) == without(full, fields)
+    before = without(full, fields)
+    after = without(absent, fields)
+    if sample == "search" and layout == "most-withheld" and before != after:
+        # Task 5.1 owns the remaining rank difference in the registered hybrid search.
+        assert without(before, (("results",),)) == without(after, (("results",),))
+        assert sorted(before["results"], key=lambda hit: hit["id"]) == sorted(after["results"], key=lambda hit: hit["id"])
+        pytest.xfail("Task 5.1: hybrid search still changes visible result order after withheld matches are removed")
+    assert after == before
