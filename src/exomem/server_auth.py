@@ -77,6 +77,10 @@ class CloudCellTokenVerifier(TokenVerifier):
             else None
         )
 
+    @property
+    def has_bearer(self) -> bool:
+        return self._expected is not None or self._previous is not None
+
     def matches(self, presented: str) -> bool:
         candidate = hashlib.sha256(presented.encode("utf-8")).digest()
         matched_current = self._expected is not None and hmac.compare_digest(self._expected, candidate)

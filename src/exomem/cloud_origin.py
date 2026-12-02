@@ -328,10 +328,11 @@ def _report_request(
 
 
 class CloudOriginMiddleware:
-    """Offer the signed proof as a second way to authenticate a Cloud MCP route."""
+    """Bind the signed origin. On a stateless route the proof can supply transport auth."""
 
-    def __init__(self, bearer_gate) -> None:
+    def __init__(self, bearer_gate, *, proof_only: bool) -> None:
         self.bearer_gate = bearer_gate
+        self.proof_only = proof_only
         self.enforce = cloud_containment.ENFORCE
 
     async def __call__(self, scope, receive, send) -> None:
@@ -357,6 +358,11 @@ class CloudOriginMiddleware:
                     status_code=401,
                 )(scope, receive, send)
             else:
+                await self.bearer_gate(scope, receive, send)
+            return
+
+        if not self.proof_only:
+            with bound(request_origin):
                 await self.bearer_gate(scope, receive, send)
             return
 

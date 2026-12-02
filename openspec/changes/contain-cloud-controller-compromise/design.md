@@ -59,7 +59,7 @@ Today the static per-cell bearer is the cell's gate, and the gateway's Ed25519 p
 - The cell's health-only port (`cell-recall-lagging`) stays unauthenticated and content-free, as before.
 
 **Migration.**
-1. For one release, MCP accepts either credential and records which ones verified. Upload and download require their request-bound proofs throughout.
+1. For one release, Cloud's stateless MCP transport accepts either credential and records which ones verified. Upload and download require their request-bound proofs throughout.
 2. Once the logs show no bearer-only MCP requests for that release, MCP requires the proof.
 3. `cellctl` stops rendering `cell-token`, and the chart drops the bearer key Secret.
 
@@ -422,7 +422,7 @@ The dual-accept plan for each caller:
 
 | Caller | Today | Change |
 |---|---|---|
-| `/mcp` | Requires the bearer; reports the proof | Task 3.4 accepts a valid proof alone and binds the owner from it. Task 5.1 requires the proof |
+| `/mcp` | Requires the bearer; reports the proof | On Cloud's stateless transport, task 3.4 accepts a valid proof alone and binds the owner from it. Task 5.1 requires the proof |
 | `/upload`, `/download` | Require the bearer and a proof bound to the request | Task 3.4 accepts the proof alone |
 | Cell startup and ID readers | Require the token, and read the cell's own ID through it | Task 3.4 requires a gateway proof key or a configured bearer. Every reader listed above takes the ID from `EXOMEM_CLOUD_CELL_ID` |
 | Gateway | Sends the bearer and the proof, or the bearer alone when signing fails | Task 5.1 refuses a request without the proof. Task 7.1 stops deriving and sending the bearer |
@@ -434,7 +434,7 @@ The dual-accept plan for each caller:
 
 Order: task 5.1 switches only after the rehearsal probes and the latency script carry a proof. Task 7.1 follows task 5.1 and a release whose logs show no bearer-only request (D1 step 2), and it starts only once every cell runs the image of task 3.4. A cell image older than 3.4 does not start without the token.
 
-**Task 3.4.** Mount the proof gate on the MCP transport routes while FastMCP still verifies the legacy bearer. A verified proof supplies the cell's owner identity and the login for that request. Without a verified proof, report mode leaves the bearer gate in charge. The cell reads its identity from `EXOMEM_CLOUD_CELL_ID`. A cell with neither the current nor previous bearer must have an effective gateway verification key before it starts. The upload and download routes require a fresh proof for the exact ticket or path before they touch the data.
+**Task 3.4.** Mount the proof gate on Cloud's stateless Streamable HTTP route while FastMCP still verifies the legacy bearer. A verified proof supplies the cell's owner identity and the login for that request. Without a verified proof, report mode leaves the bearer gate in charge. Stateful Streamable HTTP and SSE keep their bearer gate because the cell owner identity cannot identify which login owns a transport session. A cell without either bearer starts only with an effective gateway verification key and the stateless transport. The cell reads its identity from `EXOMEM_CLOUD_CELL_ID`. The upload and download routes require a fresh proof for the exact ticket or path before they touch the data.
 
 ### Tasks 3.1 and 3.2: names that the report-mode release fixes
 

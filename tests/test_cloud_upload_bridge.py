@@ -637,6 +637,41 @@ def test_cell_without_either_authentication_method_refuses_startup(vault, monkey
         server.build_server(require_auth=True)
 
 
+def test_stateful_cloud_mcp_keeps_the_bearer_gate(vault, monkeypatch):
+    key = _configure_cell(monkeypatch)
+    mcp = server.build_server(require_auth=True)
+    try:
+        app = mcp.http_app(stateless_http=False, json_response=True)
+
+        async def scenario(client):
+            headers = {"accept": "application/json, text/event-stream", **_mcp_origin(key, LOGIN_A)}
+            initialize = {
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                           "clientInfo": {"name": "cloud-test", "version": "1"}},
+            }
+            proof_only = await client.post("/mcp", headers=headers, json=initialize)
+            both = await client.post("/mcp", headers={**headers, "authorization": f"Bearer {TOKEN}"},
+                                     json=initialize)
+            return proof_only.status_code, both.status_code
+
+        assert _run(app, scenario) == (401, 200)
+    finally:
+        mcp._exomem_local_runtime_activation._shutdown.set()
+
+
+@pytest.mark.parametrize("transport", ["http", "sse"])
+def test_bearer_free_cell_refuses_a_stateful_transport(vault, monkeypatch, transport):
+    _configure_cell(monkeypatch)
+    monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN")
+    mcp = server.build_server(require_auth=True)
+    try:
+        with pytest.raises(cloud_cell.CloudConfigError, match="requires a cell bearer"):
+            mcp.http_app(transport=transport, stateless_http=False)
+    finally:
+        mcp._exomem_local_runtime_activation._shutdown.set()
+
+
 def test_cell_without_a_bearer_starts_and_accepts_a_proof(vault, monkeypatch):
     key = _configure_cell(monkeypatch)
     monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN")
