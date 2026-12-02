@@ -1,4 +1,4 @@
-"""One process-wide metrics registry: counters + fixed-bucket histograms.
+"""One process-wide metrics registry for counters, histograms, and live samples.
 
 Every public function soft-fails: a defect here must never break the tool
 call, HTTP request, or mutation it is describing. The registry is
@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import threading
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,7 @@ class MetricsRegistry:
         self._lock = threading.Lock()
         self._buckets: tuple[float, ...] = tuple(duration_buckets_ms)
         self._counters: dict[_Key, int] = {}
+        self._gauges: dict[_Key, tuple[int, float]] = {}
         self._hist_buckets: dict[_Key, list[int]] = {}
         self._hist_sum: dict[_Key, float] = {}
         self._hist_count: dict[_Key, int] = {}
@@ -82,6 +84,14 @@ class MetricsRegistry:
         except Exception:  # noqa: BLE001 - metrics must never break the caller
             log.debug("metrics observe failed", exc_info=True)
 
+    def set_gauge(self, name: str, value: int, labels: Mapping[str, Any] | None = None) -> None:
+        try:
+            key = (name, _label_key(labels))
+            with self._lock:
+                self._gauges[key] = (value, time.time())
+        except Exception:  # noqa: BLE001 - metrics must never break the caller
+            log.debug("metrics set_gauge failed", exc_info=True)
+
     def _bucket_index(self, value: float) -> int:
         for index, bound in enumerate(self._buckets):
             if value <= bound:
@@ -95,6 +105,10 @@ class MetricsRegistry:
                     "counters": [
                         {"name": key[0], "labels": dict(key[1]), "value": value}
                         for key, value in self._counters.items()
+                    ],
+                    "gauges": [
+                        {"name": key[0], "labels": dict(key[1]), "value": value, "observed_at": observed_at}
+                        for key, (value, observed_at) in self._gauges.items()
                     ],
                     "histograms": [
                         {
@@ -110,13 +124,14 @@ class MetricsRegistry:
                 }
         except Exception:  # noqa: BLE001 - metrics must never break the caller
             log.debug("metrics snapshot failed", exc_info=True)
-            return {"counters": [], "histograms": [], "bucket_bounds_ms": list(self._buckets)}
+            return {"counters": [], "gauges": [], "histograms": [], "bucket_bounds_ms": list(self._buckets)}
 
     def restore(self, data: Any) -> None:
         try:
             if not isinstance(data, Mapping):
                 return
             with self._lock:
+                # A live sample belongs to the measuring process, which may have closed its last reader.
                 for entry in data.get("counters") or []:
                     if not isinstance(entry, Mapping):
                         continue
@@ -139,6 +154,7 @@ class MetricsRegistry:
     def reset(self) -> None:
         with self._lock:
             self._counters.clear()
+            self._gauges.clear()
             self._hist_buckets.clear()
             self._hist_sum.clear()
             self._hist_count.clear()
@@ -167,6 +183,12 @@ def observe_duration_ms(name: str, value_ms: Any, labels: Mapping[str, Any] | No
     if metrics_disabled():
         return
     _REGISTRY.observe(name, value_ms, labels)
+
+
+def set_gauge(name: str, value: int, labels: Mapping[str, Any] | None = None) -> None:
+    if metrics_disabled():
+        return
+    _REGISTRY.set_gauge(name, value, labels)
 
 
 def snapshot() -> dict[str, Any]:

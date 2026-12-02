@@ -147,6 +147,60 @@ def commit(root, **change):
     )
 
 
+def test_store_occupancy_times_served_work_from_the_take(stored, service, caplog):  # noqa: F811
+    import logging
+
+    from exomem import command_surface, metrics
+
+    server = runtime._SERVERS[stored.resolve()]
+    occupied, finish = threading.Event(), threading.Event()
+    releasing = {}
+    request_id = "af1500ff-95be-4c48-b035-879ef526c423"
+
+    def occupy():
+        occupied.set()
+        assert finish.wait(10)
+
+    def read_at_take():
+        releasing["taken"] = time.perf_counter()
+
+    def read():
+        with command_surface.mcp_request_correlation(request_id):
+            server.call(read_at_take, read_only=True, wake_maintenance=False)
+
+    holder = threading.Thread(target=lambda: server.call(occupy))
+    caller = threading.Thread(target=read)
+    with caplog.at_level(logging.DEBUG, logger=runtime.__name__):
+        holder.start()
+        try:
+            assert occupied.wait(10)
+            caller.start()
+            deadline = time.monotonic() + 10
+            while not server.has_queued_requests():
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            queued_at = time.perf_counter()
+            time.sleep(0.2)
+        finally:
+            finish.set()
+            holder.join(10)
+            if caller.ident is not None:
+                caller.join(10)
+        # A following take cannot start before the preceding occupancy record.
+        server.call(lambda: None, read_only=True, wake_maintenance=False)
+
+    occupancy = [record.fields for record in caplog.records
+                 if getattr(record, "event", None) == "store_thread_occupancy"]
+    [entry] = [fields for fields in occupancy if fields["request_id"] == request_id]
+    assert any(fields["execution"] == entry["execution"] and fields["request_id"] is None
+               for fields in occupancy)
+    assert 0 <= entry["cpu_ms"] <= entry["elapsed_ms"] + 1
+    assert entry["elapsed_ms"] < (releasing["taken"] - queued_at) * 1000
+    assert any(histogram["name"] == "exomem_store_thread_occupancy_ms"
+               and histogram["labels"] == {"execution": entry["execution"], "site": entry["site"]}
+               for histogram in metrics.snapshot()["histograms"])
+
+
 @pytest.mark.parametrize(("visible_name", "fragment", "hidden_body", "outcome"), [
     ("Beacon", "^signal", "- [rule] West signal. ^signal", "ambiguous"),
     ("Beacon Ledger", "signal", "## Signal\n\nWest signal.", "not_unit"),

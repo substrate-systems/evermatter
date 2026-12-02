@@ -285,6 +285,30 @@ item_schema:
 """
 
 
+# The late-move journey's own small summary collection, so that no other step's rows change.
+EQUIPMENT_ID = "3c9e5a71-8d24-4b06-a1f7-52e0b9d4c683"
+EQUIPMENT_PATH = "Knowledge Base/Records/Health/Equipment/_collection.md"
+EQUIPMENT_MANIFEST = f"""---
+type: collection
+exomem_id: {EQUIPMENT_ID}
+title: Equipment
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+view_mode: summary
+storage:
+  strategy: sqlite
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [asset_tag]
+  fields:
+    asset_tag: {{type: string, required: true}}
+    location: {{type: string}}
+---
+"""
+
 #: Source path to target field, and the time bases in the order the import tries them.
 MAPPING = {
     "fields": {
@@ -1423,6 +1447,63 @@ async def resume_import(journey: Journey, continuation: str, imported_at_stop: i
     )
 
 
+async def late_move_timeline(journey: Journey) -> None:
+    """OpenSpec record-value-timeline 7.2: record a late move, correct it and read the timeline by natural key."""
+    lamp = {"column": "asset_tag", "op": "eq", "value": "L-17"}
+    async with journey.service("timeline") as service:
+        with journey.step("4b. a late move, its correction and the field's timeline by natural key"):
+            await service.mutate(
+                "record_memory", action="create", manifest_path=EQUIPMENT_PATH,
+                manifest_text=EQUIPMENT_MANIFEST, why="a small collection for the timeline journey",
+            )
+
+            async def row_id() -> str:
+                found = await service.call("query_records", collection=EQUIPMENT_ID, filters=[lamp])
+                expect(len(found["rows"]) == 1, "the natural key did not select exactly one row", found)
+                return found["rows"][0]["id"]
+
+            added = await service.call(
+                "add_record", collection=EQUIPMENT_ID, item={"asset_tag": "L-17", "location": "Shelf A"},
+                effective_at="2026-03-01", why="stock count",
+            )
+            expect(added.get("outcome") == "committed", "the dated add did not commit", added)
+            moved = await service.call(
+                "edit_record", collection=EQUIPMENT_ID, record=await row_id(),
+                changes={"location": "Shelf B"}, effective_at="2026-03-07", why="moved late, recorded now",
+            )
+            expect(moved.get("outcome") == "committed", "the late move did not commit", moved)
+            move_id = moved["timeline"]["transition_id"]
+            fixed = await service.call(
+                "edit_record", collection=EQUIPMENT_ID, record=await row_id(),
+                changes={"location": "Shelf C"}, effective_at="2026-03-09", options={"corrects": move_id},
+                why="it was Shelf C, from the 9th",
+            )
+            expect(fixed.get("outcome") == "committed", "the correction did not commit", fixed)
+            read = await service.call(
+                "query_records", collection=EQUIPMENT_ID, filters=[lamp], timeline={"field": "location"},
+            )
+            spans = [(span["value"], span["effective_from"], span["effective_to"]) for span in read["spans"]]
+            expect(
+                spans == [("Shelf A", "2026-03-01", "2026-03-09"), ("Shelf C", "2026-03-09", None)],
+                "the timeline does not show the corrected move at its corrected date and value", read,
+            )
+            expect(
+                read["spans"][1]["transition_id"] == fixed["timeline"]["transition_id"]
+                and move_id not in {span["transition_id"] for span in read["spans"]},
+                "the corrected move still shows as a span, or the correction is not the span's write", read,
+            )
+            changes = await service.call(
+                "query_records", collection=EQUIPMENT_ID, filters=[lamp],
+                timeline={"field": "location", "from": "2026-03-02", "to": "2026-03-31", "changes": True},
+            )
+            expect(
+                [(span["value"], span["previous"], span["effective_from"]) for span in changes["spans"]]
+                == [("Shelf C", "Shelf A", "2026-03-09")],
+                "the changes after the first day do not list the one corrected move with its previous value",
+                changes,
+            )
+
+
 async def paged(service: Session, query: dict[str, Any], key: str, size: int | None,
                 collection: str = WORKOUTS_ID) -> tuple[list, list]:
     """Every row or group of a query across its cursor pages, with each page's plan."""
@@ -2294,6 +2375,7 @@ def run(args: argparse.Namespace) -> int:
         asyncio.run(released_phase_enrol(journey))
         continuation, imported = asyncio.run(create_and_start_import(journey))
         asyncio.run(resume_import(journey, continuation, imported))
+        asyncio.run(late_move_timeline(journey))
         asyncio.run(import_samples(journey))
         asyncio.run(field_release_journey(journey))
         copied = asyncio.run(copy_and_adopt(journey))
