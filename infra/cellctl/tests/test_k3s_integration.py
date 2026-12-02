@@ -1576,7 +1576,8 @@ def test_cellctl_against_a_real_k3s_cluster(
     assert row["hold_kind"] == "backup", dict(row)
     if verifier_outage:
         (prepare_error,) = prepare_errors
-        assert prepare_error.status == 500 and "failed calling webhook" in (prepare_error.body or ""), prepare_error
+        message = json.loads(prepare_error.body or "{}").get("message", "")
+        assert prepare_error.status == 500 and "failed calling webhook" in message, prepare_error
         asyncio.run(_exec_admin("UPDATE exomem_cloud_settings SET value=$1 WHERE key='cell_image'", json.dumps(good_image)))
     asyncio.run(_exec_admin("UPDATE exomem_cloud_cells SET desired_state = 'read_only' WHERE cell_id = $1", cell_id))
 
