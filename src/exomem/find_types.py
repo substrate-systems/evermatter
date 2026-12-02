@@ -14,7 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
-from . import call_spans, recall_timing, temporal
+from . import call_spans, date_precision, recall_timing, temporal
 
 if TYPE_CHECKING:
     from .note_types import Basis
@@ -34,13 +34,16 @@ class GraphProvenance:
     direction: str
     seed: str
     relation_label: str | None = None
+    #: The edge's authoring unit has ended: the hit is a former relation, not a current one.
+    history: bool = False
 
-    def as_dict(self) -> dict[str, str | None]:
+    def as_dict(self) -> dict[str, str | bool | None]:
         return {
             "relation_type": self.relation_type,
             "relation_label": self.relation_label,
             "direction": self.direction,
             "seed": self.seed,
+            **({"history": True} if self.history else {}),
         }
 
 
@@ -699,6 +702,9 @@ class SemanticUnitHit:
     check_by: str | None = None
     as_of: str | None = None
     until: str | None = None
+    # The written precision of each date. Absent means the default, which `as_dict` states.
+    as_of_precision: str | None = None
+    until_precision: str | None = None
     # A belief's rows and the statement rows (`semantic_units.UNIT_ROW_KEYS`). Context reads
     # them; no serializer below emits them.
     credence: str | None = None
@@ -759,10 +765,8 @@ class SemanticUnitHit:
             out["verdict"] = self.verdict
         if self.check_by is not None:
             out["check_by"] = self.check_by
-        if self.as_of is not None:
-            out["as_of"] = self.as_of
-        if self.until is not None:
-            out["until"] = self.until
+        # A date always travels with its precision, so a reader never has to guess how much of it is known.
+        out.update(date_precision.stated(self))
         if self.parent_superseded_by:
             out["parent_superseded_by"] = self.parent_superseded_by
         if self.relation_match is not None:
