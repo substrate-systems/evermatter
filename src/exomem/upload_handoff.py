@@ -400,7 +400,7 @@ def prepare_upload(
         if filename is not None and (size_bytes is None or not isinstance(filename, str) or not filename
                                      or filename != held_uploads.upload_filename(filename)
                                      or filename.splitlines() != [filename] or "\0" in filename):
-            raise ValueError("INVALID_UPLOAD_HANDOFF: give a file name without a folder and its size_bytes")
+            raise ValueError("INVALID_UPLOAD_HANDOFF: give the file's name without its folder in filename, and give size_bytes")
         large_source = lane == "source" and size_bytes is not None and size_bytes > limit
         resumable = large_source and not (cloud or import_key is not None)
         # A held request may be resumable: its session ends as a held handle, which `save_source` redeems.

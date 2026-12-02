@@ -2560,6 +2560,11 @@ def test_cloud_upload_files_on_an_old_census_answers_busy_and_its_retry_refuses_
         assert busy["error"]["retry"]["after_s"] >= 1
         assert "token" not in busy
         _await_upload_census(vault)
+        smaller = b"a" * 40
+        fits = await _tool(client, "upload_files", {
+            **arguments, "size_bytes": len(smaller), "expected_sha256": hashlib.sha256(smaller).hexdigest(),
+        }, origin)
+        assert "token" in fits
         refused = await _tool(client, "upload_files", arguments, origin)
         assert refused["error"]["code"] == "MEDIA_ALLOWANCE_EXCEEDED"
         assert "token" not in refused
@@ -2567,6 +2572,31 @@ def test_cloud_upload_files_on_an_old_census_answers_busy_and_its_retry_refuses_
     _run(app, scenario)
 
     assert walked_on == ["media-upload-census"]
+
+
+def test_upload_confirmation_can_read_a_newer_recorded_census(vault: Path, selected_store, monkeypatch):
+    """Offload can record a new count between the background census and its read-back."""
+    from exomem import media_jobs, media_store
+
+    used = _recorded_by_a_batch(vault)
+    values, config = selected_store
+    config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": used + 40}}}))
+    count = media_store.take_census
+
+    def count_while_offload_records_a_newer_census(path):
+        measured = count(path)
+        later = datetime.fromisoformat(measured.observed_at) + timedelta(microseconds=1)
+        with sqlite3.connect(media_jobs.MediaJobStore(path).path) as connection:
+            connection.execute("UPDATE media_owner_census SET observed_at = ?", (later.isoformat(),))
+        return measured
+
+    monkeypatch.setattr(media_store, "take_census", count_while_offload_records_a_newer_census)
+    assert isinstance(media_store.upload_refusal(vault, 41, "talk.mp4", "source", before_body=True),
+                      media_store.UploadBusy)
+    _await_upload_census(vault)
+
+    refused = media_store.upload_refusal(vault, 41, "talk.mp4", "source", before_body=True)
+    assert isinstance(refused, str) and "exceed" in refused
 
 
 def test_a_census_recorded_before_space_was_freed_counts_again_before_it_refuses(vault: Path, selected_store):

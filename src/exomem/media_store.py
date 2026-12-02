@@ -1953,31 +1953,32 @@ def _store_upload_decision(vault: Path, declared_bytes: int, allowance_bytes: ob
 
 
 #: How long the census that a busy answer's confirm recorded may decide the client's retry without a fresh walk.
-#: The first upload check that reads it spends it, so any later over-limit attempt counts again and media freed
-#: after that check is counted. Media freed between the confirm and that first check is counted one attempt later.
 _CONFIRMED_CENSUS_SECONDS = 60.0
 #: The retry hint before this process has timed a confirming census. A first guess only: each confirm's own
 #: time replaces it, and a retry that arrives early is answered busy again at the cost of one record read.
 _FIRST_CONFIRM_SECONDS = 5.0
+_UploadDeclaration = tuple[str, str | None, int, int | None]
+# The cell controller runs one replica per vault. Its process shares a single background count across requests.
 _confirms: dict[Path, threading.Thread] = {}
 _confirm_seconds: dict[Path, float] = {}
-#: The `observed_at` of the census each vault's last confirm recorded, until one refusal uses it.
-_confirmed_census: dict[Path, str] = {}
+# The declaration and observation from the last successful confirm, until the matching check uses them.
+_confirmed_census: dict[Path, tuple[_UploadDeclaration, str]] = {}
 #: When each vault's last confirm failed to record a census.
 _confirm_failed: dict[Path, float] = {}
 _confirms_lock = threading.Lock()
 
 
-def _spend_confirmed_census(vault: Path, recorded: RecordedCensus) -> bool:
-    """Whether `recorded` is the unspent census that this process's confirm recorded; any check that reads it spends it."""
+def _spend_confirmed_census(vault: Path, recorded: RecordedCensus, declaration: _UploadDeclaration) -> bool:
+    """Let the first matching declaration use its confirming census once."""
     with _confirms_lock:
-        if _confirmed_census.get(vault) != recorded.observed_at or recorded.older_than(_CONFIRMED_CENSUS_SECONDS):
+        if (_confirmed_census.get(vault) != (declaration, recorded.observed_at)
+                or recorded.older_than(_CONFIRMED_CENSUS_SECONDS)):
             return False
         del _confirmed_census[vault]
         return True
 
 
-def _confirm_census_in_background(vault: Path) -> UploadBusy | None:
+def _confirm_census_in_background(vault: Path, declaration: _UploadDeclaration) -> UploadBusy | None:
     """Start one confirming census of `vault` unless one runs, and hint a retry after its expected time.
 
     None when the last confirm could not record a census within the confirmed window: the upload is admitted as
@@ -1995,8 +1996,10 @@ def _confirm_census_in_background(vault: Path) -> UploadBusy | None:
                 try:
                     census = take_census(vault)
                     recorded = recorded_census(vault)
-                    if recorded is not None and recorded.observed_at == census.observed_at:
-                        kept = census.observed_at
+                    if recorded is not None and (
+                        datetime.fromisoformat(recorded.observed_at) >= datetime.fromisoformat(census.observed_at)
+                    ):
+                        kept = recorded.observed_at
                 except Exception as error:  # noqa: BLE001 - the next answer after this admits as unknown
                     log.warning("the upload allowance census failed: %s", type(error).__name__)
                 finally:
@@ -2007,7 +2010,7 @@ def _confirm_census_in_background(vault: Path) -> UploadBusy | None:
                             _confirm_failed[vault] = ended
                             _confirmed_census.pop(vault, None)
                         else:
-                            _confirmed_census[vault] = kept
+                            _confirmed_census[vault] = (declaration, kept)
                             _confirm_failed.pop(vault, None)
                         del _confirms[vault]
 
@@ -2028,14 +2031,13 @@ def upload_refusal(
     The Source lane files every other upload through `add` as an offloadable original, whatever its name, so
     a Source upload whose name is not known yet is charged. An Evidence upload whose name is not known yet
     (`filename` None) is admitted. A size known only as a range, at least `declared_bytes` and at most
-    `most_bytes`, is refused only when every size in it is. An artifact too large to offload stays on the volume in either lane. The recorded
-    census decides first. A record that says the upload does not fit is confirmed by a census: after the body has
-    arrived, read now; before the body (`before_body`), read in the background behind an `UploadBusy` answer, so
-    that the walk never holds the request. That confirm's census decides the first check that reads it while it is
-    younger than `_CONFIRMED_CENSUS_SECONDS`; any other over-limit record counts again. Only a confirmed figure refuses. No record, an unknown figure, or a configuration, volume or ledger
-    that cannot be read admits the upload: its original stays local with retryable offload demand, and offload
-    rechecks the allowance before publication. The declared size counts as a new version, because nothing
-    shows a duplicate of a stored version before the bytes arrive.
+    `most_bytes`, is refused only when every size in it is. An artifact too large to offload stays on the volume.
+    If the recorded count says the upload does not fit, a census confirms it. Before the body (`before_body`),
+    return `UploadBusy` and count in the background. After the body arrives, count on the request. A fresh
+    confirmation decides the first matching declaration. Another over-limit declaration needs its own count.
+    Admit an upload if its count, configuration, volume, or ledger is unknown. Its original stays local with
+    retryable offload demand, and offload rechecks the allowance before publication. The declared size counts as
+    a new version, because nothing shows a duplicate of a stored version before the bytes arrive.
 
     In store mode the binding projection's total at the store's head decides, with no census and no boundary.
     A projection too far behind to count now answers `UploadBusy`, which admits nothing, only for a check that
@@ -2043,6 +2045,7 @@ def upload_refusal(
     """
     from . import held_uploads, media_bindings, preserve, source_inspection
 
+    declaration = (lane, filename, declared_bytes, most_bytes)
     vault = Path(vault).resolve()
     try:
         config = originals.configuration(vault)
@@ -2072,12 +2075,12 @@ def upload_refusal(
             recorded = recorded_census(vault)
             if recorded is None:
                 return None
-            confirmed = _spend_confirmed_census(vault, recorded)
+            confirmed = before_body and _spend_confirmed_census(vault, recorded, declaration)
             decision = _upload_decision(recorded, declared_bytes, config.get("allowance_bytes"))
             if decision.code == media_allowance.MEDIA_ALLOWANCE_EXCEEDED and not confirmed:
                 if before_body:
                     # Busy before the body keeps the walk off the request; the retry reads the confirm's record.
-                    return _confirm_census_in_background(vault)
+                    return _confirm_census_in_background(vault, declaration)
                 decision = _upload_decision(take_census(vault), declared_bytes, config.get("allowance_bytes"))
     except (OSError, ValueError, TypeError, MediaStoreError, held_fs.HeldFsError) as error:  # An unreadable policy, volume, ledger or pool marker.
         log.warning("the upload allowance check admits an upload as unknown: %s", type(error).__name__)
