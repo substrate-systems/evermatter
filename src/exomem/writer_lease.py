@@ -9904,6 +9904,7 @@ def invoke_command(
                 # The same fixed phase labels as the read-only path below.
                 with body_meter as measured, call_spans.span("command.body", measured):
                     result = _invoke()
+                call_spans.mark("command.write_leaf_returned")
                 with call_spans.span("command.terminal_filter"):
                     try:
                         return postfilter(command.name, result, injected[0], request_kwargs=kwargs)

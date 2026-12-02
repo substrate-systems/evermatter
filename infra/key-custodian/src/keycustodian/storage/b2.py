@@ -16,8 +16,8 @@ from .interface import ObjectVersion
 
 # v4 reports a key's bucket restriction as the `bucketIds` list; v3 hid keys that
 # carry more than one bucket from the listing (contain-cloud-controller-compromise D9).
-_API_VERSION = "b2api/v4"
-_AUTHORIZE_URL = f"https://api.backblazeb2.com/{_API_VERSION}/b2_authorize_account"
+API_VERSION = "b2api/v4"
+AUTHORIZE_URL = f"https://api.backblazeb2.com/{API_VERSION}/b2_authorize_account"
 
 
 def _uploaded_at(milliseconds: object) -> datetime | None:
@@ -54,7 +54,7 @@ class B2Session:
     def _authorize(self) -> tuple[str, str]:
         if self._api_url and self._auth_token:
             return self._api_url, self._auth_token
-        response = self._client.get(_AUTHORIZE_URL, auth=(self._key_id, self._application_key))
+        response = self._client.get(AUTHORIZE_URL, auth=(self._key_id, self._application_key))
         response.raise_for_status()
         payload = response.json()
         self._api_url = payload["apiInfo"]["storageApi"]["apiUrl"]
@@ -72,7 +72,7 @@ class B2Session:
     def _post(self, endpoint: str, body: dict) -> dict:
         api_url, token = self._authorize()
         response = self._client.post(
-            f"{api_url}/{_API_VERSION}/{endpoint}", json=body, headers={"Authorization": token}
+            f"{api_url}/{API_VERSION}/{endpoint}", json=body, headers={"Authorization": token}
         )
         if response.status_code == 401:
             # D7/H8: B2 authorization expires after 24h. On a 401, discard
@@ -83,7 +83,7 @@ class B2Session:
             self._auth_token = None
             api_url, token = self._authorize()
             response = self._client.post(
-                f"{api_url}/{_API_VERSION}/{endpoint}", json=body, headers={"Authorization": token}
+                f"{api_url}/{API_VERSION}/{endpoint}", json=body, headers={"Authorization": token}
             )
         response.raise_for_status()
         return response.json()
