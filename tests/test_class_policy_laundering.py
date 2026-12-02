@@ -80,10 +80,11 @@ def test_a_restricted_writer_cannot_hide_a_mask_behind_a_value_yaml_cannot_build
     monkeypatch.setattr(sensitivity_writes, "unrestricted_owner", lambda root: False)
     page = "Knowledge Base/Notes/Inbox/writer/planted.md"
 
-    # The date is no date, so the safe parser raises; the guard must still see the mask as written.
-    with pytest.raises(sensitivity_writes.SensitivityWriteRefused, match="SENSITIVITY_OWNER_REQUIRED"):
-        sensitivity_writes.check_page_writes(tmp_path, [(page, "---\ntype: note\ncreated: 2026-99-99\n"
-                                                               "sensitivity_mask: [health]\n---\n# Planted\n")])
+    # The date is no date, so the safe parser raises; the guard must still see the mask, merged or not.
+    for mask in ("sensitivity_mask: [health]\n", "shared: &m {sensitivity_mask: [health]}\n<<: *m\n"):
+        with pytest.raises(sensitivity_writes.SensitivityWriteRefused, match="SENSITIVITY_OWNER_REQUIRED"):
+            sensitivity_writes.check_page_writes(
+                tmp_path, [(page, f"---\ntype: note\ncreated: 2026-99-99\n{mask}---\n# Planted\n")])
     sensitivity_writes.check_page_writes(tmp_path, [(page, "---\ntype: note\ncreated: 2026-99-99\n---\n# Kept\n")])
 
 
