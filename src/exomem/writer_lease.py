@@ -157,8 +157,12 @@ _NARROW_BOUNDARY_COMMANDS = frozenset(
 
 def _needs_lifecycle_history_request(command: Any, arguments: Mapping[str, Any], vault_root: Path) -> bool:
     # Each of these write doors visits commit_existing for its one lifecycle transition.
+    operation = arguments.get("operation")
     staged = command.name in ("edit_memory", "observe_memory") or (
-        command.name == "manage_memory_file" and arguments.get("operation") == "append"
+        command.name == "manage_memory_file" and (
+            operation == "append" or operation == "create" and arguments.get("overwrite") is True
+            and not arguments.get("validate_only")
+        )
     )
     if not staged or os.environ.get("EXOMEM_WIDE_MUTATION_BOUNDARY"):
         return False
@@ -4229,7 +4233,7 @@ class IdempotencyStore:
         reconcile_abandoned: bool = False,
         existing_only: Callable[[], bool] | None = None,
     ) -> tuple[str, Any]:
-        from .write_intake import replay_can_reclaim
+        from .write_intake import prepare_refusal_retry, replay_can_reclaim
 
         now = self.clock()
         if expires_after is not None:
@@ -4296,6 +4300,9 @@ class IdempotencyStore:
                 self._ensure_private_runtime_state()
                 if row is not None:
                     # Replace an exact uncommitted refusal, or give unknown state only to its command-specific reconciler.
+                    if retry_refused:
+                        # The proof still exists if resetting the prior intake marker fails or the process stops here.
+                        prepare_refusal_retry()
                     cursor = conn.execute(
                         "UPDATE mutations SET state = 'reserved', result = NULL, updated_at = ?, "
                         "owner = ?, attempt_id = ?, commit_token = ?, commit_secret = ? "
@@ -8431,8 +8438,9 @@ class LeaseManager:
             try:
                 if server is None:
                     return run()
-                call = (server.call_record_request if needs_acquisition_request(command.name, kwargs)
-                        or _needs_lifecycle_history_request(command, kwargs, server.root)
+                staged_history = _needs_lifecycle_history_request(command, kwargs, server.root)
+                call = (partial(server.call_record_request, wait_for_slot=True) if staged_history
+                        else server.call_record_request if needs_acquisition_request(command.name, kwargs)
                         else partial(server.call, read_only=False))
                 return call(
                     run,
@@ -9762,10 +9770,11 @@ def _collection_store_thread(func):
                         return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
                                                   collection=kwargs.get("collection"), records_query=records_query)
                 if server is not None:
-                    if not read_only and (needs_acquisition_request(command.name, kwargs)
-                                          or _needs_lifecycle_history_request(command, kwargs, server.root)):
+                    staged_history = not read_only and _needs_lifecycle_history_request(command, kwargs, server.root)
+                    if not read_only and (needs_acquisition_request(command.name, kwargs) or staged_history):
                         return server.call_record_request(
                             lambda: func(command, *injected, **kwargs),
+                            wait_for_slot=staged_history,
                             on_refusal=partial(_record_store_queue_refusal, command, kwargs, server.root),
                         )
                     return server.call(

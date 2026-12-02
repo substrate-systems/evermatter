@@ -5770,3 +5770,54 @@ def _commit_marked_for(vault: Path, ref: str) -> bool:
             "SELECT commit_reached FROM intake WHERE id = ?", (ref.removeprefix(write_intake.REF_PREFIX),)
         ).fetchone()
     return bool(row and row[0])
+
+
+def test_a_reclaimed_refusal_recovers_if_the_next_attempt_stops_before_commit(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0)
+    remember = _command("remember")
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, _remember_kwargs(vault, 37)))
+    ref = receipt["queued_write"]["ref"]
+    invoke = write_intake.invoke_in_background
+
+    @wraps(remember.leaf)
+    def refuse(*_args, **_kwargs):
+        raise OpError("COLLECTION_STORE_BUSY", "the store handoff is in progress",
+                      details={"status": "retryable", "committed": False})
+
+    def acknowledge_after_refusal(who, descriptor, command, *args, **kwargs):
+        with pytest.raises(OpError, match="COLLECTION_STORE_BUSY"):
+            invoke(who, descriptor, replace(command, leaf=refuse), *args, **kwargs)
+        raise OpError("MUTATION_ACKNOWLEDGEMENT_PENDING", "the store missed its acknowledgement",
+                      details={"status": "uncertain", "committed": None})
+
+    first = claim_head(vault)
+    with monkeypatch.context() as late:
+        late.setattr(write_intake, "invoke_in_background", acknowledge_after_refusal)
+        write_intake._apply(vault, first)
+    assert _commit_marked_for(vault, ref)
+
+    @wraps(remember.leaf)
+    def stop_before_commit(*_args, **_kwargs):
+        raise SystemExit("the store stopped before the reclaimed attempt entered its commit")
+
+    def stop_at_leaf(who, descriptor, command, *args, **kwargs):
+        return invoke(who, descriptor, replace(command, leaf=stop_before_commit), *args, **kwargs)
+
+    retry = claim_head(vault)
+    assert retry.commit_reached and retry.generation == first.generation
+    with monkeypatch.context() as crash:
+        crash.setattr(write_intake, "invoke_in_background", stop_at_leaf)
+        with pytest.raises(SystemExit):
+            write_intake._apply(vault, retry)
+
+    assert not _commit_marked_for(vault, ref)
+    resumed = claim_head(vault)
+    assert resumed.generation == first.generation + 1
+    write_intake._apply(vault, resumed)
+    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applied"
+    assert len(_pages_titled(vault, "Queued save 37")) == 1

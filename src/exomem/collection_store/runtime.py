@@ -1627,7 +1627,7 @@ class StoreServer:
         self.thread.start()
 
     def call(self, work, *, wake_maintenance=True, read_only=False, extend=None, on_refusal=None, initial=None,
-             _execution="store"):
+             _execution="store", _wait_for_slot=False):
         """Run ``work`` on the store thread and return its result or raise its error.
 
         ``read_only`` says the work changes nothing, so it runs under one view of path
@@ -1652,15 +1652,16 @@ class StoreServer:
                 return self._call(
                     work, wake_maintenance=wake_maintenance, read_only=read_only,
                     extend=extend, on_refusal=on_refusal, initial=initial, execution=_execution, site=site,
+                    wait_for_slot=_wait_for_slot,
                 )
             except BaseException:
                 fields["refused"] = 1
                 raise
 
-    def call_record_request(self, work, *, wake_maintenance=True, extend=None, on_refusal=None):
+    def call_record_request(self, work, *, wake_maintenance=True, extend=None, on_refusal=None, wait_for_slot=False):
         """Accept one bounded acquisition envelope; its short SQL units still use ordinary store calls."""
         return self.call(work, wake_maintenance=wake_maintenance, extend=extend, on_refusal=on_refusal,
-                         _execution="record")
+                         _execution="record", _wait_for_slot=wait_for_slot)
 
     def call_store_unit(self, work, *, wake_maintenance=True):
         """Return one unit's result, failure and commit observation after checkout cleanup finishes."""
@@ -1700,7 +1701,10 @@ class StoreServer:
         if checkpoint is not None:
             checkpoint()
 
-    def _call(self, work, *, wake_maintenance, read_only, extend, on_refusal, initial, execution="store", site=None):
+    def _call(
+        self, work, *, wake_maintenance, read_only, extend, on_refusal, initial,
+        execution="store", site=None, wait_for_slot=False,
+    ):
         from .. import write_intake
         from ..cli_ops import OpError
 
@@ -1739,11 +1743,30 @@ class StoreServer:
             who = effective_principal()
             request.client = (who.issuer_family, who.audience_id, who.client_binding)
             maximum = max(1, runtime_resources.resolve_policy().sync_workers // 2)
-        with self._condition:
+        def preparation_slots_full():
+            return (len(self._record_requests) >= maximum
+                    or any(active.client == request.client for active in self._record_requests))
+
+        waiting = foreground_priority.awaiting_bulk() if wait_for_slot else nullcontext()
+        with waiting, self._condition:
+            if wait_for_slot:
+                # Lifecycle history uses the preparation cap but keeps the ordinary write's acceptance wait.
+                # Wait before enqueueing so the first edit's short writer units can still be taken.
+                while not self._closed and preparation_slots_full():
+                    now = time.monotonic()
+                    left = deadline - now
+                    if left <= 0:
+                        intake_expired = take_before is not None and now >= take_before
+                        later = extend(completion_deadline) if extend is not None and not intake_expired else None
+                        if later is None or later <= deadline:
+                            refusal = self._busy_refusal("store request preparation is busy; retry this request shortly")
+                            break
+                        deadline = min(later, take_before) if take_before is not None else later
+                    else:
+                        self._condition.wait(left)
             if take_before is not None and time.monotonic() >= take_before:
                 refusal = self._busy_refusal("the collection store did not take this request within the intake wait")
-            elif record_request and (len(self._record_requests) >= maximum
-                    or any(active.client == request.client for active in self._record_requests)):
+            elif record_request and preparation_slots_full():
                 # One client cannot occupy every acquisition worker; plain reads and writes bypass this pool.
                 refusal = self._busy_refusal("store request preparation is busy; retry this request shortly")
             if not self._closed:
@@ -1772,6 +1795,7 @@ class StoreServer:
                         if request in self._requests:
                             self._requests.remove(request)
                             self._record_requests.discard(request)
+                            self._condition.notify_all()
                         raise
                     if later is not None and later > deadline:
                         deadline = min(later, take_before) if take_before is not None else later
@@ -1780,6 +1804,7 @@ class StoreServer:
                     if request in self._requests:
                         self._requests.remove(request)
                         self._record_requests.discard(request)
+                        self._condition.notify_all()
                     # Built here, where the queue is stable; journaled below, off the lock the store thread takes.
                     wait_name = "intake wait" if intake_expired else "mutation timeout"
                     refusal = self._busy_refusal(f"the collection store did not take this request within the {wait_name}")

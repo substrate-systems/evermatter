@@ -1571,7 +1571,7 @@ def test_stored_lifecycle_primary_authorization_does_not_grow_with_denied_histor
     assert large_checks == small_checks
 
 
-@pytest.mark.parametrize("operation", ["anchor", "observation", "edit", "append"])
+@pytest.mark.parametrize("operation", ["anchor", "observation", "edit", "append", "overwrite"])
 def test_denied_lifecycle_history_is_scanned_away_from_the_writer(stored, monkeypatch, operation):  # noqa: F811
     from exomem import access, relation_review
     from exomem.collection_store import edit_back, preview
@@ -1637,25 +1637,55 @@ def test_denied_lifecycle_history_is_scanned_away_from_the_writer(stored, monkey
                 arguments.update(why="Clarify the dock reference.", operation={
                     "kind": "replace_string", "old_string": "The dock is described in", "new_string": changed,
                 })
-            else:
+            elif operation == "append":
                 tool = "manage_memory_file"
                 changed = "The channel is clear."
                 arguments.update(operation="append", content=f"\n{changed}\n")
-            with ThreadPoolExecutor(max_workers=1) as work:
+            else:
+                tool = "manage_memory_file"
+                changed = "Read about the dock in"
+                source = stored_body(stored, LIFECYCLE_PAGE).decode().replace("The dock is described in", changed)
+                arguments.update(operation="create", content=source, overwrite=True, allow_curated=True)
+            with ThreadPoolExecutor(max_workers=2) as work:
                 save = work.submit(call, stored, tool, **arguments)
+                second = None
                 try:
                     assert scanning.wait(8)
+                    if operation == "observation":
+                        server = runtime._server(stored)
+                        wait_for_slot = server._condition.wait
+                        waiting = threading.Event()
+                        second_thread = []
+
+                        def wait(seconds=None):
+                            if threading.current_thread() in second_thread:
+                                waiting.set()
+                            return wait_for_slot(seconds)
+
+                        def second_observation():
+                            second_thread.append(threading.current_thread())
+                            return call(stored, tool, **{
+                                **arguments, "idempotency_key": "tide-log", "content": "Keep the next tide log.",
+                            })
+
+                        monkeypatch.setattr(server._condition, "wait", wait)
+                        second = work.submit(second_observation)
+                        assert waiting.wait(5)
                     commit(stored, puts=(write.PagePut(other_page, b"# Independent\n"),))
                     assert not save.done()
                 finally:
                     resume.set()
                 save.result(timeout=12)
+                if second is not None:
+                    second.result(timeout=12)
             bodies_after_first = stored_body(stored, LIFECYCLE_PAGE)
             scans_after_first = len(scan_threads)
             assert call(stored, tool, **arguments)["replayed"] is True
             assert len(scan_threads) == scans_after_first
             assert stored_body(stored, LIFECYCLE_PAGE) == bodies_after_first
             assert changed.encode() in bodies_after_first
+            if operation == "observation":
+                assert bodies_after_first.count(b"Keep the next tide log.") == 1
             assert stored_body(stored, other_page) == b"# Independent\n"
 
     assert scan_threads and not any(scan_threads)

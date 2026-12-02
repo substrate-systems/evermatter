@@ -625,6 +625,7 @@ class _Replay:
     rolled_back_error: Exception | None = None
     proved_retry_refusal: Exception | None = None
     handed_off_refusal: str | None = None
+    reclaimed_refusal: bool = False
     requested_commit_confirmed: bool = False
     closed: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -729,6 +730,27 @@ def replay_can_reclaim(code: str, *, protocol_retry: bool) -> bool:
                                   or code == replay.handed_off_refusal)
 
 
+def prepare_refusal_retry() -> None:
+    """Clear the superseded commit marker before replacing an exact no-effect proof."""
+    replay = _REPLAY.get()
+    if replay is None:
+        return
+    try:
+        with replay.lock:
+            if replay.closed:
+                raise RuntimeError("the replay closed before the retry was admitted")
+            if replay.commit_reached:
+                _write_replay_commit_marker(replay, reached=False)
+                replay.commit_reached = False
+            replay.reclaimed_refusal = True
+    except (OSError, sqlite3.Error, RuntimeError) as error:
+        raise OpError(
+            "MUTATION_BUSY", "the service could not open a new attempt for the queued save",
+            "Nothing to do: the service tries the queued save again.",
+            details={"status": "retryable", "committed": False},
+        ) from error
+
+
 def mark_replay_reached_commit() -> None:
     """Record, before a queued save's replay writes its first canonical byte, that it reached its commit.
 
@@ -772,14 +794,18 @@ def _mark_uncertain(replay: _Replay) -> None:
 
 
 def _mark_commit_reached(replay: _Replay) -> None:
+    _write_replay_commit_marker(replay, reached=True)
+
+
+def _write_replay_commit_marker(replay: _Replay, *, reached: bool) -> None:
     conn, claim = replay.conn, replay.claim
     if replay.closed or conn is None:
         raise RuntimeError("the replay has no open intake connection")
     conn.execute("BEGIN IMMEDIATE")
     try:
         cursor = conn.execute(
-            "UPDATE intake SET commit_reached = 1 WHERE id = ? AND generation = ? AND state = ?",
-            (claim.id, claim.generation, APPLYING),
+            "UPDATE intake SET commit_reached = ? WHERE id = ? AND generation = ? AND state = ?",
+            (int(reached), claim.id, claim.generation, APPLYING),
         )
         if cursor.rowcount != 1:
             raise RuntimeError("the queued save is no longer claimed by this replay")
@@ -1799,7 +1825,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             return (QUEUED, code, proved_retry)
         # A stored refusal states what its first attempt left: that attempt refused before any commit.
         rolled_back = isinstance(error, StoredRefusal) or (
-            not claim.commit_reached and replay.rolled_back_error is error
+            (not claim.commit_reached or replay.reclaimed_refusal) and replay.rolled_back_error is error
         )
         reported_commit = write_intake_access.failure_commit_status(refusal) is True
         cleanup_failure = code == write_intake_access.COMMITTED_FAILURE_CODE
