@@ -254,19 +254,21 @@ configuration or a device of the other backend is left.
 
 ### Before the first agent joins
 
-A pod keeps the MTU of the flannel device it started on. After an MTU rollout
-or a backend switch with the server as the only node, a pod that kept running
-sends packets larger than the new pod MTU. Nothing drops them while no pod
-traffic crosses nodes. Once an agent joins, the link drops each one that
-exceeds the new pod MTU. Run these steps before the first agent's run.
+A pod keeps the MTU its sandbox started with. After an MTU rollout or a backend
+switch with the server as the only node, a pod that kept running can send
+packets larger than the new pod MTU. Nothing drops them while no pod traffic
+crosses nodes. Once an agent joins, the link drops each one that exceeds the new
+pod MTU. Run these steps before the first agent's run. On a server installed
+with the role's current values, step 2 finds no other MTU.
 
-1. Read the switch window's start time, in UTC, from the window's record.
-2. Outside the 02:00–05:00 UTC backup window, restart the platform workloads on the pod network with the loop of step 7 of [Roll out the flannel MTU](#roll-out-the-flannel-mtu).
-3. List the pods on the pod network that started before that time: `kubectl get pods --all-namespaces -o json | jq -r --arg since "<window start, e.g. 2026-01-15T10:00:00Z>" '.items[] | select(.spec.hostNetwork != true and .status.startTime < $since) | "\(.metadata.namespace)/\(.metadata.name)"'`.
-4. If step 3 lists a cell pod, run a cell image release before the agent joins, so that cellctl recreates each cell pod. Do not delete a cell's pod by hand.
-5. Run step 3 again.
+1. Read the server's pod MTU: `ssh exomem-admin@<server> 'grep FLANNEL_MTU /run/flannel/subnet.env'`.
+2. Count the pod sandboxes on the server by interface MTU: `ssh exomem-admin@<server> 'set -o pipefail; sudo ip netns list | cut -d" " -f1 | while read -r ns; do sudo ip -n "$ns" -o link show eth0; done' | grep -o 'mtu [0-9]*' | sort | uniq -c`.
+3. If step 2 shows an MTU other than step 1's, restart the platform workloads on the pod network with the loop of step 7 of [Roll out the flannel MTU](#roll-out-the-flannel-mtu). Do it outside cellctl's backup window, `cells.backupWindow` in the platform chart's values.
+4. Run step 2 again. If it still shows another MTU, a cell pod kept it. Stop, and join the first agent only after cellctl has rolled that cell to another image, which recreates its pod. Do not delete a cell's pod by hand.
 
-Expected result: step 5 lists no pod.
+Expected result: step 2 prints one line, with step 1's MTU and a count of at
+least 1. No output, an error, or a second line means the server is not ready
+for its first agent.
 
 ### Roll the backend back
 
