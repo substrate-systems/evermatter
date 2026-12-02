@@ -48,14 +48,8 @@ class Reader:
     body batch; the caller prunes subtrees and admits files before prefetching their bytes.
     """
 
-    def __init__(
-        self, root: Path, *, max_batch_files: int = read.KEYS_PER_QUERY, released: bool = False,
-    ) -> None:
-        """`released` reads only the pages that the request's caller may read (`released_pages`, D9), for a
-        reader that would drop the others anyway; otherwise the reader sees every page, for builders and
-        governance that decide over the whole vault."""
+    def __init__(self, root: Path, *, max_batch_files: int = read.KEYS_PER_QUERY) -> None:
         self.root = root
-        self._released = released
         self._batch = read.PageBatch(root, max_batch_files=max_batch_files)
         self._metadata: dict[str, read.PageMeta] = {}
 
@@ -95,7 +89,7 @@ class Reader:
         # The final join uses the covering metadata index, keeping large body overflow off this read.
         # CROSS JOIN keeps the children as the outer loop, so each child seeks its metadata row by
         # path; joined the other way, the read scans the metadata of every page in the vault.
-        walk = """
+        sql = """
             WITH RECURSIVE children(path, tail) AS (
                 SELECT path, substr(path, :start) FROM (
                     SELECT path FROM {pages}
@@ -112,32 +106,17 @@ class Reader:
                 )
                 LIMIT :limit
             )
+            SELECT children.tail, p.path, p.revision, p.sha256, p.size, p.mtime_ns, p.frontmatter_json
+            FROM children CROSS JOIN {meta} AS p ON p.path = children.path
         """
-        if self._released:
-            # The walk visits every page's name; a page child stays only when the caller may read it. A folder
-            # child keeps its name, because a released reader decides each folder from the pages it reaches.
-            # The inner join probes the governed view by path; an outer join would build the whole view.
-            entries = """
-                SELECT children.tail, p.path, p.revision, p.sha256, p.size, p.mtime_ns, p.frontmatter_json
-                FROM children CROSS JOIN released_pages AS p ON p.path = children.path
-                WHERE instr(children.tail, '/') = 0
-                UNION ALL
-                SELECT children.tail, NULL, NULL, NULL, NULL, NULL, NULL FROM children
-                WHERE instr(children.tail, '/') > 0
-            """
-        else:
-            entries = """
-                SELECT children.tail, p.path, p.revision, p.sha256, p.size, p.mtime_ns, p.frontmatter_json
-                FROM children CROSS JOIN {meta} AS p ON p.path = children.path
-            """
         found = {}
         with read.snapshot(self.root) as view:
-            conn = view.governed() if self._released else view.connection
-            sql = (walk + entries).format(
-                pages=trusted_views.source(conn, "store_pages"),
-                meta=trusted_views.source(conn, "store_pages_meta"),
-            )
-            for tail, *row in conn.execute(sql, {
+            # Every caller decides over every page (D9): the census and the case-folded path resolution need them
+            # all, and overview filters each page through its release walk filter before it counts.
+            conn = view.connection
+            for tail, *row in conn.execute(sql.format(
+                pages=trusted_views.source(conn, "store_pages"), meta=trusted_views.source(conn, "store_pages_meta"),
+            ), {
                 "start": len(prefix) + 1, "prefix": prefix,
                 "upper": prefix + read.AFTER, "limit": -1 if limit is None else limit,
             }):

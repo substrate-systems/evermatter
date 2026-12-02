@@ -49,8 +49,9 @@ TRUSTED_SOURCES = {
     "identities": "SELECT * FROM identities",
     "prior_paths": "SELECT * FROM prior_paths",
 }
-#: What a trusted name reads on a connection with no views, where a FROM clause names the table itself.
-UNGUARDED_SOURCES = {"store_pages_meta": f"store_pages INDEXED BY {META_INDEX}"}
+#: What a trusted name reads on a connection with no views, where a FROM clause names the table itself. A subquery
+#: keeps the index hint and still takes an alias, which SQLite refuses after `INDEXED BY`.
+UNGUARDED_SOURCES = {"store_pages_meta": f"(SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX})"}
 
 
 class GovernedViewUnbound(RuntimeError):

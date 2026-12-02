@@ -635,10 +635,11 @@ def prepare_sample(root, monkeypatch, request, sample):
 
 
 #: The violation of a read that reads a protected table of the store outside a governed view (D9, `store_guard`).
-PROTECTED_READ = "protected read outside a governed view"
+PROTECTED_READ = "protected read outside a governed or trusted view"
 
-#: The registered reads that still read the protected store tables directly. Task 2.6 of
-#: join-page-visibility-in-the-store converts them to the governed views and empties this set.
+#: The registered reads that still read a protected store table outside both a governed view and a trusted view
+#: (join-page-visibility-in-the-store, D9). Task 2.6 gives each read a governed or trusted source and empties this
+#: set. Which readers still owe a governed view is the change's task list, not this set.
 UNCONVERTED_READS = frozenset({
     "adopt_vault:scan-only",
     "ask_memory",
@@ -712,7 +713,8 @@ UNCONVERTED_READS = frozenset({
 #: it may show. Its marker is strict, so a fix that makes the read pass fails here until its entry
 #: goes, and any other violation fails it as a regression.
 STORE_READ_GAPS: dict[str, tuple[str, frozenset[str]]] = {
-    sample: ("reads the store tables outside a governed view until task 2.6 converts it", frozenset({PROTECTED_READ}))
+    sample: ("reads a store table outside a governed or trusted view until task 2.6 converts it",
+             frozenset({PROTECTED_READ}))
     for sample in UNCONVERTED_READS
 }
 
