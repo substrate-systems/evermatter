@@ -8717,8 +8717,13 @@ class _ArtifactReferenceGate:
             return
         self._indexed = True
         if not self._policy_empty() or self.tombstones:
-            with call_spans.span("egress.artifact_gate.index"):
+            # Which census this request resolved against, so a slow index says whether it walked the vault: the
+            # call's span sums it, so a call's value counts its gates indexed from the published census.
+            # Left out when the index failed: an unknown branch is not 0.
+            fields: dict[str, int] = {}
+            with call_spans.span("egress.artifact_gate.index", fields):
                 self._index()
+                fields["published_census"] = int(self.census.published)
 
     def _index(self) -> None:
         self._index_entered = True

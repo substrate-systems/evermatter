@@ -170,6 +170,36 @@ def test_a_unit_search_whose_statistics_fill_meets_the_deadline_is_refused(
     assert "semantic_units" in budget.truncated
 
 
+def test_a_slow_unit_lexical_query_on_the_legacy_path_stops_at_the_deadline(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A unit search with no category or kind reads its lexical lane through the legacy synchronous
+    query, which checked no deadline: a cold disk held the call for as long as the query took. It now
+    stops at the deadline as the maintained path's queries do, and the search ends with a retry."""
+    _ask(managed_vault, None, result_level="unit")
+    unit_query = lexstore.LexicalStore._semantic_unit_query
+    serve = lexstore.LexicalStore._serve_synced_live_catalog
+    served: list[bool] = []
+
+    def cold_unit_query(self, conn, *args, **kwargs):  # noqa: ANN001, ANN202
+        _hold(conn)
+        return unit_query(self, conn, *args, **kwargs)
+
+    def counted(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        served.append(True)
+        return serve(self, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_semantic_unit_query", cold_unit_query)
+    monkeypatch.setattr(lexstore.LexicalStore, "_serve_synced_live_catalog", counted)
+
+    refusal, budget, elapsed = _refused(managed_vault, BUDGET_SECONDS, result_level="unit")
+
+    assert served, "the unit search took another path"
+    _ends_within(budget, elapsed)
+    assert refusal.code == "SEARCH_DEADLINE_REACHED"
+    assert "semantic_units" in budget.truncated
+
+
 def test_a_request_waiting_for_another_requests_catalogue_fill_stops_at_its_deadline(
     managed_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -277,6 +307,143 @@ def test_the_deadline_refusal_reaches_the_caller_whole_in_a_governed_vault(
     assert refusal.code == "SEARCH_DEADLINE_REACHED" and "ran out of time" in refusal.message
     assert refusal.remediation and "withheld" not in refusal.message + refusal.remediation
     assert walked == []
+
+
+def test_a_warming_refusal_reaches_the_caller_whole_in_a_governed_vault(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The warming refusal holds fixed text and the closed gate name, like the deadline refusal, yet the
+    terminal filter still built a census of a governed vault's files to scan it: a refusal that exists to
+    make the caller retry waited on a walk of the whole vault. It now reaches the caller as it is."""
+    _ask(managed_vault, None)
+    write_scope(managed_vault)
+    write_rule(managed_vault, ceiling=0)
+    artifact_census.clear()
+    walked: list[object] = []
+    listing = artifact_census._list_directory
+
+    def counted_listing(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        walked.append(args)
+        return listing(*args, **kwargs)
+
+    def lock_held(self, conn, *args, **kwargs):  # noqa: ANN001, ANN202
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(artifact_census, "_list_directory", counted_listing)
+    monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", lock_held)
+
+    with pytest.raises(find_module.RetrievalIndexWarming) as refused:
+        writer_lease.invoke_command(ASK, managed_vault, query=QUERY)
+
+    assert type(refused.value) is find_module.RetrievalIndexWarming
+    assert refused.value.code == "RETRIEVAL_INDEX_WARMING" and refused.value.details["site"] == "catalog_outcome"
+    assert refused.value.message == find_module.RetrievalIndexWarming.MESSAGE
+    assert walked == []
+
+
+def test_an_unmanaged_search_past_its_deadline_reads_no_files_in_place_of_the_catalogue(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An offline reader answers from page files when the catalogue cannot give a page's parent. That
+    fallback is right for a catalogue that is still being built, and wrong after the deadline: the search
+    went on to read files for as long as they took. It now ends with the deadline refusal."""
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    lexstore.ensure_fresh(vault)
+    commands.op_find(vault, query=QUERY, limit=5)
+    parents = lexstore._eligibility_metadata_query
+    held: list[bool] = []
+
+    def cold_parents(vault_root, conn, paths, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        if kwargs.get("parents_only"):
+            held.append(True)
+            _hold(conn)
+        return parents(vault_root, conn, paths, **kwargs)
+
+    resolve = find_module._resolve_page
+    resolved: list[str] = []
+
+    def counted_resolve(vault_root, rel, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        resolved.append(rel)
+        return resolve(vault_root, rel, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore, "_eligibility_metadata_query", cold_parents)
+    monkeypatch.setattr(find_module, "_resolve_page", counted_resolve)
+    budget = request_budget.RequestBudget(seconds=BUDGET_SECONDS)
+    token = request_budget.set_current(budget)
+    started = time.monotonic()
+    try:
+        with pytest.raises(find_module.SearchDeadlineReached):
+            commands.op_find(vault, query=QUERY, limit=5)
+    finally:
+        request_budget.reset_current(token)
+
+    assert held, "the search never read the parents of its candidates"
+    _ends_within(budget, time.monotonic() - started)
+    assert resolved == []
+
+
+def test_an_unmanaged_keyword_search_whose_legacy_query_is_held_stops_at_the_deadline(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An offline reader's keyword search reads its matches through the older synchronous query. Bounded at
+    the deadline, that query's stop escaped as an untyped catalogue fault; it now ends the search with the
+    deadline refusal and names the keyword lane, as the maintained path does."""
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    lexstore.ensure_fresh(vault)
+    commands.op_find(vault, query=QUERY, limit=5, mode="keyword")
+    substring = lexstore.LexicalStore._substring_query
+    held: list[bool] = []
+
+    def cold_substring(self, conn, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        held.append(True)
+        _hold(conn)
+        return substring(self, conn, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_substring_query", cold_substring)
+    budget = request_budget.RequestBudget(seconds=BUDGET_SECONDS)
+    token = request_budget.set_current(budget)
+    started = time.monotonic()
+    try:
+        with pytest.raises(find_module.SearchDeadlineReached):
+            commands.op_find(vault, query=QUERY, limit=5, mode="keyword")
+    finally:
+        request_budget.reset_current(token)
+
+    assert held, "the keyword search took another path"
+    _ends_within(budget, time.monotonic() - started)
+    assert "keyword" in budget.truncated
+
+
+def test_an_unmanaged_widening_cut_by_the_deadline_names_its_lane_not_a_failure(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An offline reader widens outside the knowledge base through the older ranking query. When the
+    deadline stopped that query, the widening reported a failed lexical lane and the budget said nothing.
+    The search still answers; the budget now names the widening and no lane is reported as failed."""
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    outside = vault / "Reference" / "widen-outside.md"
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text("# Widen\n\nmetabolism outside\n", encoding="utf-8")
+    lexstore.ensure_fresh(vault)
+    commands.op_find(vault, query=QUERY, limit=7, widen_outside_kb=True)
+    budget = request_budget.RequestBudget(seconds=3600.0)
+    ranking = lexstore.LexicalStore._bm25_query
+
+    def at_the_deadline(self, conn, tokens, k, scope, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if scope == "vault":
+            budget.deadline = time.monotonic()
+        return ranking(self, conn, tokens, k, scope, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", at_the_deadline)
+    token = request_budget.set_current(budget)
+    try:
+        cut = commands.op_find(vault, query=QUERY, limit=5, widen_outside_kb=True)
+    finally:
+        request_budget.reset_current(token)
+
+    assert find_module._OUTSIDE_KB_STAGE in budget.truncated
+    assert "outside_kb_lexical" not in (cut.get("degraded") or [])
+    assert "Reference/widen-outside.md" not in [hit["path"] for hit in cut["hits"]]
 
 
 def test_a_caller_that_stops_at_the_budget_without_a_search_keeps_the_warming_refusal(
