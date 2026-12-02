@@ -49,13 +49,14 @@ CORE_HEADROOM_WARNING_BYTES = 512
 #: `authoring` was raised from 20,900 to 23,000 for the three ownership routes (about 1,150
 #: bytes, 20,8xx to 21,960): the served contract carries the test and the deferral rule the
 #: ownership question reads, so that no copy of the wording lives in code.
-#: It was raised again to 23,100 for the weak relations and the prose-link route that the served
-#: writing rules now teach (name-every-relation): a weak edge needs a reviewed preview.
+#: It was raised again to 23,140 for the weak relations and the prose-link route that the served
+#: writing rules now teach beside the owner's-page rule (name-every-relation): a weak edge needs a
+#: reviewed preview.
 #: `routing` was raised from 12,500 to 12,600 for the `secrets` rule that tells an agent to keep
 #: identity, health and financial documents in full (12,551 bytes): it names what is kept beside
 #: what is not, so the exclusion never reads as a rule against identity numbers.
 SECTION_BYTE_CEILINGS = {
-    "authoring": 23_100,
+    "authoring": 23_140,
     "vocabulary": 11_900,
     # Raised from 5,900 to 6,600 for the `grounding` block (about 640 bytes): the check-Records-
     # before-recommending rules the compact profile serves (speak-plainly-to-agents).
