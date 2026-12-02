@@ -6256,6 +6256,18 @@ def test_a_refusal_outside_an_intake_replay_leaves_no_row_so_the_retry_runs_the_
     assert store.run("explicit:1", "digest", lambda: {"ok": True}) == {"ok": True}
 
 
+def test_a_busy_intake_attempt_can_run_again_after_the_handoff(tmp_path: Path) -> None:
+    store = IdempotencyStore(tmp_path / "idempotency.sqlite")
+
+    def refused_by_handoff() -> None:
+        raise OpError("COLLECTION_STORE_BUSY", "the store handoff is in progress")
+
+    with pytest.raises(OpError, match="COLLECTION_STORE_BUSY"):
+        store.run("intake:1", "digest", refused_by_handoff, existing_only=lambda: False)
+
+    assert store.run("intake:1", "digest", lambda: {"ok": True}, existing_only=lambda: False) == {"ok": True}
+
+
 def test_an_expired_refusal_row_is_removed_like_any_other_terminal(tmp_path: Path) -> None:
     now = [1000.0]
     database = tmp_path / "idempotency.sqlite"

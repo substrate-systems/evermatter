@@ -199,6 +199,8 @@ _IDEMPOTENCY_LEGACY_OWNER_GRACE_SECONDS = 600.0
 #: headroom; anything past it is drained by the next start and stays visible in
 #: `oldest_pending_age_seconds`, which this never resets.
 _IDEMPOTENCY_START_SWEEP_LIMIT = 64
+#: A replay clears at most this many expired refusals while it holds the SQLite write lock.
+_IDEMPOTENCY_REFUSAL_PRUNE_LIMIT = 64
 _OUTCOME_UNKNOWN_TERMINAL = ("exomem.outcome-unknown", 1)
 _OUTCOME_UNKNOWN_PAYLOAD = pickle.dumps(_OUTCOME_UNKNOWN_TERMINAL)
 _WINDOWS_DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
@@ -3544,6 +3546,10 @@ class IdempotencyStore:
                         conn.execute("ALTER TABLE mutations ADD COLUMN commit_token TEXT")
                     if "commit_secret" not in columns:
                         conn.execute("ALTER TABLE mutations ADD COLUMN commit_secret BLOB")
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS mutations_refused_expiry ON mutations (updated_at, key) "
+                        "WHERE state = 'refused'"
+                    )
                 if not path.exists():  # pragma: no cover - sqlite always creates the database
                     raise RuntimeError("idempotency runtime database was not created")
                 if os.name != "nt":
@@ -4462,7 +4468,8 @@ class IdempotencyStore:
     ) -> None:
         from .source_result_custody import close_rows
 
-        key_pattern = f"{key.partition(':')[0]}:%"
+        namespace = key.partition(":")[0]
+        key_pattern = f"{namespace}:%"
         closed_source_keys: list[str] = []
         if expires_after is not None:
             cutoff = now - expires_after
@@ -4513,12 +4520,14 @@ class IdempotencyStore:
                     (expired_key,),
                 )
             close_rows(conn, kind="mutation", keys=tuple(closed_source_keys))
-            # A refused row answers the retry of one identity and holds no Source custody.
-            conn.execute(
-                "DELETE FROM mutations WHERE key LIKE ? AND state = 'refused' "
-                "AND typeof(updated_at) IN ('integer', 'real') AND updated_at >= 0 AND updated_at <= ?",
-                (key_pattern, cutoff),
-            )
+            if namespace == "intake":
+                # Only intake replays leave refused rows. They share one expiry window and hold no Source custody.
+                conn.execute(
+                    "DELETE FROM mutations WHERE key IN ("
+                    "SELECT key FROM mutations WHERE state = 'refused' AND updated_at BETWEEN 0 AND ? "
+                    "ORDER BY updated_at LIMIT ?)",
+                    (cutoff, _IDEMPOTENCY_REFUSAL_PRUNE_LIMIT),
+                )
         # `outcome_unknown` deliberately remains retained: expiry would turn
         # an unprovable canonical cut into permission to replay the leaf.
 
@@ -4884,10 +4893,12 @@ class IdempotencyStore:
         """
         from . import source_result_custody
         from .cli_ops import public_refusal
+        from .write_intake import RETRY_REFUSALS
 
         refusal = public_refusal(error)
         if (
             refusal is None
+            or refusal["code"] in RETRY_REFUSALS
             or refusal.get("status") == "retryable"
             or refusal.get("retry_after_ms") is not None
             or refusal.get("committed", False) is not False
