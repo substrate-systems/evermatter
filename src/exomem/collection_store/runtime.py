@@ -342,8 +342,8 @@ def borrowed_writer(root, handle, manager):
     from ..writer_lease import _ACTIVE_LEASE_MANAGER
     from .writer import CollectionWriter
 
-    # A dedicated query reader owns its connection, so it does not borrow the write handle.
-    detached = isinstance(handle, connection.SnapshotHandle) and handle.query_snapshot is not None
+    # A snapshot on a reader of its own does not borrow the write handle, whatever it reads.
+    detached = isinstance(handle, connection.SnapshotHandle) and handle.own_reader
     checkout = nullcontext() if detached else manager._collection_store_checkout()
     with checkout:
         handle.require_owner_thread()
@@ -1443,11 +1443,12 @@ def on_store_thread(vault_root) -> bool:
 
 
 def drains(vault_root) -> bool:
-    """Whether a store thread in this process is about to derive ``vault_root``'s rows: it runs, its
-    store is open, its lease is not idle-released, and it is between turns. It derives at the start of
-    a turn only, so while it runs a request, a unit or a tick the rows cannot arrive within a read's
-    wait. A read waits for them only then (``vault_store.read.request_snapshot``); otherwise it
-    answers at once from its snapshot and says what lags. It takes no lock but the queue's."""
+    """Whether a store thread in this process derives ``vault_root``'s rows at once: it runs, its
+    store is open, its lease is not idle-released, and it is deriving or between turns. It derives at
+    the start of a turn, before it takes a queued request, so while it runs a request, a unit or a
+    tick the rows cannot arrive within a read's wait. A read waits for them only when the thread
+    derives at once (``vault_store.read.request_snapshot``); otherwise it answers at once from its
+    snapshot and says what lags. It takes no lock but the queue's."""
     server = _SERVERS.get(Path(vault_root).resolve())
     return (
         server is not None
@@ -1455,7 +1456,7 @@ def drains(vault_root) -> bool:
         and server.runtime is not None
         and not server._stopping()
         and not server._idle_released()
-        and not server.has_competing_work()
+        and server.derives_at_once()
     )
 
 
@@ -1561,6 +1562,7 @@ class StoreServer:
         self._stack = None
         self._request_active = False
         self._maintenance_running = False
+        self._deriving = False  # the thread is inside `_derive_owed`, which also counts as maintenance running
         self._retry_at = 0.0
         self._open_tried = False  # the store thread has made its first attempt to open the store
         self._boundary = None  # this vault's mutation boundary, read only to see whether another thread holds it
@@ -1830,7 +1832,7 @@ class StoreServer:
         return request.result
 
     def read_beside(self, work, *, initial, collection=None, progress=True, queue=True, records_query=False,
-                    borrow=True):
+                    row_list=False, borrow=True):
         """Run a read-only ``work`` on the caller's thread, over a pooled reader of the store's last commit.
 
         For import status, which must answer while a batch keeps the store thread busy. The
@@ -1846,7 +1848,9 @@ class StoreServer:
         open it is refused as busy instead, so it never runs on the store thread or takes back a
         lease the store released.
 
-        An ordinary Records query uses its query session for the store snapshot too. ``borrow`` False is the
+        An ordinary Records query uses its query session for the store snapshot too. ``row_list`` binds the read to
+        the Records deadline, row-visit allowance and lifetime on either snapshot route; ``records_query`` also
+        reads on the detached Records snapshot under its release proof (a Records query is both). ``borrow`` False is the
         snapshot route of every store read (design D2): the read takes no checkout and no reader of the writer
         handle, so only a move of the lease holds it, and it reads on a reader of its own.
         """
@@ -1872,7 +1876,7 @@ class StoreServer:
                 if records_query or not borrow:
                     # Before the Records allowance starts, so waiting for a slot never spends query time.
                     held.enter_context(self._read_slot())
-                if records_query:
+                if records_query or row_list:
                     from ..query_engine import runtime as query_runtime
 
                     deadline = query_runtime.Deadline(query_runtime.PROFILES["records"]["timeout_ms"])
@@ -2122,7 +2126,7 @@ class StoreServer:
             production = runtime._session is not None and runtime._session.production
             snapshot = connection.SnapshotHandle(
                 runtime.path, reader, handle, derived=derived, query_snapshot=query,
-                release_query_reader=query_scope.close if query_scope is not None else None,
+                release_query_reader=query_scope.close if query_scope is not None else None, own_reader=not borrow,
             )
             scope.enter_context(preview_store(self.root, snapshot, production=production))
 
@@ -2137,11 +2141,15 @@ class StoreServer:
                 return connection.busy(
                     "the store's writer lease moved while this read ran; send the same read again shortly")
 
-            def verify_query_authority():
+            def verify_lease_held():
                 # A move of the lease ends the read as retryable busy, as the wait for admission does (design D8).
                 capability.require_not_disabled(self.root)
                 if not current_query_writer():
                     raise lease_moved()
+                return True
+
+            def verify_query_authority():
+                verify_lease_held()
                 try:
                     runtime._admit(token, reads=True)
                 except OpError as error:
@@ -2202,7 +2210,9 @@ class StoreServer:
 
             if initial is not None:
                 scope.enter_context(ownership.read_scope(
-                    self.root, initial=initial, verify=verify_query_authority if records_query else None,
+                    # A Records query also asks the coordinator once more; every other snapshot read holds only the lease.
+                    self.root, initial=initial,
+                    verify=None if borrow else verify_query_authority if records_query else verify_lease_held,
                     records_snapshot=snapshot if records_query else None,
                 ))
             if records_query:
@@ -2293,10 +2303,14 @@ class StoreServer:
         """The retryable refusal of a read that did not finish within its completion deadline."""
         return self._busy_refusal("the collection store did not finish this read within its completion deadline")
 
-    def has_competing_work(self):
-        """Whether an active store operation or queued request would delay a new read."""
+    def derives_at_once(self):
+        """Whether the thread derives owed rows before it starts anything that would outlast a read's wait.
+
+        True while it derives (`_derive_owed`) and between turns, where a turn derives first and takes the queue
+        after, so queued requests never hold the derivation back. False while it runs a request, a unit or a tick.
+        """
         with self._condition:
-            return self._request_active or self._maintenance_running or bool(self._requests)
+            return self._deriving or not (self._request_active or self._maintenance_running)
 
     def has_queued_requests(self):
         """Whether a request waits for the store thread now. Work that visits the thread in units
@@ -2429,7 +2443,8 @@ class StoreServer:
             if not store_mode.store_mode_for_reads(self.root):
                 derivation.settled(self.root)
                 return
-            with (self._competing_maintenance(), principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+            with (self._competing_maintenance(deriving=True), principal.library_scope(),
+                  preview_store(self.root, self.runtime) as writer,
                   state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot()):
                 if self._derivation_handle is not writer.handle:
                     with derivation.scope(self.root):
@@ -2596,12 +2611,13 @@ class StoreServer:
                 self._condition.notify_all()
 
     @contextmanager
-    def _competing_maintenance(self):
+    def _competing_maintenance(self, *, deriving=False):
         self._maintenance_running = True
+        self._deriving = deriving
         try:
             yield
         finally:
-            self._maintenance_running = False
+            self._maintenance_running = self._deriving = False
 
     @contextmanager
     def _maintaining(self, name):

@@ -1934,7 +1934,6 @@ def test_optional_delegated_authority_keeps_records_on_ordinary_dispatch(service
                 raise OpError("QUERY_TIMEOUT", "detached coordinator admission is busy")
             return admit(token, reads=reads)
 
-        monkeypatch.setattr(server, "has_competing_work", lambda: True)
         monkeypatch.setattr(server.runtime, "_admit", detached_reader_is_busy)
         with pytest.raises(AuthorizationSessionDecisionUnavailable):
             query()

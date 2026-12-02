@@ -72,7 +72,7 @@ Direction 3 is the only one in which "never refused because the store is held" h
 ### D1. A read never queues on the store thread
 
 - `_collection_store_thread` sends every store read, as `_invocation_reads_only` classifies it, to `StoreServer.read_beside`. It never calls `StoreServer.call` for one. Store reads include Records and Planning reads, the read-only curation actions, episode coverage and the plan-progress review.
-- The route does not depend on `has_competing_work()`. An idle store takes the same route, so every read exercises one route, and no race between the check and the take remains.
+- The route does not depend on whether the store thread has competing work. An idle store takes the same route, so every read exercises one route, and no race between the check and the take remains.
 - The `records_query` predicate (one command name, one action and a list of argument keys) is removed. The decisions that it made by shape move into the read body, which knows the query plan. The change adds no command-name list. The command names in `_STORE_COMMANDS` and `_CURATION_COMMANDS` and the `find_title`, `describe` and plan-progress cases of `route_with_proof` are old debt (registry rule C6), reported here and not changed.
 - At the end (S4), `StoreServer.call(read_only=True)` raises a programming error. That check makes the rule hold for every later caller.
 - Writes, record requests and units keep the store thread.
@@ -83,7 +83,7 @@ The Records mode of `_read_beside` becomes the route for every store read:
 
 1. Wait out a move of the lease up to the read's acceptance deadline (D15). A step that keeps the lease does not hold the read.
 2. Take a slot of the reader gate (D6). Read the lease token under the manager lock and release the lock. Then check writer admission with `runtime._admit(token, reads=True)`, holding no lock, because it can ask the coordinator (`validate_fencing_token`); the read's admission allowance bounds that call. Then open the snapshot on a reader that does not belong to the writer handle: a query snapshot for a read that uses the query engine, else one reader of the same kind in one transaction, with the protection class that `ReaderPool` would give it. The read takes no checkout borrow.
-3. Bind the snapshot writer for the whole read through `preview_store`, with the policy snapshot and the ownership read scope.
+3. Bind the snapshot writer for the whole read through `preview_store`, with the policy snapshot and the ownership read scope. The binding takes no checkout either: a snapshot on a reader of its own (`SnapshotHandle.own_reader`) never borrows the writer, whatever it reads, and every such read passes the release checks of D15.
 4. Run the body that the store thread runs today, within the read lifetime (D6).
 5. Release under D4.
 
@@ -197,13 +197,13 @@ This reuses a settled contract and adds one sentence to it, so it adds no questi
 
 `_caught_up` waits up to `READ_WAIT_SECONDS` for the derivation of saves acknowledged before the read, while `runtime.drains(root)`. Only the store thread derives, at the start of each turn (`_derive_owed`). While it runs a request, a unit or a tick, the wait cannot end early.
 
-- `_caught_up` waits only while the store thread is between turns. It reads the server's state without a lock, as `drains` does.
+- `_caught_up` waits only while the store thread derives or is between turns (`StoreServer.derives_at_once`, read by `drains` under the queue's lock). A queued request does not stop the wait: a turn derives before it takes the queue. A read that waited for an empty queue would answer from rows that lack its own save.
 - Otherwise the read answers at once from its first snapshot and keeps the existing `held_back` lag. A lookup that would answer "nothing matches" keeps its `DERIVED_BEHIND` refusal (D8).
-- `has_competing_work` stays for this check after S4.
+- `has_competing_work` is removed. Nothing else reads it, and its test of "any work on the thread" was wrong for this wait.
 
 ### D11. The row-visit allowance binds every read
 
-`_queued_record_visits`, `authorized_rows`, `remaining_record_visits` and `charge_queued_record_visits` apply the Records row-visit allowance only when `current_queued_checkpoint()` is set. They apply it whenever a Records deadline is current, on either route. A read that spends it answers `QUERY_COST_LIMIT`. This is a new answer for an idle-store read: a read that visits more than the allowance finishes on the store thread today and answers `QUERY_COST_LIMIT` after this change. The drill and the release notes report it.
+`_queued_record_visits`, `authorized_rows`, `remaining_record_visits` and `charge_queued_record_visits` apply the Records row-visit allowance only when `current_queued_checkpoint()` is set. They apply it whenever a Records deadline is current, on either route. A read that spends it answers `QUERY_COST_LIMIT`. A command declares a row list with `OperationEntry.row_list`, and a list with its own release proof also declares `release_proof`. A Records query declares both. A Planning query declares only the row list, so it reads on the ordinary snapshot under the same deadline, allowance and read lifetime. This is a new answer for an idle-store read: a read that visits more than the allowance finishes on the store thread today and answers `QUERY_COST_LIMIT` after this change. The drill and the release notes report it.
 
 ### D12. Snapshot reads never block a sourced append
 

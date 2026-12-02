@@ -136,6 +136,42 @@ def test_an_owner_read_answers_while_a_job_holds_the_store_thread_and_an_export_
     assert held["snapshot"] == idle["snapshot"]
 
 
+def test_reads_that_open_no_row_snapshot_answer_while_an_export_flush_waits(service, monkeypatch):
+    """Every store read takes the snapshot route (design D2): none waits for a handoff or counts as a borrower (D12)."""
+    root, server, manager = service.root, runtime._server(service.root), service.manager
+    reads = {
+        "inspect": dict(action="inspect", collection=CID),
+        "describe": dict(action="describe"),
+        "title lookup": dict(action="find_title", title="Canonical"),
+        "system fields": {**QUERY, "filters": [{"column": "item_version", "op": "gte", "value": 1}]},
+    }
+    checkouts, flushed = [], []
+    checkout = manager._collection_store_checkout
+
+    @contextmanager
+    def watched(*args, **kwargs):
+        checkouts.append(threading.get_ident())
+        with checkout(*args, **kwargs):
+            yield
+
+    with monkeypatch.context() as short, store_thread_held(server):
+        short.setattr(manager, "_mutation_timeout_seconds", 0.25)
+        flush = threading.Thread(target=lambda: flushed.append(runtime.flush_for_export(root, timeout=20)))
+        flush.start()
+        _until(lambda: manager._store_handoff)
+        short.setattr(manager, "_collection_store_checkout", watched)
+        for name, arguments in reads.items():
+            started = time.monotonic()
+            _reply, spans = with_spans(lambda arguments=arguments: call(root, "record_memory", **arguments))
+            assert time.monotonic() - started < 3, f"the {name} read waited for the store thread or the flush"
+            names = {span["name"].split("@", 1)[0]: span for span in spans}
+            assert names["store.read_beside"]["fields"]["served"] == 1 and "store.call" not in names, name
+        assert threading.get_ident() not in checkouts, "a snapshot read borrowed the store handle"
+        short.setattr(manager, "_collection_store_checkout", checkout)
+    flush.join(20)
+    assert flushed and flushed[0], "the export flush finishes after the hold ends"
+
+
 def test_a_read_after_an_idle_release_sends_the_store_thread_one_empty_admission_unit(service, monkeypatch):
     root, manager, server = service.root, service.manager, runtime._server(service.root)
     assert manager._release_collection_store(manager._fencing_token, deadline=time.monotonic() + 10, release=True)
@@ -253,6 +289,27 @@ def test_a_move_of_the_lease_during_a_read_answers_retryable_busy(service, monke
     try:
         with pytest.raises(OpError) as refused:
             call(root, "record_memory", **QUERY)
+    finally:
+        with manager._lock:
+            manager._store_handoff = manager._store_lease_moving = False
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert refused.value.details["status"] == "retryable" and refused.value.details["committed"] is False
+
+
+def test_a_move_of_the_lease_during_a_read_that_lists_no_rows_answers_retryable_busy(service, monkeypatch):
+    """A read on its own reader holds no checkout, so only its release check can see that the lease moved."""
+    root, manager, server = service.root, service.manager, runtime._server(service.root)
+    admit = server.runtime._admit
+
+    def admit_then_move(token, *, reads=False):
+        admit(token, reads=reads)
+        with manager._lock:
+            manager._store_handoff = manager._store_lease_moving = True
+
+    monkeypatch.setattr(server.runtime, "_admit", admit_then_move)
+    try:
+        with pytest.raises(OpError) as refused:
+            call(root, "record_memory", action="describe")
     finally:
         with manager._lock:
             manager._store_handoff = manager._store_lease_moving = False

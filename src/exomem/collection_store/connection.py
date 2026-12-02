@@ -641,7 +641,8 @@ class SnapshotHandle:
     """
 
     def __init__(self, path: Path, conn: sqlite3.Connection, live: WriterConnection, *,
-                 derived: bool = True, query_snapshot=None, release_query_reader=None) -> None:
+                 derived: bool = True, query_snapshot=None, release_query_reader=None,
+                 own_reader: bool = False) -> None:
         from types import MappingProxyType
 
         from . import derived_rows
@@ -649,6 +650,9 @@ class SnapshotHandle:
         self.path = path
         self.connection = conn
         self.query_snapshot = query_snapshot
+        # Whether ``conn`` is a reader of its own, not one of the writer handle's pool: binding it then takes no
+        # checkout, so no handoff refuses it and no lease move or sourced append waits for it (design D2, D12, D15).
+        self.own_reader = own_reader
         # The commit this reader's transaction reads, when the read opens other readers beside it
         # (`StoreServer._read_beside` pins it with `pin_commit`, `session_at_pin` compares it).
         self.pinned_commit = None
