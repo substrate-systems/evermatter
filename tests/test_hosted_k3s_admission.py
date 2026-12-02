@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -948,8 +948,12 @@ def deploy_tier(unsigned_image: str, tier_k3s: str) -> DeployTier:
     )
 
 
-def _seed_cell(tier: DeployTier, cell_id: str, image: str) -> str:
-    """As an administrator would: a cell namespace, cellctl's rights in it and a StatefulSet on `image`."""
+def _seed_cell(
+    tier: DeployTier, cell_id: str, image: str, *, statefulset: dict[str, Any] | None = None
+) -> str:
+    """As an administrator would: a cell namespace, cellctl's rights in it and a StatefulSet on `image`.
+    A caller that needs the StatefulSet cellctl renders passes it, since server-side apply over another
+    shape would meet its immutable selector."""
     cell_namespace = f"exo-cell-{cell_id}"
     _kubectl(
         tier.k3s,
@@ -984,7 +988,7 @@ def _seed_cell(tier: DeployTier, cell_id: str, image: str) -> str:
                 },
                 "subjects": [tier.cellctl_subject],
             },
-            _statefulset("cell", cell_namespace, image),
+            statefulset or _statefulset("cell", cell_namespace, image),
         ],
     )
     return cell_namespace
@@ -1115,23 +1119,67 @@ def _set_image(image: str) -> list[dict[str, Any]]:
     return [{"op": "replace", "path": "/spec/template/spec/containers/0/image", "value": image}]
 
 
-def _labelled_job(namespace: str, image: str, *, labelled: bool = True) -> dict[str, Any]:
-    profile = json.loads((ROOT / "infra/helm/platform/files/image-admission-v1.json").read_text())
-    check = profile["jobImageCheck"]
-    return {
-        "apiVersion": "batch/v1",
-        "kind": "Job",
-        "metadata": {
-            "name": "prepare",
-            "namespace": namespace,
-            **({"labels": {check["label"]: check["value"]}} if labelled else {}),
-        },
-        "spec": {
-            "template": {
-                "spec": {"restartPolicy": "Never", "containers": [{"name": "pull", "image": image}]}
-            }
-        },
-    }
+def _cellctl_applies(
+    tier: DeployTier, document: dict[str, Any], *, dry_run: bool = False
+) -> subprocess.CompletedProcess[str]:
+    """One of cellctl's own writes: server-side apply as field manager `cellctl`, forcing conflicts."""
+    return _kubectl(
+        tier.k3s,
+        [
+            *tier.cellctl,
+            "apply",
+            "--server-side",
+            "--force-conflicts",
+            "--field-manager=cellctl",
+            *(["--dry-run=server"] if dry_run else []),
+            "-f",
+            "-",
+        ],
+        documents=[document],
+        check=False,
+    )
+
+
+def _stop_the_admission_controller(tier: DeployTier) -> None:
+    """Scale Kyverno to zero. Its webhooks stay registered, with no endpoint behind them."""
+    _kubectl(
+        tier.k3s,
+        ["scale", "deployment/kyverno-admission-controller", "-n", tier.namespace, "--replicas=0"],
+    )
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        replicas = _kubectl(
+            tier.k3s,
+            [
+                "get",
+                "deployment/kyverno-admission-controller",
+                "-n",
+                tier.namespace,
+                "--output=jsonpath={.status.replicas}",
+            ],
+        ).stdout.strip()
+        if replicas in ("", "0"):
+            break
+        time.sleep(1)
+    assert replicas in ("", "0"), f"the admission controller still reports {replicas} replicas"
+
+
+def _assert_admission_during_verifier_outage(tier: DeployTier, cell: CellctlCell) -> None:
+    """Kyverno is at zero: the unchanged-image apply and backup are admitted, and prepare is refused."""
+    # The cell's every-pass apply names the image it already runs, so no verification is asked of Kyverno.
+    unchanged = _cellctl_applies(tier, cell.statefulset(cell.seeded_image))
+    assert unchanged.returncode == 0, _errors(unchanged)
+    # A backup Job carries no label, so the native rule alone admits it on the cell's own image.
+    backup = _cellctl_applies(tier, cell.backup_job(cell.seeded_image), dry_run=True)
+    assert backup.returncode == 0, _errors(backup)
+    # The labelled Job is refused, and by a server error: cellctl reads it as the apiserver failing to answer.
+    # The Job policy sees creations only, so a re-apply of an existing Job passes; this Job is one that no release
+    # has made yet (its name derives from the node and the image).
+    next_release = f"{RELEASE_CLOUD_IMAGE.split('@')[0]}@sha256:{'b' * 64}"
+    prepare = _cellctl_applies(tier, cell.prepare_job(next_release), dry_run=True)
+    assert prepare.returncode != 0, prepare.stdout
+    assert "Error from server (InternalError)" in prepare.stderr, _errors(prepare)
+    assert "failed calling webhook" in prepare.stderr, _errors(prepare)
 
 
 @pytest.fixture(scope="module")
@@ -1170,6 +1218,95 @@ def platform_workload(deploy_tier: DeployTier) -> None:
             }
         ],
     )
+
+
+# Task 4.9: cellctl's own Jobs reach the tier through its renderers, so the evidence imports them as
+# tests/test_catalogue_prewarm.py does, and acts as the identity that the chart binds to cellctl's own role.
+CELLCTL_CELL_ID = "dddddddddddddddd"
+BACKUP_BUCKET = "proof-backups"
+BACKUP_ENDPOINT = "https://object-storage.example"
+
+
+@pytest.fixture(scope="module")
+def cellctl_manifests() -> Iterator[Any]:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(ROOT / "infra/cellctl/src"))
+        patch.syspath_prepend(str(ROOT / "infra/key-custodian/src"))
+        from cellctl import manifests
+
+        yield manifests
+
+
+@pytest.fixture(scope="module")
+def cellctl_role(deploy_tier: DeployTier) -> None:
+    """The chart's ClusterRole and binding of cellctl, so that the identity holds the rights it holds in production."""
+    documents = [
+        doc
+        for doc in deploy_tier.documents
+        if doc["kind"] in ("ClusterRole", "ClusterRoleBinding") and doc["metadata"]["name"] == "cellctl"
+    ]
+    assert sorted(doc["kind"] for doc in documents) == ["ClusterRole", "ClusterRoleBinding"]
+    _kubectl(deploy_tier.k3s, ["apply", "-f", "-"], documents=documents)
+
+
+@dataclass(frozen=True)
+class CellctlCell:
+    """A cell that an administrator seeded on another digest, and what cellctl renders for it."""
+
+    manifests: Any
+    namespace: str
+    node: str
+    seeded_image: str
+
+    def spec(self, image: str) -> Any:
+        return self.manifests.CellManifestSpec(
+            cell_id=CELLCTL_CELL_ID,
+            image=image,
+            replicas=0,
+            read_only=False,
+            catalogue_build_resources=self.manifests.ResourceSettings(),
+        )
+
+    def statefulset(self, image: str) -> dict[str, Any]:
+        return self.manifests.render_statefulset(self.spec(image))
+
+    def prepare_job(self, image: str) -> dict[str, Any]:
+        return self.manifests.render_prepare_job(self.spec(image), node=self.node, image=image)
+
+    def catalogue_job(self, image: str) -> dict[str, Any]:
+        return self.manifests.render_catalogue_build_job(
+            self.spec(image), deadline_seconds=3600, node=self.node
+        )
+
+    def backup_job(self, image: str) -> dict[str, Any]:
+        # cellctl renders a backup Job only inside a hold, which names the Job.
+        held = replace(
+            self.spec(image), hold_kind="backup", hold_started_at="2026-01-01T00:00:00+00:00"
+        )
+        return self.manifests.render_backup_job(
+            held, bucket_name=BACKUP_BUCKET, endpoint=BACKUP_ENDPOINT
+        )
+
+
+@pytest.fixture(scope="module")
+def cellctl_cell(
+    deploy_tier: DeployTier, cellctl_manifests: Any, cellctl_role: None
+) -> CellctlCell:
+    """The cell StatefulSet runs another digest of the release repository, as before an upgrade."""
+    node = _kubectl(
+        deploy_tier.k3s, ["get", "nodes", "--output=jsonpath={.items[0].metadata.name}"]
+    ).stdout
+    seeded = f"{RELEASE_CLOUD_IMAGE.split('@')[0]}@{PLACEHOLDER_DIGEST}"
+    cell = CellctlCell(
+        manifests=cellctl_manifests,
+        namespace=f"exo-cell-{CELLCTL_CELL_ID}",
+        node=node,
+        seeded_image=seeded,
+    )
+    statefulset = cell.statefulset(seeded)
+    assert statefulset["metadata"]["namespace"] == cell.namespace
+    _seed_cell(deploy_tier, CELLCTL_CELL_ID, seeded, statefulset=statefulset)
+    return cell
 
 
 @requires_admission_runtime
@@ -1292,35 +1429,107 @@ def test_image_admission_runtime_deploy_identity_cannot_reach_secrets_exec_rbac_
 @requires_admission_runtime
 @pytest.mark.timeout(900)
 def test_image_admission_runtime_admits_a_labelled_job_on_an_attested_cell_image(
-    deploy_tier: DeployTier, evidence_cell: str, unsigned_image: str
+    deploy_tier: DeployTier, cellctl_cell: CellctlCell, unsigned_image: str
 ) -> None:
-    """Task 4.9: the Job's label sends its image to the Job policy, which admits the attested cell family."""
+    """Task 4.9: the label that cellctl's own Jobs carry sends their image to the Job policy."""
     policy = "exomem-release-image-cloud-cell-job"
     _, attested, family = _validation_messages(deploy_tier, policy)
     admitted = _admission_of_a_live_policy(
-        lambda: _cellctl_creates(deploy_tier, _labelled_job(evidence_cell, unsigned_image)),
+        lambda: _cellctl_applies(deploy_tier, cellctl_cell.prepare_job(unsigned_image), dry_run=True),
         _denied_by(policy, attested),
-        lambda: _cellctl_creates(deploy_tier, _labelled_job(evidence_cell, RELEASE_CLOUD_IMAGE)),
+        lambda: _cellctl_applies(
+            deploy_tier, cellctl_cell.prepare_job(RELEASE_CLOUD_IMAGE), dry_run=True
+        ),
     )
     assert admitted.returncode == 0, _errors(admitted)
-    # The policy also refuses an image of another family.
-    other_family = _settled(
-        lambda: _cellctl_creates(deploy_tier, _labelled_job(evidence_cell, RELEASE_CELLCTL_IMAGE)),
-        _denied_by(policy, family),
+    # The catalogue build Job is admitted on the same digest. A real run needs a running cell-0 pod and a vault.
+    catalogue = _cellctl_applies(
+        deploy_tier, cellctl_cell.catalogue_job(RELEASE_CLOUD_IMAGE), dry_run=True
     )
-    assert _denied_by(policy, family)(other_family), _errors(other_family)
+    assert catalogue.returncode == 0, _errors(catalogue)
+    # The policy also refuses an image of another family, for each of the two Jobs.
+    for job in (
+        cellctl_cell.prepare_job(RELEASE_CELLCTL_IMAGE),
+        cellctl_cell.catalogue_job(RELEASE_CELLCTL_IMAGE),
+    ):
+        other_family = _settled(
+            lambda job=job: _cellctl_applies(deploy_tier, job, dry_run=True),
+            _denied_by(policy, family),
+        )
+        assert _denied_by(policy, family)(other_family), _errors(other_family)
     # The same Job without the label is refused by the native rule: the label is what sends it to the policy.
-    unlabelled = _cellctl_creates(
-        deploy_tier, _labelled_job(evidence_cell, RELEASE_CLOUD_IMAGE, labelled=False)
-    )
+    unlabelled = cellctl_cell.prepare_job(RELEASE_CLOUD_IMAGE)
+    del unlabelled["metadata"]["labels"][cellctl_cell.manifests.JOB_IMAGE_CHECK_LABEL]
+    refused = _cellctl_applies(deploy_tier, unlabelled, dry_run=True)
     native = _native_message(deploy_tier, "exomem-cell-job-image")
-    assert unlabelled.returncode != 0 and native in unlabelled.stderr, _errors(unlabelled)
+    assert refused.returncode != 0 and native in refused.stderr, _errors(refused)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_runs_cellctls_prepare_job_to_completion(
+    deploy_tier: DeployTier, cellctl_cell: CellctlCell, unsigned_image: str
+) -> None:
+    """Task 4.9: cellctl's prepare Job, created as cellctl, pulls the attested release image and completes."""
+    policy = "exomem-release-image-cloud-cell-job"
+    _, attested, _ = _validation_messages(deploy_tier, policy)
+    job = cellctl_cell.prepare_job(RELEASE_CLOUD_IMAGE)
+    name = job["metadata"]["name"]
+    started = time.monotonic()
+    created = _admission_of_a_live_policy(
+        lambda: _cellctl_applies(deploy_tier, cellctl_cell.prepare_job(unsigned_image), dry_run=True),
+        _denied_by(policy, attested),
+        lambda: _cellctl_applies(deploy_tier, job),
+    )
+    assert created.returncode == 0, _errors(created)
+    # A pod that never starts or an image that never pulls leaves the Job without its Complete condition.
+    complete = _kubectl(
+        deploy_tier.k3s,
+        [
+            "wait",
+            "--for=condition=complete",
+            f"job/{name}",
+            "-n",
+            cellctl_cell.namespace,
+            "--timeout=600s",
+        ],
+        check=False,
+    )
+    elapsed = time.monotonic() - started
+    if complete.returncode != 0:
+        for arguments in (["describe", "job", name], ["get", "events", "--sort-by=.metadata.creationTimestamp"]):
+            diagnostic = _kubectl(
+                deploy_tier.k3s, [*arguments, "-n", cellctl_cell.namespace], check=False
+            )
+            print("kubectl " + " ".join(arguments) + "\n" + diagnostic.stdout + diagnostic.stderr)
+    assert complete.returncode == 0, _errors(complete)
+    print(f"[task 4.9] prepare Job created as cellctl to Complete: {elapsed:.0f} s, image pull included")
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_admits_cellctls_upgrade_of_a_seeded_cell(
+    deploy_tier: DeployTier, cellctl_cell: CellctlCell, unsigned_image: str
+) -> None:
+    """Task 4.9: the patch that moves the seeded cell to the release is the upgrade's own admission."""
+    policy = "exomem-release-image-cloud-cell"
+    _, attested, _ = _validation_messages(deploy_tier, policy)
+    upgraded = _admission_of_a_live_policy(
+        lambda: _cellctl_applies(
+            deploy_tier, cellctl_cell.statefulset(unsigned_image), dry_run=True
+        ),
+        _denied_by(policy, attested),
+        lambda: _cellctl_applies(
+            deploy_tier, cellctl_cell.statefulset(RELEASE_CLOUD_IMAGE), dry_run=True
+        ),
+    )
+    assert upgraded.returncode == 0, _errors(upgraded)
 
 
 @requires_admission_runtime
 @pytest.mark.timeout(900)
 def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(
-    deploy_tier: DeployTier,
+    deploy_tier: DeployTier, cellctl_cell: CellctlCell
 ) -> None:
     """The selected vendor profile starts with scoped credentials and updates its own trust after CA rotation."""
     k3s, namespace, selected = deploy_tier.k3s, deploy_tier.namespace, deploy_tier.selected
@@ -1574,23 +1783,9 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(
     assert (
         changed_image.returncode != 0 and "exomem-release-image-cloud-cell" in changed_image.stderr
     ), changed_image.stderr
-    # Task 4.9: with Kyverno gone, a Job on the cell's image still needs no verifier, and a labelled Job,
-    # whose image only Kyverno can check, is refused rather than admitted unchecked. This runs last because
+    # Task 4.9: with Kyverno gone, the writes of cellctl that name no new image still need no verifier, and a
+    # labelled Job, whose image only Kyverno can check, is refused rather than admitted unchecked. This runs last because
     # it leaves the admission controller at zero replicas for the rest of this cluster's life, and the
     # image admission evidence tests above read that controller from the same module-scoped cluster.
-    _kubectl(k3s, ["scale", "deployment/kyverno-admission-controller", "-n", namespace, "--replicas=0"])
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline:
-        replicas = _kubectl(
-            k3s,
-            ["get", "deployment/kyverno-admission-controller", "-n", namespace, "--output=jsonpath={.status.replicas}"],
-        ).stdout.strip()
-        if replicas in ("", "0"):
-            break
-        time.sleep(1)
-    assert replicas in ("", "0"), f"the admission controller still reports {replicas} replicas"
-    assert create_job(job_for(image)).returncode == 0
-    refused = create_job(job_for(unattested, job_labels=release))
-    assert refused.returncode != 0 and "admitted cell StatefulSet" not in refused.stderr, refused.stdout + refused.stderr
-    assert "127.0.0.1:1" not in refused.stderr, "the Job policy ran although its webhook has no endpoint"
-
+    _stop_the_admission_controller(deploy_tier)
+    _assert_admission_during_verifier_outage(deploy_tier, cellctl_cell)
