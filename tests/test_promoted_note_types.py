@@ -58,7 +58,7 @@ def test_a_promoted_type_writes_counts_and_restores(
     with library_scope():
         from exomem import claims
 
-        claim_identity = claims._claim_identity(vault)
+        claim_identity = claims.claim_identity(vault)
         # A vault that keeps a notes index sees the new folder's section appear with the write.
         commands.op_manage_memory_file(
             vault,
@@ -70,7 +70,7 @@ def test_a_promoted_type_writes_counts_and_restores(
             vault, {"upsert": {"meeting-note": MEETING_TYPE}}, "meetings are conclusions"
         )
         assert saved["valid"] and saved["saved"]
-        assert claims._claim_identity(vault) != claim_identity
+        assert claims.claim_identity(vault) != claim_identity
 
         commands.op_note(
             vault,
@@ -110,7 +110,7 @@ def test_a_promoted_type_writes_counts_and_restores(
             why="the owner keeps meetings as plain pages",
         )
         assert restored["removed_keys"] == ["meeting-note"]
-        assert claims._claim_identity(vault) == claim_identity
+        assert claims.claim_identity(vault) == claim_identity
         assert page.read_bytes() == original
         assert MEETING_PAGE in _debt(vault)
 

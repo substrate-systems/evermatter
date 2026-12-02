@@ -332,7 +332,7 @@ def producer_basis(vault_root: Path | None) -> note_types.Basis:
     return note_types.Basis(vault_root, owner_local=vault_root is not None)
 
 
-def _claim_identity(vault_root: Path) -> tuple[str, str]:
+def claim_identity(vault_root: Path) -> tuple[str, str]:
     """The completeness identity of the claim store.
 
     The note-type registry's effective digest rides inside the access fingerprint, so a
@@ -738,7 +738,7 @@ class ClaimIndex:
             conn.close()
         if row is None:
             return False
-        return bool(row[2]) and (str(row[0]), str(row[1])) == _claim_identity(
+        return bool(row[2]) and (str(row[0]), str(row[1])) == claim_identity(
             self.vault_root
         )
 
@@ -797,8 +797,8 @@ class ClaimIndex:
 
         kb = managed_root(self.vault_root)
         if not kb.is_dir():
-            return (_claim_identity(self.vault_root), ())
-        identity = _claim_identity(self.vault_root)
+            return (claim_identity(self.vault_root), ())
+        identity = claim_identity(self.vault_root)
         entries: list[tuple[str, freshness.FileSignature]] = []
         for md in find_module._walk_md(kb):
             if not index_paths.is_embeddable_path(md):
@@ -812,7 +812,7 @@ class ClaimIndex:
                 entries.append((rel, freshness.stat_signature(md)))
             except OSError:
                 return None
-        if _claim_identity(self.vault_root) != identity:
+        if claim_identity(self.vault_root) != identity:
             return None
         return identity, tuple(sorted(entries))
 
@@ -1107,7 +1107,7 @@ def upsert_claims_after_write(
         paths=[page.rel_path for page, _signature in pages.values()],
     )
     basis = type_basis or producer_basis(vault_root)
-    identity = _claim_identity(vault_root)
+    identity = claim_identity(vault_root)
     language = shared_kinds(vault_root)
 
     pending: list[
@@ -1165,7 +1165,7 @@ def upsert_claims_after_write(
         md, signature, rel, *_rest = pending_row
         try:
             current = (
-                _claim_identity(vault_root) == identity
+                claim_identity(vault_root) == identity
                 and freshness.stat_signature(md) == signature
                 and recall_policy.is_recall_candidate(vault_root, md)
             )
