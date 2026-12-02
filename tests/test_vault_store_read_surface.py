@@ -634,89 +634,15 @@ def prepare_sample(root, monkeypatch, request, sample):
     return command, arguments, source_schema
 
 
-#: The violation of a read that reads a protected table of the store outside a governed view (D9, `store_guard`).
+#: The violation of a read that reads a protected table of the store outside a governed or trusted view (D9,
+#: `store_guard`).
 PROTECTED_READ = "protected read outside a governed or trusted view"
 
-#: The registered reads that still read a protected store table outside both a governed view and a trusted view
-#: (join-page-visibility-in-the-store, D9). Task 2.6 gives each read a governed or trusted source and empties this
-#: set. Which readers still owe a governed view is the change's task list, not this set.
-UNCONVERTED_READS = frozenset({
-    "adopt_vault:scan-only",
-    "ask_memory",
-    "attention",
-    "audit",
-    "bootstrap",
-    "browse_memory",
-    "compile_source",
-    "configure_memory:inspect",
-    "connect_memory:context",
-    "connect_memory:graph-context",
-    "connect_memory:inbound-links",
-    "connect_memory:suggest-links",
-    "connect_memory:suggest-relations",
-    "edit_memory",
-    "episode_memory:coverage",
-    "episode_memory:inspect",
-    "find",
-    "get",
-    "graph_context",
-    "inspect_name_drift",
-    "list_directory",
-    "list_inbound_links",
-    "maintain_memory:audit",
-    "maintain_memory:backfill-ids",
-    "maintain_memory:capture-metadata",
-    "maintain_memory:convert-originals",
-    "maintain_memory:fix",
-    "maintain_memory:markdown-originals",
-    "maintain_memory:reconcile",
-    "manage_memory_file:append",
-    "manage_memory_file:classify",
-    "manage_memory_file:create",
-    "manage_memory_file:list",
-    "manage_memory_file:move",
-    "manage_memory_file:propose-reclassification",
-    "observe_memory:assess",
-    "observe_memory:supersede",
-    "observe_memory:validate",
-    "overview",
-    "plan_memory:validate",
-    "process_media:status",
-    "propose_compilation",
-    "query_data",
-    "query_dataset",
-    "read_memory",
-    "record_memory:describe",
-    "record_memory:inspect",
-    "record_memory:query",
-    "record_memory:validate",
-    "remember",
-    "replace_memory",
-    "review_item_context",
-    "review_memory:activation",
-    "review_memory:attention",
-    "review_memory:audit",
-    "review_memory:compilation",
-    "review_memory:contradiction",
-    "review_memory:dispositions",
-    "review_memory:item",
-    "review_memory:relation-debt",
-    "review_memory:relation-queue",
-    "review_memory:unprocessed-sources",
-    "schema_memory:preview",
-    "search",
-    "suggest_links",
-    "suggest_relations",
-})
 
 #: Each registered read that still breaks the store-mode read contract, why, and the only violations
 #: it may show. Its marker is strict, so a fix that makes the read pass fails here until its entry
 #: goes, and any other violation fails it as a regression.
-STORE_READ_GAPS: dict[str, tuple[str, frozenset[str]]] = {
-    sample: ("reads a store table outside a governed or trusted view until task 2.6 converts it",
-             frozenset({PROTECTED_READ}))
-    for sample in UNCONVERTED_READS
-}
+STORE_READ_GAPS: dict[str, tuple[str, frozenset[str]]] = {}
 
 
 @pytest.mark.parametrize("sample", [
