@@ -26,10 +26,10 @@
 - [x] 3.5 Publish one plain statement: what changed, from which release, that self-hosting stays free, and the two-year Apache-2.0 conversion.
 - [x] 3.6 Give the `cellctl` image the licence label (`FSL-1.1-ALv2`) and `/LICENSE` that every published artifact carries, or take it private with the platform move (section 4), before this change is archived.
 
-## 4. Platform boundary (after `contain-cloud-controller-compromise` and `make-cloud-cells-operator-resistant` ship)
+## 4. Platform boundary (after `contain-cloud-controller-compromise` and `require-attested-cloud-deploys` ship)
 
 - [ ] 4.1 Split the key custodian into its own package and image, built and attested by public CI.
-- [ ] 4.2 Rewrite `docs/cloud-security-model.md` so every code link resolves to the trust set or the product, and label operator statements.
+- [x] 4.2 Rewrite `docs/cloud-security-model.md` so every code link resolves to the trust set or the product, and label operator statements.
 - [ ] 4.3 Add a MODIFIED delta to `cloud-operator-access` so admission accepts the private controller image when the platform's release key signed it; keep public attestations for the trust-set images.
 - [ ] 4.4 Create the private fleet, operations and control-plane repositories with a self-hosted runner and a release key held in a hardware-backed or cloud key store.
 - [ ] 4.5 Move the fleet code, workflows, specs and runbooks; decouple the 37 product test files and 10 workflows that reference `infra/`; keep the conformance suite public.
