@@ -17,6 +17,7 @@ from typing_extensions import TypedDict
 
 from . import epistemic_graph as graph
 from . import find, freshness, memory_refs, request_budget, state_paths, traversal_profiles
+from .cli_ops import OpError
 from .governance import egress
 from .retrieval_models import ToolFailureEnvelope
 from .vault_store import mode as store_mode
@@ -88,7 +89,8 @@ def op_viewer_map(
 
     Complete scans report exact eligible totals even when drawing is capped.
     Partial scans report observed counts, unknown exact totals and provisional
-    ranking. Missing, stale, unproven or incompatible snapshots are unavailable.
+    ranking. A restricted store read that reaches its deadline returns a retry
+    refusal. Missing, stale, unproven or incompatible snapshots are unavailable.
     No interactive request builds or proves a cold graph snapshot.
 
     Args:
@@ -131,6 +133,16 @@ def _viewer_map(
             "observed_edges": 0, "drawn_nodes": 0, "drawn_edges": 0,
         }, "ranking_complete": False, "truncation": [],
     }
+    stored = store_mode.store_mode_for_reads(vault_root)
+    restricted_store_read = stored and egress.caller_restricted(vault_root, purpose=purpose)
+
+    def deadline_refusal() -> OpError:
+        return OpError(
+            "GRAPH_READ_DEADLINE_REACHED",
+            "The viewer map exceeded its read deadline.",
+            "Retry once. If it reaches the deadline again, lower max_nodes.",
+        )
+
     refusals: list[str] = []
     outcomes: list[str] = []
     index = graph.EpistemicGraphIndex(vault_root, prove_cold_snapshots=False)
@@ -138,6 +150,8 @@ def _viewer_map(
         prove=False, allow_cold_projection=False, outcome_out=outcomes, refusal_out=refusals,
     )
     if conn is None:
+        if restricted_store_read and not budget.can_afford(_DELIVERY_SECONDS):
+            raise deadline_refusal()
         result["reason"] = next(iter(outcomes or refusals), "graph_snapshot_unavailable")
         return result
 
@@ -170,8 +184,6 @@ def _viewer_map(
         conn.set_progress_handler(lambda: int(not budget.can_afford(_DELIVERY_SECONDS)), 1000)
         keep = egress.release_walk_filter(vault_root, purpose=purpose)
         # Borrow exact resident topology: a false miss costs partial edges, never a cold corpus walk.
-        stored = store_mode.store_mode_for_reads(vault_root)
-
         def current_checkpoint():
             return (store_read.recall_checkpoint(vault_root, "vault") if stored
                     else freshness.live_recall_checkpoint(vault_root, "vault"))
@@ -461,6 +473,8 @@ def _viewer_map(
     finally:
         conn.set_progress_handler(None, 0)
         conn.close()
+    if restricted_store_read and any(item["reason"] == "deadline" for item in result["truncation"]):
+        raise deadline_refusal()
     if not result["ranking_complete"]:
         result["counts"]["eligible_nodes"] = None
         result["counts"]["eligible_edges"] = None
