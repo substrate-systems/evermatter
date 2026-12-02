@@ -57,7 +57,9 @@ SECTION_BYTE_CEILINGS = {
     # Raised from 5,900 to 6,600 for the `grounding` block (about 640 bytes): the check-Records-
     # before-recommending rules the compact profile serves (speak-plainly-to-agents).
     "records_planning": 6_600,
-    "routing": 12_600,
+    # Raised from 12,600 to 12,700 for the relation route that names the prose link and the reviewed weak
+    # relation (name-every-relation).
+    "routing": 12_700,
     "adoption": 7_200,
     "envelope": 2_200,
     "epistemics": 5_400,

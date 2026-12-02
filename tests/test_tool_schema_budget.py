@@ -117,7 +117,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # 2,345 B; both round up to 10. With recall_context's later growth the total again rounds the wire up to 10.
 # The `review` string of `create_note`, `edit_note` and `add_observation` now names a weak relation as well as a
 # profile page, 11 B each (name-every-relation); the total rounds up to 10.
-TOTAL_BUDGET = 36_090
+TOTAL_BUDGET = 36_120
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
