@@ -388,6 +388,7 @@ rest on its next pass:
 
 <!-- rehearsed: end-break-glass-early -->
 ```bash
+: "${BREAK_GLASS_USER:?set BREAK_GLASS_USER to the opening= value that the mint block printed}"
 admin() { k3s kubectl --kubeconfig "${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}" "$@"; }
 binding="break-glass-${BREAK_GLASS_USER##*:}"
 label=$(admin -n exomem-platform get configmap exomem-break-glass -o jsonpath='{.data.ttlLabel}')

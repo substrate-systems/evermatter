@@ -592,6 +592,29 @@ Expected result: after the cell's next fixity pass, up to one hour, the cell's
 readiness shows `originals.unresolved` `0`. A `RESOLVED: cell-originals-damaged`
 email follows within a few minutes of that pass.
 
+## Break-glass overdue
+
+cellctl emails `break-glass-overdue` while a break-glass binding stays more than
+`breakGlass.overdueAfterMinutes` (5 by default) past its TTL. A working reaper
+deletes each binding within one of its periods (`breakGlass.reaperPeriodSeconds`),
+so the alert means that the reaper has stopped, crashes or is refused. Until it
+runs again, every session that the opening started in that namespace stays open.
+The email names no binding. cellctl's log names each one as `<namespace>/<name>`.
+[cloud-operator-access.md](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)
+says how an opening ends.
+
+1. List the bindings: `kubectl -n exomem-cloud logs deployment/cellctl --since=1h | grep 'past their TTL'`.
+2. Check the reaper: `kubectl -n exomem-cloud get deployment exomem-break-glass-reaper`.
+3. Read why it does not end them: `kubectl -n exomem-cloud logs deployment/exomem-break-glass-reaper --since=1h`.
+4. If the Deployment shows no ready pod, fix the reason that `kubectl -n exomem-cloud describe deployment exomem-break-glass-reaper` shows.
+5. If the reaper runs and logs `was not fully ended`, fix the API error that the line names.
+6. If the reaper cannot run soon, end each listed opening's sessions as the admin: `kubectl -n <namespace> delete pods --all`.
+   Admission lets only the reaper delete the binding, so it stays until the reaper runs.
+   Its certificate expires within the hour after its mint, and grants no new exec after that.
+
+Expected result: the reaper logs `deleted <n> binding(s)`, step 1 lists nothing
+new, and a `RESOLVED: break-glass-overdue` email follows within a few minutes.
+
 ## Move a cell to a new claim
 
 A planned move takes a serving cell off its volume without losing a write.

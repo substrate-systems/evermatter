@@ -202,10 +202,12 @@ one cell that lasts at most an hour. The credential reaches only that cell and o
   binding, except while its namespace is going away. Anyone else may only shorten the lifetime.
 
 **Operator's statement.** No standing credential carries that group. The issue procedure asks for a client
-certificate that lasts one hour, and the server's signing cap holds every certificate to that hour. The
-reaper in cellctl's image deletes each lapsed binding. Before it deletes the last binding of a namespace, it
-deletes every pod there, which ends the session, and the cell restarts once. The signing cap and the reaper
-are not in the trust set, and no public policy limits them.
+certificate that lasts one hour, and refuses a certificate that lasts longer. The server's signing cap, which
+holds every certificate to that hour, is off by default. It applies from the operator window that switches pod
+traffic between nodes to the encrypted backend. The reaper in cellctl's image deletes each lapsed binding.
+Before it deletes the last binding of a namespace, it deletes every pod there, which ends the session, and the
+cell restarts once. The issue procedure, the signing cap and the reaper are not in the trust set, and no
+public policy limits them.
 
 **Check.** Read the role and the binding policy. A new opening's certificate shows `notAfter` within one hour
 of its issue.
@@ -219,7 +221,8 @@ token for any account, and Substrate's admin token can set a cell image. The clu
 record either Substrate request. An image change appears there only as its effect, cellctl's StatefulSet
 update.
 
-**Changing.** `make-cloud-cells-operator-resistant` adds presence-gated administrator credentials.
+**Changing.** `make-cloud-cells-operator-resistant` adds presence-gated administrator credentials. The
+signing cap shares its server restart with the backend switch of `encrypt-cloud-pod-traffic`.
 
 ## Audit logging
 

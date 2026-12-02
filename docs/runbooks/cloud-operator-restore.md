@@ -67,7 +67,7 @@ A `forward-only-held` cell (upgrade phase `exomem.io/upgrade-phase: forward-only
 
 ## How the script runs
 
-Both tools run on the K3s server, the node that holds `/etc/rancher/k3s/k3s.yaml`, as root, from a checkout of the reviewed release. The script refuses to start on any other node. They run every read, write and log as that admin kubeconfig, including the scratch namespace's removal, which works after break-glass has expired. They use break-glass ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)) for exec alone, because cell admission admits exec into cell and scratch pods only for it. The script mints its own one-hour opening with `infra/scripts/cloud_break_glass.sh`, just before its first exec. It names the scratch namespace, and also the cell's own namespace for an in-place restore. A drill never execs into the live cell, so its opening never reaches it. Before each exec, the script mints the next opening when the current one lapses within 15 minutes. Before the scratch namespace's removal, and on each round of a long wait such as the restore Job or the cell's start, it mints the next opening when the current one would lapse before that step or round ends. A named namespace therefore keeps a live binding, and the reaper deletes none of its pods during the run.
+Both tools run on the K3s server, the node that holds `/etc/rancher/k3s/k3s.yaml`, as root, from a checkout of the reviewed release. The script refuses to start on any other node. They run every read, write and log as that admin kubeconfig, including the scratch namespace's removal, which works after break-glass has expired. They use break-glass ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)) for exec alone, because cell admission admits exec into cell and scratch pods only for it. The script mints its own one-hour opening with `infra/scripts/cloud_break_glass.sh`, just before its first exec. The opening names the scratch namespace while that exists. An in-place restore binds the cell's own namespace only at its first exec there, the free-space check after the scratch namespace is gone and every other check has passed, so a restore refused before then costs the tenant no restart. A drill never execs into the live cell, so its opening never reaches it. Before each exec, the script mints the next opening when the current one lapses within 15 minutes, or when it is not bound in that exec's namespace. On each round of a long wait, such as the restore Job or the cell's start, it mints the next opening for the same namespaces when the current one would lapse before the round ends. A named namespace therefore keeps a live binding, and the reaper deletes none of its pods during the run. When the run exits, it shortens each binding it made to `0s`, so the reaper restarts the cell on its next pass, while you watch, not up to 55 minutes later.
 
 The script copies its release files to `/var/lib/exomem-restore/<run ID>` and runs that copy as a transient systemd unit, `exomem-restore-<run ID>`.
 A dropped SSH session cannot interrupt it, and a later change to the checkout cannot reach it.
@@ -283,19 +283,20 @@ The kind decides what the expected SHA-256 covers:
 
 The scratch restore is the reviewed way to read a snapshot without touching the cell.
 It restores the whole snapshot, so it costs the scratch restore's time and volume.
-The cell keeps serving throughout.
+The cell keeps serving throughout. The break-glass opening reaches the cell only at the second block, the procedure's one exec into the cell, so the cell restarts once, after that opening ends.
 
 1. Get the original's vault-relative path, kind and expected SHA-256 from the owner. Keep them out of every record.
-2. Mint a break-glass identity for the cell and set up `kubectl` and `opening` as the import runbook's step 5 does.
+2. Set up `kubectl` and `opening` as the export runbook's setup block does. Mint no break-glass identity yet.
 3. Set `CELL_ID`, `SNAPSHOT`, `ORIGINAL` (the vault-relative path), `KIND` and `EXPECTED` (the SHA-256).
 4. Set `CELLCTL_PYTHON` as the export runbook does, and run every block from the reviewed release's checkout root.
 5. Restore the snapshot into scratch, as the export runbook's "Render and apply only scratch resources" does. Expect the Job to complete.
    The scratch volume takes the cell volume's storage class and passphrase. For a cell that the key custodian provisioned, the command copies the cell's `cell-object-store-key` Secret into the scratch namespace.
    The Job runs `restic restore <snapshot> --target / --delete --include /data/vault --include /data/host` on the scratch volume.
-6. Set `SCRATCH` to that scratch namespace. Bind the opening to it with the `bind-break-glass` block of [cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity). If the hour has passed, mint a new opening first. Then run the first block. Expect `hash matches the binding`.
-7. Run the second block. It writes the original outside the vault, checks its hash, then moves it into place. Expect `original restored`.
+6. Set `SCRATCH` to that scratch namespace. Mint an opening with the `mint-break-glass` block of [cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity), naming `"$SCRATCH"` in its `mint` call instead of the cell's namespace. Then run the first block. Expect `hash matches the binding`. If the hash differs, go to step 8: the cell never had a binding.
+7. Bind the opening to the cell's own namespace: `bash infra/scripts/cloud_break_glass.sh bind "$BREAK_GLASS_DIR" "exo-cell-$CELL_ID"`. If the mint's `lapses=` time is less than ten minutes away, run the mint block again instead, naming both namespaces. Then run the second block. It writes the original outside the vault, checks its hash, then moves it into place. Expect `original restored`.
 8. Remove the scratch namespace as the export runbook's last block does.
-9. Wait for the cell's next fixity pass, up to one hour, then read the cell's readiness. Expect `originals.unresolved` one lower.
+9. End the opening with the `end-break-glass-early` and `end-break-glass` blocks of [cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity). The reaper restarts the cell on its next pass, while you watch. Expect the cell Ready again within a few minutes.
+10. Wait for the cell's next fixity pass, up to one hour, then read the cell's readiness. Expect `originals.unresolved` one lower.
 
 The first block defines `DIGEST`, the hash check for each kind, which both blocks run inside a pod.
 It then starts a read-only helper pod on the scratch volume and checks the restored file at `/data/vault/$ORIGINAL`.
@@ -344,7 +345,7 @@ opening -n "$SCRATCH" exec original-helper -- cat -- "/data/vault/$ORIGINAL" \
 kubectl -n "$SCRATCH" delete pod original-helper --ignore-not-found --wait=true
 ```
 
-Keep `$STAGE` until the owner accepts the restore. Then remove it with `opening -n "$NS" exec cell-0 -c exomem -- rm -rf -- "$STAGE"`.
+Keep `$STAGE` until the owner accepts the restore. Then run the `mint-break-glass` block for the cell, remove the directory with `opening -n "$NS" exec cell-0 -c exomem -- rm -rf -- "$STAGE"`, and end the opening as step 9 does. The cell restarts once more.
 Record the date, the cell ID, the snapshot ID and the hash check result.
 
 ## Record
