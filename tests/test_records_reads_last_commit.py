@@ -406,6 +406,50 @@ def test_title_ambiguity_withholds_its_candidates_when_access_changes_during_the
     assert list(receipts.event_records(root)) == before
 
 
+def test_title_ambiguity_withholds_when_login_ends_during_the_receipt_writer_check(service, monkeypatch):
+    from test_collection_field_admission import GUEST
+
+    from exomem.governance import authorization_request, receipts
+
+    root, manager = service.root, service.manager
+    before = receipts.event_records(root)
+    append_event, validate = receipts.append_event, manager.validate_fencing_token
+    receipt_thread, revoked = None, threading.Event()
+
+    def append(vault_root, **event):
+        if (admit := event.get("admit_connection")) is not None:
+            def at_receipt(conn):
+                nonlocal receipt_thread
+                receipt_thread = threading.get_ident()
+                try:
+                    admit(conn)
+                finally:
+                    receipt_thread = None
+
+            event["admit_connection"] = at_receipt
+        return append_event(vault_root, **event)
+
+    def validate_at_cutoff(token):
+        validate(token)
+        if threading.get_ident() == receipt_thread:
+            revoked.set()
+
+    async def origin_active():
+        return not revoked.is_set()
+
+    async def read():
+        origin = authorization_request.WireOrigin(asyncio.get_running_loop(), origin_active)
+        with authorization_request.wire_origin_scope(origin):
+            await asyncio.to_thread(read_as, root, GUEST, {**QUERY, "collection": "Work"})
+
+    monkeypatch.setattr(receipts, "append_event", append)
+    monkeypatch.setattr(manager, "validate_fencing_token", validate_at_cutoff)
+    with pytest.raises(authorization_request.AuthorizationContextUnavailable):
+        asyncio.run(read())
+    assert revoked.is_set()
+    assert receipts.event_records(root) == before
+
+
 def test_title_ambiguity_releases_its_candidates_with_an_active_v4_receipt(service, tmp_path, monkeypatch):
     from test_authorization_standalone_provisioning import _enrolled_v4, _select_custody_paths
     from test_collection_field_admission import GUEST
@@ -450,6 +494,34 @@ def test_a_read_after_an_idle_release_sends_the_store_thread_one_empty_admission
     assert len(units) == 1, "the store thread ran more than the admission unit"
     names = {span["name"].split("@", 1)[0]: span for span in spans}
     assert names["store.read_beside"]["fields"]["served"] == 1
+
+
+def test_a_read_deadline_ends_while_its_empty_admission_unit_is_still_opening_the_store(service, monkeypatch):
+    from exomem.query_engine import runtime as query_runtime
+
+    root, manager, server = service.root, service.manager, runtime._server(service.root)
+    assert manager._release_collection_store(manager._fencing_token, deadline=time.monotonic() + 10, release=True)
+    assert manager._fencing_token is None
+    serve = server._serve
+    entered, finish = threading.Event(), threading.Event()
+
+    def slowly_open(request):
+        entered.set()
+        assert finish.wait(10)
+        serve(request)
+
+    monkeypatch.setattr(server, "_serve", slowly_open)
+    monkeypatch.setitem(query_runtime.PROFILES["records"], "timeout_ms", 200)
+    monkeypatch.setattr(query_runtime, "WALL_BACKSTOP_MS", 400)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        answer = worker.submit(call, root, "record_memory", **QUERY)
+        try:
+            assert entered.wait(2)
+            with pytest.raises(OpError) as refused:
+                answer.result(timeout=2)
+            assert refused.value.code == "QUERY_TIMEOUT"
+        finally:
+            finish.set()
 
 
 def test_a_reader_waits_for_derivation_only_while_the_store_thread_is_between_turns(service):

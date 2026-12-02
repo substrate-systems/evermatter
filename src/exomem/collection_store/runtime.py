@@ -1717,7 +1717,7 @@ class StoreServer:
         from ..cli_ops import OpError
 
         # nosemgrep: ep-word-membership -- These execution modes form the internal request protocol, not caller values.
-        if execution not in ("store", "record", "unit"):
+        if execution not in ("store", "record", "unit", "admit_read"):
             raise ValueError("unknown collection request execution mode")
         record_request = execution == "record"
 
@@ -1809,8 +1809,10 @@ class StoreServer:
             if not completed and accepted_unit:
                 request.done.wait()
                 completed = True
-        if not completed and checkpoint is not None and checkpoint.completion_requires_wait():
+        if (not completed and execution != "admit_read" and checkpoint is not None
+                and checkpoint.completion_requires_wait()):
             # Audited reads unwind in place. A queued Records read waits only for its disclosure commit.
+            # The empty admission unit discloses nothing and can finish reopening the store on its own.
             with waiting():
                 request.done.wait()
             if request.error is not None:
@@ -2098,7 +2100,7 @@ class StoreServer:
                 if runtime is None:
                     raise self.unserved()
                 try:
-                    self.call(lambda: None, wake_maintenance=False, read_only=True)
+                    self.call(lambda: None, wake_maintenance=False, read_only=True, _execution="admit_read")
                 except OpError as error:
                     if error.code != "COLLECTION_STORE_BUSY":
                         raise
@@ -2435,10 +2437,10 @@ class StoreServer:
 
             def at_cutoff(receipt_connection=None):
                 recheck(receipt_connection)
-                require_current_wire_origin()
                 # The receipt is prepared after the discovery lease check. Sample the live
-                # coordinator under the release pin after the login lookup.
+                # coordinator under the release pin, before the final login check.
                 verify_writer()
+                require_current_wire_origin()
                 recheck(receipt_connection)
 
             if not egress.emit_boundary_receipt(disclosure, admit_connection=at_cutoff):
