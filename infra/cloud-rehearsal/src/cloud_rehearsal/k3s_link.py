@@ -1094,6 +1094,22 @@ def restart_ping_pods(link: Link, *nodes: str) -> None:
     start_ping_pods(link)
 
 
+def pod_eth0_mtu(link: Link, pod: str, deadline_seconds: float = 60) -> str:
+    """The pod's eth0 MTU. Right after a node's K3s restart, its kubelet can
+    refuse an exec for a while, so the read retries until `deadline_seconds`.
+    A read that never succeeds returns the last exec error, marked, never an
+    empty value that reads like a wrong MTU."""
+
+    end = time.monotonic() + deadline_seconds
+    while True:
+        read = in_pod(link, pod, "cat", "/sys/class/net/eth0/mtu")
+        if read.returncode == 0 and read.stdout.strip():
+            return read.stdout.strip()
+        if time.monotonic() >= end:
+            return f"unread (exit {read.returncode}): {read.stderr.strip()[-200:]}"
+        time.sleep(2)
+
+
 def require_mixed_mtu_traffic(link: Link, record: StepRecord, server_mtu: int, agent_mtu: int) -> None:
     """The server's ping pod runs at `server_mtu` and the agent's at
     `agent_mtu`. A ping at the smaller MTU, fragmentation forbidden, crosses
@@ -1102,7 +1118,7 @@ def require_mixed_mtu_traffic(link: Link, record: StepRecord, server_mtu: int, a
 
     pods = ping_pods(link)
     server, agent = pods[SERVER_NAME], pods[AGENT_NAME]
-    mtus = {pod: in_pod(link, pod, "cat", "/sys/class/net/eth0/mtu").stdout.strip() for pod in (server, agent)}
+    mtus = {pod: pod_eth0_mtu(link, pod) for pod in (server, agent)}
     pings = pod_df_pings(link, min(server_mtu, agent_mtu))
     transfers: dict[str, bool] = {}
     for sender, receiver in ((server, agent), (agent, server)):
