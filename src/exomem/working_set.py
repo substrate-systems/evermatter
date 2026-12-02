@@ -1189,6 +1189,8 @@ def _pointer(item: LaneItem, reason: str) -> dict[str, Any]:
         "title": item.title,
         "why": item.why or f"{item.role} lane",
         "reason": reason,
+        # A connection to a relation that has ended says so, as a unit past its date does.
+        **({"history": True} if item.provenance.get("history") else {}),
     }
 
 
@@ -1803,6 +1805,7 @@ def attach_task_links(
                     "relation": connection.relation, "direction": connection.direction,
                     "target_ref": connection.target_ref, "title": connection.title,
                     "tier": connection.tier, "build_why": timed(connection.build_why),
+                    **({"history": True} if connection.history else {}),
                 }
                 for connection in listed
             ]
@@ -1830,12 +1833,21 @@ class Connection:
     why: str
     #: Builds `why` on demand when `read_connections` defers it; `why` is then "".
     build_why: Callable[[], str] | None = field(default=None, compare=False, repr=False)
+    #: The relation has ended: it is served marked as history, after every current connection.
+    history: bool = False
 
 
 def _connection_tier(
-    registry: Any, relation: str, *, generic: bool, typed: bool, direction: str, collection: bool = False,
+    registry: Any,
+    relation: str,
+    *,
+    generic: bool,
+    typed: bool,
+    direction: str,
+    history: bool = False,
+    collection: bool = False,
 ) -> int:
-    """A connection's rank from closed registry attributes only (C4/C6).
+    """A connection's rank from closed registry attributes only (C4/C6); an ended relation ranks after them all.
 
     A link to a collection manifest (`collection`, the target's catalogue kind) never takes the last tier: it is the
     route from a lead to the collection's rows, so it ranks above the generic links that would otherwise crowd it out
@@ -1843,6 +1855,8 @@ def _connection_tier(
     """
     from . import relation_registry
 
+    if history:
+        return 4
     behaviours = registry.behaviours_of(relation)
     if direction == "inbound" and relation_registry.has_behaviour(
         behaviours, _CONNECTION_INBOUND_REPLACES_BEHAVIOUR
@@ -2103,15 +2117,20 @@ def read_connections(
     except epistemic_graph.GraphSnapshotUnavailable:
         # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
         return None
+    # A plain link beside an ended relation to the same page is the mention that relation sits in:
+    # the ended relation is the one served, so the connection says it ended.
+    ended_pairs = {(item.seed_rel, item.other_rel) for item in neighbors if item.history and item.typed}
     for position, neighbor in enumerate(neighbors):
         target = str(neighbor.other_rel)
         if target == neighbor.seed_rel or target not in by_path:
+            continue
+        if not neighbor.typed and (neighbor.seed_rel, neighbor.other_rel) in ended_pairs:
             continue
         direction = str(neighbor.direction)
         relation = str(neighbor.relation_type or neighbor.relation_label or "")
         tier = _connection_tier(
             registry, str(neighbor.relation_type or ""), generic=registry.is_generic(relation) if relation else False,
-            typed=bool(neighbor.typed), direction=direction,
+            typed=bool(neighbor.typed), direction=direction, history=neighbor.history,
             collection=getattr(by_path[target], "kind", "") == context_catalogue.KIND_COLLECTION,
         )
         key = (tier, 0 if _open(target) else 1, position)
@@ -2124,6 +2143,7 @@ def read_connections(
             title=str(getattr(entry, "title", "") or ""),
             tier=tier,
             why="",
+            history=neighbor.history,
         )
         best = ranked.setdefault(neighbor.seed_rel, {})
         if target not in best or key < best[target][:3]:
@@ -3170,7 +3190,7 @@ def _graph_lane(
                     lifecycle="active",
                     updated="",
                     anchor=anchor_ref_of.get(seed, seed),
-                    provenance={"source": "graph"},
+                    provenance={"source": "graph", **({"history": True} if connection.history else {})},
                     why=connection.why,
                 )
             )
