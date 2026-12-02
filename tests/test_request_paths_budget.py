@@ -382,6 +382,70 @@ def test_an_unmanaged_search_past_its_deadline_reads_no_files_in_place_of_the_ca
     assert resolved == []
 
 
+def test_an_unmanaged_keyword_search_whose_legacy_query_is_held_stops_at_the_deadline(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An offline reader's keyword search reads its matches through the older synchronous query. Bounded at
+    the deadline, that query's stop escaped as an untyped catalogue fault; it now ends the search with the
+    deadline refusal and names the keyword lane, as the maintained path does."""
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    lexstore.ensure_fresh(vault)
+    commands.op_find(vault, query=QUERY, limit=5, mode="keyword")
+    substring = lexstore.LexicalStore._substring_query
+    held: list[bool] = []
+
+    def cold_substring(self, conn, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        held.append(True)
+        _hold(conn)
+        return substring(self, conn, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_substring_query", cold_substring)
+    budget = request_budget.RequestBudget(seconds=BUDGET_SECONDS)
+    token = request_budget.set_current(budget)
+    started = time.monotonic()
+    try:
+        with pytest.raises(find_module.SearchDeadlineReached):
+            commands.op_find(vault, query=QUERY, limit=5, mode="keyword")
+    finally:
+        request_budget.reset_current(token)
+
+    assert held, "the keyword search took another path"
+    _ends_within(budget, time.monotonic() - started)
+    assert "keyword" in budget.truncated
+
+
+def test_an_unmanaged_widening_cut_by_the_deadline_names_its_lane_not_a_failure(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An offline reader widens outside the knowledge base through the older ranking query. When the
+    deadline stopped that query, the widening reported a failed lexical lane and the budget said nothing.
+    The search still answers; the budget now names the widening and no lane is reported as failed."""
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    outside = vault / "Reference" / "widen-outside.md"
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text("# Widen\n\nmetabolism outside\n", encoding="utf-8")
+    lexstore.ensure_fresh(vault)
+    commands.op_find(vault, query=QUERY, limit=7, widen_outside_kb=True)
+    budget = request_budget.RequestBudget(seconds=3600.0)
+    ranking = lexstore.LexicalStore._bm25_query
+
+    def at_the_deadline(self, conn, tokens, k, scope, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if scope == "vault":
+            budget.deadline = time.monotonic()
+        return ranking(self, conn, tokens, k, scope, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", at_the_deadline)
+    token = request_budget.set_current(budget)
+    try:
+        cut = commands.op_find(vault, query=QUERY, limit=5, widen_outside_kb=True)
+    finally:
+        request_budget.reset_current(token)
+
+    assert find_module._OUTSIDE_KB_STAGE in budget.truncated
+    assert "outside_kb_lexical" not in (cut.get("degraded") or [])
+    assert "Reference/widen-outside.md" not in [hit["path"] for hit in cut["hits"]]
+
+
 def test_a_caller_that_stops_at_the_budget_without_a_search_keeps_the_warming_refusal(
     managed_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

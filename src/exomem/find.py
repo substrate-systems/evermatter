@@ -3571,6 +3571,7 @@ def _select_indexed_unit_records(
     except (RetrievalIndexWarming, structured_filters.FilterError):
         if _managed_reader():
             raise
+        # Kept after a deadline refusal too: it reads only the found hits' parents, a bounded read.
         return _hydrate_indexed_unit_records(
             vault_root, indexed, plan=plan, stale_out=stale_out, parent_reads=parent_reads,
         )
@@ -8576,6 +8577,12 @@ def _find_outside_kb(
             return []
         raise
     except Exception as e:  # noqa: BLE001 — widening must never break find
+        if isinstance(e, lexstore.CatalogUnavailable) and lexstore.stopped_in_search(e.readiness):
+            # The deadline stopped the older path's query: the widening is optional, so the search answers
+            # without it and its budget names the lane, as the maintained branch above does.
+            request_budget.note_truncated(_OUTSIDE_KB_STAGE)
+            _mark_source(timings, stage_name, find_types.SOURCE_DECLINED)
+            return []
         log.warning("requested widening lexical sidecar failed: %s", e)
         if managed:
             # `declined` is the managed reader's contract: it asked an index
@@ -8952,15 +8959,22 @@ def _keyword_match_paths(
         if not catalog_result.readiness.complete:
             _raise_catalog_outcome(catalog_result.readiness)
         return _merged(list(catalog_result.value or []))
-    indexed = lexstore.search_substring(
-        vault_root,
-        query_norm,
-        scope=scope,
-        freshness=freshness,
-        repair=repair,
-        k=persistent_k,
-        allowed_paths=allowed_paths,
-    )
+    try:
+        indexed = lexstore.search_substring(
+            vault_root,
+            query_norm,
+            scope=scope,
+            freshness=freshness,
+            repair=repair,
+            k=persistent_k,
+            allowed_paths=allowed_paths,
+        )
+    except lexstore.CatalogUnavailable as unavailable:
+        # The older path's query stopped at the deadline: the same retry and stage as the maintained branch.
+        if not lexstore.stopped_in_search(unavailable.readiness):
+            raise
+        request_budget.note_truncated("keyword")
+        _raise_catalog_outcome(unavailable.readiness)
     if indexed is not None:
         return _merged(indexed)
     if lexstore.backend() != "python":
