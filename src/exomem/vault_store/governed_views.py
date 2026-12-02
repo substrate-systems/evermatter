@@ -37,7 +37,18 @@ _PUBLIC = {
     "full_pages": (META_COLUMNS, "level = {full}"),
     "notice_pages": ("path, level", "level >= {named} AND level < {released}"),
 }
-_INBOUND = {
+_NODE_COLUMNS = (
+    "node_key", "kind", "path", "title", "source_hash", "exomem_id",
+    "page_type", "origin_date", "updated_date",
+)
+_DERIVED = {
+    "released_nodes": (
+        f"SELECT {', '.join(f'n.{column}' for column in _NODE_COLUMNS)} "
+        "FROM graph_nodes AS n JOIN released_pages AS p ON p.path = n.path "
+        "WHERE (SELECT exomem_gv_fill()) IS NOT NULL OR (p.sha256 = n.source_hash "
+        "AND NOT EXISTS (SELECT 1 FROM store_derivation_queue AS d "
+        "WHERE d.path = n.path AND d.failed_code IS NULL))"
+    ),
     "released_inbound": (
         "SELECT l.source_path, l.seq, l.line, l.context, l.raw_target, l.bucket_key "
         "FROM inbound_links AS l JOIN released_pages AS p ON p.path = l.source_path"
@@ -46,7 +57,7 @@ _INBOUND = {
         "SELECT s.path, s.stem FROM inbound_sources AS s JOIN released_pages AS p ON p.path = s.path"
     ),
 }
-PUBLIC_VIEWS = frozenset((*_PUBLIC, *_INBOUND))
+PUBLIC_VIEWS = frozenset((*_PUBLIC, *_DERIVED))
 #: The trusted views, by the name a reader asks for: what each reads whole, for governance kernel reads, background
 #: builders and the byte chokepoint, which no request's visibility cuts. A view joins when a reader that no governed
 #: view can serve needs it; each costs a statement at every connection open. `store_pages_meta` keeps the covering
@@ -58,6 +69,8 @@ TRUSTED_SOURCES = {
     # The id index orders equal ids by rowid. The alias lets a keyed reader resume there.
     "identities": "SELECT *, rowid AS identity_rowid FROM identities WHERE path = path",
     "prior_paths": "SELECT * FROM prior_paths WHERE path = path",
+    # A keyed reader may need unowned candidates or metadata of already admitted graph nodes.
+    "graph_nodes": f"SELECT {', '.join(_NODE_COLUMNS)} FROM graph_nodes WHERE node_key = node_key",
     # The keyed fallback identifies eligible unowned sources and preserves their release checks.
     "inbound_links": "SELECT * FROM inbound_links WHERE source_path = source_path",
     "inbound_sources": "SELECT * FROM inbound_sources WHERE path = path",
@@ -109,7 +122,7 @@ def install(conn: sqlite3.Connection) -> None:
     slot = Slot(
         inner,
         {table: f"tv_{secrets.token_hex(8)}_{table}" for table in TRUSTED_SOURCES},
-        {view: f"gv_{secrets.token_hex(8)}_{view}" for view in _INBOUND},
+        {view: f"gv_{secrets.token_hex(8)}_{view}" for view in _DERIVED},
     )
 
     def bound() -> Admitted:
@@ -161,7 +174,7 @@ def install(conn: sqlite3.Connection) -> None:
     for name, (columns, cut) in _PUBLIC.items():
         conn.execute(f'CREATE TEMP VIEW {name} AS SELECT {columns} FROM "{inner}" WHERE {cut.format(**levels)}')
     for view, name in slot.derived.items():
-        conn.execute(f'CREATE TEMP VIEW "{name}" AS {_INBOUND[view]}')
+        conn.execute(f'CREATE TEMP VIEW "{name}" AS {_DERIVED[view]}')
         conn.execute(f'CREATE TEMP VIEW "{view}" AS SELECT * FROM "{name}"')
     for table, name in slot.trusted.items():
         # Each source filters on a key column, so a count or an existence test over the view names the view to the

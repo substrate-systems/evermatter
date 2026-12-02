@@ -16,9 +16,18 @@ from typing import Any, Literal
 from typing_extensions import TypedDict
 
 from . import epistemic_graph as graph
-from . import find, freshness, memory_refs, request_budget, state_paths, traversal_profiles
+from . import (
+    find,
+    freshness,
+    memory_refs,
+    recall_policy,
+    request_budget,
+    state_paths,
+    traversal_profiles,
+)
 from .cli_ops import OpError
-from .governance import egress
+from .governance import egress, trusted_views
+from .governance.principal import effective_principal
 from .retrieval_models import ToolFailureEnvelope
 from .vault_store import mode as store_mode
 from .vault_store import read as store_read
@@ -107,7 +116,7 @@ def op_viewer_map(
     started = time.monotonic()
     # One request reads the host configuration once: without the scope each page decision rereads
     # it. Freshness and page reads are evidence, so the scope never holds them.
-    with state_paths.resolution_scope():
+    with state_paths.resolution_scope(), store_read.request_snapshot(vault_root):
         return _viewer_map(vault_root, max_nodes, max_edges, purpose, started)
 
 
@@ -208,8 +217,10 @@ def _viewer_map(
         edge_coverage = keep is None or resolver is not None
         if not edge_coverage:
             stop("inspection_edges", "resolver_unavailable", None)
+        admitted: dict[str, bool] = {}
         view = graph.GraphView(
             vault_root, conn, keep=keep, resolver=resolver, reads_placeholders=False,
+            admitted=admitted,
             check=preparation_check, checkpoint=checkpoint, source_limit=_SOURCE_BYTES,
             summary_limit=_SUMMARY_BYTES, preparation_limit=_PREPARATION_BYTES,
         )
@@ -218,14 +229,40 @@ def _viewer_map(
         paths: dict[str, str] = {}
         inspected_pages = 0
         after = ""
+        store_nodes = getattr(conn, "governed_slot", None) is not None
+        node_source = trusted_views.source(conn, "graph_nodes") if store_nodes else "graph_nodes"
         while not expired("inspection_pages"):
-            rows = conn.execute(
-                "SELECT node_key, path FROM graph_nodes WHERE kind = 'file' "
-                "AND node_key > ? ORDER BY node_key LIMIT ?", (after, _BATCH),
-            ).fetchall()
+            if store_nodes:
+                with store_read.snapshot(vault_root) as snapshot, snapshot.governed(
+                    principal=effective_principal(), purpose=purpose,
+                ) as governed:
+                    pages = trusted_views.source(governed, "store_pages_meta")
+                    rows = governed.execute(
+                        f"""
+                        SELECT node_key, path, 1 FROM released_nodes WHERE kind = 'file' AND node_key > ?
+                        UNION ALL
+                        SELECT n.node_key, n.path, 0 FROM {node_source} AS n
+                        WHERE n.kind = 'file' AND n.node_key > ?
+                        AND NOT EXISTS (SELECT 1 FROM {pages} AS p WHERE p.path = n.path)
+                        ORDER BY node_key LIMIT ?
+                        """, (after, after, _BATCH),
+                    ).fetchall()
+                owned = [path for _key, path, released in rows if released]
+                recallable = recall_policy.admitted_among(vault_root, owned) if owned else frozenset()
+                admitted.update((path, path in recallable) for path in owned)
+                unowned_paths = [path for _key, path, released in rows if not released]
+                if unowned_paths:
+                    owned_as_pages = store_read.owned_as_pages(vault_root, unowned_paths)
+                    admitted.update((path, False) for path in unowned_paths if owned_as_pages[path])
+                    view.admit(path for path in unowned_paths if not owned_as_pages[path])
+            else:
+                rows = conn.execute(
+                    "SELECT node_key, path, 0 FROM graph_nodes WHERE kind = 'file' "
+                    "AND node_key > ? ORDER BY node_key LIMIT ?", (after, _BATCH),
+                ).fetchall()
             if not rows:
                 break
-            for key, path in rows:
+            for key, path, _released in rows:
                 after = str(key)
                 if expired("inspection_pages"):
                     break
@@ -349,14 +386,19 @@ def _viewer_map(
                 degrees[str(edge["dst_key"])] += 1
 
         selected = sorted(degrees, key=lambda key: (-degrees[key], key))[:max_nodes]
+        selected_nodes = {
+            key: row for key, *row in conn.execute(
+                f"""
+                SELECT node_key, path, title, source_hash, exomem_id, page_type, origin_date, updated_date
+                FROM {node_source}
+                WHERE kind = 'file' AND node_key IN (SELECT value FROM json_each(?))
+                """, (json.dumps(selected),),
+            )
+        } if selected and not expired("drawing") else {}
         for key in selected:
             if expired("drawing"):
                 break
-            row = conn.execute(
-                "SELECT path, title, source_hash, exomem_id, page_type, origin_date, updated_date "
-                "FROM graph_nodes "
-                "WHERE node_key = ? AND kind = 'file'", (key,),
-            ).fetchone()
+            row = selected_nodes.get(key)
             if row is None:
                 continue
             path, title, source_hash, identity, page_type, origin_date, updated_date = row

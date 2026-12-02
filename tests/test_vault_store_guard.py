@@ -163,4 +163,4 @@ def test_a_denied_table_refuses_a_direct_read_and_the_views_still_read_it(stored
 def test_no_trusted_view_exists_for_a_table_that_no_reader_needs_whole(empty_store):
     """Defect: a name that is handed out for a view that the connection never created."""
     with closing(connection.open_reader(empty_store)) as reader, pytest.raises(trusted_views.TrustedViewMissing):
-        trusted_views.name(reader, "graph_nodes")
+        trusted_views.name(reader, "graph_edges")
