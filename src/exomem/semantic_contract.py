@@ -1640,6 +1640,26 @@ def enrich_page_state(
     )
 
 
+def authored_body(body: str, rel_path: str) -> tuple[str, dict[str, Any]]:
+    """The page body that the semantic parse reads, and the positions of the prose it carries.
+
+    Reserved attribution is not authored semantic content: it is blanked, keeping positions and line
+    numbers for the surrounding prose. The name-mention walk reads a page's prose through this too.
+    """
+    from . import provenance
+
+    owned = provenance.parse_owned_origin(body, owner_path=rel_path).spans
+    # This separately versioned namespace holds parser positions, never caller decisions.
+    prose_carriers = {
+        "format": 1, "body_length": len(body), "owned": owned,
+        "withheld": provenance.withheld_spans(body, owner_path=rel_path),
+    }
+    for start, end in reversed(owned):
+        request_budget.checkpoint()
+        body = body[:start] + re.sub(r"[^\n]", " ", body[start:end]) + body[end:]
+    return body, prose_carriers
+
+
 def _parse_page_state(
     vault_root: Path,
     path: Path | str,
@@ -1671,19 +1691,7 @@ def _parse_page_state(
     normalized_id = read_identity(frontmatter).id
     registry = relation_registry or globals()["relation_registry"].core_registry()
     language = language_registry or semantic_language_registry.core_registry()
-    from . import provenance
-
-    # Reserved attribution is not authored semantic content. Blank it before
-    # parsing, retaining positions and line numbers for the surrounding prose.
-    owned = provenance.parse_owned_origin(body, owner_path=rel_path).spans
-    # This separately versioned namespace holds parser positions, never caller decisions.
-    prose_carriers = {
-        "format": 1, "body_length": len(body), "owned": owned,
-        "withheld": provenance.withheld_spans(body, owner_path=rel_path),
-    }
-    for start, end in reversed(owned):
-        request_budget.checkpoint()
-        body = body[:start] + re.sub(r"[^\n]", " ", body[start:end]) + body[end:]
+    body, prose_carriers = authored_body(body, rel_path)
     candidates = semantic_units.scan_semantic_units(body, path=rel_path)
     document = semantic_units.parse_semantic_units(
         body,
@@ -2363,10 +2371,26 @@ class PublishedCorpusSnapshot:
     checkpoint: freshness.FreshnessCheckpoint | None
     _owns: Callable[[str], bool] | None = field(default=None, repr=False)
 
-    def pages(self) -> Iterator[tuple[str, SemanticPageState]]:
+    @property
+    def store_revision(self) -> int | None:
+        """The canonical store revision that the published page facts cover."""
+        return _store_census_revision(self.census) if self._owns is not None else None
+
+    def pages(self, *, path_prefix: str = "") -> Iterator[tuple[str, SemanticPageState]]:
         """Expose only pages covered by this publication's proof."""
-        for path, page in self._corpus.pages.items():
-            if self._owns is None or self._owns(path):
+        if not path_prefix:
+            for path, page in self._corpus.pages.items():
+                if self._owns is None or self._owns(path):
+                    yield path, page
+            return
+        entries = self._corpus.resolver_entries
+        start = bisect.bisect_left(entries, path_prefix, key=operator.itemgetter(0))
+        for index in range(start, len(entries)):
+            path, _title = entries[index]
+            if not path.startswith(path_prefix):
+                break
+            page = self._corpus.pages.get(path)
+            if page is not None and (self._owns is None or self._owns(path)):
                 yield path, page
 
     def source_hash(self, path: str) -> str | None:
@@ -4592,6 +4616,13 @@ def _event_miss_reason(
     return "config_changed"
 
 
+def _record_store_thread_corpus_work(root: Path, counter: str) -> None:
+    from .collection_store.runtime import on_store_thread
+
+    if on_store_thread(root):
+        metrics.inc_counter(counter)
+
+
 def _build_corpus_context_with_census(
     vault_root: Path,
     *,
@@ -4697,6 +4728,8 @@ def _build_corpus_context_with_census(
                         started = time.perf_counter()
                         # No changed page: only the store revision moved, as a commit of no page
                         # that a build reads moves it. The context stands for the new census.
+                        if changed_paths:
+                            _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_reconciles_total")
                         context = entry[1] if not changed_paths else _reconcile_markdown_delta(
                             root,
                             entry[1],
@@ -4842,6 +4875,7 @@ def _build_corpus_context_with_census(
                     join_deadline=join_deadline,
                 )
         started = time.perf_counter()
+        _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_builds_total")
         context = _build_corpus_context_uncached(
             root,
             candidate=candidate,
@@ -4878,6 +4912,7 @@ def _build_corpus_context_with_census(
                         stable_census = None
                         break
                     if changed_paths:
+                        _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_reconciles_total")
                         context = _reconcile_markdown_delta(
                             root,
                             context,

@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.217.0" # x-release-please-version
+version = "0.220.0" # x-release-please-version
 description = "Local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -50,6 +50,7 @@ dependencies = [
     "rpds-py>=0.30,<0.31",    # persistent identity indexes without whole-catalogue copies
     "ijson>=3.5.1,<4",        # bounded, lossless selection from stored JSON streams
     "markdown-it-py==4.2.0",   # shared CommonMark syntax and exact original-region adapter
+    "linkify-it-py>=2.1,<3",   # URL source spans for prose-only name matching
     "pyyaml>=6.0",
     "python-slugify>=8.0",
     "python-dotenv>=1.0",

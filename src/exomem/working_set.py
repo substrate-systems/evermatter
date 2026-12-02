@@ -1720,7 +1720,7 @@ def task_candidates(
             call_spans.meter(call_spans.STATS_REBUILT, call_spans.UNIT_PARENTS_INTERPRETED) as measured,
             find_types.timing_span(timings, "working_set.task_context_methods", measured=measured),
             request_budget.leaving(kept),
-            lexstore.stopping_at_budget(),
+            lexstore.stopping_at_budget(bound_waits=True),
         ):
             methods = search_method_units(
                 vault_root, bm25.token_units(query_text, query=True), limit + 1,
@@ -1783,12 +1783,13 @@ def attach_task_links(
     if budget_exhausted("working_set.task_context_links"):
         return ["budget"]
     unread: set[str] = set()
+    truncated: set[str] = set()
     try:
         with find_types.timing_span(timings, "working_set.task_context_links"):
             links = read_connections(
                 vault_root, [c["source_ref"] for c in candidates],
                 by_path=link_targets, visible=caller.visible, per_seed=TASK_LINKS_PER_CANDIDATE,
-                defer_why=True, purpose=caller.purpose, unread=unread,
+                defer_why=True, purpose=caller.purpose, unread=unread, truncated=truncated,
             )
     except Exception:  # noqa: BLE001 - an unavailable graph does not discard independent recall
         log.debug("task-context links unavailable", exc_info=True)
@@ -1803,6 +1804,7 @@ def attach_task_links(
             candidate["links"] = [
                 {
                     "relation": connection.relation, "direction": connection.direction,
+                    "origin": connection.origin,
                     "target_ref": connection.target_ref, "title": connection.title,
                     "tier": connection.tier, "build_why": timed(connection.build_why),
                     **({"history": True} if connection.history else {}),
@@ -1811,6 +1813,9 @@ def attach_task_links(
             ]
         if omitted:
             candidate["links_omitted"] = omitted
+        if candidate["source_ref"] in truncated:
+            # More connections exist than the graph read, so the count above is a floor.
+            candidate["links_truncated"] = True
     # The links read stand; a page the graph could not interpret may author one more, so the lane is not the whole.
     return ["lane_failed"] if unread else []
 
@@ -1820,12 +1825,15 @@ class Connection:
     """One ranked graph connection of a seed page, ready to serve.
 
     `relation` is the relation key, else its label, else "". `direction` is
-    relative to the seed. `tier` is the ranking the connection won by
-    (`_connection_tier`), kept so the served record can count what was offered.
+    relative to the seed. `origin` is the edge's stored origin, so a reader can
+    tell a mention derived from an Entity's name from a relation a page wrote.
+    `tier` is the ranking the connection won by (`_connection_tier`), kept so
+    the served record can count what was offered.
     """
 
     relation: str
     direction: str
+    origin: str
     target_path: str
     target_ref: str
     title: str
@@ -2065,11 +2073,16 @@ def read_connections(
     purpose: str | None = None,
     quote_prose: bool | None = None,
     unread: set[str] | None = None,
+    truncated: set[str] | None = None,
 ) -> dict[str, tuple[list[Connection], int]] | None:
     """Each seed's ranked connections, `{seed: (served[:per_seed], omitted count)}`; None while the graph cannot answer.
 
     `unread`, when given, receives the admitted pages whose selected interpretation the graph could not read for
     this lookup: an edge such a page authors may be missing from the connections served.
+    `truncated`, when given, receives the seeds whose connections derived from Entity names went past the read's
+    bound, or whose read the budget stopped: their omitted count covers only the connections read, and more
+    exist. Only a caller from whom nothing is withheld gets these marks: a stop would tell a restricted
+    caller that withheld mentions came first.
 
     One batched read of the graph owner's neighbour API in BOTH directions, so the
     edge store stays its own. A connection lists the relation, the direction, the
@@ -2113,7 +2126,16 @@ def read_connections(
     # Per seed, one entry per target keeps its best-ranked edge.
     ranked: dict[str, dict[str, tuple[int, int, int, Connection]]] = {}
     try:
-        neighbors = index.neighbors_for(list(seeds), keep=visible, refuse_unavailable=True, unread=unread)
+        # Recall serves the edges derived from Entity names too; ranking reads only closed registry attributes.
+        # An Entity's mention fan-in grows with the vault, so the read takes a bounded share of the mentions
+        # this caller may see, with room for the edges that ranking then folds into one per target.
+        # The caller's release level decides, not `visible`: a bound store filters the owner's reads too.
+        marks = truncated if truncated is not None and not egress.caller_restricted(vault_root) else None
+        neighbors = index.neighbors_for(
+            list(seeds), keep=visible, refuse_unavailable=True, unread=unread,
+            derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=marks,
+            admits=by_path.__contains__,
+        )
     except epistemic_graph.GraphSnapshotUnavailable:
         # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
         return None
@@ -2138,6 +2160,7 @@ def read_connections(
         connection = Connection(
             relation=relation,
             direction=direction,
+            origin=str(neighbor.origin or ""),
             target_path=target,
             target_ref=str(getattr(entry, "ref", None) or target),
             title=str(getattr(entry, "title", "") or ""),
@@ -3190,7 +3213,10 @@ def _graph_lane(
                     lifecycle="active",
                     updated="",
                     anchor=anchor_ref_of.get(seed, seed),
-                    provenance={"source": "graph", **({"history": True} if connection.history else {})},
+                    provenance={
+                        "source": "graph", "origin": connection.origin,
+                        **({"history": True} if connection.history else {}),
+                    },
                     why=connection.why,
                 )
             )
