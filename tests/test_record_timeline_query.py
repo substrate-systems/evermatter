@@ -30,7 +30,7 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_record_timeline_schema import LAMPS, equipment_manifest
 from test_records_receipt_names_the_row import served as served  # noqa: F401
 
-from exomem import semantic_contract
+from exomem import memory_refs, semantic_contract
 from exomem import server as server_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import (
@@ -455,7 +455,9 @@ def manual_lamps(request, tmp_path):
 def test_a_link_to_a_page_the_caller_may_not_read_reads_as_absent_in_past_and_current_spans(manual_lamps):
     """A span that named a withheld manual, long past or current, would leak a page the caller cannot open."""
     writer = manual_lamps
-    open_ref, restricted_ref = f"exomem://memory/{PUBLIC_MANUAL}", f"exomem://memory/{RESTRICTED_MANUAL}"
+    # A title resolves to a new reference, so a span names the page in the emitted spelling.
+    open_ref = memory_refs.memory_ref(PUBLIC_MANUAL)
+    restricted_ref = memory_refs.memory_ref(RESTRICTED_MANUAL)
     key = add(writer, {"asset_tag": "L-20", "manual": "Restricted Guide"}, "2026-03-02")
     edit(writer, key, {"manual": "Open Guide"}, effective_at="2026-03-05")
     edit(writer, key, {"manual": "Restricted Guide"}, effective_at="2026-03-08")
@@ -477,7 +479,7 @@ def test_back_to_back_hidden_links_read_as_one_span_to_a_reader_who_may_not_see_
     """Two absent spans in a row would tell a guest that one withheld manual replaced another, and when."""
     writer = manual_lamps
     withheld_second_manual(writer)
-    open_ref = f"exomem://memory/{PUBLIC_MANUAL}"
+    open_ref = memory_refs.memory_ref(PUBLIC_MANUAL)
     key = add(writer, {"asset_tag": "L-20", "manual": "Open Guide"}, "2026-03-02")
     edit(writer, key, {"manual": "Restricted Guide"}, effective_at="2026-03-05")
     edit(writer, key, {"manual": "Second Guide"}, effective_at="2026-03-08")
@@ -581,7 +583,8 @@ def test_a_hidden_run_that_ends_at_a_window_start_does_not_answer_it(manual_lamp
     replies += [per_lamp(window, query, filters=pair) for window in windows]
 
     for found in replies:
-        assert found["L-20"] == found["L-21"] == [(f"exomem://memory/{PUBLIC_MANUAL}", "2026-03-05", None)]
+        manual = memory_refs.memory_ref(PUBLIC_MANUAL)
+        assert found["L-20"] == found["L-21"] == [(manual, "2026-03-05", None)]
 
 
 def test_a_merged_hidden_span_keeps_its_place_whatever_hidden_change_the_window_passes(manual_lamps, monkeypatch):

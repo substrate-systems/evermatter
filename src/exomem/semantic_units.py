@@ -279,8 +279,12 @@ def _resolve_exact_unit(
     identities: tuple[tuple[str | None, str | None, str | None], ...],
     expected_fingerprint: str | None = None,
 ) -> _ExactUnitMatch:
+    # A caller may hold a reference written before the emitted scheme changed, so both sides compare
+    # in the stored spelling.
+    requested = context_refs.stored(requested)
+    parent_ref = context_refs.stored(parent_ref)
     matches = [index for index, (reference, _, _) in enumerate(identities)
-               if reference == requested]
+               if context_refs.stored(reference) == requested]
     if not matches and parent_ref:
         # Earlier releases issued the semantic fingerprint directly. Keep exact
         # legacy reads available. Only source-bound references may start a new pin.

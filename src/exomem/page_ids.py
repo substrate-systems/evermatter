@@ -15,6 +15,8 @@ import hashlib
 import re
 import uuid
 
+from . import context_refs
+
 # A format check on a value this module itself mints (fixed-width RFC 4648 base32 alphabet), not a
 # reading of what a caller meant, so it is sound under registry C6.
 _ID_PATTERN = re.compile(r"[a-z2-7]{7}\.[a-z2-7]{4}")
@@ -68,5 +70,11 @@ def part_id(identity: str, version: str) -> str:
 
 
 def part_head(identity: str) -> str:
-    return _base32(hashlib.sha256(identity.encode("utf-8")).digest()[:5], HEAD_CHARS)
+    """The head of a part's short id.
+
+    A reference hashes in its stored spelling, never its emitted one. So an id that a response
+    gave before the emitted scheme changed still names the same part.
+    """
+    stored = context_refs.stored(identity)
+    return _base32(hashlib.sha256(stored.encode("utf-8")).digest()[:5], HEAD_CHARS)
 

@@ -947,9 +947,10 @@ class ReviewStateStore:
             }
             row["quiet_offered_at"] = timestamp
             if carrier is not None:
+                # A matching key, never shown: it keeps the stored scheme, like every stored ref.
                 row["_quiet_offer_carrier"] = {
-                    "result_ref": carrier[0],
-                    "review_ref": carrier[1],
+                    "result_ref": context_refs.stored(carrier[0]),
+                    "review_ref": context_refs.stored(carrier[1]),
                     "fingerprint": carrier[2],
                 }
             payload["dispositions"][family] = row

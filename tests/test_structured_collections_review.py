@@ -214,7 +214,7 @@ def test_item_identity_normalizes_uuid_and_natural_keys_reject_nonfinite_numbers
     uppercase = COLLECTION_ID.upper()
     identity = collections.ItemIdentity(uppercase, "item")
     assert identity.collection_id == COLLECTION_ID
-    assert identity.reference().startswith(f"exomem://record/{COLLECTION_ID}/")
+    assert identity.reference().startswith(f"{collections.RECORD_REF_PREFIX}{COLLECTION_ID}/")
 
     for value in (float("nan"), float("inf"), float("-inf")):
         with pytest.raises(ValueError):

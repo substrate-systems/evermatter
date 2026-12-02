@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from derived_receipt_fakes import DerivedReceiptProtocolFake
 
-from exomem import deferred_index, server_runtime, state_paths
+from exomem import context_refs, deferred_index, server_runtime, state_paths
 
 
 def _protocol():
@@ -305,7 +305,7 @@ def test_advisory_result_id_is_stable_for_exact_batch_revision(vault: Path) -> N
     first_ref = protocol.advisory_result_ref(vault, first)
     assert first_ref is not None
     assert first_ref == protocol.advisory_result_ref(vault, replay)
-    assert first_ref.startswith("exomem://write-advisory-result/")
+    assert first_ref.startswith(f"{context_refs.SCHEME}://{context_refs.WRITE_ADVISORY_RESULT}")
 
 
 def test_advisory_result_retention_cannot_strand_replayed_terminal_ref(

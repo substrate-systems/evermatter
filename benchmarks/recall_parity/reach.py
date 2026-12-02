@@ -718,7 +718,7 @@ def load_arm(root: Path, run: str, arm: str) -> Arm:
 
 
 def page_ids(vault: Path) -> dict[str, str]:
-    """The vault-relative path of every page that carries an ``exomem_id``, by that identity."""
+    """The vault-relative path of every page that carries an identity, by that identity."""
     from exomem import memory_refs
     from exomem import vault as vault_module
 
@@ -727,9 +727,7 @@ def page_ids(vault: Path) -> dict[str, str]:
         with path.open("rb") as stream:
             header = vault_module.read_frontmatter_header(stream, 65536)
         frontmatter, _body, _ = vault_module.parse_frontmatter(header.decode("utf-8", "replace"))
-        identity = (
-            memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD)) if frontmatter else None
-        )
+        identity = memory_refs.read_identity(frontmatter).id
         if identity is not None:
             found[identity] = path.relative_to(vault).as_posix()
     return found

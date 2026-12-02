@@ -272,7 +272,9 @@ def test_a_link_in_the_natural_key_serves_the_record_ref_in_place_of_the_key(sto
     entry = tab(digest(store.root, packet_of(lead())))
     refs = [row["ref"] for row in entry["rows"]]
     assert refs[0] == collections.record_ref(LEDGER, ledgers.key("r2"))
-    assert all("key" not in row and row["ref"].startswith("exomem://record/") for row in entry["rows"])
+    assert all(
+        "key" not in row and row["ref"].startswith(collections.RECORD_REF_PREFIX) for row in entry["rows"]
+    )
     # The plain key part stays a value; the link part is never printed.
     assert entry["rows"][0]["values"]["label"] == "r2" and "person" not in entry["rows"][0]["values"]
 

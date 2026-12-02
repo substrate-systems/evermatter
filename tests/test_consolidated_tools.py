@@ -450,7 +450,7 @@ def test_review_memory_activation_mode_surfaces_corpus_coverage(vault: Path, mon
     assert out["coverage"]["eligible_pages"] > 0
     item = next(item for item in out["items"] if item["path"] == rel)
     assert item["categories"] == ["typed_relation_debt"]
-    assert item["ref"].startswith("exomem://review/")
+    assert item["ref"].startswith(review_state.REVIEW_PREFIX)
     assert item["reasons"][0]["meta"]["next_actions"]
 
 

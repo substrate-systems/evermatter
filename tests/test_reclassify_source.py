@@ -26,7 +26,7 @@ import pytest
 import yaml
 
 from exomem import add as add_module
-from exomem import lexstore
+from exomem import lexstore, memory_refs
 from exomem import reclassify_source as rc
 from exomem import schema as schema_module
 from exomem import source_taxonomy as st
@@ -1464,7 +1464,7 @@ def test_identity_and_provenance_survive_a_correction(
         reason="a written investigation", today=TODAY,
     )
     after = _front(vault, result.new_path)
-    for preserved in ("exomem_id", "title", "captured", "url", "tags", "ingested_into"):
+    for preserved in (memory_refs.ID_FIELD, "title", "captured", "url", "tags", "ingested_into"):
         assert after[preserved] == before[preserved], preserved
 
 

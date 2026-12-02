@@ -28,10 +28,12 @@ from test_working_set_withheld_twins import _withhold
 
 from exomem import (
     commands,
+    context_refs,
     embeddings,
     epistemic_graph,
     index_sync,
     lexstore,
+    memory_refs,
     readiness,
     recall_space,
     topic_brief,
@@ -51,7 +53,8 @@ def _id(name: str) -> str:
 
 
 def _ref(name: str) -> str:
-    return f"exomem://memory/{_id(name)}"
+    """The ref a brief serves for one page, in the emitted spelling."""
+    return memory_refs.memory_ref(_id(name))
 
 
 def _put(vault: Path, rel: str, text: str) -> None:
@@ -142,7 +145,8 @@ def test_a_hub_brief_serves_conclusions_sources_and_open_questions(tmp_path, mon
 
     brief = _read(vault, f"{NOTES}/hub.md")
 
-    assert brief["ref"] == f"exomem://brief/{_id('hub')}" and brief["state"] == "ready"
+    assert brief["ref"] == f"{context_refs.SCHEME}://brief/{_id('hub')}"
+    assert brief["state"] == "ready"
     assert brief["seed"]["ref"] == _ref("hub")
     conclusions = [item for item in brief["items"] if item["section"] == "conclusions"]
     assert [(item["kind"], item["text"]) for item in conclusions] == [
@@ -563,7 +567,8 @@ def test_changed_since_names_what_this_principal_has_not_read(tmp_path, monkeypa
     assert owner["state"] == "changed"
     assert [item["ref"] for item in owner["new"]] == [_ref("sister-two")]
     assert [(item["ref"], item["updated"]) for item in owner["changed"]] == [(_ref("hub"), "2026-10-01")]
-    assert owner["removed"] == [_ref("sister-one")]
+    # The watermark keeps each member in the stored spelling, and `removed` echoes it as stored.
+    assert owner["removed"] == [context_refs.stored(_ref("sister-one"))]
     assert f"{_ref('hub')}#fresh-claim" in owner["new_units"] and f"{_ref('sister-two')}#lamp" in owner["new_units"]
     # A watermark belongs to its principal: a second principal still has the whole brief to read.
     assert _read(vault, hub, PARTNER)["changed_since"] == {"state": "first_read"}
@@ -910,5 +915,5 @@ def test_the_mcp_surface_serves_the_brief_the_library_serves(vault: Path, monkey
     in_process = _read(vault, f"{NOTES}/hub.md")
 
     drop = ("changed_since",)  # the first read advanced the watermark both calls share
-    assert over_mcp["ref"].startswith("exomem://brief/") and over_mcp["items"]
+    assert over_mcp["ref"].startswith(f"{context_refs.SCHEME}://brief/") and over_mcp["items"]
     assert {k: v for k, v in over_mcp.items() if k not in drop} == {k: v for k, v in in_process.items() if k not in drop}

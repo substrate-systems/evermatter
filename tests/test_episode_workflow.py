@@ -19,7 +19,7 @@ import pytest
 from starlette.testclient import TestClient
 from test_managed_collections_migration import coordinator_url as coordinator_url
 
-from exomem import commands, curation, episode_store, episode_workflow, server
+from exomem import commands, curation, episode_store, episode_workflow, memory_refs, server
 from exomem import episode_model as model
 from exomem import schema as schema_module
 from exomem.__main__ import main as cli_main
@@ -1696,7 +1696,8 @@ def test_moved_core_after_partial_native_publication_stays_uncertain(vault, owne
     files = [path for path in vault.rglob("*") if path.is_file() and path != vault / original["path"]]
     if kind == "capture-source":
         [identity] = native["memory_ids"]
-        carriers = [path for path in files if path.suffix == ".md" and f"exomem_id: {identity}" in path.read_text(encoding="utf-8")]
+        line = f"{memory_refs.ID_FIELD}: {identity}"
+        carriers = [path for path in files if path.suffix == ".md" and line in path.read_text(encoding="utf-8")]
     else:
         carriers = [path for path in files if path.read_bytes() == b"Bytes of moved.bin."]
     assert carriers == [elsewhere]

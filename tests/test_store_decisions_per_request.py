@@ -28,6 +28,7 @@ from exomem import (
     commands,
     due_state,
     lexstore,
+    memory_refs,
     structured_collections,
     working_set_index,
     working_set_runtime,
@@ -100,7 +101,8 @@ def _page_path(index: int) -> str:
 
 
 def _store_ref(index: int) -> str:
-    return f"exomem://memory/7777{index:04d}-7777-4777-8777-777777777777"
+    """The ref recall serves for one store page, in the emitted spelling."""
+    return memory_refs.memory_ref(f"7777{index:04d}-7777-4777-8777-777777777777")
 
 
 def _store_pages(root: Path, count: int = PAGE_COUNT) -> list[str]:

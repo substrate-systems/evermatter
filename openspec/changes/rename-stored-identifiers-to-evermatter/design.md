@@ -33,7 +33,7 @@ The design follows the rule of the agent-facing rename, which cites "Writing eff
 
 A salt, token tag, audience, issuer, hash domain, stored fence or schema id is part of the data it protects or identifies. Changing one makes every stored session record unreadable, every cell token invalid, every derived id different or every old backup unverifiable. Such a constant therefore keeps its bytes, whatever name it carries. Each one gets a one-line comment that says so, and the package rename leaves it unchanged.
 
-A stored key that holds a reference keeps the `exomem://` spelling for the same reason: tombstones, unit identities, aliases, erasure progress and every other store or cache keyed by a reference. Every reader and writer of such a key maps a reference in either scheme to that stored spelling through one function in `context_refs`. The writer flip in D4 then changes only emitted text and needs no data migration.
+A stored key that holds a reference keeps the `exomem://` spelling for the same reason: tombstones, unit identities, aliases, erasure progress and every other store or cache keyed by a reference. Every reader and writer of such a key maps a reference in either scheme to that stored spelling through one function in `context_refs`. The writer flip in D4 then changes only emitted text and needs no data migration. A hash, digest or comparison over reference text also takes the stored spelling, so its value is the same before and after the flip. This includes a collection grant's identity and subject references, so an open grant survives the upgrade and a rollback. The other-scheme cases in `tests/test_identity_readers.py` and the collection grant case in `tests/test_collection_store_governance.py` simulate the flip in process. The product E2E's compatible-application step, pinned to the published readers release, proves that the release before the flip runs on collection store state that the writers release wrote. It does not cover the other stores. A comparison that no test pins would drift without an error, so a new store or digest over reference text adds its own other-scheme case.
 
 The in-vault `.exomem` directory keeps its name for a related reason. Machines that share a vault through sync run different versions, and an older machine would recreate the old directory beside the new one.
 
@@ -44,7 +44,7 @@ Each moving name changes in three steps, and each step ships in its own release:
 2. Every writer emits the new name.
 3. Stored data moves on an explicit request.
 
-A client, vault or cell then never holds a name that the running code cannot read.
+A client, vault or cell then never holds a name that the running code cannot read. For note identity and references, step 1 ships in two releases. v0.217.0 reads both names. A second readers release maps every comparison over reference text through the stored spelling. The writers release then changes only what Evermatter emits, so a rollback to the release before it keeps every record readable and matching.
 
 ### D2. One accessor for note identity
 
@@ -58,11 +58,11 @@ The rewrite follows the shape of the existing `backfill-ids` job and commits thr
 3. The job is resumable and idempotent, and it writes a receipt.
 4. A rollback is the same job in reverse: it renames `evermatter_id` back to `exomem_id` through the same path. It keeps no copies, and it skips and lists any note edited since the rewrite, so no edit is lost.
 
-A personal vault runs the job when its owner asks. Cloud vaults run it after the Cloud host move, one cell at a time, under a production grant. The order gives users one disruption at a time.
+A personal vault runs the job when its owner asks. On Cloud, the operator's run is the request: the operator runs the job after the Cloud host move, one cell at a time, under a production grant, after a notice to that cell's users. The order gives users one disruption at a time.
 
 ### D4. The reference scheme: emit the new one, resolve both forever
 
-New references use `evermatter://`. The resolver accepts both schemes with no end date, because references live in places we never rewrite: users' notes, other agents' memories and ledgers. Tool results that echo a stored reference keep the scheme it was stored with. The MCP server registers its resources under both schemes, including the adoption run resources and the artifact-recovery prefix.
+New references use `evermatter://`. The resolver accepts both schemes with no end date, because references live in places we never rewrite: users' notes, other agents' memories and ledgers. A tool result emits references in the new scheme, except where it echoes the caller's input unchanged. The MCP server registers its resources under both schemes, including the adoption run resources and the artifact-recovery prefix.
 
 ### D5. The package moves with an alias
 
@@ -89,7 +89,7 @@ Each moving family gets a runbook and a production grant.
 ## Risks / Trade-offs
 
 - **Users' own queries.** Obsidian queries, templates and plugins that a user wrote against `exomem_id` stop matching after the rewrite. The preview lists the notes that contain them, and the release notes say so.
-- **Sync churn.** A vault under git or a sync service sees one change to every note. The job runs only on request, so the owner chooses the moment.
+- **Sync churn.** A vault under git or a sync service sees one change to every note. The job runs only on request, so a personal vault's owner chooses the moment. A Cloud user learns the moment from the notice.
 - **Branch conflicts.** The package rename conflicts with every open branch, so it lands in an announced freeze window.
 
 ## Removal

@@ -41,6 +41,7 @@ from exomem import (
     media_processing,
     media_store,
     media_worker,
+    memory_refs,
     move_file,
     original_pool,
     preserve,
@@ -112,7 +113,7 @@ def stored_sidecar(root, rel):
     return read.owned_bytes(root, sidecar_of(rel))
 
 
-VOLATILE = (b"exomem_id:", b"binary_mtime_ns:", b"binary_ctime_ns:")
+VOLATILE = (f"{memory_refs.ID_FIELD}:".encode(), b"binary_mtime_ns:", b"binary_ctime_ns:")
 
 
 def without_volatile(page):

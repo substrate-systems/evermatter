@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    context_refs,
     date_precision,
     dreamer_store,
     episode_capture,
@@ -840,8 +841,10 @@ def _hydration_detect(ctx: Context, entity: str, keep=None) -> dict[str, Any] | 
         else:
             unit = view.node(str(src_key))
             unit_ref = ((unit or {}).get("metadata") or {}).get("unit_ref")
+            # Units key the signal below, so they take the stored spelling: a dismissal holds when
+            # the emitted scheme changes.
             if unit_ref:
-                entry["units"].add(str(unit_ref))
+                entry["units"].add(context_refs.stored(str(unit_ref)))
         if accepted >= _HYDRATION_ROW_LIMIT:
             break
     for path, entry in list(contributors.items()):
@@ -849,7 +852,8 @@ def _hydration_detect(ctx: Context, entity: str, keep=None) -> dict[str, Any] | 
             parent = view.parent(path)
             entry["units"].update(
                 sorted(
-                    unit.unit_ref for unit in (parent.structure.units if parent else ())
+                    context_refs.stored(unit.unit_ref)
+                    for unit in (parent.structure.units if parent else ())
                     if unit.unit_ref is not None
                 )[:_HYDRATION_UNITS_PER_PAGE]
             )
@@ -2570,10 +2574,15 @@ def _curation_view(ctx: Context, subject: str, *, keep) -> dict[str, Any] | None
     for path in counterparts.keys() - refs.keys():
         refs[path] = _member_entry(ctx, path, counterparts[path])["ref"]
     # Each reference is one piece of evidence: a new unit, or a profile line with the reason and the page or
-    # date behind it. A dismissal holds until this set changes.
+    # date behind it. A dismissal holds until this set changes, so references enter in the stored
+    # spelling.
+    stored = context_refs.stored
     evidence = sorted(
-        [f"new:{unit}" for units in new.values() for unit in units]
-        + [f"{reason}:{unit}:{refs.get(detail, detail)}" for reason, unit, detail in stale]
+        [f"new:{stored(unit)}" for units in new.values() for unit in units]
+        + [
+            f"{reason}:{stored(unit)}:{stored(refs.get(detail, detail))}"
+            for reason, unit, detail in stale
+        ]
     )
     signal = review_state_digest([subject, evidence])
     return {

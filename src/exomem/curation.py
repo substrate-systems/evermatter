@@ -773,7 +773,9 @@ def normalize_target_path(
     if _planning_identity is not None:
         from . import structured_collections
 
-        if path != structured_collections.plan_ref(*_planning_identity):
+        # A sealed plan holds the stored spelling; an earlier release may have sealed either one.
+        expected = structured_collections.plan_ref(*_planning_identity)
+        if context_refs.stored(path) != context_refs.stored(expected):
             raise _error("CURATION_TARGET_PROTECTED", "Planning store identity changed")
         return path
     raw = _confined_path(path, field)

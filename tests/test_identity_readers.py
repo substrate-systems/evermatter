@@ -1,6 +1,8 @@
 """A note's identity may sit under `exomem_id` or `evermatter_id`, and a reference may carry either scheme.
 
-This release only reads both names. The writer still emits `exomem_id` and new references still carry `exomem://`.
+This release only reads both names. The writer still emits `exomem_id` and new references still
+carry `exomem://`. Every key, hash and digest over a reference keeps the bytes it had: these tests
+spell that stored data out literally.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from exomem import (
     compiled_history,
     context_refs,
     memory_refs,
+    page_ids,
     retained_inputs,
     review_state,
     source_custody,
@@ -169,38 +172,15 @@ def test_a_policy_scope_selects_a_page_that_it_names_in_either_scheme(scheme: st
     assert membership._scope_matches(scope, page)
 
 
-def flip_the_emitted_scheme(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Emit references in the new scheme, as the release that flips the writer will."""
-    new_scheme = context_refs.SCHEMES[1]
-    monkeypatch.setattr(context_refs, "SCHEME", new_scheme)
-    monkeypatch.setattr(memory_refs, "REF_PREFIX", f"{new_scheme}://{memory_refs.NAMESPACE}")
-    # Set at import from `SCHEME`, so the flip of `SCHEME` above does not reach it.
-    monkeypatch.setattr(
-        vocabulary_workflow,
-        "REVIEW_PREFIX",
-        f"{new_scheme}://{vocabulary_workflow.REVIEW_NAMESPACE}",
-    )
+# What the release before this one stored under a page, spelled out. The ids are fixed so that
+# each value below is a byte that release wrote; a key that moved would orphan whatever sits
+# under it.
+PAGE = "5f0c1a2e-7b3d-4c8e-9a14-2d6e8f0b1c3a"
+RELATED = "9b2e4d6f-1a3c-4e5b-8c7d-0f1e2d3c4b5a"
 
 
-def test_after_the_scheme_flips_readers_still_read_stored_old_scheme_references(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    identity = memory_refs.new_id()
-    vault, path = _vault_with_page(tmp_path, identity)
-    flip_the_emitted_scheme(monkeypatch)
-    assert memory_refs.memory_ref(identity).startswith(f"{context_refs.SCHEMES[1]}://")
-    assert context_refs.vault_ref(path).startswith(f"{context_refs.SCHEMES[1]}://")
-
-    stored_page = f"exomem://memory/{identity}"
-    stored_path = f"exomem://vault/{quote(path)}"
-    assert memory_refs.is_canonical_ref(stored_page)
-    assert memory_refs.resolve_identifier_read_only(vault, stored_page) == path
-    assert memory_refs.resolve_identifier_read_only(vault, stored_path) == path
-    assert egress._names_withheld(stored_path, frozenset({path}))
-
-
-def test_a_page_deleted_before_the_scheme_flips_stays_forgotten_in_either_scheme(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_page_deleted_keeps_its_tombstone_in_the_stored_scheme_and_stays_forgotten_in_either(
+    tmp_path: Path,
 ) -> None:
     identity = memory_refs.new_id()
     vault, path = _vault_with_page(tmp_path, identity)
@@ -217,39 +197,48 @@ def test_a_page_deleted_before_the_scheme_flips_stays_forgotten_in_either_scheme
     )
     lifecycle.begin_deletion(vault, source_rel=path, trash_rel="Knowledge Base/_trash/page.md")
 
-    flip_the_emitted_scheme(monkeypatch)
     tombstones = lifecycle.tombstoned_paths(vault)
 
+    assert f"exomem://memory/{identity}" in tombstones
     for scheme in context_refs.SCHEMES:
         assert lifecycle.is_tombstoned_in(tombstones, f"{scheme}://memory/{identity}")
 
 
-def test_after_the_scheme_flips_a_page_keeps_its_history_and_its_review_decisions(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("scheme", context_refs.SCHEMES)
+def test_a_page_keeps_the_history_review_decisions_and_short_ids_an_earlier_release_gave_it(
+    scheme: str,
 ) -> None:
-    page, related = memory_refs.new_id(), memory_refs.new_id()
+    target = f"{scheme}://memory/{PAGE}"
+    related = f"{scheme}://memory/{RELATED}"
 
-    def keys() -> tuple[str, ...]:
-        target = memory_refs.memory_ref(page)
-        return (
-            target,
-            compiled_history.history_dir(target),
-            review_state.item_id(target),
-            review_state.item_id(target, partition="unit"),
-            review_state.fingerprint(
-                target_ref=target,
-                categories=["stale"],
-                reasons=[],
-                related_refs=[memory_refs.memory_ref(related)],
-            ),
+    assert compiled_history.history_dir(target) == (
+        "Knowledge Base/_Compiled/history/"
+        "f1b0433ed785859656fb84a9c6149bb2f52530774768a6c49e4a7c8ac0e9840e"
+    )
+    assert review_state.item_id(target) == "f1b0433ed785859656fb84a9"
+    assert review_state.item_id(target, partition="unit") == "3ef906ffa9c0a174da047005"
+    assert (
+        review_state.fingerprint(
+            target_ref=target, categories=["stale"], reasons=[], related_refs=[related]
         )
+        == "b1b3895935b6446c0b45b9a7"
+    )
+    # A short id that a response gave before still names the page and the unit.
+    assert page_ids.part_head(target) == "6gyegpw"
+    assert page_ids.part_head(f"{target}#unit-1") == "ortfn5i"
 
-    before = keys()
-    flip_the_emitted_scheme(monkeypatch)
-    after = keys()
 
-    assert after[0] != before[0]
-    assert after[1:] == before[1:]
+def flip_the_emitted_scheme(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Emit references in the new scheme, as the release that flips the writer will."""
+    new_scheme = context_refs.SCHEMES[1]
+    monkeypatch.setattr(context_refs, "SCHEME", new_scheme)
+    monkeypatch.setattr(memory_refs, "REF_PREFIX", f"{new_scheme}://{memory_refs.NAMESPACE}")
+    # Set at import from `SCHEME`, so the flip of `SCHEME` above does not reach it.
+    monkeypatch.setattr(
+        vocabulary_workflow,
+        "REVIEW_PREFIX",
+        f"{new_scheme}://{vocabulary_workflow.REVIEW_NAMESPACE}",
+    )
 
 
 def test_after_the_scheme_flips_a_vocabulary_item_keeps_one_key(
@@ -282,29 +271,24 @@ def test_after_the_scheme_flips_a_vocabulary_item_keeps_one_key(
     assert list(items) == [observed.ref]
 
 
-def test_after_the_scheme_flips_an_episode_input_recorded_before_it_reads_and_digests_the_same(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.parametrize("scheme", context_refs.SCHEMES)
+def test_an_episode_input_recorded_before_reads_and_digests_as_it_did(scheme: str) -> None:
     text = "---\ntype: source\n---\n\n# Recap\n"
     page = GetResult(
         "Sources/recap.md", {"type": "source"}, "# Recap\n", text, content_hash(text), 0.0
     )
-    recorded_page = memory_refs.memory_ref(memory_refs.new_id())
+    recorded_page = f"{scheme}://memory/{PAGE}"
     recorded_unit = f"{recorded_page}#unit-1"
 
-    def digests() -> tuple[str, str]:
-        canonical, _ = retained_inputs.parse_reference(recorded_page)
-        parent, unit_ref = retained_inputs.parse_reference(recorded_unit)
-        whole = EpisodeInputOwner._page_evidence(page, canonical, None)
-        unit = EpisodeInputOwner._page_evidence(
-            page, parent, None, unit_ref=unit_ref, unit_fingerprint="fingerprint-1"
-        )
-        return whole["digest"], unit["digest"]
+    canonical, _ = retained_inputs.parse_reference(recorded_page)
+    parent, unit_ref = retained_inputs.parse_reference(recorded_unit)
+    whole = EpisodeInputOwner._page_evidence(page, canonical, None)
+    unit = EpisodeInputOwner._page_evidence(
+        page, parent, None, unit_ref=unit_ref, unit_fingerprint="fingerprint-1"
+    )
 
-    before = digests()
-    flip_the_emitted_scheme(monkeypatch)
-
-    assert digests() == before
+    assert whole["digest"] == "aa869c6516ac6e4bfe440d86e7f28a69ad5ff866706df95f9eb80ce3f58e1544"
+    assert unit["digest"] == "62041ec27e199887cc7f9f956b8afbc0d4f410a983b4f0bbb981eae7612dfdd6"
 
 
 def test_the_id_backfill_skips_a_note_whose_identity_key_is_empty(tmp_path: Path) -> None:

@@ -15,6 +15,7 @@ import yaml
 
 from . import (
     collection_refs,
+    context_refs,
     memory_refs,
     query_compat,
     query_data,
@@ -527,7 +528,9 @@ def prepare(vault_root: Path, action: str, args: Mapping[str, Any], *, _validate
         result["store"] = {"collection_id": manifest.collection_id, "expected_container_hash": result.pop("container_hash")}
         if "item_version" in result:
             result["store"]["expected_item_version"] = result.pop("item_version")
-        result["path"] = collections.plan_ref(manifest.collection_id, result["item_key"])
+        own_ref = collections.plan_ref(manifest.collection_id, result["item_key"])
+        # A sealed curation plan and its witness keep this ref, so it takes the stored spelling.
+        result["path"] = context_refs.stored(own_ref)
     if result["semantic_profile"] != "planning":
         raise CollectionError("PLANNING_PROFILE_REQUIRED", "Planning collection is required")
     values = result.pop("values")
@@ -574,6 +577,7 @@ def store_receipt(writer, request_id: str, *, prepared: Mapping, after: Mapping,
             cid, key = prepared["collection_id"], prepared["item_key"]
             writer._collection(cid, facade_profile="planning")  # noqa: SLF001
             item = writer._item(cid, key)  # noqa: SLF001
+            own_ref = context_refs.stored(collections.plan_ref(cid, key))
             return bool(
                 item is not None and receipt.get("_plan_receipt") == "exomem.planning-mutation"
                 and receipt.get("operation") == action and receipt.get("collection_id") == cid
@@ -581,7 +585,9 @@ def store_receipt(writer, request_id: str, *, prepared: Mapping, after: Mapping,
                 and receipt.get("before_container_hash") == prepared["store"]["expected_container_hash"]
                 and (action == "add" or receipt.get("before_item_hash") == prepared["store"]["expected_item_version"])
                 and item["payload_hash"] == prepared["payload_hash"]
-                and after == {"path": collections.plan_ref(cid, key), "content_hash": receipt.get("after_item_hash")}
+                and set(after) == {"path", "content_hash"}
+                and context_refs.stored(after["path"]) == own_ref
+                and after["content_hash"] == receipt.get("after_item_hash")
                 and writer.current_guards(cid, key)[1] == receipt["after_item_hash"]
             )
     except (CollectionError, KeyError, TypeError):
@@ -1615,7 +1621,9 @@ def update(
     for name in deleted:
         final.pop(name, None)
     final.update(changed)
-    if final == dict(matches[0].values) and (body is None or body == matches[0].body):
+    # A ref that an earlier release stored in the other scheme is no change either.
+    unchanged = context_refs.stored_values(final) == context_refs.stored_values(dict(matches[0].values))
+    if unchanged and (body is None or body == matches[0].body):
         raise CollectionError("INVALID_PLAN", "Planning update does not change authored state")
     _require_same_area_side(matches[0].values, final)
     normalize_item(
@@ -1686,7 +1694,7 @@ def triage(
             final.pop(name, None)
         else:
             final[name] = value
-    if final == dict(matches[0].values):
+    if context_refs.stored_values(final) == context_refs.stored_values(dict(matches[0].values)):
         raise CollectionError("INVALID_PLAN", "Planning triage does not change authored state")
     _require_same_area_side(matches[0].values, final)
     normalize_item(

@@ -4,7 +4,13 @@ import sqlite3
 
 import pytest
 
-from exomem import deferred_index, review_state, vocabulary_notice_index, vocabulary_notifications
+from exomem import (
+    context_refs,
+    deferred_index,
+    review_state,
+    vocabulary_notice_index,
+    vocabulary_notifications,
+)
 from exomem.governance.principal import owner_principal, request_scope
 from exomem.vocabulary_state import VocabularyState
 from exomem.vocabulary_workflow import Evidence, make_item
@@ -166,7 +172,7 @@ def test_durable_decision_stops_new_transient_reservations_without_deleting_it(t
     )
     payload = review_state.ReviewStateStore(tmp_path).load()["vocabulary"]
     assert payload["notifications"] == {}
-    assert f"{current.ref}:{current.fingerprint}" in payload["decisions"]
+    assert f"{context_refs.stored(current.ref)}:{current.fingerprint}" in payload["decisions"]
     assert deliver(tmp_path, current, "new-session") is None
 
 

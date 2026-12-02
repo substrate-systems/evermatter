@@ -198,7 +198,10 @@ def test_one_relocation_and_one_approval_move_forty_pages_their_sources_and_thei
     sources: list[str] = built["sources"]  # type: ignore[assignment]
     shared: list[str] = built["shared"]  # type: ignore[assignment]
     before = _snapshot(vault, [*pages, *sources, built["overview"]])  # type: ignore[list-item]
-    ids = {rel: parse_frontmatter(before[rel].decode())[0]["exomem_id"] for rel in pages}
+    ids = {
+        rel: memory_refs.read_identity(parse_frontmatter(before[rel].decode())[0]).id
+        for rel in pages
+    }
 
     proposed = propose_relocation(vault, pages=pages, to_project="meadow")
 
@@ -246,6 +249,7 @@ def test_one_relocation_and_one_approval_move_forty_pages_their_sources_and_thei
     for rel in pages:
         now = moved.get(rel, rel)
         fields = parse_frontmatter((vault / now).read_text(encoding="utf-8"))[0]
+        # A move keeps a legacy page's identity key as written: it never rewrites stored identity.
         assert fields["exomem_id"] == ids[rel]
         assert _keys(fields, carrying) == {"meadow"}
         if rel in moved:

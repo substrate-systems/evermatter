@@ -980,7 +980,11 @@ def test_observation_fingerprint_changes_when_matched_terms_grow() -> None:
     assert second.component["matched_terms"] == ["account", "cancelled", "subscriptions"]
 
 
-@pytest.mark.parametrize("settlement", ["link", "natural_key", "nfkc_natural_key"])
+# A record written before the emitted scheme changed cites the page as `exomem://...`; a newer
+# one as `evermatter://...`. Either settles the observation.
+@pytest.mark.parametrize(
+    "settlement", ["link", "link_in_the_new_scheme", "natural_key", "nfkc_natural_key"]
+)
 def test_record_delta_settles_only_its_claimed_observation_family(
     tmp_path: Path, settlement: str
 ) -> None:
@@ -994,8 +998,13 @@ def test_record_delta_settles_only_its_claimed_observation_family(
     assert due_state.load(tmp_path)["categories"]["unreflected_observations"][path][
         "open"
     ]
+    link = {
+        "link": page_ref.replace("evermatter://", "exomem://"),
+        "link_in_the_new_scheme": page_ref.replace("exomem://", "evermatter://"),
+    }.get(settlement)
     account = {
         "link": "account-alpha",
+        "link_in_the_new_scheme": "account-alpha",
         "natural_key": "account",
         "nfkc_natural_key": "ａｃｃｏｕｎｔ",
     }[settlement]
@@ -1005,7 +1014,7 @@ def test_record_delta_settles_only_its_claimed_observation_family(
         "status": "active",
         "provider": "Provider Alpha",
         "tags": ["subscriptions"],
-        "sources": [page_ref] if settlement == "link" else [],
+        "sources": [link] if link else [],
     }
     record_path = _write_item(
         tmp_path,
@@ -1015,7 +1024,7 @@ def test_record_delta_settles_only_its_claimed_observation_family(
         status="active",
         provider="Provider Alpha",
         tags=["subscriptions"],
-        sources=[page_ref] if settlement == "link" else [],
+        sources=[link] if link else [],
     )
 
     due_state.apply_record_write_delta(
@@ -1032,7 +1041,7 @@ def test_record_delta_settles_only_its_claimed_observation_family(
     ]["open"][0]
     expected_support: dict[str, object] = (
         {"support": "link"}
-        if settlement == "link"
+        if link
         else {"support": "natural_key", "terms": ["account"]}
     )
     assert internal["component"]["reflecting_records"] == [

@@ -30,7 +30,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import advisory_handoff, call_spans, corpus_aware, derived_receipts, review_state
+from . import (
+    advisory_handoff,
+    call_spans,
+    context_refs,
+    corpus_aware,
+    derived_receipts,
+    review_state,
+)
 from .derived_receipts import (
     DerivedAdvisoryCandidate,
     DerivedBatchReceipt,
@@ -840,11 +847,15 @@ def resolve_result(
                 if isinstance(row, dict) and row.get("quiet_offered_at")
                 else None
             )
-            if not isinstance(carrier, dict) or carrier.get("result_ref") != stored.ref:
+            # A carrier keeps the scheme it was stored with, so it matches by the stored spelling.
+            if not isinstance(carrier, dict) or context_refs.stored(
+                carrier.get("result_ref")
+            ) != context_refs.stored(stored.ref):
                 continue
             for advisory in advisories:
                 if (
-                    carrier.get("review_ref") == advisory["ref"]
+                    context_refs.stored(carrier.get("review_ref"))
+                    == context_refs.stored(advisory["ref"])
                     and carrier.get("fingerprint") == advisory["fingerprint"]
                 ):
                     advisory["warning"] = corpus_aware.render_write_advisory_quiet_offer(

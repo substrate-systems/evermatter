@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
-from . import memory_refs, originals, reserved_paths, vault
+from . import context_refs, memory_refs, originals, reserved_paths, vault
 from .governance import raw_protection
 from .source_coverage import CAPTURE_HEADING, fenced_capture
 
@@ -192,7 +192,8 @@ def binding_unproven(vault_root, rel: str, payload: PagePayload, *, page_snapsho
         return True
     block, companion, _ = found
     return (
-        companion != rel or block["original_ref"] != payload.ref
+        companion != rel
+        or context_refs.stored(block["original_ref"]) != context_refs.stored(payload.ref)
         or block["artifact_path"] != payload.artifact_path or block["artifact_sha256"] != payload.sha256
     )
 

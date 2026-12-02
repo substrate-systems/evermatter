@@ -346,14 +346,16 @@ def changed_page(text: str, after: dict[str, dict], recaps: dict) -> dict:
     meta, _body, _raw = parse_frontmatter(text)
     # The shipped pack alone: the seeds use shipped types only, and an arm adds no type of its own.
     basis = note_types.Basis(None)
+    # A claim may spell the ref in either scheme, so recaps are keyed by id, never by ref text.
     refs = {
-        memory_refs.memory_ref(id_): path
+        id_: path
         for path in recaps
-        if (id_ := memory_refs.normalize_id(parse_frontmatter(after[path]["text"])[0].get("exomem_id")))
+        if (id_ := memory_refs.read_identity(parse_frontmatter(after[path]["text"])[0]).id)
     }
     cited = set()
     for claim in source_closure.claims_in(meta, basis):
-        hits = [refs[claim.lower()]] if claim.lower() in refs else resolve_link(claim, after)
+        named = memory_refs.canonical_id(claim.lower())
+        hits = [refs[named]] if named in refs else resolve_link(claim, after)
         cited.update(path for path in hits if path in recaps)
     return {"compiled": basis.selects(meta.get("type"), note_types.compiled), "cites": sorted(cited)}
 

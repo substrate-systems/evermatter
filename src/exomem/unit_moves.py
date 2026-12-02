@@ -12,6 +12,7 @@ from itertools import groupby
 from pathlib import Path
 
 from . import (
+    context_refs,
     edit,
     epistemic_graph,
     markdown_regions,
@@ -108,8 +109,11 @@ def _render_moved_unit(
         markers = markdown_regions.obsidian_blocks(text[body_at:]).names
         blocks.update({marker.name: marker.name for marker in markers})
         renamed = [marker for marker in markers if marker.name in taken]
+        # Hashed in the stored spelling, so a block gets the same name before and after the emitted
+        # scheme changed.
+        stored = context_refs.stored(str(unit.unit_ref))
         allocated = historical.allocate((
-            "block-" + hashlib.sha256(f"{unit.unit_ref}#{marker.name}".encode()).hexdigest()[:12]
+            "block-" + hashlib.sha256(f"{stored}#{marker.name}".encode()).hexdigest()[:12]
             for marker in renamed
         ), used)
         for marker, name in zip(renamed, allocated, strict=True):

@@ -1206,10 +1206,14 @@ def _review_identity(value: Mapping[str, Any]) -> tuple[str, str] | None:
     """The validated `(ref, fingerprint)` of the review item a suggestion names, or None."""
     from . import review_state
 
+    given = str(value.get("ref") or "").strip()
     try:
-        ref = review_state.review_ref(review_state.parse_review_ref(str(value.get("ref") or "")))
+        ref = review_state.review_ref(review_state.parse_review_ref(given))
     except ValueError:
         return None
+    # The caller's own input is echoed unchanged (design D4).
+    if context_refs.stored(given) == given:
+        ref = context_refs.stored(ref)
     fingerprint = value.get("fingerprint")
     if (
         not isinstance(fingerprint, str)

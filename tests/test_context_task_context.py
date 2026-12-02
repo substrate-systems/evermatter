@@ -20,7 +20,7 @@ from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
 from exomem import (
-    call_spans, commands, context_catalogue, find, freshness, lexstore, page_names,
+    call_spans, commands, context_catalogue, find, freshness, lexstore, memory_refs, page_names,
     request_budget, working_set, working_set_runtime,
 )
 from exomem.governance import principal
@@ -70,7 +70,8 @@ def test_task_discovery_does_not_require_an_anchor(vault: Path, monkeypatch: pyt
     projected = next(item for item in block["methods"]["items"] if item["source_ref"] == method)
     assert projected["applicability"] == "read_required"
     # An approved method is read by the page's stable ref, never its path.
-    assert projected["read_ref"] == f"exomem://memory/{PROCEDURE_ID}" and projected["approval"] == "approved"
+    assert projected["read_ref"] == memory_refs.memory_ref(PROCEDURE_ID)
+    assert projected["approval"] == "approved"
     assert projected["source_version"]
     assert "anchors" not in packet
     token = working_set_runtime.decode_continuity(packet["continuity"])
@@ -365,7 +366,8 @@ def test_current_methods_follow_admitted_unit_currency_before_reuse(vault: Path,
     first = _activate(vault, turn="Inspect optical alignment", max_chars=8000)
     methods = [item for item in first["task_context"]["methods"]["items"] if item["source_ref"] == path]
     assert {item["ref"].rpartition("#")[2] for item in methods} == {"current", "review"}
-    assert all(item["read_ref"] == f"exomem://memory/{PROCEDURE_ID}" and item["applicability"] == "read_required" for item in methods)
+    assert all(item["read_ref"] == memory_refs.memory_ref(PROCEDURE_ID) for item in methods)
+    assert all(item["applicability"] == "read_required" for item in methods)
     with principal.request_scope(principal.owner_principal(surface="library")):
         document = semantic_index.selected_parent_index_state(vault, path).document
     expired = next(unit.unit_ref for unit in document.units if unit.anchor == "expired")

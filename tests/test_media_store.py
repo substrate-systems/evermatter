@@ -19,7 +19,7 @@ from test_cloud_upload_bridge import cell as cell
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_governance_egress import _reset_governance_caches, write_rule, write_scope
 
-from exomem import held_fs, originals, reserved_paths
+from exomem import held_fs, memory_refs, originals, reserved_paths
 from exomem.governance.principal import library_scope
 
 
@@ -2163,7 +2163,8 @@ def test_captured_source_original_reconciles_and_recovers_without_metadata_rewri
     elif layout == "opaque":
         assert path.name.endswith(".md.txt")
     metadata, _, _ = vault_module.parse_frontmatter(page.read_text())
-    assert metadata["exomem_id"] != raw_identity
+    identity = memory_refs.read_identity(metadata).id
+    assert identity and identity != memory_refs.normalize_id(raw_identity)
     assert metadata["original_filename"] == filename and metadata["original_content_type"] == mime
     classified = source_capture.canonical_pages(vault)
     assert page.relative_to(vault).as_posix() in classified.canonical
@@ -2172,7 +2173,7 @@ def test_captured_source_original_reconciles_and_recovers_without_metadata_rewri
         assert path.name != filename
         media_processing.reconcile_media(vault, path, explicit=False)
         pending, _, _ = vault_module.parse_frontmatter(page.read_text())
-        assert pending["exomem_id"] == metadata["exomem_id"]
+        assert memory_refs.read_identity(pending).id == identity
         assert pending["original_filename"] == filename and pending["original_content_type"] == mime
         preserve.update_sidecar_extraction(vault, page, text="Completed original text.", engine="text")
         media_jobs.MediaJobStore(vault).retire_ocr(path, "text")

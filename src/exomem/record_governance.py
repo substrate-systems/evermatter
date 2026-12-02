@@ -1594,8 +1594,14 @@ class _LinkProjector:
                         for column in table.columns:
                             self._link_values(child.get(column.field), collections.FieldSpec(column.type), values)
         if prime is not None:
-            refs = {ref for raw in values if (ref := collections.parse_row_ref(raw)) is not None
-                    and raw == collections._profile_item_ref(*ref)}  # noqa: SLF001
+            # A ref in either scheme names its row, so an earlier release's spelling is primed too.
+            refs = {
+                ref
+                for raw in values
+                if (ref := collections.parse_row_ref(raw)) is not None
+                and context_refs.stored(raw)
+                == context_refs.stored(collections._profile_item_ref(*ref))  # noqa: SLF001
+            }
             if refs:
                 prime(refs)
         self.prime_links(values)

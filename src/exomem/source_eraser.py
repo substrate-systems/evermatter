@@ -146,7 +146,9 @@ class _Eraser:
     def report(self, status: str, components: dict[str, Any] | None = None, reason: str | None = None) -> dict:
         # Settled: a repeat of this call cannot change the answer by itself. Pending components still advance.
         settled = status != "pending" and reason not in _READ_FAILURES and not _transient(components or {})
-        return {"target_source_ref": self.reference, "status": status, "target_retired": status == "complete",
+        # `self.reference` is the custody key, in the stored spelling; the answer emits the current one.
+        return {"target_source_ref": context_refs.emitted(self.reference), "status": status,
+                "target_retired": status == "complete",
                 "settled": settled, "retry_after_ms": None if settled else _retry_after_ms(components or {}),
                 "components": components or {}, "failure": None if reason is None else {"code": reason}}
 

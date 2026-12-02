@@ -24,7 +24,15 @@ from pathlib import Path
 import dreamer_fixture as fx
 import pytest
 
-from exomem import commands, dreamer, dreamer_families, dreamer_store, freshness, upkeep
+from exomem import (
+    commands,
+    context_views,
+    dreamer,
+    dreamer_families,
+    dreamer_store,
+    freshness,
+    upkeep,
+)
 from exomem.writer_lease import invoke_command
 
 HOUR = 3600.0
@@ -501,7 +509,7 @@ def test_a_working_set_prompt_shows_the_item_it_was_sent_beside_the_map_ref(
     assert bodies[0]["max_chars"] == 500
     (line,) = hook._upkeep_lines(answers[0])
     assert line in shown
-    assert "[exomem://map]" in shown
+    assert f"[{context_views.MAP_REF}]" in shown
     assert bodies[1]["continuity"] == answers[0]["continuity"]
 
 
