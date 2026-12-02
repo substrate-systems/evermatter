@@ -1660,16 +1660,23 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
      {"path": _FLAG_PAGE, "category": "operating_constraint", "content": "Keep each step small"}),
 ], ids=["remember-note-type", "observe-operation"])
 def test_a_busy_check_reads_an_omitted_argument_from_the_signature_the_replay_runs_with(
-    monkeypatch: pytest.MonkeyPatch, command: str, operation, parameter: str, patched: str, call: dict,
+    vault: Path, monkeypatch: pytest.MonkeyPatch, command: str, operation, parameter: str, patched: str,
+    call: dict,
 ) -> None:
     """Defect: the request checks restated the defaults of `remember` and `observe_memory`, and the surface
-    drops an argument that equals its default, so a changed default would be judged by the old one."""
-    assert commands.refusal_before_queueing(_command(command), call) is None
+    drops an argument that equals its default, so a changed default would be judged by the old one.
+    A note's checks read the vault's note types, so they run in the check made just before queueing."""
+    def busy_refusal() -> Exception | None:
+        return commands.refusal_before_queueing(_command(command), call) or (
+            commands.declared_refusal_before_queueing(_command(command), call, vault)
+        )
+
+    assert busy_refusal() is None
     signature = inspect.signature(operation)
     monkeypatch.setattr(operation, "__signature__", signature.replace(parameters=[
         p.replace(default=patched) if p.name == parameter else p for p in signature.parameters.values()
     ]), raising=False)
-    assert commands.refusal_before_queueing(_command(command), call) is not None
+    assert busy_refusal() is not None
 
 
 @pytest.mark.parametrize(("command", "call"), [
