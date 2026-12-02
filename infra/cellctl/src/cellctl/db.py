@@ -299,6 +299,17 @@ async def write_observed(
     )
 
 
+async def clear_node_snapshots(connection: asyncpg.Connection, *, cleared_at: datetime, oldest_snapshot: datetime) -> None:
+    """make-cloud-cells-operator-resistant D2: one statement records `cleared_at` on every deleted cell still
+    waiting whose last live key is at or before the oldest node-local snapshot. Like every evidence column
+    written through `write_observed`, it leaves `observed_at` alone."""
+
+    await connection.execute(
+        "UPDATE exomem_cloud_cells SET node_snapshots_cleared_at = $1 "
+        "WHERE desired_state = 'deleted' AND node_snapshots_cleared_at IS NULL AND last_live_key_destroyed_at <= $2",
+        cleared_at, oldest_snapshot)
+
+
 async def write_rollout(
     connection: asyncpg.Connection,
     updates: dict[str, object],

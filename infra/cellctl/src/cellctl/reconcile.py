@@ -2887,12 +2887,13 @@ NODE_SNAPSHOT_RECHECK = timedelta(hours=1)
 async def _record_node_snapshots(connection: asyncpg.Connection, cluster: ClusterGateway, rows: list[CellRow],
                                  memory: LoopMemory, now: datetime) -> None:
     """D2: a deleted cell's keys can still sit in a datastore snapshot that only a node holds, and no bucket
-    rule bounds it. The cell is cleared once no node-local snapshot record is older than its last live key. A
-    record with no creation time might be older, so it clears no cell. A failed listing records nothing, and so does
-    an empty one: K3s takes scheduled snapshots, so a list with no record means the listing or the schedule is broken."""
+    rule bounds it. The cell is cleared once no node-local snapshot record is older than its last live key, and one
+    statement clears every such cell. A record with no creation time might be older, so it clears no cell. A failed
+    listing records nothing, and so does an empty one: K3s takes scheduled snapshots, so a list with no record means
+    the listing or the schedule is broken."""
 
-    waiting = [row for row in rows if row.desired_state == "deleted" and row.last_live_key_destroyed_at is not None
-               and row.node_snapshots_cleared_at is None]
+    waiting = any(row.desired_state == "deleted" and row.last_live_key_destroyed_at is not None
+                  and row.node_snapshots_cleared_at is None for row in rows)
     if not waiting or (memory.node_snapshots_listed_at is not None
                        and now - memory.node_snapshots_listed_at < NODE_SNAPSHOT_RECHECK):
         return
@@ -2902,9 +2903,9 @@ async def _record_node_snapshots(connection: asyncpg.Connection, cluster: Cluste
     except Exception as error:  # noqa: BLE001 - nothing is recorded; the next interval lists again
         logger.error("cellctl could not list the node-local datastore snapshots: %s", _describe_error(error))
         return
-    for row in waiting:
-        if taken and all(created is not None and created >= row.last_live_key_destroyed_at for created in taken):
-            await db.write_observed(connection, row.cell_id, {"node_snapshots_cleared_at": now})
+    created = [time for time in taken if time is not None]
+    if created and len(created) == len(taken):
+        await db.clear_node_snapshots(connection, cleared_at=now, oldest_snapshot=min(created))
 
 
 async def _write_observed(connection: asyncpg.Connection, row: CellRow, updates: dict[str, object], now: datetime) -> bool:

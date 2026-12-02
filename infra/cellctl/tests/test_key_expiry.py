@@ -265,6 +265,29 @@ async def test_a_node_local_snapshot_taken_before_the_last_live_key_keeps_the_ce
         assert (await deletion.run(later)).node_snapshots_cleared_at == later
 
 
+async def test_one_statement_clears_every_waiting_cell_whose_last_live_key_is_at_or_before_the_oldest_snapshot(
+    cell_db: CellDatabase,
+) -> None:
+    """Defect: each waiting cell gets its own update. One old on-demand snapshot makes every later deletion wait,
+    and its removal clears them all in one pass, so that pass's statements grow with the deletions."""
+    async with Deletion(cell_db) as deletion:
+        oldest = LAST_LIVE + timedelta(hours=3)
+        for cell_id, last_live in (("bbbbbbbbbbbbbbbb", oldest), ("cccccccccccccccc", oldest + timedelta(hours=1))):
+            await _seed_cell(cell_db, cell_id, f"tenant-{cell_id}", desired_state="deleted")
+            await db.write_observed(deletion.connection, cell_id, {"last_live_key_destroyed_at": last_live})
+        deletion.cluster.node_snapshots = [oldest + timedelta(hours=2), oldest]
+        updates: list[str] = []
+        deletion.connection.add_query_logger(
+            lambda logged: updates.append(logged.query)
+            if logged.query.startswith("UPDATE") and "node_snapshots_cleared_at" in logged.query else None)
+
+        await deletion.run(PURGE_AFTER)
+
+        cleared = {row.cell_id: row.node_snapshots_cleared_at for row in await db.select_all_rows(deletion.connection)}
+    assert cleared == {CELL: PURGE_AFTER, "bbbbbbbbbbbbbbbb": PURGE_AFTER, "cccccccccccccccc": None}
+    assert len(updates) == 1
+
+
 async def test_a_failed_or_empty_snapshot_listing_or_a_record_with_no_creation_time_clears_nothing(
     cell_db: CellDatabase,
 ) -> None:
