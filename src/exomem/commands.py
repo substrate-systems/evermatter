@@ -16524,7 +16524,7 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
 
 def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
     error = observe_memory_module.argument_refusal(arguments)
-    return None if error is None else error.leaf_error()
+    return error.leaf_error() if isinstance(error, observe_memory_module.ObserveMemoryError) else error
 
 
 def _note_type_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
@@ -16535,12 +16535,17 @@ def _note_type_argument_refusal(arguments: Mapping[str, Any]) -> Exception | Non
     return None if error is None else ValueError(_leaf_error_message(error))
 
 
+def _remember_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    error = note_module.request_refusal(arguments)
+    return None if error is None else ValueError(_leaf_error_message(error))
+
+
 #: The request-only check of each command whose own arguments can condemn a save before it queues. The keys
 #: are the registry's own command names; each check reads no page.
 _ARGUMENT_REFUSALS: Mapping[str, Callable[[Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
     "observe_memory": _observation_argument_refusal,
     "episode_memory": lambda arguments: episode_memory_module.argument_refusal(dict(arguments)),
-    "remember": _note_type_argument_refusal,
+    "remember": _remember_argument_refusal,
     "replace_memory": _note_type_argument_refusal,
 })
 
@@ -16553,7 +16558,11 @@ def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> E
     save is never refused for what that save has not written yet.
     """
     if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
-        return check(arguments)
+        try:
+            return check(arguments)
+        except Exception:  # noqa: BLE001 - a malformed call that no check can read is left to the commit, which refuses it
+            log.debug("a busy %s save could not be checked before queueing", command.name, exc_info=True)
+            return None
     rules = _ARGUMENT_RULES.get(command.name)
     operations = None if rules is None else operation_entries.register_operations(command.name)
     if rules is None or operations is None or operations.selector is None:
@@ -16584,14 +16593,54 @@ _DECLARED_VALUE_REFUSALS = MappingProxyType({
 })
 
 
+def _note_sensitivity_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    error = note_module.sensitivity_refusal(vault_root, arguments.get(sensitivity_classes_module.FIELD))
+    return None if error is None else ValueError(_leaf_error_message(error))
+
+
+def _evidence_sensitivity_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    return sensitivity_classes_module.refusal(vault_root, arguments.get(sensitivity_classes_module.FIELD))
+
+
+def _observation_append_only_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    """An edit of a page under an append-only tree: refused whether or not a queued save creates the page.
+
+    A unit reference may name another parent than `path`, and a title or a memory reference needs a lookup, so
+    those calls are left to the replay. The commit reads the path only after it resolves, which a missing page
+    never does, and then answers NOT_FOUND; this names the append-only rule, which holds for any page there.
+    """
+    raw_path = str(arguments.get("path") or "").strip()
+    if arguments.get("unit_ref") or memory_refs_module.names_reference(raw_path):
+        return None
+    if str(arguments.get("operation", "add") or "").strip().lower() in {"embed", "move"}:
+        return None
+    error = edit_module.append_only_target_refusal(vault_root, raw_path)
+    return None if error is None else observe_memory_module.ObserveMemoryError(error.code, error.reason).leaf_error()
+
+
+#: The busy check of each command whose saves carry a value that no queued save can change: each reads at most
+#: one declaration or page and answers the refusal its own commit would give, or None. The sensitivity registry
+#: changes only through `schema_memory`, which never queues, and a path's append-only tree depends on its
+#: spelling alone, so these need no queue mark.
+_UNCHANGEABLE_VALUE_REFUSALS = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its busy check.
+    "remember": _note_sensitivity_refusal,
+    "preserve_evidence": _evidence_sensitivity_refusal,
+    "episode_memory": episode_memory_module.sensitivity_refusal,
+    "observe_memory": _observation_append_only_refusal,
+})
+
+
 def declared_refusal_before_queueing(
     command: Command, arguments: Mapping[str, Any], vault_root: Path
 ) -> Exception | None:
     """The refusal that a save's values get from what the vault declares, or None.
 
     `refusal_before_queueing` reads nothing. This one reads a declaration (a collection's manifest, and for
-    Planning the vault's Planning values), so the intake runs it only for a save that is about to queue. The
-    refusal holds only while no queued save can change that declaration before this one replays: a save of a
+    Planning the vault's Planning values, the registered sensitivity classes, or the page that an edit's
+    append-only refusal names), so the intake runs it only
+    for a save that is about to queue. A value that no queued save can change is refused at once
+    (`_UNCHANGEABLE_VALUE_REFUSALS`). A refusal for a collection's values holds only while no queued save can
+    change that declaration before this one replays: a save of a
     command that declares `Command.sets_any_frontmatter_field`, whichever page it names, or a save that
     carries a manifest's text (`write_intake.may_change_declaration`, which each queued save keeps). The queue
     is marked before the declaration is read, and only a refusal looks at it again from that mark, each at a
@@ -16602,17 +16651,23 @@ def declared_refusal_before_queueing(
     adds, and the refusal tells the caller to send it again once that change has committed. A Records update
     also depends on its current row guards, so any open or newly accepted save leaves it to replay.
     """
-    value_refusal = _DECLARED_VALUE_REFUSALS.get(command.name)
-    if value_refusal is None:
-        return None
     from . import request_budget, write_intake
 
+    unchangeable = _UNCHANGEABLE_VALUE_REFUSALS.get(command.name)
+    value_refusal = _DECLARED_VALUE_REFUSALS.get(command.name)
+    if unchangeable is None and value_refusal is None:
+        return None
     budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
+    leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
+    if unchangeable is not None:
+        refusal = unchangeable(vault_root, leaf_arguments, budget)
+        if refusal is not None or value_refusal is None:
+            return refusal
+    assert value_refusal is not None
     guard_sensitive = command.name == operation_entries.RECORDS.command and arguments.get("action") == "update"
     marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining(), guard_sensitive=guard_sensitive)
     if marker is None:
         return None
-    leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
     refusal = value_refusal(vault_root, leaf_arguments, budget)
     if refusal is None or budget.remaining() <= 0:
         return None

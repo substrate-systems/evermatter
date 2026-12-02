@@ -1579,6 +1579,140 @@ def test_a_note_of_an_unsupported_type_behind_the_queue_is_refused_at_once_and_n
     _wait_for_state(vault, first, "applied")
 
 
+_FLAG_PAGE = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
+_ADD_TO_THE_FLAG_PAGE = {
+    "path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint", "content": "Keep each step small",
+}
+_RECAP = {"action": "record", "subject": "Rollout review", "summary": "Reviewed the rollout steps.", "worked_on": ["Rollout steps"]}
+_NOTE = {"content": "# Rollout\n\nRoll out in steps.\n", "title": "Rollout", "suggestions": False}
+_NO_SUCH_CLASS = ["no-such-class"]
+_A_RECORD_UUID = "6f1c3d52-8f0a-4b8e-9d57-2a0c6a1e4b11"
+
+
+def _code_and_message(error: BaseException) -> tuple[str, str]:
+    """The refusal's code and message, read from the leaf's `CODE: message` text or from a committed call's JSON error.
+
+    A committed call's error carries the receipt and request ids of its own run, which no refusal in the reply has.
+    """
+    text = str(error)
+    if text.startswith("{"):
+        body = json.loads(text)
+        return body["code"], body["message"]
+    code, _, message = text.partition(": ")
+    return code, message
+
+
+@pytest.mark.parametrize(("command", "call", "code"), [
+    ("remember", {**_NOTE, "note_type": "experiment"}, "INVALID_NOTE"),
+    ("remember", {**_NOTE, "sensitivity": _NO_SUCH_CLASS}, "SENSITIVITY_CLASS_UNKNOWN"),
+    ("preserve_evidence", {"scope": "case-1", "category": "notes", "filename": "n.txt", "content": "text",
+                           "sensitivity": _NO_SUCH_CLASS}, "SENSITIVITY_CLASS_UNKNOWN"),
+    ("episode_memory", {**_RECAP, "sensitivity": _NO_SUCH_CLASS}, "SENSITIVITY_CLASS_UNKNOWN"),
+    ("observe_memory", {"path": _FLAG_PAGE, "operation": "assess", "verdict": "confirmed"}, "INVALID_OBSERVE_INPUT"),
+    ("observe_memory", {"path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint"},
+     "INVALID_OBSERVE_INPUT"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "relation_disposition": "maybe"}, "INVALID_RELATION_REVIEW"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE,
+                        "path": "Knowledge Base/Sources/Articles/2026-06-02-postgres-autovacuum-tuning.md"},
+     "INVALID_EDIT"),
+    ("record_memory", {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
+                       "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_RECORD_ID"),
+    ("record_memory", {"action": "update", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
+                       "expected_container_hash": "guard", "expected_item_version": "guard",
+                       "changes": {"status": "resolved"}, "why": "correct an entry"}, "INVALID_RECORD_ID"),
+    ("plan_memory", {"action": "add", "collection": "../outside/_collection.md", "item": {"title": "Ship it"},
+                     "why": "plan it"}, "INVALID_COLLECTION_PATH"),
+    ("record_memory", {"action": "append", "collection": "../outside/_collection.md",
+                       "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
+], ids=[
+    "note-missing-its-experiment-fields", "note-unknown-sensitivity", "evidence-unknown-sensitivity",
+    "recap-unknown-sensitivity", "assess-without-a-target", "observation-without-content",
+    "observation-unknown-relation-disposition", "observation-of-a-source",
+    "record-append-item-key", "record-update-item-key", "plan-collection-outside-the-vault",
+    "record-collection-outside-the-vault",
+])
+def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_queue_and_never_queued(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict, code: str,
+) -> None:
+    """Defect: a save with a mistake in its own arguments came back queued and failed only at the replay, hours later.
+    Each case is refused in the reply, with the code and message that the commit gives the same call."""
+    _writer, holder = managers
+    setup_ledger_collection(vault)
+    injected = (schema_module.load_source_schema(vault),) if command == "episode_memory" else ()
+    # The commit of the call, on a free boundary, is the refusal that the busy reply must repeat.
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(_command(command), vault, call, injected=injected)
+    assert code in str(committed.value)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command(command), vault, call, scope="principal:session-b", injected=injected)
+        assert _code_and_message(refused.value) == _code_and_message(committed.value)
+        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+@pytest.mark.parametrize(("command", "call"), [
+    ("remember", {**_NOTE, "note_type": "experiment", "domain": "release", "started": "2026-11-02",
+                  "duration": "2 weeks", "sensitivity": ["identity"]}),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "tags": ["rollout"], "context": "from the review"}),
+    ("record_memory", {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": _A_RECORD_UUID,
+                       "item": ledger_item(slug="keyed-note"), "why": "record an entry"}),
+    ("preserve_evidence", {"scope": "case-1", "category": "notes", "filename": "n.txt", "content": "text",
+                           "sensitivity": ["identity"]}),
+], ids=["note-with-its-experiment-fields", "observation", "record-with-a-uuid-key", "evidence-with-a-known-class"])
+def test_a_valid_save_behind_the_queue_is_still_queued(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict,
+) -> None:
+    """The request checks refuse only what the commit refuses: a call that they pass is queued as before."""
+    _writer, holder = managers
+    setup_ledger_collection(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command(command), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+        assert len(write_intake.read(vault)["items"]) == 2
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_an_observation_of_a_page_that_a_queued_note_creates_is_queued_not_refused(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An open save can create the page, so the observation of a page that is missing now waits for the replay."""
+    _writer, holder = managers
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    with _Hold(holder, vault):
+        note = _send(_command("remember"), vault, _remember_kwargs(vault, 8))
+    created = "Knowledge Base/Notes/Insights/queued-save-8.md"
+    assert not (vault / created).exists()
+    observation = _send(_command("observe_memory"), vault, {**_ADD_TO_THE_FLAG_PAGE, "path": created},
+                        scope="principal:session-b")
+    assert observation["state"] == "queued"
+    paused.set()
+    _wait_for_state(vault, note["queued_write"]["ref"], "applied")
+    _wait_for_state(vault, observation["queued_write"]["ref"], "applied")
+    assert "Keep each step small" in (vault / created).read_text(encoding="utf-8")
+
+
+def test_the_intake_command_without_a_vault_says_what_to_set_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Defect: `evermatter intake list` with no vault configured ended in a traceback."""
+    from exomem.__main__ import _intake_main
+
+    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+    assert _intake_main(["list"]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("evermatter intake: EXOMEM_VAULT_PATH is not set.")
+    assert "Traceback" not in error
+
+
 def test_a_record_call_with_arguments_its_action_refuses_behind_the_queue_is_never_queued(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
