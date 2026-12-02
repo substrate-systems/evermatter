@@ -694,8 +694,9 @@ def _check_in_place(spec: RegistrySpec, before: Entry, after: Entry) -> None:
 
 def apply_delta(
     spec: RegistrySpec, snapshot: Snapshot, delta: object, *, usage: Any = None
-) -> tuple[dict[str, Any], dict[str, Entry]]:
-    """The overlay document after a delta, and each touched key's proposed entry.
+) -> tuple[dict[str, Any], dict[str, Entry], frozenset[str]]:
+    """The overlay document after a delta, each touched key's proposed entry, and the keys its
+    `remove` reverted to a deprecation.
 
     Pure: nothing is written. The caller validates the resulting registry,
     which may drop a proposed entry that fails validation; the proposed entry
@@ -807,7 +808,7 @@ def apply_delta(
     touched.extend(removals)
     return document, {
         key: working[key] if key in working else removed[key] for key in dict.fromkeys(touched)
-    }
+    }, frozenset(reverted)
 
 
 def _split_removals(

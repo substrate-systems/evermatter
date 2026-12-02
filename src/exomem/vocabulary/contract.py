@@ -407,8 +407,9 @@ def _ordered(snapshot: Snapshot, usage: Any) -> list[Entry]:
 def save_contract(spec: RegistrySpec) -> dict[str, Any]:
     """What a `save` delta for this registry may carry, for a caller to read."""
     return {
-        # `remove` is offered where a usage check can show a key unused first.
-        "verbs": ["upsert", "alias", "deprecate", *(["remove"] if spec.usage is not None else [])],
+        # `remove` reverts a vault key in every registry: one with a usage check takes an unused
+        # key out and deprecates a used one; one without deprecates every key it names.
+        "verbs": ["upsert", "alias", "deprecate", "remove"],
         "fields": sorted(spec.fields),
         "attributes": sorted(spec.attributes),
         "fixed_once_saved": sorted(spec.immutable),
@@ -589,11 +590,9 @@ def _candidate(
     """The overlay document after a delta, its typed registry, blocking findings and removals."""
     removing = isinstance(delta, Mapping) and bool(delta.get("remove"))
     usage = _usage(vault_root, spec, snapshot, for_removal=True) if removing else None
-    document, touched = registry.apply_delta(spec, snapshot, delta, usage=usage)
+    document, touched, reverted = registry.apply_delta(spec, snapshot, delta, usage=usage)
     candidate = spec.adapter.parse_document(document)
     after_entries = spec.adapter.entries(candidate)
-    # A key `remove` named that is still here is one this revert deprecated.
-    reverted = {key for key in delta["remove"] if key in after_entries} if removing else set()
     registry.validate_replacements(
         spec, after_entries, unreplaced=registry.unreplaced(snapshot.entries) | reverted
     )

@@ -407,6 +407,18 @@ def test_a_reverted_document_form_is_deprecated_with_no_dependants_listed(
     assert {entry["key"]: entry["status"] for entry in entries}["field-log"] == "deprecated"
 
 
+def test_every_registry_offers_remove_in_the_save_contract_an_agent_reads() -> None:
+    """Catches a save contract that hides `remove` from a registry whose revert runs through it."""
+    from exomem.vocabulary import contract, registry_specs
+
+    hidden = [
+        name for name, spec in registry_specs().items()
+        if "remove" not in contract.save_contract(spec)["verbs"]
+    ]
+
+    assert hidden == []
+
+
 def test_a_key_that_ships_with_exomem_cannot_be_removed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

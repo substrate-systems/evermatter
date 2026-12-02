@@ -442,7 +442,7 @@ def _choice(family: str, outcome: str, value: Any, *, registry_spec: Any = None)
             from .vocabulary import registry
 
             try:
-                document, _touched = registry.apply_delta(
+                document, _touched, _reverted = registry.apply_delta(
                     registry_spec, registry._build(registry_spec, None),
                     {"upsert": {canonical: definition}},
                 )
