@@ -1838,9 +1838,21 @@ class Connection:
 
 
 def _connection_tier(
-    registry: Any, relation: str, *, generic: bool, typed: bool, direction: str, history: bool = False,
+    registry: Any,
+    relation: str,
+    *,
+    generic: bool,
+    typed: bool,
+    direction: str,
+    history: bool = False,
+    collection: bool = False,
 ) -> int:
-    """A connection's rank from closed registry attributes only (C4/C6); an ended relation ranks after them all."""
+    """A connection's rank from closed registry attributes only (C4/C6); an ended relation ranks after them all.
+
+    A link to a collection manifest (`collection`, the target's catalogue kind) never takes the last tier: it is the
+    route from a lead to the collection's rows, so it ranks above the generic links that would otherwise crowd it out
+    of `TASK_LINKS_PER_CANDIDATE`.
+    """
     from . import relation_registry
 
     if history:
@@ -1855,7 +1867,7 @@ def _connection_tier(
     if relation_registry.has_behaviour(behaviours, _CONNECTION_TIER_ONE_BEHAVIOUR):
         return 1
     if generic or not typed or behaviours & _CONNECTION_LAST_TIER_BEHAVIOURS:
-        return 3
+        return 2 if collection else 3
     return 2
 
 
@@ -2071,7 +2083,14 @@ def read_connections(
     `defer_why`, and each connection then carries `build_why` instead, to call once
     for a connection it is about to serve.
     """
-    from . import epistemic_graph, find, find_corpus, planning_values, relation_registry
+    from . import (
+        context_catalogue,
+        epistemic_graph,
+        find,
+        find_corpus,
+        planning_values,
+        relation_registry,
+    )
     from .governance import egress
 
     # A request never stacks the O(corpus) cold proof of an inherited sidecar (#1454), as in the find graph lane.
@@ -2112,6 +2131,7 @@ def read_connections(
         tier = _connection_tier(
             registry, str(neighbor.relation_type or ""), generic=registry.is_generic(relation) if relation else False,
             typed=bool(neighbor.typed), direction=direction, history=neighbor.history,
+            collection=getattr(by_path[target], "kind", "") == context_catalogue.KIND_COLLECTION,
         )
         key = (tier, 0 if _open(target) else 1, position)
         entry = by_path[target]
