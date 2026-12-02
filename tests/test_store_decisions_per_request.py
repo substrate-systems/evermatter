@@ -229,8 +229,11 @@ def test_a_command_asks_the_store_once_for_all_its_pages(
     # The body and the terminal pass each decide every page; policy withholds an external caller's
     # store pages before the terminal pass, so only its body asks.
     passes = 1 if caller == "external" else 2
-    assert [(span["count"], span["fields"]["pages"], span["fields"]["refused"], span["fields"]["wake"])
-            for span in store_spans] == [(passes, passes * count, 0, 0)]
+    # The diagnostic spans can group several calls from one site.
+    assert sum(span["count"] for span in store_spans) == passes
+    for span in store_spans:
+        fields = span["fields"]
+        assert (fields["pages"], fields["refused"], fields["wake"]) == (span["count"] * count, 0, 0)
     # The site is the code that asked, not the plumbing between it and the store.
     assert not store_spans[0]["name"].split("@", 1)[1].startswith(
         ("collection_store.", "published_admission", "functools", "contextlib", "unknown")
