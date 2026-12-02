@@ -13,10 +13,10 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 
-from exomem import commands, find, overview, semantic_census
+from exomem import access, commands, find, overview, semantic_census
 from exomem.governance import trusted_views
 from exomem.governance.principal import request_scope
-from exomem.vault_store import read, write
+from exomem.vault_store import derivation, read, write
 from exomem.writer_lease import invoke_command
 
 pytestmark = pytest.mark.timeout(900)
@@ -161,16 +161,26 @@ def test_restricted_overview_reports_managed_root_from_admitted_pages(stored, wr
     loose.mkdir()
     (loose / "Visible.txt").write_text("A visible file", encoding="utf-8")
     with read.snapshot(stored) as snapshot:
-        sections = sorted({
+        sections = {
             path.removeprefix("Knowledge Base/").split("/", 1)[0]
             for path in snapshot.page_paths() if path.startswith("Knowledge Base/")
-        })
-    (managed / "_access.yaml").write_text(json.dumps({"excluded": sections}), encoding="utf-8")
+        }
+    config = access.access_config_path(stored)
+    sections.update(entry.name for entry in managed.iterdir())
+    sections.add(config.name)
+    config.write_text(json.dumps({"excluded": sorted(sections)}), encoding="utf-8")
     settle(stored, writer)
 
     with request_scope(EXTERNAL):
         assert invoke_command(command, stored)["kb"] == {"present": False}
         assert invoke_command(command, stored, path="Loose")["kb"] == {"present": False}
+
+    extras = managed / "Extras"
+    extras.mkdir()
+    (extras / "Admitted.txt").write_text("An admitted managed file", encoding="utf-8")
+    with request_scope(EXTERNAL):
+        assert invoke_command(command, stored)["kb"] == {"present": True, "path": "Knowledge Base", "files": 1}
+        assert invoke_command(command, stored, path="Loose")["kb"] == {"present": True, "path": "Knowledge Base"}
 
 
 def test_restricted_overview_respects_a_skipped_managed_root(stored, writer, monkeypatch):  # noqa: F811
@@ -184,6 +194,28 @@ def test_restricted_overview_respects_a_skipped_managed_root(stored, writer, mon
         assert invoke_command(command, stored, include_hidden=True)["kb"] == {
             "present": True, "path": "_attachments", "files": 1,
         }
+
+
+def test_overview_marker_includes_a_visible_page_waiting_for_derivation(stored, writer, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Library")
+    path = "Library/Notes/Visible.md"
+    loose = stored / "Loose"
+    loose.mkdir()
+    (loose / "Visible.txt").write_text("A visible file", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: None)
+        write.commit(writer, put(path, b"# Visible\n"))
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        assert snapshot.connection.execute(
+            "SELECT 1 FROM store_derivation_queue WHERE path = ?", (path,),
+        ).fetchone() is not None
+        root = invoke_command(command, stored)
+        scoped = invoke_command(command, stored, path="Loose")
+
+    assert root["kb"] == {"present": True, "path": "Library", "files": 1}
+    assert scoped["kb"] == {"present": True, "path": "Library"}
 
 
 def test_semantic_census_batches_pages_and_keeps_file_and_byte_limits(

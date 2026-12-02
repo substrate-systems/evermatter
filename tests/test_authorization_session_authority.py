@@ -507,7 +507,7 @@ def test_fabricated_context_and_policy_or_membership_drift_fail_closed_without_b
     assert changed_policy == ()
 
 
-def test_session_grant_index_matches_only_reviewed_live_membership() -> None:
+def test_session_grant_index_matches_only_reviewed_live_membership(monkeypatch) -> None:
     authority = _authority_module()
     connection, activation_digest = _connection()
     session = _open(connection, _custody(activation_digest))
@@ -536,6 +536,11 @@ def test_session_grant_index_matches_only_reviewed_live_membership() -> None:
     assert not index.exact(path, fingerprint, scopes, **{**binding, "purpose": "another"})[0]
     assert not index.exact(path, fingerprint, scopes, **{**binding, "policy_fingerprint": "7" * 64})[0]
     assert not index.exact(path, fingerprint, scopes, **{**binding, "now": grant.expires_at + 1})[0]
+    monkeypatch.setattr(authority, "_MAX_PROJECTION_CATALOG_ITEMS", 0)
+    assert authority.read_session_grant_index(connection, **binding) is None
+    assert authority.active_session_grants(
+        connection, path=path, fingerprint=fingerprint, scope_ids=scopes, **binding,
+    ) == expected
 
 
 def test_multi_item_token_preserves_each_path_fingerprint_pair() -> None:

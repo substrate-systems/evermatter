@@ -2988,6 +2988,7 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
 
     basis: ReleaseBasis | None = None
     grant_index: authorization_session_authority.SessionGrantIndex | None = None
+    raw_authority: raw_protection.ReferenceAuthority | None = None
     levels: dict[frozenset[str], int] = {}
 
     def admit_owners(paths: Iterable[str]) -> Iterable[str]:
@@ -2996,21 +2997,23 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
         from ..vault_store import read as store_read
         from . import page_admission
 
-        nonlocal basis, grant_index
+        nonlocal basis, grant_index, raw_authority
         with release_decision_context(vault_root):
             if basis is None:
                 basis = release_basis(vault_root, purpose=purpose)
                 # The admitted view also gives no extra access when grant authority is unavailable.
                 grant_index = _session_grant_index(vault_root, basis)
+                raw_authority = raw_protection.ReferenceAuthority(Path(vault_root), basis.who)
             if basis.withheld:
                 return ()
-            assert grant_index is not None
+            assert raw_authority is not None
             wanted = [
                 path for path in paths
                 if not reserved_paths.classify_logical(path).blocked
                 and not lifecycle.is_tombstoned_in(basis.tombstones, path)
             ]
-            ordinary = [path for path in wanted if path not in grant_index.by_path]
+            # A large grant catalog uses the original exact decisions. A partial index cannot establish uniqueness.
+            ordinary = [path for path in wanted if path not in grant_index.by_path] if grant_index is not None else []
             scopes = page_admission.scopes_many(vault_root, ordinary, basis.policy)
             visible = []
             exceptional = []
@@ -3024,7 +3027,7 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
                     if levels[memberships] > LEVEL_NONE and _identity_path_accessible(vault_root, path):
                         visible.append(path)
             if exceptional:
-                with store_read.request_snapshot(vault_root), ExitStack() as reads, deciding(exceptional):
+                with store_read.request_snapshot(vault_root), ExitStack() as reads, deciding(exceptional), raw_authority.batch():
                     if store_mode.store_mode_for_reads(vault_root):
                         snapshot = reads.enter_context(store_read.snapshot(vault_root))
                         reads.enter_context(snapshot.prefetch(
@@ -9363,36 +9366,58 @@ def session_grant_paths(vault_root: Path, basis: ReleaseBasis) -> frozenset[str]
     pages. A caller with no verified session has none. Grants that cannot be read leave any page possibly
     named, as `_visible_candidates` treats them.
     """
-    if basis.who.verified_authorization_session is None or basis.withheld:
-        return frozenset()
-    index = _session_grant_index(vault_root, basis)
-    return frozenset(index.by_path) if index.binding is not None else None
+    named: set[str] = set()
+    try:
+        with _read_session_grants(vault_root, basis) as authority:
+            if authority is not None:
+                connection, context, now = authority
+                authorization_session_authority.active_session_grants_for_projection_resolver(
+                    connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
+                    resolve=named.add, policy_fingerprint=basis.policy.fingerprint, now=now,
+                )
+    except _UNREADABLE_SESSION_GRANTS:
+        return None
+    return frozenset(named)
 
 
-def _session_grant_index(vault_root: Path, basis: ReleaseBasis) -> authorization_session_authority.SessionGrantIndex:
+@contextmanager
+def _read_session_grants(vault_root: Path, basis: ReleaseBasis):
     context = basis.who.verified_authorization_session
     if context is None or basis.withheld:
-        return authorization_session_authority.SessionGrantIndex({})
-    connection: sqlite3.Connection | None = None
+        yield None
+        return
+    connection = store.open_authorization_session_read_connection(vault_root)
     try:
-        connection = store.open_authorization_session_read_connection(vault_root)
-        return authorization_session_authority.read_session_grant_index(
-            connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
-            policy_fingerprint=basis.policy.fingerprint, now=int(time.time()),
-        )
-    except (
-        authorization_custody.AuthorizationCustodyUnavailable,
-        authorization_session_lifecycle.AuthorizationSessionUnavailable,
-        OSError,
-        sqlite3.Error,
-        store.UnsupportedGovernanceSchema,
-        ValueError,
-        TypeError,
-    ):
-        return authorization_session_authority.SessionGrantIndex({})
+        yield connection, context, int(time.time())
     finally:
-        if connection is not None:
-            connection.close()
+        connection.close()
+
+
+_UNREADABLE_SESSION_GRANTS = (
+    authorization_custody.AuthorizationCustodyUnavailable,
+    authorization_session_lifecycle.AuthorizationSessionUnavailable,
+    OSError,
+    sqlite3.Error,
+    store.UnsupportedGovernanceSchema,
+    ValueError,
+    TypeError,
+)
+
+
+def _session_grant_index(
+    vault_root: Path, basis: ReleaseBasis,
+) -> authorization_session_authority.SessionGrantIndex | None:
+    try:
+        with _read_session_grants(vault_root, basis) as authority:
+            if authority is not None:
+                connection, context, now = authority
+                return authorization_session_authority.read_session_grant_index(
+                    connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
+                    policy_fingerprint=basis.policy.fingerprint, now=now,
+                )
+    except _UNREADABLE_SESSION_GRANTS:
+        pass
+    return authorization_session_authority.SessionGrantIndex({})
 
 
 def scope_set_level(basis: ReleaseBasis, scopes: frozenset[str]) -> int:

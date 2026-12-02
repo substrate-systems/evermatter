@@ -42,6 +42,7 @@ from exomem.governance import (
     authorization_session_authority,
     authorization_session_lifecycle,
     egress,
+    raw_protection,
 )
 from exomem.governance.principal import request_scope
 from exomem.vault_store import derivation, read, rederive, write
@@ -232,6 +233,35 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
     delete_pages(vault, twins)
     expected = memory_refs.memory_ref(identity)
     assert with_twin == point_and_hit_refs() == (expected, expected)
+
+
+def test_raw_duplicate_owners_share_authority_without_sharing_a_verdict(tmp_path, monkeypatch):
+    observed = []
+    now = [100]
+    monkeypatch.setattr(raw_protection, "time", SimpleNamespace(time=lambda: now[0]))
+
+    def authority(root, who, **_kwargs):
+        observed.append((root, who.audience_id, now[0]))
+        return False, None
+
+    monkeypatch.setattr(raw_protection, "_authority", authority)
+    batch = raw_protection.ReferenceAuthority(tmp_path, EXTERNAL)
+    path = f"{raw_protection.PREFIX}a.md"
+    other_path = f"{raw_protection.PREFIX}b.md"
+    another = replace(EXTERNAL, audience_id="another")
+    with batch.batch():
+        assert raw_protection.permits(tmp_path, path, EXTERNAL) is False
+        assert raw_protection.permits(tmp_path, other_path, EXTERNAL) is False
+        assert raw_protection.permits(tmp_path, path, another) is False
+        now[0] += 1
+        assert raw_protection.permits(tmp_path, other_path, EXTERNAL) is False
+    assert raw_protection.permits(tmp_path, path, EXTERNAL) is False
+    assert observed == [
+        (tmp_path, EXTERNAL.audience_id, 100),
+        (tmp_path, another.audience_id, 100),
+        (tmp_path, EXTERNAL.audience_id, 101),
+        (tmp_path, EXTERNAL.audience_id, 101),
+    ]
 
 
 @pytest.mark.parametrize("sample", sorted(READ_INVOCATIONS))

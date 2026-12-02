@@ -216,32 +216,99 @@ def _skips_directory(name: str, include_hidden: bool) -> bool:
     )
 
 
-def _admitted_kb_page(root: Path, kb_path: str, include_hidden: bool) -> bool:
-    """Whether an admitted managed page can enter the overview walk, without reading its body."""
-    if _skips_directory(kb_path, include_hidden):
+def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs):
+    """Prune one directory at a time using the same rules for counts and root presence."""
+    for dirpath, dirnames, filenames, stored_entries, source in _walk(root, scan):
+        dirnames.sort()
+        filenames.sort()
+
+        rp = os.path.relpath(dirpath, scan)
+        rp = "" if rp == "." else rp.replace(os.sep, "/")
+        # vault-relative (from `root`, not `scan`) form for access-tier checks —
+        # `_access.yaml` entries are keyed from the vault root, not the scanned
+        # subtree.
+        root_rp = f"{rel}/{rp}" if rel and rp else (rel or rp)
+
+        kept: list[str] = []
+        for d in dirnames:
+            if d == GOVERNANCE_DIRNAME:
+                # Pruned SILENTLY — not even a `skipped.dirs` entry. Naming it
+                # there just relocates the oracle: "this vault is governed" is
+                # exactly the fact the entry would carry, and it is the first
+                # thing a restricted audience wants to know.
+                continue
+            if _skips_directory(d, include_hidden):
+                # The contents of a skipped folder do not establish that the caller may see it.
+                if skipped_dirs is not None:
+                    skipped_dirs.add(d)
+                continue
+            # Excluded subtrees are pruned silently — no skipped-dir entry, no
+            # "hidden N" marker (either would itself leak the subtree's
+            # existence/size). They simply never entered the walk.
+            child_rel = f"{root_rp}/{d}" if root_rp else d
+            if reserved_paths.classify_logical(child_rel).blocked:
+                continue
+            child_path = Path(dirpath) / d
+            if d not in stored_entries:
+                try:
+                    child_info = child_path.lstat()
+                except OSError:
+                    continue
+                if stat.S_ISLNK(child_info.st_mode) or bool(
+                    getattr(os.path, "isjunction", lambda _path: False)(child_path)
+                ):
+                    continue
+            if access.access_tier(root, child_rel) == access.TIER_EXCLUDED:
+                continue
+            kept.append(d)
+        dirnames[:] = kept
+
+        kept_files = []
+        pruned = 0
+        for fn in filenames:
+            if not include_hidden and fn.startswith("."):
+                continue
+            child_rel = f"{root_rp}/{fn}" if root_rp else fn
+            if reserved_paths.classify_logical(child_rel).blocked:
+                continue
+            # Excluded-tier files never enter the walk (access.py contract) …
+            if access.access_tier(root, child_rel) == access.TIER_EXCLUDED:
+                continue
+            # … and neither do withheld pages, so they cannot reach a count, a
+            # sample, a size ranking or a junk list. Pruned silently: a
+            # "hidden N" marker would itself be the oracle.
+            if release_keep is not None and not release_keep(child_rel):
+                pruned += 1
+                continue
+            kept_files.append(fn)
+
+        yield dirpath, rp, root_rp, dirnames, filenames, kept_files, stored_entries, source, pruned
+
+
+def _file_measurement(path: Path, entry: store_directory.Entry | None) -> tuple[int, float] | None:
+    if entry is not None and entry.meta is not None:
+        return entry.meta.size, entry.meta.mtime
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or bool(
+        getattr(os.path, "isjunction", lambda _path: False)(path)
+    ):
+        return None
+    return info.st_size, info.st_mtime
+
+
+def _managed_has_file(root: Path, kb_path: str, include_hidden: bool, release_keep) -> bool:
+    if (_skips_directory(kb_path, include_hidden) or reserved_paths.classify_logical(kb_path).blocked
+            or access.refuse_if_excluded(root, kb_path) or not store_directory.is_dir(root, kb_path)):
         return False
-    prefix = f"{kb_path}/"
-    _fingerprint, indexable = access.indexable_filter(root)
-    with store_read.request_snapshot(root), store_read.snapshot(root) as snapshot:
-        reader = snapshot.governed()
-        after = prefix
-        # "0" is the next code point after "/", so the seek covers this directory's descendants.
-        while True:
-            rows = reader.execute(
-                "SELECT path FROM released_pages WHERE path > ? AND path < ? ORDER BY path LIMIT ?",
-                (after, kb_path + "0", store_read.KEYS_PER_QUERY),
-            ).fetchall()
-            for path, in rows:
-                components = path[len(prefix):].split("/")
-                if any(_skips_directory(name, include_hidden) for name in components[:-1]):
-                    continue
-                if not include_hidden and components[-1].startswith("."):
-                    continue
-                if not reserved_paths.classify_logical(path).blocked and (indexable is None or indexable(path)):
-                    return True
-            if len(rows) < store_read.KEYS_PER_QUERY:
-                return False
-            after = rows[-1][0]
+    for dirpath, _, _, _, _, files, entries, _, _ in _overview_walk(
+        root, root / kb_path, kb_path, include_hidden, release_keep, None,
+    ):
+        if any(_file_measurement(Path(dirpath) / name, entries.get(name)) is not None for name in files):
+            return True
+    return False
 
 
 @reader
@@ -288,73 +355,16 @@ def overview(
     total_bytes = 0
     max_depth_seen = 0
 
-    for dirpath, dirnames, filenames, stored_entries, source in _walk(root, scan):
-        dirnames.sort()
-        filenames.sort()
-
-        rp = os.path.relpath(dirpath, scan)
-        rp = "" if rp == "." else rp.replace(os.sep, "/")
-        # vault-relative (from `root`, not `scan`) form for access-tier checks —
-        # `_access.yaml` entries are keyed from the vault root, not the scanned
-        # subtree.
-        root_rp = f"{rel}/{rp}" if rel and rp else (rel or rp)
-
-        kept: list[str] = []
-        for d in dirnames:
-            if d == GOVERNANCE_DIRNAME:
-                # Pruned SILENTLY — not even a `skipped.dirs` entry. Naming it
-                # there just relocates the oracle: "this vault is governed" is
-                # exactly the fact the entry would carry, and it is the first
-                # thing a restricted audience wants to know.
-                continue
-            if _skips_directory(d, include_hidden):
-                # The contents of a skipped folder do not establish that the caller may see it.
-                if not restricted_store_read:
-                    skipped_dirs.add(d)
-                continue
-            # Excluded subtrees are pruned silently — no skipped-dir entry, no
-            # "hidden N" marker (either would itself leak the subtree's
-            # existence/size). They simply never entered the walk.
-            child_rel = f"{root_rp}/{d}" if root_rp else d
-            if reserved_paths.classify_logical(child_rel).blocked:
-                continue
-            child_path = Path(dirpath) / d
-            if d not in stored_entries:
-                try:
-                    child_info = child_path.lstat()
-                except OSError:
-                    continue
-                if stat.S_ISLNK(child_info.st_mode) or bool(
-                    getattr(os.path, "isjunction", lambda _path: False)(child_path)
-                ):
-                    continue
-            if access.access_tier(root, child_rel) == access.TIER_EXCLUDED:
-                continue
-            kept.append(d)
-        dirnames[:] = kept
-
+    skipped = None if restricted_store_read else skipped_dirs
+    for dirpath, rp, root_rp, dirnames, filenames, kept_files, stored_entries, source, pruned in _overview_walk(
+        root, scan, rel, include_hidden, release_keep, skipped,
+    ):
         depth = 0 if not rp else rp.count("/") + 1
         max_depth_seen = max(max_depth_seen, depth)
         st = dirstats.setdefault(rp, _DirStat(path=rp, depth=depth))
         st.children = [f"{rp}/{d}" if rp else d for d in dirnames]
 
-        kept_files = []
-        for fn in filenames:
-            if not include_hidden and fn.startswith("."):
-                continue
-            child_rel = f"{root_rp}/{fn}" if root_rp else fn
-            if reserved_paths.classify_logical(child_rel).blocked:
-                continue
-            # Excluded-tier files never enter the walk (access.py contract) …
-            if access.access_tier(root, child_rel) == access.TIER_EXCLUDED:
-                continue
-            # … and neither do withheld pages, so they cannot reach a count, a
-            # sample, a size ranking or a junk list. Pruned silently: a
-            # "hidden N" marker would itself be the oracle.
-            if release_keep is not None and not release_keep(child_rel):
-                st.pruned_direct += 1
-                continue
-            kept_files.append(fn)
+        st.pruned_direct += pruned
         if source is not None:
             source.prefetch(
                 [stored_entries[fn] for fn in kept_files
@@ -367,20 +377,10 @@ def overview(
             fpath = Path(dirpath) / fn
             entry = stored_entries.get(fn)
             meta = entry.meta if entry is not None else None
-            if meta is not None:
-                fst_size, fst_mtime = meta.size, meta.mtime
-            else:
-                try:
-                    fst = fpath.lstat()
-                except OSError:
-                    continue
-                if (
-                    not stat.S_ISREG(fst.st_mode)
-                    or fst.st_nlink != 1
-                    or bool(getattr(os.path, "isjunction", lambda _path: False)(fpath))
-                ):
-                    continue
-                fst_size, fst_mtime = fst.st_size, fst.st_mtime
+            measurement = _file_measurement(fpath, entry)
+            if measurement is None:
+                continue
+            fst_size, fst_mtime = measurement
             frel = f"{rp}/{fn}" if rp else fn
             text: str | None = None
             if fn.lower().endswith(".md") and fst_size <= CONTENT_READ_CAP:
@@ -509,10 +509,10 @@ def overview(
     kb_path = managed_root_rel()
     kb_stat = dirstats.get(kb_path)
     kb_files = kb_stat.files_rec if kb_stat is not None else 0
-    kb_present = (
-        _admitted_kb_page(root, kb_path, include_hidden)
-        if restricted_store_read else store_directory.is_dir(root, kb_path)
-    )
+    if restricted_store_read:
+        kb_present = kb_files > 0 if not rel else _managed_has_file(root, kb_path, include_hidden, release_keep)
+    else:
+        kb_present = store_directory.is_dir(root, kb_path)
     kb: dict = {"present": False}
     if kb_present:
         kb = {"present": True, "path": kb_path}
