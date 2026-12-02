@@ -3,9 +3,8 @@
 The date is a forecast, `keys_expire_at`: the latest end among the deployed backup stores' windows. A window
 that the provider enforces counts from the cell's last live key (`last_live_key`). The locked cell-data
 bucket's window depends on the purge job, so it counts from the hide that cellctl's own listing observed
-(`observed_hide`). Unknown stays unknown: an unobserved window, a source with no declaration for the cell's
-bucket, two sources for one store and bucket, and a source that was too old at the last live key all leave the
-date empty.
+(`observed_hide`). Unknown stays unknown: an unobserved window, a cell in the founder bucket, which has no
+source, two sources for one store, and a source that was too old at the last live key all leave the date empty.
 
 Every window already includes the provider's delay: the render adds it when it writes the sources.
 """
@@ -24,10 +23,9 @@ CLUSTER_DATASTORE = "cluster_datastore"
 OBJECT_VERSIONS = "object_versions"
 LAST_LIVE_KEY = "last_live_key"
 OBSERVED_HIDE = "observed_hide"
-# The bucket an `object_versions` source describes: the locked bucket of a new cell, or the founder bucket
-# that a cell with a stored B2 key keeps (`manifests.backup_store`).
+# The bucket an `object_versions` source describes: the locked bucket of a new cell. The founder bucket that an
+# old cell keeps (`manifests.backup_store`) never deletes a hidden version, so it has no source.
 CELL_DATA_BUCKET = "cell_data"
-LEGACY_BUCKET = "legacy"
 # A source that is never counted: stamped into the retained inventory at the last live key (see below).
 STALE = "stale"
 
@@ -36,7 +34,6 @@ STALE = "stale"
 class _Source:
     kind: str
     starts: str
-    bucket: str | None
     seconds: int
 
 
@@ -61,28 +58,26 @@ def retained_inventory(sources: list, last_live_key: datetime, max_age_seconds: 
 def key_expiry(inventory: list, *, last_live_key: datetime, legacy_store: bool,
                hidden_at: datetime | None, absent_at: datetime | None) -> datetime | None:
     """The forecast, or None while a window is unknown. `legacy_store` says that the cell's backups live in the
-    founder bucket. `hidden_at` and `absent_at` are cellctl's recorded listings of the cell's backup prefix:
-    the newest hide marker once no current file remained, and the first listing with no file version. A listing
-    that finds no version meets the cell-data window, so it needs no hide to end it."""
+    founder bucket, so the date stays unknown for good. `hidden_at` and `absent_at` are cellctl's recorded
+    listings of the cell's backup prefix: the newest hide marker once no current file remained, and the first
+    listing with no file version. A listing that finds no version meets the cell-data window, so it needs no hide
+    to end it."""
 
-    store = LEGACY_BUCKET if legacy_store else CELL_DATA_BUCKET
-    # Two sources for one store and bucket leave unknown which window the deployment meant.
-    seen: set[tuple[str, str | None]] = set()
-    own: _Source | None = None
+    if legacy_store:
+        return None
+    # Two sources for one store leave unknown which window the deployment meant.
+    sources: dict[str, _Source] = {}
     ends: list[datetime] = []
     try:
         for entry in inventory:
             source = _read(entry, last_live_key)
-            if source is None or (source.kind, source.bucket) in seen:
+            if source is None or source.kind in sources:
                 return None
-            seen.add((source.kind, source.bucket))
-            if source.kind == OBJECT_VERSIONS:
-                if source.bucket != store:
-                    continue
-                own = source
+            sources[source.kind] = source
             if source.starts == LAST_LIVE_KEY:
                 ends.append(last_live_key + timedelta(seconds=source.seconds))
-        if own is None or not {(CONTROL_DATABASE, None), (CLUSTER_DATASTORE, None)} <= seen:
+        own = sources.get(OBJECT_VERSIONS)
+        if own is None or not {CONTROL_DATABASE, CLUSTER_DATASTORE} <= sources.keys():
             return None
         if own.starts == OBSERVED_HIDE:
             if hidden_at is not None:
@@ -119,7 +114,6 @@ def _read(entry: object, last_live_key: datetime) -> _Source | None:
         return None
     if observed is None or observed > last_live_key or type(seconds) is not int or seconds < 0:
         return None
-    bucket = entry.get("bucket")
-    if kind == OBJECT_VERSIONS and bucket not in (CELL_DATA_BUCKET, LEGACY_BUCKET):
+    if kind == OBJECT_VERSIONS and entry.get("bucket") != CELL_DATA_BUCKET:
         return None
-    return _Source(kind, starts, bucket if kind == OBJECT_VERSIONS else None, seconds)
+    return _Source(kind, starts, seconds)

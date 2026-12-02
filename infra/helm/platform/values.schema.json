@@ -113,7 +113,7 @@
               "kind": {"enum": ["control_database", "cluster_datastore", "object_versions"]},
               "source": {"type": "string", "minLength": 1},
               "starts": {"enum": ["last_live_key", "observed_hide"]},
-              "bucket": {"enum": ["cell_data", "legacy"]},
+              "bucket": {"enum": ["cell_data"]},
               "retention_seconds": {"type": ["integer", "null"], "minimum": 0},
               "observed_at": {"type": ["string", "null"]}
             },
