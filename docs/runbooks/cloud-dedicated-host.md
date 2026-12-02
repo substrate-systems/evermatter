@@ -218,52 +218,33 @@ The rehearsal runs the steps of the role's handler, not Ansible, and has no
 firewall and no cells. The role's contract tests cover the run and the firewall
 rules.
 
-1. On each node, check that flannel runs at the MTU rollout's 1350: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu'`. If it does not, finish the MTU rollout first.
-2. Do not start a platform deploy or a cell image release until the last step is done.
-3. Merge the reviewed commit only now: after the merge, every `site.yml` run switches each node it reaches.
-4. Converge the server, with the command of step 4 of the MTU rollout: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit exomem-alpha`. *Rehearsed: k3s-link check 13.*
-5. If the cluster has agents, run the same command without `--limit`. `site.yml` converges every node's firewall first, then the server, then each agent one at a time. Do not converge an agent with `--limit`: its join check reads every node's firewall, and a node outside the limit still admits only the old backend's port. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 13.*
-6. Read every node's flannel backend: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
-7. On each node, read flannel's WireGuard device and its peers: `ssh exomem-admin@<node> 'sudo wg show flannel-wg listen-port; sudo wg show flannel-wg endpoints; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
-8. On each node, list the inter-node UDP rules: `ssh exomem-admin@<node> 'sudo ufw show added' | grep 'Exomem K3s inter-node' | grep udp`.
+1. Check that the server is the only node: `kubectl get nodes`. If it lists an agent, stop: this procedure does not switch a cluster with agents.
+2. On the server, check that flannel runs at the MTU rollout's 1350: `ssh exomem-admin@<server> 'cat /sys/class/net/flannel.1/mtu'`. If it does not, finish the MTU rollout first.
+3. Do not start a platform deploy, a cell image release or any other playbook until the last step is done.
+4. Merge the reviewed commit only now: after the merge, every `site.yml` run switches each node it reaches.
+5. Converge the server, with the command of step 4 of the MTU rollout: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit exomem-alpha`. *Rehearsed: k3s-link check 13.*
+6. Read the server's flannel backend: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
+7. On the server, read flannel's WireGuard device: `ssh exomem-admin@<server> 'sudo wg show flannel-wg listen-port; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
+8. On the server, list the inter-node UDP rules: `ssh exomem-admin@<server> 'sudo ufw show added' | grep 'Exomem K3s inter-node' | grep udp`.
 9. List the cell pods: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell`. For a pod that is not `Running` and `1/1` ready, follow [Cell unavailable](#cell-unavailable).
-10. Only if the cluster has agents, and outside cellctl's backup window, `cells.backupWindow` in the platform chart's values, restart the platform release's workloads on the pod network, then wait until each rollout reports success. The block selects the Deployments, DaemonSets and StatefulSets that Helm marks as objects of the `exomem-platform` release, in any namespace, so a namespace override in the values changes nothing. With the server as the only node, skip this step: no pod traffic crosses a node, and a restart would only interrupt the single-replica ingress. Run the block on the server, after `ssh exomem-admin@<server>`, with `sudo k3s kubectl`, as the scripted procedures of [Cloud operator access](cloud-operator-access.md) do. *The rehearsal recreates pods and checks their MTU (k3s-link check 14); it does not run this block.*
 
-    ```bash
-    set -euo pipefail
-    workloads="$(sudo k3s kubectl get deployments,daemonsets,statefulsets --all-namespaces -o go-template='{{range $w := .items}}{{with $w.metadata.annotations}}{{if and (eq (printf "%v" (index . "meta.helm.sh/release-name")) "exomem-platform") (eq (printf "%v" (index . "meta.helm.sh/release-namespace")) "exomem-platform") (not $w.spec.template.spec.hostNetwork)}}{{$w.metadata.namespace}} {{$w.kind}}/{{$w.metadata.name}} {{with $w.spec.updateStrategy}}{{.type}}{{else}}{{if $w.spec.paused}}paused{{end}}{{end}}{{"\n"}}{{end}}{{end}}{{end}}')"
-    test -n "$workloads"
-    while read -r namespace workload mode; do
-      if [ "$mode" = paused ]; then echo "skipped, paused: $namespace $workload"; continue; fi
-      sudo k3s kubectl rollout restart --namespace "$namespace" "$workload"
-    done <<< "$workloads"
-    # rollout status refuses an OnDelete workload, whose pods a restart does not replace.
-    while read -r namespace workload mode; do
-      case "$mode" in paused|OnDelete) continue ;; esac
-      sudo k3s kubectl rollout status --timeout=10m --namespace "$namespace" "$workload"
-    done <<< "$workloads"
-    ```
-
-    Expected result: each `rollout status` reports success. The block replaces the pods of the platform release's rolling-update workloads. These pods keep the VXLAN pod MTU until they next start: a paused Deployment's pods, which the block names; the pods of a release workload that uses `OnDelete` or a partition; Jobs' pods; K3s's own components in `kube-system`; and cell pods and cell Jobs, which cellctl recreates. A connection between such a pod and a pod that started after the switch sends segments no larger than the newer pod's MTU, so it keeps working. A connection between two such pods on different nodes can stall on a large segment; restart one of them by its own procedure.
-
-Expected result: each run reports "Require the flannel device and new pods at
-the configured MTU" as passed. Step 6 prints `wireguard` for every node. Step 7
-prints `51830`, one endpoint for each other node at its private address and
-port 51830, `1320` and `FLANNEL_MTU=1320`, and no `flannel.1` in the device
-list. With the server as the only node, step 7 prints no endpoint. Step 8
-prints one rule on port 51830 for each other node, and no rule on 8472. Step 9
-shows every cell pod running and ready.
+Expected result: the run reports "Require the flannel device and new pods at
+the configured MTU" as passed. Step 6 prints `wireguard`. Step 7 prints
+`51830`, `1320` and `FLANNEL_MTU=1320`, and no `flannel.1` in the device list.
+Step 8 prints no rule on 8472. Step 9 shows every cell pod running and ready.
 
 The rehearsal also shows what the live checks cannot. A capture on the link
 during a cross-node HTTP request holds only flannel's WireGuard UDP and
 host-network traffic, with no HTTP in clear (check 15). Inside a WireGuard
 private link, a pod packet at the pod MTU crosses unfragmented (check 16).
 
-Cells take the new MTU when cellctl next recreates their pods, as after the
-MTU rollout. Do not delete a cell's pod by hand. Until then a cell keeps the
-VXLAN pod MTU. Its traffic is TCP to the platform pods, and TCP sends segments
-no larger than the smaller of the two ends' MTUs, so its connections to pods at
-the new MTU keep working. A pod that a later agent runs starts at the new MTU.
+The switch restarts no workload. A pod that started before the switch keeps
+the VXLAN pod MTU until it next starts; cellctl recreates cell pods on its own
+schedule, and nobody deletes a cell's pod by hand. While the server is the only
+node, no pod traffic crosses a node, so the old MTU carries nothing over the
+tunnel. A pod on a later agent starts at the new MTU, and TCP between it and
+an older server pod sends segments no larger than the smaller of the two ends'
+MTUs, so those connections keep working.
 
 If a run fails at the device check, run the same command again. Every run reads
 each node's flannel device, and recreates it while it differs from the
@@ -279,13 +260,13 @@ flannel configuration with `Type: vxlan`, admits UDP 8472 from each other node
 and deletes the rules for 51830. It recreates the device: it deletes
 `flannel-wg` and `flannel.1`, and K3s creates `flannel.1` again.
 
-1. Do not start a platform deploy or a cell image release until the last step is done.
+1. Do not start a platform deploy, a cell image release or any other playbook until the last step is done.
 2. Merge the rollback commit only now.
-3. Converge the server with the command of step 4 above, then, if the cluster has agents, run it without `--limit` as in step 5 above. *Rehearsed: k3s-link check 17.*
+3. Converge every node in one run: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}"`. `site.yml` checks every node's backend and converges every node's firewall first, then the server, then each agent one at a time. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 17.*
 4. Read every node's flannel backend with the command of step 6 above. *Rehearsed: k3s-link check 17.*
 5. On each node, read the device: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 17.*
-6. Check the UDP rules and the cell pods with the commands of steps 8 and 9 above.
-7. Only if the cluster has agents, restart the platform release's pod-network workloads with the block of step 10 above. *The rehearsal recreates pods and checks their MTU (k3s-link check 17); it does not run that block.*
+6. On each node, list the inter-node UDP rules as in step 8 above, and list the cell pods as in step 9 above.
+7. Restart nothing: a pod that started under WireGuard has the smaller pod MTU, 1320, which fits the VXLAN path.
 8. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
 
 Expected result: step 4 prints `vxlan` for every node. Step 5 prints `1350`
