@@ -56,6 +56,11 @@ REPORT = os.environ.get("EXOMEM_SERVED_WRITE_DRILL_REPORT")
 WHY = "Measure the served write path on generated data."
 DISK_EDIT = "Knowledge Base/Notes/.Drill File"
 DISK_REFRESH = "Reference/Drill File"
+# The two scripted conflicts have precommit guards. Other failures keep the effect in their reply.
+CONFLICT_REFUSALS = {
+    "same_title": ("DRAFT_DESTINATION_OCCUPIED", "PATH_GUARD_CHANGED"),
+    "same_page": ("STALE_EDIT",),
+}
 
 
 @dataclass(frozen=True)
@@ -194,6 +199,8 @@ def save(root, case, index, scheduled, dispatched, client):
     status = result.get("status") or (result.get("error") or {}).get("status")
     if committed is None and state == "committed":
         committed = True
+    if committed is None and code in CONFLICT_REFUSALS.get(case.conflict, ()):
+        committed = False
     if committed is None and code is None:
         # A governed write may return a legacy leaf, or put it in the full reply's diagnostics.
         leaf = reply_leaf(diagnostics) if diagnostics else result
@@ -371,6 +378,15 @@ def baseline_measurements(cell, summary, populations, contract, *, scripted_save
             maximum = summary[ceiling]
             if maximum is None:
                 limitations.append("bar limit unavailable")
+        if "max_service_cv" in bar:
+            service_cv = summary["store_service_cv"]
+            if service_cv is None:
+                limitations.append("service spread unavailable")
+            elif service_cv > bar["max_service_cv"]:
+                limitations.append("service spread requires recalculating the queue bar")
+        if (cell == "contended" and metric != "process_cpu_per_wall_second"
+                and summary["designed_interpreter_load"] is not True):
+            limitations.append("the designed interpreter load is unverified")
         if value is None:
             verdict = "unavailable"
         elif limitations:
@@ -428,10 +444,16 @@ def cell_report(root, cell, cases, conflicts, occupancy, contract, *, vault_at_t
         row["store_service_status"] = (
             "measured" if takes else "correlation missing" if "store.serve" in row["call_spans"] else "unavailable"
         )
-        row["worker_after_leaf_status"] = (
-            "not applicable" if row["tool"] is None else
-            "measured" if row["worker_after_leaf_ms"] is not None else "unavailable"
-        )
+        if row["tool"] is None:
+            row["worker_after_leaf_status"] = "not applicable"
+        elif row["worker_after_leaf_ms"] is not None:
+            row["worker_after_leaf_status"] = "measured"
+        elif row["committed"] is False:
+            row["worker_after_leaf_status"] = "not applicable"
+        elif row["committed"] is True:
+            row["worker_after_leaf_status"] = "measurement missing"
+        else:
+            row["worker_after_leaf_status"] = "eligibility unknown"
         if row["replied"] < began:
             row["overlay_window"] = False
         elif ready is not None:
@@ -458,16 +480,19 @@ def cell_report(root, cell, cases, conflicts, occupancy, contract, *, vault_at_t
     service = [row["store_service_ms"] for row in rows if row["store_service_ms"] is not None]
     mean = statistics.mean(service) if service else None
     process_utilisation = (cpu_after - cpu_before) / (end - wall)
-    cpu_max = reference["measurements"]["process_cpu_per_wall_second"]["max"]
+    cpu_bar = reference["measurements"]["process_cpu_per_wall_second"]
     delta = {name: counter_delta(before, end_metrics, f"exomem_{name}_total") for name in (
         "store_publication_refused", "store_thread_corpus_builds", "store_thread_corpus_reconciles",
     )}
     coverage = {field: population(rows, field) for field in (
         "committed", "store_service_ms", "store_queue_wait_ms", "worker_cpu_ms", "scheduled_ack_ms",
     )}
-    coverage.update({field: population(tool_rows, field) for field in (
-        "worker_after_leaf_ms", "records_routing_calls",
-    )})
+    after_leaf = [row for row in tool_rows if row["worker_after_leaf_status"] in ("measured", "measurement missing")]
+    coverage["worker_after_leaf_ms"] = population(
+        after_leaf, "worker_after_leaf_ms",
+        unknown_eligibility=sum(row["worker_after_leaf_status"] == "eligibility unknown" for row in tool_rows),
+    )
+    coverage["records_routing_calls"] = population(tool_rows, "records_routing_calls")
     populations = {
         "store_occupancy_per_committed_save_ms": coverage["committed"],
         "store_cpu_per_committed_save_ms": coverage["committed"],
@@ -505,7 +530,9 @@ def cell_report(root, cell, cases, conflicts, occupancy, contract, *, vault_at_t
             "attempted": len(rows), "committed": n_committed, "wall_seconds": end - wall,
             "configured_saves_per_second": rate, "configured_clients": clients,
             "process_cpu_per_wall_second": process_utilisation,
-            "interpreter_saturated": process_utilisation > cpu_max if rate is not None else None,
+            "interpreter_saturated": process_utilisation > cpu_bar["max"] if rate is not None else None,
+            "designed_interpreter_load": (cpu_bar["min"] <= process_utilisation <= cpu_bar["max"]
+                                          if rate is not None else None),
             "store_occupancy_per_wall_second": store_ms / ((end - wall) * 1000) if store_ms is not None else None,
             "store_occupancy_per_committed_save_ms": store_ms / n_committed if n_committed and store_ms is not None else None,
             "store_cpu_per_committed_save_ms": store_cpu_ms / n_committed if n_committed and store_cpu_ms is not None else None,
@@ -560,6 +587,26 @@ def test_baseline_latency_bar_requires_a_complete_population():
     assert verdict(minimum - 1, minimum - 1, 0) == "partial"
     assert verdict(minimum, minimum + 1, 0) == "partial"
     assert verdict(minimum, minimum, 1) == "partial"
+
+
+def test_queue_wait_verdict_requires_the_designed_load_and_service_spread():
+    contract = load_contract()
+    reference = contract.references["served-write-load"]
+    metric = "store_queue_wait_p95_ms"
+    bar = reference["measurements"][metric]
+    summary = dict.fromkeys(reference["measurements"]) | {
+        metric: bar["max"] - 1, "wal_frame_limit": 1,
+    }
+
+    def verdict(spread, at_designed_load):
+        measured = dict(summary, store_service_cv=spread, designed_interpreter_load=at_designed_load)
+        return baseline_measurements(
+            "contended", measured, {}, contract, scripted_saves=reference["saves_per_arm_min"], vault_at_target=True,
+        )[metric]["verdict"]
+
+    assert verdict(bar["max_service_cv"], True) == "within bar"
+    assert verdict(bar["max_service_cv"] + 1, True) == "partial"
+    assert verdict(bar["max_service_cv"], False) == "partial"
 
 
 @pytest.mark.skipif(not REPORT, reason="Explicit load drill")
@@ -650,10 +697,10 @@ def test_served_write_load(stored, monkeypatch):  # noqa: F811
             assert any(row["operation"] == operation and row["committed"] is True and row["store_takes"]
                        for row in samples), (operation, cell["outcomes"])
     rows = report["cells"]["conflict"]["samples"]
-    for conflict, expected in (("same_title", ("DRAFT_DESTINATION_OCCUPIED", "PATH_GUARD_CHANGED")),
-                               ("same_page", ("STALE_EDIT",))):
+    for conflict, expected in CONFLICT_REFUSALS.items():
         pair = [row for row in rows if row["conflict"] == conflict]
         assert sum(row["committed"] is True for row in pair) == 1, (conflict, [row["code"] for row in pair])
+        assert sum(row["committed"] is False for row in pair) == 1, conflict
         refusals = [row["code"] for row in pair if row["code"]]
         assert len(refusals) == 1 and refusals[0] in expected, (conflict, refusals)
     if os.environ.get("EXOMEM_SERVED_WRITE_DRILL_REQUIRE_TARGET"):

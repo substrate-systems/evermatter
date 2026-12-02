@@ -23,7 +23,7 @@
       "measurements": {
         "store_occupancy_per_committed_save_ms": {"cell": "uncontended", "max": 128},
         "store_service_p95_ms": {"cell": "uncontended", "max": 385},
-        "store_queue_wait_p95_ms": {"cell": "contended", "max": 340},
+        "store_queue_wait_p95_ms": {"cell": "contended", "max": 340, "max_service_cv": 1.5},
         "worker_after_leaf_p95_ms": {"cell": "contended", "max": 250},
         "scheduled_ack_p95_ms": {"cell": "contended", "max": 1000},
         "store_cpu_per_committed_save_ms": {"max": 128},
