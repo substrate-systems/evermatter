@@ -2,7 +2,11 @@
 
 import json
 import os
+import signal
+import subprocess
 import sys
+import time
+from contextlib import suppress
 
 import pytest
 
@@ -42,6 +46,8 @@ if command == "forget" and os.environ.get("RESTIC_WAIT") == "1":
             marker.write("SIGTERM")
         sys.exit(0)
     signal.signal(signal.SIGTERM, terminated)
+    with open(os.environ["PRUNE_READY_FILE"], "w") as marker:
+        marker.write("ready")
     signal.pause()
 failed = os.environ.get("RESTIC_FAIL", "").split()
 sys.exit(int(command in failed))
@@ -60,6 +66,7 @@ esac
     for key, value in {
         "CALLS": str(tmp_path / "calls"),
         "SIGNAL_FILE": str(tmp_path / "signal"),
+        "PRUNE_READY_FILE": str(tmp_path / "prune-ready"),
         "RESTIC_REPOSITORY": REPOSITORY,
         "RESTIC_PASSWORD": "sample-password",
         "EXOMEM_CLOUD_CELL_ID": CELL,
@@ -136,6 +143,43 @@ def test_prune_times_out_with_sigterm_and_keeps_the_snapshot_id(job, monkeypatch
     assert main(["cell-backup", "--retention", "daily", "--captured-at", CAPTURED]) == 1
     assert (job / "report").read_text() == f"BACKUP_PRUNE_FAILED {SNAPSHOT}"
     assert (job / "signal").read_text() == "SIGTERM"
+
+
+def test_external_sigterm_forwards_to_restic_and_keeps_the_published_snapshot(job, monkeypatch):
+    monkeypatch.setenv("RESTIC_WAIT", "1")
+    entry = """\
+import sys
+from pathlib import Path
+
+from exomem import cell_backup
+from exomem.__main__ import main
+
+job = Path(sys.argv[1])
+cell_backup.DATA = job / "data"
+cell_backup.TERMINATION_LOG = job / "report"
+raise SystemExit(main(sys.argv[2:]))
+"""
+    ready = job / "prune-ready"
+    report = job / "report"
+    expected = f"BACKUP_PRUNE_FAILED {SNAPSHOT}"
+    command = [sys.executable, "-c", entry, str(job), "cell-backup", "--retention", "daily", "--captured-at", CAPTURED]
+    with subprocess.Popen(command, start_new_session=True) as cli:
+        try:
+            deadline = time.monotonic() + 5
+            while not ready.exists() and cli.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert ready.exists(), "restic never started waiting for SIGTERM"
+            assert cli.poll() is None
+            assert report.read_text() == expected
+            cli.terminate()
+            assert cli.wait(timeout=5) == 1
+            assert (job / "signal").read_text() == "SIGTERM"
+            assert report.read_text() == expected
+        finally:
+            # On assertion failure, reap the isolated fake restic even if its parent failed to forward TERM.
+            if cli.poll() is None or not (job / "signal").exists():
+                with suppress(ProcessLookupError):
+                    os.killpg(cli.pid, signal.SIGTERM)
 
 
 def test_restore_accepts_grant_shape_and_passes_only_the_snapshot_to_restic(job, capsys):

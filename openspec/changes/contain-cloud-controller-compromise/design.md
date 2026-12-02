@@ -99,7 +99,7 @@ Pinning the command alone is not enough. A pod template has other fields that ru
 - `dnsConfig` and `dnsPolicy`.
 
 The admission policy therefore accepts a cell StatefulSet or Job only when its whole pod template is an allowlisted shape. Every container and init container must meet all of these:
-- the command is the fixed process preamble, followed by `exomem` and one subcommand from the closed set;
+- the command is the fixed process preamble followed by `exomem` and one subcommand from the closed set, or the separately pinned backup verification command;
 - there is no `lifecycle`, and probes are `httpGet` on the cell's own fixed ports and paths;
 - `volumeMounts` are exactly the known (name, mountPath) pairs for that subcommand, with no `subPath` and no `volumeDevices`;
 - `workingDir` is unset;
@@ -133,12 +133,14 @@ The subcommands:
 - `cell-export-verify`
 - `cell-backup-migrate`, which runs once per existing cell (D5)
 
+The `restic-verify` Job keeps a separate closed command and argument shape for its read-only check. It uses per-cell credentials and mounts no cell data volume. Task 4.2 must admit this shape and refuse a different verification command. Before moving it to generation-based repositories, task 6.1 must verify a record of the generation from cell-owned storage. The controller must be unable to substitute that evidence.
+
 **Backup and restore move off shell strings.**
 - `exomem cell-backup --retention <token> --captured-at <hold start>` runs the vault check, `restic init` if needed, `restic backup`, the snapshot-ID capture, `forget`/`prune`, the media steps and the termination message. Every step that the joined shell string runs today moves inside the subcommand. `--captured-at` only labels a census or storage record that the Job could not read; it never reaches restic.
-- The cell owns what a backup covers: the backed-up paths, the excludes and the restic flags of each retention. `cellctl` picks only the retention token from a closed set: `daily` for the nightly backup, `hourly` for an hourly hold's pruning run, and `none` for every backup that does not prune (an hourly run outside its prune, a pre-upgrade backup and a move's backup). So no argument can widen or empty a backup, or shorten retention.
+- The cell owns the backed-up paths, excludes and restic retention flags. `cellctl` picks only a built-in retention token: `daily` for a nightly backup, `hourly` for an hourly hold's pruning run, or `none` for a backup that skips pruning. The daily profile can remove hourly restore points because restic applies it to the whole repository. Task 4.2 must bind the token to the cell's trusted backup mode and permitted operation before it claims to protect the retention policy.
 - `exomem cell-restore --snapshot <ID>` restores exactly the backed-up paths from restic. `exomem cell-restore --from-clone` replaces them from the read-only clone at `/snapshot`, as the clone restore's shell string does today. Both forms accept `--grant=<token>` and `--operation-id <ID>` from their first release and check only their shape, so a later release can pass them to an image of this release.
 - The restic binary stays in the image. The subcommands run it with argument vectors, never through a shell.
-- **Older images.** A backup or restore can run on an image older than the subcommands: for example a pre-upgrade backup on a cell without volume snapshots and a rollback restore, which run on the image the cell upgrades from, and every Job of a cell that the rollout has not reached yet. So until task 4.2, the Job runs the subcommand when the image has its module, and today's shell string otherwise.
+- **Older images.** A pre-upgrade backup, rollback restore or Job on a cell waiting for rollout can select an image older than the subcommands. Until the D8 cutover is verified, the Job runs the subcommand when the image has its module and uses the existing shell path otherwise.
 
 The policy also pins the remaining arguments where they carry trust. `cell-backup` takes no destination argument (D4).
 
@@ -163,7 +165,8 @@ Why pin the environment names? An unpinned environment could set `PYTHONPATH`, `
 1. It verifies the grant against the pinned grant key (D2).
 2. It checks that the grant's `cell_id` equals its own.
 3. It checks that the operation and ID match the subcommand's.
-4. It parses each presigned URL with a URL parser. The host must equal the pinned endpoint. The path must be the pinned bucket, then the grant's object key, under the cell's own prefix.
+4. For export and import, it parses each presigned URL. The host must equal the pinned endpoint. The path must be the pinned bucket, then the grant's object key, under the cell's own prefix.
+5. For restore, it checks that the actual source equals the source bound to the grant. For `--snapshot`, compare the selected restic snapshot ID to the signed ID. Task 3.5 defines the authoritative source identity for `--from-clone` and binds it to the grant. The restore check uses no presigned URL. Its repository follows the backup-store rule below.
 
 A mismatch refuses the operation and logs a cataloged, content-free event (D7).
 
@@ -270,6 +273,8 @@ The admission policy accepts any digest from the cell image repository. The atte
 This change adds a minimum release that the chart pins, so that admission refuses a rollback below it. This is a required task, not an option: without it, `cellctl` can roll a cell back to a release that lacks these checks.
 
 The cellctl admission policy matches only the digest pattern, and it cannot order releases. The attested-image verifier (`require-attested-cloud-deploys` task 4.1) therefore enforces the floor. It reads the release version from the attestation and refuses one below the pinned minimum.
+
+Before removing the task 4.1 fallback, verify that every current cell workload and supported rollback image can run the new commands. Check operator and scratch restore image selection separately because those Jobs can run outside the cellctl admission policy. A new Job that reuses its StatefulSet's image must still meet the floor. An unchanged StatefulSet image is eligible only after its release has been verified. Prove a normal backup and rollback with the floor active.
 
 ### D9. One key custodian creates object-store keys
 
@@ -464,7 +469,7 @@ The query may hold only these names, each once and in exact case, and no raw `;`
 
 **Report.** `cell-backup` writes the same termination message as the shell string, line for line.
 
-**A failed prune.** The prune runs with its own time bound inside the Job's 900-second deadline, so that a slow prune still leaves the Job time to report. A prune that fails or runs out of time fails the Job, as today, so `last_backup_at` does not move and the `backup-stale` alert keeps firing on repeated failures. At its time bound the subcommand stops restic with SIGTERM, never SIGKILL, so restic releases its exclusive lock. The Job's message is then `BACKUP_PRUNE_FAILED <snapshot ID>`: `cellctl` parses the code and one 64-hex snapshot ID, and `cellctl` writes that snapshot to `last_backup_snapshot`, the cell's newest restore point, without moving `last_backup_at`. The media collection runs only after a prune that succeeded, as today.
+**A failed prune.** Before pruning, the subcommand writes `BACKUP_PRUNE_FAILED <snapshot ID>` to the termination message. A successful prune allows the normal report and media collection. The subcommand limits prune time from its own start. At that cutoff or on Kubernetes termination it only sends SIGTERM to restic and gives it time to release its lock. Kubernetes starts the Job deadline earlier, and the controller can end the hold and remove its Job before it reads the report. When `cellctl` observes the failed Job's report, it records the 64-hex snapshot ID in `last_backup_snapshot` and leaves `last_backup_at` unchanged. The stale-backup alert still follows the prior success. Forced termination can leave the lock or the report unavailable.
 
 **Failure codes.** A failed Job writes one value-free code as its message (the prune code alone adds its snapshot ID): the two vault-check codes as today, one code for each restic step that can fail (repository, backup, snapshot ID, prune, restore, clone copy), and one for an invalid argument. `cellctl` logs only a code from the closed set.
 

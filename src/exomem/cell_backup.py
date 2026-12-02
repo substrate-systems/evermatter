@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import subprocess
 import tempfile
 import time
@@ -31,9 +32,10 @@ RETENTION = {  # nosemgrep: ep-word-set -- the backup Job's fixed retention prot
 CENSUS_SECONDS = STORAGE_SECONDS = 10
 MANIFEST_SECONDS = 180
 COLLECT_BY_SECONDS = 720
-# Leave time inside the Job's 900 seconds for startup, restic to unlock and the failure report.
+# The command starts after the Job's deadline begins. Keep a separate cutoff and a bounded TERM wait.
 PRUNE_BY_SECONDS = 840
 PRUNE_TERM_GRACE_SECONDS = 15
+PRUNE_POLL_SECONDS = 0.1
 
 
 class _Parser(argparse.ArgumentParser):
@@ -42,9 +44,9 @@ class _Parser(argparse.ArgumentParser):
         raise ValueError from None
 
 
-def _fail(code: str, *, snapshot: str | None = None) -> int:
+def _fail(code: str) -> int:
     try:
-        TERMINATION_LOG.write_text(code if snapshot is None else f"{code} {snapshot}", encoding="ascii")
+        TERMINATION_LOG.write_text(code, encoding="ascii")
     except OSError:
         pass
     return 1
@@ -58,22 +60,35 @@ def _run(argv: list[str], *, stdout=None) -> subprocess.CompletedProcess[bytes]:
 
 
 def _pruned(flags: tuple[str, ...], started: float) -> bool:
-    remaining = PRUNE_BY_SECONDS - (time.monotonic() - started)
-    if remaining <= 0:
-        return False
+    deadline = started + PRUNE_BY_SECONDS
+    stopping = False
+
+    def stop(_signum, _frame):
+        nonlocal stopping
+        stopping = True
+
+    # The CLI can be PID 1. Keep the handler lightweight and forward TERM from the wait loop.
+    previous = signal.signal(signal.SIGTERM, stop)
     try:
+        if stopping or time.monotonic() >= deadline:
+            return False
         process = subprocess.Popen(["restic", "forget", "--group-by", "", *flags, "--prune"])
-        try:
-            return process.wait(timeout=remaining) == 0
-        except subprocess.TimeoutExpired:
-            # SIGTERM lets restic release its exclusive repository lock.
-            process.terminate()
+        while not stopping:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             try:
-                process.wait(timeout=PRUNE_TERM_GRACE_SECONDS)
+                status = process.wait(timeout=min(remaining, PRUNE_POLL_SECONDS))
             except subprocess.TimeoutExpired:
-                pass
-    except OSError:
+                continue
+            return status == 0 and not stopping
+        # Give restic a chance to release its repository lock before the Job stops.
+        process.terminate()
+        process.wait(timeout=PRUNE_TERM_GRACE_SECONDS)
+    except (OSError, subprocess.TimeoutExpired):
         pass
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     return False
 
 
@@ -183,8 +198,14 @@ def backup_main(argv: list[str]) -> int:
     if snapshot is None:
         return _fail("BACKUP_SNAPSHOT_ID_FAILED")
     flags = RETENTION[args.retention]
-    if flags and not _pruned(flags, started):
-        return _fail("BACKUP_PRUNE_FAILED", snapshot=snapshot)
+    if flags:
+        # Keep the new restore point visible if the Job ends before the prune or its report can finish.
+        try:
+            TERMINATION_LOG.write_text(f"BACKUP_PRUNE_FAILED {snapshot}", encoding="ascii")
+        except OSError:
+            return 1
+        if not _pruned(flags, started):
+            return 1
     return _backup_report(snapshot, args.captured_at, collect=collects and bool(flags), started=started)
 
 
