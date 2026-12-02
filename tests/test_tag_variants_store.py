@@ -8,6 +8,7 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 
 from exomem import lexstore, tag_variants
+from exomem.collection_store.preview import preview_store
 from exomem.governance import egress
 from exomem.governance.principal import request_scope
 from exomem.vault_store import write
@@ -31,7 +32,7 @@ def test_a_store_vault_counts_each_caller_by_one_set_decision(stored, writer):  
     assert lexstore.get_store(stored).rebuild_atomic()
     counted = {}
     for caller, scope in (("owner", None), ("external", EXTERNAL)):
-        with request_scope(scope) if scope is not None else nullcontext():
+        with preview_store(stored, writer.handle), request_scope(scope) if scope is not None else nullcontext():
             keep = egress.restricted_release_filter(stored)
             assert keep is not None, "a bound writer filters every caller"
             decisions = []
