@@ -116,8 +116,7 @@ def test_parallel_live_groups_run_every_collected_case_once(tmp_path: Path) -> N
             "SUITE_GROUP": suite,
             "SUITE_SHARD": str(row["shard"]),
             "SUITE_SHARDS": str(row["shards"]),
-            "IMPORT_TEST": step["env"]["IMPORT_TEST"],
-            "EXPORT_TEST": step["env"]["EXPORT_TEST"],
+            "PROTECTED_IMPORT_SELECTION": step["env"]["PROTECTED_IMPORT_SELECTION"],
         }
         subprocess.run(
             ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],

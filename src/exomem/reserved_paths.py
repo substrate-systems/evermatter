@@ -80,7 +80,7 @@ _APP_UPDATE_NOTICES_TEMP_RE = re.compile(
 )
 _LEXICAL_REBUILD_PREFIX, _LEXICAL_REBUILD_SUFFIX = ".lexical.sqlite.rebuild-", ".tmp"
 _LEXICAL_STAGED_PREFIX, _LEXICAL_STAGED_SUFFIX = ".lexical-staged-", ".sqlite"
-_LEXICAL_REBUILD_RE = re.compile(
+_LEXICAL_REBUILD_RE = re.compile(  # nosemgrep: ep-word-search -- SQLite rebuild files have fixed sidecar suffixes.
     rf"^{re.escape(_LEXICAL_REBUILD_PREFIX)}[0-9a-f]{{32}}{re.escape(_LEXICAL_REBUILD_SUFFIX)}(?:-(?:wal|shm|journal))?$",
     re.ASCII,
 )

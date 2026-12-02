@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from contextlib import suppress
+from uuid import UUID
 
 import pytest
 
@@ -106,7 +107,12 @@ def test_backup_keeps_its_scoped_argv_and_report(job, monkeypatch, capsys, reten
     assert "RESTIC_REPOSITORY" in run[1]["env"] and "RESTIC_PASSWORD" in run[1]["env"]
     assert CAPTURED not in backup
     if keep:
-        assert run[2]["argv"] == ["forget", "--group-by", "", *keep, "--prune"]
+        assert backup[4] == "--tag"
+        tag = backup[5]
+        assert UUID(tag).version == 4
+        assert run[2]["argv"] == ["forget", "--group-by", "", *keep, "--keep-tag", tag, "--prune"]
+    else:
+        assert "--tag" not in backup
     stats = os.statvfs(job / "data")
     expected = [
         f"unknown unknown {CAPTURED}",
@@ -123,6 +129,18 @@ def test_backup_keeps_its_scoped_argv_and_report(job, monkeypatch, capsys, reten
     event = capsys.readouterr().err
     assert "cloud_operation_check" in event and "operation=backup" in event and "verdict=pass" in event
     assert "operation_id=" not in event
+
+
+def test_a_later_prune_keeps_only_its_own_backup_tag(job):
+    # Reusing a tag would let obsolete snapshots survive every pruning run.
+    command = ["cell-backup", "--retention", "daily", "--captured-at", CAPTURED]
+    assert main(command) == 0
+    assert main(command) == 0
+    operations = [entry["argv"] for entry in calls(job)]
+    backup_tags = [argv[argv.index("--tag") + 1] for argv in operations if argv[0] == "backup"]
+    keep_tags = [argv[argv.index("--keep-tag") + 1] for argv in operations if argv[0] == "forget"]
+    assert keep_tags == backup_tags
+    assert len(set(backup_tags)) == 2
 
 
 @pytest.mark.parametrize(("name", "value", "code"), [

@@ -11,6 +11,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 from . import cloud_cell, cloud_grant
 from .media_edge_store import URL_ENV as MEDIA_EDGE_URL_ENV
@@ -59,7 +60,7 @@ def _run(argv: list[str], *, stdout=None) -> subprocess.CompletedProcess[bytes]:
         return subprocess.CompletedProcess(argv, 127)
 
 
-def _pruned(flags: tuple[str, ...], started: float) -> bool:
+def _pruned(flags: tuple[str, ...], tag: str, started: float) -> bool:
     deadline = started + PRUNE_BY_SECONDS
     stopping = False
 
@@ -72,7 +73,7 @@ def _pruned(flags: tuple[str, ...], started: float) -> bool:
     try:
         if stopping or time.monotonic() >= deadline:
             return False
-        process = subprocess.Popen(["restic", "forget", "--group-by", "", *flags, "--prune"])
+        process = subprocess.Popen(["restic", "forget", "--group-by", "", *flags, "--keep-tag", tag, "--prune"])
         while not stopping:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -135,16 +136,19 @@ def _backup_report(snapshot: str, captured_at: str, *, collect: bool, started: f
     return 0
 
 
-def _take_snapshot(cell_id: str, *, collects: bool) -> str | None:
+def _take_snapshot(cell_id: str, *, collects: bool, tag: str | None) -> str | None:
     paths = [str(DATA / name) for name in BACKUP_ROOTS]
     if collects:
         paths.append(str(MEDIA_MANIFEST))
     state_root = DATA / "host/.local/state/exomem/state/*"
     excludes = [arg for name in STATE_EXCLUDES for arg in ("--exclude", str(state_root / name))]
+    command = ["restic", "backup", "--json", "--host", cell_id]
+    if tag is not None:
+        command.extend(["--tag", tag])
     snapshot = None
     # Restic can emit many status lines. Keep them out of memory and the pod log.
     with tempfile.TemporaryFile() as output:
-        _run(["restic", "backup", "--json", "--host", cell_id, *excludes, *paths], stdout=output).check_returncode()
+        _run([*command, *excludes, *paths], stdout=output).check_returncode()
         output.seek(0)
         for line in output:
             try:
@@ -191,20 +195,22 @@ def backup_main(argv: list[str]) -> int:
             pass
     if _run(["restic", "snapshots"]).returncode and _run(["restic", "init"]).returncode:
         return _fail("BACKUP_REPOSITORY_FAILED")
+    flags = RETENTION[args.retention]
+    # The current prune must keep its own snapshot even if the clock put it between older points.
+    tag = uuid4().hex if flags else None
     try:
-        snapshot = _take_snapshot(cell_id, collects=collects)
+        snapshot = _take_snapshot(cell_id, collects=collects, tag=tag)
     except (OSError, subprocess.CalledProcessError):
         return _fail("BACKUP_FAILED")
     if snapshot is None:
         return _fail("BACKUP_SNAPSHOT_ID_FAILED")
-    flags = RETENTION[args.retention]
-    if flags:
+    if tag is not None:
         # Keep the new restore point visible if the Job ends before the prune or its report can finish.
         try:
             TERMINATION_LOG.write_text(f"BACKUP_PRUNE_FAILED {snapshot}", encoding="ascii")
         except OSError:
             return 1
-        if not _pruned(flags, started):
+        if not _pruned(flags, tag, started):
             return 1
     return _backup_report(snapshot, args.captured_at, collect=collects and bool(flags), started=started)
 

@@ -4462,28 +4462,30 @@ def test_source_cell_subcommands_back_up_prune_and_restore(k3s: K3sCluster) -> N
     ))
 
     started = datetime.now(UTC)
-    latest = None
+    created = []
     with _admin_api_client(k3s) as api:
         cluster = ClusterClient(api)
-        for offset, retention in enumerate(("daily", "none", "daily")):
+        for offset, retention in enumerate(("daily", "none", "none", "daily")):
             hold = replace(spec, hold_started_at=(started + timedelta(seconds=offset)).isoformat())
             backup = render_backup_job(hold, retention=retention, **repository)
             logs = run_job(backup)
             assert any("cloud_operation_check" in line and "operation=backup" in line and "verdict=pass" in line
                        for line in logs.splitlines()), logs
             report = cluster._job_pod_termination_message(spec.namespace, backup["metadata"]["name"])
-            latest, used, total = _backup_report(report)
-            assert latest is not None and re.fullmatch(r"[a-f0-9]{64}", latest)
+            snapshot, used, total = _backup_report(report)
+            assert snapshot is not None and re.fullmatch(r"[a-f0-9]{64}", snapshot)
             assert used is not None and total is not None
+            created.append(snapshot)
 
-    # List the retained points with the same repository and Secret wiring. Three backups necessarily
-    # share a day even if the run crosses midnight, and retention keeps one per day.
+    # Across midnight restic can keep two daily points and the oldest. Four distinct backups
+    # still leave at least one obsolete point for the final prune to remove.
     listing = render_backup_job(spec, retention="none", **repository)
     listing["metadata"]["name"] = "list-backup-snapshots"
     listing["spec"]["template"]["spec"]["containers"][0]["command"] = ["restic", "snapshots", "--json"]
-    snapshots = json.loads(run_job(listing))
-    assert latest in {snapshot["id"] for snapshot in snapshots}
-    assert 1 <= len(snapshots) == len({snapshot["time"][:10] for snapshot in snapshots}) < 3
+    kept = {snapshot["id"] for snapshot in json.loads(run_job(listing))}
+    latest = created[-1]
+    assert len(set(created)) == len(created)
+    assert {created[0], latest} <= kept < set(created)
 
     run_job(helper_job(
         "change-backed-up-paths",
@@ -4499,7 +4501,7 @@ def test_source_cell_subcommands_back_up_prune_and_restore(k3s: K3sCluster) -> N
         'test ! -e /data/host/extra && test "$(cat /data/keeper)" = untouched',
     ))
 
-    clone_hold = replace(spec, hold_started_at=(started + timedelta(seconds=3)).isoformat())
+    clone_hold = replace(spec, hold_started_at=(started + timedelta(seconds=len(created))).isoformat())
     logs = run_job(render_clone_restore_job(clone_hold, snapshot_claim=clone_claim, **anchors))
     assert "cell-restore: clone restore complete" in logs
     run_job(helper_job(

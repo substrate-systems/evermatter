@@ -319,11 +319,12 @@ jobs:
           # These fixed test identities partition the existing suite, including all their parameters.
           # These tests run the product's own commands from the source-built image and belong to the
           # protected-import group. The platform group runs every other case.
-          IMPORT_TEST: test_protected_import_waits_for_real_cleanup_pod_gc
-          EXPORT_TEST: test_owner_export_packs_the_real_volume_and_serves_one_verified_archive
-          BACKUP_RESTORE_TEST: test_source_cell_subcommands_back_up_prune_and_restore
+          PROTECTED_IMPORT_SELECTION: >-
+            test_protected_import_waits_for_real_cleanup_pod_gc or
+            test_owner_export_packs_the_real_volume_and_serves_one_verified_archive or
+            test_source_cell_subcommands_back_up_prune_and_restore
         run: |
-          selection="$IMPORT_TEST or $EXPORT_TEST or $BACKUP_RESTORE_TEST"
+          selection="$PROTECTED_IMPORT_SELECTION"
           if test "$SUITE_GROUP" = platform; then
             selection="not ($selection)"
           fi
