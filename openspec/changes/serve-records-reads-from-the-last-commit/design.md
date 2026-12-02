@@ -83,13 +83,13 @@ The Records mode of `_read_beside` becomes the route for every store read:
 
 1. Wait out a move of the lease up to the read's acceptance deadline (D15). A step that keeps the lease does not hold the read.
 2. Take a slot of the reader gate (D6). Read the lease token under the manager lock and release the lock. Then check writer admission with `runtime._admit(token, reads=True)`, holding no lock, because it can ask the coordinator (`validate_fencing_token`); the read's admission allowance bounds that call. Then open the snapshot on a reader that does not belong to the writer handle: a query snapshot for a read that uses the query engine, else one reader of the same kind in one transaction, with the protection class that `ReaderPool` would give it. The read takes no checkout borrow.
-3. Bind the snapshot writer for the whole read through `preview_store`, with the policy snapshot and the ownership read scope. The binding takes no checkout either: a snapshot on a reader of its own (`SnapshotHandle.own_reader`) never borrows the writer, whatever it reads, and every such read passes the release checks of D15.
+3. Bind the snapshot writer for the whole read through `preview_store`, with the policy snapshot and the ownership read scope. The binding takes no checkout either: a snapshot on a reader of its own (`SnapshotHandle.own_reader`) never borrows the writer, whatever it reads. Every such read passes the lease check of D15 before its page leaves, whether routing gave it a proof or not: a title lookup and the curation reads have no proof, so the scope binds the lease check alone, and a read with a proof adds its binding and policy checks.
 4. Run the body that the store thread runs today, within the read lifetime (D6).
 5. Release under D4.
 
 Because the reader does not belong to the writer handle and the read holds no checkout, nothing that retires or flushes the writer has to wait for the read. Its release checks only the lease token and whether the lease is moving (D15), so a writer retired under the same lease does not invalidate it either (inferred: task 2.3 confirms that a pooled reader closes with a retired writer, and that the protection class carries over).
 
-Inventory, `describe`, `inspect`, title lookup, Planning reads, curation preview, status and work items, episode coverage and the plan-progress review take this route too. They do not use the generic mode of `_read_beside`, which keeps the checkout for the whole body. The generic mode stays for its present short callers: import status, title resolution, page decisions and background reads.
+Inventory, `describe`, `inspect`, title lookup, Planning reads, curation preview, status and work items, episode coverage and the plan-progress review take this route too. They do not use the generic mode of `_read_beside`, which keeps the checkout for the whole body. The generic mode stays for its present short callers: import status, page decisions and background reads. Title resolution (`titled_arguments`) takes the snapshot route with admission only, so a name waits on neither a running batch nor a step that keeps the lease. It hands over a manifest path and no page, and the read that it routes passes its own release checks.
 
 ### D3. The snapshot writer decides as the live writer
 
@@ -197,7 +197,7 @@ This reuses a settled contract and adds one sentence to it, so it adds no questi
 
 `_caught_up` waits up to `READ_WAIT_SECONDS` for the derivation of saves acknowledged before the read, while `runtime.drains(root)`. Only the store thread derives, at the start of each turn (`_derive_owed`). While it runs a request, a unit or a tick, the wait cannot end early.
 
-- `_caught_up` waits only while the store thread derives or is between turns (`StoreServer.derives_at_once`, read by `drains` under the queue's lock). A queued request does not stop the wait: a turn derives before it takes the queue. A read that waited for an empty queue would answer from rows that lack its own save.
+- `_caught_up` waits only while the store thread derives or is between turns (`StoreServer.derives_at_once`, read by `drains` under the queue's lock). A queued request does not stop the wait: a turn derives before it takes the queue, so a read that waited for an empty queue would answer from rows that lack its own save. A slice that its deadline cut does stop it. The next turn then serves the queued requests first, for up to `derivation.SLICE_SECONDS` after the cut (`_serves_queue_first`, read by both `_derive_owed` and `derives_at_once`), so the wait would be for a derivation that comes only after the queue.
 - Otherwise the read answers at once from its first snapshot and keeps the existing `held_back` lag. A lookup that would answer "nothing matches" keeps its `DERIVED_BEHIND` refusal (D8).
 - `has_competing_work` is removed. Nothing else reads it, and its test of "any work on the thread" was wrong for this wait.
 

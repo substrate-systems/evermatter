@@ -206,7 +206,7 @@ A Records or Planning read reply SHALL carry the caller's `unsettled_writes` blo
 
 ### Requirement: The Records Load Target Holds While The Store Thread Is Occupied
 
-The filtered-page bounds of "Records records its load target" SHALL hold while a maintenance job runs units on the store thread, some longer than the mutation timeout, and saves commit between them at the vault rate of the load target. The store load drill SHALL report for that cell the reads refused `COLLECTION_STORE_BUSY`, the reads run on the store thread by exit reason, the reader-gate wait and the save latency with and without readers.
+The filtered-page bounds of "Records records its load target" SHALL hold while a maintenance job runs units on the store thread, some longer than the mutation timeout, and saves commit between them at the vault rate of the load target into each collection that the reads query. The store load drill SHALL report for that cell the reads refused `COLLECTION_STORE_BUSY`, the reads run on the store thread by exit reason, the reader-gate wait and the save latency with and without readers.
 
 #### Scenario: The contended Records cell
 
