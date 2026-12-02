@@ -19,6 +19,8 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TypeVar
 
+from .governance import trusted_views
+
 _T = TypeVar("_T")
 
 
@@ -186,8 +188,9 @@ class PriorClaims:
         if path not in self._identified:
 
             def query(conn: sqlite3.Connection) -> object:
+                identities = trusted_views.source(conn, "identities")
                 return conn.execute(
-                    "SELECT 1 FROM identities WHERE path = ? AND status = 'valid'", (path,)
+                    f"SELECT 1 FROM {identities} WHERE path = ? AND status = 'valid'", (path,)  # noqa: S608
                 ).fetchone()
 
             row = (
@@ -199,7 +202,13 @@ class PriorClaims:
         return self._identified[path]
 
 
-_ROWS_QUERY = "SELECT prior_path, path, prior_stem FROM prior_paths ORDER BY prior_path, path"
+
+
+def _rows(conn: sqlite3.Connection) -> list[tuple[object, object, object]]:
+    prior_paths = trusted_views.source(conn, "prior_paths")
+    return conn.execute(
+        f"SELECT prior_path, path, prior_stem FROM {prior_paths} ORDER BY prior_path, path"  # noqa: S608
+    ).fetchall()
 
 
 def changed_priors(before: PriorClaims, after: PriorClaims, paths: Iterable[str]) -> set[str]:
@@ -217,7 +226,7 @@ def from_connection(vault_root: Path, conn: sqlite3.Connection) -> PriorClaims:
 
     A store commit derives graph rows against the claims it is writing, not the last commit's.
     """
-    rows = conn.execute(_ROWS_QUERY).fetchall()
+    rows = _rows(conn)
     return PriorClaims(vault_root, True, [(str(a), str(b), str(c)) for a, b, c in rows], conn)
 
 
@@ -242,7 +251,7 @@ def current(vault_root: Path, *, newest: bool = False) -> PriorClaims:
     if memo is not None:
         claims = memo.get(_MEMO_KEY)
         if claims is None:
-            rows = _read(root, True, lambda conn: conn.execute(_ROWS_QUERY).fetchall())
+            rows = _read(root, True, _rows)
             claims = memo[_MEMO_KEY] = PriorClaims(
                 root, True, [(str(a), str(b), str(c)) for a, b, c in rows or ()]
             )
@@ -254,7 +263,7 @@ def current(vault_root: Path, *, newest: bool = False) -> PriorClaims:
         cached = _CACHE.get(key)
     if cached is not None and cached[0] == token:
         return cached[1]
-    rows = _read(root, stored, lambda conn: conn.execute(_ROWS_QUERY).fetchall(), newest=True)
+    rows = _read(root, stored, _rows, newest=True)
     claims = PriorClaims(root, stored, [(str(a), str(b), str(c)) for a, b, c in rows or ()])
     with _CACHE_LOCK:
         _CACHE[key] = (token, claims)
@@ -351,8 +360,9 @@ def issues(vault_root: Path) -> list[dict[str, object]]:
         root,
         stored,
         lambda conn: conn.execute(
-            "SELECT p.prior_path, p.path, i.status FROM prior_paths p "
-            "LEFT JOIN identities i ON i.path = p.prior_path ORDER BY p.prior_path, p.path"
+            f"SELECT p.prior_path, p.path, i.status FROM {trusted_views.source(conn, 'prior_paths')} p "  # noqa: S608
+            f"LEFT JOIN {trusted_views.source(conn, 'identities')} i ON i.path = p.prior_path "
+            "ORDER BY p.prior_path, p.path"
         ).fetchall(),
     ) or []
     claimants: dict[str, list[str]] = {}

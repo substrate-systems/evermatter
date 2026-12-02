@@ -178,7 +178,7 @@ def _walk(root: Path, scan: Path):
         for directory, dirs, files in os.walk(scan):
             yield directory, dirs, files, {}, None
         return
-    source = store_directory.Reader(root, max_batch_files=CONTENT_BATCH_FILES)
+    source = store_directory.Reader(root, max_batch_files=CONTENT_BATCH_FILES, released=True)
     pending = [scan]
     while pending:
         directory = pending.pop()
@@ -203,9 +203,18 @@ def overview(
     Works on vaults with no initialized `Knowledge Base/` — the report simply
     carries `kb: {present: false}`.
     """
+    from .vault_store import read as store_read
+
     root = Path(root)
     if not root.is_dir():
         raise OverviewError("NOT_FOUND", f"no such directory: {root}")
+    # A store walk reads the pages that the caller may read (`released_pages`), so it needs the request's
+    # caller bound; setup and adoption call this outside any request, and inside one this joins it.
+    with store_read.request_snapshot(root):
+        return _overview(root, path, max_depth, include_hidden, samples)
+
+
+def _overview(root: Path, path: str, max_depth: int, include_hidden: bool, samples: int) -> dict:
     scan, rel = _resolve_subtree(root, path)
 
     # Release-plane pruning, at the walk (design D1 / finding N1c). Imported

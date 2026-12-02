@@ -46,6 +46,8 @@ TRUSTED_SOURCES = {
     "store_pages": "SELECT * FROM store_pages",
     "store_pages_meta": f"SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX}",
     "page_admission": "SELECT * FROM page_admission",
+    "identities": "SELECT * FROM identities",
+    "prior_paths": "SELECT * FROM prior_paths",
 }
 #: What a trusted name reads on a connection with no views, where a FROM clause names the table itself.
 UNGUARDED_SOURCES = {"store_pages_meta": f"store_pages INDEXED BY {META_INDEX}"}

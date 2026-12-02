@@ -1618,6 +1618,7 @@ def _pages(
     """
     from contextlib import nullcontext
 
+    from .governance import trusted_views
     from .kbdir import managed_join, managed_root_rel
     from .runtime_resources import SEMANTIC_SOURCE_MAX_BYTES
     from .vault_store import mode, read
@@ -1631,8 +1632,9 @@ def _pages(
             # `substr` with a negative start reads the path's tail, so the body of a page that is not wanted is never read.
             tail = "" if name_suffix is None else " AND substr(path, ?) = ?"
             parameters = (prefix, prefix + "\U0010ffff", *(() if name_suffix is None else (-len(name_suffix), name_suffix)))
+            pages = trusted_views.source(view.connection, "store_pages")
             yield from view.connection.execute(
-                f"SELECT path, body FROM store_pages WHERE path >= ? AND path < ?{tail} ORDER BY path", parameters)
+                f"SELECT path, body FROM {pages} WHERE path >= ? AND path < ?{tail} ORDER BY path", parameters)  # noqa: S608
             return  # Every ordinary companion is a store-owned page; disk is only its projection.
         flagged: dict[str, str] = {}  # each entry the walk saw change, with its kind, in walk order
 

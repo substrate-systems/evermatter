@@ -950,7 +950,7 @@ class ReferenceIndex:
     ) -> tuple[dict[str, str | None], set[str]]:
         placeholders = ",".join("?" for _ in wanted)
         db_rows = conn.execute(
-            f"SELECT path, exomem_id, status FROM identities "  # noqa: S608
+            f"SELECT path, exomem_id, status FROM {_identities(conn)} "  # noqa: S608
             f"WHERE path IN ({placeholders})",
             wanted,
         ).fetchall()
@@ -965,7 +965,7 @@ class ReferenceIndex:
             duplicate_ids = {
                 str(row[0])
                 for row in conn.execute(
-                    f"SELECT exomem_id FROM identities "  # noqa: S608 - placeholders only
+                    f"SELECT exomem_id FROM {_identities(conn)} "  # noqa: S608 - placeholders only
                     f"WHERE status = 'valid' AND exomem_id IN ({id_placeholders}) "
                     "GROUP BY exomem_id HAVING COUNT(*) > 1",
                     sorted(ids),
@@ -1972,7 +1972,7 @@ def _owners_at(
     for start in range(0, len(wanted), REFS_QUERY_CHUNK):
         chunk = wanted[start : start + REFS_QUERY_CHUNK]
         rows.extend((str(exomem_id), str(path)) for exomem_id, path in conn.execute(
-            "SELECT exomem_id, path FROM identities "  # noqa: S608 - placeholders only
+            f"SELECT exomem_id, path FROM {_identities(conn)} "  # noqa: S608 - placeholders only
             f"WHERE status = 'valid' AND exomem_id IN ({','.join('?' for _ in chunk)})",
             chunk,
         ))
@@ -2004,7 +2004,7 @@ def store_owners_by_prefix(vault_root: Path, prefix: str) -> tuple[str, ...] | N
         found = {
             str(exomem_id)
             for exomem_id, path in conn.execute(
-                "SELECT exomem_id, path FROM identities "
+                f"SELECT exomem_id, path FROM {_identities(conn)} "  # noqa: S608
                 "WHERE status = 'valid' AND exomem_id >= ? AND exomem_id < ?",
                 (prefix, end),
             )
@@ -2019,15 +2019,23 @@ def store_owners_by_prefix(vault_root: Path, prefix: str) -> tuple[str, ...] | N
     return _from_store_identities(vault_root, owners)
 
 
+def _identities(conn: sqlite3.Connection) -> str:
+    """What a read of the id rows names: a trusted view on a store reader, the table on a sidecar or writer."""
+    from .governance import trusted_views
+
+    return trusted_views.source(conn, "identities")
+
+
 def _identity_issues(conn: sqlite3.Connection) -> list[dict[str, str]]:
     """The duplicate and malformed identities that the rows of ``conn`` hold, in one read each."""
+    identities = _identities(conn)
     malformed = conn.execute(
-        "SELECT raw_id, path, status FROM identities WHERE status IN ('malformed', 'conflict') "
+        f"SELECT raw_id, path, status FROM {identities} WHERE status IN ('malformed', 'conflict') "  # noqa: S608
         "ORDER BY raw_id, path"
     ).fetchall()
     duplicates = conn.execute(
-        "SELECT exomem_id, path FROM identities WHERE exomem_id IN ("
-        "SELECT exomem_id FROM identities WHERE status = 'valid' "
+        f"SELECT exomem_id, path FROM {identities} WHERE exomem_id IN ("  # noqa: S608
+        f"SELECT exomem_id FROM {identities} WHERE status = 'valid' "
         "GROUP BY exomem_id HAVING COUNT(*) > 1) ORDER BY exomem_id, path"
     ).fetchall()
     issues = [
@@ -2043,7 +2051,7 @@ def _identity_issues(conn: sqlite3.Connection) -> list[dict[str, str]]:
 
 def _duplicate_ids(conn: sqlite3.Connection) -> list[str]:
     rows = conn.execute(
-        "SELECT exomem_id FROM identities "
+        f"SELECT exomem_id FROM {_identities(conn)} "  # noqa: S608
         "WHERE status = 'valid' GROUP BY exomem_id HAVING COUNT(*) > 1 "
         "ORDER BY exomem_id"
     ).fetchall()

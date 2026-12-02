@@ -9,8 +9,10 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_graph_readers import record_store_reads
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
+from test_vault_store_readers import EXTERNAL, restrict_external
 
 from exomem import commands, find, overview, semantic_census
+from exomem.governance.principal import request_scope
 from exomem.vault_store import read, write
 from exomem.writer_lease import invoke_command
 
@@ -40,7 +42,7 @@ def test_structure_reads_unprojected_subtrees_without_opening_oversized_pages(
     assert report["totals"]["files"] == 2
     assert report["totals"]["bytes"] == len(small) + len(large)
     assert report["skipped"]["oversized_files"] == 1
-    body_reads = [sql for sql in statements if "body FROM store_pages" in sql]
+    body_reads = [sql for sql in statements if "body FROM " in sql and "store_pages" in sql]
     assert body_reads
     assert all(f"{folder}/large.md" not in sql for sql in body_reads)
     assert all(f"{folder}/small.md" in sql or "_Schema/" in sql for sql in body_reads)
@@ -83,6 +85,24 @@ def test_semantic_census_batches_pages_and_keeps_file_and_byte_limits(
         entry_limited = semantic_census.scan(stored, path=folder, max_files=1)
     assert entry_limited["coverage"]["directory_entry_budget_exhausted"] is True
     assert entry_limited["coverage"]["directory_entries_enumerated"] <= entry_limited["limits"]["max_directory_entries"]
+
+
+def test_overview_reads_the_callers_pages_inside_a_request_and_outside_one(stored, writer):  # noqa: F811
+    """Overview reads the store through the caller's released pages: outside a request (setup, adoption) that
+    read has no caller and fails, and a withheld page must not reach a restricted caller's counts."""
+    restrict_external(stored, 'tags: ["secret"]')
+    folder = "Knowledge Base/Notes/Mixed"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+        write.PagePut(f"{folder}/open.md", b"---\ntags: [open]\n---\nAn open note.\n"),
+        write.PagePut(f"{folder}/secret.md", b"---\ntags: [secret]\n---\nA withheld note.\n"),
+    )))
+    shutil.rmtree(stored / folder, ignore_errors=True)
+
+    assert overview.overview(stored, path=folder)["totals"]["files"] == 2
+    with request_scope(EXTERNAL):
+        report = overview.overview(stored, path=folder)
+    assert report["totals"]["files"] == 1
+    assert "secret.md" not in repr(report)
 
 
 def test_virtual_directory_does_not_follow_a_projection_symlink(stored, writer, tmp_path):  # noqa: F811
@@ -157,6 +177,6 @@ def test_undecodable_census_pages_do_not_trigger_a_query_per_later_page(
             snapshot.connection.set_trace_callback(None)
     assert report["coverage"]["unreadable_files"] == 16
     assert report["coverage"]["markdown_files_scanned"] == 1
-    page_reads = [sql for sql in statements if "body FROM store_pages" in sql]
+    page_reads = [sql for sql in statements if "body FROM " in sql and "store_pages" in sql]
     record_property("body_reads", len(page_reads))
     assert len(page_reads) <= 10, page_reads
