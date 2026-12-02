@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import re
+from codecs import BOM_UTF8
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -140,9 +141,10 @@ class BridgeReviewSignal:
 
 def maybe_bridge(raw: bytes) -> bool:
     """Cheap cache guard: bridge-shaped bytes depend on live source state."""
-    if not raw.startswith(b"---"):
+    opening = len(BOM_UTF8) if raw.startswith(BOM_UTF8) else 0
+    if not raw.startswith(b"---", opening):
         return False
-    boundary = raw.find(b"\n---", 3)
+    boundary = raw.find(b"\n---", opening + 3)
     frontmatter = raw if boundary < 0 else raw[:boundary]
     return _BRIDGE_BYTES_RE.search(frontmatter) is not None
 

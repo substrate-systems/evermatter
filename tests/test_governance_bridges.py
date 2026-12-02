@@ -8,6 +8,7 @@ import json
 import os
 import re
 import unicodedata
+from codecs import BOM_UTF8
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -54,6 +55,13 @@ APPROVED_BRIDGE_ABSTRACTION = (
     "- [constraint] Do not assume unlimited evening capacity #planning ^capacity\n\n"
     "## Relations\n"
 )
+
+
+def test_bridge_cache_guard_recognises_frontmatter_after_a_byte_order_mark() -> None:
+    """A valid leading mark must not hide bridge metadata from the cache guard."""
+    raw = BOM_UTF8 + b"---\nbridge_scope: test\n---\n\nBody.\n"
+
+    assert bridges.maybe_bridge(raw)
 
 
 @pytest.fixture(autouse=True)
