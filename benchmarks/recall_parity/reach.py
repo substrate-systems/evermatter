@@ -10,7 +10,9 @@ A decisive reference is a vault-relative page path (or an ``exomem://memory/<uui
 carries page content holds it: a task-context lead, a position or stance item, a turn-slice item, or a
 working-set anchor, unit, current-state or recent-context item. "Linked" (tier B) means it is a link
 target of a served lead, a pointer or a related page: the packet names it but serves none of its text. For a record key, tier A is any served row of the collection, and tier B is the collection's
-manifest page, served as a lead or linked from one. "Found" means search's top 10 holds the page (for a
+manifest page, served as a lead or linked from one. A record key written as ``{"ref": ..., "collection_id": ...,
+"item_key": ...}`` names its row: tier A is then that row served, and a served sibling row is tier B, because a
+packet that shows a collection's newest rows has not served the row the answer needs. "Found" means search's top 10 holds the page (for a
 record key, the manifest page or a row of the collection).
 
 Isolation. The capture sets the vault, state, log and config locations under the private directory
@@ -43,7 +45,7 @@ import time
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -52,6 +54,7 @@ from urllib.parse import quote
 from . import private
 
 RUN_SCHEMA = "recall-parity/reach/1"
+SNAPSHOT_DIGEST_VERSION = 2
 #: The capture asks for the full reply: the compact one drops each lead's links and every block's `missing`
 #: entries, and the scorer reads the packet that recall assembled (`recall_packet`), not its compact projection.
 RECALL_ARGUMENTS: dict[str, Any] = {"max_chars": 8000, "response_detail": "full"}
@@ -92,8 +95,11 @@ def search_arguments(query: str) -> dict[str, Any]:
 
 
 def reach_dir(root: Path, run: str, arm: str | None = None) -> Path:
-    base = root / "reach" / run
-    return base if arm is None else base / arm
+    base = Path(root).resolve() / "reach" / check_name("run", run)
+    directory = base if arm is None else base / check_name("arm", arm)
+    if directory.resolve() != directory:
+        raise ReachError("the reach output path crosses a symlink; choose a different private directory")
+    return directory
 
 
 def check_name(kind: str, value: str) -> str:
@@ -140,6 +146,8 @@ def isolated_environment(
         "EXOMEM_LOG_DIR": str(arm_dir / "logs"),
         "EXOMEM_CONFIG_PATH": str(arm_dir / "config.json"),
         "EXOMEM_WRITER_LEASE_STATE_DIR": str(arm_dir / "leases"),
+        "EXOMEM_WRITER_LEASE_URL": "",
+        "EXOMEM_WRITER_LEASE_TOPOLOGY": "",
         # The lexical profile is the default. A run that asks for embeddings must get them or stop.
         "EXOMEM_DISABLE_EMBEDDINGS": "" if embeddings else "1",
         # The capture starts the product's own warm-up thread; an inherited switch must not turn it off.
@@ -163,14 +171,21 @@ def isolated_environment(
                 os.environ[name] = value
 
 
-def copy_records_store(records_db: Path, vault: Path) -> dict[str, str]:
-    """Copy a Records store into the arm's state, and return each collection's manifest path by id.
+def _file_digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def copy_records_store(records_db: Path, vault: Path) -> tuple[dict[str, str], str]:
+    """Copy a Records store into the arm's state, returning its collections and input digest.
 
     The source opens read-only and the copy uses the SQLite backup API, so a store a live service holds
-    open is read consistently and never written.
+    open is read consistently and never written. The copy then opens its writer once, which migrates it to
+    this code's schema: a store one schema behind refuses every Records read, and a capture on it would
+    measure recall with no Records at all.
     """
     from exomem import state_paths
-    from exomem.collection_store import connection
+    from exomem.collection_store import connection, schema
 
     state_paths.ensure_vault_state_dir(vault)
     target = connection.store_path(vault)
@@ -186,7 +201,61 @@ def copy_records_store(records_db: Path, vault: Path) -> dict[str, str]:
     finally:
         copy.close()
         source.close()
-    return {str(collection_id): str(path) for collection_id, path in rows}
+    input_digest = _file_digest(target)
+    # The arm owns this copy alone, so its writer needs no lease.
+    with connection.open_writer(target, lease_check=lambda: True):
+        pass
+    version = connection.recorded_schema(target)
+    if version != schema.SCHEMA_VERSION:
+        raise ReachError(f"the Records store copy is at schema {version}, "
+                         f"not {schema.SCHEMA_VERSION}; its reads would all refuse")
+    return {str(collection_id): str(path) for collection_id, path in rows}, input_digest
+
+
+def copy_embedding_index(seed_dir: Path, vault: Path) -> dict[str, str]:
+    """Copy the snapshot's semantic index into the arm's state, so every arm searches the same vectors.
+
+    The warm-up loads an index and never builds one, so an embeddings arm needs a seed: an arm-shaped
+    directory that `exomem index` filled once under `isolated_environment`. Its serving sidecar is the
+    one its active pointer names, else the legacy sidecar. The copy uses the SQLite backup API.
+
+    A state directory is named after its vault's path, and each arm runs on its own copy of the snapshot,
+    so the seed's one vault state directory is found by what it holds, not by its name.
+    """
+    from exomem import index_paths, state_paths
+
+    target_dir = state_paths.ensure_vault_state_dir(vault)
+    held = [
+        directory
+        for directory in sorted((Path(seed_dir) / "state").glob("*"))
+        if (directory / index_paths.ACTIVE_SIDECAR_POINTER).is_file()
+        or (directory / index_paths.EMBEDDINGS_SIDECAR).is_file()
+    ]
+    if len(held) != 1:
+        raise ReachError(f"the seed must hold the semantic index of exactly one vault; it holds {len(held)}")
+    [source_dir] = held
+    pointer = source_dir / index_paths.ACTIVE_SIDECAR_POINTER
+    name = index_paths.EMBEDDINGS_SIDECAR
+    if pointer.is_file():
+        name = pointer.read_text(encoding="utf-8").strip()
+        if not index_paths.SPACE_SIDECAR_RE.fullmatch(name):
+            raise ReachError("the seed's active embeddings pointer names no sidecar")
+    source = source_dir / name
+    if not source.is_file():
+        raise ReachError("the seed holds no semantic index for this snapshot")
+    target = target_dir / name
+    if target.exists():
+        raise ReachError("the arm already holds a semantic index; artifacts are immutable")
+    reader = sqlite3.connect(f"file:{quote(str(source.resolve()))}?mode=ro", uri=True, timeout=30)
+    copy = sqlite3.connect(str(target))
+    try:
+        reader.backup(copy)
+    finally:
+        copy.close()
+        reader.close()
+    if pointer.is_file():
+        shutil.copyfile(pointer, target_dir / index_paths.ACTIVE_SIDECAR_POINTER)
+    return {"seed": str(Path(seed_dir).resolve()), "sidecar": name, "sha256": _file_digest(target)}
 
 
 class ToolCaller:
@@ -381,6 +450,56 @@ def _embeddings_profile(requested: bool) -> dict[str, Any]:
     return {"profile": "embeddings", "embeddings": "on"}
 
 
+def check_embedding_seed(vault: Path) -> None:
+    """Use the indexer's own freshness check against the arm's snapshot."""
+    from exomem import embeddings
+    from exomem import find as find_module
+
+    index = embeddings.get_embedding_index(vault)
+    paths = list(index.incremental_file_states())
+    if not paths:
+        raise ReachError("the embedding seed holds no vectors; index the frozen vault before capture")
+    drift = embeddings.index_incremental(vault, dry_run=True, log_fn=lambda _: None)
+    if drift["files_to_embed"] or drift["unit_parents_to_embed"] or drift["files_pruned"]:
+        raise ReachError("the embedding seed does not match the frozen vault; index that snapshot again")
+    # A same-mtime update can refresh parent coverage while leaving passage chunks stale.
+    # The dry run established the path set. Compare the actual passages in bounded batches.
+    batch_size = 128
+    for start in range(0, len(paths), batch_size):
+        expected: dict[str, list[str]] = {}
+        for path in paths[start : start + batch_size]:
+            page = find_module._CACHE.get(vault / path, vault)
+            chunks = embeddings._chunks_for_page(vault, page) if page is not None else None
+            if not chunks:
+                raise ReachError("the embedding seed names an unreadable passage source")
+            expected[path] = chunks
+        if index.verify_transcript_layout(expected, remember=False) != expected.keys():
+            raise ReachError("the embedding seed holds stale passage text; index the frozen vault in a fresh directory")
+
+
+def check_embedding_search(vault: Path, turn: str) -> None:
+    from exomem import embeddings
+
+    index = embeddings.get_embedding_index(vault)
+    query = embeddings.encode_query(index, turn)
+    if not index.search(query, k=1, encoded_for=index.identity):
+        raise ReachError("the seed could not serve a semantic hit; index the frozen vault before capture")
+
+
+def snapshot_digest(vault: Path) -> str:
+    """One digest of every file's path and bytes, so arms can show they read the same snapshot wherever it lies."""
+    digest = hashlib.sha256()
+    for path in sorted(Path(vault).rglob("*")):
+        if path.is_symlink():
+            raise ReachError("the vault snapshot contains a symlink; supply a self-contained snapshot")
+        if path.is_file():
+            relative = path.relative_to(vault).as_posix().encode()
+            digest.update(len(relative).to_bytes(8, "big"))
+            digest.update(relative)
+            digest.update(bytes.fromhex(_file_digest(path)))
+    return digest.hexdigest()
+
+
 def capture_arm(
     root: Path,
     *,
@@ -390,31 +509,53 @@ def capture_arm(
     cases_path: Path,
     records_db: Path | None = None,
     embeddings: bool = False,
+    embedding_seed: Path | None = None,
     ready_timeout_s: float = DEFAULT_READY_TIMEOUT_S,
     poll_s: float = DEFAULT_POLL_S,
 ) -> dict[str, Any]:
     """Capture one arm's recall and search answers for every case, and write its manifest last."""
-    check_name("run", run)
-    check_name("arm", arm)
-    vault = Path(vault).resolve()
-    if not vault.is_dir():
+    source_vault = Path(vault).resolve()
+    if not source_vault.is_dir():
         raise ReachError("the snapshot directory does not exist")
     cases_bytes = Path(cases_path).read_bytes()
     cases = read_cases(cases_path)
-    arm_dir = reach_dir(root, run, arm)
-    if arm_dir.exists():
-        raise ReachError("this run and arm already exist; artifacts are immutable")
+    arm_dir = private.private_root(reach_dir(root, run, arm))
+    if arm_dir.is_relative_to(source_vault):
+        raise ReachError("put the private output directory outside the vault snapshot")
+    if embeddings != (embedding_seed is not None):
+        raise ReachError("an embeddings run requires a seed, and a lexical run cannot use one")
+    try:
+        arm_dir.mkdir(parents=True, mode=0o700)
+    except FileExistsError as error:
+        raise ReachError("this run and arm already exist; artifacts are immutable") from error
 
     created = dt.datetime.now(dt.UTC)
     try:
+        # The product writes into the vault it serves (governance receipts, for one), so each arm runs
+        # on its own copy and the snapshot that every arm shares stays as it was taken.
+        vault = arm_dir / "vault"
+        shutil.copytree(source_vault, vault, symlinks=True)
+        snapshot_sha256 = snapshot_digest(vault)
         with isolated_environment(arm_dir, vault, embeddings=embeddings) as settings:
-            profile = _embeddings_profile(embeddings)
             from exomem import embeddings as embeddings_module
             from exomem import find as find_module
+            from exomem import state_migration
 
-            collections = copy_records_store(records_db, vault) if records_db is not None else None
+            # Start-up writes the first state manifest only while the arm's state is empty; a copied
+            # semantic index would make it refuse as unmigrated state, so the manifest comes first.
+            state_migration.bootstrap_fresh_state(vault)
+            collections, records_input_sha256 = (
+                copy_records_store(records_db, vault) if records_db is not None else (None, None)
+            )
+            resolver = build_resolver(vault, collections)
+            seeded = (
+                copy_embedding_index(embedding_seed, vault) if embedding_seed is not None else None
+            )
             find_module.clear_cache()
             embeddings_module.clear_embedding_indexes()
+            if seeded is not None:
+                check_embedding_seed(vault)
+            profile = _embeddings_profile(embeddings)
             from exomem.server import build_server
 
             call = ToolCaller(build_server(require_auth=False))
@@ -462,6 +603,8 @@ def capture_arm(
                 }
                 if warm.is_alive() or graph_ready is False or not identity_ready:
                     readiness["ready"] = False
+                if readiness["ready"] and seeded is not None:
+                    check_embedding_search(vault, cases[0]["turn"])
                 rows = _capture_cases(call, cases) if readiness["ready"] else []
             finally:
                 stop.set()
@@ -483,7 +626,10 @@ def capture_arm(
         else "the warm-up or the probes did not finish within the bound; nothing is scored",
         "created_utc": created.isoformat(timespec="seconds"),
         "finished_utc": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
-        "vault": str(vault),
+        "vault": str(source_vault),
+        "snapshot_sha256": snapshot_sha256,
+        "snapshot_digest_version": SNAPSHOT_DIGEST_VERSION,
+        "reference_map": asdict(resolver),
         "cases_sha256": hashlib.sha256(cases_bytes).hexdigest(),
         "case_ids": [case["id"] for case in cases],
         "recall_arguments": RECALL_ARGUMENTS,
@@ -492,6 +638,8 @@ def capture_arm(
         "readiness": readiness,
         "records_store_copied": records_db is not None,
         "records_collections": collections,
+        "records_input_sha256": records_input_sha256,
+        "embedding_seed": seeded,
         "environment": sorted(settings),
         "calls": {"recall_context": len(rows), "search_memory": len(rows)},
     }
@@ -504,6 +652,54 @@ def capture_arm(
 # ---------------------------------------------------------------------------
 
 
+def paired_resolver(
+    root: Path, run: str, arms: Mapping[str, Arm], *, records_variant: bool, cases_sha256: str | None = None
+) -> Resolver:
+    """Verify paired inputs and resolve references against the captured view."""
+    base, cand = [arm.manifest for arm in arms.values()]
+    expected_cases = cases_sha256 if cases_sha256 is not None else base["cases_sha256"]
+    for name, arm in arms.items():
+        if arm.manifest["cases_sha256"] != expected_cases:
+            raise ReachError(f"arm {name} was captured against a different cases file")
+    if base.get("records_collections") != cand.get("records_collections"):
+        raise ReachError("the two arms were captured with different Records collection coverage")
+    base_records, cand_records = base.get("records_input_sha256"), cand.get("records_input_sha256")
+    if bool(base_records) != bool(cand_records):
+        raise ReachError("both arms must record the Records input digest when either arm does")
+    if base_records and cand_records and base_records != cand_records and not records_variant:
+        raise ReachError("the Records snapshots differ; use --records-variant to compare that change")
+    seed_digests = {
+        (arm.manifest.get("embedding_seed") or {}).get("sha256")
+        for arm in arms.values()
+        if arm.manifest["profile"] == "embeddings"
+    }
+    if None in seed_digests or len(seed_digests) > 1:
+        raise ReachError("embeddings arms must name the same index seed digest")
+    digests = {arm.manifest.get("snapshot_sha256") for arm in arms.values()}
+    versions = {arm.manifest.get("snapshot_digest_version", 1) for arm in arms.values()}
+    if len(versions) != 1:
+        raise ReachError("the two arms used different snapshot digest versions")
+    if len(digests) != 1:
+        raise ReachError("the two arms were captured against different snapshots")
+    [digest] = digests
+    if digest is None or versions != {SNAPSHOT_DIGEST_VERSION}:
+        raise ReachError("these arms lack a current vault fingerprint; recapture both arms")
+    base_map, cand_map = base.get("reference_map"), cand.get("reference_map")
+    if base_map != cand_map:
+        raise ReachError("the two arms recorded different reference maps")
+    if base_map is not None:
+        return Resolver(
+            base_map["ids"], base_map["manifests"],
+            {title: tuple(ids) for title, ids in base_map["titles"].items()},
+        )
+    candidates = [Path(arm.manifest["vault"]) for arm in arms.values()]
+    candidates += [reach_dir(root, run, name) / "vault" for name in arms]
+    for candidate in dict.fromkeys(candidates):
+        if candidate.is_dir() and snapshot_digest(candidate) == digest:
+            return build_resolver(candidate, base.get("records_collections"))
+    raise ReachError("the vault snapshot that resolves these legacy references changed or is unavailable")
+
+
 @dataclass(frozen=True, slots=True)
 class Arm:
     manifest: dict[str, Any]
@@ -511,7 +707,7 @@ class Arm:
 
 
 def load_arm(root: Path, run: str, arm: str) -> Arm:
-    directory = reach_dir(root, run, check_name("arm", arm))
+    directory = reach_dir(root, run, arm)
     manifest = private.read_json(directory / "manifest.json")
     if not manifest.get("valid"):
         raise ReachError(
@@ -576,12 +772,18 @@ class Resolver:
 def build_resolver(vault: Path, collections: Mapping[str, str] | None) -> Resolver:
     from exomem import vault as vault_module
 
-    manifests = {cid: page_key(path) for cid, path in (collections or {}).items()}
+    vault = vault.resolve()
+    manifests: dict[str, str] = {}
     titles: dict[str, list[str]] = {}
     for cid, path in (collections or {}).items():
-        file = vault / path
+        relative = Path(path)
+        file = vault / relative
+        if relative.is_absolute() or ".." in relative.parts or not file.resolve().is_relative_to(vault):
+            raise ReachError("a Records manifest path escapes the frozen vault")
+        manifests[cid] = page_key(path)
         if file.is_file():
-            title = vault_module.display_title_from_bytes(file.read_bytes(), path)
+            data, _guard = vault_module.read_guarded_bytes(vault, file)
+            title = vault_module.display_title_from_bytes(data, path)
             if title:
                 titles.setdefault(vault_module.title_key(title), []).append(cid)
     return Resolver(page_ids(vault), manifests, {key: tuple(ids) for key, ids in titles.items()})
@@ -595,6 +797,8 @@ class Served:
     stances: set[str] = field(default_factory=set)  # items of the other content blocks
     linked: set[str] = field(default_factory=set)  # link targets of served leads, pointers, related pages
     rows: set[str] = field(default_factory=set)  # collections with a served row, in any block
+    row_keys: set[tuple[str, str]] = field(default_factory=set)  # (collection id, item key) of each served row
+    unverified_rows: set[str] = field(default_factory=set)  # collections with rows that omit a stable identity
     linked_rows: set[str] = field(default_factory=set)
 
     @property
@@ -612,21 +816,44 @@ def _first_page(item: Mapping[str, Any], resolver: Resolver) -> str | None:
     return None
 
 
-def _rows_in(value: Any, resolver: Resolver, found: set[str]) -> None:
-    """Collections of every row reference in a block, except those a lead merely links to."""
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key == "links":
-                continue
-            if isinstance(item, str):
-                collection = resolver.row(item)
-                if collection is not None:
-                    found.add(collection)
-            else:
-                _rows_in(item, resolver, found)
-    elif isinstance(value, list):
-        for item in value:
-            _rows_in(item, resolver, found)
+def _record_row_ref(value: Any, served: Served) -> bool:
+    """Record a row's identity after the caller identifies the packet field that carries it."""
+    from exomem import structured_collections
+
+    parsed = structured_collections.parse_row_ref(value) if isinstance(value, str) else None
+    if parsed is None:
+        return False
+    served.rows.add(parsed[1])
+    served.row_keys.add((parsed[1], parsed[2]))
+    return True
+
+
+def _record_content_ref(item: Mapping[str, Any], served: Served) -> None:
+    for key in _REF_KEYS:
+        if _record_row_ref(item.get(key), served):
+            return
+
+
+def _record_block_rows(packet: Mapping[str, Any], served: Served, resolver: Resolver) -> None:
+    from exomem import memory_refs
+
+    collections_by_path = {path: cid for cid, path in resolver.manifests.items()}
+    # The recall packet fixes these two block and row-list names.
+    for name, row_list in (("records", "rows"), ("subject_records", "newest")):
+        block = packet.get(name)
+        entries = _block_items(block.get("entries")) if isinstance(block, dict) else ()
+        for entry in entries:
+            collection = entry.get("collection")
+            ref = collection.get("ref") if isinstance(collection, dict) else None
+            identity = None
+            if isinstance(ref, str):
+                identity = memory_refs.parse_memory_ref(ref) or collections_by_path.get(page_key(ref))
+            for row in _block_items(entry.get(row_list)):
+                if not _record_row_ref(row.get("ref"), served) and identity is not None:
+                    # The rendered natural key can be truncated or join several fields. It proves
+                    # collection reach, but cannot identify an exact stored item.
+                    served.rows.add(identity)
+                    served.unverified_rows.add(identity)
 
 
 def _block_items(block: Any) -> list[Mapping[str, Any]]:
@@ -646,6 +873,7 @@ def served_by(packet: Any, resolver: Resolver) -> Served:
         page = _first_page(lead, resolver)
         if page is not None:
             served.leads.append(page)
+        _record_content_ref(lead, served)
         for link in lead.get("links") or ():
             target = link.get("target_ref") if isinstance(link, dict) else None
             if not isinstance(target, str):
@@ -655,13 +883,16 @@ def served_by(packet: Any, resolver: Resolver) -> Served:
                 served.linked_rows.add(collection)
             elif (linked := resolver.page(target)) is not None:
                 served.linked.add(linked)
-    for names, into in ((_CONTENT_BLOCKS, served.stances), (_POINTER_BLOCKS, served.linked)):
-        for name in names:
-            for item in _block_items(packet.get(name)):
-                page = _first_page(item, resolver)
-                if page is not None:
-                    into.add(page)
-    _rows_in(packet, resolver, served.rows)
+    for name in _CONTENT_BLOCKS:
+        for item in _block_items(packet.get(name)):
+            if (page := _first_page(item, resolver)) is not None:
+                served.stances.add(page)
+            _record_content_ref(item, served)
+    for name in _POINTER_BLOCKS:
+        for item in _block_items(packet.get(name)):
+            if (page := _first_page(item, resolver)) is not None:
+                served.linked.add(page)
+    _record_block_rows(packet, served, resolver)
     return served
 
 
@@ -674,9 +905,11 @@ class Reference:
     collections: tuple[str, ...] = ()
     unmapped: bool = False
     record_key: bool = False
+    item_key: str | None = None  # the decisive row, when the case names it
 
 
 def decisive(case: Mapping[str, Any], resolver: Resolver) -> list[Reference]:
+    from exomem import structured_collections
     from exomem import vault as vault_module
 
     out: list[Reference] = []
@@ -688,7 +921,22 @@ def decisive(case: Mapping[str, Any], resolver: Resolver) -> list[Reference]:
             ids = resolver.titles.get(
                 vault_module.title_key(unicodedata.normalize("NFC", title)), ()
             )
-            out.append(Reference(text, collections=ids, unmapped=not ids, record_key=True))
+            row = None
+            if isinstance(raw, Mapping) and ("item_key" in raw or "collection_id" in raw):
+                row, collection = raw.get("item_key"), raw.get("collection_id")
+                message = "an exact Records reference needs a valid collection_id and item_key"
+                if not isinstance(collection, str) or not isinstance(row, str):
+                    raise ReachError(message)
+                try:
+                    ref = structured_collections.record_ref(collection, row)
+                except ValueError as error:
+                    raise ReachError(message) from error
+                identity = structured_collections.parse_record_ref(ref)
+                assert identity is not None, "the Records writer emits a parseable reference"
+                collection, row = identity
+                ids = (collection,)
+            out.append(Reference(text, collections=ids, unmapped=not ids, record_key=True,
+                                 item_key=row))
         else:
             page = resolver.page(text)
             out.append(Reference(text, page=page, unmapped=page is None))
@@ -700,11 +948,15 @@ def tiers(reference: Reference, served: Served, resolver: Resolver) -> tuple[boo
     if reference.page is not None:
         a = reference.page in served.served
         return a, a or reference.page in served.linked
-    a = any(cid in served.rows for cid in reference.collections)
+    sibling = any(cid in served.rows for cid in reference.collections)
+    if reference.item_key is None:
+        a, sibling = sibling, False
+    else:
+        a = any((cid, reference.item_key) in served.row_keys for cid in reference.collections)
     manifests = {
         resolver.manifests[cid] for cid in reference.collections if cid in resolver.manifests
     }
-    b = bool(manifests & (served.linked | set(served.leads)))
+    b = sibling or bool(manifests & (served.linked | set(served.leads)))
     return a, a or b
 
 
@@ -811,6 +1063,10 @@ def _arm_row(
         "record_keys": len(record_outcomes),
         "record_keys_served": sum(a for a, _ in record_outcomes),
         "record_keys_linked_only": sum(ab and not a for a, ab in record_outcomes),
+        "record_keys_identity_unverified": sum(
+            ref.item_key is not None and not a and bool(served.unverified_rows.intersection(ref.collections))
+            for ref, (a, _) in zip(refs, outcomes, strict=True)
+        ),
         "recall_error": None if captured["recall"]["ok"] else captured["recall"]["error"]["kind"],
         "recall_abstained": bool(isinstance(packet, dict) and packet.get("abstained")),
         "search_not_a_result": captured["search"].get("not_a_result"),
@@ -860,6 +1116,7 @@ def score_reach(
     cand: str,
     seed: int = DEFAULT_SEED,
     resamples: int = DEFAULT_RESAMPLES,
+    records_variant: bool = False,
 ) -> dict[str, Any]:
     """Per-case and per-arm reach shares, and the paired differences ``cand`` minus ``base``."""
     if base == cand:
@@ -867,17 +1124,7 @@ def score_reach(
     arms = {name: load_arm(root, run, name) for name in (base, cand)}
     cases = read_cases(cases_path)
     sha = hashlib.sha256(Path(cases_path).read_bytes()).hexdigest()
-    for name, arm in arms.items():
-        if arm.manifest["cases_sha256"] != sha:
-            raise ReachError(f"arm {name} was captured against a different cases file")
-    vaults = {arm.manifest["vault"] for arm in arms.values()}
-    if len(vaults) != 1:
-        raise ReachError("the two arms were captured against different snapshots")
-    collections = {
-        **(arms[base].manifest["records_collections"] or {}),
-        **(arms[cand].manifest["records_collections"] or {}),
-    }
-    resolver = build_resolver(Path(next(iter(vaults))), collections)
+    resolver = paired_resolver(root, run, arms, cases_sha256=sha, records_variant=records_variant)
 
     scored: list[dict[str, Any]] = []
     undecided = no_refs = 0
@@ -933,6 +1180,7 @@ def score_reach(
         "schema": RUN_SCHEMA + "/score",
         "run": run,
         "difference": f"{cand} minus {base}",
+        "records_comparison": _records_comparison(arms, records_variant),
         "bootstrap": {
             "method": "percentile, cases resampled with replacement",
             "resamples": resamples,
@@ -966,14 +1214,14 @@ def score_reach(
                     for metric in ("recall_a", "recall_ab", "search_found")
                 },
                 "record_keys": {
-                    "scope": "decisive record keys of the scored cases; linked only is a named manifest "
-                    "and no served row",
+                    "scope": "decisive record keys of the scored cases; exact credit requires stable row identity",
                     **{
                         metric: sum(row[name][f"record_keys{suffix}"] for row in scored)
                         for metric, suffix in (
                             ("total", ""),
                             ("served", "_served"),
                             ("linked_only", "_linked_only"),
+                            ("identity_unverified", "_identity_unverified"),
                         )
                     },
                 },
@@ -987,16 +1235,32 @@ def score_reach(
     }
 
 
-def stability(root: Path, run: str, cases_path: Path, *, base: str, cand: str) -> dict[str, Any]:
+def _records_comparison(arms: Mapping[str, Arm], variant: bool) -> dict[str, Any]:
+    return {
+        "variant_declared": variant,
+        "inputs": {
+            name: {
+                "store_copied": arm.manifest.get("records_store_copied"),
+                "input_sha256": arm.manifest.get("records_input_sha256"),
+            }
+            for name, arm in arms.items()
+        },
+    }
+
+
+def stability(
+    root: Path, run: str, cases_path: Path, *, base: str, cand: str, records_variant: bool = False
+) -> dict[str, Any]:
     """For a control set without keys: how many of the base arm's served leads the candidate still serves."""
     if base == cand:
         raise ReachError("--base and --cand must name two different arms")
     arms = {name: load_arm(root, run, name) for name in (base, cand)}
     cases = read_cases(cases_path)
-    vaults = {arm.manifest["vault"] for arm in arms.values()}
-    if len(vaults) != 1:
-        raise ReachError("the two arms were captured against different snapshots")
-    resolver = build_resolver(Path(next(iter(vaults))), None)
+    resolver = paired_resolver(root, run, arms, records_variant=records_variant)
+    case_ids = [case["id"] for case in cases]
+    for name, arm in arms.items():
+        if missing := set(case_ids).difference(arm.rows):
+            raise ReachError(f"arm {name} did not capture control case {min(missing)!r}")
 
     rows: list[dict[str, Any]] = []
     for case in cases:
@@ -1029,6 +1293,7 @@ def stability(root: Path, run: str, cases_path: Path, *, base: str, cand: str) -
         "schema": RUN_SCHEMA + "/stability",
         "run": run,
         "difference": f"{cand} against {base}",
+        "records_comparison": _records_comparison(arms, records_variant),
         "coverage": {
             "cases": len(rows),
             "with_base_leads": len(measured),
@@ -1046,7 +1311,7 @@ def stability(root: Path, run: str, cases_path: Path, *, base: str, cand: str) -
             for name in (base, cand)
         },
         "arms": {
-            name: arm_health(arm, [case["id"] for case in cases]) for name, arm in arms.items()
+            name: arm_health(arm, case_ids) for name, arm in arms.items()
         },
         "per_case": rows,
     }
@@ -1067,6 +1332,7 @@ def _capture_command(args: argparse.Namespace) -> int:
         cases_path=Path(args.cases),
         records_db=Path(args.records_db) if args.records_db else None,
         embeddings=args.embeddings,
+        embedding_seed=Path(args.embedding_seed) if args.embedding_seed else None,
         ready_timeout_s=args.ready_timeout,
         poll_s=args.poll,
     )
@@ -1085,7 +1351,9 @@ def _capture_command(args: argparse.Namespace) -> int:
 
 
 def _write_report(root: Path, run: str, name: str, report: dict[str, Any]) -> Path:
-    path = reach_dir(root, run) / name
+    path = private.private_root(reach_dir(root, run)) / name
+    if path.is_symlink():
+        raise ReachError("the report path is a symlink; choose a different private directory")
     private.write_json(path, report, overwrite=True)
     return path
 
@@ -1100,6 +1368,7 @@ def _score_command(args: argparse.Namespace) -> int:
         cand=args.cand,
         seed=args.seed,
         resamples=args.resamples,
+        records_variant=args.records_variant,
     )
     path = _write_report(root, args.run, f"score-{args.base}-vs-{args.cand}.json", report)
     print(
@@ -1108,6 +1377,7 @@ def _score_command(args: argparse.Namespace) -> int:
                 key: report[key]
                 for key in (
                     "difference",
+                    "records_comparison",
                     "coverage",
                     "arms",
                     "paired",
@@ -1123,7 +1393,9 @@ def _score_command(args: argparse.Namespace) -> int:
 
 def _stability_command(args: argparse.Namespace) -> int:
     root = private.private_root(args.private_dir)
-    report = stability(root, args.run, Path(args.cases), base=args.base, cand=args.cand)
+    report = stability(
+        root, args.run, Path(args.cases), base=args.base, cand=args.cand, records_variant=args.records_variant
+    )
     path = _write_report(root, args.run, f"stability-{args.base}-vs-{args.cand}.json", report)
     print(
         json.dumps(
@@ -1131,6 +1403,7 @@ def _stability_command(args: argparse.Namespace) -> int:
                 key: report[key]
                 for key in (
                     "difference",
+                    "records_comparison",
                     "coverage",
                     "retained_share",
                     "dropped_leads_total",
@@ -1159,6 +1432,7 @@ def add_commands(commands: Any) -> None:
     def pair(command: argparse.ArgumentParser) -> None:
         command.add_argument("--base", required=True, help="the baseline arm name")
         command.add_argument("--cand", required=True, help="the candidate arm name")
+        command.add_argument("--records-variant", action="store_true", help="compare a deliberate change to the Records snapshot")
 
     capture_cmd = commands.add_parser(
         "reach-capture", help="capture recall and search for every case, in process"
@@ -1173,6 +1447,11 @@ def add_commands(commands: Any) -> None:
         "--embeddings",
         action="store_true",
         help="run the semantic lane; refuses if the model cannot load",
+    )
+    capture_cmd.add_argument(
+        "--embedding-seed",
+        default=None,
+        help="with --embeddings, an arm-shaped directory that `exomem index` filled once; its index is copied",
     )
     capture_cmd.add_argument(
         "--ready-timeout",

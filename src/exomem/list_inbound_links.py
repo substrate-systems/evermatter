@@ -52,6 +52,17 @@ def list_inbound_links(
     target: str,
     visible: Callable[[str], bool] | None = None,
 ) -> ListInboundLinksResult:
+    target_norm = normalize_target(vault_root, target)
+    matches = find_inbound_wikilinks(vault_root, target_norm, visible=visible)
+    return ListInboundLinksResult(
+        target=target_norm,
+        inbound=[m.as_dict() for m in matches],
+        count=len(matches),
+    )
+
+
+def normalize_target(vault_root: Path, target: str) -> str:
+    """Validate the target spelling without looking up the sources that link to it."""
     if not target or not target.strip():
         raise ListInboundLinksError(
             code="INVALID_TARGET", reason="target is required"
@@ -60,19 +71,10 @@ def list_inbound_links(
     # If target looks path-like, resolve it (existence not required — caller
     # may be checking "what links to this file I'm about to delete?").
     raw = str(target).strip()
-    if "/" in raw or raw.endswith(".md"):
-        try:
-            _abs, target_norm = resolve_under_vault(vault_root, raw)
-        except VaultPathError as e:
-            raise ListInboundLinksError(code=e.code, reason=e.reason) from e
-    else:
-        # Bare basename — pass through as-is; find_inbound_wikilinks
-        # handles the bare form.
-        target_norm = raw
-
-    matches = find_inbound_wikilinks(vault_root, target_norm, visible=visible)
-    return ListInboundLinksResult(
-        target=target_norm,
-        inbound=[m.as_dict() for m in matches],
-        count=len(matches),
-    )
+    if "/" not in raw and not raw.endswith(".md"):
+        return raw
+    try:
+        _abs, target_norm = resolve_under_vault(vault_root, raw)
+    except VaultPathError as e:
+        raise ListInboundLinksError(code=e.code, reason=e.reason) from e
+    return target_norm
