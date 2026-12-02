@@ -57,7 +57,7 @@ These tasks stay open until their named live evidence exists.
 - [ ] 4.7 (Moved from `automate-cloud-releases` task 5.1.) After tasks 4.1 and 4.6 of `require-attested-cloud-deploys`, decide the custody of the CI path: an ephemeral private-network peer and a revocable ServiceAccount token for the deploy identity. Then add the path, so that a release that changes `cellctl`'s build inputs and not the chart's rolls `cellctl` as an image-only change. Verify:
   - such a release rolls `cellctl` with no presence step, and records the platform Deployment, which catches a controller-only release that still waits for a person;
   - an unattested image and a change to anything but an image are denied, which catches a CI path that can change more than images.
-- [ ] 4.8 Narrow break-glass to one cell per opening (D6 amendment of 2026-11-22). Build the cell restart only after the operator answers the Open Question on it; if the operator declines it, first rewrite the requirement, the scenario 'Break-glass access ends within the hour' and the amendment's heading to the stated alternative:
+- [ ] 4.8 Narrow break-glass to one cell per opening (D6 amendment of 2026-11-22). The operator chose the cell restart on 2026-12-01, at the cost of one brief outage for the tenant whose namespace an opening named. Build:
   - remove the standing group binding;
   - add the ClusterRole `exomem-break-glass-cell`, the per-opening RoleBindings with their TTL label, the admission policy for break-glass bindings, and `cluster-signing-duration=1h`;
   - add the reaper Deployment and its admission limits; place the overdue-binding check outside the reaper, where it can read RoleBindings and reach the operator alert receiver;

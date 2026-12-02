@@ -664,4 +664,3 @@ Task 7 checks the Scaleway row on a rented host. The other rows stay as read, wi
 - Which key channel the tenant lock uses: a node-local unlock agent or an in-pod FUSE layer (task 5.1). D3 records the measurements and a recommendation; the decision is open.
 - Whether AMD's Fabricked fix raises the attested TCB (task 7).
 - Which time-based retention window the control-database backups get (task 1.5). The rule deletes older backups for good, so the operator chooses it.
-- Whether the end of a break-glass opening into a live cell restarts that cell (task 4.8), at the cost of a brief outage for that tenant. The alternative keeps the cell running and states that a session opened inside the hour runs until it closes. The operator decides before task 4.8 builds the restart.
