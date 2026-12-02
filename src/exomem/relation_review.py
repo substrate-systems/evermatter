@@ -1209,9 +1209,10 @@ def _stored_slot_names(
     """
     raw_names: list[str] = []
     for child in view.children(relative):
+        if admission is not None and not admission(f"{relative}/{child.name}"):
+            continue
         if child.is_dir:
             raise RelationReviewError("RELATION_REVIEW_UNSAFE_FILE", "review artifact is unsafe")
-        _require_artifact_admission(admission, f"{relative}/{child.name}")
         raw_names.append(child.name)
         if len(raw_names) > _LIFECYCLE_MAX_DIRECTORY_ENTRIES:
             raise RelationReviewError(
@@ -2820,7 +2821,6 @@ def plan_lifecycle_transition(
     current: LifecyclePrimaryBinding,
     trashed_committed: LifecycleTrashProof | None = None,
     admission: Callable[[str], bool] | None = None,
-    carry_review: bool = False,
 ) -> LifecycleTransitionPlan:
     """Plan decision/slot writes without mutating lifecycle or primary state."""
     _validate_lifecycle_prepared(prepared)
@@ -2839,16 +2839,8 @@ def plan_lifecycle_transition(
     if decision is not None:
         _require_artifact_admission(admission, decision.reference)
     read_guards: list[vault.PathGuard | vault.DirectoryCensusGuard] = []
-    from .vault_store import read
-
-    if carry_review and decision is not None:
-        raise RelationReviewError(
-            "LIFECYCLE_TRANSITION_MISMATCH", "carry cannot install a new decision",
-        )
-    # Exact stored keys suffice to carry an existing review without adding a decision to history.
-    if not (carry_review and read.serves(root, prepared.reference)):
-        _, _, identity_guard = _inspect_lifecycle_identity(root, prepared.page_identity, admission=admission)
-        read_guards.append(identity_guard)
+    _, _, identity_guard = _inspect_lifecycle_identity(root, prepared.page_identity, admission=admission)
+    read_guards.append(identity_guard)
     existing_prepared, prepared_guard = _load_lifecycle_prepared_bound(
         root, prepared.page_identity, admission=admission,
     )

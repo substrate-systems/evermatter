@@ -428,9 +428,12 @@ def _apply(
                     return Outcome.RETRY
                 primary = vault.PlannedWrite(root / rel, text, guard=vault.PathGuard.of_stored(rel, page.meta.sha256))
                 try:
-                    lifecycle_writes, lifecycle_guards, require_bindings = semantic_writes.plan_anchor_lifecycle(
-                        root, rel, page.body.decode("utf-8"), text, primary_guard=primary.guard,
-                    )
+                    with read.request_snapshot(root), read.snapshot(root) as view:
+                        # History admission reuses the primary's bound bytes for every sibling.
+                        view.prefetch_pages((rel,))
+                        lifecycle_writes, lifecycle_guards, require_bindings = semantic_writes.plan_anchor_lifecycle(
+                            root, rel, page.body.decode("utf-8"), text, primary_guard=primary.guard,
+                        )
                 except semantic_writes.SemanticWriteError:
                     # The page's lifecycle record is pending or stale, so anchored bytes would match neither
                     # of its sides and fail every later write. Leave the page unanchored and try again later:

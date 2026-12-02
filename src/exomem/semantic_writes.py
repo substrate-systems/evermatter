@@ -4411,7 +4411,6 @@ def _carry_lifecycle(
     carried_from: relation_review.LifecycleDecision | None,
     auxiliary_hash: str,
     admission: Callable[[str], bool] | None = None,
-    carry_review: bool = False,
 ) -> relation_review.LifecycleTransitionPlan:
     """Plan the lifecycle record that binds a page's next bytes, for a write that moves it on.
 
@@ -4438,7 +4437,6 @@ def _carry_lifecycle(
             prepared=prepared,
             current=before,
             admission=admission,
-            carry_review=carry_review,
         )
     except relation_review.RelationReviewError as error:
         raise SemanticWriteError(error.code, error.reason) from error
@@ -4856,7 +4854,8 @@ def plan_anchor_lifecycle(
         checked_paths.update(guard.target for guard in review_guards)
         guards = ((slot_guard,) if slot_guard is not None else ()) + review_guards
         if prior is None and carried_from is None:
-            return (), guards, require_bindings
+            _, _, identity_guard = relation_review._inspect_lifecycle_identity(root, identity, admission=admission)
+            return (), (*guards, identity_guard), require_bindings
         if prior is not None and prior.decision_reference is not None:
             checked_paths.add(prior.decision_reference)
     except relation_review.RelationReviewError as error:
@@ -4874,7 +4873,6 @@ def plan_anchor_lifecycle(
         carried_from=carried_from,
         auxiliary_hash=relation_review.lifecycle_auxiliary_hash((), root),
         admission=admission,
-        carry_review=True,
     )
     return plan.writes, (*guards, *plan.required_guards), require_bindings
 

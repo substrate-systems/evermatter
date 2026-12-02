@@ -1500,6 +1500,31 @@ def test_anchoring_carries_an_exact_review_whose_lifecycle_slot_was_removed(serv
     assert anchored is not None and anchored.carried_from == prior.carried_from
 
 
+def test_anchoring_rejects_an_admitted_history_alias_but_ignores_the_same_denied_alias(
+    served, writer, monkeypatch, public_matter_writer,  # noqa: F811
+):
+    _, authenticate = public_matter_writer
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    before = stored_body(served, LIFECYCLE_PAGE)
+    slot = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    alias = slot.reference.removesuffix("prepared.json") + "not-a-decision.json"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Restore an unsafe review artifact.", puts=(write.PagePut(alias, b"{}\n"),),
+    ))
+
+    units = _anchor_every_unit(served, writer, monkeypatch)
+
+    assert all(unit_anchors.lookup(served, unit.unit_ref) is None for unit in units)
+    assert stored_body(served, LIFECYCLE_PAGE) == before
+    assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) == slot
+
+    _deny_paths(served, alias)
+    who = authenticate("limited")
+    units = _anchor_every_unit(served, writer, monkeypatch, who=who)
+    assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units)
+    assert stored_body(served, alias) == b"{}\n"
+
+
 def test_a_withheld_note_type_does_not_bypass_anchor_admission(
     served, writer, monkeypatch, public_matter_writer,  # noqa: F811
 ):
