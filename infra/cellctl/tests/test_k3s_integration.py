@@ -3464,6 +3464,20 @@ def test_admission_refuses_each_malformed_break_glass_binding_with_its_own_reaso
         assert result.returncode != 0, described
         assert BINDING_POLICY in result.stderr and reason in result.stderr, (described, result.stderr)
 
+    # The mint takes its role from a ConfigMap. A binding of a wider role to an opening's user would
+    # also outlive it, because the reaper and the overdue check end only bindings of the chart's role.
+    for described, role_ref in (
+        ("a break-glass user bound to admin", {"kind": "ClusterRole", "name": "admin"}),
+        ("a break-glass user bound to edit", {"kind": "ClusterRole", "name": "edit"}),
+        ("a break-glass user bound to a Role of the chart role's name", {"kind": "Role", "name": role}),
+    ):
+        binding = _opening_binding(cluster.namespace, user, name="wider-role")
+        binding["roleRef"].update(role_ref)
+        result = _kubectl(k3s.name, ["create", "--dry-run=server", "--filename=-"], documents=[binding], check=False)
+        print(f"[binding] {described}: exit={result.returncode} {result.stderr.strip()!r}")
+        assert result.returncode != 0 and BINDING_POLICY in result.stderr, (described, result.stderr)
+        assert f"binds the ClusterRole {role} and no other role" in result.stderr, (described, result.stderr)
+
     cluster_wide = _kubectl(k3s.name, ["create", "--filename=-"], check=False, documents=[{
         "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding", "metadata": {"name": "opening-everywhere",
         "labels": {BREAK_GLASS_VALUES["ttlLabel"]: "30m"}},
