@@ -122,10 +122,10 @@ IMAGE_DIR = CELLCTL_ROOT / "tests" / "_k3s_standin_image"
 BROKEN_IMAGE_DIR = CELLCTL_ROOT / "tests" / "_k3s_standin_image_broken"
 K3S_GATE = REPO_ROOT / "infra/contracts/exomem-hosted-runtime-k3s-gate-v1.json"
 AUDIT_POLICY = REPO_ROOT / "infra/ansible/roles/k3s/files/audit-policy.yaml"
-# The signing cap the node role gives the controller manager; the disposable K3s starts with it, as the node does.
-SIGNING_CAP = yaml.safe_load((REPO_ROOT / "infra/ansible/roles/k3s/defaults/main.yml").read_text(encoding="utf-8"))[
-    "k3s_cluster_signing_duration"
-]
+# The signing cap that the inventory gives the controller manager in the backend window (the `k3s` role's
+# k3s_cluster_signing_duration, empty by default so that no other run restarts the server). The disposable
+# K3s starts with it, as a node with the cap does.
+SIGNING_CAP = "1h"
 K3S_AUDIT_LOG = "/var/lib/rancher/k3s/server/logs/audit.log"
 
 RUN_LIVE = os.environ.get("RUN_CELLCTL_K3S_TEST") == "1"

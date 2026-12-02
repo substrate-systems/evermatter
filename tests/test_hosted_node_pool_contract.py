@@ -885,9 +885,8 @@ def test_an_unset_flannel_mtu_adds_nothing_a_restart_would_apply(tmp_path: Path)
     server, agent = _yaml(rendered["server.yaml"]), _yaml(rendered["agent.yaml"])
     assert "flannel-conf" not in server and "cluster-cidr" not in server
     assert "flannel-conf" not in agent
-    # The backend stays off by default. The signing cap is on, so one run restarts the server.
-    assert "flannel-backend" not in server
-    assert server["kube-controller-manager-arg"] == ["cluster-signing-duration=1h"]
+    # Neither the backend nor the signing cap reaches a server by default.
+    assert "flannel-backend" not in server and "kube-controller-manager-arg" not in server
 
 
 @pytest.mark.parametrize(

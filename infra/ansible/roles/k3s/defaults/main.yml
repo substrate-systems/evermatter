@@ -84,12 +84,10 @@ k3s_flannel_conf_path: /etc/rancher/k3s/flannel-net-conf.json
 # (tasks/flannel_backend.yml). The contract test points it at a stand-in.
 k3s_flannel_wireguard_modprobe: [/usr/sbin/modprobe, wireguard]
 # The longest life of a certificate that the CSR API signs
-# (make-cloud-cells-operator-resistant, amendment 2026-11-22: 1h). A break-glass
-# opening asks for an hour, and a request for a year must not yield a year.
-# Empty keeps Kubernetes' one year and adds nothing to the server configuration.
-# The run that first renders the cap restarts the server once, so apply it in
-# the backend window.
-k3s_cluster_signing_duration: "1h"
+# (make-cloud-cells-operator-resistant, amendment 2026-11-22: 1h). Empty keeps
+# Kubernetes' one year and adds nothing to the server configuration. Setting it
+# restarts the server, so it is set in the backend window's commit.
+k3s_cluster_signing_duration: ""
 # The pod network: K3s's own default. The server's cluster-cidr and the flannel
 # configuration both render it, and only with k3s_flannel_mtu, so that adding
 # it restarts no server outside the MTU rollout.
