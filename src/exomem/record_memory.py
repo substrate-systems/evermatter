@@ -1185,11 +1185,10 @@ def value_refusal(
     if any(arguments.get(name) is not None for name in ("held", "item_id", "new_fields", "new_collection")):
         return None  # These facade modes prepare a different writer call.
     root = Path(vault_root)
-    key_error = supplied_item_key_refusal(arguments)
 
     def decide(selector, manifest):
         expected = records.supplied_value_refusal(record_governance.require_records_profile(manifest), values)
-        if expected is None and key_error is None:
+        if expected is None:
             return None
         if preview.selected_writer(root, manifest) is None:
             if timeline.given(arguments):
@@ -1204,9 +1203,7 @@ def value_refusal(
             first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
         if first is None:
             return None
-        if key_error is not None:
-            return key_error if first.code == key_error.code else None
-        if expected is None or (first.code, first.reason) != (expected.code, expected.reason):
+        if (first.code, first.reason) != (expected.code, expected.reason):
             return None
         return first if first.details.get("field") == expected.details.get("field") else None
 
@@ -1215,16 +1212,8 @@ def value_refusal(
     )
     if refusal is None:
         return None
-    repair = collection_remediation(refusal) if refusal is key_error else collection_refs.RESEND_WITH_A_DECLARED_VALUE
-    return OpError(refusal.code, refusal.reason, repair, details=_json_safe_details(refusal.details))
-
-
-def supplied_item_key_refusal(arguments: Mapping[str, Any]) -> CollectionError | None:
-    """The safe spelling error that can be compared after the writer's earlier checks."""
-    action, key = arguments.get("action"), arguments.get("item_key")
-    if action not in ("append", "update") or key is None or (action == "append" and not key):
-        return None
-    return records.item_key_refusal(key, append=action == "append")
+    return OpError(refusal.code, refusal.reason, collection_refs.RESEND_WITH_A_DECLARED_VALUE,
+                   details=_json_safe_details(refusal.details))
 
 
 def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:

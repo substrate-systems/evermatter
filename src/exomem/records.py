@@ -5749,18 +5749,8 @@ def _validate_item_key(
 
 
 def _normalized_item_key(key: Any) -> str | None:
-    """The UUID that `key` names, or None: the one test of an item key, in the leaves and the request check."""
+    """The internal UUID that this supplied key names, or None."""
     return collections.memory_refs.normalize_id(key) if isinstance(key, str) else None
-
-
-def item_key_refusal(key: Any, *, append: bool) -> collections.CollectionError | None:
-    """Check the key before intake without claiming which natural key the collection declares."""
-    if _normalized_item_key(key) is not None:
-        return None
-    error = _invalid_item_key(key, None, None)
-    error.details.pop("received")  # The intake's certain refusal also has to be safe without egress.
-    error.details["remediation"] = _APPEND_KEY_REMEDIATION if append else _ITEM_KEY_IDENTITY + "."
-    return error
 
 
 def _validate_update_item_key(

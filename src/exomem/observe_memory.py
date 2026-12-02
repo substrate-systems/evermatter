@@ -2061,7 +2061,10 @@ def _require_edit_request(
     expected_hash: str | None,
     expected_fingerprint: str | None,
 ) -> bool:
-    """Refuse invalid arguments in write order, or return False at a check that needs the storage mode."""
+    """Refuse invalid arguments in write order.
+
+    Return False if the next check needs the storage mode.
+    """
     # Only these operations have a preview entry; elsewhere the surface would queue
     # and report a preview as a write.
     if validate_only and op not in {"supersede", "assess"}:
@@ -2129,7 +2132,10 @@ def _require_edit_request(
             "UNIT_REFERENCE_REQUIRED",
             f"{op} requires the current unit_ref",
         )
-    if op in {"update", "remove"} and unit is None and (not expected_hash or not expected_fingerprint):
+    if (
+        op in {"update", "remove"} and unit is None
+        and (not expected_hash or not expected_fingerprint)
+    ):
         if store_edges is None:
             return False
         if not store_edges:
@@ -2178,8 +2184,10 @@ def _require_edit_request(
     return True
 
 
-def argument_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpError | None:
-    """Return a refusal the request and compact metadata decide before reading the vault."""
+def argument_refusal(
+    arguments: Mapping[str, Any], *, include_compact: bool = True,
+) -> ObserveMemoryError | OpError | None:
+    """Return the shared request refusal, with core compact guidance when the caller has no page."""
     op = str(arguments.get("operation") or "").strip().lower()
     try:
         _require_operation(op)
@@ -2188,7 +2196,8 @@ def argument_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpErr
             return None
         complete = _require_edit_request(
             op, store_edges=None, validate_only=bool(arguments.get("validate_only")),
-            unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"), span=arguments.get("span"),
+            unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
+            span=arguments.get("span"),
             expected_hash=arguments.get("expected_hash"),
             expected_fingerprint=arguments.get("expected_fingerprint"),
             **{name: arguments.get(name) for name in _REQUEST_ARGUMENTS},
@@ -2197,15 +2206,17 @@ def argument_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpErr
             return None
     except (ObserveMemoryError, OpError) as error:
         return error
-    passed = _compact_names_passed(arguments)
-    if passed:
-        return _compact_metadata_refusal(
-            passed=passed,
-            kinds=_core_kinds_remediation(),
-            with_relations=bool(arguments.get("relations")),
-            kind_named=arguments.get("kind") is not None,
-        )
-    return None
+    if not include_compact:
+        return None
+    return refusal_before_page(
+        None, page=lambda: None, operation=op, category=arguments.get("category"),
+        content=arguments.get("content"),
+        kind=arguments.get("kind"), unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
+        verdict=arguments.get("verdict"), check_by=arguments.get("check_by"),
+        as_of=arguments.get("as_of"),
+        until=arguments.get("until"), tags=arguments.get("tags"), context=arguments.get("context"),
+        relations=arguments.get("relations"), validate_only=bool(arguments.get("validate_only")),
+    )
 
 
 def _compact_names_passed(arguments: Mapping[str, Any]) -> tuple[str, ...] | None:
@@ -2240,7 +2251,7 @@ def _compact_names_passed(arguments: Mapping[str, Any]) -> tuple[str, ...] | Non
 
 
 def refusal_before_page(
-    vault_root: Path,
+    vault_root: Path | None,
     *,
     page: Callable[[], str | None],
     operation: str,
@@ -2310,7 +2321,8 @@ def refusal_before_page(
     if "as_of" in dates and "until" in dates and dates["until"] < dates["as_of"]:
         return None  # INVALID_SEMANTIC_DATE_ORDER wins, as `observe_memory` checks order first
     rel_path = page()
-    kinds = None if rel_path is None else _page_kinds_remediation(vault_root, rel_path, category)
+    kinds = (_page_kinds_remediation(vault_root, rel_path, category)
+             if vault_root is not None and rel_path is not None else None)
     return _compact_metadata_refusal(
         passed=passed, kinds=kinds or _core_kinds_remediation(), kind_named=kind is not None
     )

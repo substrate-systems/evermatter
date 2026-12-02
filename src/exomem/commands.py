@@ -9685,6 +9685,18 @@ def op_observe_memory(
     if (outside := _observation_absolute_path_refusal(raw_path)) is not None:
         raise outside
 
+    refusal = observe_memory_module.argument_refusal({
+        "operation": operation, "category": category, "content": content, "kind": kind, "tags": tags, "context": context,
+        "relations": relations, "verdict": verdict, "check_by": check_by, "as_of": as_of, "until": until, "id": id,
+        "unit": unit, "unit_ref": unit_ref, "span": span, "expected_hash": expected_hash,
+        "expected_fingerprint": expected_fingerprint, "transition_token": transition_token,
+        "relation_disposition": relation_disposition, "relation_review_hash": relation_review_hash,
+        "relation_review_reason": relation_review_reason, "target_fingerprints": target_fingerprints,
+        "validate_only": validate_only,
+    }, include_compact=False)
+    if refusal is not None:
+        raise refusal.leaf_error() if isinstance(refusal, observe_memory_module.ObserveMemoryError) else refusal
+
     def page_without_walk() -> str | None:
         # The page this call names when finding it reads no more than the page: a vault path, a
         # vault or source ref, or a memory ref that the current identity projection answers. A

@@ -1610,11 +1610,6 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "verdict": "confirmed", "relation_disposition": "maybe"},
      "COMPACT_METADATA_REQUIRES_RICH_KIND"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": "/etc/hosts"}, "INVALID_PATH"),
-    ("record_memory", {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
-                       "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_RECORD_ID"),
-    ("record_memory", {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
-                       "item": ledger_item(slug="keyed-note"), "body": "A body the log cannot store.",
-                       "why": "record an entry"}, "INVALID_RECORD_ID"),
     ("plan_memory", {"action": "add", "collection": "../outside/_collection.md", "item": {"title": "Ship it"},
                      "why": "plan it"}, "INVALID_COLLECTION_PATH"),
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md",
@@ -1622,7 +1617,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
 ], ids=[
     "note-with-a-multiline-summary", "note-of-an-unsupported-type", "assess-without-a-target", "observation-without-content",
     "observation-compact-verdict-before-disposition", "observation-outside-the-kb",
-    "record-append-item-key", "log-append-key-before-body", "plan-collection-outside-the-vault",
+    "plan-collection-outside-the-vault",
     "record-collection-outside-the-vault",
 ])
 def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_queue_and_never_queued(
@@ -1631,11 +1626,7 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
     """Defect: a save with a mistake in its own arguments came back queued and failed only at the replay, hours later.
     Each case is refused in the reply, with the code and message that the commit gives the same call."""
     _writer, holder = managers
-    manifest = setup_ledger_collection(vault)
-    if "body" in call:
-        manifest.write_text(manifest.read_text(encoding="utf-8").replace(
-            "strategy: markdown-items\n  source: Entries", "strategy: markdown-log\n  source: Log.md",
-        ), encoding="utf-8")
+    setup_ledger_collection(vault)
     injected = (schema_module.load_source_schema(vault),) if command == "episode_memory" else ()
     # The commit of the call, on a free boundary, is the refusal that the busy reply must repeat.
     with pytest.raises((ValueError, OpError)) as committed:
@@ -1653,8 +1644,32 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
             assert refused_message.partition(" Remediation: ")[0] == committed_message.partition(" Remediation: ")[0]
         else:
             assert refused_message == committed_message
-        if code == "INVALID_RECORD_ID":
-            assert "natural_key" not in refused.value.details and "received" not in refused.value.details
+        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_ambiguous_titles_get_the_same_argument_check_before_lookup_and_before_queueing(
+    vault, managers, drainer, monkeypatch,
+):
+    _, holder = managers
+    for name in ("Daily notes", "Harbor notes"):
+        page = vault / "Knowledge Base" / "Notes" / f"{name}.md"
+        page.write_text("---\ntitle: Tide tables\ntype: insight\nstatus: active\n---\n# Tide tables\n")
+    observe = _command("observe_memory")
+    invalid = {"path": "Tide tables", "category": "rule", "operation": "add"}
+    with pytest.raises(OpError, match="AMBIGUOUS_REFERENCE"):
+        _send(observe, vault, {**invalid, "content": "Check the tide."})
+    with pytest.raises(OpError) as direct:
+        _send(observe, vault, invalid)
+
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as busy:
+            _send(observe, vault, invalid, scope="principal:session-b")
+        assert direct.value.code == busy.value.code == "INVALID_OBSERVE_INPUT"
+        assert direct.value.details["retry_with"] == busy.value.details["retry_with"] == {"content": "<text>"}
         assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
     finally:
         paused.set()
@@ -2870,11 +2885,10 @@ def test_an_undeclared_record_value_by_title_over_mcp_is_refused_behind_an_ordin
     assert wrong["error"]["message"].startswith('Field is outside its enum: status; allowed: "draft", "published"')
 
 
-def test_a_natural_key_given_as_the_item_key_is_told_to_omit_it_whether_the_vault_is_busy_or_not(
+def test_a_natural_key_given_as_the_item_key_keeps_its_commit_refusal(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Defect: checking the key for every call of `add_record` dropped the natural-key remediation from the
-    reply of a vault that was not busy, and a busy vault's refusal had to keep it too."""
+    """The direct writer keeps the repair hint. The intake leaves row identity to replay."""
     _writer, holder = managers
     setup_ledger_collection(vault)
     server = _mcp_server(monkeypatch, tmp_path)
@@ -2889,46 +2903,42 @@ def test_a_natural_key_given_as_the_item_key_is_told_to_omit_it_whether_the_vaul
         async with Client(server) as client:
             direct = await add(client, "record a published entry")
             first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
-            busy = await add(client, "record a published entry again")
-            assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
-            paused.set()
+            try:
+                busy = await add(client, "record a published entry again")
+                assert busy.structured_content["state"] == "queued"
+                ref = busy.structured_content["queued_write"]["ref"]
+                assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first, ref]
+            finally:
+                paused.set()
             _wait_for_state(vault, first, "applied")
-        return direct, busy
+            failed = _wait_for_state(vault, ref, "failed")
+        return direct, failed
 
-    direct, busy = asyncio.run(run())
-    for reply in (direct, busy):
-        assert reply.structured_content["error"]["code"] == "INVALID_RECORD_ID"
-        assert "internal UUID identity of an item" in _reply_text(reply)
-        assert "omit item_key" in _reply_text(reply)
+    direct, failed = asyncio.run(run())
+    assert direct.structured_content["error"]["code"] == failed["error"]["code"] == "INVALID_RECORD_ID"
+    assert "internal UUID identity of an item" in _reply_text(direct)
+    assert "omit item_key" in _reply_text(direct)
 
 
-def test_a_revisit_save_with_relations_behind_a_backlog_is_told_only_the_exit_that_lands(
+def test_a_revisit_save_with_relations_keeps_the_commit_order_behind_a_backlog(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Dropping the date alone would meet the page's relations refusal, so only a rich kind is offered."""
-    _writer, holder = managers
     observe = _command("observe_memory")
-    page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
-    plain = {
-        "path": page, "operation": "add", "category": "operating_constraint",
-        "content": "A busy vault must not lose a save",
-    }
-    paused = threading.Event()
-    real_claim = write_intake._claim_head
-    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
-    with _Hold(holder, vault):
-        first = _send(observe, vault, plain)
-    with pytest.raises(ValueError, match="COMPACT_METADATA_REQUIRES_RICH_KIND") as refused:
-        _send(observe, vault, {
-            **plain, "content": "Constraint to revisit", "check_by": "2026-11-25",
-            "relations": [{"kind": "supersedes", "target": "applied-export"}],
-        }, scope="principal:session-b")
-    paused.set()
-    _wait_for_state(vault, first["queued_write"]["ref"], "applied")
+    call = {**_ADD_TO_THE_FLAG_PAGE, "content": "Constraint to revisit", "check_by": "2026-11-25",
+            "relations": [{"kind": "supersedes", "target": "applied-export"}]}
+    with pytest.raises((ValueError, OpError)) as direct:
+        _send(observe, vault, call)
 
-    remediation = str(refused.value).partition(" Remediation: ")[2]
-    assert "omit check_by" not in remediation
-    assert "passing a rich kind" in remediation
+    _, holder = managers
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(observe, vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
+    assert failed["error"]["code"] == _code_and_message(direct.value)[0]
 
 
 def _send_after_deadline(command, vault: Path, kwargs: dict, **send) -> object:
