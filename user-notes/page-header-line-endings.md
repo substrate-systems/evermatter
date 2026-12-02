@@ -1,4 +1,4 @@
 ---
 title: Clearer errors for page headers
 ---
-Evermatter tells you when a page header uses unsupported line endings, so you can fix the page and try again.
+Evermatter tells you when the first line of a page header uses an unsupported line ending, so you can fix it and try again.
