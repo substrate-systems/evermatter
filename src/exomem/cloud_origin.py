@@ -186,7 +186,7 @@ def signed_claims(
 
 def _serving_cell_id() -> str | None:
     try:
-        return cloud_cell.CloudCellCredentials.from_env().cell_id
+        return cloud_cell.configured_cell_id()
     except cloud_cell.CloudConfigError:
         return None
 
@@ -309,52 +309,64 @@ def envelope_nonce(value: object) -> str | None:
     return parts[1]
 
 
+def _report_request(
+    scope, headers: Mapping[str, str], request_origin: RequestOrigin | None, *, enforce: bool
+) -> cloud_containment.Verdict:
+    from .server_auth import CloudCellAccessToken
+
+    if request_origin is not None:
+        proof = cloud_containment.Proof.VALID
+    elif not verification_enabled():
+        proof = cloud_containment.Proof.UNCONFIGURED
+    else:
+        proof = cloud_containment.Proof.INVALID if ORIGIN_HEADER in headers else cloud_containment.Proof.ABSENT
+    # FastMCP authenticates the bearer before the request reaches its route.
+    bearer_valid = type(getattr(scope.get("user"), "access_token", None)) is CloudCellAccessToken
+    return cloud_containment.judge_request(
+        bearer_valid=bearer_valid, proof=proof, cell_id=_serving_cell_id(), enforce=enforce,
+    )
+
+
 class CloudOriginMiddleware:
-    """Bind each HTTP request's verified gateway origin for the request's duration.
+    """Offer the signed proof as a second way to authenticate a Cloud MCP route."""
 
-    An MCP request also reports which credential it used (contain-cloud-controller-compromise D1).
-    Report mode serves it as before; `enforce` refuses one without a valid gateway proof.
-    """
-
-    def __init__(self, app, *, path: str = "/mcp", enforce: bool = cloud_containment.ENFORCE) -> None:
-        self.app = app
-        self.path = path.rstrip("/") or "/"
-        self.enforce = enforce
+    def __init__(self, bearer_gate) -> None:
+        self.bearer_gate = bearer_gate
+        self.enforce = cloud_containment.ENFORCE
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
-            await self.app(scope, receive, send)
+            await self.bearer_gate(scope, receive, send)
             return
+
+        from mcp.server.auth.middleware.auth_context import auth_context_var
+        from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+        from starlette.authentication import AuthCredentials
         from starlette.datastructures import Headers
+        from starlette.responses import JSONResponse
 
-        headers = Headers(scope=scope)
-        path = scope.get("path", "")
-        configured = verification_enabled()
-        # The upload and download receivers verify their own request-bound proofs.
-        request_origin = None if not configured or path in ("/upload", "/download") else verify_request(headers)
-        if (path.rstrip("/") or "/") == self.path and not await self._admits(scope, headers, configured, request_origin):
-            from starlette.responses import JSONResponse
-
-            await JSONResponse(
-                {"code": "CLOUD_PROOF_REQUIRED", "reason": "this request carries no valid gateway proof"},
-                status_code=401,
-            )(scope, receive, send)
-            return
-        with bound(request_origin):
-            await self.app(scope, receive, send)
-
-    async def _admits(self, scope, headers, configured: bool, request_origin: RequestOrigin | None) -> bool:
-        """Report the credential this MCP request used; False only when the proof gate refuses it."""
         from .server_auth import CloudCellAccessToken
 
-        if not configured:
-            proof = cloud_containment.Proof.UNCONFIGURED
-        elif request_origin is not None:
-            proof = cloud_containment.Proof.VALID
-        else:
-            proof = cloud_containment.Proof.INVALID if ORIGIN_HEADER in headers else cloud_containment.Proof.ABSENT
-        # The server's own authentication runs outside this middleware; the user it set is its verdict on the bearer.
-        bearer_valid = type(getattr(scope.get("user"), "access_token", None)) is CloudCellAccessToken
-        verdict = cloud_containment.judge_request(
-            bearer_valid=bearer_valid, proof=proof, cell_id=_serving_cell_id(), enforce=self.enforce)
-        return verdict is not cloud_containment.Verdict.REFUSED
+        headers = Headers(scope=scope)
+        request_origin = verify_request(headers)
+        verdict = _report_request(scope, headers, request_origin, enforce=self.enforce)
+        if request_origin is None:
+            if verdict is cloud_containment.Verdict.REFUSED:
+                await JSONResponse(
+                    {"code": "CLOUD_PROOF_REQUIRED", "reason": "this request carries no valid gateway proof"},
+                    status_code=401,
+                )(scope, receive, send)
+            else:
+                await self.bearer_gate(scope, receive, send)
+            return
+
+        access_token = CloudCellAccessToken.for_cell(request_origin.origin.cell_id)
+        user = AuthenticatedUser(access_token)
+        verified_scope = {**scope, "user": user, "auth": AuthCredentials(access_token.scopes)}
+        user_context = auth_context_var.set(user)
+        try:
+            with bound(request_origin):
+                # The native gate requires an Authorization header. The verified proof supplies the caller here.
+                await self.bearer_gate.app(verified_scope, receive, send)
+        finally:
+            auth_context_var.reset(user_context)

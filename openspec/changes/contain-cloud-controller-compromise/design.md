@@ -59,8 +59,8 @@ Today the static per-cell bearer is the cell's gate, and the gateway's Ed25519 p
 - The cell's health-only port (`cell-recall-lagging`) stays unauthenticated and content-free, as before.
 
 **Migration.**
-1. The cell accepts either the bearer or the proof for one release, and logs which one each request used.
-2. Once the logs show no bearer-only requests for that release, the cell refuses the bearer.
+1. For one release, MCP accepts either credential and records which ones verified. Upload and download require their request-bound proofs throughout.
+2. Once the logs show no bearer-only MCP requests for that release, MCP requires the proof.
 3. `cellctl` stops rendering `cell-token`, and the chart drops the bearer key Secret.
 
 Why not keep a per-cell random bearer? `cellctl` would still render it. A signed proof needs a private key that only the gateway holds, and a fixed public key that the admission policy pins (D2).
@@ -424,7 +424,7 @@ The dual-accept plan for each caller:
 |---|---|---|
 | `/mcp` | Requires the bearer; reports the proof | Task 3.4 accepts a valid proof alone and binds the owner from it. Task 5.1 requires the proof |
 | `/upload`, `/download` | Require the bearer and a proof bound to the request | Task 3.4 accepts the proof alone |
-| Cell startup and ID readers | Require the token, and read the cell's own ID through it | Task 3.4 makes the token optional, and every reader listed above takes the ID from `EXOMEM_CLOUD_CELL_ID` |
+| Cell startup and ID readers | Require the token, and read the cell's own ID through it | Task 3.4 requires a gateway proof key or a configured bearer. Every reader listed above takes the ID from `EXOMEM_CLOUD_CELL_ID` |
 | Gateway | Sends the bearer and the proof, or the bearer alone when signing fails | Task 5.1 refuses a request without the proof. Task 7.1 stops deriving and sending the bearer |
 | In-cell rehearsal probes | Send the bearer with no proof to the served `/mcp` | Task 5.1 refuses them, so before it they move to a path that carries a valid proof |
 | `scripts/passage_evidence_latency.py` | Calls a local cell through the served middleware with the bearer only | Task 5.1 refuses it, so before it the script sends a proof |
@@ -434,12 +434,14 @@ The dual-accept plan for each caller:
 
 Order: task 5.1 switches only after the rehearsal probes and the latency script carry a proof. Task 7.1 follows task 5.1 and a release whose logs show no bearer-only request (D1 step 2), and it starts only once every cell runs the image of task 3.4. A cell image older than 3.4 does not start without the token.
 
+**Task 3.4.** Mount the proof gate on the MCP transport routes while FastMCP still verifies the legacy bearer. A verified proof supplies the cell's owner identity and the login for that request. Without a verified proof, report mode leaves the bearer gate in charge. The cell reads its identity from `EXOMEM_CLOUD_CELL_ID`. A cell with neither the current nor previous bearer must have an effective gateway verification key before it starts. The upload and download routes require a fresh proof for the exact ticket or path before they touch the data.
+
 ### Tasks 3.1 and 3.2: names that the report-mode release fixes
 
 The mode is a constant of the cell image, `cloud_containment.ENFORCE` in `src/exomem/cloud_containment.py`. No environment value, flag or rendered argument selects it, so nothing that `cellctl` writes can switch it. Each check also takes an `enforce` parameter that defaults to the constant, so tests cover the enforce branch. Task 5.1 changes the constant, and the minimum-release floor (D8) then stops a rollback.
 
 Events. Both are in `EVENT_CATALOG`, carry no content and name no token, claim or URL. A serving cell writes them to its JSONL log. A Job writes them to its stderr in the `key=value` form.
-- `cloud_request_credential`, once per `/mcp` request. Fields: `credential` (`both`, `bearer_only`, `proof_only` or `neither`), `proof` (`valid`, `invalid`, `absent` or `unconfigured`), `cell_id` and `verdict`. The `credential` follows from the bearer's validity and the proof's alone. A cell without the proof key reports a valid bearer as `bearer_only`, with `proof` `unconfigured`, so the D1 step-2 query for no bearer-only requests covers that cell too. `/upload` and `/download` log no such event and have no report mode: each already refuses a request without the bearer and a proof bound to the request.
+- `cloud_request_credential`, once per request checked by the MCP proof gate. The event names the cell, the credential (`both`, `bearer_only`, `proof_only` or `neither`), the proof status (`valid`, `invalid`, `absent` or `unconfigured`) and the verdict. A cell without a proof key still reports a valid bearer as `bearer_only` so the D1 step-2 query covers it. During report mode an MCP request can still use the bearer alone. Upload and download always require the request-bound proof and have no report mode.
 - `cloud_operation_check`, once per reason for each `cell-export` or `cell-import` run that moves data, or once with `reason=none` when the run passes. Fields: `operation`, `operation_id`, `cell_id`, `reason` and `verdict`. The cell logs `cell_id` only as sixteen base32 characters and `operation_id` only as a canonical UUID, and logs `invalid` otherwise, so no value can add a line to the log.
 - `verdict` is `pass`, `would_refuse` (report mode) or `refused` (enforce mode).
 - The reasons are `grant_missing`, `grant_unconfigured`, `grant_invalid`, `grant_operation`, `grant_request`, `destination_unconfigured`, `url_malformed`, `url_scheme`, `url_userinfo`, `url_host`, `url_path`, `url_foreign_key`, `url_grant_key`, `url_query`, `url_missing`, `check_failed` and `none`.
