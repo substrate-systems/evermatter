@@ -509,7 +509,11 @@ class SourceTaxonomy:
     ) -> Resolution:
         """A writer takes a deprecated key's active replacement, or records the value as
         unregistered when the key has none. Readers keep resolving the deprecated key, because
-        pages still carry it."""
+        pages still carry it.
+
+        An unregistered value keeps the key's stored label, folder and attributes, so a new
+        capture lands beside the pages that already carry the key.
+        """
         if resolution.status != "deprecated":
             return resolution
         seen = {resolution.key}
@@ -519,14 +523,10 @@ class SourceTaxonomy:
             if target is not None:
                 target = aliases.get(target, target)
             if target is None or target in seen or target not in definitions:
-                return Resolution(
-                    axis=resolution.axis,
-                    raw=resolution.raw,
-                    key=resolution.key,
-                    label=derive_label(resolution.key),
-                    path_label=derive_path_label(resolution.key),
+                return replace(
+                    resolution,
                     status="unregistered",
-                    selected_spec=self.selected_spec,
+                    replaced_by=None,
                     deprecated_from=resolution.key,
                 )
             seen.add(target)
