@@ -9963,6 +9963,7 @@ def invoke_command(
     from .governance.authorization_request import (
         current_records_release,
         records_snapshot_principal,
+        require_current_wire_origin,
     )
     from .governance.principal import effective_principal
     from .vault_store import mode as vault_store_mode
@@ -10010,10 +10011,12 @@ def invoke_command(
         # The dispatcher's own checks before the body, which the leaf span alone does not separate.
         call_spans.record_span_since("command.leaf_pre", "command.leaf_start")
         detached = ownership_scope.records_snapshot
+        snapshot_release = ownership_scope.snapshot_release
         body_returned = False
         record_release_check = None
         records_proof = None
         records_ready = False
+        snapshot_ready = False
         transport_release = current_records_release()
         queued_access = None
 
@@ -10031,7 +10034,7 @@ def invoke_command(
                     access_stamp = store_governance.recheck_records_query_release(root, detached, records_proof)
                 wire_revision = transport_release.require_boundary() if transport_release is not None else None
                 if transport_release is not None:
-                    transport_release.require_origin()
+                    require_current_wire_origin()
                 if detached is not None:
                     detached.admit_release()
                 # Confirm local authority across the origin lookup without moving the source cutoff.
@@ -10133,11 +10136,20 @@ def invoke_command(
                     result = store_preview.note_withheld_pages(command.name, result, injected[0])
                     if retained_report is not None:
                         retained_report.require_complete_projection(result)
-                finish_ownership(checkpoint)
+                if snapshot_release is None:
+                    finish_ownership(checkpoint)
+                else:
+                    if title_check is not None and result.get("diagnostics", {}).get("code") == "QUERY_RELEASE_CHANGED":
+                        raise store_governance._StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
+                    snapshot_ready = True
                 records_ready = detached is not None or queued_checkpoint is not None
                 if command.name == "activate_context":
                     result = finish_profile_activation(injected[0], result, request_kwargs=kwargs)
             except BaseException as error:
+                if snapshot_release is not None:
+                    collector.discard_release_outcomes()
+                    if isinstance(error, (store_connection.CommitMoved, store_governance._StaleQueryHistoryProjection)):
+                        raise
                 if detached is not None:
                     collector.discard_release_outcomes()
                     if isinstance(error, store_connection.RecordsSnapshotIneligible):
@@ -10157,7 +10169,9 @@ def invoke_command(
                     if isinstance(error, request_budget.ReadBudgetExhausted):
                         raise
                     # Fatal signals keep their existing filtering and ownership finalization.
-                    error_checkpoint = (record_release_check or checkpoint) if isinstance(error, Exception) else None
+                    snapshot_check = request_budget.current_checkpoint() if snapshot_release is not None else None
+                    error_checkpoint = (record_release_check or checkpoint or snapshot_check
+                                        if isinstance(error, Exception) else None)
                     with request_budget.checking(error_checkpoint):
                         try:
                             if error_checkpoint is not None:
@@ -10169,10 +10183,13 @@ def invoke_command(
                         except request_budget.ReadBudgetExhausted:
                             raise
                         except BaseException as filtering_error:
-                            if type(filtering_error) is not _AuditBudgetExhausted:
+                            if snapshot_release is None and type(filtering_error) is not _AuditBudgetExhausted:
                                 finish_ownership(error_checkpoint if isinstance(filtering_error, Exception) else None)
                             raise
-                        finish_ownership(error_checkpoint)
+                        if snapshot_release is None:
+                            finish_ownership(error_checkpoint)
+                        else:
+                            snapshot_ready = True
                 except request_budget.ReadBudgetExhausted:
                     if detached is not None:
                         raise records_release_timeout() from None
@@ -10199,6 +10216,13 @@ def invoke_command(
                         appended = emit_boundary_receipt(collector, admit=admit_disclosure,
                                                          on_disclosure_commit=disclosure_committed,
                                                          bounded_evidence=detached is not None)
+                    elif snapshot_ready:
+                        def admit_snapshot():
+                            return snapshot_release(ownership_scope)
+
+                        if not emit_boundary_receipt(collector, admit=admit_snapshot, bounded_evidence=True):
+                            with admit_snapshot():
+                                request_budget.checkpoint()
                     else:
                         appended = emit_boundary_receipt(collector)
                     if records_ready and not appended:

@@ -348,6 +348,7 @@ class CollectionWriter:
             ):
                 raise collections._unresolvable_reference_error(key)
             raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+        connection.track_release_collection(self.connection, row["collection_id"])
         return row
 
     def _collection(
@@ -2556,6 +2557,7 @@ class CollectionWriter:
             reference, refusals = records._validate_held_reference(held), True
         if reference is None:
             return None
+        connection.track_release_held(self.connection, cid, reference)
         row = _row(
             self.connection.execute(
                 "SELECT * FROM held_candidates WHERE held_id = ? AND collection_id = ? "

@@ -1894,7 +1894,7 @@ class StoreServer:
                 # lifetime of its own (task 3.2): for an MCP read, its request budget less the delivery reserve.
                 until = (deadline.wall_until() if deadline is not None
                          else self._deadlines(time.monotonic(), request_budget.current_checkpoint())[1])
-                if title_preflight is not None:
+                if title_preflight is not None or not borrow and request_budget.current_checkpoint() is None:
                     check = request_budget.ReadCheckpoint(
                         request_budget.RequestBudget(seconds=until - time.monotonic()), bound_disclosure=True,
                         bound_store_reads=True,
@@ -1945,6 +1945,8 @@ class StoreServer:
                     raise OpError(refusal.code, refusal.reason, details=refusal.details) from None
                 if title_preflight is not None:
                     raise connection.read_allowance_spent("the collection title could not be released within its allowance") from None
+                if not borrow:
+                    raise connection.read_allowance_spent("the store read could not be released within its allowance") from None
                 raise
             except BaseException:
                 fields["refused"] = 1
@@ -1980,8 +1982,10 @@ class StoreServer:
         """
         from ..cli_ops import OpError
         from ..collection_refs import TitleAmbiguity
-        from ..governance import policy
+        from ..governance import connector_boundary, lifecycle, policy
+        from ..governance.authorization_request import require_current_wire_origin
         from . import capability, derived_rows, ownership
+        from .governance import _StaleQueryHistoryProjection
         from .preview import preview_store
 
         if self.runtime is None and not self.await_open():
@@ -2019,6 +2023,7 @@ class StoreServer:
 
         # The snapshot route takes no checkout and no reader of the writer handle (design D2).
         borrow = borrow and not records_query
+        owner_snapshot = not borrow and not records_query and title_preflight is None
         with ExitStack() as scope:
             scope.enter_context(state_paths.resolution_scope())
             if not borrow and not title_preflight:
@@ -2043,6 +2048,8 @@ class StoreServer:
                     # The queued allowance serves only the owner's snapshot proof, so another caller keeps the plain queue.
                     return ordinary(scope, self.restricted_reason() or "restricted_caller",
                                     rules_changed="the release rules for this caller changed while this read ran")
+                if owner_snapshot:
+                    connector_stamp = connector_boundary.release_stamp(self.root)
             checkout = scope.enter_context(ExitStack())
             handle = None
 
@@ -2216,6 +2223,26 @@ class StoreServer:
                     if not current_query_writer() or manager.config.enabled and not manager._grant_fresh():
                         raise refusal()
 
+            @contextmanager
+            def admit_owner_snapshot(read_scope):
+                with pin_release(lease_moved), state_paths.outside_resolution_scope(), state_paths.resolution_scope():
+                    request_budget.checkpoint()
+                    read_scope.finish()
+                    require_current_wire_origin()
+                    with policy.outside_request_policy_snapshot(), policy.bounded_empty_release_policy(self.root) as empty:
+                        current_access = access.publication_policy_snapshot(self.root) if empty else None
+                    if (current_access is None or current_access.fingerprint != access_state[0]
+                            or connector_boundary.release_stamp(self.root) != connector_stamp
+                            or not lifecycle.receipt_markers_absent(self.root, request_budget.checkpoint)):
+                        raise _StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
+                    with connection.store_reader(runtime.path) as fresh:
+                        fresh.execute("BEGIN")
+                        if self._store_ids(fresh) != pinned_identity or not snapshot.release_contributors_current(fresh):
+                            raise _StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
+                    admit_release(lease_moved)
+                    request_budget.checkpoint()
+                    yield
+
             snapshot.refreshing = bool(refreshed)
             if records_query:
                 snapshot.verify_release_writer = verify_release_writer
@@ -2226,15 +2253,12 @@ class StoreServer:
                 # Every snapshot read ends with the lease check, whether or not routing proved the binding first: a read
                 # with no proof (title lookup, the curation reads) proves it when its body asks, and is released after.
                 ownership_scope = scope.enter_context(ownership.read_scope(
-                    # A Records query and a title ambiguity also ask the coordinator again at release.
                     self.root, initial=initial,
-                    verify=(None if borrow else verify_query_authority
-                            if records_query or title_preflight else verify_lease_held),
+                    verify=None if borrow else verify_query_authority,
                     records_snapshot=snapshot if records_query else None,
+                    snapshot_release=admit_owner_snapshot if owner_snapshot else None,
                 ))
             if records_query:
-                from .governance import _StaleQueryHistoryProjection
-
                 checkout.close()
                 try:
                     return work()
@@ -2276,7 +2300,9 @@ class StoreServer:
             if not borrow:
                 # Name the commit before the body opens a query session of its own (`connection.session_at_pin`).
                 snapshot.pinned_commit = connection.pin_commit(reader)
-            from .governance import _StaleQueryHistoryProjection
+            if owner_snapshot:
+                pinned_identity = self._store_ids(reader)
+                scope.enter_context(snapshot.tracks_release())
 
             if title_preflight:
                 from ..governance import egress
@@ -2347,7 +2373,7 @@ class StoreServer:
         """Authorize one candidate list and commit its matching disclosure at the release cutoff."""
         from .. import access, record_governance
         from ..governance import connector_boundary, egress, lifecycle, policy
-        from ..governance.authorization_request import current_records_release
+        from ..governance.authorization_request import require_current_wire_origin
         from ..governance.principal import effective_principal
 
         root = self.root
@@ -2358,7 +2384,6 @@ class StoreServer:
         def proof_changed():
             return connection.release_changed("the collection title candidates changed before the read could be released")
 
-        wire = current_records_release()
         with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
               policy.outside_request_policy_snapshot(), policy.request_policy_snapshot(),
               egress.disclosure_boundary(root, "record_inspection") as disclosure):
@@ -2378,8 +2403,7 @@ class StoreServer:
                 raise proof_changed()
 
             def at_cutoff(receipt_connection=None):
-                if wire is not None:
-                    wire.require_origin()
+                require_current_wire_origin()
                 current_access = access.publication_policy_snapshot(root)
                 if (current_access is None or current_access.fingerprint != access_state[0]
                         or connector_boundary.release_stamp(root) != connector

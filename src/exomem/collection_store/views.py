@@ -964,9 +964,28 @@ def manifest_view(text: str, view_stamp: Mapping[str, str | int]) -> str:
 OWNED_VIEW_PATHS = "SELECT path FROM projection_state UNION SELECT view_path FROM items WHERE view_path IS NOT NULL"
 
 
-def owned_view_paths(operation) -> frozenset[str]:
+def owned_view_paths(operation, records_prefix: str) -> frozenset[str]:
     """The vault-relative files this store owns as views, read in the operation's snapshot."""
+    # Row transactions already witness item paths. Publication can change the projection registry alone.
+    connection.track_inventory_views(operation.conn, records_prefix)
     return frozenset(path for (path,) in operation.conn.execute(OWNED_VIEW_PATHS))
+
+
+def bounded_projection_paths(conn, prefix: str) -> frozenset[str]:
+    from .. import request_budget
+    from ..query_engine.runtime import PROFILES
+
+    # The inventory only consults files below Records. '/' and '0' are adjacent in SQLite's binary ordering.
+    low, high = prefix + "/", prefix + "0"
+    limit = PROFILES["records"]["max_row_visits"]
+    with connection.checked_sql(conn, request_budget.current_checkpoint()):
+        paths = conn.execute(
+            "SELECT path FROM projection_state WHERE path >= ? AND path < ? LIMIT ?",
+            (low, high, limit + 1),
+        ).fetchall()
+    if len(paths) > limit:
+        raise connection.read_allowance_spent("the Records view inventory exceeded its read allowance")
+    return frozenset(path for (path,) in paths)
 
 
 def presentation_wikilinks(operation, *, fresh=False):

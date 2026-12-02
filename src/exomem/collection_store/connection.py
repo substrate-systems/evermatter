@@ -24,6 +24,8 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -539,10 +541,9 @@ class CommitMoved(Exception):
 def pin_commit(conn: sqlite3.Connection) -> int:
     """The newest transaction row that ``conn``'s open transaction reads: the pin a reader opened later compares.
 
-    Every change to a collection's rows, manifest or held candidates commits a ``txns`` row of that collection in
-    the same transaction (``txns_by_collection`` indexes it), and a page write commits none, so the row id is the
-    commit counter of everything a Records read decides on. The query is the first read of a deferred ``BEGIN``
-    on purpose: it is what pins that transaction's snapshot.
+    Changes to rows and manifests commit a ``txns`` row in the same transaction. Held metadata can
+    change independently and has its own release comparison. This first read of a deferred ``BEGIN``
+    pins that transaction's snapshot.
     """
     return conn.execute("SELECT COALESCE(MAX(txn_id), 0) FROM txns").fetchone()[0]
 
@@ -560,6 +561,90 @@ def collections_moved(conn: sqlite3.Connection, pinned: int, collection_ids) -> 
         "SELECT EXISTS (SELECT 1 FROM txns WHERE collection_id IN (SELECT value FROM json_each(?)) AND txn_id > ?)",
         (json.dumps(ids), pinned),
     ).fetchone()[0] == 1
+
+
+@dataclass(slots=True)
+class _ReleaseContributors:
+    collections: set[str] = field(default_factory=set)
+    held_collections: set[str] = field(default_factory=set)
+    held_ids: dict[str, str] = field(default_factory=dict)
+    inventory_views: tuple[str, frozenset[str]] | None = None
+    whole_vault: bool = False
+
+    def include(self, other: _ReleaseContributors) -> None:
+        self.collections.update(other.collections)
+        self.held_collections.update(other.held_collections)
+        self.held_ids.update(other.held_ids)
+        if other.inventory_views is not None:
+            self.inventory_views = other.inventory_views
+        self.whole_vault |= other.whole_vault
+
+    def collections_moved(self, conn: sqlite3.Connection, pinned: int) -> bool:
+        return collections_moved(conn, pinned, None if self.whole_vault else self.collections)
+
+    def holds_current(self, original: sqlite3.Connection, fresh: sqlite3.Connection) -> bool:
+        if not self.held_collections and not self.held_ids:
+            return True
+        from .governance import held_release_current
+
+        return held_release_current(
+            original, fresh, self.held_collections,
+            (held_id for held_id, cid in self.held_ids.items() if cid not in self.held_collections),
+        )
+
+    def views_current(self, fresh: sqlite3.Connection) -> bool:
+        if self.inventory_views is None:
+            return True
+        from .views import bounded_projection_paths
+
+        prefix, paths = self.inventory_views
+        return bounded_projection_paths(fresh, prefix) == paths
+
+
+_RELEASE_READERS: ContextVar[dict[sqlite3.Connection, _ReleaseContributors] | None] = ContextVar(
+    "collection_store_release_readers", default=None,
+)
+
+
+@contextmanager
+def preparing_link_index():
+    """Preparing a resolver visits unrelated views. Only its selected targets contribute."""
+    token = _RELEASE_READERS.set(None)
+    try:
+        yield
+    finally:
+        _RELEASE_READERS.reset(token)
+
+
+def tracks_release(conn: sqlite3.Connection) -> bool:
+    readers = _RELEASE_READERS.get()
+    return readers is not None and conn in readers
+
+
+def track_release_collection(conn: sqlite3.Connection, cid: str) -> None:
+    if (readers := _RELEASE_READERS.get()) is not None and (witness := readers.get(conn)) is not None:
+        witness.collections.add(cid)
+
+
+def track_release_held(conn: sqlite3.Connection, cid: str, held_id: str | None = None) -> None:
+    """Track a hold by key, or the held membership of a collection whose release enumerates it."""
+    if (readers := _RELEASE_READERS.get()) is not None and (witness := readers.get(conn)) is not None:
+        witness.collections.add(cid)
+        if held_id is None:
+            witness.held_collections.add(cid)
+        elif cid not in witness.held_collections:
+            witness.held_ids[held_id] = cid
+
+
+def track_inventory_views(conn: sqlite3.Connection, prefix: str) -> None:
+    """Track projection membership when it excludes paths from a detached inventory."""
+    readers = _RELEASE_READERS.get()
+    witness = None if readers is None else readers.get(conn)
+    if witness is None:
+        return
+    from .views import bounded_projection_paths
+
+    witness.inventory_views = (prefix, bounded_projection_paths(conn, prefix))
 
 
 @contextmanager
@@ -580,13 +665,34 @@ def session_at_pin(handle, root: Path, *, limits=None, deadline=None, snapshot=N
     pinned = getattr(handle, "pinned_commit", None)
     compared = snapshot is None and pinned is not None
     with runtime.read_session(root, handle.path, limits=limits, deadline=deadline, snapshot=snapshot) as session:
-        named = None if whole_vault else set(collections)
-        if compared and collections_moved(session.connection, pinned, named):
+        named = set() if whole_vault else set(collections)
+        if compared and collections_moved(session.connection, pinned, None if whole_vault else named):
             raise CommitMoved
-        yield session
-        if compared and collections_moved(
-                session.connection, pinned, None if whole_vault else named | session.read_collections()):
-            raise CommitMoved
+        readers = _RELEASE_READERS.get()
+        outer = None if readers is None else readers.get(handle.connection)
+        if outer is None and not compared:
+            yield session
+            return
+        witness = None if outer is None else readers.get(session.connection)
+        added = witness is None
+        if witness is None:
+            witness = _ReleaseContributors()
+            if outer is not None:
+                readers[session.connection] = witness
+        try:
+            yield session
+            witness.whole_vault |= whole_vault
+            witness.collections.update(named)
+            witness.collections.update(session.read_collections())
+            if compared and (witness.collections_moved(session.connection, pinned)
+                             or not witness.holds_current(handle.connection, session.connection)
+                             or not witness.views_current(handle.connection)):
+                raise CommitMoved
+            if outer is not None and witness is not outer:
+                outer.include(witness)
+        finally:
+            if outer is not None and added:
+                del readers[session.connection]
 
 
 def note_read_exit(reason: str) -> None:
@@ -656,6 +762,7 @@ class SnapshotHandle:
         # The commit this reader's transaction reads, when the read opens other readers beside it
         # (`StoreServer._read_beside` pins it with `pin_commit`, `session_at_pin` compares it).
         self.pinned_commit = None
+        self._release_contributors = None
         self.query_deadline = None
         self.release_query_reader = release_query_reader
         self.verify_release_writer = None
@@ -693,6 +800,31 @@ class SnapshotHandle:
             raise CollectionStoreError(
                 "COLLECTION_STORE_WRITER_THREAD", "only the thread that opened a snapshot may read through it"
             )
+
+    @contextmanager
+    def tracks_release(self):
+        """Record the canonical contributors to the answer this snapshot reads."""
+        self.require_owner_thread()
+        if self.pinned_commit is None:
+            raise RuntimeError("release tracking requires a pinned commit")
+        self._release_contributors = _ReleaseContributors()
+        token = _RELEASE_READERS.set({self.connection: self._release_contributors})
+        try:
+            yield
+        finally:
+            _RELEASE_READERS.reset(token)
+
+    def release_contributors_current(self, fresh_connection: sqlite3.Connection) -> bool:
+        """Compare selected contributors in the original and the fresh release snapshots."""
+        self.require_owner_thread()
+        witness = self._release_contributors
+        pinned = self.pinned_commit
+        if (witness is None or pinned is None or fresh_connection is self.connection
+                or not self.connection.in_transaction or not fresh_connection.in_transaction):
+            raise RuntimeError("release comparison requires two pinned snapshots")
+        return (not witness.collections_moved(fresh_connection, pinned)
+                and witness.holds_current(self.connection, fresh_connection)
+                and witness.views_current(fresh_connection))
 
     def refresh_for_release(self) -> None:
         """End selection before the release filter checks contributors afresh."""

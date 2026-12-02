@@ -1213,17 +1213,12 @@ def _signature(root: Path) -> _Signature:
             stat = p.stat()
         except OSError:
             continue
-        entries.append(
-            (
-                p.relative_to(root).as_posix(),
-                stat.st_mtime_ns,
-                stat.st_ctime_ns,
-                stat.st_size,
-                stat.st_dev,
-                stat.st_ino,
-            )
-        )
+        entries.append(_file_stamp(p.relative_to(root).as_posix(), stat))
     return tuple(entries)
+
+
+def _file_stamp(relative: str, info: os.stat_result) -> tuple[str, int, int, int, int, int]:
+    return relative, info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_dev, info.st_ino
 
 
 def _content_fingerprint(root: Path, files: list[tuple[str, Path]]) -> str:
@@ -1424,28 +1419,33 @@ def _empty_release_guard(vault_root: Path):
     return False
 
 
+# The receipt's SQLite write lock must not depend on the size of the workspace.
+_RELEASE_POLICY_ENTRY_LIMIT = 256
+
+
+def _directory_stamp(path: Path):
+    status = path.lstat()
+    if not stat.S_ISDIR(status.st_mode):
+        return None
+    return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns
+
+
 def _bounded_empty_policy_tree(root: Path) -> bool | None:
     """Prove emptiness without opening a policy file or sorting the workspace."""
     from .. import request_budget
 
-    def directory_stamp(path: Path):
-        status = path.lstat()
-        if not stat.S_ISDIR(status.st_mode):
-            return None
-        return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns
-
     try:
-        directory_stamp(root)
+        _directory_stamp(root)
     except FileNotFoundError:
         return True
     pruned = _OPERATIONAL_DIRECTORIES | {_CURATION_DIRECTORY}
     pending = [root]
     scanned = {}
     uncertain = False
-    remaining = 256  # An empty policy needs only a small, bounded name census.
+    remaining = _RELEASE_POLICY_ENTRY_LIMIT
     while pending:
         current = pending.pop()
-        stamp = directory_stamp(current)
+        stamp = _directory_stamp(current)
         if stamp is None:
             return None
         scanned[current] = stamp
@@ -1473,9 +1473,48 @@ def _bounded_empty_policy_tree(root: Path) -> bool | None:
         return None
     for directory, stamp in scanned.items():
         request_budget.checkpoint()
-        if directory_stamp(directory) != stamp:
+        if _directory_stamp(directory) != stamp:
             return None
     return True
+
+
+def _bounded_policy_signature(root: Path) -> _Signature | None:
+    """Prove legacy policy inputs without an unbounded walk inside receipt admission."""
+    from .. import request_budget
+
+    try:
+        _directory_stamp(root)
+    except FileNotFoundError:
+        return ()
+    pending = [root]
+    scanned = {}
+    signature = []
+    remaining = _RELEASE_POLICY_ENTRY_LIMIT
+    pruned = _OPERATIONAL_DIRECTORIES | {_CURATION_DIRECTORY}
+    while pending:
+        directory = pending.pop()
+        stamp = _directory_stamp(directory)
+        if stamp is None:
+            return None
+        scanned[directory] = stamp
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                request_budget.checkpoint()
+                if remaining == 0:
+                    return None
+                remaining -= 1
+                if directory == root and entry.name in pruned:
+                    continue
+                path = Path(entry.path)
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(path)
+                elif entry.is_file() and not _is_operational_state(root, path):
+                    signature.append(_file_stamp(path.relative_to(root).as_posix(), entry.stat()))
+    for directory, stamp in scanned.items():
+        request_budget.checkpoint()
+        if _directory_stamp(directory) != stamp:
+            return None
+    return tuple(sorted(signature))
 
 
 @contextmanager
@@ -1530,13 +1569,20 @@ def disclosure_authority_stamp(vault_root: Path, who, *, connection: sqlite3.Con
     custody_configured = (os.environ.get(authorization_custody.KEYRING_FILE_ENV)
                           or os.environ.get(authorization_custody.CONTROL_FILE_ENV))
     try:
-        marker, present = _marker_generation(root)
-        if present:
+        policy_root = governance_root(root)
+        try:
+            (policy_root / ".policy-mutation.pending.json").lstat()
+        except FileNotFoundError:
+            pass
+        else:
             return None
-        signature = _signature(governance_root(root))
         now = int(time.time())
         control = (authorization_custody.load_authorization_custody(root, now=now).control
                    if custody_configured else None)
+
+        def legacy_stamp():
+            signature = _bounded_policy_signature(policy_root)
+            return (signature, control) if signature is not None else None
 
         def from_connection(conn):
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -1552,11 +1598,11 @@ def disclosure_authority_stamp(vault_root: Path, who, *, connection: sqlite3.Con
                 authority = authorization_session_authority.session_release_stamp(
                     conn, context=session, audience=who.audience_id, now=now,
                 ) if session is not None else None
-                return signature, marker, control, pointer, authority
+                return control, pointer, authority
             if control is not None and control.governance_enrolled:
                 return None
             observed = store_module._guard_generation_observation(conn, version, require_clear=True)
-            return (signature, marker, control) if observed["state"] == "clear" else None
+            return legacy_stamp() if observed["state"] == "clear" else None
 
         if connection is not None:
             return from_connection(connection)
@@ -1568,7 +1614,7 @@ def disclosure_authority_stamp(vault_root: Path, who, *, connection: sqlite3.Con
         if control is not None and control.governance_enrolled:
             return None
         if initial.observation is None or initial.observation["state"] == "clear":
-            return signature, marker, control
+            return legacy_stamp()
     except (OSError, sqlite3.Error, RuntimeError, ValueError):
         return None
     return None

@@ -109,12 +109,13 @@ class ReaderGate:
             self._waiting.append(waiter)
             try:
                 while True:
-                    if self._eligible(waiter) and next(w for w in self._waiting if self._eligible(w)) is waiter:
+                    next_in_line = self._eligible(waiter) and next(w for w in self._waiting if self._eligible(w)) is waiter
+                    if (left := until - time.monotonic()) <= 0:
+                        return None
+                    if next_in_line:
                         slot = ReadSlot(self, client, True)
                         self._held.append(slot)
                         return slot
-                    if (left := until - time.monotonic()) <= 0:
-                        return None
                     self._condition.wait(left)
             finally:
                 self._waiting.remove(waiter)

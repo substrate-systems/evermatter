@@ -42,6 +42,7 @@ from test_records_reads_last_commit import (
 )
 
 from exomem import episode_workflow, memory_refs
+from exomem.governance import receipts
 
 
 @dataclass(frozen=True)
@@ -146,16 +147,28 @@ def read_on(server, monkeypatch, route, read):
     return reply, answered, exits, inside
 
 
+def disclosure_outcomes(root, after):
+    """Compare the durable disclosures, leaving out their envelope IDs and timestamps."""
+    events = receipts.event_records(root)
+    return len(events), [
+        event["outcomes"] for event in events[after:] if event["event_type"] == "disclosure"
+    ]
+
+
 @pytest.mark.parametrize("shape", SHAPES, ids=lambda shape: shape.name)
 def test_a_read_answers_the_same_on_both_routes(service, monkeypatch, shape):
     root, server = service.root, runtime._server(service.root)
     if shape.setup is not None:
         shape.setup(root)
+    start, _ = disclosure_outcomes(root, 0)
     queued, queue_route, _, _ = run(root, server, monkeypatch, shape, "queue")
+    after_queue, queue_disclosures = disclosure_outcomes(root, start)
     beside, beside_route, exits, inside = run(root, server, monkeypatch, shape, "snapshot")
+    _, snapshot_disclosures = disclosure_outcomes(root, after_queue)
 
     assert queue_route == "queue"
     assert normalised(beside) == normalised(queued)
+    assert snapshot_disclosures == queue_disclosures
     assert beside_route == ("queue" if shape.exit else "snapshot"), f"{shape.name} moved: flip its exit to None"
     assert exits == ([shape.exit] if shape.exit else []), "the read names the exit that keeps it on the queue"
     assert inside == ([shape.inside] if shape.inside else []), "the read names the ordinary path it took beside the store"
@@ -175,11 +188,15 @@ def test_a_curation_preview_status_and_episode_coverage_answer_the_same_on_both_
             "episode coverage": lambda: episode(root, action="coverage"),
         }
         for name, read in reads.items():
+            start, _ = disclosure_outcomes(root, 0)
             queued, queue_route, _, _ = read_on(server, monkeypatch, "queue", read)
+            after_queue, queue_disclosures = disclosure_outcomes(root, start)
             beside, beside_route, exits, inside = read_on(server, monkeypatch, "snapshot", read)
+            _, snapshot_disclosures = disclosure_outcomes(root, after_queue)
             assert queue_route == "queue", name
             assert beside_route == "snapshot" and exits == [] and inside == [], f"{name} left the snapshot route: {exits}"
             assert normalised(beside) == normalised(queued), name
+            assert snapshot_disclosures == queue_disclosures, name
     finally:
         service.stop()
 

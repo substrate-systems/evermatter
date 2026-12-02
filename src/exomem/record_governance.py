@@ -1372,7 +1372,9 @@ class _LinkProjector:
         if self.candidate_index_complete is None:
             self._borrow_index()
         if self.candidate_index_complete is None:
-            with call_spans.span("records.link_walk", {}) as measured:
+            from .collection_store import connection
+
+            with call_spans.span("records.link_walk", {}) as measured, connection.preparing_link_index():
                 complete = self._walk_candidate_index()
                 measured["walk" if complete else "incomplete"] = 1
             self.candidate_index_complete, self.walk_stopped_short = complete, not complete
@@ -1814,6 +1816,15 @@ class _LinkProjector:
                     self.authorize_path(relative) if self.authorize_path is not None
                     else _authorize(self.root, relative, receipt=True, policy=self.policy)))
         if allowed:
+            # A cold resolver can cache candidate admission before we know which link it serves.
+            # Bind the actual target to its store contributor at the egress cutoff.
+            from .collection_store import connection
+
+            writer = bound_writer(self.root)
+            if writer is not None and connection.tracks_release(writer.connection):
+                entry = writer._operation.projection_ownership().owner(self.root, relative)
+                if entry is not None:
+                    connection.track_release_held(writer.connection, entry["collection_id"])
             self.named_pages[raw] = relative
         return allowed
 
@@ -2892,7 +2903,8 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
         writer = bound_writer(root)
         if writer is not None:
             with writer.read_snapshot():
-                owned_views = owned_view_paths(writer._operation)
+                records_prefix = (vault.kb_root(root) / "Records").relative_to(root).as_posix()
+                owned_views = owned_view_paths(writer._operation, records_prefix)
         with call_spans.span("records.inventory_legacy"):
             # The sweep runs after coverage so it can skip the files a collection's adapter
             # already read as items in this call; a non-item page beside them is still inspected.

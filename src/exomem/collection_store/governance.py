@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
 from functools import partial
-from itertools import chain, islice
+from itertools import chain, islice, zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -641,6 +641,14 @@ def subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, ident
 #: The ``items`` columns that a row's subject is built from (`_row_subject`), in its order.
 _ROW_COLUMNS = "row_id,item_key,row_version,payload_hash,view_path,governance_json"
 
+#: The held subject includes the quarantine of corrections to a summary view.
+_HELD_SUBJECT_COLUMNS = (
+    "held_id,view_path,governance_json,governance_hash,quarantined OR "
+    "(kind='view-correction' AND EXISTS (SELECT 1 FROM projection_state p "
+    "WHERE p.collection_id=h.collection_id AND p.kind='summary' AND p.path="
+    "json_extract(CASE WHEN json_valid(h.diagnostics_json) THEN h.diagnostics_json END,'$[0].path')))"
+)
+
 
 def _row_subject(cid: str, contract, row) -> CanonicalSubject:
     """The subject of one row, from its collection's `subject_factory` ``contract`` and its `_ROW_COLUMNS`."""
@@ -829,11 +837,7 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         return
     # Legacy summary corrections have no persisted floor; canonical source ownership supplies the same held basis.
     with closing(conn.execute(
-        "SELECT held_id,view_path,governance_json,governance_hash,quarantined OR "
-        "(kind='view-correction' AND EXISTS (SELECT 1 FROM projection_state p "
-        "WHERE p.collection_id=h.collection_id AND p.kind='summary' AND p.path="
-        "json_extract(CASE WHEN json_valid(h.diagnostics_json) THEN h.diagnostics_json END,'$[0].path'))) "
-        "FROM held_candidates h "
+        f"SELECT {_HELD_SUBJECT_COLUMNS} FROM held_candidates h "
         "WHERE collection_id=?" + held_filter + " ORDER BY held_id",
         (cid, *held_args),
     )) as cursor:
@@ -841,6 +845,33 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
             for held_id, path, raw_metadata, payload, quarantined in batch:
                 yield make(f"{context_refs.SCHEME}://collection-held/{cid}/{held_id}", held_id, path,
                            "held-record", raw_metadata, 1, payload, "held", quarantined)
+
+
+def held_release_current(original, fresh, collection_ids, held_ids) -> bool:
+    """Compare held decisions and inspection metadata through the collection and held-id indexes."""
+    from .. import request_budget
+    from ..query_engine.runtime import PROFILES
+
+    remaining = PROFILES["records"]["max_row_visits"]
+    for column, ids in (("collection_id", sorted(collection_ids)), ("held_id", sorted(held_ids))):
+        if not ids:
+            continue
+        # candidate_json decides which retained rows bound the hold, even when its governance hash is unchanged.
+        statement = (  # noqa: S608 - fixed columns and bound keys
+            f"SELECT {_HELD_SUBJECT_COLUMNS},collection_id,candidate_json,diagnostics_json,kind,code,updated_at,"
+            "dependency_json FROM held_candidates h "
+            f"WHERE {column} IN (SELECT value FROM json_each(?)) ORDER BY {column},held_id LIMIT ?"
+        )
+        args = (_json(ids), remaining + 1)
+        request_budget.checkpoint()
+        with closing(original.execute(statement, args)) as before, closing(fresh.execute(statement, args)) as after:
+            for index, (old, new) in enumerate(zip_longest(before, after)):
+                if index % 128 == 0:
+                    request_budget.checkpoint()
+                if old != new or remaining == 0:
+                    return False
+                remaining -= 1
+    return True
 
 
 def _queued_held_subjects(conn, cid, logical_vault_id, record_visits):
@@ -1421,6 +1452,7 @@ class OperationAuthorization:
         return resolve(self, manifest)
 
     def field_manifest(self, cid):
+        connection.track_release_collection(self.conn, cid)
         row = self.conn.execute(
             "SELECT c.manifest_path,m.manifest_text,m.manifest_hash FROM collections c "
             "JOIN collection_manifests m ON c.collection_id=m.collection_id "
@@ -1557,6 +1589,8 @@ class OperationAuthorization:
         return self._finish_held_decision(decision, targets, session=session, mutation=mutation)
 
     def _base_decision(self, subject, *, session=True, mutation=None):
+        if subject.basis.domain == "held" and isinstance(subject.row_id, str):
+            connection.track_release_held(self.conn, subject.collection_id, subject.row_id)
         if subject.basis.quarantined and not (raw_protection.is_owner(self.who)
                                                and raw_protection.has_unrestricted_access(self.root, self.who)):
             return Decision(0)
@@ -1845,6 +1879,7 @@ class OperationAuthorization:
                 uniform_rows_complete = self.decision(sample).level >= 6
         elif not named and self._released_in_any_scopes(cid, prefix, varying):
             uniform_rows_complete = True
+        connection.track_release_held(self.conn, cid)
         return _SummaryPolicyRelease(manifest, decision, prefix, held, container,
                                      uniform_rows_complete, derived_rows)
 
@@ -2088,6 +2123,7 @@ class OperationAuthorization:
         A read operation is one SQLite snapshot, so the subject cannot change under it. A mutation
         can edit the manifest, so it reads the subject each time.
         """
+        connection.track_release_collection(self.conn, cid)
         # A non-mutation operation can still run on a connection that writes; its writes move the key.
         memo = (cid, self.conn.total_changes)
         if memo in self.manifest_subjects:
@@ -2194,6 +2230,7 @@ class OperationAuthorization:
                 denied.discard(identity)
             if proved:  # Else it stays dirty, so the next selection decides it again.
                 del dirty[identity]
+        connection.track_release_held(self.conn, cid)
         return state, denied, self.cache.overlay(cid), manifest, manifest_decision
 
     def _subject(self, cid, state, overlay, identity):

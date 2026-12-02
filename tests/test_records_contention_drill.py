@@ -22,6 +22,7 @@ import statistics
 import threading
 import time
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -35,7 +36,7 @@ from test_records_reads_last_commit import a_collection_with_title_lookup
 from exomem import access, call_spans
 from exomem.cli_ops import OpError
 from exomem.collection_store.connection import CollectionStoreError
-from exomem.governance.principal import RequestPrincipal, request_scope
+from exomem.governance.principal import ClientBinding, RequestPrincipal, request_scope
 
 pytestmark = pytest.mark.skipif(not os.environ.get("EXOMEM_RECORDS_DRILL_REPORT"), reason="Explicit load drill")
 
@@ -124,18 +125,28 @@ class Cell:
     def read(self, principal, kind, arguments):
         started = time.monotonic()
         reply, error, spans = traced(lambda: call_as(self.root, principal, arguments))
-        code, returned = ("ok", len(reply.get("rows", ()))) if error is None else (outcome(error), 0)
-        names = [span["name"].split("@", 1)[0] for span in spans]
-        gate_wait = next((span["ms"] for span in spans if span["name"] == "store.reader_wait"), 0.0)
-        beside = next((span for span in spans if span["name"].split("@", 1)[0] == "store.read_beside"), None)
+        code, returned = ("ok", len(reply.get("rows", ()))) if error is None else (outcome(error), None)
+        phases = [(span["name"].split("@", 1)[0], span) for span in spans]
+        gate_wait = next((span["ms"] for name, span in phases if name == "store.reader_wait"), None)
+        beside = [span.get("fields", {}) for name, span in phases if name == "store.read_beside"]
+        # A fallback records both spans. The read reached the queue route if its store call says so.
+        if any(span.get("fields", {}).get("read") for name, span in phases if name == "store.call"):
+            route = "queue"
+        elif any(fields.get("served") for fields in beside):
+            route = "snapshot"
+        elif any(fields.get("refused") for fields in beside):
+            route = "snapshot_refused"
+        else:
+            route = "unobserved"
         with self.lock:
             self.reads.append({
                 "client": "restricted" if principal is RESTRICTED else "owner", "kind": kind,
                 "ms": (time.monotonic() - started) * 1000, "outcome": code, "rows": returned,
                 "gate_wait_ms": gate_wait,
-                "read_again": sum(name.startswith("store.read_again.") for name in names),
-                "route": "snapshot" if beside is not None and beside["fields"].get("served") else "queue",
-                "exits": sorted(name.removeprefix("store.read_exit.") for name in names
+                "read_again": sum(span["count"] for name, span in phases
+                                  if name.startswith("store.read_again.")),
+                "route": route,
+                "exits": sorted(name.removeprefix("store.read_exit.") for name, _ in phases
                                 if name.startswith("store.read_exit.")),
                 "after_policy_change": self.policy_changed_at is not None,
             })
@@ -209,8 +220,14 @@ class Cell:
             self._run()
 
     def _run(self):
-        # One of the clients is restricted; the others read as the owner.
-        principals = [OWNER] * (self.clients - 1) + [RESTRICTED] if self.readers else []
+        # The owner clients share release authority but each has its own reader-gate identity.
+        principals = []
+        if self.readers:
+            principals = [
+                replace(OWNER, client_binding=ClientBinding("https://issuer.invalid", f"drill-owner-{i}"))
+                for i in range(self.clients - 1)
+            ]
+            principals.append(RESTRICTED)
         threads = [threading.Thread(target=self.client, args=(principal,)) for principal in principals]
         if self.contended:
             threads += [threading.Thread(target=self.saver), threading.Thread(target=self.job)]
@@ -260,7 +277,7 @@ class Cell:
             "rows": self.rows, "cell": "contended" if self.contended else "idle",
             "arm": "readers" if self.readers else "no readers", "seconds": self.seconds,
             "reads": len(self.reads), "reads_by_outcome": dict(Counter(read["outcome"] for read in self.reads)),
-            # A refusal by the store thread's queue wait, the bar that must read zero.
+            # The refusal-code bar includes every observed route.
             "reads_refused_collection_store_busy": sum(read["outcome"] == "COLLECTION_STORE_BUSY" for read in self.reads),
             "reads_by_route": dict(Counter(read["route"] for read in self.reads)),
             "queued_reads_by_exit_reason": dict(exits),
@@ -293,7 +310,8 @@ class Cell:
             "save_ms": {"p50": percentile([s["ms"] for s in self.saves], 0.5),
                         "p95": percentile([s["ms"] for s in self.saves], 0.95)},
             "units": len(self.units), "units_refused": sum("refused" in unit for unit in self.units),
-            "reader_gate_wait_ms_p95": percentile([read["gate_wait_ms"] for read in self.reads], 0.95),
+            "reader_gate_wait_ms_p95": percentile(
+                [read["gate_wait_ms"] for read in self.reads if read["gate_wait_ms"] is not None], 0.95),
             "wal_frames_held_by_snapshots": self.wal_frames_held,
             # The sole slot that passive coordinator reads share caps the reads per second that any number of
             # clients can complete: one second over (reads' GETs per read x seconds per GET). Counts come from

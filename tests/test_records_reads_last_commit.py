@@ -301,7 +301,10 @@ def test_title_ambiguity_withholds_its_count_when_policy_changes_at_receipt_admi
     assert list(receipts.event_records(root)) == before
 
 
-def test_title_ambiguity_withholds_its_candidates_when_the_login_ends_at_receipt_admission(service, monkeypatch):
+@pytest.mark.parametrize("arguments", [QUERY, {"action": "inspect"}], ids=["query", "inspect"])
+def test_title_ambiguity_withholds_its_candidates_when_the_login_ends_at_receipt_admission(
+    service, monkeypatch, arguments,
+):
     from test_collection_field_admission import GUEST
 
     from exomem.governance import authorization_request, receipts
@@ -325,10 +328,9 @@ def test_title_ambiguity_withholds_its_candidates_when_the_login_ends_at_receipt
         return not revoked.is_set()
 
     async def read():
-        proof = authorization_request.RecordsRelease(asyncio.get_running_loop(), origin_active, lambda: ((), False),
-                                                     ((), False))
-        with authorization_request.records_release_scope(proof):
-            await asyncio.to_thread(read_as, root, GUEST, {**QUERY, "collection": "Work"})
+        origin = authorization_request.WireOrigin(asyncio.get_running_loop(), origin_active)
+        with authorization_request.wire_origin_scope(origin):
+            await asyncio.to_thread(read_as, root, GUEST, {**arguments, "collection": "Work"})
 
     monkeypatch.setattr(receipts, "append_event", append)
     with pytest.raises(authorization_request.AuthorizationContextUnavailable):
@@ -598,6 +600,16 @@ def test_a_read_with_no_free_slot_waits_then_answers_query_busy_and_never_queues
     assert 0.4 <= waited < 3, "the read waits for a slot up to its acceptance deadline"
     names = {span["name"].split("@", 1)[0] for span in spans}
     assert "store.reader_wait" in names and names.isdisjoint({"store.call", "store.queue_wait"})
+
+
+def test_an_available_slot_cannot_admit_a_reader_after_its_deadline():
+    from exomem.collection_store import reader_gate
+
+    gate = reader_gate.ReaderGate(slots=1, reserve=0)
+    assert gate.take_store_read(client=None, until=time.monotonic() - 1) is None
+    slot = gate.take_store_read(client=None, until=time.monotonic() + 1)
+    assert slot is not None
+    slot.release()
 
 
 def test_one_client_that_fans_out_cannot_take_the_slot_another_client_needs(service):
@@ -891,6 +903,29 @@ def test_a_title_lookup_reads_again_when_a_commit_lands_before_its_session(servi
     assert [match["title"] for match in reply["matches"]] == ["Lead"]
 
 
+def test_a_title_lookup_retries_when_a_matching_row_lands_during_filtering(service, monkeypatch):
+    from exomem.collection_store import title_lookup
+
+    root = service.root
+    a_collection_with_title_lookup(root)
+    revalidate = title_lookup.revalidate
+    checked = []
+
+    def save_then_check(*args):
+        checked.append(1)
+        if len(checked) == 1:
+            with ThreadPoolExecutor(max_workers=1) as writer:
+                writer.submit(call, root, "record_memory", action="append", collection=TITLED,
+                              item={"title": "Late lantern"}, why="land during the read").result(timeout=10)
+        return revalidate(*args)
+
+    monkeypatch.setattr(title_lookup, "revalidate", save_then_check)
+    reply = call(root, "record_memory", action="find_title", title="Late lantern")
+
+    assert len(checked) == 2
+    assert [match["title"] for match in reply["matches"]] == ["Late lantern"]
+
+
 def test_an_inspection_of_link_counts_reads_again_when_a_commit_lands_on_its_collection(service, monkeypatch):
     from test_records_read_routes_agree import LINKED, a_collection_with_a_link
 
@@ -901,6 +936,59 @@ def test_an_inspection_of_link_counts_reads_again_when_a_commit_lands_on_its_col
     assert len(landed) == 1
     assert len(moves) == 1
     assert reply["links"][0]["link"] == "related"
+
+
+def test_an_inspection_rechecks_the_collection_after_its_terminal_filter(service, monkeypatch):
+    from exomem.governance import egress
+
+    root = service.root
+    emit = egress.emit_boundary_receipt
+    attempted = []
+
+    def save_before_release(collector, **kwargs):
+        attempted.append(1)
+        if len(attempted) == 1:
+            with ThreadPoolExecutor(max_workers=1) as writer:
+                writer.submit(call, root, "record_memory", action="append", collection=CID,
+                              item={"title": "Late row"}, why="land after filtering").result(timeout=10)
+        return emit(collector, **kwargs)
+
+    monkeypatch.setattr(egress, "emit_boundary_receipt", save_before_release)
+    reply = call(root, "record_memory", action="inspect", collection=CID)
+
+    assert len(attempted) == 2
+    assert reply["coverage"]["committed"] == 2
+
+
+def test_an_inspection_withholds_the_result_if_its_lease_is_revoked_at_release(service, monkeypatch):
+    from exomem.governance import egress, receipts
+
+    root = service.root
+    store = runtime._server(root).runtime
+    admit, emit = store._admit, egress.emit_boundary_receipt
+    before = receipts.event_records(root)
+    revoked = False
+
+    def checked_admit(token, *, reads=False):
+        if revoked and reads:
+            raise OpError("WRITER_FENCED", "the coordinator revoked the read's lease")
+        return admit(token, reads=reads)
+
+    def revoke_at_release(collector, **kwargs):
+        nonlocal revoked
+        if kwargs.get("admit") is not None:
+            revoked = True
+        return emit(collector, **kwargs)
+
+    with monkeypatch.context() as changes:
+        changes.setattr(store, "_admit", checked_admit)
+        changes.setattr(egress, "emit_boundary_receipt", revoke_at_release)
+        with pytest.raises(OpError, match="writer lease moved") as withheld:
+            call(root, "record_memory", action="inspect", collection=CID)
+
+    assert withheld.value.code == "COLLECTION_STORE_BUSY"
+    assert revoked
+    assert receipts.event_records(root) == before
 
 
 @pytest.fixture
