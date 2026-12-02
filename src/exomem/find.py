@@ -616,8 +616,10 @@ class FreshnessSnapshot:
         | None = None,
         stale_recall_scopes: frozenset[str] = frozenset(),
         pending: Any | None = None,
+        bound_wait: bool = False,
     ) -> None:
         self._root = vault_root
+        self._bound_wait = bound_wait
         self._require_live_recall = require_live_recall
         self._timings = timings
         # Exact pending custody this request may serve from. It is part of the
@@ -656,12 +658,12 @@ class FreshnessSnapshot:
             self._kb = self._scope_key("kb")
         return self._kb
 
-    def vault(self, *, bound_wait: bool = False) -> tuple[int, int, str]:
+    def vault(self) -> tuple[int, int, str]:
         if self._vault is None:
-            self._vault = self._scope_key("vault", bound_wait=bound_wait)
+            self._vault = self._scope_key("vault")
         return self._vault
 
-    def _scope_key(self, scope: str, *, bound_wait: bool = False) -> tuple[int, int, str]:
+    def _scope_key(self, scope: str) -> tuple[int, int, str]:
         from . import lexstore
 
         # A store-mode vault's key is its snapshot's revision: no page has a file to stat.
@@ -670,7 +672,8 @@ class FreshnessSnapshot:
 
             return read.scope_triple(self._root, scope)
         live = (
-            None if find_corpus.store_serves(self._root) else freshness.triple(self._root, scope, bound_wait=bound_wait)
+            None if find_corpus.store_serves(self._root)
+            else freshness.triple(self._root, scope, bound_wait=self._bound_wait)
         )
         return live if live is not None else _walk_freshness_key(_corpus_walk(self._root, scope))
 
@@ -9470,7 +9473,8 @@ def _get_query_resolver(
     # keyed at R1 that listed the pages of R1+1 would show a reader still pinned at R1 a page it cannot see.
     with store_read.request_snapshot(root):
         if freshness is None:
-            freshness = FreshnessSnapshot(root).vault(bound_wait=bound_wait)
+            snapshot = FreshnessSnapshot(root, bound_wait=True) if bound_wait else FreshnessSnapshot(root)
+            freshness = snapshot.vault()
         checkpoint = freshness_module.consumer_checkpoint(root, "vault", bound_wait=bound_wait)
         if checkpoint.triple != freshness:
             checkpoint = None
