@@ -1252,8 +1252,11 @@ def cross_node_http(link: Link, record: StepRecord, backend: str) -> list[str]:
     marker = secrets.token_hex(16)
     if in_pod(link, served, "sh", "-c", f"printf %s {marker} > /www/probe").returncode != 0:
         raise StepFailure(f"could not write the marker in {served}")
-    url = f"http://{pod_status(link, served)['podIP']}:{HTTP_PORT}/probe"
-    between_nodes = f"ip and host {SERVER_IP} and host {AGENT_IP}"
+    client_ip, served_ip = pod_status(link, client)["podIP"], pod_status(link, served)["podIP"]
+    url = f"http://{served_ip}:{HTTP_PORT}/probe"
+    # Node to node, and anything addressed to or from either probe pod: a pod packet that left the node
+    # unencapsulated carries a pod address outside, falls in "other", and fails the WireGuard capture.
+    between_nodes = f"ip and ((host {SERVER_IP} and host {AGENT_IP}) or host {client_ip} or host {served_ip})"
     with capture(link, link.agent, "eth0", f"http-{backend}", between_nodes) as pcap:
         body = in_pod(link, client, "curl", "-sS", "--max-time", "10", url)
         timed = in_pod(link, client, "sh", "-c", f"for i in $(seq {TIMED_REQUESTS}); do curl -sS --max-time 10 "

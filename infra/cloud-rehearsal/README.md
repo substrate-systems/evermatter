@@ -490,8 +490,10 @@ CA was rotated:
 11. **5.8:** a new pod that the scheduler places on the agent runs, and
     `kubectl exec` reaches it through the agent's kubelet.
 12. **1.2:** on VXLAN, the server's ping pod fetches a random marker from the
-    agent's over HTTP while `tcpdump` captures on the agent's link. The capture
-    must hold VXLAN packets and the marker in clear. A capture that cannot see
+    agent's over HTTP while `tcpdump` captures on the agent's link: packets
+    between the nodes, and any packet to or from either probe pod's address,
+    so a pod packet that leaves unencapsulated is caught. The capture must hold
+    VXLAN packets and the marker in clear. A capture that cannot see
     the plaintext could not see a leak in check 15. The check times 20
     requests.
 13. **1.2:** the switch to `wireguard-native`, by the runbook's steps, server
