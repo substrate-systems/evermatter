@@ -1153,7 +1153,7 @@ def test_the_mint_the_reaper_and_the_overdue_check_take_their_values_from_the_on
     # value reaches the admission policy, the mint's ConfigMap, the reaper and cellctl's check alike,
     # and no Python module or script repeats one. Catches a mint that still asks for 55 minutes where
     # the deployment set a shorter bound.
-    documents = _helm_template("--set", "breakGlass.maxTtlMinutes=40", "--set", "breakGlass.overdueAfterMinutes=7")
+    documents = _helm_template("--set", "breakGlass.maxTtlMinutes=40", "--set", "breakGlass.overdueAfterMinutes=4")
     mint = _find(documents, "ConfigMap", "exomem-break-glass")
     assert mint["metadata"]["namespace"] == "exomem-platform"
     assert mint["data"] == {"group": BREAK_GLASS_GROUP, "role": BREAK_GLASS_ROLE, "ttlLabel": BREAK_GLASS_TTL_LABEL,
@@ -1173,7 +1173,7 @@ def test_the_mint_the_reaper_and_the_overdue_check_take_their_values_from_the_on
         assert env["CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS"] == str(40 * 60)
         # The reaper reads a label with the pattern that admission checks it with.
         assert ttl_format == f"variables.ttl.matches('{env['CELLCTL_BREAK_GLASS_TTL_PATTERN']}')"
-    assert cellctl_env["CELLCTL_BREAK_GLASS_OVERDUE_SECONDS"]["value"] == str(7 * 60)
+    assert cellctl_env["CELLCTL_BREAK_GLASS_OVERDUE_SECONDS"]["value"] == str(4 * 60)
     messages = " ".join(validation["message"] for validation in policy["validations"])
     assert "at most 40 minutes" in messages and BREAK_GLASS_TTL_LABEL in messages
 
