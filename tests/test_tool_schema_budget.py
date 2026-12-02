@@ -115,16 +115,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `inspect_memory` round up to 10.
 # The read door's `sources.by_url` operation (add-link-capture) took the wire to 36,078 B and inspect_memory to
 # 2,345 B; both round up to 10. With recall_context's later growth the total again rounds the wire up to 10.
-# `sources` on `add_record` and `edit_record`, which binds a row version to the Source and Evidence pages it uses so
-# the row keeps their classes, adds 133 B on each tool (propagate-sensitivity-through-derivation).
-TOTAL_BUDGET = 36_090 + 266
+# Evidence upload declarations and Sources on both Records writes take the combined wire to 36,430 B.
+TOTAL_BUDGET = 36_430
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
     "add_observation": 1940,
     "add_plan_item": 500,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
-    # `sources` (propagate-sensitivity-through-derivation) adds 133 B to the `effective_at` growth: 1,624 B.
+    # `sources` (propagate-sensitivity-through-derivation) takes `add_record` to 1,628 B.
     "add_record": 1630,
     "cancel_uploads": 600,
     "create_note": 2060,
@@ -159,7 +158,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 1730,
+    "upload_files": 1810,  # the declared Evidence `filename` (declared-upload-allowance)
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only
