@@ -1713,6 +1713,43 @@ def test_a_busy_save_with_an_earlier_state_dependent_check_keeps_its_replay_refu
     assert _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")["error"]["code"] == code
 
 
+@pytest.mark.parametrize("selection", ["ambiguous title", "stale item"])
+def test_new_fields_keeps_the_earlier_records_selection_refusal(vault, managers, drainer, monkeypatch, selection):
+    _, holder = managers
+    manifest = setup_ledger_collection(vault)
+    record = _command("record_memory")
+    add = {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item": ledger_item(), "why": "record an entry"}
+    if selection == "ambiguous title":
+        duplicate = manifest.parent.with_name("Other publications")
+        (duplicate / "Entries").mkdir(parents=True)
+        (duplicate / "_collection.md").write_text(
+            LEDGER_MANIFEST_TEXT.replace("5e9d1e2f-8f0a-4b6c-9d21-6f0f4a2b7c31", _A_RECORD_UUID), encoding="utf-8",
+        )
+        call = {**add, "collection": "Publications ledger", "new_fields": []}
+        code = "AMBIGUOUS_COLLECTION"
+    else:
+        _send(record, vault, add)
+        read = _send(record, vault, {"action": "query", "collection": LEDGER_COLLECTION_PATH})
+        (row,) = read["rows"]
+        update = {"action": "update", "collection": LEDGER_COLLECTION_PATH, "item_id": row["id"],
+                  "changes": {"word_count": 43}, "why": "correct the count"}
+        _send(record, vault, update)
+        call = {**update, "new_fields": [], "changes": {"word_count": 44}}
+        code = "STALE_ITEM"
+
+    with pytest.raises(OpError, match=code):
+        _send(record, vault, call)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        result = _send(record, vault, call, scope="principal:session-b")
+        assert result["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    failed = _wait_for_state(vault, result["queued_write"]["ref"], "failed")
+    assert failed["error"]["code"] == code
+
+
 @pytest.mark.parametrize(("holding", "code"), [
     (True, "UNREPRESENTABLE_RECORD_BODY"),
     (False, "SCHEMA_ENUM"),

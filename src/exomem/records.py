@@ -119,7 +119,7 @@ _APPEND_KEY_REMEDIATION = (
     f"{_ITEM_KEY_IDENTITY}. To derive it from a declared natural key, omit item_key and supply that key's fields."
 )
 _EDIT_KEY_REMEDIATION = (
-    f"{_ITEM_KEY_IDENTITY}. Read the row, then use its versioned item_id, or its item_key with both current guards."
+    "Read the row, then use its versioned item_id, or its UUID with both current guards."
 )
 
 

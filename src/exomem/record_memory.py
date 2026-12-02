@@ -1224,13 +1224,28 @@ def value_refusal(
 
 
 def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
-    """Check facade fields and collection spelling without reading the manifest."""
+    """Prove collection spelling for a plain append after its earlier argument checks."""
+    # These are the fields of the plain append. Other forms can bind a row, resume a hold or start a collection first.
+    plain = {"action", "collection", "item", "why", "new_fields"}  # nosemgrep: ep-word-membership -- closed facade fields.
+    if arguments.get("action") != "append" or any(value is not None and key not in plain
+                                                   for key, value in arguments.items()):
+        return None
+    error = collection_refs.unspellable_path_refusal(arguments.get("collection"))
+    if error is None:
+        return None  # Title selection or row binding may refuse before new_fields is considered.
     if (names := arguments.get("new_fields")) is not None:
         try:
             _validate_new_fields(arguments.get("action"), arguments, names, arguments.get("new_collection"))
-        except OpError as error:
-            return error
-    return collection_refs.unspellable_path_refusal(arguments.get("collection"))
+        except OpError as facade_refusal:
+            return facade_refusal
+    if not isinstance(item := arguments.get("item"), Mapping):
+        return None
+    try:
+        records._validate_why(arguments.get("why"))
+        records._refuse_excluded_authored_names(item)
+    except CollectionError:
+        return None  # A leaf can refuse its own item or rationale before resolving the manifest.
+    return error
 
 
 def refuse_arguments(detail: str) -> Never:
