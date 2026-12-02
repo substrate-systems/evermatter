@@ -90,6 +90,21 @@ def _page_hash(page: Path) -> str:
     return vault.content_hash(page.read_bytes().decode("utf-8"))
 
 
+@pytest.mark.parametrize(
+    "argument", [*observe_memory._RELOCATION_FORBIDDEN, "unit", "span", "validate_only"]
+)
+def test_a_move_refuses_every_argument_that_only_an_edit_takes(
+    tmp_path: Path, argument: str
+) -> None:
+    """The move's check reads the call's arguments by name, so a renamed parameter would
+    leave it free to carry what only an edit takes."""
+    home = f"exomem://unit/{PAGE_ID}"
+    with pytest.raises(observe_memory.ObserveMemoryError, match="requires the destination path"):
+        observe_memory.observe_memory(
+            tmp_path, path=PAGE, operation="move", unit_ref=home, **{argument: "x"}
+        )
+
+
 def test_dated_and_compact_observations_share_a_section_before_references(tmp_path: Path) -> None:
     page = _write_page(tmp_path, source=_page_source(
         "# Observe\n\n## Observations\n\n- [rule] Earlier fact ^earlier\n\n"

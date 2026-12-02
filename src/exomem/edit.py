@@ -59,7 +59,6 @@ from . import (
 from . import find as find_module
 from .cli_ops import OpError
 from .kbdir import (
-    kb_page_relative_form,
     kb_page_target,
     managed_join,
     managed_relative,
@@ -583,49 +582,6 @@ class _Editable:
     has_frontmatter: bool
 
 
-#: What an edit of an append-only page is told when no governed correction applies to it.
-_APPEND_ONLY_ADVICE = "Add a corrective source instead, or compile a downstream note that supersedes the framing."
-
-
-def append_only_refusal(rel_path: str, vault_root: Path | None = None) -> EditError | None:
-    """The refusal for an edit of a page in an append-only tree (Sources, Evidence), or None.
-
-    `load_editable` raises it once the page resolves, passing `vault_root` so that a captured Source's refusal
-    names its governed correction, which reads that page. Without `vault_root` the refusal gives the general
-    advice and depends on the spelling alone.
-    """
-    append_only = in_append_only_tree(rel_path)
-    if append_only is None:
-        return None
-    route = _APPEND_ONLY_ADVICE
-    if vault_root is not None:
-        from . import source_corrections
-
-        # A captured Source has a governed correction; other append-only material keeps the general advice.
-        route = source_corrections.correction_route(vault_root, rel_path) or route
-    return EditError(
-        code="INVALID_EDIT",
-        missing=["path"],
-        reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
-    )
-
-
-def append_only_path_refusal(path: str) -> EditError | None:
-    """`append_only_refusal` for a page path as the caller spelled it: from the spelling alone, reading nothing.
-
-    The busy intake raises it for a save that the replay would refuse, so it names the append-only rule for any
-    spelling under such a tree, whether or not the page exists, and never reads the page. A spelling that
-    `_resolve` may take elsewhere than it reads (a leading separator, a drive letter, a `.` or `..` segment)
-    is left to `_resolve`, which decides its escape.
-    """
-    text = path.strip()
-    parts = text.replace("\\", "/").split("/")
-    dot_segments = {".", ".."}  # nosemgrep: ep-lexical-intent -- path syntax fixes them.
-    if not text or text[0] in "/\\" or text[1:2] == ":" or any(part in dot_segments for part in parts):
-        return None
-    return append_only_refusal(kb_page_relative_form(text))
-
-
 def load_editable(
     vault_root: Path,
     path: str,
@@ -644,8 +600,19 @@ def load_editable(
     """
     abs_path, rel_path = _resolve(vault_root, path)
 
-    if (refusal := append_only_refusal(rel_path, vault_root)) is not None:
-        raise refusal
+    append_only = in_append_only_tree(rel_path)
+    if append_only is not None:
+        from . import source_corrections
+
+        # A captured Source has a governed correction; other append-only material keeps the general advice.
+        route = source_corrections.correction_route(vault_root, rel_path) or (
+            "Add a corrective source instead, or compile a downstream note that supersedes the framing."
+        )
+        raise EditError(
+            code="INVALID_EDIT",
+            missing=["path"],
+            reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
+        )
 
     try:
         snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path)

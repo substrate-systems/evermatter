@@ -79,7 +79,7 @@ _REQUEST_ARGUMENTS = (
 )
 #: The operations that relocate a unit and edit none: they take a destination and the home unit.
 # nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
-RELOCATION_OPERATIONS = frozenset({"embed", "move"})
+_RELOCATION_OPERATIONS = frozenset({"embed", "move"})
 #: The arguments that a relocation refuses.
 # nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
 _RELOCATION_FORBIDDEN = (
@@ -172,10 +172,18 @@ def observe_memory(
     """
     op = str(operation or "").strip().lower()
     _require_operation(op)
-    if op in RELOCATION_OPERATIONS:
+    if op in _RELOCATION_OPERATIONS:
         from . import unit_embeds, unit_moves
 
-        _require_relocation_request(op, locals())  # `locals()` is the call's own arguments here
+        _require_relocation_request(op, {
+            "unit_ref": unit_ref, "unit": unit, "span": span, "validate_only": validate_only,
+            "category": category, "content": content, "kind": kind, "tags": tags,
+            "context": context, "relations": relations, "verdict": verdict, "check_by": check_by,
+            "as_of": as_of, "until": until, "id": id, "relation_disposition": relation_disposition,
+            "relation_review_hash": relation_review_hash,
+            "relation_review_reason": relation_review_reason,
+            "transition_token": transition_token, "target_fingerprints": target_fingerprints,
+        })
         relocate = unit_embeds.embed if op == "embed" else unit_moves.move
         return relocate(
             vault_root,
@@ -2174,16 +2182,17 @@ def request_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpErro
     """The refusal that a call's own arguments get from `observe_memory` before it reads a page.
 
     The busy intake raises it instead of queueing a save that its replay would refuse, with the code
-    and message that the commit gives for that mistake. It reads no page and no vault state. A call
-    with two mistakes may be refused for either one: the commit can reach a state check first.
+    and message that the commit gives for that mistake. It reads no page and no vault state.
+    `arguments` hold the call's defaults too (`commands._arguments_with_defaults`). A call with two
+    mistakes may be refused for either one: the commit can reach a state check first.
     """
-    op = str(arguments.get("operation", "add") or "").strip().lower()
+    op = str(arguments.get("operation") or "").strip().lower()
     unit_ref, unit, span = arguments.get("unit_ref"), arguments.get("unit"), arguments.get("span")
     validate_only = bool(arguments.get("validate_only"))
     fields = {name: arguments.get(name) for name in _REQUEST_ARGUMENTS}
     try:
         _require_operation(op)
-        if op in RELOCATION_OPERATIONS:
+        if op in _RELOCATION_OPERATIONS:
             _require_relocation_request(op, arguments)
         else:
             _require_edit_request(

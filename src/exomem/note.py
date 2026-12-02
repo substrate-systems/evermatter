@@ -1103,11 +1103,12 @@ def request_refusal(arguments: Mapping[str, Any]) -> NoteError | None:
     """The refusal that a `remember` call's own arguments get, or None; it reads no registry, vault or page.
 
     The busy intake raises it instead of queueing a note that its replay would refuse, with the code and
-    message that the commit gives for that mistake. The project registry is the one check left to the
+    message that the commit gives for that mistake. `arguments` hold the call's defaults too
+    (`commands._arguments_with_defaults`). The project registry is the one check left to the
     commit, because the commit registers the call's own project keys first. A call that also has a
     registry mistake may therefore be refused for the request's mistake, not the commit's first one.
     """
-    note_type = arguments.get("note_type", "insight")  # the default of `remember`, the only caller
+    note_type = arguments.get("note_type")
     if (error := _summary_error(arguments.get("summary"))) is not None:
         return error
     status = arguments.get("status")
@@ -1128,6 +1129,7 @@ def request_refusal(arguments: Mapping[str, Any]) -> NoteError | None:
         bridge_scope=arguments.get("bridge_scope"),
         bridge_review=arguments.get("bridge_review"),
         vault_root=None,
+        adjust={},  # as the commit passes it: a lone `project` is applied as `projects`, and the message says so
     )
     return None if err is None else NoteError(err.code, err.missing, err.reason)
 

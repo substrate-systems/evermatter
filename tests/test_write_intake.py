@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
+import inspect
 import json
 import os
 import sqlite3
@@ -1604,6 +1605,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
 
 @pytest.mark.parametrize(("command", "call", "code"), [
     ("remember", {**_NOTE, "note_type": "experiment"}, "INVALID_NOTE"),
+    ("remember", {**_NOTE, "note_type": "insight", "project": "alpha", "status": "bogus"}, "INVALID_NOTE"),
     ("remember", {**_NOTE, "sensitivity": _NO_SUCH_CLASS}, "SENSITIVITY_CLASS_UNKNOWN"),
     ("preserve_evidence", {"scope": "case-1", "category": "notes", "filename": "n.txt", "content": "text",
                            "sensitivity": _NO_SUCH_CLASS}, "SENSITIVITY_CLASS_UNKNOWN"),
@@ -1623,7 +1625,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md",
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
 ], ids=[
-    "note-missing-its-experiment-fields", "note-unknown-sensitivity", "evidence-unknown-sensitivity",
+    "note-missing-its-experiment-fields", "note-with-a-lone-project-and-a-bad-status", "note-unknown-sensitivity", "evidence-unknown-sensitivity",
     "recap-unknown-sensitivity", "assess-without-a-target", "observation-without-content",
     "observation-unknown-relation-disposition", "observation-outside-the-kb",
     "record-append-item-key", "record-update-item-key", "plan-collection-outside-the-vault",
@@ -1652,78 +1654,35 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
     _wait_for_state(vault, first, "applied")
 
 
-_A_SOURCE = "Knowledge Base/Sources/Articles/2026-06-02-postgres-autovacuum-tuning.md"
-_APPEND_ONLY_SENTENCE = " is in Sources/, which is append-only (SKILL.md rule 2). "
-
-
-def test_an_edit_of_a_source_behind_the_queue_is_refused_at_once_with_advice_that_reads_no_page(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("command", "operation", "parameter", "patched", "call"), [
+    ("remember", commands.op_remember, "note_type", "experiment", _NOTE),
+    ("observe_memory", commands.op_observe_memory, "operation", "assess",
+     {"path": _FLAG_PAGE, "category": "operating_constraint", "content": "Keep each step small"}),
+], ids=["remember-note-type", "observe-operation"])
+def test_a_busy_check_reads_an_omitted_argument_from_the_signature_the_replay_runs_with(
+    monkeypatch: pytest.MonkeyPatch, command: str, operation, parameter: str, patched: str, call: dict,
 ) -> None:
-    """Defect: an observation of a Source came back queued and failed only at the replay. The commit adds the
-    Source's own correction route, which it reads from the page; the busy reply names the rule and gives the
-    general advice, so that it is the same whether or not the page exists."""
-    _writer, holder = managers
-    observe = _command("observe_memory")
-    with pytest.raises(ValueError, match="INVALID_EDIT") as committed:
-        _send(observe, vault, {**_ADD_TO_THE_FLAG_PAGE, "path": _A_SOURCE})
-    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
-    try:
-        replies = []
-        for page in (_A_SOURCE, "Knowledge Base/Sources/Articles/no-such-source.md"):
-            with pytest.raises(ValueError, match="INVALID_EDIT") as refused:
-                _send(observe, vault, {**_ADD_TO_THE_FLAG_PAGE, "path": page}, scope="principal:session-b")
-            replies.append(str(refused.value).replace(page, "<page>"))
-        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
-    finally:
-        paused.set()
-    _wait_for_state(vault, first, "applied")
-    assert replies[0] == replies[1]
-    assert f"{_A_SOURCE}{_APPEND_ONLY_SENTENCE}" in str(committed.value)
-    assert f"<page>{_APPEND_ONLY_SENTENCE}Add a corrective source instead" in replies[0]
-    assert "To correct this Source" in str(committed.value)
-    assert "To correct this Source" not in replies[0]
-
-
-@pytest.mark.parametrize("spelling", [
-    "Knowledge Base/Sources/../../../other-vault/Knowledge Base/Sources/Articles/secret.md",
-    "Sources/../../../other-vault/Knowledge Base/Sources/Articles/secret.md",
-], ids=["vault-relative", "kb-relative"])
-def test_an_edit_path_that_climbs_out_of_the_vault_gets_nothing_from_a_page_behind_the_queue(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, spelling: str
-) -> None:
-    """Defect: the busy refusal of an edit of a Source read the page that a `..` spelling named, in another
-    vault: its reply carried that Source's ref and showed whether the file exists. The reply is now the same
-    whether the file exists or not, and holds nothing from it."""
-    _writer, holder = managers
-    secret = vault.parent / "other-vault" / "Knowledge Base/Sources/Articles/secret.md"
-    other_id = "0d5f6f6e-3c1b-4f56-a8a2-7f0c1d5b9e42"
-    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
-    try:
-        call = {**_ADD_TO_THE_FLAG_PAGE, "path": spelling}
-        secret.parent.mkdir(parents=True)
-        page = (vault / _A_SOURCE).read_text(encoding="utf-8")
-        secret.write_text(page.replace("---\n", f"---\nexomem_id: {other_id}\n", 1), encoding="utf-8")
-        present = _send(_command("observe_memory"), vault, call, scope="principal:session-b")
-        secret.unlink()
-        missing = _send(_command("observe_memory"), vault, call, scope="principal:session-c")
-    finally:
-        paused.set()
-    _wait_for_state(vault, first, "applied")
-    assert (missing["state"], sorted(missing)) == (present["state"], sorted(present))
-    assert missing["state"] == "queued"
-    for reply in (missing, present):
-        assert other_id not in json.dumps(reply, default=str)
+    """Defect: the request checks restated the defaults of `remember` and `observe_memory`, and the surface
+    drops an argument that equals its default, so a changed default would be judged by the old one."""
+    assert commands.refusal_before_queueing(_command(command), call) is None
+    signature = inspect.signature(operation)
+    monkeypatch.setattr(operation, "__signature__", signature.replace(parameters=[
+        p.replace(default=patched) if p.name == parameter else p for p in signature.parameters.values()
+    ]), raising=False)
+    assert commands.refusal_before_queueing(_command(command), call) is not None
 
 
 @pytest.mark.parametrize(("command", "call"), [
     ("remember", {**_NOTE, "note_type": "experiment", "domain": "release", "started": "2026-11-02",
                   "duration": "2 weeks", "sensitivity": ["identity"]}),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "tags": ["rollout"], "context": "from the review"}),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": "Sources/Citation standards"}),
     ("record_memory", {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": _A_RECORD_UUID,
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}),
     ("preserve_evidence", {"scope": "case-1", "category": "notes", "filename": "n.txt", "content": "text",
                            "sensitivity": ["identity"]}),
-], ids=["note-with-its-experiment-fields", "observation", "record-with-a-uuid-key", "evidence-with-a-known-class"])
+], ids=["note-with-its-experiment-fields", "observation", "observation-of-a-title-in-a-sources-folder",
+        "record-with-a-uuid-key", "evidence-with-a-known-class"])
 def test_a_valid_save_behind_the_queue_is_still_queued(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict,
 ) -> None:

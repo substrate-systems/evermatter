@@ -16527,27 +16527,26 @@ def _observation_absolute_path_refusal(raw_path: str) -> ValueError | None:
     return None
 
 
+def _arguments_with_defaults(operation: Callable[..., Any], arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """`arguments` with each parameter that the call omitted set to the default of `operation`'s signature.
+
+    The surface drops an argument that equals its default, and the replay runs `operation` with that default.
+    A request check that reads these arguments reads the same default, and states none of its own.
+    """
+    defaults = {
+        name: parameter.default
+        for name, parameter in inspect.signature(operation).parameters.items()
+        if parameter.default is not inspect.Parameter.empty
+    }
+    return {**defaults, **arguments}
+
+
 def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    arguments = _arguments_with_defaults(op_observe_memory, arguments)
     if (outside := _observation_absolute_path_refusal(str(arguments.get("path") or "").strip())) is not None:
         return outside
     error = observe_memory_module.argument_refusal(arguments)
-    if error is not None:
-        return error.leaf_error() if isinstance(error, observe_memory_module.ObserveMemoryError) else error
-    # A unit reference may name another parent than `path`, a memory reference or a title needs a lookup, and a
-    # relocation names a destination, so those calls are left to the commit. This reads no page: the commit reads
-    # the Source for its correction advice, and no answer here may tell a page that exists from one that does not.
-    raw_path = str(arguments.get("path") or "")
-    operation = str(arguments.get("operation", "add") or "").strip().lower()
-    if (
-        arguments.get("unit_ref")
-        or operation in observe_memory_module.RELOCATION_OPERATIONS
-        or memory_refs_module.names_reference(raw_path.strip())
-    ):
-        return None
-    append_only = edit_module.append_only_path_refusal(raw_path)
-    if append_only is None:
-        return None
-    return observe_memory_module.ObserveMemoryError(append_only.code, append_only.reason).leaf_error()
+    return error.leaf_error() if isinstance(error, observe_memory_module.ObserveMemoryError) else error
 
 
 def _note_type_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
@@ -16559,7 +16558,7 @@ def _note_type_argument_refusal(arguments: Mapping[str, Any]) -> Exception | Non
 
 
 def _remember_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
-    error = note_module.request_refusal(arguments)
+    error = note_module.request_refusal(_arguments_with_defaults(op_remember, arguments))
     return None if error is None else ValueError(_leaf_error_message(error))
 
 
