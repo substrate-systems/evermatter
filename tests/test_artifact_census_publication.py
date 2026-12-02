@@ -231,9 +231,12 @@ def test_a_cold_gate_obeys_its_deadline_while_indexing_pending_store_pages(
     monkeypatch.setattr(artifact_census, "_store_page_paths", lambda _vault: pending)
     budget = request_budget.RequestBudget(seconds=60)
     add_file = artifact_census._Tables.add_file
+    indexed = []
 
     def add_then_expire(tables, relative):
         add_file(tables, relative)
+        if relative in pending:
+            indexed.append(relative)
         if relative == pending[0]:
             budget.deadline = time.monotonic()
 
@@ -242,6 +245,7 @@ def test_a_cold_gate_obeys_its_deadline_while_indexing_pending_store_pages(
     with request_budget.checking(request_budget.ReadCheckpoint(budget, bound_disclosure=True)):
         with pytest.raises(request_budget.ReadBudgetExhausted):
             _gate(vault, "See second-pending.md.")
+    assert indexed == [pending[0]]
     assert _gate(vault, "See second-pending.md.") == "See [withheld]."
 
 
