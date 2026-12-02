@@ -21,8 +21,8 @@ from exomem.governance.principal import owner_principal, request_scope
 from exomem.vault_store import ownership, projector, read, rederive, verify, write
 
 
-def participants(root):
-    with request_scope(EXTERNAL), read.request_snapshot(root):
+def participants(root, principal=EXTERNAL):
+    with request_scope(principal), read.request_snapshot(root):
         return epistemic_graph.EpistemicGraphIndex(root).relation_participants(
             [], anchor=CLAIM, keep=egress.edge_view(root, find.caller_admission(root)),
             resolver=lambda: find.recall_resolver_snapshot(root),
@@ -125,7 +125,7 @@ def test_name_group_edges_equal_the_corpus_algorithm(stored, writer, monkeypatch
     if layout in {"title", "unicode", "title suffix"}:
         visible, hidden = "Knowledge Base/Notes/Visible.md", "Knowledge Base/Notes/Hidden.md"
     elif layout == "stem-title":
-        hidden = "Knowledge Base/Notes/Hidden.md"
+        visible = "Knowledge Base/Notes/Visible.md"
     elif layout == "root":
         visible, hidden = "Knowledge Base/Notes/Beacon.md", "Notes/Beacon.md"
         target = "Notes/Beacon"
@@ -148,6 +148,10 @@ def test_name_group_edges_equal_the_corpus_algorithm(stored, writer, monkeypatch
     find.clear_cache()
     actual = participants(stored)
     assert (visible in actual.paths) == (layout != "all withheld")
+    if layout == "stem-title":
+        owner = participants(stored, owner_principal(surface="library"))
+        assert hidden in owner.paths and visible not in owner.paths
+        assert hidden not in actual.paths
 
     def corpus_keys(view):
         resolver = view._shared_resolver()
@@ -185,6 +189,29 @@ def test_released_page_ranks_alone_lose_a_root_path_candidate(stored, writer):  
 
     assert warning is None and resolved == root_page.removesuffix(".md")
     assert ranked == (stored_page,)
+
+
+def test_an_authored_root_link_keeps_the_knowledge_base_graph_scope(stored, writer):  # noqa: F811
+    """A root-path candidate outside the graph corpus does not change the graph edge."""
+    restrict_external(stored, 'tags: ["secret"]')
+    root_page = "Notes/Beacon.md"
+    managed = "Knowledge Base/Notes/Beacon.md"
+    root_bytes = b"---\ntitle: Beacon\ntype: note\ntags: [secret]\n---\nThe light marks a safe landing.\n"
+    managed_bytes = b"---\ntitle: Beacon\ntype: note\n---\nThe light marks a safe landing.\n"
+    (stored / root_page).parent.mkdir()
+    (stored / root_page).write_bytes(root_bytes)
+    source = b"---\ntitle: Claim\ntype: insight\n---\nSee [[Notes/Beacon]].\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test root link candidates",
+        puts=(write.PagePut(managed, managed_bytes),), refresh=(root_page,),
+    ))
+    write.commit(writer, put(CLAIM, source))
+
+    owner = participants(stored, owner_principal(surface="library"))
+    external = participants(stored)
+    assert owner.status == external.status == "available"
+    assert managed in owner.paths and root_page not in owner.paths
+    assert managed in external.paths and root_page not in external.paths
 
 
 @pytest.mark.timeout(900)

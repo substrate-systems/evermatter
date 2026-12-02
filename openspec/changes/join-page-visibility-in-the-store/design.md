@@ -125,7 +125,7 @@ Batch 1 also measures the absence window after a release upgrade at the load tar
 
 ### D5. The admitted view
 
-The request builds the admitted view once and holds it on the request scope (`_RequestScope` in `src/exomem/vault_store/read.py:775`). It serves the caller it was built for: a governed statement for another caller in the same request is refused, so a request that loops over actors or narrows its purpose never reads the first caller's levels. A reader that decides for an explicit caller gets a view of its own for that identity before it converts (task 4.7). It holds:
+The request builds its default admitted view at first use. A governed statement for a different caller or purpose needs its own view. `StoreSnapshot.governed` binds the explicit caller and purpose for the statement's context, then restores the previous binding. The request keeps one view per caller and purpose until it ends. An admitted view holds:
 
 - **Filtering.** Whether `restricted_release_filter` returns a filter (`egress.py:9013`). That covers a fenced owner, RAW authority and a bound writer's collection views. For an unfiltered caller, the scope-set predicate is switched off once for each statement. Tombstones still apply.
 - **Blocked.** The policy is blocked (`policy.blocked`), the principal is unresolved, or the connector boundary is unavailable. A blocked filtering caller gets no rows from any governed view, because each egress site refuses first today (`egress.py:1241`, `egress.py:3549`).
@@ -154,9 +154,11 @@ The store creates the TEMP views when a connection opens, before `PRAGMA query_o
 
 Built on these:
 
-- `released_links` (D7).
-- `released_edges`: both ends and the authoring page must be released, and targets come from `released_links`.
-- `released_nodes`, `released_units` and `released_inbound`.
+- `released_links` serves dependency rows whose authoring page is released. It keeps the authored target for the D7 resolver.
+- `released_edges` and `released_nodes` filter owned graph rows before the reader applies a limit or count. The reader still checks that both ends and the authoring page are released.
+- `released_units` and `released_inbound` govern rows for the owned pages that support them.
+
+The D7 fallback keeps the current resolver for a released authored source. Graph derivation still uses the Knowledge Base corpus. Inbound reads also cover unowned sources in the vault corpus. Keep the existing keyed lookup and release check for eligible unowned candidates before they affect a reply, limit or basename count. A governed join on `released_pages` cannot decide those candidates.
 
 `released_inbound` keeps the inbound scan rule (`_select_inbound_wikilinks` at `vault.py:10242`). A link counts only when its text, with the anchor removed, equals the target's full path, its path without `Knowledge Base/`, or its basename when that is unique among released pages. A link by a frontmatter title that differs from the basename does not count, and `find_inbound_wikilinks` defaults to `lineage=True` (`vault.py:9966`, `vault.py:10000`), so a link by a prior path does count. The reader resolves the prior paths with `lineage_link_targets` (`vault.py:9904`) and reads the rows for each of them.
 
@@ -222,7 +224,7 @@ A mapped table becomes protected with the batch that converts its readers. `page
 | `graph_nodes` | path, title, `text` | `released_nodes`, which exposes identity and metadata columns and not `text` | batch 4 |
 | `graph_edges`, `graph_unit_links` | source and target paths | `released_edges` | batch 4 |
 | `graph_parent_refs` | path | `released_units` | batch 4 |
-| `graph_dependencies`, `graph_dependency_coverage` | source path, raw targets | `released_links`: the source page must be released | batch 4 |
+| `graph_dependencies`, `graph_dependency_coverage` | source path, raw targets | `released_links` for governed owned source reads. Keyed unowned source reads keep their release check | batch 4 after both paths are audited |
 | `link_candidate` (D7) | candidate path | `released_links`: only released candidates rank | batch 4 if the rank proof passes |
 | `inbound_links`, `inbound_sources` | source path, link line, stem | `released_inbound`, with the context exception of D6 | batch 4 |
 | `pages` (lexical) | path, title, metadata | `named_pages` and `released_pages` | batch 5 |
@@ -345,7 +347,7 @@ In store mode, as each family converts:
 - the loop of `_stored_admission_many` (`egress.py:2511`) for converted readers;
 - the published verdicts and the `_page_signatures` walk, for `find` admission (`lexstore.py:7134`, `lexstore.py:14346`);
 - if the D7 rank proof passes, in `GraphView`: `_kept_many` (`epistemic_graph.py:17778`), the store branches of `target_changes` and `_withheld_name_keys`, the restricted `_derive` (`epistemic_graph.py:17656`) and the homonym cache (`epistemic_graph.py:16493`);
-- the visibility loop of `_select_inbound_wikilinks` (function start at `src/exomem/vault.py:10242`).
+- the visibility loop of `_select_inbound_wikilinks` for sources that `released_inbound` already governs.
 
 What stays:
 

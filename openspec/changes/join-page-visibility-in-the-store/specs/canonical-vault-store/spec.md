@@ -170,7 +170,12 @@ A page that the stale route does not cover SHALL be a named exception, decided b
 
 ### Requirement: A request builds one admitted view and binds it to each connection
 
-The request SHALL build the admitted view once and hold it on the request scope. It SHALL hold whether a filter applies, a blocked state, a level for each distinct scope set, the named exceptions with their levels, the tombstone list, the sensitivity flag and the parsed access configuration with its fail-closed state. A blocked policy, an unresolved principal or an unavailable connector boundary SHALL give a filtering caller no rows.
+A request SHALL keep one admitted view per caller and purpose. Each view holds filter and blocked states, scope-set and named-exception levels, tombstones, the sensitivity flag and parsed access configuration with its fail-closed state. A blocked policy, unresolved principal or unavailable connector boundary SHALL give a filtering caller no rows.
+
+#### Scenario: A nested read uses its own caller and purpose
+
+- **WHEN** a request reads for another caller or purpose
+- **THEN** it uses that view and restores the previous binding when done
 
 #### Scenario: A blocked caller gets no rows
 
@@ -264,10 +269,11 @@ Each view SHALL resolve links as the wikilink resolver does with that view's vis
 - **THEN** the link resolves among the released candidates in the resolver's order, or is ambiguous or unresolved by the rule above
 - **AND** the result equals the resolver run on the vault without the withheld page
 
-#### Scenario: A released unowned page wins an exact root path
+#### Scenario: The wikilink resolver can select an unowned root path
 
-- **WHEN** a released unowned page matches the exact root path and a managed page matches its Knowledge Base relative spelling
-- **THEN** the reader resolves the link to the released root-path page
+- **WHEN** the wikilink resolver's input contains a released unowned exact-path match and a released managed relative-path match
+- **AND** no higher-precedence prior claim applies
+- **THEN** the resolver returns the released root-path page
 
 #### Scenario: An unresolved link follows the reader's placeholder rule
 
