@@ -14,9 +14,12 @@ import pytest
 
 from cellctl import db, reconcile
 from cellctl.key_expiry import (
+    CELL_DATA_BUCKET,
     CLUSTER_DATASTORE,
     CONTROL_DATABASE,
+    LAST_LIVE_KEY,
     OBJECT_VERSIONS,
+    OBSERVED_HIDE,
     key_expiry,
     retained_inventory,
 )
@@ -362,13 +365,16 @@ async def test_the_snapshot_records_are_listed_once_an_hour_and_only_while_a_cel
         assert deletion.cluster.node_snapshot_listings == 2
 
 
-def test_the_source_kinds_are_the_chart_schema_tokens_that_the_owner_status_reads() -> None:
-    """Defect: a kind renamed in the chart or in cellctl records a token that the Substrate owner status cannot
-    read. That status names `cluster_datastore` and `object_versions` as the stores that may still hold copies,
-    so the owner would see no store, or the wrong one, while copies remain."""
+def test_the_source_tokens_are_the_chart_schema_tokens_that_cellctl_and_the_owner_status_read() -> None:
+    """Defect: a token renamed in the chart or in cellctl passes the chart's check but is not one that cellctl or
+    the Substrate owner status reads. A renamed kind leaves the owner with no store, or the wrong one, while
+    copies remain: that status names `cluster_datastore` and `object_versions`. A renamed `starts` or `bucket`
+    makes every rendered source unreadable, so every deleted cell's date stays unknown."""
     schema = json.loads((Path(__file__).resolve().parents[3] / "infra/helm/platform/values.schema.json")
                         .read_text(encoding="utf-8"))
-    kinds = schema["properties"]["cellctl"]["properties"]["keyRetentionSources"]["items"]["properties"]["kind"]
+    tokens = schema["properties"]["cellctl"]["properties"]["keyRetentionSources"]["items"]["properties"]
 
-    assert kinds["enum"] == [CONTROL_DATABASE, CLUSTER_DATASTORE, OBJECT_VERSIONS]
-    assert kinds["enum"] == ["control_database", "cluster_datastore", "object_versions"]
+    assert tokens["kind"]["enum"] == [CONTROL_DATABASE, CLUSTER_DATASTORE, OBJECT_VERSIONS]
+    assert tokens["kind"]["enum"] == ["control_database", "cluster_datastore", "object_versions"]
+    assert tokens["starts"]["enum"] == [LAST_LIVE_KEY, OBSERVED_HIDE]
+    assert tokens["bucket"]["enum"] == [CELL_DATA_BUCKET]
