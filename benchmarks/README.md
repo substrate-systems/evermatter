@@ -243,9 +243,12 @@ decisive reference is a vault-relative page path, an `exomem://memory/<uuid>` re
 `records:<collection title>:<natural key>` (the title holds no colon). A page counts as **served** (tier A)
 when a packet block that carries page content holds it: a task-context lead, a position or stance item,
 a turn-slice item, or a working-set anchor, unit, current-state or recent-context item. It counts as
-**linked** (tier B) when a served lead links to it, or a pointer or related page names it. A record key is served when any served row of its collection appears in the
-packet, and linked when its collection manifest is a served lead or a link target of one. A page is
-**found** when search's top 10 holds it. Cases marked `ambiguous` are counted as undecided and not scored.
+**linked** (tier B) when a served lead links to it, or a pointer or related page names it. A record key
+can also give `ref`, `collection_id` and `item_key` in an object. It earns exact credit when a served row
+identifies that item. If the reply shows only a rendered key, the scorer reports the exact identity as
+unverified. A key without an item key uses collection-level credit when any row is served. A sibling
+row or a linked collection manifest gives only linked credit for an exact key. A page is **found**
+when search's top 10 holds it. The scorer excludes cases marked `ambiguous`.
 
 ```
 P=~/exomem-reach-private   # in no git work tree, or git-ignored; it holds real turns
@@ -258,28 +261,45 @@ PYTHONPATH=benchmarks uv run python -m recall_parity reach-score --private-dir $
 PYTHONPATH=benchmarks uv run python -m recall_parity reach-stability --private-dir $P --run stage1 --cases $CONTROL --base base --cand cand
 ```
 
-- `reach-capture` sets the vault, state, log and config locations under `$P/reach/<run>/<arm>` before the
-  product loads, copies an optional Records store with the SQLite backup API from a read-only source,
+- `reach-capture` copies a self-contained snapshot to `$P/reach/<run>/<arm>/vault` and runs on that copy.
+  Keep the output directory outside the snapshot. The harness refuses symlinks in the snapshot and
+  under the private directory's reach output path. It records the vault digest, so a frozen snapshot
+  may move between captures. It sets state, log and config locations under the arm before the product
+  loads, copies an optional Records store from a read-only source with the SQLite backup API,
   starts the product's own warm-up (there is no service in process, so nothing else warms the index),
   and waits, bounded by `--ready-timeout` (default 1800 s), until `search_memory` returns a result and
   `recall_context` answers instead of abstaining as warming or unavailable. The manifest records the wait
   and the final probe states. A run that never became ready is invalid and `reach-score` refuses it.
+  The harness fingerprints the copied Records input before migrating it to the process's schema.
+  It saves the reference map before the product runs. A capture without that map can be scored
+  only while a copy of the vault matches its current-format fingerprint. Recapture older arms
+  before using this version of the scorer.
 - The profile is lexical unless `--embeddings` is given, which refuses to run when the model cannot load,
   so a lexical run is never labelled as embeddings. The manifest names the profile.
+- The warm-up loads a semantic index but never builds one, so an embeddings run also takes
+  `--embedding-seed $SEED`: an arm-shaped directory that `exomem index --vault $S` filled once, with
+  `EXOMEM_STATE_ROOT=$SEED/state` and the capture's other isolation settings. The seed must hold the
+  index of one vault, found by its contents rather than its path. Every arm copies the same index, and
+  the manifest records its digest. The capture checks the copy with the indexer's dry run, compares
+  stored passage text against the snapshot, and verifies a semantic hit before recording results.
+  Build the seed in a fresh directory from the frozen vault.
 - Each case gets one `recall_context` (`max_chars` 8000) and one `search_memory` (top 10, full detail).
   Raw results and timings stay in `captures.jsonl` under `$P`.
 - `reach-score` reports, per case and per arm, the share of decisive references at A, at A or B, and
   found; the paired difference (candidate minus base) with a 95% bootstrap interval; base recall against
   base search; and what it could not decide. An interval that includes zero is "no change". It refuses
-  two arms captured against different cases or snapshots. Tier A (`recall_a`) and A or B (`recall_ab`)
-  stay separate columns. Per arm, `record_keys` counts the scored cases' record keys, how many served a
-  row and how many were **linked only** (the collection manifest named, no row served), so tier B from
-  manifests reads on its own.
+  arms with different cases, vault snapshots, Records collection coverage, or embeddings seeds when
+  both use embeddings. If the test changes only the Records input, pass `--records-variant` to declare
+  the change. Pair captures that recorded the same digest versions. The report shows each Records
+  input digest when the capture recorded it. Tier A (`recall_a`)
+  and A or B (`recall_ab`) stay separate columns. Per-arm `record_keys` also reports how many exact
+  keys could not be verified from the row identities in the reply.
 - Both reach commands report, per arm and over every recall call of the cases file, the no-regression
   gate's inputs: `recall_latency` (client-side p50, p95 and max in milliseconds over successful calls,
   with failed calls counted by kind and given no latency) and `recall_gaps` (the packets with a `missing`
   entry whose reason is `budget` or `lane_failed`, with their case ids; `lane_truncated` is a cap, not a gap).
-- `reach-stability` takes a control set without keys. For each query it reports the share of the base
+- `reach-stability` selects control cases by ID from two captures of the same cases file. The control
+  file can omit the answer keys and select a subset. For each query it reports the share of the base
   arm's served leads that the candidate still serves, both packets' sizes in bytes, both arms' recall
   latency and both arms' `missing` entries as `role:reason`, and lists every dropped lead in its report
   file under `$P`. Over all queries it reports the kept share's mean, median and minimum, and

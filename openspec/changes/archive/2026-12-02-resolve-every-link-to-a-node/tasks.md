@@ -20,5 +20,5 @@
 
 ## 4. Report
 
-- [ ] 4.1 Run the same census and reach on the candidate. Record both arms and give the owner the results before any bulk rewrite.
+- [x] 4.1 Run the same census and reach on the candidate. Record both arms and give the owner the results before any bulk rewrite.
 - [x] 4.2 Add a user note.
