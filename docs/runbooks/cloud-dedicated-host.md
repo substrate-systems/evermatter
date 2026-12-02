@@ -170,7 +170,8 @@ the configured MTU" as passed, and step 6 prints `1350` and `FLANNEL_MTU=1350`
 on every node. A pod that started before its node's run keeps the old MTU until it
 restarts, which matters only for traffic to a pod on another node. With the
 server as the only node, which is production until an agent token is
-selected, no pod traffic crosses nodes, so skip step 7.
+selected, no pod traffic crosses nodes, so skip step 7 and follow
+[Before the first agent joins](#before-the-first-agent-joins) later.
 
 Cells take the new MTU when cellctl next recreates their pods, for example at
 the next cell image release. Do not delete a cell's pod by hand: that bypasses
@@ -243,11 +244,29 @@ host-network traffic, with no HTTP in clear (check 15). Inside a WireGuard
 private link, a pod packet at the pod MTU crosses unfragmented (check 16).
 
 Cells take the new MTU when cellctl next recreates their pods, as after the
-MTU rollout. Do not delete a cell's pod by hand.
+MTU rollout. Do not delete a cell's pod by hand. With the server as the only
+node, skip step 10 and follow
+[Before the first agent joins](#before-the-first-agent-joins) later.
 
 If a run fails at the device check, run the same command again. Every run reads
 each node's flannel device, and recreates it while it differs from the
 configuration or a device of the other backend is left.
+
+### Before the first agent joins
+
+A pod keeps the MTU of the flannel device it started on. After an MTU rollout
+or a backend switch with the server as the only node, a pod that kept running
+sends packets larger than the new pod MTU. Nothing drops them while no pod
+traffic crosses nodes. Once an agent joins, the link drops each one that
+exceeds the new pod MTU. Run these steps before the first agent's run.
+
+1. Read the switch window's start time, in UTC, from the window's record.
+2. Outside the 02:00–05:00 UTC backup window, restart the platform workloads on the pod network with the loop of step 7 of [Roll out the flannel MTU](#roll-out-the-flannel-mtu).
+3. List the pods on the pod network that started before that time: `kubectl get pods --all-namespaces -o json | jq -r --arg since "<window start, e.g. 2026-01-15T10:00:00Z>" '.items[] | select(.spec.hostNetwork != true and .status.startTime < $since) | "\(.metadata.namespace)/\(.metadata.name)"'`.
+4. If step 3 lists a cell pod, run a cell image release before the agent joins, so that cellctl recreates each cell pod. Do not delete a cell's pod by hand.
+5. Run step 3 again.
+
+Expected result: step 5 lists no pod.
 
 ### Roll the backend back
 
@@ -291,6 +310,9 @@ Describe the host in a private JSON file. It is never committed:
   }
 }
 ```
+
+If the host is the cluster's first agent, follow
+[Before the first agent joins](#before-the-first-agent-joins) first.
 
 Then generate the inventory and converge every node. Never pass `--limit`:
 every node must learn the new peer, and the join checks that it did.
