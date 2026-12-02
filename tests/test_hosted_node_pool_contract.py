@@ -836,7 +836,7 @@ def test_the_pod_network_and_flannel_mtu_render_from_one_place(tmp_path: Path) -
     play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
         {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
         {"ansible.builtin.set_fact": {
-            "k3s_cluster_cidr": "10.44.0.0/16", "k3s_flannel_mtu": 1380,
+            "k3s_cluster_cidr": "10.44.0.0/16", "k3s_flannel_mtu": 1380, "k3s_flannel_backend": "vxlan",
             "k3s_server_token": "s" * 32, "k3s_agent_token": "a" * 32, "k3s_agent_join_token": "test-token",
             "private_node_ip": "10.0.0.2", "k3s_server_private_ip": "10.0.0.1",
             "k3s_resolved_private_interface": "eth0",
