@@ -221,7 +221,7 @@ rules.
 1. Check that the server is the only node: `kubectl get nodes`. If it lists an agent, stop: this procedure does not switch a cluster with agents.
 2. On the server, check that flannel runs at the MTU rollout's 1350: `ssh exomem-admin@<server> 'cat /sys/class/net/flannel.1/mtu'`. If it does not, finish the MTU rollout first.
 3. Do not start a platform deploy, a cell image release or any other playbook until the last step is done.
-4. Merge the reviewed commit only now: after the merge, every `site.yml` run switches each node it reaches. Then, in the checkout you run the wrapper from, check out that merge by its commit: `git fetch origin && git checkout --detach "$(gh pr view <PR> --json mergeCommit --jq .mergeCommit.oid)" && git rev-parse HEAD`. Expected result: it prints the PR's merge commit, not a later one.
+4. Merge the reviewed commit only now: after the merge, every `site.yml` run switches each node it reaches. Then select the merge with [Select the merged commit](#select-the-merged-commit).
 5. Converge the server, with the command of step 4 of the MTU rollout: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit exomem-alpha`. *Rehearsed: k3s-link check 13.*
 6. Read the server's flannel backend: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
 7. On the server, read flannel's WireGuard device: `ssh exomem-admin@<server> 'sudo wg show flannel-wg listen-port; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
@@ -248,14 +248,24 @@ MTUs, so those connections keep working. The rehearsal keeps one pod at the
 VXLAN pod MTU and starts one at the WireGuard pod MTU, and a no-fragment ping
 and a 256 KiB TCP body cross between them both ways (check 14).
 
-If a run fails at the device check, do not run it again first: a rerun skips
-the recreation when neither device exists. The failed run also stopped before
-the rest of the convergence.
+If a run fails at the device check, it stopped before the rest of the
+convergence. A rerun recreates a device whose MTU or backend differs from the
+configuration, but not a device that is missing.
 
-1. Restart K3s on that node, which creates the device from the configuration on disk: `ssh exomem-admin@<node> 'sudo systemctl restart k3s'`, or `k3s-agent` on an agent.
-2. Read the device again with step 7.
-3. If it still fails, roll the backend back.
-4. Otherwise, run step 5 again and repeat steps 6 to 9. Expected result: each passes.
+1. If that node has neither `flannel-wg` nor `flannel.1` (`ssh exomem-admin@<node> 'ls /sys/class/net'`), restart K3s on it, which creates the device from the configuration on disk: `ssh exomem-admin@<node> 'sudo systemctl restart k3s'`, or `k3s-agent` on an agent.
+2. Run step 5 again.
+3. Repeat steps 6 to 9. Expected result: each passes.
+4. If the device check fails again, roll the backend back.
+
+### Select the merged commit
+
+Ansible reads the playbook and the role from the checkout you run the wrapper
+from, uncommitted edits included. Run the switch and the rollback from a clean
+checkout of the PR's merge commit.
+
+1. In that checkout, run `git status --porcelain`. If it prints anything, stop and use a fresh clone.
+2. Run `git fetch origin && git checkout --detach "$(gh pr view <PR> --json mergeCommit --jq .mergeCommit.oid)"`.
+3. Run `git rev-parse HEAD && git status --porcelain`. Expected result: the PR's merge commit, and nothing else.
 
 ### Roll the backend back
 
@@ -268,27 +278,28 @@ and deletes the rules for 51830. It recreates the device: it deletes
 `flannel-wg` and `flannel.1`, and K3s creates `flannel.1` again.
 
 1. Do not start a platform deploy, a cell image release or any other playbook until the last step is done.
-2. Merge the rollback commit only now. Then, in the checkout you run the wrapper from, check out that merge by its commit: `git fetch origin && git checkout --detach "$(gh pr view <PR> --json mergeCommit --jq .mergeCommit.oid)" && git rev-parse HEAD`. Expected result: it prints the PR's merge commit, not a later one.
+2. Merge the rollback commit only now. Then select the merge with [Select the merged commit](#select-the-merged-commit).
 3. Converge every node in one run: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}"`. `site.yml` checks every node's backend and converges every node's firewall first, then the server, then each agent one at a time. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 17.*
 4. Read every node's flannel backend with the command of step 6 above. *Rehearsed: k3s-link check 17.*
 5. On each node, read the device: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 17.*
 6. On each node, list the firewall rules as in step 8 above, and list the cell pods as in step 9 above.
-7. If a cell runs on an agent, check pod traffic across the link. List the cells' serving pods, each named `cell-0`, and cellctl's pod, with their nodes and IPs: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell --field-selector metadata.name=cell-0 --output wide` and `kubectl get pods --namespace exomem-cloud --selector app.kubernetes.io/name=cellctl --output wide`. Pick a `cell-0` that has an IP, on another node than cellctl's. Read its readiness through cellctl, which the cell's network policy admits to its health-only port. The everyday kubeconfig cannot exec, so run it on the server with the admin kubeconfig, as the scripted procedures of [Cloud operator access](cloud-operator-access.md) do: `ssh exomem-admin@<server> "sudo k3s kubectl --namespace exomem-cloud exec deployment/cellctl -- python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).status)' http://<pod IP>:8766/health/ready"`. If no cell runs on an agent, skip this step: no tenant's pod crosses the link. *The rehearsal keeps its pods and sends a no-fragment ping and a 256 KiB TCP body between them instead (k3s-link check 17).*
+7. For each node other than cellctl's that runs a cell, check pod traffic across the link to it. List the cells' serving pods, each named `cell-0`, and cellctl's pod, with their nodes and IPs: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell --field-selector metadata.name=cell-0 --output wide` and `kubectl get pods --namespace exomem-cloud --selector app.kubernetes.io/name=cellctl --output wide`. On each such node, pick one `cell-0` that has an IP, the node that failed included. Read its readiness through cellctl, which the cell's network policy admits to its health-only port. The everyday kubeconfig cannot exec, so run it on the server with the admin kubeconfig, as the scripted procedures of [Cloud operator access](cloud-operator-access.md) do: `ssh exomem-admin@<server> "sudo k3s kubectl --namespace exomem-cloud exec deployment/cellctl -- python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).status)' http://<pod IP>:8766/health/ready"`. If no cell runs outside cellctl's node, skip this step: no tenant's pod crosses the link. *The rehearsal keeps its pods and sends a no-fragment ping and a 256 KiB TCP body between them instead (k3s-link check 17).*
 8. Restart nothing: a pod that started under WireGuard has the smaller pod MTU, 1320, which fits the VXLAN path.
 9. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
 
 If the run fails at a node's device check, it stops before the nodes after it,
-while every firewall already admits VXLAN. Restart K3s on that node (`k3s` on
-the server, `k3s-agent` on an agent) and read its device with step 5. Then run
-step 3 again for the whole fleet, and repeat steps 4 to 7 for every node. If
-the node's device still fails after its restart, stop the window: keep every
+while every firewall already admits VXLAN. If that node has neither device
+(`ls /sys/class/net`), restart K3s on it (`k3s` on the server, `k3s-agent` on
+an agent). Then run step 3 again for the whole fleet, which recreates a device
+that differs from the configuration, and repeat steps 4 to 7. If the device
+check fails again, stop the window: keep every
 other playbook stopped, and read `sudo journalctl -u k3s` (`k3s-agent` on an
 agent) on that node for flannel's error before you change anything else.
 
 Expected result: step 4 prints `vxlan` for every node. Step 5 prints `1350`
 and `FLANNEL_MTU=1350`, and no `flannel-wg` in the device list. Step 6 shows
 one rule on 8472 for each other node and none on 51830, and every cell pod
-running and ready. Step 7 prints `200`.
+running and ready. Step 7 prints `200` for each node it checks.
 
 ## Add the host
 
