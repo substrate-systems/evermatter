@@ -114,8 +114,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # 55 B to the two door enums (extract-legacy-markdown-originals); the wire measures 36,061 B, and the total and
 # `inspect_memory` round up to 10.
 # The read door's `sources.by_url` operation (add-link-capture) took the wire to 36,078 B and inspect_memory to
-# 2,345 B; both round up to 10.
-TOTAL_BUDGET = 36_080
+# 2,345 B; both round up to 10. With recall_context's later growth the total again rounds the wire up to 10.
+TOTAL_BUDGET = 36_090
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {

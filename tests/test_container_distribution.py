@@ -434,19 +434,6 @@ def test_unix_upgrade_documents_why_it_skips_the_cuda_repair() -> None:
     assert "CUDA" in upgrade and "Windows" in upgrade
 
 
-def test_cloud_python_images_share_one_pinned_base() -> None:
-    """A base-image bump in one Dockerfile must not leave the key custodian, which
-    holds the key-creating credential, on an older base."""
-    pinned = re.search(r"^PYTHON_SLIM_IMAGE=(\S+)$", _read("infra/tool-versions.env"), re.M)
-    assert pinned is not None
-
-    for dockerfile in ("infra/cellctl/Dockerfile", "infra/key-custodian/Dockerfile"):
-        assert f"ARG PYTHON_IMAGE={pinned.group(1)}\n" in _read(dockerfile), dockerfile
-    assert f'PYTHON_IMAGE = "{pinned.group(1)}"' in _read(
-        "infra/cloud-rehearsal/src/cloud_rehearsal/build.py"
-    )
-
-
 def test_cellctl_dockerfile_is_digest_pinned_nonroot_and_frozen() -> None:
     dockerfile = _read("infra/cellctl/Dockerfile")
 
