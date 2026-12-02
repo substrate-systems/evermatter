@@ -16390,6 +16390,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
             "preserve_artifacts",
             "process_media",
             "episode_memory",
+            "inspect_source_url",
         ],
     },
     "review": {
