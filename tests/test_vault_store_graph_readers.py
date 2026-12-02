@@ -1032,6 +1032,39 @@ def test_an_extensioned_target_counts_every_exact_filename_link(stored, writer):
 
 
 @pytest.mark.timeout(500)
+def test_store_unit_parent_seed_filters_owned_twins_before_the_candidate_cap(vault, monkeypatch):  # noqa: F811
+    identity = memory_refs.new_id()
+    visible = "Knowledge Base/Notes/Visible Unit.md"
+    hidden = "Knowledge Base/Notes/Hidden Unit.md"
+    unit_source = (
+        f"---\ntype: insight\nexomem_id: {identity}\n{{tags}}---\n\n"
+        "# Unit\n\n- [finding] An anchored claim. ^witness\n"
+    )
+    write_pages(vault, {
+        visible: unit_source.format(tags=""),
+        hidden: unit_source.format(tags="tags: [secret]\n"),
+    })
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    monkeypatch.setattr(epistemic_graph, "UNIT_PARENT_REF_MAX_CANDIDATES", 1)
+    calls = []
+
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(calls.append)
+        try:
+            answer = commands.op_graph_context(
+                vault, unit_ref=f"{memory_refs.memory_ref(identity)}#witness", depth=0,
+            )
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+    assert answer["unit_status"] == "found"
+    assert {node["path"] for node in answer["seeds"]} == {visible}
+    assert any("FROM released_unit_parents" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
 def test_the_correction_context_of_a_unit_reads_the_store_snapshot(vault):  # noqa: F811
     """The correction context of ``activate_context`` and ``context_pack`` asks the file-mode
     freshness registry for its checkpoint: in store mode it has none, so every call answers

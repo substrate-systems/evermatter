@@ -61,6 +61,10 @@ _DERIVED = {
         "FROM graph_dependencies AS d "
         "JOIN released_nodes AS n ON n.path = d.source_path AND n.kind = 'file'"
     ),
+    "released_unit_parents": (
+        "SELECT u.path, u.parent_ref FROM graph_parent_refs AS u "
+        "JOIN released_pages AS p ON p.path = u.path"
+    ),
     "released_inbound": (
         "SELECT l.source_path, l.seq, l.line, l.context, l.raw_target, l.bucket_key "
         "FROM inbound_links AS l JOIN released_pages AS p ON p.path = l.source_path"
@@ -86,6 +90,8 @@ TRUSTED_SOURCES = {
     # Edge metadata can be read by key after both ends and the author have been admitted.
     "graph_edges": "SELECT rowid AS edge_rowid, * FROM graph_edges WHERE edge_key = edge_key",
     "graph_dependencies": "SELECT * FROM graph_dependencies WHERE source_path = source_path",
+    # Owner diagnostics and keyed unowned candidates still need their indexed parent references.
+    "graph_parent_refs": "SELECT * FROM graph_parent_refs WHERE path = path",
     # The keyed fallback identifies eligible unowned sources and preserves their release checks.
     "inbound_links": "SELECT * FROM inbound_links WHERE source_path = source_path",
     "inbound_sources": "SELECT * FROM inbound_sources WHERE path = path",

@@ -13568,6 +13568,7 @@ def graph_context(
     registry_scope: str | None = None,
     include_lag: bool = True,
     refuse_deadline: bool = False,
+    governed_unit_parents: bool = False,
 ) -> dict[str, Any]:
     """Return a bounded, read-only graph neighborhood for a path or query.
 
@@ -13582,6 +13583,7 @@ def graph_context(
     `include_lag` controls the unavailable-graph explanation; activation does
     not consume it and must not wait for its queue reads.
     `refuse_deadline` makes a budget cut discard the result for a filtering store caller.
+    `governed_unit_parents` reads owned parent candidates through the caller's bound store view.
     """
 
     def _allowed(rel_path: str) -> bool:
@@ -13637,6 +13639,7 @@ def graph_context(
         view = GraphView(
             vault_root, conn, keep=keep, seed_keep=seed_keep, parent_records=parent_records,
             check=check_deadline if budget is not None else None,
+            governed_unit_parents=governed_unit_parents,
         )
         query_instance, query_definitions = _query_meaning(
             view, registry_scope=registry_scope, path=path, unit_ref=unit_ref
@@ -17422,12 +17425,14 @@ class GraphView:
         summary_limit: int | None = None,
         preparation_limit: int | None = None,
         parent_records: semantic_index.StoredParentRecords | None = None,
+        governed_unit_parents: bool = False,
     ) -> None:
         self.vault_root = Path(vault_root)
         self.conn = conn
         self.parent_records = parent_records
         self.keep = keep
         self.seed_keep = seed_keep if seed_keep is not None else keep
+        self.governed_unit_parents = governed_unit_parents
         self._unit_parents: dict[str, tuple[list[str], bool]] = {}
         self.interpretations = interpretations or semantic_index.Interpretations(vault_root)
 
@@ -17713,6 +17718,27 @@ class GraphView:
             },
         }
 
+    def _unit_parent_rows(self, parent_ref: str) -> sqlite3.Cursor:
+        from .governance import trusted_views
+
+        source = trusted_views.source(self.conn, "graph_parent_refs")
+        if not self.governed_unit_parents:
+            return self.conn.execute(
+                f"SELECT path FROM {source} WHERE parent_ref = ? ORDER BY path", (parent_ref,),  # noqa: S608
+            )
+        from .vault_store import governed_views
+
+        conn = governed_views.ready(self.conn)
+        pages = trusted_views.source(conn, "store_pages_meta")
+        # A parent reference is an indexed hypothesis. Keep the existing admission and byte proof
+        # for eligible unowned parents, and test owned parents before their rows reach the cap.
+        return conn.execute(
+            "SELECT path FROM released_unit_parents WHERE parent_ref = ? "
+            f"UNION ALL SELECT u.path FROM {source} AS u WHERE u.parent_ref = ? "  # noqa: S608
+            f"AND NOT EXISTS (SELECT 1 FROM {pages} AS p WHERE p.path = u.path) ORDER BY path",
+            (parent_ref, parent_ref),
+        )
+
     def unit_parent_candidates(self, unit_ref: str) -> tuple[list[str], bool]:
         """Admit indexed parents before interpretation, diagnostics, or the cap."""
         self._require_current_parser()
@@ -17723,10 +17749,8 @@ class GraphView:
         if parent_ref not in self._unit_parents:
             candidates: list[str] = []
             overflow = False
-            for (path,) in self.conn.execute(
-                "SELECT path FROM graph_parent_refs WHERE parent_ref = ? ORDER BY path",
-                (parent_ref,),
-            ):
+            for (path,) in self._unit_parent_rows(parent_ref):
+                self._check()
                 rel = str(path)
                 try:
                     vault_module.resolve_under_vault(self.vault_root, rel)

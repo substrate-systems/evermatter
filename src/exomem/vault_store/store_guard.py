@@ -66,13 +66,14 @@ REGISTRY: dict[str, Mapped | Excluded] = {
     **_mapped("the inner views of the page views", "page_scope_set", "scope_set", "scope_set_queue", protected=True),
     # Batch 4: units, edges, the graph and the inbound index.
     **_mapped(
-        "released_units", "store_unit_ids", "store_unit_block_names", "store_unit_block_conflicts", "graph_parent_refs",
+        "released_units", "store_unit_ids", "store_unit_block_names", "store_unit_block_conflicts",
     ),
     **_mapped(
         "released_edges", "store_relationships", "store_relationship_history", "store_unit_referrer_reviews",
         "graph_edges", "graph_unit_links",
     ),
     **_mapped("released_nodes", "graph_nodes"),
+    **_mapped("released_unit_parents", "graph_parent_refs"),
     **_mapped("released_links", "graph_dependencies", "graph_dependency_coverage"),
     **_mapped("released_inbound", *_INBOUND_TABLES, protected=True),
     # Batch 5: the lexical catalogue.

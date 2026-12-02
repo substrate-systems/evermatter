@@ -223,7 +223,7 @@ A mapped table becomes protected with the batch that converts its readers. `page
 | `store_unit_referrer_reviews` | source and target path | `released_edges` | batch 4 |
 | `graph_nodes` | path, title, `text` | `released_nodes`, which exposes identity and metadata columns and not `text` | batch 4 |
 | `graph_edges`, `graph_unit_links` | source and target paths | `released_edges` | batch 4 |
-| `graph_parent_refs` | path | `released_units` | batch 4 |
+| `graph_parent_refs` | path | `released_unit_parents`, the parent-ref part of `released_units` | batch 4 |
 | `graph_dependencies`, `graph_dependency_coverage` | source path, raw targets | `released_links` for governed owned source reads. Keyed unowned source reads keep their release check | batch 4 after both paths are audited |
 | `link_candidate` (D7) | candidate path | `released_links`: only released candidates rank | batch 4 if the rank proof passes |
 | `inbound_links`, `inbound_sources` | source path, link line, stem | `released_inbound` for owned sources and stems. The table’s trusted view serves the keyed unowned and writer checks | batch 4 after both paths are audited |
