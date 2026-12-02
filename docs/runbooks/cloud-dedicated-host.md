@@ -250,7 +250,7 @@ and a 256 KiB TCP body cross between them both ways (check 14).
 
 If a run fails at the device check, do not run it again: a rerun skips the
 recreation when neither device exists. Restart K3s on that node, which creates
-the device from the configuration on disk: `ssh exomem-admin@<node> 'sudo systemctl restart k3s'`.
+the device from the configuration on disk: `ssh exomem-admin@<node> 'sudo systemctl restart k3s'`, or `k3s-agent` on an agent.
 Then read the device again with step 7. If it still fails, roll the backend back.
 
 ### Roll the backend back
@@ -272,6 +272,10 @@ and deletes the rules for 51830. It recreates the device: it deletes
 7. If a cell runs on an agent, check pod traffic across the link. List the cells' serving pods, each named `cell-0`, and cellctl's pod, with their nodes and IPs: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell --field-selector metadata.name=cell-0 --output wide` and `kubectl get pods --namespace exomem-cloud --selector app.kubernetes.io/name=cellctl --output wide`. Pick a `cell-0` that has an IP, on another node than cellctl's. Read its readiness through cellctl, which the cell's network policy admits to its health-only port. The everyday kubeconfig cannot exec, so run it on the server with the admin kubeconfig, as the scripted procedures of [Cloud operator access](cloud-operator-access.md) do: `ssh exomem-admin@<server> "sudo k3s kubectl --namespace exomem-cloud exec deployment/cellctl -- python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).status)' http://<pod IP>:8766/health/ready"`. If no cell runs on an agent, skip this step: no tenant's pod crosses the link. *The rehearsal keeps its pods and sends a no-fragment ping and a 256 KiB TCP body between them instead (k3s-link check 17).*
 8. Restart nothing: a pod that started under WireGuard has the smaller pod MTU, 1320, which fits the VXLAN path.
 9. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
+
+If a run fails at the device check, recover that node as the switch section
+describes: restart `k3s` on the server or `k3s-agent` on an agent, not the run,
+then read the device again with step 5.
 
 Expected result: step 4 prints `vxlan` for every node. Step 5 prints `1350`
 and `FLANNEL_MTU=1350`, and no `flannel-wg` in the device list. Step 6 shows
