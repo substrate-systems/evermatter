@@ -58,3 +58,16 @@ def test_ci_checks_and_never_rewrites_the_root_lockfile() -> None:
                 assert "uv run --frozen" in line or "uv run --no-project" in line, (
                     f"{workflow.relative_to(ROOT)}:{line_number} may rewrite uv.lock"
                 )
+
+
+def test_cloud_python_images_share_one_pinned_base() -> None:
+    """A base-image bump in one Dockerfile must not leave the key custodian, which
+    holds the key-creating credential, on an older base."""
+    pinned = re.search(r"^PYTHON_SLIM_IMAGE=(\S+)$", _read("infra/tool-versions.env"), re.M)
+    assert pinned is not None
+
+    for dockerfile in ("infra/cellctl/Dockerfile", "infra/key-custodian/Dockerfile"):
+        assert f"ARG PYTHON_IMAGE={pinned.group(1)}\n" in _read(dockerfile), dockerfile
+    assert f'PYTHON_IMAGE = "{pinned.group(1)}"' in _read(
+        "infra/cloud-rehearsal/src/cloud_rehearsal/build.py"
+    )

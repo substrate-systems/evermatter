@@ -533,8 +533,8 @@ jobs:
           EXOMEM_DISABLE_EMBEDDINGS: "1"
           EXOMEM_DISABLE_WARMUP: "1"
           EXOMEM_WRITER_LEASE_STATE_DIR: ${{ runner.temp }}\exomem-reserved-state
-          # The cross-volume tests take their second volume from RUNNER_TEMP.
-          RUNNER_TEMP: ${{ env.HELD_ALTERNATE_TEMP }}
+          # The cross-volume tests use this NTFS volume and fail when it is missing.
+          EXOMEM_HELD_ALTERNATE_DIR: ${{ env.HELD_ALTERNATE_TEMP }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: >-
           uv run --frozen --python 3.13 python -m pytest -q
