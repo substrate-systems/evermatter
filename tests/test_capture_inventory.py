@@ -31,7 +31,7 @@ def corpus_cache(monkeypatch):
 
 
 def captured_bytes(record="record", revision="one"):
-    fields = {"type": "source", "title": "Stored record", "exomem_id": str(uuid4()),
+    fields = {"type": "source", "title": "Stored record", "evermatter_id": str(uuid4()),
               "source_identity": {"system": "archive", "record_id": record, "revision": revision},
               "capture_input_digest": "a" * 64}
     return ("---\n" + yaml.safe_dump(fields) + "---\n\n# Stored record\n\nOriginal body.\n").encode()
@@ -394,7 +394,7 @@ def test_public_file_inventory_has_constant_sql_for_two_and_two_hundred(vault, p
         path = vault / page_names.resolve_page(vault, saved["source"]["id"])
     fields, body, _ = vault_module.parse_frontmatter(path.read_text())
     for number in range(1, 200):
-        fields = {**fields, "exomem_id": str(uuid4()), "source_identity": {"system": "inventory-reference", "record_id": f"record-{number:03}", "revision": "one"}}
+        fields = {**fields, "evermatter_id": str(uuid4()), "source_identity": {"system": "inventory-reference", "record_id": f"record-{number:03}", "revision": "one"}}
         path.with_name(f"inventory-{number:03}.md").write_text("---\n" + yaml.safe_dump(fields) + "---\n" + body)
     embeddings.index_incremental(vault)
     watcher = file_watcher.FileWatcher(vault)

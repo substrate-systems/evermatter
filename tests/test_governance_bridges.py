@@ -2204,7 +2204,8 @@ def test_normal_remember_review_flow_normalizes_and_binds_bridge_fields(
     )
     raw = (vault / result["path"]).read_text(encoding="utf-8")
 
-    assert SOURCE_REF in raw
+    # A note written now cites its source in the emitted scheme.
+    assert SOURCE_REF.replace("exomem://", "evermatter://") in raw
     assert f"bridge_scope: {kwargs['bridge_scope']}" in raw
     assert f"bridge_review: {kwargs['bridge_review']}" in raw
     assert SOURCE_PATH not in raw

@@ -2177,12 +2177,12 @@ def _validate_optional(values: Mapping[str, Any], *, validate_motivation: bool =
         ):
             if name == "area":
                 _invalid(
-                    "area must be exomem://plan/<collection-uuid>/<plan-uuid>; "
+                    "area must be evermatter://plan/<collection-uuid>/<plan-uuid>; "
                     "query this collection for collection_id and plan_id"
                 )
             _invalid(
                 f"{name} must be a Planning reference "
-                "(exomem://plan/<collection-uuid>/<plan-uuid>); "
+                "(evermatter://plan/<collection-uuid>/<plan-uuid>); "
                 "query this collection for collection_id and plan_id"
             )
     if "tags" in values:

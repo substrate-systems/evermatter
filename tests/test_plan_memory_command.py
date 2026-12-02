@@ -157,7 +157,7 @@ def test_a_planning_manifest_without_an_id_creates_with_an_assigned_id(tmp_path:
         ),
         (
             {"title": "Invalid area", "area": "not-a-plan-reference"},
-            "area must be exomem://plan/<collection-uuid>/<plan-uuid>; "
+            "area must be evermatter://plan/<collection-uuid>/<plan-uuid>; "
             "query this collection for collection_id and plan_id",
         ),
     ),

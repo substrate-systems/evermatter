@@ -65,7 +65,7 @@ one.
    row's `id` as `plan_item` to `edit_plan_item`. The `id` is a returned identity and version, not a filename or
    a value to invent.
 
-The `area` and `parent` fields take `exomem://plan/<collection-uuid>/<plan-uuid>` references. Query the chosen
+The `area` and `parent` fields take `evermatter://plan/<collection-uuid>/<plan-uuid>` references. Query the chosen
 collection for `collection_id` and `plan_id` before you write those fields. Display titles do not identify
 relationship targets.
 
@@ -266,10 +266,10 @@ A collection may also name how to capture into it:
 
 ```yaml
 capture:
-  method: "exomem://memory/<uuid of the page>"
+  method: "evermatter://memory/<uuid of the page>"
 ```
 
-`method` is one vault page of any kind: a procedure, a pattern, a skill. Prefer its `exomem://memory/<uuid>` ref,
+`method` is one vault page of any kind: a procedure, a pattern, a skill. Prefer its `evermatter://memory/<uuid>` ref,
 which survives a rename or a move and needs no link resolver. A quoted wiki link such as
 `"[[Incident capture method]]"` also works, but the vault's link resolver resolves a title, so a turn may not
 serve it until that resolver is warm. A write resolves it as it runs. Routing never depends on it. When a write

@@ -63,7 +63,7 @@ def test_a_new_row_lists_the_visible_pages_that_name_it_and_an_update_lists_none
     created = append(world, "widget service", key)
     [row] = created["related_pages"]
     assert row["item_key"] == key
-    assert {page_["ref"] for page_ in row["pages"]} == {f"exomem://memory/{identity(1)}", f"exomem://memory/{identity(2)}"}
+    assert {page_["ref"] for page_ in row["pages"]} == {f"evermatter://memory/{identity(1)}", f"evermatter://memory/{identity(2)}"}
     assert {page_["title"] for page_ in row["pages"]} == {"Widget Service", "Widget Runbook"}
     with request_scope(owner_principal()):
         edited = world.update_record(
@@ -106,7 +106,7 @@ def test_a_withheld_page_is_listed_exactly_as_a_missing_one(world):
     listed = append(world, "Public Service", "00000000-0000-4000-8000-0000000000f4")
     assert "related_pages" not in hidden and "related_pages" not in missing
     assert hidden.get("warnings") == missing.get("warnings")
-    assert listed["related_pages"][0]["pages"] == [{"title": "Public Service", "ref": f"exomem://memory/{identity(4)}"}]
+    assert listed["related_pages"][0]["pages"] == [{"title": "Public Service", "ref": f"evermatter://memory/{identity(4)}"}]
 
 
 def test_an_index_that_was_never_built_is_reported_not_read_as_no_pages(world):
@@ -139,4 +139,5 @@ def test_the_public_tool_lists_related_pages_at_the_top_of_the_reply(world, acti
         reply = writer_lease.invoke_command(
             _command("record_memory"), world.root, action=action, collection=SERVICES, why="record", **sent)
     [row] = reply["related_pages"]
-    assert row["pages"] == [{"title": "Widget Service", "ref": f"exomem://memory/{identity(1)}"}]
+    expected_ref = f"evermatter://memory/{identity(1)}"
+    assert row["pages"] == [{"title": "Widget Service", "ref": expected_ref}]

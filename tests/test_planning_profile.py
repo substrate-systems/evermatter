@@ -61,7 +61,7 @@ def test_planning_item_reference_uses_the_planning_namespace() -> None:
             "2db90f18-70df-4e41-986e-2d7d7db1caca",
             "991acdd4-16b9-4396-8220-2cb37b7e8516",
         )
-        == "exomem://plan/2db90f18-70df-4e41-986e-2d7d7db1caca/991acdd4-16b9-4396-8220-2cb37b7e8516"
+        == "evermatter://plan/2db90f18-70df-4e41-986e-2d7d7db1caca/991acdd4-16b9-4396-8220-2cb37b7e8516"
     )
 
 
