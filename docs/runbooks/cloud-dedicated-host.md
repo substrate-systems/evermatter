@@ -274,21 +274,67 @@ failure stops the window before anything changes.
 
 ### Freeze and thaw deployments
 
-Only the `cloud-deploy` workflow changes the live cluster from CI. Freeze it
-before the switch or the rollback reads anything, keep it frozen through any
-recovery, and thaw it when the procedure ends or a preflight stops it.
+Freeze the workflow and cell upgrades before the switch or rollback reads the
+cluster. A completed workflow can leave an image for cellctl to roll out later.
+Keep the freeze through recovery. Thaw when the procedure ends or a preflight
+stops it.
 
 1. Note the workflow's state: `gh api repos/substrate-systems/evermatter/actions/workflows/cloud-deploy.yml --jq .state`.
 2. If it is `active`, disable it: `gh workflow disable cloud-deploy.yml -R substrate-systems/evermatter`.
 3. List its unfinished runs: `gh run list -R substrate-systems/evermatter --workflow cloud-deploy.yml --limit 100 --json databaseId,status --jq '.[] | select(.status != "completed")'`.
 4. Cancel each run that has not started: `gh run cancel <databaseId> -R substrate-systems/evermatter`. Wait for a run that is `in_progress` to end.
 5. Repeat step 3 until it prints nothing, and confirm that no host join or playbook of yours is running.
+6. Follow [Pause cell upgrades](#pause-cell-upgrades) and keep its record for thaw.
+7. Read cellctl's heartbeat after the pause:
 
-To thaw, enable the workflow only if step 1 noted `active`: `gh workflow enable cloud-deploy.yml -R substrate-systems/evermatter`. Leave a workflow that was already disabled as it was.
+   ```bash
+   kubectl --request-timeout=10s --namespace exomem-cloud exec deployment/cellctl -- python3 -c 'import os; print(os.stat(os.environ["CELLCTL_HEARTBEAT_PATH"]).st_mtime_ns)'
+   ```
 
-When a rollback follows a failed switch in the same window, the freeze is
-already in place: skip the freeze, and thaw by the state that the switch's
-freeze noted.
+8. Repeat step 7 until the value changes. The pass that could have read the unpaused state has now ended.
+9. Wait until both upgrade hold checks succeed and return no rows. The StatefulSet can record a hold before the database does.
+
+   ```bash
+   (set -o pipefail; kubectl get statefulsets --all-namespaces --selector app.kubernetes.io/name=exomem-cell --output json | jq -r '.items[] | select(.metadata.annotations["exomem.io/hold"] == "upgrade") | .metadata.namespace')
+   ```
+
+   ```sql
+   SELECT cell_id FROM exomem_cloud_cells WHERE hold_kind = 'upgrade';
+   ```
+
+If a heartbeat read or a hold check fails, stop before convergence. If a
+rollback follows a failed switch in the same window, keep the original freeze
+and its record through rollback.
+
+To thaw:
+
+1. Follow [Resume cell upgrades](#resume-cell-upgrades) using the saved record.
+2. If the workflow was active before the freeze, enable it: `gh workflow enable cloud-deploy.yml -R substrate-systems/evermatter`.
+
+#### Pause cell upgrades
+
+1. As the control database owner, pause cell upgrades. Save whether the update returns a row.
+
+   ```sql
+   UPDATE exomem_cloud_rollout SET paused = true WHERE id = 1 AND NOT paused RETURNING paused;
+   ```
+
+2. Confirm that the rollout row exists and `paused` is true.
+
+   ```sql
+   SELECT paused, error_code FROM exomem_cloud_rollout WHERE id = 1;
+   ```
+
+#### Resume cell upgrades
+
+If the pause update returned a row, restore the previous state. Keep any pause
+that cellctl set with an error during the operation.
+
+1. As the control database owner, resume cell upgrades when the rollout has no error.
+
+   ```sql
+   UPDATE exomem_cloud_rollout SET paused = false WHERE id = 1 AND error_code IS NULL;
+   ```
 
 ### Roll the backend back
 
@@ -945,12 +991,7 @@ whole removal, and run no platform upgrade until step 6. The host must be
 Ready, because the moves take their backups on it. If it is not, relocate its
 cells as for a lost node first ([cloud-node-loss.md](cloud-node-loss.md)).
 
-1. Pause cell upgrades, as the control database owner. If the row already reads `paused` with an error code, cellctl paused it: leave it, and skip step 6.
-
-   ```sql
-   UPDATE exomem_cloud_rollout SET paused = true WHERE id = 1 AND NOT paused;
-   ```
-
+1. Follow [Pause cell upgrades](#pause-cell-upgrades) and keep its record for step 6.
 2. Cordon the host: `kubectl cordon exomem-agent-dx1`.
 3. List the cells whose live volume is on the host, with each volume's size:
 
@@ -983,12 +1024,7 @@ cells as for a lost node first ([cloud-node-loss.md](cloud-node-loss.md)).
    timed-out move stops the playbook with the host still in the cluster and
    cordoned, and its message says what to do. Accept any cell the playbook
    moved itself, as in step 5 of the move.
-6. Resume cell upgrades, unless step 1 found them paused by cellctl:
-
-   ```sql
-   UPDATE exomem_cloud_rollout SET paused = false WHERE id = 1 AND error_code IS NULL;
-   ```
-
+6. Follow [Resume cell upgrades](#resume-cell-upgrades) using the saved record.
 7. Destroy the cell array's LUKS header. Step 5 already closed the storage. This is irreversible, so type the confirmation yourself:
 
    ```bash
