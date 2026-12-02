@@ -606,18 +606,14 @@ def test_deploy_cannot_change_commands_or_metadata_and_jobs_use_admitted_image(k
 # These are the cloud and cellctl images of one published release and their release family assertions,
 # which the verifier reads from the public registry and checks against Sigstore's public log. Another
 # release serves as well: replace both digests together.
-RELEASE_CLOUD_IMAGE = (
-    "ghcr.io/substrate-systems/evermatter@sha256:e991b64599db7db12973c3788b07adb2d47af9b6b8a9741908ddd718a4f9a903"
-)
+RELEASE_CLOUD_IMAGE = "ghcr.io/substrate-systems/evermatter@sha256:e991b64599db7db12973c3788b07adb2d47af9b6b8a9741908ddd718a4f9a903"
 RELEASE_CELLCTL_IMAGE = (
     "ghcr.io/substrate-systems/evermatter-cellctl"
     "@sha256:daf7946510e9e1eff6b0be1a57bc24f4ba0031743dbb184a713f9e9e8ea6ad64"
 )
 RELEASE_BUILDER = "substrate-systems/evermatter"
 # The registry that holds an unsigned image, reached over the Docker bridge (distribution 3.0.0).
-REGISTRY_IMAGE = (
-    "ghcr.io/distribution/distribution@sha256:4ba3adf47f5c866e9a29288c758c5328ef03396cb8f5f6454463655fa8bc83e2"
-)
+REGISTRY_IMAGE = "ghcr.io/distribution/distribution@sha256:4ba3adf47f5c866e9a29288c758c5328ef03396cb8f5f6454463655fa8bc83e2"
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 requires_admission_runtime = pytest.mark.skipif(
     os.environ.get("RUN_IMAGE_ADMISSION_RUNTIME_TEST") != "1",
@@ -701,16 +697,33 @@ def unsigned_image(release_network: None) -> Iterator[str]:
     try:
         _run(
             [
-                "docker", "run", "--detach", "--label", label, "--label", disposable,
-                "--memory", "256m", "--name", name, "--publish", "127.0.0.1::5000", REGISTRY_IMAGE,
+                "docker",
+                "run",
+                "--detach",
+                "--label",
+                label,
+                "--label",
+                disposable,
+                "--memory",
+                "256m",
+                "--name",
+                name,
+                "--publish",
+                "127.0.0.1::5000",
+                REGISTRY_IMAGE,
             ]
         )
-        host_port = _run(["docker", "port", name, "5000/tcp"]).stdout.splitlines()[0].rsplit(":", 1)[1]
+        host_port = (
+            _run(["docker", "port", name, "5000/tcp"]).stdout.splitlines()[0].rsplit(":", 1)[1]
+        )
         # The K3s container sits on the same default bridge, so its pods reach this address.
         address = _run(
             [
-                "docker", "inspect", "--format",
-                '{{(index .NetworkSettings.Networks "bridge").IPAddress}}', name,
+                "docker",
+                "inspect",
+                "--format",
+                '{{(index .NetworkSettings.Networks "bridge").IPAddress}}',
+                name,
             ]
         ).stdout.strip()
         deadline = time.monotonic() + 30
@@ -826,7 +839,11 @@ def deploy_tier(unsigned_image: str, tier_k3s: str) -> DeployTier:
     # The workload's deploy Role lives in a namespace that the chart's other templates create.
     for role in (doc for doc in selected if doc["kind"] == "Role"):
         namespaces.append(
-            {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": role["metadata"]["namespace"]}}
+            {
+                "apiVersion": "v1",
+                "kind": "Namespace",
+                "metadata": {"name": role["metadata"]["namespace"]},
+            }
         )
     _kubectl(k3s, ["apply", "-f", "-"], documents=namespaces)
     _kubectl(
@@ -907,7 +924,11 @@ def deploy_tier(unsigned_image: str, tier_k3s: str) -> DeployTier:
             "name": producer_account,
             "namespace": controller["metadata"]["namespace"],
         },
-        deployer=["--as=deploy-proof", "--as-group=exomem:deploy", "--as-group=system:authenticated"],
+        deployer=[
+            "--as=deploy-proof",
+            "--as-group=exomem:deploy",
+            "--as-group=system:authenticated",
+        ],
     )
 
 
@@ -986,6 +1007,12 @@ def _settled(
         time.sleep(3)
         result = attempt()
     return result
+
+
+def _errors(result: subprocess.CompletedProcess[str]) -> str:
+    """What kubectl refused with, without the pod-security warnings that precede it."""
+    lines = [line for line in result.stderr.splitlines() if not line.startswith("Warning:")]
+    return f"exit {result.returncode}: " + " ".join(lines)
 
 
 def _admitted(result: subprocess.CompletedProcess[str]) -> bool:
@@ -1123,16 +1150,22 @@ def test_image_admission_runtime_admits_a_published_digest_with_its_attestation(
 ) -> None:
     """Case 1: the release workflow's own image and attestation pass for a cell and for the platform workload."""
     created = _settled(
-        lambda: _cellctl_creates(deploy_tier, _statefulset("cloud", evidence_cell, RELEASE_CLOUD_IMAGE)),
+        lambda: _cellctl_creates(
+            deploy_tier, _statefulset("cloud", evidence_cell, RELEASE_CLOUD_IMAGE)
+        ),
         _admitted,
     )
-    assert created.returncode == 0, created.stderr
-    patched = _settled(lambda: _deployer_patches(deploy_tier, _set_image(RELEASE_CELLCTL_IMAGE)), _admitted)
-    assert patched.returncode == 0, patched.stderr
+    assert created.returncode == 0, _errors(created)
+    patched = _settled(
+        lambda: _deployer_patches(deploy_tier, _set_image(RELEASE_CELLCTL_IMAGE)), _admitted
+    )
+    assert patched.returncode == 0, _errors(patched)
     # The platform policy is live on this workload: it refuses an image of the other family's repository.
     repository, _, _ = _validation_messages(deploy_tier, "exomem-release-image-cellctl")
     wrong_repository = _deployer_patches(deploy_tier, _set_image(RELEASE_CLOUD_IMAGE))
-    assert _denied_by("exomem-release-image-cellctl", repository)(wrong_repository), wrong_repository.stderr
+    assert _denied_by("exomem-release-image-cellctl", repository)(wrong_repository), _errors(
+        wrong_repository
+    )
 
 
 @requires_admission_runtime
@@ -1144,10 +1177,12 @@ def test_image_admission_runtime_denies_an_unsigned_digest_in_a_reachable_regist
     policy = "exomem-release-image-cloud-cell"
     _, attested, _ = _validation_messages(deploy_tier, policy)
     denied = _settled(
-        lambda: _cellctl_creates(deploy_tier, _statefulset("unsigned", evidence_cell, unsigned_image)),
+        lambda: _cellctl_creates(
+            deploy_tier, _statefulset("unsigned", evidence_cell, unsigned_image)
+        ),
         _denied_by(policy, attested),
     )
-    assert _denied_by(policy, attested)(denied), denied.stderr
+    assert _denied_by(policy, attested)(denied), _errors(denied)
 
 
 @requires_admission_runtime
@@ -1159,10 +1194,12 @@ def test_image_admission_runtime_denies_a_digest_of_another_image_family(
     policy = "exomem-release-image-cloud-cell"
     _, _, family = _validation_messages(deploy_tier, policy)
     denied = _settled(
-        lambda: _cellctl_creates(deploy_tier, _statefulset("cellctl", evidence_cell, RELEASE_CELLCTL_IMAGE)),
+        lambda: _cellctl_creates(
+            deploy_tier, _statefulset("cellctl", evidence_cell, RELEASE_CELLCTL_IMAGE)
+        ),
         _denied_by(policy, family),
     )
-    assert _denied_by(policy, family)(denied), denied.stderr
+    assert _denied_by(policy, family)(denied), _errors(denied)
 
 
 @requires_admission_runtime
@@ -1172,12 +1209,16 @@ def test_image_admission_runtime_denies_a_volume_patch_by_the_deploy_identity(
 ) -> None:
     """Case 4: the deploy identity changes container images and nothing else."""
     message = _native_message(deploy_tier, "exomem-image-only-deploy")
-    volume = {"op": "add", "path": "/spec/template/spec/volumes", "value": [{"name": "x", "emptyDir": {}}]}
+    volume = {
+        "op": "add",
+        "path": "/spec/template/spec/volumes",
+        "value": [{"name": "x", "emptyDir": {}}],
+    }
     denied = _settled(
         lambda: _deployer_patches(deploy_tier, [volume]),
         lambda result: result.returncode != 0 and message in result.stderr,
     )
-    assert denied.returncode != 0 and message in denied.stderr, denied.stderr
+    assert denied.returncode != 0 and message in denied.stderr, _errors(denied)
 
 
 @requires_admission_runtime
@@ -1227,20 +1268,20 @@ def test_image_admission_runtime_admits_a_labelled_job_on_an_attested_cell_image
         lambda: _cellctl_creates(deploy_tier, _labelled_job(evidence_cell, RELEASE_CLOUD_IMAGE)),
         _admitted,
     )
-    assert admitted.returncode == 0, admitted.stderr
+    assert admitted.returncode == 0, _errors(admitted)
     # The same Job without the label is refused by the native rule: the label is what sends it to the policy.
     unlabelled = _cellctl_creates(
         deploy_tier, _labelled_job(evidence_cell, RELEASE_CLOUD_IMAGE, labelled=False)
     )
     native = _native_message(deploy_tier, "exomem-cell-job-image")
-    assert unlabelled.returncode != 0 and native in unlabelled.stderr, unlabelled.stderr
+    assert unlabelled.returncode != 0 and native in unlabelled.stderr, _errors(unlabelled)
     # The policy is live on labelled Jobs: it refuses an image without an attestation and one of another family.
     for image, message in (
         (unsigned_image, attested),
         (RELEASE_CELLCTL_IMAGE, family),
     ):
         denied = _cellctl_creates(deploy_tier, _labelled_job(evidence_cell, image))
-        assert _denied_by(policy, message)(denied), denied.stderr
+        assert _denied_by(policy, message)(denied), _errors(denied)
 
 
 @requires_admission_runtime
