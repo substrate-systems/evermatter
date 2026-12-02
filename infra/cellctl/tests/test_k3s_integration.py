@@ -86,11 +86,13 @@ from kubernetes import config as k8s_config
 
 from cellctl.capacity import CapacityConfig
 from cellctl.decide import ReconcileConfig
-from cellctl.exports import PACK, PAUSE, UPLOAD, VERIFY
+from cellctl.export_layout import job_name as export_job_name
+from cellctl.exports import PACK, PAUSE, TRANSFER, UPLOAD, VERIFY
 from cellctl.imports import PHASES, job_name
 from cellctl.k8s_client import ClusterClient
 from cellctl.manifests import (
     BACKUP_JOB_NAME,
+    JOB_IMAGE_CHECK_LABEL,
     JOB_KIND_BACKUP,
     JOB_KIND_LABEL,
     JOB_KIND_RESTIC_VERIFY,
@@ -100,11 +102,14 @@ from cellctl.manifests import (
     OBJECT_STORE_KEY_SECRET_FIELD,
     RESTIC_VERIFICATION_ANNOTATION,
     ROW_GENERATION_ANNOTATION,
+    CellManifestSpec,
     hold_job_name,
     namespace_name,
+    render_prepare_job,
 )
 from cellctl.reconcile import ClusterConfig, SecretsConfig, reconcile_once
 from cellctl.state import (
+    CANARY_EXPORTING,
     NODE_CORE_CONTROLLED,
     NODE_CORE_LABEL,
     NODE_SWAP_ACTIVE,
@@ -260,6 +265,16 @@ def _wait_for(predicate, *, timeout: float, interval: float = 1.0, description: 
         time.sleep(interval)
     detail = f" (last error: {last_error})" if last_error else ""
     raise AssertionError(f"timed out waiting for: {description}{detail}")
+
+
+def _wait_for_policies_to_type_check(k3s_name: str, *policies: str) -> None:
+    """An admission policy enforces once its type check has run without warnings."""
+    _wait_for(lambda: all(
+        "typeChecking" in (status := json.loads(_kubectl(k3s_name, ["get", "validatingadmissionpolicy",
+                          policy, "--output=json"]).stdout).get("status", {}))
+        and not status["typeChecking"].get("expressionWarnings")
+        for policy in policies),
+        timeout=30, description=f"{', '.join(policies)} to type-check")
 
 
 def _exec_py(k3s_name: str, namespace: str, pod: str, source: str, *, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -952,11 +967,15 @@ def test_owner_export_packs_the_real_volume_and_serves_one_verified_archive(
                                     cell_data_endpoint=import_storage["endpoint"],
                                     capacity=CapacityConfig(attachments_limit_fallback=100, headroom=5))
     volumes = FakeHetznerVolumeProvider()
+    # The real runtime needs longer than LIVE_CONFIG's 20 s to be ready, and the running case ends in an upgrade.
+    export_config = replace(LIVE_CONFIG, upgrade_ready_deadline=timedelta(minutes=5))
+    rules = _native_deploy_tier_rules(_cell_repositories("cellctl-import.test/exomem-cell"))
+    second_image: str | None = None
 
     async def step():
         connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
         try:
-            await reconcile_once(connection, cluster, volumes, secrets, cluster_config, config=LIVE_CONFIG)
+            await reconcile_once(connection, cluster, volumes, secrets, cluster_config, config=export_config)
         finally:
             await connection.close()
 
@@ -973,7 +992,31 @@ def test_owner_export_packs_the_real_volume_and_serves_one_verified_archive(
         return check
 
     try:
+        # Task 4.9: the whole export runs under the deploy tier's native admission rules, which confine
+        # cellctl's Jobs to the image of the cell's own StatefulSet.
+        _kubectl(k3s.name, ["apply", "--filename=-"], documents=rules)
+        _wait_for_policies_to_type_check(k3s.name, *(doc["metadata"]["name"] for doc in rules
+                                                     if doc["kind"] == "ValidatingAdmissionPolicy"))
         _wait_for(settled("running"), timeout=360, description="actual cell-init and Cloud runtime Ready")
+        # The rules bite: cellctl's own prepare Job on another image, without the release label, is refused for
+        # cellctl's identity. So an export that passes below ran its Jobs on the cell's image, not past absent rules.
+        native = next(validation["message"] for doc in rules if doc["metadata"]["name"] == "exomem-cell-job-image"
+                      and doc["kind"] == "ValidatingAdmissionPolicy" for validation in doc["spec"]["validations"])
+        other_image_job = render_prepare_job(
+            CellManifestSpec(cell_id=cell_id, image=image, replicas=0, read_only=False),
+            node="probe-node", image="cellctl-import.test/exomem-cell@sha256:" + "0" * 64)
+        del other_image_job["metadata"]["labels"][JOB_IMAGE_CHECK_LABEL]
+
+        def other_image_refused() -> bool:
+            refusal = _kubectl(k3s.name, ["--as=system:serviceaccount:exomem-cloud:cellctl", "create", "--dry-run=server",
+                                          "--filename=-"], documents=[other_image_job], check=False)
+            assert refusal.returncode != 0 and native in refusal.stderr, refusal.stdout + refusal.stderr
+            return True
+
+        _wait_for(other_image_refused, timeout=60, interval=2,
+                  description="the native Job rule to refuse a Job on another image than the cell's")
+        if desired_state == "running":
+            second_image = _derive_release_image(k3s, import_storage["tag"], tmp_path / "second-release")
         # Suppress the unrelated scheduled backup only after the real runtime has become ready.
         asyncio.run(sql("UPDATE exomem_cloud_cells SET last_backup_at=now() WHERE cell_id=$1", cell_id))
         if desired_state == "stopped":
@@ -983,15 +1026,44 @@ def test_owner_export_packs_the_real_volume_and_serves_one_verified_archive(
         export_id = asyncio.run(sql("INSERT INTO exomem_cloud_exports(cell_id) VALUES($1) RETURNING export_id",
                                     cell_id, role="substrate_app"))["export_id"]
         seen: list[tuple[int | None, bool]] = []
+        # One entry per pass of the running case: the export's state, the image of the cell's StatefulSet, the
+        # rollout's wait code, whether the rollout already targets the second image, and the StatefulSet's hold.
+        trail: list[tuple[str, str | None, str | None, bool, str | None]] = []
+        step_images: dict[str, set[str]] = {}
 
         def export_row():
             return asyncio.run(sql("SELECT * FROM exomem_cloud_exports WHERE export_id=$1", export_id))
 
+        def retarget_after_the_pause(row) -> bool:
+            if second_image is None or json.loads(row["packing_report"] or "{}").get("step") != TRANSFER:
+                return False
+            asyncio.run(sql("INSERT INTO exomem_cloud_settings(key,value) VALUES('cell_image',$1) "
+                            "ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", json.dumps(second_image)))
+            return True
+
+        def record_pass(row, observed, retargeted: bool) -> None:
+            rollout = asyncio.run(sql("SELECT error_code FROM exomem_cloud_rollout WHERE id=1"))
+            trail.append((row["observed_state"], observed.statefulset_image, rollout and rollout["error_code"], retargeted,
+                          observed.statefulset_hold_kind))
+            jobs = json.loads(_kubectl(k3s.name, ["get", "jobs", "--namespace", namespace, "--output=json"]).stdout)["items"]
+            for item in jobs:
+                for name in (PAUSE, UPLOAD, PACK, VERIFY):
+                    if item["metadata"]["name"] == export_job_name(str(export_id), name):
+                        step_images.setdefault(name, set()).update(
+                            container["image"] for container in item["spec"]["template"]["spec"]["containers"])
+
+        retargeted = False
+
         def packed():
+            nonlocal retargeted
             asyncio.run(step())
             observed = cluster.observe(cell_id, namespace)
             seen.append((observed.statefulset_replicas, observed.pod_exists))
-            return export_row()["observed_state"] in ("ready", "failed")
+            row = export_row()
+            if second_image is not None:
+                retargeted = retargeted or retarget_after_the_pause(row)
+                record_pass(row, observed, retargeted)
+            return row["observed_state"] in ("ready", "failed")
 
         _wait_for(packed, timeout=360, interval=2, description="actual export Job and verified completion")
         ready = export_row()
@@ -1003,7 +1075,34 @@ def test_owner_export_packs_the_real_volume_and_serves_one_verified_archive(
             VersionId=ready["archive_version_id"])["ContentLength"]
         measured = cell()
         assert 0 <= measured["used_bytes"] <= measured["filesystem_bytes"] and measured["usage_observed_at"]
-        _wait_for(settled(desired_state), timeout=360, description="export hold released, desired state again")
+        if second_image is not None:
+            packing = [entry for entry in trail if entry[0] == "packing"]
+            # Pack, upload and verification ran on the pause image, though the rollout already targeted another.
+            assert retargeted and any(entry[3] for entry in packing), trail
+            assert {PACK, UPLOAD, VERIFY} <= set(step_images), step_images
+            assert all(images == {image} for images in step_images.values()), (step_images, image, second_image)
+            # The rollout said why it waited, and the cell kept the pause image until verification ended.
+            assert CANARY_EXPORTING in {entry[2] for entry in packing if entry[3]}, trail
+            assert {entry[1] for entry in packing} == {image}, trail
+            assert {entry[4] for entry in packing} <= {None, "export"}, trail
+
+            def upgrade_started() -> bool:
+                asyncio.run(step())
+                row, observed = cell(), cluster.observe(cell_id, namespace)
+                # _wait_for reports the last assertion if the upgrade never starts.
+                assert row["hold_kind"] == "upgrade" and observed.statefulset_upgrade_target == second_image, (
+                    row["hold_kind"], row["observed_state"], row["last_error_code"],
+                    observed.statefulset_hold_kind, observed.statefulset_upgrade_target)
+                return True
+
+            _wait_for(upgrade_started, timeout=300, interval=2,
+                      description="the upgrade to the second image once the export's verification ended")
+            print(f"[export] running: upgrade started only after verification; waited as {CANARY_EXPORTING}; "
+                  f"pack, upload and verify ran on the pause image {sorted(step_images)}")
+        # With a second release pending, the released hold went to the upgrade. Its own backup and restart are
+        # the lifecycle case's subject, so the rest of this case needs only the export row and the bucket.
+        if second_image is None:
+            _wait_for(settled(desired_state), timeout=360, description="export hold released, desired state again")
         assert not [step for step in (PAUSE, UPLOAD, PACK, VERIFY)
                     if cluster.observe_export_job(namespace, str(export_id), step=step).present]
         if desired_state == "stopped":
@@ -1050,6 +1149,12 @@ def test_owner_export_packs_the_real_volume_and_serves_one_verified_archive(
         raise
     finally:
         sa_client.close()
+        # The cluster's later cases run without the rules, so their bindings stop denying. They are not deleted: after
+        # its last binding is gone the pinned K3s no longer reads StatefulSet params, so a cell made when the rules
+        # are applied again reads as "no params found".
+        for binding in (doc["metadata"]["name"] for doc in rules if doc["kind"] == "ValidatingAdmissionPolicyBinding"):
+            _kubectl(k3s.name, ["patch", "validatingadmissionpolicybinding", binding, "--type=merge",
+                                "--patch", '{"spec":{"validationActions":["Audit"]}}'], check=False)
         _kubectl(k3s.name, ["delete", "namespace", namespace, "--ignore-not-found", "--wait=false"], check=False)
         (tmp_path / "export.zip").unlink(missing_ok=True)
 
@@ -2855,6 +2960,41 @@ def _render_platform(*templates: str, settings: tuple[str, ...] = ()) -> list[di
 
 def _apply_server_side(k3s_name: str, documents: list[dict[str, Any]]) -> None:
     _kubectl(k3s_name, ["apply", "--server-side", "--force-conflicts", "--field-manager=edge-test", "--filename=-"], documents=documents)
+
+
+# Task 4.9: the native rules of the deploy tier, as the chart renders them with `operatorDeploy.enabled=true`.
+# Kyverno's policies, which verify the images that these rules let through, are left out: the admission suite
+# (tests/test_hosted_k3s_admission.py) is the one that runs Kyverno.
+DEPLOY_TIER_NATIVE_KINDS = ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding")
+
+
+def _native_deploy_tier_rules(repositories: str) -> list[dict[str, Any]]:
+    return [
+        document
+        for document in _render_platform(
+            "templates/operator-deploy.yaml",
+            settings=(
+                "--set", "operatorDeploy.enabled=true",
+                "--set", "operatorDeploy.sourceRepository=example/standin",
+                "--set", "operatorDeploy.registryReadSecretName=registry-read",
+                "--set-json", repositories,
+            ),
+        )
+        if document["kind"] in DEPLOY_TIER_NATIVE_KINDS
+    ]
+
+
+def _derive_release_image(k3s: K3sCluster, base: str, work: Path) -> str:
+    """A second digest of the same product: the base image and one LABEL layer, as the cloud rehearsal derives
+    its next release. The import gives the cluster the image under a digest reference."""
+    work.mkdir(parents=True, exist_ok=True)
+    tag = f"cellctl-second-release:{uuid.uuid4().hex[:12]}"
+    (work / "Dockerfile").write_text(f"FROM {base}\nLABEL io.exomem.test.release=second\n", encoding="utf-8")
+    try:
+        _run(["docker", "build", "--tag", tag, str(work)])
+        return _import_image(k3s.name, tag, repository="cellctl-import.test/exomem-cell")
+    finally:
+        _run(["docker", "image", "rm", tag], check=False)
 
 
 def _probe_pod(name: str, namespace: str, image: str, *, labels: dict[str, str] | None = None,
