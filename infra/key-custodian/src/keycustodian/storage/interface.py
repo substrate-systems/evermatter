@@ -64,15 +64,19 @@ def current_names(versions: Iterable[ObjectVersion]) -> list[str]:
     """The names whose newest entry, apart from `start` entries, is an `upload` (D4). `versions` is in the
     provider's order: by name, and newest first within a name."""
 
-    current: list[str] = []
+    return list(iter_current_names(versions))
+
+
+def iter_current_names(versions: Iterable[ObjectVersion]) -> Iterator[str]:
+    """`current_names` one name at a time, so a caller that needs only the first one reads no further."""
+
     decided: str | None = None
     for version in versions:
         if version.key == decided or version.action == START_ACTION:
             continue
         decided = version.key
         if version.action == UPLOAD_ACTION:
-            current.append(version.key)
-    return current
+            yield version.key
 
 
 def holds_stored_entry(versions: Iterable[ObjectVersion]) -> bool:

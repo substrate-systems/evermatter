@@ -2324,7 +2324,8 @@ async def reconcile_once(
         stored = await db.select_deletion_grants(connection)
         evidence = await asyncio.to_thread(
             relay_grants, cluster, stored, now, memory.relay, backup_listing=backup_listing,
-            media_listing=media_listing, media_bucket=cluster_config.media_edge is not None)
+            media_listing=media_listing, media_bucket=cluster_config.media_edge is not None,
+            hide_recorded={row.cell_id for row in rows if row.backup_hidden_at is not None})
         await _record_backup_evidence(connection, evidence, now)
     await _record_node_snapshots(connection, cluster, rows, memory, now)
 

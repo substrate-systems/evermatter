@@ -9,6 +9,7 @@ import contextlib
 import dataclasses
 import json
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import asyncpg
@@ -16,6 +17,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from keycustodian.deletion_grant import GRANTS_KEY
+from keycustodian.storage.interface import ObjectVersion
 
 from cellctl import reconcile
 from cellctl.deletion_relay import RELAY_RECHECK, BackupEvidence, RelayMemory, relay_grants
@@ -59,7 +61,7 @@ class Relay:
 
     def run(self, now: datetime) -> dict[str, BackupEvidence]:
         return relay_grants(self.cluster, self.stored, now, self.memory, backup_listing=self.backups,
-                     media_listing=self.media_listing, media_bucket=self.media_bucket)
+                            media_listing=self.media_listing, media_bucket=self.media_bucket, hide_recorded=set())
 
 
 @pytest.mark.parametrize(("bucket", "action"), [
@@ -165,6 +167,34 @@ def test_the_hide_is_evidence_only_once_neither_bucket_shows_a_current_file(buck
     _purged(getattr(relay, bucket), "restic/data/2", hidden_at=HIDDEN + timedelta(seconds=5))
     newest_backup_hide = HIDDEN + timedelta(seconds=5) if bucket == "backups" else HIDDEN
     assert relay.run(PURGE_AFTER + RELAY_RECHECK)[CELL] == BackupEvidence(hidden_at=newest_backup_hide, absent=False)
+
+
+class ReadCountingB2(FakeB2):
+    """FakeB2 that counts the versions a caller pulls from its listings, as the real lister fetches page by page."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pulled = 0
+
+    def iter_object_versions(self, prefix: str) -> Iterator[ObjectVersion]:
+        for version in super().iter_object_versions(prefix):
+            self.pulled += 1
+            yield version
+
+
+def test_a_pass_reads_no_further_than_the_first_current_file() -> None:
+    """Defect: each hourly recheck of a held purge reads every version of both prefixes, page after page, though the
+    first current file already shows that the purge is not done and the grant stays."""
+    relay = Relay()
+    relay.backups, relay.media = ReadCountingB2(), ReadCountingB2()
+    relay.media_listing = relay.media
+    relay.backups.seed_object(f"cells/{CELL}/restic/data/1", action="upload", uploaded_at=IAT)
+    _purged(relay.backups, "restic/data/2", hidden_at=HIDDEN)
+    relay.backups.seed_object(f"cells/{CELL}/restic/data/3", action="upload", uploaded_at=IAT)
+
+    assert relay.run(PURGE_AFTER)[CELL] == BackupEvidence(hidden_at=None, absent=False)
+    assert (relay.backups.pulled, relay.media.pulled) == (1, 0)
+    assert _relayed(relay.cluster) == [CELL]
 
 
 def test_a_listing_that_finds_no_version_and_no_hide_is_absence_without_a_hide_time() -> None:

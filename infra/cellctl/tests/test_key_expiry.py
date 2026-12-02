@@ -24,7 +24,16 @@ from cellctl.storage.fake_b2 import FakeB2
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
 
 from .conftest import CellDatabase
-from .test_deletion_relay import CELL, HIDDEN, IAT, PURGE_AFTER, _grant, _purged, _store_grant
+from .test_deletion_relay import (
+    CELL,
+    HIDDEN,
+    IAT,
+    PURGE_AFTER,
+    ReadCountingB2,
+    _grant,
+    _purged,
+    _store_grant,
+)
 from .test_reconcile import FakeClusterGateway, _cluster_config, _secrets_config, _seed_cell
 
 LAST_LIVE = IAT
@@ -223,6 +232,23 @@ async def test_a_locked_bucket_cell_gets_its_date_from_the_purges_hide_and_its_a
         assert row.backup_absent_at == later
         assert row.backup_hidden_at == HIDDEN + timedelta(seconds=7)
         assert row.keys_expire_at == HIDDEN + timedelta(seconds=7 + LOCKED)
+
+
+async def test_after_the_hide_is_recorded_a_pass_reads_no_further_than_the_first_stored_version(
+    cell_db: CellDatabase,
+) -> None:
+    """Defect: for days after the purge, until the provider deletes the hidden versions, each hourly recheck reads
+    the whole listing, though the recorded hide leaves only the absence to learn and one stored version settles it."""
+    async with Deletion(cell_db) as deletion:
+        await db.write_observed(deletion.connection, CELL, {"backup_hidden_at": HIDDEN})
+        deletion.backups = ReadCountingB2()
+        for name in ("restic/data/1", "restic/data/2", "restic/data/3"):
+            _purged(deletion.backups, name, hidden_at=HIDDEN)
+
+        row = await deletion.run(PURGE_AFTER)
+
+    assert deletion.backups.pulled == 2  # the first hide marker, then the version it hid
+    assert (row.backup_hidden_at, row.backup_absent_at) == (HIDDEN, None)
 
 
 async def test_a_cell_deleted_before_its_first_backup_gets_a_date_from_the_other_stores(cell_db: CellDatabase) -> None:

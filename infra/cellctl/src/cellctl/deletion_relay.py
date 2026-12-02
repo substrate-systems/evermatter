@@ -9,15 +9,16 @@ A grant leaves the ConfigMap only after cellctl's list-only views of both bucket
 `start` entry under the cell's prefix. Until then an executor may still have work to do. A platform with
 no media bucket has no media view, and that view counts as empty.
 
-Each pass reads the whole listing of the cells it lists and returns what it shows about the backups' end
-(`BackupEvidence`). The purge's hide time and the first listing without a version are the evidence that the
-key-expiry date of a deleted cell counts from (make-cloud-cells-operator-resistant D2).
+Each pass returns what its listings show about the backups' end (`BackupEvidence`). The purge's hide time and
+the first listing without a version are the evidence that the key-expiry date of a deleted cell counts from
+(make-cloud-cells-operator-resistant D2). A listing is read only as far as that answer needs (`_read_view`).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -25,9 +26,10 @@ import jwt
 from keycustodian.deletion_grant import DELETIONS_CONFIGMAP, GRANTS_KEY, MAX_GRANT_CHARS
 from keycustodian.storage.interface import (
     HIDE_ACTION,
+    ObjectVersion,
     cell_object_prefix,
-    current_names,
     holds_stored_entry,
+    iter_current_names,
 )
 
 from .db import CELL_ID_RE
@@ -60,7 +62,7 @@ class RelayMemory:
 
 @dataclass(frozen=True)
 class BackupEvidence:
-    """What one listing of every view showed about a cell's backups. `hidden_at` is the newest hide marker of
+    """What one pass's listings showed about a cell's backups. `hidden_at` is the newest hide marker of
     the backup view, set only when neither view shows a current file, so a held or crashed purge sets none; it
     is None too when a marker carries no time. `absent` means neither view shows an `upload` or a `start` entry."""
 
@@ -70,15 +72,15 @@ class BackupEvidence:
 
 @dataclass(frozen=True)
 class _Listing:
-    versions: list
+    """What one view showed of a cell. A `settled` listing stopped early (`_read_view`): the view holds an entry,
+    and the pass records no hide from it. Any other listing was read to its end and showed no current file."""
+
+    versions: list[ObjectVersion]
+    settled: bool = False
 
     @property
     def holds_entry(self) -> bool:
         return holds_stored_entry(self.versions)
-
-    @property
-    def has_current_file(self) -> bool:
-        return bool(current_names(self.versions))
 
     @property
     def newest_hide(self) -> datetime | None:
@@ -128,21 +130,41 @@ def _relayed(data: dict[str, str] | None) -> list[str]:
     return [token for token in tokens if isinstance(token, str)]
 
 
-def _list_views(cell_id: str, views: list) -> list[_Listing | None]:
-    """The whole listing of each view under the cell's prefix; None for a view that is missing or whose
-    listing failed. The whole listing is read, because the hide time is the newest marker."""
+def _read_view(view, cell_id: str, hide_recorded: bool) -> _Listing | None:
+    """One view under the cell's prefix, read only as far as the pass needs; None for a missing view or a failed
+    listing. Before the cell's hide is recorded, the first current file settles the pass: the purge is not done.
+    After it, only the absence is left to learn, and the first stored entry settles that. Both stop the read there.
+    Only a view with neither is read to its end, where the newest hide marker is."""
+
+    if view is None:
+        return None
+    read: list[ObjectVersion] = []
+
+    def versions() -> Iterator[ObjectVersion]:
+        for version in view.iter_object_versions(cell_object_prefix(cell_id)):
+            read.append(version)
+            yield version
+
+    try:
+        settled = (holds_stored_entry(versions()) if hide_recorded
+                   else next(iter_current_names(versions()), None) is not None)
+    except Exception as error:  # noqa: BLE001 - a failed listing proves nothing; the grant stays
+        logger.warning("cellctl could not list cell %s for its deletion grant: %s", cell_id, describe_error(error))
+        return None
+    return _Listing(read, settled=settled)
+
+
+def _list_cell(cell_id: str, views: list, hide_recorded: bool) -> tuple[BackupEvidence | None, bool | None]:
+    """The cell's evidence and whether a view holds an entry. A view that settles the pass ends it, and the views
+    after it are not read: the cell holds an entry and records no hide this pass, whatever they show."""
 
     listings: list[_Listing | None] = []
     for view in views:
-        if view is None:
-            listings.append(None)
-            continue
-        try:
-            listings.append(_Listing(list(view.iter_object_versions(cell_object_prefix(cell_id)))))
-        except Exception as error:  # noqa: BLE001 - a failed listing proves nothing; the grant stays
-            logger.warning("cellctl could not list cell %s for its deletion grant: %s", cell_id, describe_error(error))
-            listings.append(None)
-    return listings
+        listing = _read_view(view, cell_id, hide_recorded)
+        if listing is not None and listing.settled:
+            return BackupEvidence(hidden_at=None, absent=False), True
+        listings.append(listing)
+    return _evidence(listings), _holds_entries(listings)
 
 
 def _holds_entries(listings: list[_Listing | None]) -> bool | None:
@@ -155,20 +177,23 @@ def _holds_entries(listings: list[_Listing | None]) -> bool | None:
 
 
 def _evidence(listings: list[_Listing | None]) -> BackupEvidence | None:
-    """The backup view is first. None unless every view was listed: a partial listing shows no absence."""
+    """The backup view is first, and no view showed a current file. None unless every view was listed: a partial
+    listing shows no absence."""
 
-    if None in listings:
+    read = [listing for listing in listings if listing is not None]
+    if len(read) < len(listings):
         return None
-    hidden = None if any(listing.has_current_file for listing in listings) else listings[0].newest_hide
-    return BackupEvidence(hidden_at=hidden, absent=not any(listing.holds_entry for listing in listings))
+    return BackupEvidence(hidden_at=read[0].newest_hide, absent=not any(listing.holds_entry for listing in read))
 
 
 def relay_grants(cluster, stored: list[str], now: datetime, memory: RelayMemory, *,
-                 backup_listing, media_listing, media_bucket: bool) -> dict[str, BackupEvidence]:
-    """One relay pass. `stored` holds the grants in the database, and `media_bucket` says whether the platform
-    has a media bucket. The ConfigMap changes only on evidence: a cell is dropped only after a listing that
-    shows no entry, and it is added again only after a listing that shows one. Returns the evidence of each
-    cell that this pass listed in every view."""
+                 backup_listing, media_listing, media_bucket: bool,
+                 hide_recorded: Collection[str]) -> dict[str, BackupEvidence]:
+    """One relay pass. `stored` holds the grants in the database, `media_bucket` says whether the platform
+    has a media bucket, and `hide_recorded` names the cells whose hide time is recorded. The ConfigMap changes
+    only on evidence: a cell is dropped only after a listing that shows no entry, and it is added again only
+    after a listing that shows one. Returns the evidence of each cell that this pass listed, unless a missing or
+    failed view left it unknown."""
 
     try:
         current = cluster.read_cell_deletions()
@@ -194,10 +219,9 @@ def relay_grants(cluster, stored: list[str], now: datetime, memory: RelayMemory,
     views = [backup_listing, media_listing] if media_bucket else [backup_listing]
     found: dict[str, BackupEvidence] = {}
     for cell_id in due[:RELAY_LISTINGS_PER_PASS]:
-        listings = _list_views(cell_id, views)
-        if (evidence := _evidence(listings)) is not None:
+        evidence, holds = _list_cell(cell_id, views, cell_id in hide_recorded)
+        if evidence is not None:
             found[cell_id] = evidence
-        holds = _holds_entries(listings)
         if holds is False:
             memory.empty.add(cell_id)
             memory.remaining.discard(cell_id)
