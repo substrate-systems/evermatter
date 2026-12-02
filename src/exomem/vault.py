@@ -9738,12 +9738,14 @@ def derive_inbound_rows(
 
 
 def store_inbound_wikilinks(
-    conn, targets: Iterable[str], visible: Callable[[str], bool] | None = None
+    conn, targets: Iterable[str], visible: Callable[[str], bool] | None = None,
+    *, governed_root: Path | None = None,
 ) -> dict[str, list[InboundLink]]:
     """`find_inbound_wikilinks` for each target, from the inbound rows that ``conn`` sees.
 
-    Two keyed reads per chunk of targets: the link rows of the targets' three forms, and the pages
-    that share their basenames. The selection rule is the file index's own. A page whose rows trail
+    The governed reader fetches admitted owned links and basename competitors in one statement.
+    It checks keyed unowned candidates separately. The legacy route reads links and competitors per
+    target chunk. Both use the file index's selection rule. A page whose rows trail
     its stored bytes gives its links from those bytes (``_underived_inbound``). The links come in
     path order, then scan order, which is deterministic across runs. A store that an older build
     set up raises ``VAULT_STORE_DERIVED_BEHIND`` until its pass has derived every page's rows: a
@@ -9761,27 +9763,38 @@ def store_inbound_wikilinks(
     forms = {target: _inbound_target_forms(target) for target in wanted}
     keys = list(dict.fromkeys(key for form in forms.values() for key in form[1:]))
     stems = list(dict.fromkeys(form[3] for form in forms.values()))
-    rows: list[tuple] = []
-    for start in range(0, len(keys), store_read.KEYS_PER_QUERY):
-        chunk = keys[start : start + store_read.KEYS_PER_QUERY]
-        rows.extend(row for row in conn.execute(
-            "SELECT source_path, seq, line, context, raw_target, bucket_key FROM inbound_links "
-            f"WHERE bucket_key IN ({', '.join('?' * len(chunk))})",
-            chunk,
-        ) if row[0] not in underived)
-    sources: dict[str, str] = {}
-    for start in range(0, len(stems), store_read.KEYS_PER_QUERY):
-        chunk = stems[start : start + store_read.KEYS_PER_QUERY]
-        sources.update((path, "") for path, in conn.execute(
-            f"SELECT path FROM inbound_sources WHERE stem IN ({', '.join('?' * len(chunk))})",
-            chunk,
-        ) if path not in underived)
+    if governed_root is not None:
+        rows, sources = _released_inbound_candidates(conn, governed_root, keys, stems, underived, visible)
+        visible_pending = visible
+        visible = None  # The source rows and basename competitors have already been admitted.
+    else:
+        visible_pending = None
+        rows: list[tuple] = []
+        for start in range(0, len(keys), store_read.KEYS_PER_QUERY):
+            chunk = keys[start : start + store_read.KEYS_PER_QUERY]
+            rows.extend(row for row in conn.execute(
+                "SELECT source_path, seq, line, context, raw_target, bucket_key FROM inbound_links "
+                f"WHERE bucket_key IN ({', '.join('?' * len(chunk))})",
+                chunk,
+            ) if row[0] not in underived)
+        sources: dict[str, str] = {}
+        for start in range(0, len(stems), store_read.KEYS_PER_QUERY):
+            chunk = stems[start : start + store_read.KEYS_PER_QUERY]
+            sources.update((path, "") for path, in conn.execute(
+                f"SELECT path FROM inbound_sources WHERE stem IN ({', '.join('?' * len(chunk))})",
+                chunk,
+            ) if path not in underived)
     wanted_keys, wanted_stems = set(keys), set(stems)
     for path, given in underived.items():
         if given is None:
             continue
         stem, links = given
-        rows.extend((path, seq, *link) for seq, link in enumerate(links) if link[3] in wanted_keys)
+        matching = [(path, seq, *link) for seq, link in enumerate(links) if link[3] in wanted_keys]
+        if not matching and stem not in wanted_stems:
+            continue
+        if visible_pending is not None and not visible_pending(path):
+            continue
+        rows.extend(matching)
         if stem in wanted_stems:
             sources[path] = ""
     buckets: dict[str, list[_InboundEntry]] = {}
@@ -9822,6 +9835,45 @@ def store_inbound_wikilinks(
                 )
         found[target] = selected
     return found
+
+
+def _released_inbound_candidates(
+    conn, root: Path, keys: list[str], stems: list[str], underived: Mapping[str, object],
+    visible: Callable[[str], bool] | None,
+) -> tuple[list[tuple], dict[str, str]]:
+    """Read owned candidates through the release views and admit keyed unowned candidates separately."""
+    from .governance import egress, trusted_views
+    from .vault_store import governed_views, read as store_read
+
+    conn = governed_views.ready(conn)
+    pages = trusted_views.source(conn, "store_pages_meta")
+    links = trusted_views.source(conn, "inbound_links")
+    names = trusted_views.source(conn, "inbound_sources")
+    admitted_rows = []
+    unowned_candidates = []
+    for row in conn.execute(f"""
+        WITH link_keys AS (SELECT value FROM json_each(?)), stems AS (SELECT value FROM json_each(?))
+        SELECT source_path, seq, line, context, raw_target, bucket_key, 1 FROM released_inbound
+        WHERE bucket_key IN link_keys
+        UNION ALL
+        SELECT path, NULL, NULL, NULL, NULL, stem, 1 FROM released_inbound_sources
+        WHERE stem IN stems
+        UNION ALL
+        SELECT l.source_path, l.seq, l.line, l.context, l.raw_target, l.bucket_key, 0 FROM {links} AS l
+        WHERE l.bucket_key IN link_keys AND NOT EXISTS (SELECT 1 FROM {pages} AS p WHERE p.path = l.source_path)
+        UNION ALL
+        SELECT s.path, NULL, NULL, NULL, NULL, s.stem, 0 FROM {names} AS s
+        WHERE s.stem IN stems AND NOT EXISTS (SELECT 1 FROM {pages} AS p WHERE p.path = s.path)
+    """, (json.dumps(keys), json.dumps(stems))):
+        if row[0] not in underived:
+            (admitted_rows if row[-1] else unowned_candidates).append(row[:-1])
+
+    # An absent owned sender is stale evidence. Actual unowned paths can still contribute rows.
+    owned_as_page = store_read.owned_as_pages(root, {row[0] for row in unowned_candidates})
+    unowned_paths = {row[0] for row in unowned_candidates if not owned_as_page[row[0]]}
+    admitted = unowned_paths if visible is None else egress.admitted(visible, unowned_paths)
+    admitted_rows.extend(row for row in unowned_candidates if row[0] in admitted)
+    return [row for row in admitted_rows if row[1] is not None], {row[0]: "" for row in admitted_rows if row[1] is None}
 
 
 def store_inbound_sources(conn, rels: Iterable[str]) -> frozenset[str]:
@@ -9876,11 +9928,14 @@ def _underived_inbound(
 
 
 def _store_inbound(
-    vault_root: Path, targets: Iterable[str], visible: Callable[[str], bool] | None
+    vault_root: Path, targets: Iterable[str], visible: Callable[[str], bool] | None,
+    *, governed: bool = False,
 ) -> dict[str, list[InboundLink]] | None:
     """`store_inbound_wikilinks` at this request's snapshot, or None when the vault reads files."""
     return _at_store_snapshot(
-        vault_root, lambda conn: store_inbound_wikilinks(conn, targets, visible)
+        vault_root, lambda conn: store_inbound_wikilinks(
+            conn, targets, visible, governed_root=vault_root if governed else None,
+        ),
     )
 
 
@@ -10020,6 +10075,7 @@ def find_inbound_wikilinks(
     visible: Callable[[str], bool] | None = None,
     target_has_no_file: bool = False,
     lineage: bool = True,
+    governed: bool = False,
 ) -> list[InboundLink]:
     """Return every wikilink in the vault that resolves to `target_rel_path`.
 
@@ -10054,7 +10110,7 @@ def find_inbound_wikilinks(
     passes `lineage=False`: the page keeps its lineage, so its prior paths keep resolving.
     """
     priors = lineage_link_targets(vault_root, target_rel_path) if lineage else ()
-    stored = _store_inbound(vault_root, (target_rel_path, *priors), visible)
+    stored = _store_inbound(vault_root, (target_rel_path, *priors), visible, governed=governed)
     if stored is not None:
         if not priors:
             return stored[target_rel_path]

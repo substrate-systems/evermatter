@@ -6978,12 +6978,10 @@ def op_list_inbound_links(
         if refused:
             payload.update(inbound=[], count=0)
         else:
-            result = list_inbound_links_module.list_for_target(vault_root, target_norm, visible=visible)
+            result = list_inbound_links_module.list_for_target(
+                vault_root, target_norm, visible=visible, governed=True,
+            )
             payload = result.as_dict()
-            if visible is not None:
-                # Decide the sources before counting, so the count agrees with the reply.
-                payload["inbound"] = [row for row in payload["inbound"] if visible(row["path"])]
-                payload["count"] = len(payload["inbound"])
     for row in payload.get("inbound", ()):
         row["origin"] = "wikilink"
     admitted = [] if refused else [page for page in pages if visible is None or visible(page)]

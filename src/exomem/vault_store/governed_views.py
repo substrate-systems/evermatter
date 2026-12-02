@@ -37,7 +37,16 @@ _PUBLIC = {
     "full_pages": (META_COLUMNS, "level = {full}"),
     "notice_pages": ("path, level", "level >= {named} AND level < {released}"),
 }
-PUBLIC_VIEWS = frozenset(_PUBLIC)
+_INBOUND = {
+    "released_inbound": (
+        "SELECT l.source_path, l.seq, l.line, l.context, l.raw_target, l.bucket_key "
+        "FROM inbound_links AS l JOIN released_pages AS p ON p.path = l.source_path"
+    ),
+    "released_inbound_sources": (
+        "SELECT s.path, s.stem FROM inbound_sources AS s JOIN released_pages AS p ON p.path = s.path"
+    ),
+}
+PUBLIC_VIEWS = frozenset((*_PUBLIC, *_INBOUND))
 #: The trusted views, by the name a reader asks for: what each reads whole, for governance kernel reads, background
 #: builders and the byte chokepoint, which no request's visibility cuts. A view joins when a reader that no governed
 #: view can serve needs it; each costs a statement at every connection open. `store_pages_meta` keeps the covering
@@ -49,6 +58,9 @@ TRUSTED_SOURCES = {
     # The id index orders equal ids by rowid. The alias lets a keyed reader resume there.
     "identities": "SELECT *, rowid AS identity_rowid FROM identities WHERE path = path",
     "prior_paths": "SELECT * FROM prior_paths WHERE path = path",
+    # The keyed fallback identifies eligible unowned sources and preserves their release checks.
+    "inbound_links": "SELECT * FROM inbound_links WHERE source_path = source_path",
+    "inbound_sources": "SELECT * FROM inbound_sources WHERE path = path",
     "page_scope_set": "SELECT * FROM page_scope_set WHERE path = path",
     "scope_set": "SELECT * FROM scope_set WHERE scope_set_id = scope_set_id",
     "scope_set_queue": "SELECT * FROM scope_set_queue WHERE path = path",
@@ -77,14 +89,15 @@ class Admitted(Protocol):
 
 class Slot:
     """What one connection keeps of its governed views: the admitted view that the request holding it has bound (or
-    None), the name of its inner view and the names of its trusted views, by table."""
+    None), its governed inner names and its trusted view names by table."""
 
-    __slots__ = ("admitted", "inner", "trusted")
+    __slots__ = ("admitted", "inner", "trusted", "derived")
 
-    def __init__(self, inner: str, trusted: dict[str, str]) -> None:
+    def __init__(self, inner: str, trusted: dict[str, str], derived: dict[str, str]) -> None:
         self.admitted: Admitted | None = None
         self.inner = inner
         self.trusted = trusted
+        self.derived = derived
 
 
 def install(conn: sqlite3.Connection) -> None:
@@ -93,7 +106,11 @@ def install(conn: sqlite3.Connection) -> None:
     from ..governance.egress import LEVEL_FULL, LEVEL_NOTICE, RELEASE_FLOOR
 
     inner = f"gv_{secrets.token_hex(8)}_pages"
-    slot = Slot(inner, {table: f"tv_{secrets.token_hex(8)}_{table}" for table in TRUSTED_SOURCES})
+    slot = Slot(
+        inner,
+        {table: f"tv_{secrets.token_hex(8)}_{table}" for table in TRUSTED_SOURCES},
+        {view: f"gv_{secrets.token_hex(8)}_{view}" for view in _INBOUND},
+    )
 
     def bound() -> Admitted:
         admitted = slot.admitted
@@ -143,6 +160,9 @@ def install(conn: sqlite3.Connection) -> None:
     levels = {"named": LEVEL_NOTICE, "released": RELEASE_FLOOR, "full": LEVEL_FULL}
     for name, (columns, cut) in _PUBLIC.items():
         conn.execute(f'CREATE TEMP VIEW {name} AS SELECT {columns} FROM "{inner}" WHERE {cut.format(**levels)}')
+    for view, name in slot.derived.items():
+        conn.execute(f'CREATE TEMP VIEW "{name}" AS {_INBOUND[view]}')
+        conn.execute(f'CREATE TEMP VIEW "{view}" AS SELECT * FROM "{name}"')
     for table, name in slot.trusted.items():
         # Each source filters on a key column, so a count or an existence test over the view names the view to the
         # store guard; with none, SQLite flattens the view and probes the table with no column and no view name. The

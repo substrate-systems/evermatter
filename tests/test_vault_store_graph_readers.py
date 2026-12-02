@@ -593,6 +593,37 @@ def link_rows(root):
         )
 
 
+def test_governed_inbound_keeps_unowned_lines_and_basename_competitors(vault):  # noqa: F811
+    """The store keeps unowned sources and counts only released basename competitors."""
+    target = "Knowledge Base/Notes/Beacon.md"
+    source = "Notes/Guide.md"
+    hidden_source = "Knowledge Base/Notes/Withheld.md"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        target: "---\ntitle: Beacon\n---\nThe light marks a safe landing.\n",
+        "Notes/Beacon.md": "---\ntitle: Beacon\ntags: [secret]\n---\nAn older beacon.\n",
+        source: "# Guide\n\nSee [[Knowledge Base/Notes/Beacon]].\nAlso see [[Beacon]].\n",
+        hidden_source: "---\ntitle: Withheld\ntags: [secret]\n---\nSee [[Knowledge Base/Notes/Beacon]].\n",
+    })
+    build_indexes(vault)
+
+    def replies():
+        with library_scope():
+            owner = inbound(vault, target)
+        with request_scope(EXTERNAL):
+            external = inbound(vault, target)
+        return owner, external
+
+    before = replies()
+    assert migrate_apply(vault) == 0
+    owner, external = replies()
+    assert (owner, external) == before
+    assert {path for path, _line, _context, _target in owner[1]} == {source, hidden_source}
+    assert {raw for _path, _line, _context, raw in external[1]} == {"Knowledge Base/Notes/Beacon", "Beacon"}
+    assert {path for path, _line, _context, _target in external[1]} == {source}
+    assert owner[0] == external[0] == 2
+
+
 def test_inbound_target_refusal_does_not_depend_on_the_inbound_index(vault):  # noqa: F811
     """An unavailable inbound index must affect only a target whose links the caller can see."""
     restrict_external(vault, 'tags: ["secret"]')

@@ -182,7 +182,8 @@ def _authorizer(inner_sources: frozenset[str], public: frozenset[str]) -> Callab
 def install(conn: sqlite3.Connection) -> None:
     """Guard a connection that has its governed views. Call it last: the rules refuse the statements that opening needs."""
     slot = conn.governed_slot  # type: ignore[attr-defined] - set by governed_views.install
-    callback = _authorizer(frozenset({slot.inner, *slot.trusted.values()}), governed_views.PUBLIC_VIEWS)
+    sources = frozenset({slot.inner, *slot.derived.values(), *slot.trusted.values()})
+    callback = _authorizer(sources, governed_views.PUBLIC_VIEWS)
     conn.set_authorizer(callback)
     _GUARDED[conn] = callback
 
