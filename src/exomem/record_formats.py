@@ -3040,12 +3040,13 @@ class _FlatPlan:
         def build(rows: list[dict[str, Any]], fragment: record_page.FragmentRequest | None) -> RecordQueryResult:
             return self._result(parsed, offset, result.total_matched, rows, fragment, item_id_property)
 
-        if self.resume is not None or not fill.rows:
-            if fill.first is None:
-                return build([], None)
-            return build([fill.first[0]], self.resume or record_page.FragmentRequest())
+        if fill.first is None:
+            return build([], None)
+        if self.resume is not None:
+            return build([fill.first[0]], self.resume)
         budget = record_page.BUDGET_BYTES - self.request.reserve
-        kept = fill.rows
+        # The estimate reserves space for link notes and a cursor. The actual first row can fit without them.
+        kept = fill.rows or [fill.first[0]]
         while True:
             response = build(kept, None)
             size = 0 if self.request.measure is None else self.request.measure(response)

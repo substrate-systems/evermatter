@@ -900,7 +900,8 @@ def dispatch(
                         vault_root, manifest, **args,
                         page=record_page.flat_request(
                             detail=detail, aggregate=args.get("aggregate"),
-                            output_format=args.get("output_format"), include_agent_history=include_history))
+                            output_format=args.get("output_format"), include_agent_history=include_history,
+                            item_key=key))
                     output_format = args.get("output_format")
                     if output_format is None:
                         from .. import command_surface

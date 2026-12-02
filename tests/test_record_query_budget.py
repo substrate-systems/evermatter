@@ -32,6 +32,7 @@ AWKWARD = 'He said "stop" \\ and left.\nTab\u00e9 \u4e2d\u6587 \U0001f600 end. '
 
 PROSE = "Paragraph of prose. " * 1500
 CATALOGUE_ID = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz"
+STORED_ROUTE = {"tool": "record_memory", "args": {"action": "query", "collection": "Archive"}}
 
 
 def _entry(slug: str, text: str, **extra: object) -> dict[str, object]:
@@ -99,12 +100,12 @@ def _joined(replies):
 
 def _entries() -> list[dict[str, object]]:
     return [
-        _entry("small", "Short."),
+        _entry("small", "Short.", details={"example": STORED_ROUTE}),
         _entry("awkward", AWKWARD, details={"nested": {"deep": ["a", {"b": "ü\"\\"}]}, "revision": 3}),
         # One stored value holds at most 32 KiB, so a row past the old 64 KiB cap spreads over several values.
         # A catalogue identifier is safe in its field. Scanning serialized fragments as prose can redact it.
         _entry("huge", PROSE, channels=[f"{n} {PROSE}" for n in range(3)],
-               details={"catalogue_id": CATALOGUE_ID}),
+               details={"catalogue_id": CATALOGUE_ID, "example": STORED_ROUTE}),
         _entry("tail", "Last.", channels=["digest"]),
     ]
 
@@ -150,6 +151,21 @@ def test_a_plain_browse_omits_declared_long_text_and_every_other_selection_keeps
     assert "exact_text" in sorted_["rows"][0]
 
 
+def test_a_row_that_fits_returns_whole_even_when_the_estimate_reserves_a_cursor(build) -> None:
+    entry = _entry("near-limit", "a " * 7300)
+
+    async def scenario(client):
+        await _setup(client, [entry])
+        filters = [{"column": "slug", "op": "eq", "value": "near-limit"}]
+        return await _query(client, {"filters": filters})
+
+    reply, size = _session(build(), scenario)
+
+    assert size <= BUDGET
+    assert reply["rows"][0]["exact_text"] == entry["exact_text"]
+    assert reply["continuation"] is None and "fragment" not in reply
+
+
 def test_a_continuation_is_refused_for_a_different_query_or_a_changed_source(build) -> None:
     entries = [_entry(f"row-{n}", f"Text {n}.") for n in range(4)]
 
@@ -171,6 +187,41 @@ def test_a_continuation_is_refused_for_a_different_query_or_a_changed_source(bui
     for refused in (other_filter, other_projection):
         assert refused["error"]["code"] == "INVALID_RECORD_CONTINUATION" and not refused.get("rows")
     assert stale["error"]["code"] == "STALE_RECORD_SNAPSHOT" and not stale.get("rows")
+
+
+def test_a_file_dataset_keeps_its_query_descriptor(build, vault) -> None:
+    directory = vault / "Knowledge Base/Records/Readings"
+    directory.mkdir(parents=True)
+    (directory / "readings.json").write_text('[{"reading_id":"a-1","value":12}]', encoding="utf-8")
+    (directory / "_collection.md").write_text("""---
+type: collection
+exomem_id: 4b90b34f-319f-4d8d-8c92-e45124501870
+title: Readings
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: dataset
+  source: readings.json
+  format_version: 1
+item_schema:
+  natural_key: [reading_id]
+  fields:
+    reading_id: {type: string, required: true}
+    value: {type: number, required: true}
+---
+""", encoding="utf-8")
+    filters = [{"column": "reading_id", "op": "eq", "value": "a-1"}]
+
+    async def scenario(client):
+        return await _call(client, "query_records", {"collection": "Readings", "filters": filters})
+
+    reply = _session(build(), scenario)
+
+    assert reply["query"]["filters"] == filters
+    assert [row["value"] for row in reply["rows"]] == [12]
+    assert "projection" not in reply and "rendered" not in reply
 
 
 STORE_ID = "7c1d2a90-3b8e-4f55-9a4c-0d6e1f2b3a44"
@@ -220,6 +271,26 @@ async def _add_store_rows(client, rows):
     for row in rows:
         added = await _call(client, "add_record", {"collection": "Archive", "item": row, "why": "Archive an item"})
         assert "error" not in added, added
+
+
+def test_a_keyed_store_read_keeps_the_row_and_its_body_together(tmp_path, monkeypatch) -> None:
+    key = "57119bcf-1213-463d-9f8c-f2a374fbbe91"
+    body = "The original Markdown body.\n\n" * 800
+
+    async def scenario(client):
+        added = await _call(client, "add_record", {
+            "collection": "Archive", "item": {"edition": "A", "notes": PROSE},
+            "body": body, "options": {"item_key": key}, "why": "Archive the item",
+        })
+        assert "error" not in added, added
+        return await _call(client, "query_records", {"collection": "Archive", "options": {"item_key": key}})
+
+    reply = _serve_store(tmp_path, monkeypatch, scenario)
+
+    assert "error" not in reply, reply.get("error")
+    assert reply["body"] == body
+    assert reply["rows"][0]["notes"] == PROSE
+    assert reply["continuation"] is None and "fragment" not in reply
 
 
 def test_a_store_collection_page_stops_at_the_last_row_that_fits_and_reads_no_further(tmp_path, monkeypatch) -> None:

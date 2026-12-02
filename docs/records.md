@@ -132,17 +132,18 @@ A reply stops at the last complete row that fits and carries `continuation`. Sen
 the next page. The reply names the query by a `fingerprint` instead of echoing it, and a different query with the same `more`
 is refused.
 
-A plain browse of a Markdown collection (no filters, sort, `columns`, `options.detail`, view, aggregate or export format)
+A plain browse (no filters, sort, `columns`, `options.detail`, view, aggregate or export format)
 leaves out the long-text columns that its `item_presentation.long_text` declares, and `projection.omitted_columns` says
-how many. Name `columns`, or pass `options={"detail": "full"}`, to read every released column exactly. Filters and sorts
-match and order on the stored values, not on what the browse shows.
+how many. Name `columns` to read exact values for those columns. Pass `options={"detail": "full"}` to read every
+released column. Filters and sorts use the governed values before the browse projection.
 
 When one row alone is larger than a reply, the reply has an empty `rows` and a `fragment`: a piece of the row's released JSON
 (compact, sorted keys) with `record_id`, `row_index`, `start`, `end`, `total` and `sha256`. Follow `more` until the
 fragments end, then join their `text` in order of `start` and parse the result as JSON. The JSON holds the `row`, its
 `source_versions` and any link notes.
 A fragment release applies the same field and link rules as a page, and a change to the row's released form between
-fragments refuses the continuation. Exports, saved views, aggregates and typed `query` requests keep their own limits.
+fragments refuses the continuation. Exports, saved views, aggregates, datasets, keyed row-and-body reads and typed
+`query` requests keep their own contracts.
 
 ### Find a work by its exact title
 

@@ -88,19 +88,18 @@ def wrapper_reserve() -> int:
 
 def flat_request(
     *, detail: str | None, view: Any = None, aggregate: Any = None, output_format: str | None = None,
-    include_agent_history: bool | None = None,
+    include_agent_history: bool | None = None, item_key: str | None = None, dataset: bool = False,
 ) -> PageRequest | None:
     """The page request of a flat structured query on the MCP `query_records` seam, else None.
 
     Only that seam serves the reply as a final MCP result, so only it carries the byte budget. A saved view,
-    an aggregate, an export and an agent-history reply keep their own answers and caps, as do the direct,
-    REST and CLI callers that never reach this seam. The typed v1 query and the timeline answer before the
-    flat query runs, so they never reach this predicate.
+    an aggregate, an export, a dataset, an agent-history reply and a keyed row with its body keep their
+    own answers and caps. The typed v1 query and the timeline answer before the flat query runs.
     """
     from . import command_surface
 
-    if (not command_surface.serves_no_rendered() or view is not None or aggregate is not None
-            or output_format is not None or include_agent_history is True):
+    if (not command_surface.serves_no_rendered() or view is not None or aggregate is not None or dataset
+            or output_format is not None or include_agent_history is True or item_key is not None):
         return None
     return PageRequest(detail=detail)
 

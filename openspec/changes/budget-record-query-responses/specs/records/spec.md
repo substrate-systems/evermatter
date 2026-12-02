@@ -21,7 +21,7 @@ Store Records queries with filters, sorts or aggregates SHALL decide over releas
 
 ### Requirement: The default query_records reply carries one copy of its rows
 
-A `query_records` reply SHALL include governed rows and metadata and omit `rendered` unless the caller requests a supported `options.output_format`. Flat structured MCP row replies use the projection and page bounds below. Typed queries, saved views, aggregates, derived dataset adapters, explicit exports and direct `record_memory` replies SHALL retain their current contracts.
+A `query_records` reply SHALL include governed rows and metadata and omit `rendered` unless the caller requests a supported `options.output_format`. Flat structured MCP row replies use the projection and page bounds below. Typed queries, saved views, aggregates, derived dataset adapters, keyed row-and-body reads, explicit exports and direct `record_memory` replies SHALL retain their current contracts.
 
 #### Scenario: A default query returns structured rows
 - **WHEN** `query_records` reads a collection without `options.output_format`
@@ -36,7 +36,7 @@ A `query_records` reply SHALL include governed rows and metadata and omit `rende
 
 ### Requirement: Flat query_records replies fit a byte budget
 
-Flat structured MCP `query_records` row replies SHALL fit within 32 KiB of UTF-8 when serialized as an MCP tool result. The limit includes both representations, response metadata and continuation. The reply uses a query fingerprint in place of the raw query echo. Explicit exports, saved views, aggregates, derived dataset adapters and typed queries SHALL retain their existing contracts.
+Flat structured MCP `query_records` row replies SHALL fit within 32 KiB of UTF-8 when serialized as an MCP tool result. The limit includes both representations, response metadata and continuation. The reply uses a query fingerprint in place of the raw query echo.
 
 #### Scenario: Ordinary browse of a collection with long-text columns
 

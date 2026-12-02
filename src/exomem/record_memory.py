@@ -418,7 +418,7 @@ def record_memory(
                 continuation=continuation,
                 page=record_page.flat_request(
                     detail=detail, view=view, aggregate=aggregate, output_format=output_format,
-                    include_agent_history=include_agent_history),
+                    include_agent_history=include_agent_history, dataset=manifest.storage.strategy == "dataset"),
             )
             history = None
             if include_agent_history is True:
