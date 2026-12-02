@@ -979,6 +979,51 @@ def test_a_save_is_derived_before_the_next_queued_request_when_its_slice_was_sma
     assert waited < derivation.READ_WAIT_SECONDS / 2, waited
 
 
+def test_a_read_does_not_wait_for_rows_that_a_cut_slice_derives_only_after_the_queue(stored, service, monkeypatch):
+    """A slice that its deadline cut leaves the queued requests to be served before the next slice derives.
+    A read that began then waited its whole bound for rows that come only after the queue, and marked the lag anyway.
+
+    The test holds the queue's lock, with a request queued and a slice just cut, so the state that a read meets
+    between two turns holds still while the read looks at it. A tick that starts at that instant makes the thread
+    busy and the read answer at once, so each look is repeated until it shows what its state calls for."""
+    server = runtime._server(stored.resolve())
+    derived(stored)
+
+    def read_once():
+        began = time.monotonic()
+        with read.request_snapshot(stored, catch_up=True):
+            held_back = read._REQUEST.get().held_back
+        return time.monotonic() - began, held_back
+
+    with monkeypatch.context() as nothing_derives:
+        nothing_derives.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        commit_backlog(stored, monkeypatch, 1)  # one acknowledged save that nothing derives while the test looks
+        queued = object()
+        with server._condition:
+            server._requests.append(queued)
+            try:
+                for _look in range(5):
+                    server._slice_cut = False
+                    uncut_wait, uncut_held_back = read_once()
+                    if uncut_wait >= derivation.READ_WAIT_SECONDS * 0.9:
+                        break
+                for _look in range(5):
+                    server._slice_cut, server._slice_ended = True, time.monotonic()
+                    cut_wait, cut_held_back = read_once()
+                    if cut_wait < derivation.READ_WAIT_SECONDS / 2:
+                        break
+            finally:
+                server._requests.remove(queued)
+                server._slice_cut = False
+    derivation.owe(stored.resolve())
+    derived(stored)
+
+    print(json.dumps({"uncut_wait_s": round(uncut_wait, 3), "cut_wait_s": round(cut_wait, 3)}))
+    assert uncut_wait >= derivation.READ_WAIT_SECONDS * 0.9, "a thread that derives first is waited for its whole bound"
+    assert cut_wait < derivation.READ_WAIT_SECONDS / 2, "a read waited for rows that come after the queue"
+    assert uncut_held_back and cut_held_back, "a read that did not wait still marks the rows that lag"
+
+
 def test_a_governed_trash_and_its_recovery_settle_exactly_behind_a_derivation_backlog(
     stored, service, monkeypatch
 ):

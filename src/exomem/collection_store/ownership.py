@@ -468,8 +468,12 @@ class ReadScope:
         self.require_release_current()
 
     def require_release_current(self):
-        """Recheck the binding once, before a detached reader checks its contributors."""
-        if self._release_checked or self.initial is None:
+        """Recheck the binding once, before a detached reader checks its contributors.
+
+        A scope that never proved a binding has none to compare, and still runs its `verify`: a snapshot read's
+        check that the lease did not move holds for a read that never asked who owns a path.
+        """
+        if self._release_checked or (self.initial is None and self.verify is None):
             return
         self._release_checked = True
         from .preview import bound_writer, production_bound
@@ -487,9 +491,10 @@ class ReadScope:
                     check()
                 writer = bound_writer(self.root)
                 private = writer is not None and not production_bound(self.root)
-                current = resolve(self.root, private=private, path=writer.handle.path if private else None,
-                                  check=self.check)
-                if current.binding == self.initial.binding and (self.verify is None or self.verify()):
+                unchanged = self.initial is None or resolve(
+                    self.root, private=private, path=writer.handle.path if private else None, check=self.check
+                ).binding == self.initial.binding
+                if unchanged and (self.verify is None or self.verify()):
                     if check is not None:
                         check()
                     return
@@ -519,6 +524,11 @@ def read_scope(root, *, finalize=False, initial=None, check=None, verify=None, r
             and (check is None or previous.check is not None)):
         yield previous
         return
+    if verify is None and previous is not None and previous.root == state_paths.resolved_vault_path(
+            root, expanduser=False):
+        # A scope nested in a snapshot read's (the title lookup asks for a `check` of its own)
+        # keeps that read's lease check.
+        verify = previous.verify
     scope = ReadScope(root, initial=initial, check=check, verify=verify, records_snapshot=records_snapshot)
     token = _READ.set(scope)
     try:

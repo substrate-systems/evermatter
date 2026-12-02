@@ -1083,10 +1083,10 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
     A title is no path, UUID or reference, so `route` cannot tell whether the store owns the
     collection, and the facade resolves it without the store's collections. This resolves it with the
     one resolver the facade uses (``collection_refs.resolve_collection``), over both kinds, on the
-    caller's thread over the store's last commit (``StoreServer.read_beside``), which queues on the
-    store thread only where that read does. So a title waits on a running batch no more than the
-    store's import status does. While the store is not open, or after the owner's rollback disabled
-    it, file collections answer here. A title that a visible store collection may carry queues as
+    caller's thread over the store's last commit (``StoreServer.read_beside``, the snapshot route: it takes
+    no checkout), which queues on the store thread only where that read does. So a title waits on neither
+    a running batch nor a handoff that keeps the lease, as every snapshot read. While the store is not
+    open, or after the owner's rollback disabled it, file collections answer here. A title that a visible store collection may carry queues as
     that manifest path would where no file collection carries it, and the store thread answers it
     once open or refuses it as it refuses the path. While the store is not open, a `write` queues so
     even where a file collection carries the title, because the open store may call it ambiguous. A
@@ -1121,7 +1121,7 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
 
     opened = server.runtime is not None
     if opened and not capability.records_summary_disabled(root):
-        path = server.read_beside(resolve, initial=proof, progress=False)
+        path = server.read_beside(resolve, initial=proof, progress=False, borrow=False)
     else:
         # A rolled-back store refuses every store collection until the owner restores it, so there a
         # file collection is the only one a write by title can reach, even while the store opens.
@@ -1132,7 +1132,7 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
             capability.require_not_disabled(root)
             if not server.await_open():
                 raise server.unserved()
-            return server.read_beside(resolve, initial=proof, progress=False)
+            return server.read_beside(resolve, initial=proof, progress=False, borrow=False)
 
         path = resolve(unserved=resolve_once_open, certain=certain)
     return arguments if path == selector else {**arguments, "collection": path}
@@ -1444,11 +1444,11 @@ def on_store_thread(vault_root) -> bool:
 
 def drains(vault_root) -> bool:
     """Whether a store thread in this process derives ``vault_root``'s rows at once: it runs, its
-    store is open, its lease is not idle-released, and it is deriving or between turns. It derives at
-    the start of a turn, before it takes a queued request, so while it runs a request, a unit or a
-    tick the rows cannot arrive within a read's wait. A read waits for them only when the thread
-    derives at once (``vault_store.read.request_snapshot``); otherwise it answers at once from its
-    snapshot and says what lags. It takes no lock but the queue's."""
+    store is open, its lease is not idle-released, and it is deriving or between turns that derive first. It
+    derives at the start of a turn, before it takes a queued request, so while it runs a request, a unit or a
+    tick, or serves the queue ahead of a cut slice's next one, the rows cannot arrive within a read's wait.
+    A read waits for them only when the thread derives at once (``vault_store.read.request_snapshot``);
+    otherwise it answers at once from its snapshot and says what lags. It takes no lock but the queue's."""
     server = _SERVERS.get(Path(vault_root).resolve())
     return (
         server is not None
@@ -2208,7 +2208,9 @@ class StoreServer:
                 snapshot.pin_release = pin_query_release
                 snapshot.admit_release = admit_query_release
 
-            if initial is not None:
+            if initial is not None or not borrow:
+                # Every snapshot read ends with the lease check, whether or not routing proved the binding first: a read
+                # with no proof (title lookup, the curation reads) proves it when its body asks, and is released after.
                 scope.enter_context(ownership.read_scope(
                     # A Records query also asks the coordinator once more; every other snapshot read holds only the lease.
                     self.root, initial=initial,
@@ -2307,10 +2309,24 @@ class StoreServer:
         """Whether the thread derives owed rows before it starts anything that would outlast a read's wait.
 
         True while it derives (`_derive_owed`) and between turns, where a turn derives first and takes the queue
-        after, so queued requests never hold the derivation back. False while it runs a request, a unit or a tick.
+        after. False while it runs a request, a unit or a tick, and between two turns that serve the queue first
+        (`_serves_queue_first`): the derivation then comes after the queued requests, which a read cannot outwait.
         """
         with self._condition:
-            return self._deriving or not (self._request_active or self._maintenance_running)
+            return self._deriving or not (self._request_active or self._maintenance_running
+                                          or self._serves_queue_first())
+
+    def _serves_queue_first(self):
+        """Whether the next turn takes the queued requests before it derives the rows that are owed.
+
+        A slice that its deadline cut leaves the queue to be served first, until a slice's worth of serving has
+        passed since it ended. A slice that finished the queue yields to nothing. `_derive_owed` and
+        `derives_at_once` both read this, so a read never waits for a turn that skips derivation.
+        """
+        from ..vault_store import derivation
+
+        return (bool(self._requests) and self._slice_cut
+                and time.monotonic() - self._slice_ended < derivation.SLICE_SECONDS)
 
     def has_queued_requests(self):
         """Whether a request waits for the store thread now. Work that visits the thread in units
@@ -2433,7 +2449,7 @@ class StoreServer:
         # unless a slice's worth of serving has passed since it ended: a burst is served in turn, and
         # derivation still gets about half the thread under steady load. A slice that finished the queue
         # yields to nothing: the next request reads the rows of the write before it.
-        if self._requests and self._slice_cut and time.monotonic() - self._slice_ended < derivation.SLICE_SECONDS:
+        if self._serves_queue_first():
             return
         from ..governance import policy, principal
         from ..vault_store import mode as store_mode

@@ -138,13 +138,19 @@ def test_an_owner_read_answers_while_a_job_holds_the_store_thread_and_an_export_
 
 def test_reads_that_open_no_row_snapshot_answer_while_an_export_flush_waits(service, monkeypatch):
     """Every store read takes the snapshot route (design D2): none waits for a handoff or counts as a borrower (D12)."""
+    from test_records_read_routes_agree import a_collection_with_a_link
+
     root, server, manager = service.root, runtime._server(service.root), service.manager
+    a_collection_with_a_link(root)  # a collection with a title of its own: the store's "Work" shares one with a file collection
     reads = {
         "inspect": dict(action="inspect", collection=CID),
         "describe": dict(action="describe"),
         "title lookup": dict(action="find_title", title="Canonical"),
         "system fields": {**QUERY, "filters": [{"column": "item_version", "op": "gte", "value": 1}]},
+        # The name resolves first, in a read of its own that must take the snapshot route too (`titled_arguments`).
+        "query by collection name": {**QUERY, "collection": "Linked"},
     }
+    call(root, "record_memory", **reads["query by collection name"])  # a name that resolved once resolves again below
     checkouts, flushed = [], []
     checkout = manager._collection_store_checkout
 
@@ -296,7 +302,11 @@ def test_a_move_of_the_lease_during_a_read_answers_retryable_busy(service, monke
     assert refused.value.details["status"] == "retryable" and refused.value.details["committed"] is False
 
 
-def test_a_move_of_the_lease_during_a_read_that_lists_no_rows_answers_retryable_busy(service, monkeypatch):
+@pytest.mark.parametrize("arguments", [
+    pytest.param(dict(action="describe"), id="a read that routing proved"),
+    pytest.param(dict(action="find_title", title="Canonical"), id="a title lookup, which has no routing proof"),
+])
+def test_a_move_of_the_lease_during_a_read_that_lists_no_rows_answers_retryable_busy(service, monkeypatch, arguments):
     """A read on its own reader holds no checkout, so only its release check can see that the lease moved."""
     root, manager, server = service.root, service.manager, runtime._server(service.root)
     admit = server.runtime._admit
@@ -309,7 +319,7 @@ def test_a_move_of_the_lease_during_a_read_that_lists_no_rows_answers_retryable_
     monkeypatch.setattr(server.runtime, "_admit", admit_then_move)
     try:
         with pytest.raises(OpError) as refused:
-            call(root, "record_memory", action="describe")
+            call(root, "record_memory", **arguments)
     finally:
         with manager._lock:
             manager._store_handoff = manager._store_lease_moving = False
