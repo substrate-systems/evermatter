@@ -2641,21 +2641,35 @@ class _PageFill:
 
     def __init__(
         self, room_for: Callable[[Sequence[str], Sequence[str]], int], resume: record_page.FragmentRequest | None,
+        drop: Sequence[str],
     ) -> None:
         self.room_for, self.resume = room_for, resume
+        self.drop = drop
         self.rows: list[dict[str, Any]] = []
         self.parts: list[Any] = []  # what the feed paired with each taken row, for the caller to merge
         self.lookahead: tuple[dict[str, Any], Any] | None = None
         # Set by the caller once the page's columns are known, before `take`.
         self.columns: list[str] = []
-        self.omitted: tuple[str, ...] = ()
+        self._omitted: set[str] = set()
         self._room = 0
         self._used = 0
         self._paths: set[str] = set()
 
+    @property
+    def omitted(self) -> tuple[str, ...]:
+        return tuple(name for name in self.drop if name in self._omitted)
+
+    def set_columns(self, columns: Sequence[str]) -> None:
+        self._omitted.update(name for name in self.drop if name in columns)
+        self.columns = [name for name in columns if name not in self._omitted]
+
     def take(self, feed: Iterable[tuple[dict[str, Any], Sequence[collections.SourceVersion], Any]]) -> None:
         self._room = self.room_for(self.columns, self.omitted)
         for row, sources, part in feed:
+            if self.drop:
+                # Optional columns can first appear after the default column inference window.
+                self._omitted.update(name for name in self.drop if name in row)
+                row = {name: value for name, value in row.items() if name not in self._omitted}
             if self.resume is None:
                 fresh = [version for version in sources if version.path not in self._paths]
                 cost = (record_page.copy_cost(row) + record_page.ROW_OVERHEAD_BYTES
@@ -2693,7 +2707,6 @@ def _selected_query(
     staged_projector: Callable[[Mapping[str, Any]], dict[str, Any]] | None,
     item_id_property: str,
     fill: _PageFill | None = None,
-    drop: Sequence[str] = (),
 ) -> tuple[AdapterSnapshot, int, query_data.QueryDataResult] | None:
     """Answer a store query by selecting its rows and rebuilding only the rows it returns.
 
@@ -2749,8 +2762,7 @@ def _selected_query(
                     result = {**result, "row": row if staged_projector is None else staged_projector(row)}
                 return parsed, offset, query_data.present_aggregate(result, columns=cols, **common)
             if fill is not None:
-                fill.omitted = tuple(name for name in drop if name in (cols or ()))
-                fill.columns = list(columns) if columns else [name for name in cols or [] if name not in fill.omitted]
+                fill.set_columns(columns or cols or [])
                 if staged_projector is not None:
                     link_fields = {link.path[0] for link in collections.declared_links(manifest.schema)}
                     if columns:
@@ -2763,8 +2775,7 @@ def _selected_query(
                             [(offset + position, values_of(part)[0])], offset=offset + position, columns=columns,
                             available=cols or [], project_values=staged_projector, bound_response=False,
                             **{**common, "warnings": []}).rows[0]
-                        yield ({name: value for name, value in shown.items() if name not in fill.omitted},
-                               [part.records[0].source], part)
+                        yield shown, [part.records[0].source], part
 
                 with store.stream_records(selection.row_ids) as candidates:
                     fill.take(feed(candidates))
@@ -2967,7 +2978,7 @@ class _FlatPlan:
         resume = flat_resume(continuation)
         plan = cls(manifest, query, request, record_page.fingerprint(manifest.collection_id, query, mode), mode,
                    long_text if mode == "browse" else (), 1 if resume is not None else limit, resume)
-        plan.fill = _PageFill(plan.room_for, resume)
+        plan.fill = _PageFill(plan.room_for, resume, plan.drop)
         return plan
 
     def _result(
@@ -2981,13 +2992,17 @@ class _FlatPlan:
         if truncated and fragment is None:
             token = mint_flat_continuation(
                 manifest.collection_id, parsed.snapshot, self.fingerprint, offset + len(rows))
+        # Column inference is a bounded sample. A returned row can use a declared field outside that sample.
+        columns = dict.fromkeys(self.fill.columns)
+        for row in rows:
+            columns.update(dict.fromkeys(row))
         return RecordQueryResult(
             collection_id=manifest.collection_id, snapshot=parsed.snapshot, rows=rows, returned=len(rows),
             total_matched=total_matched, truncated=truncated, continuation=token, derived=True, rendered="",
             query=self.query,
             source_versions=_source_versions_for_returned_rows(
                 parsed, manifest, rows, item_id_property=item_id_property),
-            columns=tuple(self.fill.columns),
+            columns=tuple(columns),
             page=record_page.PageInfo(self.fingerprint, self.mode, offset, self.fill.omitted, fragment),
         )
 
@@ -3012,16 +3027,14 @@ class _FlatPlan:
     ) -> None:
         """Offer the rows of a whole read, which the evaluator already windowed, to the fill."""
         # A selected read can give part of its page to the fill before it falls back to the whole read.
-        fill = self.fill = _PageFill(self.room_for, self.resume)
-        fill.omitted = tuple(name for name in self.drop if name in result.columns)
-        fill.columns = [name for name in result.columns if name not in fill.omitted]
+        fill = self.fill = _PageFill(self.room_for, self.resume, self.drop)
+        fill.set_columns(result.columns)
         sources = {record.identity.key: record.source for record in parsed.records}
 
         def feed():
             for row in result.rows:
                 source = sources.get(str(row.get(item_id_property)))
-                yield ({name: value for name, value in row.items() if name not in fill.omitted},
-                       [] if source is None else [source], None)
+                yield row, [] if source is None else [source], None
 
         fill.take(feed())
 
@@ -3241,7 +3254,7 @@ def query_collection(
             date_column=date_column, string_columns=string_columns, continuation=continuation,
             cursor_query=cursor_query, staged_projector=staged_projector,
             item_id_property=profile.item_id_property,
-            fill=None if flat is None else flat.fill, drop=() if flat is None else flat.drop,
+            fill=None if flat is None else flat.fill,
         )
     if selected is not None:
         parsed, offset, result = selected

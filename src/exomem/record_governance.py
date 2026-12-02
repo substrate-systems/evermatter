@@ -2125,6 +2125,9 @@ def _released_page_bytes(manifest: collections.CollectionManifest, candidate: re
     scrubber), so the reader's check and the caller's reply count the same bytes.
     """
     reply = project_query_result(candidate, manifest, output_format=None)
+    if "rows" not in reply:
+        # A refusal does not fit the candidate. A shorter prefix can still release.
+        return record_page.BUDGET_BYTES + 1
     cleaned, _blocked = scrubber.scrub_value(reply)
     return record_page.mcp_bytes(cleaned) + record_page.ROW_ID_BYTES * len(candidate.rows)
 

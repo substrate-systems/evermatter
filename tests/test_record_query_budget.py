@@ -168,6 +168,40 @@ def test_rows_that_fit_share_a_whole_page_even_if_the_estimate_reserves_a_cursor
     assert reply["continuation"] is None and "fragment" not in reply
 
 
+def test_full_and_browse_reads_handle_declared_fields_beyond_the_inference_window(build, vault) -> None:
+    from exomem import query_data, record_formats, structured_collections
+
+    path = record_fixtures.setup_ledger_collection(vault)
+    path.write_text(MANIFEST.replace("    details:\n", "    memo: {type: string}\n    details:\n")
+                    .replace("long_text: [exact_text]", "long_text: [exact_text, memo]"), encoding="utf-8")
+    manifest = structured_collections.load_manifest(vault, path)
+    entries = [_entry(f"filler-{index}", "Short.") for index in range(query_data.INFERENCE_ROWS - 1)]
+    entries.extend([_entry("match-a", "Ordinary prose. " * 600),
+                    _entry("match-b", "Ordinary prose. " * 600, memo="An optional field.")])
+    for index, entry in enumerate(entries, start=1):
+        key = f"00000000-0000-4000-8000-{index:012x}"
+        item = path.parent / "Entries" / f"{index:04d}.md"
+        item.write_text(record_formats.render_markdown_item(manifest, entry, key), encoding="utf-8")
+
+    async def scenario(client):
+        filters = [{"column": "slug", "op": "startswith", "value": "match-"}]
+        full = await _read_all(client, {"filters": filters, "options": {"detail": "full"}, "limit": 2})
+        browse = await _read_all(client, {"limit": 100})
+        return full, browse
+
+    full, browse = _session(build(), scenario)
+
+    assert {row["slug"]: row.get("memo") for row in _joined(full)} == {
+        "match-a": None, "match-b": "An optional field."}
+    for page in browse:
+        if any(row["slug"] == "match-b" for row in page["rows"]):
+            assert page["projection"]["omitted_columns"] == 2
+            assert all("memo" not in row for row in page["rows"])
+            break
+    else:
+        pytest.fail("the browse missed the last record")
+
+
 def test_a_continuation_is_refused_for_a_different_query_or_a_changed_source(build) -> None:
     entries = [_entry(f"row-{n}", f"Text {n}.") for n in range(4)]
 
