@@ -56,7 +56,7 @@
 - [ ] 4.2 Apply limits and cuts as D10 says: a row limit counts released rows, and a deadline cut refuses with a retry outcome.
   - Done when: tests show a limit that skips withheld rows, and a deadline cut that refuses and serves no partial result.
 - [ ] 4.3 Deny each table family in production once its last reader has converted.
-  - Done when: the record-mode run reports no protected read outside a governed or trusted view for that family, every read of the family that lists or counts pages for a caller reads a governed view, and a test shows an unconverted read of a denied family errors.
+  - Done when: the record-mode run reports no protected read outside a governed or trusted view for that family, a search of the code for each table of the family finds no read on a guarded connection outside a governed or trusted view, every read of the family that lists or counts pages for a caller reads a governed view, and a test shows an unconverted read of a denied family errors.
 - [ ] 4.4 Delete, after D7: `_kept_many`, the store branches of `target_changes` and `_withheld_name_keys`, the restricted `_derive`, the homonym cache and the visibility loop of `_select_inbound_wikilinks`.
   - Done when: the equality check, the canary run and the registered-read run pass, and the drill shows no scalar decision for ordinary link candidates.
 - [ ] 4.5 Narrow the evidence obligations: path evidence and authored-currency obligations stay with `add-graph-traversal-queries`. Point that change's design at `released_nodes` and `released_edges`.
