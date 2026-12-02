@@ -738,10 +738,13 @@ async def test_an_upgrade_waits_while_an_export_packs_and_starts_once_the_export
         assert (await harness.cell(CELL)).hold_kind is None  # only the packing state is left to hold the upgrade
 
         await _set_cell_image(cell_db, IMAGE_B)
-        await harness.run(NOW + timedelta(minutes=1))
-        assert (await harness.cell(CELL)).hold_kind is None
+        for minute in range(1, 4):  # long enough for an eligible cell to start its attempt
+            harness.cluster.observations[CELL] = _observed_from_applied(harness.cluster, CELL)
+            await harness.run(NOW + timedelta(minutes=minute))
+            assert (await harness.cell(CELL)).hold_kind is None, minute
 
         await db.write_export(harness.cellctl, export_id, {"observed_state": "failed", "error_code": "EXPORT_INTERRUPTED"})
-        await harness.run(NOW + timedelta(minutes=2))
+        harness.cluster.observations[CELL] = _observed_from_applied(harness.cluster, CELL)
+        await harness.run(NOW + timedelta(minutes=4))
         assert (await harness.cell(CELL)).hold_kind == "upgrade"
 
