@@ -174,7 +174,7 @@ Once the per-cell key hierarchy, its content-scratch rule, the access record, th
 - reaching content needs the operator's physical presence;
 - access through the cluster API and node logins is recorded off the server, where received events cannot be erased, and is shown to the tenant;
 - the cell's data is encrypted under keys for that cell alone;
-- deleting the cell destroys those keys, and copies in platform backups expire by the date shown.
+- deleting the cell destroys the live copies of those keys; the date shown is when the platform backups taken before then expire, and the status says the copies expired only once the platform has also confirmed that none of the cell's encrypted data remains.
 
 For a cell in tenant-locked mode, this becomes claimable from `lock_complete_at`: stored data and backups cannot be decrypted without the tenant's key.
 
@@ -186,6 +186,7 @@ The descriptions SHALL also disclose that:
 - in tenant-locked mode, while the cell is unlocked, a deliberate attack on the node that runs it can still reach its content;
 - in tenant-locked mode, losing both the recovery code and every passkey loses the vault;
 - code merged to the repository can reach a release, so anyone with merge rights could ship code that reads content, through a path that is public and permanent;
+- leftover bytes of a deleted cell's wrapped keys can sit in platform backups taken after deletion until their space is reused; they open nothing once the cell's encrypted data is gone, and the date does not bound them;
 - an owner export's archive sits in platform storage, readable by the operator, until the export expires (its configured retention, 24 hours by default) or a newer export replaces it.
 
 They SHALL NOT claim:

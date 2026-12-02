@@ -138,6 +138,12 @@ CATALOGUE_BUILD_JOB_ANNOTATION = "exomem.io/catalogue-build-job"
 # automate-cloud-releases D9: the kubelet pulls the image; the pod needs no
 # egress of its own.
 JOB_KIND_PREPARE = "prepare"
+# require-attested-cloud-deploys task 4.9: the one label that asks the deploy tier's Job policy to verify
+# a Job's image. The chart's image-admission profile holds this row (`jobImageCheck`); cellctl's image does
+# not carry the chart's files, so a test pins the two equal. Only the Jobs that run a target release's
+# image carry it: the prepare Job and the catalogue build Job.
+JOB_IMAGE_CHECK_LABEL = "exomem.io/image-check"
+JOB_IMAGE_CHECK_RELEASE = "release"
 NO_PUBLIC_EGRESS_JOB_KINDS = (JOB_KIND_EXPORT_PACK, JOB_KIND_EXPORT_PAUSE, JOB_KIND_PREPARE)
 JOB_EGRESS_POLICY = "job-egress"
 EXPORT_STAGING_DIR = "/staging"
@@ -1665,7 +1671,8 @@ def render_catalogue_build_job(spec: CellManifestSpec, *, deadline_seconds: int,
                     {"name": "tmp", "emptyDir": {}}],
     }
     return {"apiVersion": "batch/v1", "kind": "Job",
-            "metadata": {"name": catalogue_build_name(spec.image), "namespace": spec.namespace, "labels": labels,
+            "metadata": {"name": catalogue_build_name(spec.image), "namespace": spec.namespace,
+                         "labels": {**labels, JOB_IMAGE_CHECK_LABEL: JOB_IMAGE_CHECK_RELEASE},
                          "annotations": {CATALOGUE_BUILD_NODE_ANNOTATION: node}},
             "spec": {"backoffLimit": 0, "activeDeadlineSeconds": deadline_seconds,
                      "template": {"metadata": {"labels": labels}, "spec": pod}}}
@@ -1933,7 +1940,8 @@ def render_prepare_job(spec: CellManifestSpec, *, node: str, image: str) -> dict
         "metadata": {
             "name": name,
             "namespace": spec.namespace,
-            "labels": {**_labels(spec), JOB_KIND_LABEL: JOB_KIND_PREPARE},
+            "labels": {**_labels(spec), JOB_KIND_LABEL: JOB_KIND_PREPARE,
+                       JOB_IMAGE_CHECK_LABEL: JOB_IMAGE_CHECK_RELEASE},
         },
         "spec": {
             "backoffLimit": 0,

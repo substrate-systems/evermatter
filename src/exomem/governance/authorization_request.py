@@ -139,6 +139,7 @@ _OPTIONAL_COMMANDS = frozenset(
         "settle_source_capture",
         "inspect_captured_sources",
         "inspect_name_drift",
+        "inspect_source_url",
         "inspect_capture_erasure_policy",
         "erase_captured_source",
         "compile_source",

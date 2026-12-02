@@ -249,6 +249,21 @@ def test_unusable_retention_configuration_stays_evidence_without_blocking_startu
     assert main.build_cluster_config().key_retention_sources
 
 
+@pytest.mark.parametrize(("raw", "expected"), [("86400", 86400), (None, None), ("0", None), ("-5", None), ("a day", None)])
+def test_the_retention_maximum_age_is_whole_seconds_above_zero_and_a_bad_value_never_blocks_startup(
+    monkeypatch, raw: str | None, expected: int | None,
+) -> None:
+    """Defect: a bad chart value stops cellctl at start, so no cell workflow runs; or a missing or zero age is
+    taken as no limit, and every stale source reads as fresh at a cell's last live key."""
+    _settings_env(monkeypatch, {})
+    if raw is None:
+        monkeypatch.delenv("CELLCTL_KEY_RETENTION_MAX_AGE", raising=False)
+    else:
+        monkeypatch.setenv("CELLCTL_KEY_RETENTION_MAX_AGE", raw)
+
+    assert main.build_cluster_config().key_retention_max_age == expected
+
+
 @pytest.mark.parametrize("name", [
     "CELLCTL_UPGRADE_WINDOW_ENABLED", "CELLCTL_UPGRADE_WINDOW_LOOKBACK_DAYS", "CELLCTL_UPGRADE_WINDOW_MIN_COVERAGE",
     "CELLCTL_UPGRADE_WINDOW_DEFAULT_HOUR_START", "CELLCTL_UPGRADE_WINDOW_DEFAULT_HOUR_END",
