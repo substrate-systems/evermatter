@@ -155,6 +155,12 @@ def restore(conn: sqlite3.Connection, previous: Admitted | None) -> None:
         slot.admitted = previous
 
 
+def bound(conn: sqlite3.Connection) -> Admitted | None:
+    """Return the admitted view held by this connection's request."""
+    slot = getattr(conn, "governed_slot", None)
+    return None if slot is None else slot.admitted
+
+
 def ready(conn: sqlite3.Connection) -> sqlite3.Connection:
     """`conn`, with its bound admitted view built, ready for a statement over the governed views."""
     slot = getattr(conn, "governed_slot", None)
