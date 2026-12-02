@@ -195,7 +195,7 @@ one cell that lasts at most an hour. The credential reaches only that cell and o
   the read of a pod that exec makes first, and nothing else. It reads no Secret, lists nothing and allows no
   pod logs.
 - No binding gives the group `exomem:break-glass` a role. Each opening binds only its own user, with a
-  RoleBinding of that role.
+  RoleBinding of that role. Admission refuses a binding of any other role to a break-glass user.
 - The admission policy `exomem-break-glass-binding` in the same file admits such a RoleBinding only in one
   cell's namespace or in a scratch namespace of that cell. The user must be named for that cell and one
   opening, and the binding must carry a lifetime label of at most 55 minutes. Only the reaper may delete the

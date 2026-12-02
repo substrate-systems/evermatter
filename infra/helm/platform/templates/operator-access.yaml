@@ -109,7 +109,10 @@ spec:
   validationActions: [Deny]
 ---
 # D6 amendment: what a break-glass binding may be, and who may end one. A binding is an
-# opening's binding when it names the role above. Admission applies to system:masters too, so
+# opening's binding when it names the role above. A binding that names a break-glass user is
+# inside this policy whatever its role, and binds the role above or nothing: the mint reads its
+# role from the ConfigMap, and the reaper ends only bindings of this role, so a binding of any
+# wider role would outlive its opening. Admission applies to system:masters too, so
 # an operator's own cluster-admin cannot widen, extend or remove an opening by hand. Masters can
 # still delete this policy, which the audit log records. The reaper (break-glass-reaper.yaml)
 # deletes expired bindings and nobody else does, except the namespace controller while a
@@ -130,13 +133,14 @@ spec:
         resources: ["rolebindings", "clusterrolebindings"]
         scope: "*"
   matchConditions:
-    # Every other binding is outside this policy. A binding of any role that names the group is
-    # inside it, so the group can never reach a role.
-    - name: names-the-role-or-the-group
+    # Every other binding is outside this policy. A binding of any role that names the group or a
+    # break-glass user is inside it, so neither can reach another role.
+    - name: names-the-role-the-group-or-a-break-glass-user
       expression: >-
         (request.operation == 'DELETE' ? dyn(oldObject) : dyn(object)).roleRef.name == '{{ .Values.breakGlass.role }}' ||
         (request.operation != 'DELETE' && has(object.subjects) &&
-          object.subjects.exists(s, s.kind == 'Group' && s.name == '{{ .Values.breakGlass.group }}'))
+          object.subjects.exists(s, (s.kind == 'Group' && s.name == '{{ .Values.breakGlass.group }}') ||
+            (s.kind == 'User' && s.name.startsWith('{{ .Values.breakGlass.commonNamePrefix }}:'))))
   variables:
     - name: binding
       expression: >-
@@ -197,6 +201,11 @@ spec:
         request.userInfo.username == '{{ include "exomem.breakGlass.reaperUser" . }}' ||
         (variables.bindingNamespace != '' && has(namespaceObject.metadata.deletionTimestamp))
       message: only the break-glass reaper deletes an opening's binding, unless its namespace is terminating. To end an opening early, set its {{ .Values.breakGlass.ttlLabel }} label to a shorter value such as 0s; the reaper ends it on its next pass.
+    - expression: >-
+        request.operation == 'DELETE' ||
+        !variables.subjects.exists(s, s.kind == 'User' && s.name.startsWith('{{ .Values.breakGlass.commonNamePrefix }}:')) ||
+        (variables.binding.roleRef.kind == 'ClusterRole' && variables.binding.roleRef.name == '{{ .Values.breakGlass.role }}')
+      message: a binding whose subject is a break-glass user, {{ .Values.breakGlass.commonNamePrefix }}:<cell id>:<opening id>, binds the ClusterRole {{ .Values.breakGlass.role }} and no other role. The mint reads its role from the ConfigMap exomem-break-glass in exomem-platform; reinstall the platform chart when that ConfigMap names another.
     - expression: >-
         request.operation == 'DELETE' ||
         !variables.subjects.exists(s, s.kind == 'Group' && s.name == '{{ .Values.breakGlass.group }}')
