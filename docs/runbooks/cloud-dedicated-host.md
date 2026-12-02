@@ -218,16 +218,16 @@ The rehearsal runs the steps of the role's handler, not Ansible, and has no
 firewall and no cells. The role's contract tests cover the run and the firewall
 rules.
 
-1. Start the freeze before you read anything: start no platform deploy, cell image release, host join or other playbook until the last step is done. Pause the scheduled cell deployment with `gh workflow disable cloud-deploy.yml -R substrate-systems/evermatter`. Then check that nothing still runs: `gh run list -R substrate-systems/evermatter --status in_progress` lists no deploy, and no join or playbook of yours is running. Wait for one that is.
-2. Check that the server is the only node: `kubectl get nodes`. If it lists an agent, stop: this procedure does not switch a cluster with agents.
-3. On the server, check that flannel runs at the MTU rollout's 1350: `ssh exomem-admin@<server> 'cat /sys/class/net/flannel.1/mtu'`. If it does not, finish the MTU rollout first.
-4. Merge the reviewed commit only now: after the merge, every `site.yml` run switches each node it reaches. Then select the merge with [Select the merged commit](#select-the-merged-commit).
+1. Freeze deployments with [Freeze and thaw deployments](#freeze-and-thaw-deployments). Start no platform deploy, cell image release, host join or other playbook until the last step is done.
+2. Check that the server is the only node: `kubectl get nodes`. If it lists an agent, thaw deployments and stop: this procedure does not switch a cluster with agents.
+3. On the server, check that flannel runs at the MTU rollout's 1350: `ssh exomem-admin@<server> 'cat /sys/class/net/flannel.1/mtu'`. If it does not, thaw deployments and finish the MTU rollout first.
+4. Prepare the checkout with steps 1 to 3 of [Select the merged commit](#select-the-merged-commit); if one fails, thaw deployments and stop. Merge the reviewed commit only now: after the merge, every `site.yml` run switches each node it reaches. Then run steps 4 and 5 of that section.
 5. Converge the server, with the command of step 4 of the MTU rollout: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit exomem-alpha`. *Rehearsed: k3s-link check 13.*
 6. Read the server's flannel backend: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
 7. On the server, read flannel's WireGuard device: `ssh exomem-admin@<server> 'sudo wg show flannel-wg listen-port; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
 8. On the server, list the firewall rules: `ssh exomem-admin@<server> 'sudo ufw show added'`.
 9. List the cell pods: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell`. For a pod that is not `Running` and `1/1` ready, follow [Cell unavailable](#cell-unavailable).
-10. End the freeze: `gh workflow enable cloud-deploy.yml -R substrate-systems/evermatter`.
+10. Thaw deployments with [Freeze and thaw deployments](#freeze-and-thaw-deployments).
 
 Expected result: the run reports "Require the flannel device and new pods at
 the configured MTU" as passed; a rerun after a recovery may skip it, and steps 6
@@ -263,12 +263,32 @@ configuration, but not a device that is missing.
 
 Ansible reads the playbook and the role from the checkout you run the wrapper
 from, uncommitted edits included. Run the switch and the rollback from a clean
-checkout of the PR's merge commit.
+checkout of the PR's merge commit. Prepare it before the merge, so that a
+failure stops the window before anything changes.
 
-1. In that checkout, run `git status --porcelain`. If it prints anything, stop and use a fresh clone.
-2. Run `git fetch origin && git checkout --detach "$(gh pr view <PR> --json mergeCommit --jq .mergeCommit.oid)"`.
-3. Run `git rev-parse HEAD && git status --porcelain`. Expected result: the PR's merge commit, and nothing else.
-4. In that checkout, generate the inventory and select the variables with the commands of [Add the host](#add-the-host), from `terraform` to `mapfile`. Do not run its converge line here. Expected result: `infra/ansible/inventory.yml` lists every node, and `fleet_vars` is set.
+1. In that checkout, run `git status --porcelain`. If it prints anything, use a fresh clone.
+2. Initialise the Terraform backend, as [Verify](cloud-terraform-backend.md#verify) does: `terraform -chdir=infra/terraform/foundation init -input=false`.
+3. Generate the inventory and select the variables with the commands of [Add the host](#add-the-host), from `terraform` to `mapfile`. Do not run its converge line here. Expected result: `infra/ansible/inventory.yml` lists every node, and `fleet_vars` is set.
+4. After the merge, run `git fetch origin && git checkout --detach "$(gh pr view <PR> --json mergeCommit --jq .mergeCommit.oid)"`, then step 3 again.
+5. Run `git rev-parse HEAD && git status --porcelain`. Expected result: the PR's merge commit, and nothing else.
+
+### Freeze and thaw deployments
+
+Only the `cloud-deploy` workflow changes the live cluster from CI. Freeze it
+before the switch or the rollback reads anything, keep it frozen through any
+recovery, and thaw it when the procedure ends or a preflight stops it.
+
+1. Note the workflow's state: `gh api repos/substrate-systems/evermatter/actions/workflows/cloud-deploy.yml --jq .state`.
+2. If it is `active`, disable it: `gh workflow disable cloud-deploy.yml -R substrate-systems/evermatter`.
+3. List its unfinished runs: `gh run list -R substrate-systems/evermatter --workflow cloud-deploy.yml --limit 100 --json databaseId,status --jq '.[] | select(.status != "completed")'`.
+4. Cancel each run that has not started: `gh run cancel <databaseId> -R substrate-systems/evermatter`. Wait for a run that is `in_progress` to end.
+5. Repeat step 3 until it prints nothing, and confirm that no host join or playbook of yours is running.
+
+To thaw, enable the workflow only if step 1 noted `active`: `gh workflow enable cloud-deploy.yml -R substrate-systems/evermatter`. Leave a workflow that was already disabled as it was.
+
+When a rollback follows a failed switch in the same window, the freeze is
+already in place: skip the freeze, and thaw by the state that the switch's
+freeze noted.
 
 ### Roll the backend back
 
@@ -280,8 +300,8 @@ flannel configuration with `Type: vxlan`, admits UDP 8472 from each other node
 and deletes the rules for 51830. It recreates the device: it deletes
 `flannel-wg` and `flannel.1`, and K3s creates `flannel.1` again.
 
-1. Start the freeze before you read anything: start no platform deploy, cell image release, host join or other playbook until the last step is done. Pause the scheduled cell deployment with `gh workflow disable cloud-deploy.yml -R substrate-systems/evermatter`. Then check that nothing still runs: `gh run list -R substrate-systems/evermatter --status in_progress` lists no deploy, and no join or playbook of yours is running. Wait for one that is.
-2. Merge the rollback commit only now. Then select the merge with [Select the merged commit](#select-the-merged-commit).
+1. Freeze deployments with [Freeze and thaw deployments](#freeze-and-thaw-deployments). Start no platform deploy, cell image release, host join or other playbook until the last step is done.
+2. Prepare the checkout with steps 1 to 3 of [Select the merged commit](#select-the-merged-commit). Merge the rollback commit only now. Then run steps 4 and 5 of that section.
 3. Converge every node in one run: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}"`. `site.yml` checks every node's backend and converges every node's firewall first, then the server, then each agent one at a time. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 17.*
 4. Read every node's flannel backend with the command of step 6 above. *Rehearsed: k3s-link check 17.*
 5. On each node, read the device: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 17.*
@@ -289,7 +309,7 @@ and deletes the rules for 51830. It recreates the device: it deletes
 7. For each node other than cellctl's that runs a cell, check pod traffic across the link to it. List the cells' serving pods, each named `cell-0`, and cellctl's pod, with their nodes and IPs: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell --field-selector metadata.name=cell-0 --output wide` and `kubectl get pods --namespace exomem-cloud --selector app.kubernetes.io/name=cellctl --output wide`. On each such node, pick one `cell-0` that has an IP, the node that failed included. Read its readiness through cellctl, which the cell's network policy admits to its health-only port. The everyday kubeconfig cannot exec, so run it on the server with the admin kubeconfig, as the scripted procedures of [Cloud operator access](cloud-operator-access.md) do: `ssh exomem-admin@<server> "sudo k3s kubectl --namespace exomem-cloud exec deployment/cellctl -- python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).status)' http://<pod IP>:8766/health/ready"`. If no cell runs outside cellctl's node, skip this step: no tenant's pod crosses the link. *The rehearsal keeps its pods and sends a no-fragment ping and a 256 KiB TCP body between them instead (k3s-link check 17).*
 8. Restart nothing: a pod that started under WireGuard has the smaller pod MTU, 1320, which fits the VXLAN path.
 9. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
-10. End the freeze: `gh workflow enable cloud-deploy.yml -R substrate-systems/evermatter`.
+10. Thaw deployments with [Freeze and thaw deployments](#freeze-and-thaw-deployments).
 
 If the run fails at a node's device check, it stops before the nodes after it,
 while every firewall already admits VXLAN. If that node has neither device
