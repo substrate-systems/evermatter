@@ -403,10 +403,6 @@ def prepare_upload(
             raise ValueError("INVALID_UPLOAD_HANDOFF: give a file name without a folder and its size_bytes")
         large_source = lane == "source" and size_bytes is not None and size_bytes > limit
         resumable = large_source and not (cloud or import_key is not None)
-        # The name decides whether a one-shot upload charges the allowance; a resumable session names its file
-        # at creation, where the allowance is checked again before any byte.
-        if size_bytes is not None and filename is None and not resumable:
-            raise ValueError("INVALID_UPLOAD_HANDOFF: give the filename with size_bytes")
         # A held request may be resumable: its session ends as a held handle, which `save_source` redeems.
         resumable_hold = resumable and held_only
         if resumable:
@@ -420,6 +416,10 @@ def prepare_upload(
             if size_bytes > session_limit:
                 raise ValueError(f"TOO_LARGE: a Source session holds at most {session_limit:,} bytes")
             limit = size_bytes
+        # The name decides whether a one-shot upload charges the allowance; a resumable session names its file
+        # at creation, where the allowance is checked again before any byte.
+        if size_bytes is not None and filename is None and not resumable:
+            raise ValueError("INVALID_UPLOAD_HANDOFF: give the filename with size_bytes")
         route = None
         if cloud:
             # The gateway's capsule names its own fixed endpoint and bounds the ticket's life.
