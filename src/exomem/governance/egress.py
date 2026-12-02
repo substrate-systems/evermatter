@@ -2971,7 +2971,7 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
         return memory_refs.ReferenceIndex(vault_root)
 
     basis: ReleaseBasis | None = None
-    granted: frozenset[str] | None = None
+    granted: frozenset[str] = frozenset()
     levels: dict[frozenset[str], int] = {}
 
     def admit_owners(paths: Iterable[str]) -> Iterable[str]:
@@ -2981,7 +2981,8 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
         with release_decision_context(vault_root):
             if basis is None:
                 basis = release_basis(vault_root, purpose=purpose)
-                granted = session_grant_paths(vault_root, basis)
+                # The admitted view also gives no extra access when grant authority is unavailable.
+                granted = session_grant_paths(vault_root, basis) or frozenset()
             if basis.withheld:
                 return ()
             wanted = [
@@ -2989,7 +2990,7 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
                 if not reserved_paths.classify_logical(path).blocked
                 and not lifecycle.is_tombstoned_in(basis.tombstones, path)
             ]
-            ordinary = [path for path in wanted if granted is not None and path not in granted]
+            ordinary = [path for path in wanted if path not in granted]
             scopes = page_admission.scopes_many(vault_root, ordinary, basis.policy)
             visible = []
             exceptional = []

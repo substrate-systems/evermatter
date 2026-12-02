@@ -32,7 +32,7 @@
 - [x] 2.6 Give identity resolution, the page listings that read store tables and the `StoreSnapshot` methods the sources that D9 assigns: identity resolution keeps its as-if-absent owner filter in egress, and the directory reader, `read.listing`, `pages`, `index_folder_counts`, `children`, `page_paths`, `page_bodies_before`, the byte chokepoint and the writer, link-resolution and integrity reads of `identities` and `prior_paths` read a trusted view. The schema-walk check and its registry from 2.5 run in the same pull request.
   - Done when: for each converted reader, the old and the new route give the same result on the drill vault apart from the named differences and exceptions, and the pull request records both.
 - [ ] 2.7 Add the equality check and the canary run. The equality check runs on a small generated vault for each drill caller layout and each registered read that has an argument generator. The canary run enumerates every registered read from the registry.
-  - The most-withheld `search` ranking proof waits on 5.1. The canary and every other response field still run for that case.
+  - The most-withheld `find`, `search` and `ask_memory` ranking proofs wait on 5.1. The canary and every other response field still run for those cases.
   - Done when: the canary run reports no leak of a canary path, title or count, and the equality check lists the base-commit differences, each mapped to a named difference or exception or fixed.
 - [x] 2.8 Moved to 4.2. No read that batch 2 converts runs under a deadline, so the refusal text ships with the graph readers, the first reads that a deadline cuts.
 - [x] 2.9 Add one staleness or fail-closed case for each input in the parity proof of the design that this batch reaches.
@@ -70,7 +70,7 @@
 ## 5. Admission for `find`, `ask_memory`, the working set and activation
 
 - [ ] 5.1 Draw the `find` pool from `named_pages`, keep notices in spare slots, keep `_admitted_corpus_statistics` keyed by the admitted relation's content and the generation, and never rank a filtering caller with FTS5 `bm25()`.
-  - Remove the expected ranking failure from the most-withheld `search` proof once the two result orders agree.
+  - Remove the expected ranking failures from the most-withheld `find`, `search` and `ask_memory` proofs once the result orders agree.
   - Done when: a `find` test with many better-ranked withheld pages returns the released hits that the vault without them returns, and no withheld page. A test shows a restricted caller's document-frequency statistics do not include withheld pages.
 - [ ] 5.2 Convert `ask_memory`, the working set and activation to the governed views. Protect the store-file tables that D9 lists for batch 5: the lexical page rows, `semantic_units` and its sibling tables. Add each sidecar file that these readers use (the embedding sidecar and the working-set index) to the schema-walk check, with its own registry entries, inner views and binding. The heat store and the context catalogue stay unguarded by this change, even though activation, `topic_brief` and `dreamer_families` read them.
   - Include the stable references of recalled pages in the parity proof when a withheld page shares the same id.
