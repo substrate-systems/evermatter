@@ -23,7 +23,7 @@ approved_hcloud_csi_node if {
   input.kind == "DaemonSet"
   input.metadata.name == "exomem-platform-hcloud-csi-node"
   input.metadata.namespace == "exomem-platform"
-  input.metadata.labels["helm.sh/chart"] == "hcloud-csi-2.21.1"
+  input.metadata.labels["helm.sh/chart"] == "hcloud-csi-2.24.2"
 }
 
 approved_hcloud_csi_paths := {

@@ -46,7 +46,7 @@ hcloud-csi:
     image:
       hcloudCSIDriver:
         name: docker.io/hetznercloud/hcloud-csi-driver
-        tag: v2.21.1@sha256:79b979d2fc7b46fdddab19e619c65faa201d0d76080765f0ec4b1969e0abe33f
+        tag: v2.24.2@sha256:c231060c9d24d485c8ac25eeb3dd445994ce1abb7417c5a49b88301931a9fe29
         pullPolicy: IfNotPresent
       # The chart's own sidecar tags, pinned by digest.
       csiAttacher:
@@ -61,7 +61,7 @@ hcloud-csi:
     image:
       hcloudCSIDriver:
         name: docker.io/hetznercloud/hcloud-csi-driver
-        tag: v2.21.1@sha256:79b979d2fc7b46fdddab19e619c65faa201d0d76080765f0ec4b1969e0abe33f
+        tag: v2.24.2@sha256:c231060c9d24d485c8ac25eeb3dd445994ce1abb7417c5a49b88301931a9fe29
         pullPolicy: IfNotPresent
       csiNodeDriverRegistrar:
         tag: v2.16.0@sha256:ab482308a4921e28a6df09a16ab99a457e9af9641ff44fb1be1a690d07ce8b70

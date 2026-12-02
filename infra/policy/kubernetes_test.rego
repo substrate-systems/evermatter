@@ -9,7 +9,7 @@ hcloud_node(containers) := {
   "metadata": {
     "name": "exomem-platform-hcloud-csi-node",
     "namespace": "exomem-platform",
-    "labels": {"helm.sh/chart": "hcloud-csi-2.21.1"},
+    "labels": {"helm.sh/chart": "hcloud-csi-2.24.2"},
   },
   "spec": {"template": {"spec": {"initContainers": null, "containers": containers}}},
 }
@@ -34,7 +34,7 @@ test_privileged_init_container_beside_null_containers_is_denied if {
 test_named_hcloud_csi_driver_may_be_privileged if {
   doc := hcloud_node([{
     "name": "hcloud-csi-driver",
-    "image": "docker.io/hetznercloud/hcloud-csi-driver:v2.21.1@sha256:79b979d2fc7b46fdddab19e619c65faa201d0d76080765f0ec4b1969e0abe33f",
+    "image": "docker.io/hetznercloud/hcloud-csi-driver:v2.24.2@sha256:c231060c9d24d485c8ac25eeb3dd445994ce1abb7417c5a49b88301931a9fe29",
     "securityContext": {"privileged": true},
   }])
   count(deny) == 0 with input as doc
@@ -49,7 +49,7 @@ test_the_hcloud_driver_name_elsewhere_cannot_be_privileged if {
   doc := {"kind": "Deployment", "metadata": {"name": "x", "namespace": "exomem-platform"}, "spec": {"template": {"spec": {
     "containers": [{
       "name": "hcloud-csi-driver",
-      "image": "docker.io/hetznercloud/hcloud-csi-driver:v2.21.1@sha256:79b979d2fc7b46fdddab19e619c65faa201d0d76080765f0ec4b1969e0abe33f",
+      "image": "docker.io/hetznercloud/hcloud-csi-driver:v2.24.2@sha256:c231060c9d24d485c8ac25eeb3dd445994ce1abb7417c5a49b88301931a9fe29",
       "securityContext": {"privileged": true},
     }],
   }}}}
