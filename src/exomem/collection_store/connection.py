@@ -100,11 +100,11 @@ def busy(message: str):
 
 
 def release_changed(message: str):
-    """The refusal of a read whose release changed twice during one read: retryable, nothing committed."""
+    """The refusal of a read whose collection kept changing, or whose release changed twice: retryable, nothing committed."""
     from ..cli_ops import OpError
 
     return OpError("QUERY_RELEASE_CHANGED", message,
-                   "The rules or the writer changed while this read ran; send the same read again.",
+                   "The collection, the rules or the writer changed while this read ran; send the same read again.",
                    details={"status": "retryable", "committed": False})
 
 

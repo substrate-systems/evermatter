@@ -1861,6 +1861,8 @@ class StoreServer:
                 else "store.read_beside")
         with call_spans.span(name, fields), ExitStack() as bounds:
             deadline = None
+            # The read's slot sits in its own stack, so a pause between two tries can give it back (design D6).
+            held = bounds.enter_context(ExitStack())
             try:
                 if queue and borrow and not records_query:
                     # A read that borrows the checkout waits out a store handoff as the queue does, to the same
@@ -1869,7 +1871,7 @@ class StoreServer:
                     self._await_admission(self._deadlines(time.monotonic(), checkpoint)[2], checkpoint)
                 if records_query or not borrow:
                     # Before the Records allowance starts, so waiting for a slot never spends query time.
-                    bounds.enter_context(self._read_slot())
+                    held.enter_context(self._read_slot())
                 if records_query:
                     from ..query_engine import runtime as query_runtime
 
@@ -1878,29 +1880,43 @@ class StoreServer:
                     bounds.enter_context(query_runtime.deadline_scope(deadline))
                     bounds.enter_context(request_budget.checking(deadline.admission_checkpoint()))
                 exits = []
-                until = self._deadlines(time.monotonic(), request_budget.current_checkpoint())[1]
+                # All the tries of one read end together at its lifetime (design D6): a Records or Planning query
+                # keeps the Records deadline. Another read keeps its completion budget until it gets a read
+                # lifetime of its own (task 3.2): for an MCP read, its request budget less the delivery reserve.
+                until = (deadline.wall_until() if deadline is not None
+                         else self._deadlines(time.monotonic(), request_budget.current_checkpoint())[1])
+                refreshed = []
+                kept_changing = "the collection kept changing until this read's deadline"
                 answer = self._read_beside(work, initial=initial, collection=collection, progress=progress,
-                                           queue=queue, records_query=records_query, exits=exits, borrow=borrow)
+                                           queue=queue, records_query=records_query, exits=exits, borrow=borrow,
+                                           refreshed=refreshed)
                 attempt = 0
                 while answer is _COMMIT_MOVED:
                     # A commit moved a collection this read opened a second reader on (design D6). Read again from a
-                    # fresh pin until the read's own deadline ends; a pause that doubles keeps a writer that
-                    # commits on every try from costing a full read each time.
+                    # fresh pin until the read's lifetime ends. The pause gives the slot back, so a collection under
+                    # constant writes never keeps the readers of the others waiting; it doubles, so a writer that
+                    # commits on every try does not cost a full read each time.
                     left = until - time.monotonic()
                     if left <= 0:
-                        raise connection.release_changed("the collection kept changing until this read's deadline")
+                        raise connection.release_changed(kept_changing)
+                    held.close()
                     time.sleep(min(_REREAD_PAUSE_SECONDS * 2 ** min(attempt, 8), _REREAD_PAUSE_MAX_SECONDS, left))
                     attempt += 1
                     connection.note_read_again("commit_moved")
                     try:
+                        held.enter_context(self._read_slot())  # waits for a free slot as any new read does
                         answer = self._read_beside(
                             work, initial=initial, collection=collection, progress=progress, queue=queue,
-                            records_query=False, exits=exits, borrow=False, refreshing=True)
-                    except request_budget.ReadBudgetExhausted:
+                            records_query=False, exits=exits, borrow=False, refreshing=True, refreshed=refreshed)
+                    except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
                         # The deadline ended inside a try that a commit made necessary: the read did not time out
                         # on its own work, the collection kept changing under it.
-                        raise connection.release_changed(
-                            "the collection kept changing until this read's deadline") from None
+                        raise connection.release_changed(kept_changing) from None
+                    except OpError as error:
+                        # The query's own bound ends such a try as `QUERY_TIMEOUT`, at the same instant.
+                        if error.code == "QUERY_TIMEOUT" and time.monotonic() >= until:
+                            raise connection.release_changed(kept_changing) from None
+                        raise
                 fields["served"] = int(not exits)
                 return answer
             except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
@@ -1935,7 +1951,12 @@ class StoreServer:
             yield
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, exits, borrow=True,
-                     refreshing=False):
+                     refreshing=False, refreshed):
+        """One try of ``read_beside``. ``refreshing`` makes it a rerun, which never queues for the store thread.
+
+        ``refreshed`` is shared by every try of one read, and holds a mark once a stale release gave the read its
+        one fresh snapshot (design D4): a second stale release ends the read, whichever route runs it.
+        """
         from ..cli_ops import OpError
         from ..governance import policy
         from . import capability, derived_rows, ownership
@@ -1945,12 +1966,16 @@ class StoreServer:
             raise self.unserved()
         manager, runtime = self.manager, self.runtime
 
-        def ordinary(scope, reason, *, bounded_records=False):
+        def ordinary(scope, reason, *, bounded_records=False, rules_changed=None):
             scope.close()
             if (slot := reader_gate.current()) is not None:
                 slot.release()  # a read that queues holds no reader while it waits for the store thread
             if refreshing:
-                raise connection.release_changed("the collection changed before a fresh snapshot could be admitted")
+                # A rerun never queues, so each exit refuses for its own reason: a change of the rules, or a route
+                # that cannot serve this try.
+                if rules_changed is not None:
+                    raise connection.release_changed(rules_changed)
+                raise connection.busy(f"this read could not stay on the last commit ({reason}); send the same read again")
             if not queue:
                 raise connection.busy("the store has no open writer to read beside, and this read never queues")
             connection.note_read_exit(reason)
@@ -1976,10 +2001,12 @@ class StoreServer:
 
                 access_state = access.bounded_policy_state(self.root)
                 if access_state is not None and access_state[1]["excluded"]:
-                    return ordinary(scope, "access_exclusions")
+                    return ordinary(scope, "access_exclusions",
+                                    rules_changed="an Access exclusion took effect while this read ran")
                 empty_policy = scope.enter_context(policy.bounded_empty_release_policy(self.root))
                 if empty_policy is False:
-                    return ordinary(scope, "release_policy")
+                    return ordinary(scope, "release_policy",
+                                    rules_changed="the release policy changed while this read ran")
                 if empty_policy is None:
                     raise connection.read_allowance_spent(
                         "the Records release policy could not be verified within its read allowance")
@@ -1989,7 +2016,8 @@ class StoreServer:
                 scope.enter_context(access.bind_bounded_policy(self.root, access_state))
                 if not self.permits_records_snapshot():
                     # The queued allowance serves only the owner's snapshot proof, so another caller keeps the plain queue.
-                    return ordinary(scope, self.restricted_reason() or "restricted_caller")
+                    return ordinary(scope, self.restricted_reason() or "restricted_caller",
+                                    rules_changed="the release rules for this caller changed while this read ran")
             checkout = scope.enter_context(ExitStack())
             handle = None
 
@@ -2135,7 +2163,7 @@ class StoreServer:
 
             def authority_changed():
                 """The first change withholds the page and lets one fresh snapshot decide; the second ends the read."""
-                if refreshing:
+                if refreshed:
                     return connection.release_changed("writer authority changed again before the Records release")
                 from .governance import _StaleQueryHistoryProjection
 
@@ -2160,7 +2188,7 @@ class StoreServer:
                     if not current_query_writer() or manager.config.enabled and not manager._grant_fresh():
                         raise authority_changed()
 
-            snapshot.refreshing = refreshing
+            snapshot.refreshing = bool(refreshed)
             if records_query:
                 snapshot.verify_release_writer = verify_release_writer
                 snapshot.pin_release = pin_query_release
@@ -2186,17 +2214,18 @@ class StoreServer:
                         scope.close()
                         return self._read_beside(work, initial=initial, collection=collection, progress=progress,
                                                  queue=queue, records_query=False, exits=exits, borrow=False,
-                                                 refreshing=refreshing)
+                                                 refreshing=refreshing, refreshed=refreshed)
                     if snapshot.query_deadline is not None and snapshot.query_deadline.records_visits:
                         raise connection.readers_busy("Records needs another reader to finish this query") from None
                     return ordinary(scope, exit.reason, bounded_records=True)
                 except _StaleQueryHistoryProjection:
                     deadline = snapshot.query_deadline
-                    if refreshing:
+                    if refreshed:
                         raise connection.release_changed(
                             "the collection changed again before the query could be released") from None
                     if deadline is None:
                         raise
+                    refreshed.append(True)
                     # Retry on this thread so the fresh snapshot shares the original CPU and wall budget.
                     scope.close()
                     with query_runtime.deadline_scope(deadline), request_budget.checking(deadline.admission_checkpoint()):
@@ -2204,7 +2233,7 @@ class StoreServer:
                             request_budget.checkpoint()
                             return self._read_beside(work, initial=initial, collection=collection, progress=progress,
                                                      queue=False, records_query=True, exits=exits, borrow=False,
-                                                     refreshing=True)
+                                                     refreshing=True, refreshed=refreshed)
                         except request_budget.ReadBudgetExhausted:
                             error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
                             refusal = query_runtime.records_refusal(error, deadline)
@@ -2216,7 +2245,7 @@ class StoreServer:
                 snapshot.pinned_commit = connection.pin_commit(reader)
             from .governance import _StaleQueryHistoryProjection
 
-            moved = False
+            moved = stale = False
             try:
                 return work()
             except connection.CollectionStoreError as error:
@@ -2224,20 +2253,34 @@ class StoreServer:
                 # the read, the read runs on the store thread and its exit reason names the path for the drill.
                 if borrow or error.code != "COLLECTION_STORE_SNAPSHOT_READ_ONLY":
                     raise
-            except (connection.CommitMoved, _StaleQueryHistoryProjection):
+            except connection.CommitMoved:
                 # A commit landed on a collection that a reader opened by this read's body reads, between the
-                # read's pin and that reader (design D6), or its sources changed before it was released (D4).
-                # `read_beside` reads again from a fresh pin. Each attempt keeps its own single commit, so the
-                # answer is never a mix.
+                # read's pin and that reader (design D6). `read_beside` reads again from a fresh pin. Each attempt
+                # keeps its own single commit, so the answer is never a mix.
                 if borrow:
                     raise
                 moved = True
+            except _StaleQueryHistoryProjection:
+                # The sources of the release changed before it was released (design D4): one fresh snapshot, as on
+                # the Records route. It is no commit move, so it never reads again until the deadline.
+                if borrow:
+                    raise
+                if refreshed:
+                    raise connection.release_changed(
+                        "the release changed again before this read could be answered") from None
+                refreshed.append(True)
+                stale = True
             finally:
                 if reader.in_transaction:
                     reader.execute("ROLLBACK")
             if moved:
                 scope.close()
                 return _COMMIT_MOVED
+            if stale:
+                scope.close()
+                return self._read_beside(work, initial=initial, collection=collection, progress=progress,
+                                         queue=queue, records_query=False, exits=exits, borrow=False,
+                                         refreshing=True, refreshed=refreshed)
             return ordinary(scope, "read_wrote_store")
 
     def missed_read(self):

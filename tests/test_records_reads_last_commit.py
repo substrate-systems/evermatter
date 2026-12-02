@@ -7,6 +7,7 @@ the way MCP, REST and the CLI do. Invented names only.
 
 from __future__ import annotations
 
+import itertools
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -298,11 +299,11 @@ def a_client(surface):
         return who, reader_gate.request_client()
 
 
-def read_as(root, who):
+def read_as(root, who, query=QUERY):
     """The owner's Records query as ``who`` (``call`` binds the stdio owner itself)."""
     command = next(command for command in commands.product_commands_for("mcp") if command.name == "record_memory")
     with request_scope(who):
-        return writer_lease.invoke_command(command, root, **QUERY)
+        return writer_lease.invoke_command(command, root, **query)
 
 
 @contextmanager
@@ -404,7 +405,7 @@ def saves_before_each_nested_open(root, count, *, collection=None):
 
     from exomem.query_engine import runtime as query_runtime
 
-    opened, landed = query_runtime.read_session, []
+    opened, landed, numbers = query_runtime.read_session, [], itertools.count(1)
 
     @contextmanager
     def session_after_a_save(*args, **kwargs):
@@ -412,7 +413,7 @@ def saves_before_each_nested_open(root, count, *, collection=None):
             with ThreadPoolExecutor(max_workers=1) as writer:
                 landed.append(writer.submit(
                     call, root, "record_memory", action="append", collection=collection or LINKED,
-                    item={"title": f"Landed {len(landed) + 1}"}, why="a commit between two opens").result(timeout=15))
+                    item={"title": f"Landed {next(numbers)}"}, why="a commit between two opens").result(timeout=15))
         with opened(*args, **kwargs) as session:
             yield session
 
@@ -506,8 +507,41 @@ def test_a_collection_that_changes_until_the_deadline_ends_the_read_as_release_c
         call(root, "record_memory", **query)
     assert len(landed) > 2, "the read gave up before its deadline"
     assert time.monotonic() - started > 1, "the read gave up before its deadline"
-    assert refused.value.code == "QUERY_RELEASE_CHANGED"
+    assert refused.value.code == "QUERY_RELEASE_CHANGED", refused.value.message
     assert refused.value.details == {"status": "retryable", "committed": False}
+
+
+def test_reads_of_a_collection_that_keeps_changing_hold_no_slot_between_their_tries(service, monkeypatch):
+    """Two clients reread a collection that is written without pause; a third client's read of another one answers.
+
+    Each client holds one of the two slots while its read tries, so a slot held through the pauses would leave the
+    third read waiting until its acceptance deadline, and refused `QUERY_BUSY`.
+    """
+    from test_records_read_routes_agree import LINKED, a_collection_with_a_link
+
+    from exomem import request_budget
+
+    root = service.root
+    a_collection_with_a_link(root)
+    (first, _), (second, _), (third, _) = a_client("mcp"), a_client("cli"), a_client("rest")
+    # The filter keeps the row that holds the link on the page, however many rows the writes add.
+    changing = dict(action="query", collection=LINKED, columns=["title", "related"],
+                    filters=[{"column": "title", "op": "eq", "value": "Lead"}])
+    # The short acceptance deadline ends with the reads: the fixture's teardown needs the default one to hand off.
+    with monkeypatch.context() as short:
+        short.setenv(request_budget.BUDGET_ENV_VAR, "4")
+        short.setattr(service.manager, "_mutation_timeout_seconds", 1.0)
+        with ThreadPoolExecutor(max_workers=2) as pool, saves_before_each_nested_open(root, 10_000) as landed:
+            rereading = [pool.submit(read_as, root, who, changing) for who in (first, second)]
+            _until(lambda: len(landed) >= 2)
+            answered = read_as(root, third)
+            outcomes = []
+            for future in rereading:
+                with pytest.raises(OpError) as refused:
+                    future.result(timeout=30)
+                outcomes.append(refused.value.code)
+    assert answered["rows"], "the read of another collection answers while two reads reread"
+    assert set(outcomes) <= {"QUERY_RELEASE_CHANGED", "QUERY_TIMEOUT"}, "both rereading reads end retryable"
 
 
 TITLED = "33333333-3333-4333-8333-333333333333"
@@ -547,6 +581,60 @@ def test_an_inspection_of_link_counts_reads_again_when_a_commit_lands_on_its_col
     assert len(landed) == 1
     assert len(moves) == 1
     assert reply["links"][0]["link"] == "related"
+
+
+@pytest.fixture
+def stale_release_for(service, monkeypatch):
+    """Make the release step of the next reads refuse as stale (the first ``failures`` times); the tries are counted.
+
+    The step is the one that checks a read's sources before it returns (`emit_boundary_receipt`), which runs
+    after the read's body and outside the facade that turns a body's refusals into replies.
+    """
+    from test_records_read_routes_agree import a_collection_with_a_link
+
+    from exomem.collection_store.governance import _StaleQueryHistoryProjection
+    from exomem.governance import egress
+
+    a_collection_with_a_link(service.root)
+    release, tries = egress.emit_boundary_receipt, []
+
+    def stale_for(failures):
+        def counted(*args, **kwargs):
+            tries.append(1)
+            if len(tries) <= failures:
+                raise _StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
+            return release(*args, **kwargs)
+
+        monkeypatch.setattr(egress, "emit_boundary_receipt", counted)
+        return tries
+
+    return stale_for
+
+
+def test_a_release_that_is_stale_once_gets_one_fresh_snapshot(service, stale_release_for):
+    from test_records_read_routes_agree import LINKED
+
+    tries = stale_release_for(failures=1)
+    reply = call(service.root, "record_memory", action="inspect", collection=LINKED)
+    assert len(tries) == 2
+    assert reply["links"][0]["link"] == "related"
+
+
+def test_a_release_that_is_stale_twice_ends_the_read_as_release_changed_after_two_tries(
+        service, stale_release_for, monkeypatch):
+    """A stale release is not a commit move: it never reads again until the deadline."""
+    from test_records_read_routes_agree import LINKED
+
+    from exomem import request_budget
+
+    monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "2")
+    tries = stale_release_for(failures=10_000)
+    started = time.monotonic()
+    with pytest.raises(OpError) as refused:
+        call(service.root, "record_memory", action="inspect", collection=LINKED)
+    assert refused.value.code == "QUERY_RELEASE_CHANGED"
+    assert len(tries) == 2, "a stale release reads one fresh snapshot, then refuses"
+    assert time.monotonic() - started < 1, "the read refused before its deadline"
 
 
 def test_a_unit_that_holds_the_store_thread_past_the_wal_limit_does_not_close_the_gate(service):
