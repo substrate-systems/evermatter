@@ -32,3 +32,18 @@ resource "b2_application_key" "key_watcher_backup_list" {
   # and readFileRetentions shows each version's lock end. Neither changes a file or a lock.
   capabilities = ["listFiles", "readFileRetentions"]
 }
+
+# The backup lock extender (lock-cloud-backups-against-deletion D2) keeps every current backup version's
+# compliance-mode lock ahead of the margin. It may list the bucket, read its default retention, read each
+# version's lock and extend it, and nothing else. It holds no bypassGovernance and no write, delete or key
+# capability, and a compliance lock can never be shortened or removed, so the key cannot remove a backup.
+# A leaked key can lock any current or hidden version in compliance mode past the job's date limit
+# (design D2, "Residual").
+resource "b2_application_key" "lock_extender" {
+  key_name   = "exomem-cell-data-lock-extender"
+  bucket_ids = [b2_bucket.cell_backups.bucket_id]
+  # B2 capability names are protocol tokens. listBuckets and readBucketRetentions let the extender refuse
+  # a retention longer than the bucket's; listFiles and readFileRetentions find the versions that are due;
+  # writeFileRetentions extends one.
+  capabilities = ["listBuckets", "readBucketRetentions", "listFiles", "readFileRetentions", "writeFileRetentions"]
+}
