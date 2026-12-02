@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .. import find_corpus, state_paths
 from ..find_types import ParsedPage
-from . import connector_boundary, membership, page_admission, policy, raw_protection
+from . import connector_boundary, membership, page_admission, policy, raw_protection, trusted_views
 
 log = logging.getLogger(__name__)
 
@@ -332,31 +332,37 @@ def derive_files(root: Path, conn: sqlite3.Connection) -> None:
         refresh_row(conn, root, path, raw, parsed_page(root, path, raw), basis)
 
 
-def proof_conditions(row: str, page: str, epoch: str | None) -> str:
+def proof_conditions(
+    row: str, page: str, epoch: str | None, *, pages: str = "store_pages", queue: str = "scope_set_queue",
+) -> str:
     """The currency proof (D3), checks 1, 2, 3 and 5, as SQL conditions of the row `row` against the page `page`.
 
     `epoch` is the SQL expression that names the request's epoch. `None` leaves check 2 out: the stale route
     (D4) reads the rows that fail only that check. This is the one definition of the proof: `current_rows`
     joins on it and a governed view joins on it, so the two cannot drift. Check 4 needs the sensitivity
-    change's published generations, which a caller of `current_rows` names.
+    change's published generations, which a caller of `current_rows` names. `pages` and `queue` name the
+    sources of the parent and queue checks: the inner view reads the tables, and any other reader a trusted view.
     """
     current = "" if epoch is None else f"AND {row}.epoch = {epoch} "
     return (
         f"{row}.path = {page}.path AND {row}.sha256 = {page}.sha256 AND {row}.state = '{RESOLVED}' "
         f"{current}"
         f"AND ({row}.inherit_path IS NULL OR EXISTS ("
-        f"SELECT 1 FROM store_pages parent "
+        f"SELECT 1 FROM {pages} parent "
         f"WHERE parent.path = {row}.inherit_path AND parent.sha256 = {row}.inherit_sha256)) "
-        f"AND NOT EXISTS (SELECT 1 FROM scope_set_queue q WHERE q.path = {row}.path)"
+        f"AND NOT EXISTS (SELECT 1 FROM {queue} q WHERE q.path = {row}.path)"
     )
 
 
-_CURRENT_ROWS = f"""
+def _current_rows_sql(conn: sqlite3.Connection) -> str:
+    rows, pages, queue = (trusted_views.source(conn, table) for table in ("page_scope_set", "store_pages",
+                                                                         "scope_set_queue"))
+    return f"""
 SELECT s.path, s.scope_set_id, s.sensitivity_generation
-FROM page_scope_set s
-JOIN store_pages p ON {proof_conditions("s", "p", "?2")}
+FROM {rows} s
+JOIN {pages} p ON {proof_conditions("s", "p", "?2", pages=pages, queue=queue)}
 WHERE s.path IN (SELECT value FROM json_each(?1))
-"""
+"""  # noqa: S608 - the sources are trusted view names
 
 # The pages that a request decides by the per-path chain: D4's named exceptions, found from the facts.
 # A page with no row is a named exception when its current facts say it is no plain page (a container child,
@@ -366,16 +372,16 @@ WHERE s.path IN (SELECT value FROM json_each(?1))
 # the failure leaves its facts old, so its bytes decide it.
 _NAMED_EXCEPTIONS = """
 SELECT f.path
-FROM page_admission f
-JOIN store_pages p ON p.path = f.path AND p.sha256 = f.sha256
+FROM {page_admission} f
+JOIN {store_pages} p ON p.path = f.path AND p.sha256 = f.sha256
 WHERE f.facts_version = ?1 AND f.simple = 0
-  AND NOT EXISTS (SELECT 1 FROM page_scope_set s WHERE s.path = f.path)
-  AND NOT EXISTS (SELECT 1 FROM scope_set_queue q WHERE q.path = f.path)
+  AND NOT EXISTS (SELECT 1 FROM {page_scope_set} s WHERE s.path = f.path)
+  AND NOT EXISTS (SELECT 1 FROM {scope_set_queue} q WHERE q.path = f.path)
   AND NOT EXISTS (SELECT 1 FROM store_derivation_queue d WHERE d.path = f.path AND d.failed_code IS NULL)
 UNION
 SELECT d.path
 FROM store_derivation_queue d
-JOIN store_pages p ON p.path = d.path
+JOIN {store_pages} p ON p.path = d.path
 WHERE d.failed_code IS NOT NULL
 """
 
@@ -385,7 +391,12 @@ def named_exception_paths(conn: sqlite3.Connection) -> frozenset[str]:
 
     One statement over the facts and the derivation queue: it reads no page and decides no caller.
     """
-    return frozenset(path for (path,) in conn.execute(_NAMED_EXCEPTIONS, (page_admission.FACTS_VERSION,)))
+    sources = {
+        table: trusted_views.source(conn, table)
+        for table in ("page_admission", "store_pages", "page_scope_set", "scope_set_queue")
+    }
+    sql = _NAMED_EXCEPTIONS.format(**sources)
+    return frozenset(path for (path,) in conn.execute(sql, (page_admission.FACTS_VERSION,)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,7 +424,7 @@ def current_rows(
     found: dict[str, CurrentRow] = {}
     for start in range(0, len(paths), read.KEYS_PER_QUERY):
         chunk = list(paths[start:start + read.KEYS_PER_QUERY])
-        for path, set_id, generation in conn.execute(_CURRENT_ROWS, (json.dumps(chunk), epoch)):
+        for path, set_id, generation in conn.execute(_current_rows_sql(conn), (json.dumps(chunk), epoch)):
             if published_generation is not None and (
                 generation is None or published_generation.get(path) != generation
             ):

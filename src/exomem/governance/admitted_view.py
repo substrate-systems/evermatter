@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import access, state_paths
-from . import egress, lifecycle, page_admission, scope_sets
+from . import egress, lifecycle, page_admission, scope_sets, trusted_views
 
 if TYPE_CHECKING:
     import sqlite3
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 # which SQL joins. This statement finds every other path, a superset of the ones that the normalization changes
 # (a store path holds no backslash and no empty part, so the middle terms only keep the statement safe on its own).
 _UNNORMALIZED = (
-    "SELECT path FROM store_pages WHERE instr(path, '%') > 0 OR instr(path, char(92)) > 0 "
+    "SELECT path FROM {pages} WHERE instr(path, '%') > 0 OR instr(path, char(92)) > 0 "
     "OR path GLOB '/*' OR path GLOB '*/' OR path <> trim(path, ?1)"
 )
 
@@ -108,11 +108,14 @@ class AdmittedView:
                 # Each set's text is its identity's preimage (`scope_sets._set_id`); sets are deduplicated across pages.
                 levels = {
                     set_id: egress.scope_set_level(basis, frozenset(json.loads(text)))
-                    for set_id, text in conn.execute("SELECT scope_set_id, scope_ids FROM scope_set")
+                    for set_id, text in conn.execute(
+                        f"SELECT scope_set_id, scope_ids FROM {trusted_views.source(conn, 'scope_set')}"  # noqa: S608
+                    )
                 }
             if tombstones and fill != egress.DISCLOSURE_MIN:
                 over.update(dict.fromkeys(tombstones, egress.DISCLOSURE_MIN))
-                for (path,) in conn.execute(_UNNORMALIZED, (_whitespace(),)):
+                pages = trusted_views.source(conn, "store_pages")
+                for (path,) in conn.execute(_UNNORMALIZED.format(pages=pages), (_whitespace(),)):
                     if lifecycle.is_tombstoned_in(tombstones, path):
                         over[path] = egress.DISCLOSURE_MIN
             self._basis = basis
@@ -130,7 +133,8 @@ class AdmittedView:
         granted = egress.session_grant_paths(self._root, basis)
         if granted is None:
             # Grants that cannot be read leave any page possibly named, so the per-path chain decides all.
-            wanted = frozenset(path for (path,) in conn.execute("SELECT path FROM store_pages"))
+            pages = trusted_views.source(conn, "store_pages")
+            wanted = frozenset(path for (path,) in conn.execute(f"SELECT path FROM {pages}"))  # noqa: S608
         else:
             wanted = wanted | granted
         return egress.path_levels(self._root, basis, wanted)

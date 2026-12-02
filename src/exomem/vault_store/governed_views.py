@@ -48,6 +48,9 @@ TRUSTED_SOURCES = {
     "page_admission": "SELECT * FROM page_admission",
     "identities": "SELECT * FROM identities",
     "prior_paths": "SELECT * FROM prior_paths",
+    "page_scope_set": "SELECT * FROM page_scope_set",
+    "scope_set": "SELECT * FROM scope_set",
+    "scope_set_queue": "SELECT * FROM scope_set_queue",
 }
 #: What a trusted name reads on a connection with no views, where a FROM clause names the table itself. A subquery
 #: keeps the index hint and still takes an alias, which SQLite refuses after `INDEXED BY`.
