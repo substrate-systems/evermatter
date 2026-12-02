@@ -16578,12 +16578,25 @@ def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | N
     return None if error is None else error.leaf_error()
 
 
-def _note_type_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
-    # An omitted type takes the writer's default, or the superseded page's own type.
+def _note_type_value_refusal(
+    vault_root: Path, arguments: Mapping[str, Any], budget: Any
+) -> Exception | None:
+    """The refusal a save's note type gets from the vault's registry, or None.
+
+    A promoted type is valid only where its overlay entry is admitted, so this check
+    reads the declaration (the note-types overlay) rather than the request alone; a
+    queued registry save that would add or remove the type leaves the save to replay.
+    """
     if (note_type := arguments.get("note_type")) is None:
         return None
-    error = note_module.note_type_refusal(note_type)
-    return None if error is None else ValueError(_leaf_error_message(error))
+    basis = note_types.Basis(vault_root)
+    resolution = basis.resolve(note_type)
+    try:
+        definition = resolution.require()
+    except note_types.NoteTypeUnavailable as error:
+        return error
+    refusal = note_types.write_refusal(basis, note_type, definition)
+    return None if refusal is None else ValueError(f"INVALID_NOTE: {refusal}")
 
 
 #: The request-only check of each command whose own arguments can condemn a save before it queues. The keys
@@ -16591,8 +16604,6 @@ def _note_type_argument_refusal(arguments: Mapping[str, Any]) -> Exception | Non
 _ARGUMENT_REFUSALS: Mapping[str, Callable[[Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
     "observe_memory": _observation_argument_refusal,
     "episode_memory": lambda arguments: episode_memory_module.argument_refusal(dict(arguments)),
-    "remember": _note_type_argument_refusal,
-    "replace_memory": _note_type_argument_refusal,
 })
 
 
@@ -16632,6 +16643,9 @@ _DECLARED_REFUSAL_SECONDS = 0.5
 _DECLARED_VALUE_REFUSALS = MappingProxyType({
     operation_entries.RECORDS.command: record_memory_module.value_refusal,
     operation_entries.PLANS.command: plan_memory_module.value_refusal,
+    # The registry's own command names whose `note_type` argument the declared check resolves.
+    "remember": _note_type_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
+    "replace_memory": _note_type_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
 })
 
 

@@ -168,8 +168,18 @@ print('offline load verified', MODEL_NAME, v.shape)"
 # PyAV's own build requirements are pinned below, because the wheel is compiled here.
 # If PyAV publishes an official LGPL-only wheel, this stage goes away.
 ########################################################################
-FROM python:3.12-slim AS av-lgpl
+# The PyAV requirement alone, with its version and hashes from the lock. A
+# `COPY --from` is keyed by file content, so the PyAV wheel below rebuilds only
+# when this requirement changes, not on every lock or version bump.
+FROM python:3.12-slim AS av-requirement
 COPY --from=uv /uv /usr/local/bin/uv
+WORKDIR /lock
+COPY pyproject.toml uv.lock ./
+RUN uv export --frozen --no-dev --no-emit-project --extra frame-codecs --output-file all.txt \
+ && awk '/^av==/ { found = 1 } found { print } found && !/\\$/ { exit }' all.txt > av.txt \
+ && test -s av.txt
+
+FROM python:3.12-slim AS av-lgpl
 
 ARG FFMPEG_VERSION=8.1.3
 ARG FFMPEG_SHA256=7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
@@ -200,11 +210,8 @@ RUN tar -xJf /src/ffmpeg-${FFMPEG_VERSION}.tar.xz -C /src \
 # selects; pip refuses an sdist whose hash is not in that list, and `--no-binary`
 # keeps the PyPI wheel out.
 WORKDIR /lock
-COPY pyproject.toml uv.lock ./
-RUN uv export --frozen --no-dev --no-emit-project --extra frame-codecs --output-file all.txt \
- && awk '/^av==/ { found = 1 } found { print } found && !/\\$/ { exit }' all.txt > av.txt \
- && test -s av.txt \
- && pip install --no-cache-dir "cython==${CYTHON_VERSION}" "setuptools==${SETUPTOOLS_VERSION}" \
+COPY --from=av-requirement /lock/av.txt ./
+RUN pip install --no-cache-dir "cython==${CYTHON_VERSION}" "setuptools==${SETUPTOOLS_VERSION}" \
  && PKG_CONFIG_PATH=/opt/ffmpeg-lgpl/lib/pkgconfig \
     pip wheel --no-cache-dir --no-deps --no-build-isolation --no-binary av --require-hashes -r av.txt -w /wheels
 
