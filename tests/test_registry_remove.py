@@ -11,10 +11,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 from test_relation_endpoints import _page_path
 from test_vocabulary_registries import _VENUE, _served
 
 from exomem import commands, graph_sync
+from exomem.vocabulary import registry as vocabulary_registry
 
 
 def _save(call, subject: str, proposal: dict, why: str, *, detail: str = "full") -> dict:
@@ -239,6 +241,84 @@ def test_the_deprecate_verb_still_needs_a_replacement_for_a_root_relation(
     refused = _save(call, "relations", {"deprecate": {"vault.mentors": None}}, "retire it")
 
     assert refused["error"]["code"] == "MISSING_REPLACEMENT"
+
+
+def test_save_relations_keeps_a_reverted_root_relation_but_adds_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches the reviewed-delta route deprecating a root relation with no replacement, which
+    only a revert may do, and a fix that then refuses every later save after a revert."""
+    from exomem import relation_registry
+    from exomem.governance.principal import library_scope
+    from exomem.vocabulary import usage
+
+    vault, call = _served(tmp_path, monkeypatch)
+    _save(
+        call, "relations",
+        {"upsert": {
+            "vault.mentors": {"parent": "relates_to", "description": "A mentor."},
+            "vault.coaches": {"parent": "relates_to", "description": "A coach."},
+        }},
+        "promote two relations",
+    )
+
+    def save_relations(delta: dict) -> dict:
+        with library_scope():
+            current = commands.op_schema_memory(vault, subject="relations", operation="inspect")
+            return commands.op_schema_memory(
+                vault, subject="relations", operation="save-relations", proposal=delta,
+                expected_hash=current["content_hash"], why="a reviewed change",
+            )
+
+    with pytest.raises(ValueError, match="MISSING_REPLACEMENT"):
+        save_relations({"deprecate": {"vault.mentors": None}})
+
+    counted = usage.Usage(available=True, counts={"vault.coaches": 2}, source="test")
+    monkeypatch.setattr(usage, "relations", lambda *_args: counted)
+    reverted = _save(call, "relations", {"remove": ["vault.coaches"]}, "the user undid it")
+    assert reverted["removal"]["vault.coaches"]["replaced_by"] is None
+
+    guides = {"parent": "supports", "description": "A guide."}
+    saved = save_relations({"upsert": {"vault.guides": guides}})
+
+    assert saved["valid"] is True
+    assert {
+        key: definition.status
+        for key, definition in relation_registry.load_registry(vault).extensions.items()
+    } == {"vault.mentors": "active", "vault.coaches": "deprecated", "vault.guides": "active"}
+
+
+def test_a_full_category_save_keeps_a_reverted_category_but_adds_none(tmp_path: Path) -> None:
+    """Catches the categories document route deprecating a category with no replacement, which
+    only a revert may do, and a fix that refuses a document keeping a reverted one."""
+    from exomem import semantic_language_registry as slr
+
+    def document(**categories: dict) -> dict:
+        return {"schema_version": 1, "categories": categories, "kinds": {}}
+
+    field_note = {"description": "A note made in the field."}
+    created = slr.save_registry(tmp_path, document(field_note=field_note))
+
+    with pytest.raises(ValueError, match="MISSING_REPLACEMENT"):
+        slr.save_registry(
+            tmp_path, document(field_note={**field_note, "status": "deprecated"}),
+            expected_hash=created["content_hash"],
+        )
+
+    # The bytes a revert writes: the category deprecated with no replacement.
+    reverted = {**field_note, "status": "deprecated"}
+    slr.registry_path(tmp_path).write_text(
+        yaml.safe_dump(document(field_note=reverted)), encoding="utf-8"
+    )
+    current = vocabulary_registry.load(slr.CATEGORY_SPEC, tmp_path).content_hash
+    saved = slr.save_registry(
+        tmp_path,
+        document(field_note=reverted, site_visit={"description": "A visit to a site."}),
+        expected_hash=current,
+    )
+
+    assert saved["created"] is False
+    assert slr.load_registry(tmp_path).categories["field_note"].status == "deprecated"
 
 
 def test_a_used_category_is_deprecated_with_no_replacement(

@@ -34,7 +34,7 @@ import os
 import re
 import stat
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from importlib.resources import files
@@ -192,10 +192,13 @@ class RegistrySpec:
     attributes: frozenset[str] = frozenset()
     #: Fields fixed once an entry exists: `parent` and `attributes.<name>` rows.
     immutable: frozenset[str] = frozenset()
+    #: Every deprecation names an active replacement, except where `root_revert` lets a revert
+    #: leave one out.
     replacement_required: bool = False
-    #: Says whether an entry is a root: one with no specific parent to fall back on. A revert, and
-    #: only a revert, deprecates a root with no replacement, so pages and edges that use it keep
-    #: reading under its own key. The `deprecate` verb still needs a replacement.
+    #: Says whether an entry is a root: one with no specific parent to fall back on. Only the
+    #: revert path reads it: a revert deprecates a root with no replacement, so pages and edges
+    #: that use it keep reading under its own key. Every other save may keep such a deprecation
+    #: but never add one (`validate_replacements`).
     root_revert: Callable[[Entry], bool] | None = None
     #: The replacement a revert gives a key it deprecates; absent, the key's parent where the
     #: registry requires a replacement. A registry whose replacement is not its parent supplies it.
@@ -774,7 +777,7 @@ def apply_delta(
             raise RegistryError(
                 f"INVALID_REGISTRY_DELTA: deprecate.{key} names a replacement key or null"
             )
-        if (spec.replacement_required or spec.root_revert) and not replacement and not (
+        if spec.replacement_required and not replacement and not (
             key in reverted and spec.root_revert is not None and spec.root_revert(base)
         ):
             raise RegistryError(
@@ -870,16 +873,29 @@ def _revert_replacement(spec: RegistrySpec, base: Entry) -> str | None:
     return base.parent if spec.replacement_required else None
 
 
-def validate_replacements(spec: RegistrySpec, entries: Mapping[str, Entry]) -> None:
-    """Every explicit replacement chain must end in an active final entry."""
+def unreplaced(entries: Mapping[str, Entry]) -> frozenset[str]:
+    """Keys deprecated with no replacement: what a revert of a root entry leaves."""
+    return frozenset(
+        key
+        for key, entry in entries.items()
+        if entry.status == "deprecated" and not entry.replaced_by
+    )
+
+
+def validate_replacements(
+    spec: RegistrySpec, entries: Mapping[str, Entry], *, unreplaced: Container[str] = ()
+) -> None:
+    """Every explicit replacement chain must end in an active final entry.
+
+    Where the registry needs a replacement, a deprecation without one passes only for a key in
+    `unreplaced`: one the saved overlay already holds so, or one this save's revert deprecates.
+    The overlay does not record which verb wrote a deprecation, so a save keeps one but adds none.
+    """
     for entry in entries.values():
         if entry.status != "deprecated":
             continue
         if not entry.replaced_by:
-            # The overlay does not record which verb wrote it, so a root entry passes.
-            if spec.replacement_required and not (
-                spec.root_revert is not None and spec.root_revert(entry)
-            ):
+            if spec.replacement_required and entry.key not in unreplaced:
                 raise RegistryError(
                     f"MISSING_REPLACEMENT: deprecating {entry.key} needs an active replacement"
                 )

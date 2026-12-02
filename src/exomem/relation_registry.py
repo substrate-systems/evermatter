@@ -996,6 +996,12 @@ def merge_extension_delta(current: dict[str, Any], delta: dict[str, Any]) -> dic
     blocking = vocabulary_registry.new_findings(before.findings, registry.findings)
     if blocking:
         raise ValueError(f"INVALID_RELATION_REGISTRY: {blocking!r}")
+    # Only a revert deprecates a root relation with no replacement; this route keeps one.
+    vocabulary_registry.validate_replacements(
+        SPEC,
+        SPEC.adapter.entries(registry),
+        unreplaced=vocabulary_registry.unreplaced(SPEC.adapter.entries(before)),
+    )
     return result
 
 
@@ -1147,6 +1153,12 @@ def save_registry(
     )
     if blocking:
         raise ValueError(f"INVALID_RELATION_REGISTRY: {blocking!r}")
+    # Only a revert deprecates a root relation with no replacement; this route keeps one.
+    vocabulary_registry.validate_replacements(
+        SPEC,
+        SPEC.adapter.entries(registry),
+        unreplaced=vocabulary_registry.unreplaced(inspected.entries),
+    )
     proposed_keys = set(registry.extensions) | set(registry.aliases)
     removed = sorted(set(observed_keys) - proposed_keys - set(registry.core))
     if removed:

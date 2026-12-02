@@ -963,6 +963,16 @@ def save_registry(
             "expected_hash was provided but the registry does not exist"
         )
 
+    # Only a revert deprecates a category or kind with no replacement; this route keeps one.
+    for registry_spec in (spec, KIND_SPEC):
+        vocabulary_registry.validate_replacements(
+            registry_spec,
+            registry_spec.adapter.entries(registry),
+            unreplaced=vocabulary_registry.unreplaced(
+                registry_spec.adapter.entries(inspected.typed)
+            ),
+        )
+
     rendered = yaml.safe_dump(
         registry_proposal(registry),
         allow_unicode=True,
@@ -2183,6 +2193,7 @@ CATEGORY_SPEC = vocabulary_registry.RegistrySpec(
     adapter=_CategoryAdapter(),
     fields=frozenset({"description", "aliases", "status", "replaced_by", "attributes"}),
     attributes=frozenset({"scope", "traits"}),
+    replacement_required=True,
     root_revert=lambda entry: True,  # a category or kind has no parent to fall back on
     cap=512,
     usage=_category_usage,
@@ -2328,6 +2339,7 @@ KIND_SPEC = vocabulary_registry.RegistrySpec(
     adapter=_KindAdapter(),
     fields=frozenset({"description", "aliases", "status", "replaced_by", "attributes"}),
     attributes=frozenset({"traits", "heading_aliases", "labels", "scope"}),
+    replacement_required=True,
     root_revert=lambda entry: True,  # a category or kind has no parent to fall back on
     cap=512,
     summarize_keys=False,

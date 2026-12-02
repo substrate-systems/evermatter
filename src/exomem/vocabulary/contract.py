@@ -592,7 +592,11 @@ def _candidate(
     document, touched = registry.apply_delta(spec, snapshot, delta, usage=usage)
     candidate = spec.adapter.parse_document(document)
     after_entries = spec.adapter.entries(candidate)
-    registry.validate_replacements(spec, after_entries)
+    # A key `remove` named that is still here is one this revert deprecated.
+    reverted = {key for key in delta["remove"] if key in after_entries} if removing else set()
+    registry.validate_replacements(
+        spec, after_entries, unreplaced=registry.unreplaced(snapshot.entries) | reverted
+    )
     blocking = registry.new_findings(snapshot.findings, spec.adapter.findings(candidate))
     removal = _removal_report(spec, after_entries, delta, usage) if removing else {}
     continuity = getattr(spec.adapter, "continuity", None)
