@@ -61,6 +61,17 @@ A snapshot read SHALL keep a writer that refuses every write bound for the whole
 - **WHEN** a restricted caller asks for an aggregate that reduces every page while the store thread is held
 - **THEN** the caller gets the same `audience_restricted` answer that it gets on an idle store
 
+### Requirement: A Read Answers From One Commit
+
+Every reader that a store read's body opens SHALL read the commit that the read pinned. When a later commit lands before such a reader opens, the read SHALL read again once from a fresh pin, then answer `QUERY_RELEASE_CHANGED`.
+
+#### Scenario: A commit lands between the read's pin and a reader that its body opens
+
+- **WHEN** a save commits after a read pinned its snapshot and before its body opens a query session of its own
+- **THEN** the read answers from one commit and never from rows of the later commit under pages of the pinned one
+- **AND** it reads again once from a fresh pin
+- **AND** a second commit during that read answers `QUERY_RELEASE_CHANGED`
+
 ### Requirement: A Store Read Refuses With Its Own Codes
 
 A store read SHALL answer `COLLECTION_STORE_BUSY` only when a move of the lease outlasts its deadline; a step that keeps the lease, such as an export flush, MUST NOT cause it. A release that changed twice SHALL answer `QUERY_RELEASE_CHANGED`, a full reader gate or a locked release read `QUERY_BUSY` with a retry hint, and a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each SHALL name the next step.
@@ -116,8 +127,26 @@ Each store read SHALL hold exactly one slot of one gate per store, and every rea
 #### Scenario: The store thread copies the WAL
 
 - **WHEN** the store thread starts its truncating WAL copy while snapshots are open
-- **THEN** new snapshots wait at most one read lifetime plus the copy
+- **THEN** new store reads wait at most one read lifetime plus the copy
 - **AND** the copy resets the WAL once the open snapshots end
+
+### Requirement: Internal Readers And The WAL Copy Do Not Starve Each Other
+
+A short internal reader SHALL NOT wait for a slot, but SHALL wait for a gate that the truncating WAL copy has closed, within its caller's deadline and the copy's bound. A truncating attempt that leaves frames SHALL NOT repeat before one read lifetime plus a backoff.
+
+#### Scenario: An internal reader meets the gate during the WAL copy
+
+- **WHEN** the store thread has closed the gate for its truncating WAL copy
+- **AND** a recall needs a reader for its subject records
+- **THEN** the recall waits for the gate to reopen within its deadline
+- **AND** it is not refused `QUERY_BUSY` while it waits
+- **AND** it is refused at once when the gate is open and every slot is in use
+
+#### Scenario: A truncating copy leaves frames behind
+
+- **WHEN** a truncating attempt ends with frames past the limit because a snapshot outlived the drain
+- **THEN** the gate reopens
+- **AND** the next truncating attempt starts no sooner than one read lifetime plus the retry backoff after it ended
 
 ### Requirement: A Store Read Names The Caller's Unsettled Writes
 
