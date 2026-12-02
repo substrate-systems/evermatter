@@ -146,7 +146,7 @@ Both exit codes must be 0 and the line must say `"ok": true`. Anything else is f
 
 ## 5. Stop the cell
 
-Back on the node. Mint a break-glass identity for the cell first ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)), then set up `kubectl` the way the export runbook does. Plain `kubectl` runs as the admin kubeconfig. `opening` runs as break-glass and serves the helper pod's exec alone. An opening lasts one hour, and the reaper restarts the cell's pods once when the last opening lapses, so finish the swap and the start inside the hour:
+Back on the node. Mint a break-glass identity for the cell first ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)), then set up `kubectl` the way the export runbook does. Plain `kubectl` runs as the admin kubeconfig. `opening` runs as break-glass and serves the helper pod's exec alone. An opening lasts until the `lapses=` time that the mint prints, at most 55 minutes by default, and the reaper restarts the cell's pods once when the last opening lapses. Finish the swap and the start before then, or mint the next opening from a second shell before that time, as the access runbook says:
 
 ```bash
 : "${BREAK_GLASS_KUBECONFIG:?mint a break-glass identity first}"

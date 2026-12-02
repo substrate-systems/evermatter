@@ -1143,11 +1143,16 @@ def test_no_binding_names_the_break_glass_group_and_the_role_a_binding_gets_exec
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
-def test_the_reaper_and_the_overdue_check_take_their_values_from_the_one_chart_block() -> None:
+def test_the_mint_the_reaper_and_the_overdue_check_take_their_values_from_the_one_chart_block() -> None:
     # D6 amendment (task 4.8): the role, the TTL label and the bound live in `breakGlass`; a changed
-    # value reaches the admission policy, the reaper and cellctl's check alike, and no Python module
-    # repeats one.
+    # value reaches the admission policy, the mint's ConfigMap, the reaper and cellctl's check alike,
+    # and no Python module or script repeats one. Catches a mint that still asks for 55 minutes where
+    # the deployment set a shorter bound.
     documents = _helm_template("--set", "breakGlass.maxTtlMinutes=40", "--set", "breakGlass.overdueAfterMinutes=7")
+    mint = _find(documents, "ConfigMap", "exomem-break-glass")
+    assert mint["metadata"]["namespace"] == "exomem-platform"
+    assert mint["data"] == {"group": BREAK_GLASS_GROUP, "role": BREAK_GLASS_ROLE, "ttlLabel": BREAK_GLASS_TTL_LABEL,
+                            "commonNamePrefix": "exomem-break-glass", "maxTtlSeconds": str(40 * 60)}
     reaper = _find(documents, "Deployment", "exomem-break-glass-reaper")["spec"]["template"]["spec"]
     (container,) = reaper["containers"]
     assert container["args"] == ["reap"]

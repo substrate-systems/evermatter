@@ -52,6 +52,22 @@ rules:
     resources: ["pods/exec"]
     verbs: ["create"]
 ---
+# D6 amendment (task 4.8): what an opening's mint needs, from the same breakGlass values as the role
+# above and the policies below. infra/scripts/cloud_break_glass.sh reads it with the node's admin
+# kubeconfig, so the script holds no copy and follows a deployed override. maxTtlSeconds is the
+# bound the reaper and cellctl's overdue check get, in the same unit.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: exomem-break-glass
+  namespace: exomem-platform
+data:
+  group: {{ .Values.breakGlass.group | quote }}
+  role: {{ .Values.breakGlass.role | quote }}
+  ttlLabel: {{ .Values.breakGlass.ttlLabel | quote }}
+  commonNamePrefix: {{ .Values.breakGlass.commonNamePrefix | quote }}
+  maxTtlSeconds: {{ mul (int .Values.breakGlass.maxTtlMinutes) 60 | quote }}
+---
 # D5: exec, attach, port-forward and ephemeral containers in a cell namespace,
 # or in an export scratch namespace (exo-scratch-<cell id>-<8 hex>, which
 # holds a restored plaintext vault), are admitted only for the break-glass

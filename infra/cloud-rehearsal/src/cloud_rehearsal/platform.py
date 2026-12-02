@@ -229,9 +229,10 @@ def _render(stack: Stack, config: PlatformConfig) -> Platform:
             or (config.renders_local_storage
                 and (source == "templates/cell-local-storage.yaml" or source.startswith("charts/topolvm/"))))
         and (source != "templates/namespaces.yaml" or doc["metadata"]["name"] == PLATFORM_NAMESPACE)
-        # The opt-in runner mints its own break-glass opening, which needs the one-cell role.
-        # Applying the CONNECT guard would also block the ordinary rehearsal observer.
-        and (source != "templates/operator-access.yaml"
+        # The opt-in runner mints its own break-glass opening, which needs the one-cell role and the
+        # mint's values (the template's one ConfigMap). Applying the CONNECT guard would also block
+        # the ordinary rehearsal observer.
+        and (source != "templates/operator-access.yaml" or doc["kind"] == "ConfigMap"
              or (doc["kind"] == "ClusterRole" and doc["metadata"]["name"] == BREAK_GLASS_ROLE))
     ]
     hetzner = next(doc for source, doc in rendered if source == "templates/cloud-storage-class.yaml")

@@ -17,35 +17,44 @@
 # deletes the pods of a namespace whose last binding has lapsed. cloud_restore.sh sources
 # this file and calls break_glass_mint and break_glass_bind.
 
-# These equal breakGlass in infra/helm/platform/values.yaml. The chart's admission policy
-# refuses an identity, role or label that differs, and the K3s runbook test mints through
-# this file, so a stale value fails there.
-BREAK_GLASS_GROUP=exomem:break-glass
-BREAK_GLASS_ROLE=exomem-break-glass-cell
-BREAK_GLASS_TTL_LABEL=exomem.io/break-glass-ttl
-BREAK_GLASS_NAME_PREFIX=exomem-break-glass
-# 55 minutes: the reaper's period and a pod's termination grace fit in the last five.
-BREAK_GLASS_MAX_TTL_SECONDS=3300
-BREAK_GLASS_RESERVE_SECONDS=300
+# The certificate's lifetime that every opening asks for, and the cluster's signing cap.
+BREAK_GLASS_CERT_SECONDS=3600
 : "${K3S:=k3s}"
 : "${ADMIN_KUBECONFIG:=/etc/rancher/k3s/k3s.yaml}"
 
 _break_glass_admin() { "$K3S" kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
 
-# The label's lifetime in seconds: at most 55 minutes, and the reserve short of the
-# certificate's end, so a session that the reaper ends still ends inside the hour.
-_break_glass_ttl() {
-  local ttl=$(($1 - $(date -u +%s) - BREAK_GLASS_RESERVE_SECONDS))
-  [ "$ttl" -le "$BREAK_GLASS_MAX_TTL_SECONDS" ] || ttl=$BREAK_GLASS_MAX_TTL_SECONDS
-  [ "$ttl" -ge 60 ] || return 1
-  printf '%ss' "$ttl"
+# The group, role, TTL label, name prefix and TTL bound, from the ConfigMap that the platform
+# chart renders from its breakGlass values (operator-access.yaml). The admission policy checks
+# a binding against the same values.
+_break_glass_settings() {
+  local settings
+  settings=$(_break_glass_admin -n exomem-platform get configmap exomem-break-glass -o \
+    jsonpath='{.data.group} {.data.role} {.data.ttlLabel} {.data.commonNamePrefix} {.data.maxTtlSeconds}') \
+    || { echo '!! cannot read the ConfigMap exomem-break-glass in exomem-platform; install the platform chart' >&2; return 1; }
+  read -r BREAK_GLASS_GROUP BREAK_GLASS_ROLE BREAK_GLASS_TTL_LABEL BREAK_GLASS_NAME_PREFIX BREAK_GLASS_MAX_TTL_SECONDS \
+    <<< "$settings"
+  [[ "${BREAK_GLASS_MAX_TTL_SECONDS:-}" =~ ^[1-9][0-9]*$ ]] \
+    || { echo "!! the ConfigMap exomem-break-glass is incomplete: '$settings'" >&2; return 1; }
+}
+
+# _break_glass_lapse NOT_AFTER: when the opening's bindings lapse, in epoch seconds: the bound
+# after its certificate began, and never more than the bound from now. With the default bound
+# of 55 minutes, the reaper's period and a pod's termination grace fit in the hour's last five.
+_break_glass_lapse() {
+  local now lapse=$(($1 - BREAK_GLASS_CERT_SECONDS + BREAK_GLASS_MAX_TTL_SECONDS))
+  now=$(date -u +%s)
+  [ "$lapse" -le $((now + BREAK_GLASS_MAX_TTL_SECONDS)) ] || lapse=$((now + BREAK_GLASS_MAX_TTL_SECONDS))
+  printf '%s' "$lapse"
 }
 
 # _break_glass_bind USER OPENING NAMESPACE NOT_AFTER: one RoleBinding, which admission accepts
 # only for a user named after the namespace's cell.
 _break_glass_bind() {
-  local ttl
-  ttl=$(_break_glass_ttl "$4") || { echo '!! the opening has under six minutes left; mint a new one' >&2; return 1; }
+  local lapse ttl
+  lapse=$(_break_glass_lapse "$4") || return 1
+  ttl=$((lapse - $(date -u +%s)))
+  [ "$ttl" -ge 60 ] || { echo '!! the opening lapses within a minute; mint a new one' >&2; return 1; }
   _break_glass_admin create -f - >/dev/null <<BINDING || return 1
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -53,7 +62,7 @@ metadata:
   name: break-glass-${2}
   namespace: ${3}
   labels:
-    ${BREAK_GLASS_TTL_LABEL}: ${ttl}
+    ${BREAK_GLASS_TTL_LABEL}: ${ttl}s
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -74,14 +83,16 @@ break_glass_bind() {
   [ -s "$dir/opening" ] || { echo "!! $dir holds no opening" >&2; return 1; }
   user=$(_break_glass_field "$dir" user) opening=$(_break_glass_field "$dir" opening)
   not_after=$(_break_glass_field "$dir" not_after)
+  _break_glass_settings || return 1
   _break_glass_bind "$user" "$opening" "$2" "$not_after"
 }
 
 _break_glass_mint() {
-  local dir=$1 cell=$2 opening user csr cert enddate not_after server whoami namespace kc="$1/kubeconfig"
+  local dir=$1 cell=$2 opening user csr cert enddate not_after lapse server whoami namespace kc="$1/kubeconfig"
   shift 2
   [[ "$cell" =~ ^[a-z2-7]{16}$ ]] || { echo '!! CELL_ID is not a cell ID' >&2; return 1; }
   [ "$#" -gt 0 ] || { echo '!! name at least one namespace' >&2; return 1; }
+  _break_glass_settings || return 1
   opening=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n') || return 1
   user="$BREAK_GLASS_NAME_PREFIX:$cell:$opening"
   csr="$BREAK_GLASS_NAME_PREFIX-$opening"
@@ -95,7 +106,7 @@ metadata:
 spec:
   request: $(base64 -w0 < "$dir/csr.pem")
   signerName: kubernetes.io/kube-apiserver-client
-  expirationSeconds: 3600
+  expirationSeconds: ${BREAK_GLASS_CERT_SECONDS}
   usages: [digital signature, client auth]
 CSR
   _break_glass_admin certificate approve "$csr" >/dev/null || return 1
@@ -111,7 +122,8 @@ CSR
   enddate=$(openssl x509 -in "$dir/cert.pem" -noout -enddate | cut -d= -f2) || return 1
   echo "notAfter=$enddate"
   not_after=$(date -u -d "$enddate" +%s) || return 1
-  [ "$not_after" -le $(($(date -u +%s) + 3660)) ] || { echo '!! the signer gave more than an hour' >&2; return 1; }
+  [ "$not_after" -le $(($(date -u +%s) + BREAK_GLASS_CERT_SECONDS + 60)) ] \
+    || { echo '!! the signer gave more than an hour' >&2; return 1; }
   _break_glass_admin config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' \
     | base64 -d > "$dir/ca.pem" || return 1
   server=$(_break_glass_admin config view --raw -o jsonpath='{.clusters[0].cluster.server}') || return 1
@@ -126,17 +138,20 @@ CSR
   printf 'user=%s\nopening=%s\ncsr=%s\nnot_after=%s\n' "$user" "$opening" "$csr" "$not_after" > "$dir/opening" || return 1
   whoami=$("$K3S" kubectl --kubeconfig "$kc" auth whoami) || return 1
   [[ "$whoami" == *"$user"* ]] || { echo '!! the new identity is not accepted' >&2; return 1; }
+  # Every binding below lapses at this time or later.
+  lapse=$(_break_glass_lapse "$not_after") || return 1
   for namespace in "$@"; do
     _break_glass_bind "$user" "$opening" "$namespace" "$not_after" || return 1
   done
   # shellcheck disable=SC2034 # the sourcing script reads it
-  BREAK_GLASS_NOT_AFTER=$not_after
-  echo "break-glass opening=$user csr=$csr namespaces=$*"
+  BREAK_GLASS_LAPSES_AT=$lapse
+  echo "break-glass opening=$user csr=$csr namespaces=$* lapses=$(date -u -d "@$lapse" +%FT%TZ)"
 }
 
 # break_glass_mint DIRECTORY CELL_ID NAMESPACE...: DIRECTORY is a new private directory. A
-# failed mint removes it, so no key outlives the failure. A success sets BREAK_GLASS_NOT_AFTER
-# to the certificate's end, in epoch seconds.
+# failed mint removes it, so no key outlives the failure. A success sets BREAK_GLASS_LAPSES_AT
+# to the time its first binding lapses, in epoch seconds, and BREAK_GLASS_MAX_TTL_SECONDS to
+# the deployment's bound.
 break_glass_mint() {
   _break_glass_mint "$@" || { rm -rf -- "$1"; return 1; }
 }

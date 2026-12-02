@@ -774,8 +774,9 @@ cert-manager:
 
 # make-cloud-cells-operator-resistant D6 amendment (task 4.8): break-glass reaches
 # one cell per opening, and the cluster ends it. Each value below is the one place
-# the chart, the reaper and cellctl's overdue check read it; the mint script and the
-# access runbook name the group, the role and the common name's shape by hand.
+# the chart, the reaper and cellctl's overdue check read it. The mint script reads
+# them from the ConfigMap exomem-break-glass (operator-access.yaml); the access
+# runbook's audit search names the group and the common name's prefix by hand.
 breakGlass:
   # Held by the opening's certificate only, because the connect guard admits exec in a
   # cell for it. No binding may name it (operator-access.yaml).
@@ -787,7 +788,8 @@ breakGlass:
   # An opening's certificate has the common name <prefix>:<cell id>:<opening id>.
   commonNamePrefix: exomem-break-glass
   # The longest TTL admission accepts. 55 leaves the reaper's period and the pods'
-  # termination grace inside the certificate's one hour.
+  # termination grace inside the certificate's one hour. The mint ends every binding
+  # of an opening this long after its certificate began.
   maxTtlMinutes: 55
   # cellctl alerts when a binding stays this long past its TTL, because the reaper stopped.
   overdueAfterMinutes: 5

@@ -332,10 +332,14 @@ and kubeconfig live in a private directory in memory (`/dev/shm`) and are remove
 when the task ends. Nothing standing is written.
 
 Run the mint on the node as root, from the release checkout. Set `CELL_ID` first.
-The script asks for a one-hour certificate and checks that the signer gave no
-more. It then binds the one-cell role to the new user in each namespace you
-name, with a TTL of at most 55 minutes. A mint that fails keeps nothing. The
-block below names the cell's own namespace. For a task that needs only a
+The script reads the group, the role, the TTL label, the name prefix and the TTL
+bound from the platform chart's ConfigMap `exomem-break-glass` in
+`exomem-platform`. It asks for a one-hour certificate and checks that the signer
+gave no more. It then binds the one-cell role to the new user in each namespace
+you name. Each binding lapses once the bound (`breakGlass.maxTtlMinutes`, 55
+minutes by default) has passed since the certificate began. The script prints
+that time as `lapses=`. A mint that fails keeps nothing. The block below names
+the cell's own namespace. For a task that needs only a
 scratch namespace, create that namespace first and name it in the script's
 `mint` call instead, as the export runbook does.
 
@@ -368,9 +372,11 @@ namespace, set `SCRATCH` to its name and bind the opening to it once it exists:
 bash infra/scripts/cloud_break_glass.sh bind "$BREAK_GLASS_DIR" "$SCRATCH"
 ```
 
-A task that runs longer than the opening mints the next one before the current
-one ends, naming the same namespaces. The namespace then keeps a live binding,
-so the reaper restarts none of its pods during the task.
+A task that runs longer than the opening needs the next opening before the
+current one lapses. Open a second shell on the node a few minutes before the
+`lapses=` time, and run the mint block there with the same namespaces. The
+namespace then keeps a live binding, so the reaper restarts none of its pods
+during the task. Use the new kubeconfig from then on.
 
 The cluster ends each opening. The reaper checks every 30 seconds. Once the last
 binding of a namespace has passed its TTL, it deletes every pod in that namespace.
@@ -384,9 +390,10 @@ rest on its next pass:
 ```bash
 admin() { k3s kubectl --kubeconfig "${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}" "$@"; }
 binding="break-glass-${BREAK_GLASS_USER##*:}"
+label=$(admin -n exomem-platform get configmap exomem-break-glass -o jsonpath='{.data.ttlLabel}')
 for namespace in $(admin get rolebinding --all-namespaces --field-selector "metadata.name=$binding" \
     -o jsonpath='{.items[*].metadata.namespace}'); do
-  admin -n "$namespace" label rolebinding "$binding" exomem.io/break-glass-ttl=0s --overwrite
+  admin -n "$namespace" label rolebinding "$binding" "$label=0s" --overwrite
 done
 ```
 

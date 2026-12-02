@@ -3788,6 +3788,23 @@ def _runbook_block(marker: str) -> str:
     return match.group(1)
 
 
+def _deploy_break_glass_bound(k3s_name: str, cell_namespace: str, minutes: int) -> None:
+    """Applies operator-access.yaml with this TTL bound, as a deployment that overrides
+    breakGlass.maxTtlMinutes does, and waits until admission enforces it."""
+
+    _kubectl(k3s_name, ["apply", "--filename=-"], documents=_render_platform(
+        "templates/operator-access.yaml", settings=("--set", f"breakGlass.maxTtlMinutes={minutes}")))
+    user = _opening_user(cell_namespace.removeprefix("exo-cell-"))
+    over, at = (_opening_binding(cell_namespace, user, ttl=f"{ttl}m", name="bound-probe") for ttl in (minutes + 1, minutes))
+
+    def enforced() -> bool:
+        refused = _kubectl(k3s_name, ["create", "--dry-run=server", "--filename=-"], documents=[over], check=False)
+        accepted = _kubectl(k3s_name, ["create", "--dry-run=server", "--filename=-"], documents=[at], check=False)
+        return f"at most {minutes} minutes" in refused.stderr and accepted.returncode == 0
+
+    _wait_for(enforced, timeout=60, interval=2, description=f"admission to enforce a {minutes}-minute TTL bound")
+
+
 def test_the_operator_access_runbook_on_real_k3s(
     k3s: K3sCluster, edge_platform: EdgePlatform, tmp_path: Path,
 ) -> None:
@@ -3882,8 +3899,11 @@ def test_the_operator_access_runbook_on_real_k3s(
         time.sleep(1)
     assert "unauthorized" in after.stderr.lower(), after.stderr
 
-    print("[runbook] mint a one-hour break-glass identity for the cell, bind a scratch namespace, use both, end it, "
-          "then find it in the audit log")
+    # A deployment may set a shorter bound than the chart's default. The mint reads the deployed one from the
+    # chart's ConfigMap, so it still mints, and each binding lapses within that bound.
+    deployed_minutes = BREAK_GLASS_VALUES["maxTtlMinutes"] - 15
+    print(f"[runbook] deploy a {deployed_minutes}-minute bound; mint a one-hour break-glass identity for the cell, "
+          "bind a scratch namespace, use both, end it, then find it in the audit log")
     session = "\n".join((
         "set -e",
         _runbook_block("mint-break-glass"),
@@ -3906,7 +3926,12 @@ def test_the_operator_access_runbook_on_real_k3s(
         f"docker cp {k3s.name}:{K3S_AUDIT_LOG} \"$AUDIT_LOG\"",
         _runbook_block("audit-break-glass"),
     ))
-    result = _bash(session, cwd=REPO_ROOT)
+    _deploy_break_glass_bound(k3s.name, cell, deployed_minutes)
+    try:
+        started = datetime.now(UTC).replace(microsecond=0)
+        result = _bash(session, cwd=REPO_ROOT)
+    finally:
+        _deploy_break_glass_bound(k3s.name, cell, BREAK_GLASS_VALUES["maxTtlMinutes"])
     lines = result.stdout.splitlines()
     # The mint's own progress, notAfter included, goes to stderr; the block prints the opening and the directory.
     progress = result.stderr.splitlines()
@@ -3914,6 +3939,10 @@ def test_the_operator_access_runbook_on_real_k3s(
     enddate = next(line for line in progress if line.startswith("notAfter="))
     expires = datetime.strptime(enddate.removeprefix("notAfter="), "%b %d %H:%M:%S %Y %Z").replace(tzinfo=UTC)
     assert (expires - datetime.now(UTC)).total_seconds() <= 3600 + 120, enddate
+    # The mint asked for the deployed bound, not the chart's default: its bindings lapse that long after the mint.
+    minted = next(line for line in progress if line.startswith("break-glass opening="))
+    lapses = datetime.strptime(minted.rsplit(" lapses=", 1)[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    assert abs((lapses - started - timedelta(minutes=deployed_minutes)).total_seconds()) <= 120, (started, minted)
     opening_line = next(line for line in lines if line.startswith("opening="))
     user = opening_line.split()[0].removeprefix("opening=")
     assert re.fullmatch(rf"{BREAK_GLASS_VALUES['commonNamePrefix']}:{cell_id}:[0-9a-f]{{16}}", user), opening_line
