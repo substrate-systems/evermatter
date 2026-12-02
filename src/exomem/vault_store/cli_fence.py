@@ -133,6 +133,9 @@ ACCESS: dict[str, Declaration] = {
     "backup status": _NONE,
     "backup run": _NONE,
     "backup restore": _NONE,
+    # The Cloud backup and restore Jobs copy the cell volume to and from its repository the same way.
+    "cell-backup": _NONE,
+    "cell-restore": _NONE,
     # The cloud client talks to the cloud service and reads no local vault.
     "cloud": _NONE,
     # The cell jobs: imports into and exports from the vault, and creates it when absent.
