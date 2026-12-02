@@ -20,7 +20,7 @@ from test_vault_store_rederive import settle_to_the_end
 from test_vault_store_write_path import served  # noqa: F401
 
 from exomem import commands, schema
-from exomem.governance import egress, membership
+from exomem.governance import egress, membership, sensitivity_writes
 from exomem.governance.principal import library_scope, owner_principal, request_scope
 from exomem.vault_store import derivation, page_lifetimes, page_sensitivity, read, write
 
@@ -74,6 +74,17 @@ def test_a_restricted_writer_cannot_mask_a_class_on_its_own_page(served, writer,
 
     # A planted mask would strip `health` from the page once the owner cites a health Source on it.
     assert "SENSITIVITY_OWNER_REQUIRED" in json.dumps(planted), planted
+
+
+def test_a_restricted_writer_cannot_hide_a_mask_behind_a_value_yaml_cannot_build(tmp_path, monkeypatch):
+    monkeypatch.setattr(sensitivity_writes, "unrestricted_owner", lambda root: False)
+    page = "Knowledge Base/Notes/Inbox/writer/planted.md"
+
+    # The date is no date, so the safe parser raises; the guard must still see the mask as written.
+    with pytest.raises(sensitivity_writes.SensitivityWriteRefused, match="SENSITIVITY_OWNER_REQUIRED"):
+        sensitivity_writes.check_page_writes(tmp_path, [(page, "---\ntype: note\ncreated: 2026-99-99\n"
+                                                               "sensitivity_mask: [health]\n---\n# Planted\n")])
+    sensitivity_writes.check_page_writes(tmp_path, [(page, "---\ntype: note\ncreated: 2026-99-99\n---\n# Kept\n")])
 
 
 def test_a_note_citing_a_title_two_pages_share_stays_withheld(served, writer, tmp_path, monkeypatch):  # noqa: F811

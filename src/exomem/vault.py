@@ -8800,6 +8800,22 @@ def parse_frontmatter(
     return fm, body, fm_text
 
 
+def frontmatter_as_written(text: str) -> dict[str, Any]:
+    """A page's frontmatter with every scalar kept as its written string: YAML builds no value.
+
+    A guard reads this when `parse_frontmatter` cannot build a value (a date such as 2026-99-99), so the
+    fields it checks stay visible. Unreadable YAML or a non-mapping root reads as no frontmatter, as there.
+    """
+    match = _FM_PATTERN.match(text)
+    if match is None:
+        return {}
+    try:
+        fm = yaml.load(match.group(1), Loader=yaml.BaseLoader)  # noqa: S506 - BaseLoader constructs only str, list and dict
+    except yaml.YAMLError:
+        return {}
+    return fm if isinstance(fm, dict) else {}
+
+
 def serialize_frontmatter(fm: dict[str, Any]) -> str:
     """YAML-serialize a frontmatter dict into the inner block (no `---` fences).
 

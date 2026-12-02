@@ -12,7 +12,7 @@ from itertools import islice
 from pathlib import Path
 
 from .. import sensitivity_classes
-from ..vault import parse_frontmatter
+from ..vault import frontmatter_as_written, parse_frontmatter
 
 OWNER_REQUIRED = "SENSITIVITY_OWNER_REQUIRED"
 UNTRACKED = "SENSITIVITY_PAGE_UNTRACKED"
@@ -104,15 +104,16 @@ def check_page_writes(root: Path, writes: Sequence[tuple[str, str]]) -> None:
 
 
 def _front(text: str) -> dict:
-    """A page's frontmatter, or none when YAML cannot build one of its values (a date such as 2026-99-99).
+    """A page's frontmatter; when YAML cannot build one of its values (a date such as 2026-99-99), as written.
 
-    Such a page declares and masks no class here, so it saves as it did before this check, and dropping a
-    class it had still needs the owner. The non-strict parser lets these constructor errors through.
+    The non-strict parser lets that constructor error through. Reading the fields as written keeps the page
+    saving as it did before this check while every class and mask it writes is still checked.
     """
     try:
         return parse_frontmatter(text)[0]
     except (ValueError, TypeError, AttributeError, KeyError):
-        return {}
+        # YAML's constructors raise each of these: a bad date, `!!timestamp invalid`, `!!bool invalid`.
+        return frontmatter_as_written(text)
 
 
 def _masked(text: str) -> set[str]:
