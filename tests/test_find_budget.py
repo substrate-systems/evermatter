@@ -158,16 +158,33 @@ def test_skipped_rerank_does_not_cache_an_incomplete_result(
 @library_scope()
 @pytest.mark.parametrize("result_level", ["page", "unit"])  # Each level stores its results at its own site.
 def test_a_search_cut_at_the_deadline_does_not_cache_its_shorter_result(
-    vault: Path, bind_budget, result_level: str
+    vault: Path, bind_budget, result_level: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A search past its deadline leaves out what it has no time for and still answers. The hot cache
-    kept that answer, so the next caller, with time for every stage, was served it with nothing said."""
+    """A search whose deadline passes once its lexical reads are done leaves out the stages it has no time
+    for and still answers. The hot cache kept that answer, so the next caller, with time for every stage,
+    was served it with nothing said."""
     search = {"query": QUERY, "limit": 10, "result_level": result_level, "include_timings": True}
     uncut = commands.op_find(vault, **search)
     find_module.clear_cache()
 
-    budget = bind_budget(0.0)  # At its deadline before the search starts.
-    cut = commands.op_find(vault, **search)
+    budget = bind_budget(3600.0)
+    began = request_budget.skipped_at_deadline
+    ranked_units = lexstore.search_semantic_units
+
+    def deadline_as_the_optional_stages_begin(stage: str) -> bool:
+        budget.deadline = time.monotonic()
+        return began(stage)
+
+    def deadline_after_the_unit_ranking(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        try:
+            return ranked_units(*args, **kwargs)
+        finally:
+            budget.deadline = time.monotonic()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(request_budget, "skipped_at_deadline", deadline_as_the_optional_stages_begin)
+        patch.setattr(lexstore, "search_semantic_units", deadline_after_the_unit_ranking)
+        cut = commands.op_find(vault, **search)
     assert budget.yielded() and cut["budget"]
 
     bind_budget(3600.0)
@@ -209,6 +226,80 @@ def test_a_search_that_loses_its_widening_to_the_deadline_names_it_and_is_not_ca
     full = commands.op_find(vault, **search)
     assert full["timings"]["cache"] == {"enabled": True, "hit": False}
     assert _paths(full) == _paths(uncut) and "budget" not in full
+
+
+@library_scope()
+def test_a_filtered_widening_cut_by_the_deadline_names_only_the_widening(
+    vault: Path, warm_managed_cell, bind_budget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filtered widening resolves its eligible pages through the search's own read path, whose deadline
+    refusal names `search`. The search answered without the widening, so its budget now names only the
+    widening, and the reply still carries the knowledge-base hit."""
+    inside = vault / "Knowledge Base" / "Notes" / "widen-inside.md"
+    inside.parent.mkdir(parents=True, exist_ok=True)
+    inside.write_text(
+        "---\ntype: insight\nupdated: 2026-01-01\n---\n\n# Inside\n\nwideningfilterbudgetmarker\n", encoding="utf-8"
+    )
+    outside = vault / "Reference" / "widen-outside.md"
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text(
+        "---\ntype: reference\nupdated: 2026-01-01\n---\n\n# Widen\n\nwideningfilterbudgetmarker\n", encoding="utf-8"
+    )
+    warm_managed_cell(vault)
+    search = {
+        "query": "wideningfilterbudgetmarker", "widen_outside_kb": True,
+        "filters": {"page.updated": {"$gte": "2000-01-01"}},
+    }
+    uncut = commands.op_find(vault, limit=11, **search)
+    assert _paths(uncut) == ["Knowledge Base/Notes/widen-inside.md", "Reference/widen-outside.md"]
+
+    budget = bind_budget(3600.0)
+    eligible = lexstore.LexicalStore.search_eligible_parent_paths_result
+
+    def at_the_deadline(self, eligibility, scope, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if scope == "vault":  # the widening's read; the knowledge-base read has run
+            budget.deadline = time.monotonic()
+        return eligible(self, eligibility, scope, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lexstore.LexicalStore, "search_eligible_parent_paths_result", at_the_deadline)
+        cut = commands.op_find(vault, **search)
+
+    assert _paths(cut) == ["Knowledge Base/Notes/widen-inside.md"]
+    assert budget.truncated == [find_module._OUTSIDE_KB_STAGE]
+
+
+@library_scope()
+def test_a_mixed_search_whose_widening_ranking_read_is_cut_names_the_widening(
+    vault: Path, warm_managed_cell, bind_budget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mixed search ranks the widening's candidates on a catalogue read of their own. The deadline there
+    drops the widening and the search goes on; its budget named `search` and left the widening out."""
+    inside = vault / "Knowledge Base" / "Notes" / "widen-inside.md"
+    inside.parent.mkdir(parents=True, exist_ok=True)
+    inside.write_text(
+        "---\ntype: insight\nupdated: 2026-01-01\n---\n\n# Inside\n\nwideningmixedbudgetmarker\n", encoding="utf-8"
+    )
+    outside = vault / "Reference" / "widen-outside.md"
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text(
+        "---\ntype: reference\nupdated: 2026-01-01\n---\n\n# Widen\n\nwideningmixedbudgetmarker\n", encoding="utf-8"
+    )
+    warm_managed_cell(vault)
+    search = {"query": "wideningmixedbudgetmarker", "widen_outside_kb": True, "result_level": "mixed"}
+    budget = bind_budget(3600.0)
+    ranked = lexstore.eligibility_metadata_result
+
+    def at_the_deadline(vault_root, paths, *, scope, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        if scope == "vault" and kwargs.get("include_ranking"):  # the widening's read
+            budget.deadline = time.monotonic()
+        return ranked(vault_root, paths, scope=scope, **kwargs)
+
+    monkeypatch.setattr(lexstore, "eligibility_metadata_result", at_the_deadline)
+    cut = commands.op_find(vault, **search)
+
+    assert "Knowledge Base/Notes/widen-inside.md" in _paths(cut)
+    assert budget.truncated == [find_module._OUTSIDE_KB_STAGE]
 
 
 def test_a_warm_reranker_runs_inside_the_same_budget(

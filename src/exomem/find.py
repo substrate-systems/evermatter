@@ -2791,7 +2791,8 @@ def find(
                     if outside_selection.select is None or outside_selection.hydrate is None:
                         return set(paths)
                     try:
-                        outside_paths = outside_selection.select(set(paths))
+                        with _optional_lane(_OUTSIDE_KB_STAGE):
+                            outside_paths = outside_selection.select(set(paths))
                     except RetrievalIndexWarming:
                         return set(paths)
                     if outside_paths is None:
@@ -2799,11 +2800,12 @@ def find(
                 strong_paths: set[str] = set()
                 if outside_paths:
                     try:
-                        metadata = _managed_page_metadata(
-                            vault_root, set(paths), scope="vault",
-                            freshness_key=snapshot.for_scope("vault"), pending=pending,
-                            include_ranking=True,
-                        )
+                        with _optional_lane(_OUTSIDE_KB_STAGE):
+                            metadata = _managed_page_metadata(
+                                vault_root, set(paths), scope="vault",
+                                freshness_key=snapshot.for_scope("vault"), pending=pending,
+                                include_ranking=True,
+                            )
                     except RetrievalIndexWarming:
                         return set(paths)
                     if any(row.view is None or row.ranking is None for row in metadata.values()):
@@ -5257,13 +5259,32 @@ class SearchDeadlineReached(RetrievalIndexWarming):
         super().__init__(site=site, status="temporarily_unavailable", retry_after_ms=_DEADLINE_RETRY_MS)
 
 
+#: The optional lane that is reading, whose stage a deadline refusal names in place of the read's own.
+_OPTIONAL_LANE: ContextVar[str | None] = ContextVar("find_optional_lane", default=None)
+
+
+@contextmanager
+def _optional_lane(stage: str) -> Iterator[None]:
+    """Read an optional lane that the search answers without, as `_widening_allowed_paths` does.
+
+    A deadline refusal raised inside ends only that lane, which the caller catches and declines, so the
+    budget names the lane and not the search: the search answered.
+    """
+    token = _OPTIONAL_LANE.set(stage)
+    try:
+        yield
+    finally:
+        _OPTIONAL_LANE.reset(token)
+
+
 def _deadline_refusal(site: str, stage: str) -> SearchDeadlineReached:
     """The refusal of a search whose required read `stage` the request's deadline stopped.
 
     Only a search that a bound budget stops gets here (`reading_within_budget`): its client is about to
-    stop listening, so the call ends now and its budget names the cut stage.
+    stop listening, so the call ends now and its budget names the cut stage, or the optional lane
+    that was reading (`_optional_lane`).
     """
-    request_budget.note_truncated(stage)
+    request_budget.note_truncated(_OPTIONAL_LANE.get() or stage)
     return SearchDeadlineReached(site=site)
 
 
@@ -8322,28 +8343,29 @@ def _widening_allowed_paths(
     from . import lexstore
 
     try:
-        if plan is not None:
-            eligible = _resolve_eligible_filter_paths(
-                vault_root,
-                scope="vault",
-                plan=plan,
-                snapshot=snapshot,
-            )
-        else:
-            empty = structured_filters.compile_filter(None)
-            result = lexstore.search_eligible_parent_paths_result(
-                vault_root,
-                structured_filters.plan_index_eligibility(empty),
-                scope="vault",
-                freshness=freshness,
-            )
-            if lexstore.stopped_in_search(result.readiness):
-                request_budget.note_truncated(_OUTSIDE_KB_STAGE)
-            if not result.readiness.complete or result.value is None:
-                return None
-            eligible = set(result.value)
+        with _optional_lane(_OUTSIDE_KB_STAGE):
+            if plan is not None:
+                eligible = _resolve_eligible_filter_paths(
+                    vault_root,
+                    scope="vault",
+                    plan=plan,
+                    snapshot=snapshot,
+                )
+            else:
+                empty = structured_filters.compile_filter(None)
+                result = lexstore.search_eligible_parent_paths_result(
+                    vault_root,
+                    structured_filters.plan_index_eligibility(empty),
+                    scope="vault",
+                    freshness=freshness,
+                )
+                if lexstore.stopped_in_search(result.readiness):
+                    request_budget.note_truncated(_OUTSIDE_KB_STAGE)
+                if not result.readiness.complete or result.value is None:
+                    return None
+                eligible = set(result.value)
     except SearchDeadlineReached:
-        request_budget.note_truncated(_OUTSIDE_KB_STAGE)
+        # The refusal named this stage already (`_optional_lane`); the search answers without the widening.
         return None
     except RetrievalIndexWarming:
         return None
