@@ -962,6 +962,9 @@ def test_the_role_refuses_to_unset_a_flannel_mtu_it_applied(tmp_path: Path, inst
         # A run that failed, or lost its notification, after the configuration
         # changed: the device still runs at the old MTU.
         ("vxlan", 0, ["1400", "FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1400"], False, True),
+        # A retry after a run that stopped before flannel rewrote subnet.env:
+        # the device still runs at the old MTU, and the read exits nonzero.
+        ("vxlan", 1, ["1400"], False, True),
         # No flannel device yet: K3s creates it from the configuration at start.
         ("vxlan", 1, ["FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1400"], False, False),
         ("wireguard-native", 0, ["1320", "FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1320"], False, False),
