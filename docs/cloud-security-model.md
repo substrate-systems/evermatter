@@ -186,22 +186,36 @@ opt-in tenant lock under the owner's own key.
 
 ## Break-glass
 
-**Claim.** Reaching your content takes administrator access to the server, or an emergency credential
-that the procedure issues for at most an hour. The cluster does not yet enforce that limit.
+**Claim.** Reaching your content takes administrator access to the server, or an emergency credential for
+one cell that lasts at most an hour. The credential reaches only that cell and only what its role allows.
 
-**Public code.** The binding `exomem-break-glass` in
-[operator-access.yaml](../infra/helm/platform/templates/operator-access.yaml) maps the group
-`exomem:break-glass` to `cluster-admin`.
+**Public code.**
+- The role `exomem-break-glass-cell` in
+  [operator-access.yaml](../infra/helm/platform/templates/operator-access.yaml) allows exec into pods and
+  reads of pods, volume claims, Jobs, StatefulSets and Secrets, and nothing else. It allows no pod logs and
+  no read outside a namespace.
+- No binding gives the group `exomem:break-glass` a role. Each opening binds only its own user, with a
+  RoleBinding of that role.
+- The admission policy `exomem-break-glass-binding` in the same file admits such a RoleBinding only in one
+  cell's namespace or in a scratch namespace of that cell. The user must be named for that cell and one
+  opening, and the binding must carry a lifetime label of at most 55 minutes. Only the reaper may delete the
+  binding, except while its namespace is going away. Anyone else may only shorten the lifetime.
 
-**Operator's statement.** No standing credential carries that group. The issue procedure creates a client
-certificate that expires after one hour. The procedure sets that lifetime, and no public policy enforces it.
+**Operator's statement.** No standing credential carries that group. The issue procedure asks for a client
+certificate that lasts one hour, and the server's signing cap holds every certificate to that hour. The
+reaper in cellctl's image deletes each lapsed binding. Before it deletes the last binding of a namespace, it
+deletes every pod there, which ends the session, and the cell restarts once. The signing cap and the reaper
+are not in the trust set, and no public policy limits them.
 
-**Check.** Read the binding.
+**Check.** Read the role and the binding policy. A new opening's certificate shows `notAfter` within one hour
+of its issue.
 
-**Limits.** An administrator can issue a longer certificate. Substrate's database credential can mint a
-token for any account, and Substrate's admin token can set a cell image. The cluster audit log does not
-record either Substrate request. An image change appears there only as its effect, cellctl's StatefulSet
-update.
+**Limits.** An administrator can delete the policy, the role or the reaper, and can read a Secret with the
+server's own kubeconfig, so these limits stop accidents, not intent. An opening can read the cell's Secrets
+and exec into its pods until its binding lapses. A pod then stops within its termination grace, which the
+55-minute lifetime leaves room for inside the hour. Substrate's database credential can mint a token for any
+account, and Substrate's admin token can set a cell image. The cluster audit log does not record either
+Substrate request. An image change appears there only as its effect, cellctl's StatefulSet update.
 
 **Changing.** `make-cloud-cells-operator-resistant` adds presence-gated administrator credentials.
 
