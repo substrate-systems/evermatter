@@ -12,11 +12,14 @@ from itertools import islice
 from pathlib import Path
 
 from .. import sensitivity_classes
-from ..vault import FrontmatterError, parse_frontmatter
+from ..vault import MALFORMED_FRONTMATTER_ERRORS, FrontmatterError, parse_frontmatter
 
 OWNER_REQUIRED = "SENSITIVITY_OWNER_REQUIRED"
 FRONTMATTER_UNREADABLE = "SENSITIVITY_FRONTMATTER_UNREADABLE"
 UNTRACKED = "SENSITIVITY_PAGE_UNTRACKED"
+
+# Preserve the write guard's treatment of a constructor TypeError as unreadable too.
+_FRONTMATTER_ERRORS = (*MALFORMED_FRONTMATTER_ERRORS, TypeError)
 
 
 class SensitivityWriteRefused(ValueError):
@@ -114,11 +117,10 @@ def check_page_writes(root: Path, writes: Sequence[tuple[str, str]]) -> None:
 
 
 def _front(text: str) -> dict:
-    """A page's frontmatter, or none when YAML cannot build it; only the owner and system writes reach here so."""
+    """A page's frontmatter, or an empty mapping when YAML cannot build it."""
     try:
         return parse_frontmatter(text)[0]
-    except (ValueError, TypeError, AttributeError, KeyError):
-        # YAML's constructors raise each of these: a bad date, `!!timestamp invalid`, `!!bool invalid`.
+    except _FRONTMATTER_ERRORS:
         return {}
 
 
@@ -126,16 +128,13 @@ def _readable(text: str) -> bool:
     """Whether YAML builds every value of the page's frontmatter; a page with none is readable."""
     try:
         front, _body, block = parse_frontmatter(text)
-    except (ValueError, TypeError, AttributeError, KeyError):
-        return False
-    if block is None or front:
-        return True
-    # The lenient parser reads YAML it refuses, or a non-mapping root, as no frontmatter.
-    try:
+        if block is None or front:
+            return True
+        # The lenient parser reads YAML it refuses, or a non-mapping root, as no frontmatter.
         parse_frontmatter(text, strict=True)
     except FrontmatterError as error:
         return error.code == "DUPLICATE_FRONTMATTER_KEY"
-    except (ValueError, TypeError, AttributeError, KeyError):
+    except _FRONTMATTER_ERRORS:
         return False
     return True
 
