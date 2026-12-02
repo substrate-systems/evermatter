@@ -77,7 +77,10 @@ def test_parent_freshness_batches_and_keeps_the_request_revision(
             parents = semantic_index.StoredParentRecords(stored)
             parents.prefetch(sources)
             first = next(iter(sources))
+            # The commit's own reads (its class planning reads through this request's snapshot) are not parent reads.
+            snapshot.connection.set_trace_callback(None)
             write.commit(writer, put(first, sources[first].replace("oil", "gas").encode()))
+            snapshot.connection.set_trace_callback(statements.append)
             for path, state in states.items():
                 freshness = parents.validate(
                     parent_path=path,

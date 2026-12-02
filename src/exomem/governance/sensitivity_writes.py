@@ -98,14 +98,26 @@ def check_page_writes(root: Path, writes: Sequence[tuple[str, str]]) -> None:
     for rel, text in writes:
         before = held.get(rel)
         if before is not None:
-            old = sensitivity_classes.classes_of(parse_frontmatter(before.decode("utf-8", "replace"))[0])
-            new = sensitivity_classes.classes_of(parse_frontmatter(text)[0])
+            old = sensitivity_classes.classes_of(_front(before.decode("utf-8", "replace")))
+            new = sensitivity_classes.classes_of(_front(text))
             require_owner_for_removal(root, rel, set(old) - set(new))
+
+
+def _front(text: str) -> dict:
+    """A page's frontmatter, or none when YAML cannot build one of its values (a date such as 2026-99-99).
+
+    Such a page declares and masks no class here, so it saves as it did before this check, and dropping a
+    class it had still needs the owner. The non-strict parser lets these constructor errors through.
+    """
+    try:
+        return parse_frontmatter(text)[0]
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return {}
 
 
 def _masked(text: str) -> set[str]:
     """The classes a page's frontmatter masks."""
-    masked = parse_frontmatter(text)[0].get(sensitivity_classes.MASK_FIELD)
+    masked = _front(text).get(sensitivity_classes.MASK_FIELD)
     return {str(item) for item in masked} if isinstance(masked, (list, tuple)) else set()
 
 
@@ -113,7 +125,7 @@ def _declared(text: str) -> set[str]:
     """A page's own and floor classes, as its frontmatter writes them."""
     from .. import page_fields
 
-    front = parse_frontmatter(text)[0]
+    front = _front(text)
     floor = front.get(page_fields.INHERITED_SENSITIVITY_FIELD)
     return {*sensitivity_classes.classes_of(front), *(str(item) for item in (floor if isinstance(floor, list) else ()))}
 

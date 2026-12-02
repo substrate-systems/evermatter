@@ -191,13 +191,16 @@ def _with_floor(text: str, classes: frozenset[str]) -> str:
 def _visibility(root: Path) -> lineage_plan.Visibility:
     from .. import find, record_governance, source_closure
 
-    resolver = find.writer_resolver_snapshot(root)
     readable = record_governance.full_release_filter(root)
-    return lineage_plan.Visibility(
-        locate=lambda reference: source_closure.locate(root, reference, resolver=resolver, visible=readable,
-                                                       raise_ambiguous=True),
-        readable=readable,
-    )
+    resolver = []
+
+    def locate(reference):
+        # A write whose pages cite nothing builds no resolver: a cold one walks every page in the vault.
+        if not resolver:
+            resolver.append(find.writer_resolver_snapshot(root))
+        return source_closure.locate(root, reference, resolver=resolver[0], visible=readable, raise_ambiguous=True)
+
+    return lineage_plan.Visibility(locate=locate, readable=readable)
 
 
 def _relative(root: Path, write: vault.PlannedWrite) -> str | None:
