@@ -77,17 +77,35 @@ def private_root(path: str | Path) -> Path:
     # Git discovery can stop at an inner bare repository. An outer checkout
     # still has a worktree marker and can stage files under that bare repository.
     enclosing = [anchor, *(parent for parent in anchor.parents if (parent / ".git").exists())]
+    checked: set[Path] = set()
     for directory in enclosing:
         if not _inside_work_tree(directory):
             continue
+        top = _git(directory, "rev-parse", "--show-toplevel")
+        if top.returncode != 0:
+            raise PrivateDirError("git could not identify the enclosing work tree")
+        checkout = Path(top.stdout.rstrip("\n"))
+        if checkout in checked:
+            continue
         # A trailing separator marks the target as a directory, so a rule such as
         # "private/" matches a directory that does not exist yet.
-        if _git(directory, "check-ignore", "-q", f"{root}{os.sep}").returncode != 0:
+        ignored = _git(checkout, "check-ignore", "-q", f"{root}{os.sep}").returncode == 0
+        if not ignored and not any(_tracked_gitlink(checkout, child) for child in checked):
             raise PrivateDirError(
                 "the private directory is inside a git work tree and is not git-ignored; "
                 "choose a directory outside every repository or one that .gitignore excludes"
             )
+        checked.add(checkout)
     return root
+
+
+def _tracked_gitlink(checkout: Path, child: Path) -> bool:
+    if not child.is_relative_to(checkout):
+        return False
+    result = _git(checkout, "ls-files", "--format=%(objectmode)", "--", str(child))
+    # Git's index stores a tracked submodule as one 160000 entry. The outer
+    # checkout cannot stage its files; its own worktree has already checked them.
+    return result.returncode == 0 and result.stdout.strip() == "160000"
 
 
 def open_new(path: Path, *, overwrite: bool = False) -> IO[str]:

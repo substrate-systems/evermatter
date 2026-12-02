@@ -458,7 +458,7 @@ def check_embedding_seed(vault: Path) -> None:
     if not index.chunk_count():
         raise ReachError("the embedding seed holds no vectors; index the frozen vault before capture")
     drift = embeddings.index_incremental(vault, dry_run=True, log_fn=lambda _: None)
-    if drift["files_to_embed"] or drift["files_pruned"]:
+    if drift["files_to_embed"] or drift["unit_parents_to_embed"] or drift["files_pruned"]:
         raise ReachError("the embedding seed does not match the frozen vault; index that snapshot again")
 
 
@@ -471,26 +471,17 @@ def check_embedding_search(vault: Path, turn: str) -> None:
         raise ReachError("the seed could not serve a semantic hit; index the frozen vault before capture")
 
 
-def snapshot_digest(vault: Path, *, version: int = SNAPSHOT_DIGEST_VERSION) -> str:
+def snapshot_digest(vault: Path) -> str:
     """One digest of every file's path and bytes, so arms can show they read the same snapshot wherever it lies."""
-    if version != 1 and version != SNAPSHOT_DIGEST_VERSION:
-        raise ReachError("the vault snapshot uses an unknown digest version")
     digest = hashlib.sha256()
     for path in sorted(Path(vault).rglob("*")):
         if path.is_symlink():
             raise ReachError("the vault snapshot contains a symlink; supply a self-contained snapshot")
         if path.is_file():
             relative = path.relative_to(vault).as_posix().encode()
-            if version == 1:  # Older capture manifests used separators instead of framing.
-                digest.update(relative + b"\0")
-                with path.open("rb") as handle:
-                    for block in iter(lambda: handle.read(1 << 20), b""):
-                        digest.update(block)
-                digest.update(b"\0")
-            else:
-                digest.update(len(relative).to_bytes(8, "big"))
-                digest.update(relative)
-                digest.update(bytes.fromhex(_file_digest(path)))
+            digest.update(len(relative).to_bytes(8, "big"))
+            digest.update(relative)
+            digest.update(bytes.fromhex(_file_digest(path)))
     return digest.hexdigest()
 
 
@@ -675,9 +666,9 @@ def paired_resolver(
         raise ReachError("the two arms used different snapshot digest versions")
     if len(digests) != 1:
         raise ReachError("the two arms were captured against different snapshots")
-    [digest], [version] = digests, versions
-    if digest is None:
-        raise ReachError("these legacy arms did not fingerprint the vault; recapture both arms")
+    [digest] = digests
+    if digest is None or versions != {SNAPSHOT_DIGEST_VERSION}:
+        raise ReachError("these arms lack a current vault fingerprint; recapture both arms")
     base_map, cand_map = base.get("reference_map"), cand.get("reference_map")
     if base_map != cand_map:
         raise ReachError("the two arms recorded different reference maps")
@@ -689,7 +680,7 @@ def paired_resolver(
     candidates = [Path(arm.manifest["vault"]) for arm in arms.values()]
     candidates += [reach_dir(root, run, name) / "vault" for name in arms]
     for candidate in dict.fromkeys(candidates):
-        if candidate.is_dir() and snapshot_digest(candidate, version=version) == digest:
+        if candidate.is_dir() and snapshot_digest(candidate) == digest:
             return build_resolver(candidate, base.get("records_collections"))
     raise ReachError("the vault snapshot that resolves these legacy references changed or is unavailable")
 
@@ -766,12 +757,18 @@ class Resolver:
 def build_resolver(vault: Path, collections: Mapping[str, str] | None) -> Resolver:
     from exomem import vault as vault_module
 
-    manifests = {cid: page_key(path) for cid, path in (collections or {}).items()}
+    vault = vault.resolve()
+    manifests: dict[str, str] = {}
     titles: dict[str, list[str]] = {}
     for cid, path in (collections or {}).items():
-        file = vault / path
+        relative = Path(path)
+        file = vault / relative
+        if relative.is_absolute() or ".." in relative.parts or not file.resolve().is_relative_to(vault):
+            raise ReachError("a Records manifest path escapes the frozen vault")
+        manifests[cid] = page_key(path)
         if file.is_file():
-            title = vault_module.display_title_from_bytes(file.read_bytes(), path)
+            data, _guard = vault_module.read_guarded_bytes(vault, file)
+            title = vault_module.display_title_from_bytes(data, path)
             if title:
                 titles.setdefault(vault_module.title_key(title), []).append(cid)
     return Resolver(page_ids(vault), manifests, {key: tuple(ids) for key, ids in titles.items()})

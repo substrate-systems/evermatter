@@ -134,7 +134,7 @@ def _arm(
             "vault": str(vault),
             **({
                 "snapshot_sha256": snapshot_sha256,
-                "snapshot_digest_version": reach.SNAPSHOT_DIGEST_VERSION,
+                "snapshot_digest_version": 1 if legacy else reach.SNAPSHOT_DIGEST_VERSION,
             } if snapshot_sha256 else {}),
             **({"reference_map": asdict(reach.build_resolver(vault, collections))} if freeze_references else {}),
             "cases_sha256": sha,
@@ -805,7 +805,7 @@ def test_current_embedding_seed_can_serve_the_captured_vault(
 ) -> None:
     import numpy as np
 
-    from exomem import embeddings
+    from exomem import embeddings, semantic_index
 
     vault, path = tmp_path / "small-vault", f"{NOTES}/shed.md"
     _page(vault, path, "Shed inspection", "The shed roof needs repair before winter.")
@@ -813,11 +813,31 @@ def test_current_embedding_seed_can_serve_the_captured_vault(
     with reach.isolated_environment(arm, vault, embeddings=True):
         index = embeddings.get_embedding_index(vault)
         vector = np.ones((1, index.dim), dtype=np.float32)
-        index.upsert_file(path, ["The shed roof needs repair before winter."], vector, (vault / path).stat().st_mtime)
+        mtime = (vault / path).stat().st_mtime
+        index.upsert_file(path, ["The shed roof needs repair before winter."], vector, mtime)
+        parent = semantic_index.build_parent_index_state(vault, vault / path)
+        index.upsert_semantic_units(parent, np.repeat(vector, len(parent.occurrences), axis=0), mtime)
         monkeypatch.setattr(embeddings, "encode_query", lambda *args: vector[0])
 
         reach.check_embedding_seed(vault)
         reach.check_embedding_search(vault, "When should the shed roof be repaired?")
+
+        _page(vault, path, "Shed inspection", "The roof was replaced last month.")
+        os.utime(vault / path, (mtime, mtime))
+        with pytest.raises(reach.ReachError, match="does not match the frozen vault"):
+            reach.check_embedding_seed(vault)
+
+
+@pytest.mark.parametrize("absolute", [True, False])
+def test_reference_capture_refuses_a_records_path_outside_the_vault(
+    tmp_path: Path, snapshot: Path, absolute: bool
+) -> None:
+    outside = tmp_path / "outside" / "_collection.md"
+    _page(tmp_path, "outside/_collection.md", "Outside Records")
+    path = str(outside) if absolute else "../outside/_collection.md"
+
+    with pytest.raises(reach.ReachError, match="manifest path escapes the frozen vault"):
+        reach.build_resolver(snapshot, {ORDERS_ID: path})
 
 
 def test_scoring_retains_the_frozen_reference_map_after_a_page_changes(
@@ -848,6 +868,17 @@ def test_an_old_capture_cannot_score_against_a_changed_vault(tmp_path: Path, sna
     _page(snapshot, key, "Shed", identity=ORDERS_ID)
 
     with pytest.raises(reach.ReachError, match="legacy references changed"):
+        reach.score_reach(root, "r1", cases_path, base="base", cand="cand")
+
+
+def test_scoring_refuses_an_unframed_snapshot_digest(tmp_path: Path, snapshot: Path) -> None:
+    cases_path, sha = _cases(tmp_path, [{"id": "c1", "turn": "t"}])
+    root = tmp_path / "private"
+    rows = [_row("c1", _packet(), [])]
+    for arm in ("base", "cand"):
+        _arm(root, arm, snapshot, sha, rows, legacy=True, snapshot_sha256="a" * 64)
+
+    with pytest.raises(reach.ReachError, match="lack a current vault fingerprint"):
         reach.score_reach(root, "r1", cases_path, base="base", cand="cand")
 
 
