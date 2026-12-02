@@ -11,9 +11,9 @@
 #     Bind the opening in DIRECTORY to one more namespace, such as a scratch namespace
 #     created after the mint.
 #
-# The identity can exec into pods and read the namespaces it is bound in. Everything
-# else, including every write and every log, runs as the admin kubeconfig in the same
-# node session. The cluster ends the opening: its bindings carry a TTL, and the reaper
+# The identity can exec into the pods of the namespaces it is bound in, and nothing else.
+# Every other call, reads, writes and logs alike, runs as the admin kubeconfig in the
+# same node session. The cluster ends the opening: its bindings carry a TTL, and the reaper
 # deletes the pods of a namespace whose last binding has lapsed. cloud_restore.sh sources
 # this file and calls break_glass_mint and break_glass_bind.
 

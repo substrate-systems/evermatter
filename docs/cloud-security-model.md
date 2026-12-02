@@ -192,8 +192,8 @@ one cell that lasts at most an hour. The credential reaches only that cell and o
 **Public code.**
 - The role `exomem-break-glass-cell` in
   [operator-access.yaml](../infra/helm/platform/templates/operator-access.yaml) allows exec into pods and
-  reads of pods, volume claims, Jobs, StatefulSets and Secrets, and nothing else. It allows no pod logs and
-  no read outside a namespace.
+  the read of a pod that exec makes first, and nothing else. It reads no Secret, lists nothing and allows no
+  pod logs.
 - No binding gives the group `exomem:break-glass` a role. Each opening binds only its own user, with a
   RoleBinding of that role.
 - The admission policy `exomem-break-glass-binding` in the same file admits such a RoleBinding only in one
@@ -211,9 +211,9 @@ are not in the trust set, and no public policy limits them.
 of its issue.
 
 **Limits.** An administrator can delete the policy, the role or the reaper, and can read a Secret with the
-server's own kubeconfig, so these limits stop accidents, not intent. An opening can read the cell's Secrets
-and exec into its pods until its binding lapses. A pod then stops within its termination grace, which the
-55-minute lifetime leaves room for inside the hour. Substrate's database credential can mint a token for any
+server's own kubeconfig, so these limits stop accidents, not intent. An opening can exec into the cell's pods
+until its binding lapses, and a shell there sees what the pod's own environment holds. A pod then stops
+within its termination grace, which the 55-minute lifetime leaves room for inside the hour. Substrate's database credential can mint a token for any
 account, and Substrate's admin token can set a cell image. The cluster audit log does not record either
 Substrate request. An image change appears there only as its effect, cellctl's StatefulSet update.
 

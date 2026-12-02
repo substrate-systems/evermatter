@@ -3523,7 +3523,7 @@ def test_only_the_reaper_deletes_a_binding_and_an_update_can_only_shorten_it(
               timeout=90, interval=2, description="the namespace and its binding to be removed")
 
 
-def test_an_opening_execs_and_reads_in_its_own_cell_and_does_nothing_else(
+def test_an_opening_execs_in_its_own_cell_and_does_nothing_else(
     k3s: K3sCluster, opening_cluster: OpeningCluster,
 ) -> None:
     cluster = opening_cluster
@@ -3531,7 +3531,7 @@ def test_an_opening_execs_and_reads_in_its_own_cell_and_does_nothing_else(
     user = _opening_user(cluster.cell_id, "working1")
     created = _create_binding(k3s.name, _opening_binding(cluster.namespace, user, ttl="45m", name="working"))
     assert created.returncode == 0, created.stderr
-    # A secret to read and one to list: the role reads a named Secret and lists none.
+    # A cell's Secret holds keys that outlive the opening, so the opening may neither read nor list one.
     _kubectl(k3s.name, ["create", "secret", "generic", "cell-secret", "--namespace", cluster.namespace, "--from-literal=key=value"])
     opening = _as_opening(user)
 
@@ -3544,20 +3544,21 @@ def test_an_opening_execs_and_reads_in_its_own_cell_and_does_nothing_else(
     namespace = cluster.namespace
     _wait_for(lambda: as_opening("exec", "--namespace", namespace, "probe", "--", "true").returncode == 0,
               timeout=60, interval=2, description="the opening's binding to admit exec")
+    # `kubectl exec` reads the pod before it opens the stream, so the role grants that one read.
     for described, args in (
-        ("list pods", ("get", "pods", "--namespace", namespace)),
         ("get a pod", ("get", "pod", "probe", "--namespace", namespace)),
-        ("list claims", ("get", "persistentvolumeclaims", "--namespace", namespace)),
-        ("list jobs", ("get", "jobs", "--namespace", namespace)),
-        ("list statefulsets", ("get", "statefulsets", "--namespace", namespace)),
-        ("get a secret", ("get", "secret", "cell-secret", "--namespace", namespace)),
         ("exec", ("exec", "--namespace", namespace, "probe", "--", "true")),
     ):
         result = as_opening(*args)
         print(f"[opening] {described}: exit={result.returncode} {result.stderr.strip()!r}")
         assert result.returncode == 0, (described, result.stderr)
     for described, args in (
+        ("get a secret", ("get", "secret", "cell-secret", "--namespace", namespace)),
         ("list secrets", ("get", "secrets", "--namespace", namespace)),
+        ("list pods", ("get", "pods", "--namespace", namespace)),
+        ("list claims", ("get", "persistentvolumeclaims", "--namespace", namespace)),
+        ("list jobs", ("get", "jobs", "--namespace", namespace)),
+        ("list statefulsets", ("get", "statefulsets", "--namespace", namespace)),
         ("read logs", ("logs", "probe", "--namespace", namespace)),
         ("delete a pod", ("delete", "pod", "probe", "--namespace", namespace)),
         ("create a pod", ("run", "extra", "--namespace", namespace, f"--image={cluster.image}")),

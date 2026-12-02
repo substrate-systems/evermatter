@@ -1126,9 +1126,10 @@ def test_the_everyday_operator_reads_status_events_and_logs_but_no_secret_or_con
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
-def test_no_binding_names_the_break_glass_group_and_the_role_a_binding_gets_reads_and_execs_only() -> None:
+def test_no_binding_names_the_break_glass_group_and_the_role_a_binding_gets_execs_only() -> None:
     # D6 amendment (task 4.8): the chart holds no standing break-glass binding; an opening creates one
-    # RoleBinding of this role for its one user. The group only opens the connect guard.
+    # RoleBinding of this role for its one user. The group only opens the connect guard. Catches a role
+    # that reads a cell's Secret, whose backup password and object-store key outlive the opening.
     documents = _helm_template()
     assert not _group_bindings(documents, BREAK_GLASS_GROUP)
     assert not [doc for doc in documents if doc.get("kind") in {"RoleBinding", "ClusterRoleBinding"}
@@ -1136,14 +1137,8 @@ def test_no_binding_names_the_break_glass_group_and_the_role_a_binding_gets_read
     role = _find(documents, "ClusterRole", BREAK_GLASS_ROLE)
     granted = {(group, resource): set(rule["verbs"]) for rule in role["rules"]
                for group in rule["apiGroups"] for resource in rule["resources"]}
-    assert granted == {
-        ("", "pods"): {"get", "list", "watch"},
-        ("", "persistentvolumeclaims"): {"get", "list", "watch"},
-        ("batch", "jobs"): {"get", "list", "watch"},
-        ("apps", "statefulsets"): {"get", "list", "watch"},
-        ("", "pods/exec"): {"create"},
-        ("", "secrets"): {"get"},
-    }
+    # `kubectl exec` reads the pod first.
+    assert granted == {("", "pods"): {"get"}, ("", "pods/exec"): {"create"}}
     assert all("resourceNames" not in rule and "nonResourceURLs" not in rule for rule in role["rules"])
 
 

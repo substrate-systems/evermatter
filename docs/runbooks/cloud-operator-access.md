@@ -32,10 +32,11 @@ Use the least identity that does the job.
   task in one cell, for the exec that the admin kubeconfig must not make: cell
   admission admits connect subresources only for its group, `exomem:break-glass`.
   No binding gives that group a role. Each opening binds only its own user, in the
-  namespaces it names, to the role `exomem-break-glass-cell`, which allows exec and
-  reads of pods, volume claims, Jobs, StatefulSets and Secrets and nothing else.
-  Run every other command of the task, every write and log included, as the admin
-  kubeconfig in the same node session. No file for the identity outlives the task,
+  namespaces it names, to the role `exomem-break-glass-cell`. That role allows exec
+  and the read of a pod that exec makes first, and nothing else. It reads no Secret,
+  because a cell's Secret holds keys that outlive the opening. Run every other
+  command of the task, every read, write and log included, as the admin kubeconfig
+  in the same node session. No file for the identity outlives the task,
   and client certificates cannot be revoked, so the cluster ends the opening: its
   certificate lasts an hour, and the reaper restarts the pods of a namespace once
   its last binding has lapsed.
