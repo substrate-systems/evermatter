@@ -465,6 +465,52 @@ def test_a_deep_pack_that_expires_on_its_last_parent_keeps_the_parent(
     assert result["pack"]["neighborhood"] == []
 
 
+def test_a_deep_pack_keeps_only_the_claim_completed_at_the_deadline(
+    vault: Path, bind_budget, budget_free, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    full = _pack(commands.op_find(vault, query=QUERY, pack=True, limit=5))
+    assert len(full["claims"]) >= 2
+    budget = bind_budget(3600.0)
+    clock = [budget.deadline - 90.0]
+    extract = context_pack_module._extract_claims
+
+    def extract_then_expire(page, **kwargs):
+        assert clock[0] < budget.deadline, "a new claim started after the deadline"
+        claims = extract(page, **kwargs)
+        clock[0] = budget.deadline
+        return claims
+
+    monkeypatch.setattr(context_pack_module, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(context_pack_module, "_extract_claims", extract_then_expire)
+
+    result = commands.op_find(vault, query=QUERY, pack=True, limit=5)
+
+    assert result["pack"]["packed_paths"] == full["packed_paths"]
+    assert list(result["pack"]["claims"].items()) == list(full["claims"].items())[:1]
+    assert result["budget"]["truncated"] == ["pack"]
+
+
+def test_a_deep_pack_that_expires_at_tension_keeps_earlier_claims(
+    vault: Path, bind_budget, budget_free, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    full = _pack(commands.op_find(vault, query=QUERY, pack=True, limit=5))
+    budget = bind_budget(3600.0)
+    clock = [budget.deadline - 90.0]
+    measure = context_pack_module._tension_pairs
+
+    def expire_then_measure(*args, **kwargs):
+        clock[0] = budget.deadline
+        return measure(*args, **kwargs)
+
+    monkeypatch.setattr(context_pack_module, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(context_pack_module, "_tension_pairs", expire_then_measure)
+
+    result = commands.op_find(vault, query=QUERY, pack=True, limit=5)
+
+    assert result["pack"]["claims"] == full["claims"]
+    assert result["budget"]["truncated"] == ["pack"]
+
+
 def test_a_call_that_fits_the_budget_is_unchanged(
     vault: Path, bind_budget, budget_free, reversing_reranker
 ) -> None:
@@ -484,6 +530,7 @@ def test_a_call_that_fits_the_budget_is_unchanged(
     assert set(budgeted) == set(unbudgeted)
     assert "budget" not in budgeted
     assert _paths(budgeted) == _paths(unbudgeted)
+    assert _pack(budgeted) == _pack(unbudgeted)
 
 
 def test_a_tight_budget_with_nothing_to_skip_carries_no_budget_key(

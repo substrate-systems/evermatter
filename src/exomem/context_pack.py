@@ -32,6 +32,7 @@ import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import chain
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -575,6 +576,7 @@ def _neighborhood(
     under_strip: Callable[[str], bool],
     # Required: a view built without the request's declared purpose admits what a purpose rule withholds.
     purpose: str | None,
+    deadline_reached: Callable[[], bool] | None = None,
 ) -> tuple[list[dict], int, list[str]]:
     """1-hop inbound+outbound wikilink neighbours of the packed notes, packed notes
     excluded, ranked by co-citation (distinct packed notes linked), capped.
@@ -620,6 +622,8 @@ def _neighborhood(
     resolver = find_module.borrow_query_resolver(vault_root, **view) if borrow else None
     incomplete: list[str] = []
     for page in packed_pages:
+        if deadline_reached is not None and deadline_reached():
+            return [], 0, incomplete
         if borrow and resolver is None:
             if OUTBOUND_INCOMPLETE_TRUNCATION not in incomplete:
                 incomplete.append(OUTBOUND_INCOMPLETE_TRUNCATION)
@@ -627,7 +631,11 @@ def _neighborhood(
             for target in find_module._outbound_wikilink_paths(
                 page, vault_root, resolver, **view
             ):
+                if deadline_reached is not None and deadline_reached():
+                    return [], 0, incomplete
                 _touch(target, page.rel_path, "out")
+        if deadline_reached is not None and deadline_reached():
+            return [], 0, incomplete
         with egress.proven_withheld_scope(reuse=True):
             try:
                 inbound = (
@@ -646,7 +654,13 @@ def _neighborhood(
                 incomplete.append(INBOUND_INCOMPLETE_TRUNCATION)
             continue
         for link in inbound:
+            if deadline_reached is not None and deadline_reached():
+                return [], 0, incomplete
             _touch(link.path, page.rel_path, "in")
+    # Ranking needs all of the links. A cut during collection leaves this list
+    # empty, while a cut during rendering can keep the ranked prefix.
+    if deadline_reached is not None and deadline_reached():
+        return [], 0, incomplete
     if INBOUND_INCOMPLETE_TRUNCATION in incomplete and vault_module.inbound_rebuild_needed(
         vault_root
     ):
@@ -661,6 +675,8 @@ def _neighborhood(
 
     out: list[dict] = []
     for entry in shown:
+        if deadline_reached is not None and deadline_reached():
+            break
         if not recall_policy.is_recall_candidate(vault_root, vault_root / entry["path"]):
             continue
         page = find_module._CACHE.get(vault_root / entry["path"], vault_root)
@@ -703,13 +719,17 @@ def _wikilink_target(raw: str) -> str:
     return t.split("|", 1)[0].split("#", 1)[0].strip()
 
 
-def _supersession_edges(packed_pages: list[ParsedPage]) -> list[dict]:
+def _supersession_edges(
+    packed_pages: list[ParsedPage], deadline_reached: Callable[[], bool],
+) -> list[dict]:
     """Recorded supersession edges among the set, read straight from frontmatter."""
     by_canon = {corpus_aware._canon(p.rel_path): p.rel_path for p in packed_pages}
     edges: list[dict] = []
     for page in packed_pages:
         # Debt (K21): naming the field is sound; "a successor pointer means not current" repeats here.
         for raw in page.superseded_by:
+            if deadline_reached():
+                return edges
             canon = corpus_aware._canon(_wikilink_target(raw))
             if canon in by_canon and by_canon[canon] != page.rel_path:
                 edges.append({"from": page.rel_path, "to": by_canon[canon], "kind": "supersession"})
@@ -717,8 +737,8 @@ def _supersession_edges(packed_pages: list[ParsedPage]) -> list[dict]:
 
 
 def _asserted_tension(
-    vault_root: Path, by_canon: dict[str, str]
-) -> tuple[list[dict], set[frozenset[str]]]:
+    vault_root: Path, by_canon: dict[str, str], deadline_reached: Callable[[], bool],
+) -> tuple[list[dict], set[frozenset[str]]] | None:
     """Authored `contradicts` pairs among the packed notes, plus their canon keys.
 
     An authored edge is the author's own stance, not a measurement, so it carries no
@@ -730,7 +750,11 @@ def _asserted_tension(
     keys: set[frozenset[str]] = set()
     if len(by_canon) < 2:
         return pairs, keys  # no pair is possible — don't touch the graph at all
+    if deadline_reached():
+        return None
     for a, b in contradiction_stance.asserted_pairs(vault_root):
+        if deadline_reached():
+            return None
         canon_a, canon_b = corpus_aware._canon(a), corpus_aware._canon(b)
         if canon_a not in by_canon or canon_b not in by_canon:
             continue
@@ -792,7 +816,8 @@ class _Tension(NamedTuple):
 
 
 def _tension_pairs(
-    vault_root: Path, packed_pages: list[ParsedPage], max_tension: int
+    vault_root: Path, packed_pages: list[ParsedPage], max_tension: int,
+    deadline_reached: Callable[[], bool],
 ) -> _Tension:
     """Tension pairs AMONG the packed notes: authored `contradicts` edges first, then
     proximity pairs whose pairwise cosine lands in the contradiction band. The proximity
@@ -812,10 +837,17 @@ def _tension_pairs(
     so no proximity pair could be read; the caller reports that too.
 
     A pair that is both authored and in band appears once, as asserted."""
+    if deadline_reached():
+        return _Tension([], 0, False, 0, False)
     floor = corpus_aware._contradiction_floor()
     ceiling = corpus_aware._dup_threshold()
     by_canon = {corpus_aware._canon(p.rel_path): p.rel_path for p in packed_pages}
-    asserted, asserted_keys = _asserted_tension(vault_root, by_canon)
+    declared = _asserted_tension(vault_root, by_canon, deadline_reached)
+    if declared is None:
+        return _Tension([], 0, False, 0, False)
+    asserted, asserted_keys = declared
+    shown_asserted = asserted[:max_tension] if max_tension > 0 else asserted
+    asserted_only = _Tension(shown_asserted, len(asserted) - len(shown_asserted), False, 0, False)
     pair_best: dict[frozenset[str], float] = {}
     embeddings_available = False
 
@@ -831,6 +863,8 @@ def _tension_pairs(
 
         chunked: list[tuple[str, list[str]]] = []
         for page in packed_pages:
+            if deadline_reached():
+                return asserted_only
             try:
                 chunks = embeddings_module._chunks_for_page(vault_root, page, allow_encode=False)
                 if chunks is None:
@@ -838,6 +872,8 @@ def _tension_pairs(
             except Exception:  # noqa: BLE001 -- chunking is best-effort here
                 chunks = []
             chunked.append((page.rel_path, chunks))
+        if deadline_reached():
+            return asserted_only
         try:
             scores, covered = corpus_aware.pairwise_best_cosine_from_sidecar(vault_root, chunked)
         except recall_space.CorpusMatrixCold:
@@ -846,6 +882,8 @@ def _tension_pairs(
         if covered:
             uncovered = sum(1 for rel, _chunks in chunked if rel not in covered)
         for pair, score in scores.items():
+            if deadline_reached():
+                return asserted_only
             first, second = tuple(pair)
             canon_a = corpus_aware._canon(first)
             canon_b = corpus_aware._canon(second)
@@ -861,6 +899,8 @@ def _tension_pairs(
 
     proximity: list[dict] = []
     for key, score in pair_best.items():
+        if deadline_reached():
+            return asserted_only
         a, b = sorted(key)
         proximity.append(
             {
@@ -1072,22 +1112,22 @@ def assemble_pack(
     if missing:
         truncation.append(f"{missing} packed hit(s) unreadable or missing, not packed")
 
-    unit_pages = [] if deadline_reached() else packed_pages
     units_span = find_module._span(timings, "pack.units")
     with units_span:
-        claims = {
-            p.rel_path: _extract_claims(
-                p,
-                claim_chars=claim_chars,
-                whole=under_strip(p.rel_path),
-            )
-            for p in unit_pages
-            if p.rel_path in original_paths
-        }
+        claims = {}
+        for page in packed_pages:
+            if deadline_reached():
+                break
+            if page.rel_path in original_paths:
+                claims[page.rel_path] = _extract_claims(
+                    page, claim_chars=claim_chars, whole=under_strip(page.rel_path),
+                )
         semantic_unit_map: dict[str, dict[str, Any]] = {}
         semantic_block_map: dict[str, list[dict]] = {}
         plans: list[_UnitPackPlan] = []
-        for page in unit_pages:
+        for page in packed_pages:
+            if deadline_reached():
+                break
             document = semantic_states[page.rel_path].document
             units = find_results.prose_units(vault_root, page, document.units)
             by_ref = {
@@ -1196,13 +1236,17 @@ def assemble_pack(
             ),
             key=lambda item: (item[0], item[1], item[2]),
         )
-        for _hit_rank, _unit_order, _plan_index, plan, unit in selected_candidates:
+        candidates = chain(
+            ((plan, unit) for _, _, _, plan, unit in selected_candidates),
+            ((plan, unit) for plan in plans for unit in plan.fillers),
+        )
+        for plan, unit in candidates:
+            if deadline_reached():
+                break
             _try_pack(plan, unit)
-        for plan in plans:
-            for unit in plan.fillers:
-                _try_pack(plan, unit)
 
-        for plan in plans:
+        # A partial unit pass cannot attribute all omitted units to the caps.
+        for plan in plans if DEADLINE_TRUNCATION not in truncation else ():
             total_units = len(plan.selected) + len(plan.fillers)
             omitted = total_units - len(plan.packed_units)
             if omitted:
@@ -1237,7 +1281,8 @@ def assemble_pack(
     if not deadline_reached():
         with find_module._span(timings, "pack.neighborhood"):
             neighborhood, n_dropped, incomplete = _neighborhood(
-                vault_root, packed_pages, max_neighbors, under_strip=under_strip, purpose=purpose
+                vault_root, packed_pages, max_neighbors, under_strip=under_strip,
+                purpose=purpose, deadline_reached=deadline_reached,
             )
         truncation.extend(incomplete)
         if n_dropped > 0:
@@ -1250,8 +1295,8 @@ def assemble_pack(
     measured = _Tension([], 0, False, 0, False)
     if not deadline_reached():
         with find_module._span(timings, "pack.tension"):
-            superseded = _supersession_edges(packed_pages)
-            measured = _tension_pairs(vault_root, packed_pages, max_tension)
+            superseded = _supersession_edges(packed_pages, deadline_reached)
+            measured = _tension_pairs(vault_root, packed_pages, max_tension, deadline_reached)
     tension, t_dropped = measured.pairs, measured.dropped
     embeddings_available, uncovered = measured.embeddings_available, measured.uncovered
     if measured.matrix_loading:
