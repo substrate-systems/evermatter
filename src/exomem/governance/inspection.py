@@ -51,6 +51,14 @@ def _canonical_vault_path(vault_root: Path, raw_path: object) -> str:
     return candidate.as_posix()
 
 
+def _absent_for_caller(decision) -> bool:
+    """Whether a non-owner must see `decision`'s path as missing: it is withheld at no disclosure, whatever the
+    reason, and no terminal release reason stays inspectable (governance-kernel; join-page-visibility-in-the-store)."""
+    return decision is None or (
+        decision.level <= policy_module.DISCLOSURE_MIN and decision.release_reason is None
+    )
+
+
 def inspect_operation(
     vault_root: Path, operation: str, **kwargs: Any
 ) -> dict[str, Any]:
@@ -110,16 +118,10 @@ def inspect_operation(
     if operation == "explain":
         rel_path = _canonical_vault_path(vault_root, kwargs.get("path"))
         decision = projected(rel_path)
-        if (
-            not owner
-            and decision is not None
-            and decision.level <= policy_module.DISCLOSURE_MIN
-            and decision.default_deny_scope_ids
-            and decision.release_reason is None
-        ):
+        if not owner and _absent_for_caller(decision):
             # Match the exact refusal for a path that does not exist. Returning
-            # a successful default-denial explanation here would disclose that
-            # the caller named an existing item even though it is withheld.
+            # a successful explanation of a withheld path here would disclose
+            # that the caller named an existing item.
             raise InspectionError(
                 "INVALID_INSPECTION_PATH", "path must be canonical"
             )
@@ -188,13 +190,7 @@ def inspect_operation(
         raise InspectionError("INVALID_INSPECTION", "paths must be a list of strings")
     canonical_paths = [_canonical_vault_path(vault_root, path) for path in raw_paths]
     decisions = [projected(path) for path in canonical_paths]
-    if not owner and any(
-        decision is not None
-        and decision.level <= policy_module.DISCLOSURE_MIN
-        and decision.default_deny_scope_ids
-        and decision.release_reason is None
-        for decision in decisions
-    ):
+    if not owner and any(_absent_for_caller(decision) for decision in decisions):
         # Keep the batch surface on the same success-vs-error boundary as
         # `explain`; otherwise a valid default-denied path remains an oracle.
         raise InspectionError("INVALID_INSPECTION_PATH", "path must be canonical")
