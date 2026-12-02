@@ -165,6 +165,42 @@ def test_a_collection_snapshot_and_its_page_reads_share_the_same_commit(stored, 
         assert latest.page(ALPHA).body == later
 
 
+def test_a_collection_snapshot_allows_derivation_before_it_pins_the_page_rows(stored, service, monkeypatch):
+    server = runtime._server(stored)
+    derivation_allowed = threading.Event()
+    deriving = threading.Event()
+    wait, derive_one_batch = derivation.caught_up, derivation._derive
+
+    def wait_for_derived_rows(*args, **kwargs):
+        derivation_allowed.set()
+        return wait(*args, **kwargs)
+
+    def derive_when_read_waits(root, writer, batch, result):
+        deriving.set()
+        assert derivation_allowed.wait(5)
+        return derive_one_batch(root, writer, batch, result)
+
+    derived(stored)
+    monkeypatch.setattr(derivation, "caught_up", wait_for_derived_rows)
+    monkeypatch.setattr(derivation, "_derive", derive_when_read_waits)
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 3)
+    try:
+        saved = call(stored, "remember", **QUOKKA, response_detail="full")
+        assert saved["diagnostics"]["operational"]["derived_sync"] == "pending"
+        assert deriving.wait(4)
+
+        def read_current_page():
+            read.require_caught_up(stored)
+            with read.snapshot(stored) as view:
+                return view.page(saved["path"]).body
+
+        with request_scope(owner_principal(surface="mcp")):
+            assert b"The quokka population grew" in server.read_beside(read_current_page, initial=None, borrow=False)
+        assert derivation_allowed.is_set()
+    finally:
+        derivation_allowed.set()
+
+
 @pytest.mark.parametrize(("visible_name", "fragment", "hidden_body", "outcome"), [
     ("Beacon", "^signal", "- [rule] West signal. ^signal", "ambiguous"),
     ("Beacon Ledger", "signal", "## Signal\n\nWest signal.", "not_unit"),

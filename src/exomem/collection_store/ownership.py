@@ -453,8 +453,9 @@ class ReadScope:
             writer = bound_writer(self.root)
             # A reader snapshot needs no boundary: `finish` re-proves the binding, and a torn or changed read
             # differs there. A bound writer's connection is shared with its transactions, so it keeps the guard.
-            guard = nullcontext() if writer is None else _read_guard(
-                _manager(self.root), self.root, "collection_ownership_read")
+            guard = (_read_guard(_manager(self.root), self.root, "collection_ownership_read")
+                     if writer is not None and not isinstance(writer.handle, connection.SnapshotHandle)
+                     else nullcontext())
             with guard:
                 self.initial = resolve(self.root, conn=None if writer is None else writer.connection,
                     private=writer is not None and not production_bound(self.root),

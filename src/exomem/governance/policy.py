@@ -1505,6 +1505,9 @@ def _bounded_policy_signature(root: Path) -> _Signature | None:
                 remaining -= 1
                 if directory == root and entry.name in pruned:
                     continue
+                if directory == root and entry.name in _DOCUMENT_KINDS and entry.is_symlink():
+                    # The compiler follows a linked document directory that this walk cannot prove.
+                    return None
                 path = Path(entry.path)
                 if entry.is_dir(follow_symlinks=False):
                     pending.append(path)

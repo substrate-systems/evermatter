@@ -15,7 +15,7 @@ summary, and the route leaves first for it (`collection_not_served`). Task 2.4 o
 from __future__ import annotations
 
 import json
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 
 import pytest
@@ -38,6 +38,7 @@ from test_records_reads_last_commit import (
     a_client,
     hold_a_candidate,
     store_read_slots_held,
+    store_thread_held,
     with_spans,
 )
 
@@ -174,25 +175,32 @@ def test_a_read_answers_the_same_on_both_routes(service, monkeypatch, shape):
     assert inside == ([shape.inside] if shape.inside else []), "the read names the ordinary path it took beside the store"
 
 
-def test_inventory_ignores_projection_paths_absent_from_its_listing(service, monkeypatch):
+@pytest.mark.parametrize("files_present", [False, True], ids=["metadata-only", "files-present"])
+def test_inventory_reaches_a_tracker_after_retained_projection_paths(service, monkeypatch, files_present):
     from exomem.collection_store.preview import bound_writer
     from exomem.query_engine import runtime as query_runtime
 
     root = service.root
     server = runtime._server(root)
     legacy = "Knowledge Base/Records/Legacy Log.md"
-    (root / legacy).write_text("---\ntype: tracker\n---\n\n| Date | Entry |\n|---|---|\n")
-    allowance = 32
+    tracker = "---\ntype: tracker\n---\n\n| Date | Entry |\n|---|---|\n"
+    (root / legacy).write_text(tracker)
+    row_limit = 32
+    projected = [f"Knowledge Base/Records/Archive/Export {number}.md" for number in range(row_limit + 1)]
+    if files_present:
+        (root / projected[0]).parent.mkdir(exist_ok=True)
+        for path in projected:
+            (root / path).write_text(tracker)
 
     def retain_projection_metadata():
         with service.manager.mutation_guard(root), bound_writer(root).handle.transaction() as tx:
             tx.executemany(
                 "INSERT INTO projection_state(path, kind, state) VALUES (?, 'history', 'current')",
-                ((f"Knowledge Base/Records/Old/Export {number}.md",) for number in range(allowance + 1)),
+                ((path,) for path in projected),
             )
 
     server.call(retain_projection_metadata, wake_maintenance=False)
-    monkeypatch.setitem(query_runtime.PROFILES["records"], "max_row_visits", allowance)
+    monkeypatch.setitem(query_runtime.PROFILES["records"], "max_row_visits", row_limit)
     reply, route, _, _ = read_on(server, monkeypatch, "snapshot", lambda: call(root, "record_memory", action="inspect"))
 
     assert route == "snapshot"
@@ -217,7 +225,9 @@ def test_a_curation_preview_status_and_episode_coverage_answer_the_same_on_both_
             start, _ = disclosure_outcomes(root, 0)
             queued, queue_route, _, _ = read_on(server, monkeypatch, "queue", read)
             after_queue, queue_disclosures = disclosure_outcomes(root, start)
-            beside, beside_route, exits, inside = read_on(server, monkeypatch, "snapshot", read)
+            hold = store_thread_held(server, under_boundary=True) if name == "preview" else nullcontext()
+            with hold:
+                beside, beside_route, exits, inside = read_on(server, monkeypatch, "snapshot", read)
             _, snapshot_disclosures = disclosure_outcomes(root, after_queue)
             assert queue_route == "queue", name
             assert beside_route == "snapshot" and exits == [] and inside == [], f"{name} left the snapshot route: {exits}"

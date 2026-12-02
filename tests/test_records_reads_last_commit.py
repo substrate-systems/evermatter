@@ -303,6 +303,41 @@ def test_title_ambiguity_withholds_its_count_when_policy_changes_at_receipt_admi
     assert list(receipts.event_records(root)) == before
 
 
+def test_title_ambiguity_withholds_when_a_linked_rule_directory_appears_at_receipt_admission(
+    service, tmp_path, monkeypatch,
+):
+    from test_collection_field_admission import GUEST
+    from test_governance_egress import write_rule, write_scope
+
+    from exomem.governance import policy, receipts
+
+    root = service.root
+    write_scope(root, paths="Records/Work/**")
+    write_rule(root, ceiling=0, audience=GUEST.audience_id)
+    rules = policy.governance_root(root) / "rules"
+    linked_rules = rules.rename(tmp_path / "linked-rules")
+    append_event = receipts.append_event
+    before = receipts.event_records(root)
+
+    def append(vault_root, **event):
+        if (admit := event.get("admit_connection")) is not None:
+            def link_policy(conn):
+                rules.symlink_to(linked_rules, target_is_directory=True)
+                admit(conn)
+
+            event["admit_connection"] = link_policy
+        return append_event(vault_root, **event)
+
+    monkeypatch.setattr(receipts, "append_event", append)
+    with pytest.raises(OpError) as refused:
+        read_as(root, GUEST, {**QUERY, "collection": "Work"})
+
+    assert rules.is_symlink()
+    assert refused.value.code == "QUERY_RELEASE_CHANGED"
+    assert "candidates" not in refused.value.details and "collections are titled" not in refused.value.message
+    assert receipts.event_records(root) == before
+
+
 def test_title_ambiguity_withholds_its_candidates_when_the_writer_is_fenced_at_receipt_admission(service, monkeypatch):
     from test_collection_field_admission import GUEST
 
@@ -651,7 +686,7 @@ def test_a_lease_move_during_release_retries_at_a_fresh_snapshot(service, monkey
     def move_once(token, *, reads=False):
         admit(token, reads=reads)
         check = request_budget.store_read_checkpoint()
-        if threading.get_ident() == caller and len(attempts) == 1 and check and check.wait_for_store_read_slot:
+        if threading.get_ident() == caller and True not in attempts and check and check.wait_for_store_read_slot:
             with manager._lock:
                 manager._store_handoff = manager._store_lease_moving = True
 
@@ -670,7 +705,7 @@ def test_a_lease_move_during_release_retries_at_a_fresh_snapshot(service, monkey
         with manager._lock:
             manager._store_handoff = manager._store_lease_moving = False
     assert [row["title"] for row in reply["rows"]] == ["Canonical"]
-    assert attempts == [False, True]
+    assert not attempts[0] and attempts.count(True) == 1
 
 
 def test_a_move_of_the_lease_during_a_read_answers_retryable_busy(service, monkeypatch):
@@ -781,6 +816,32 @@ def store_read_slots_held(root, keys):
             assert slot is not None, "the gate had no free slot to hold"
             held.enter_context(slot)
         yield gate
+
+
+def test_a_read_waiting_for_a_lease_move_leaves_the_reader_slot_free(service, monkeypatch):
+    root, manager = service.root, service.manager
+    waiting = threading.Event()
+    admit = manager.admit_snapshot_read
+
+    def wait_for_lease(deadline):
+        waiting.set()
+        return admit(deadline)
+
+    monkeypatch.setattr(manager, "admit_snapshot_read", wait_for_lease)
+    with ThreadPoolExecutor(max_workers=1) as pool, store_read_slots_held(root, [a_client("cli")[1]]) as gate:
+        with manager._store_condition:
+            manager._store_handoff = manager._store_lease_moving = True
+        answer = pool.submit(call, root, "record_memory", **QUERY)
+        try:
+            assert waiting.wait(2)
+            probe = gate.take_store_read(client=a_client("rest")[1], until=time.monotonic() + 0.1)
+            assert probe is not None
+            probe.release()
+        finally:
+            with manager._store_condition:
+                manager._store_handoff = manager._store_lease_moving = False
+                manager._store_condition.notify_all()
+        assert [row["title"] for row in answer.result(timeout=3)["rows"]] == ["Canonical"]
 
 
 def test_a_read_with_no_free_slot_waits_then_answers_query_busy_and_never_queues(service, monkeypatch):

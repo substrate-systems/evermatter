@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -898,7 +899,7 @@ def _caught_up(root: Path, scope: ExitStack, catch_up: bool) -> tuple[StoreSnaps
     first snapshot closes before it, and each look opens and closes its own. A write that commits
     after the first snapshot is not waited for, and neither is an intent with a recorded failure.
     """
-    from .. import mutation_lock, request_budget
+    from .. import mutation_lock
     from . import derivation
 
     first = ExitStack()
@@ -913,17 +914,40 @@ def _caught_up(root: Path, scope: ExitStack, catch_up: bool) -> tuple[StoreSnaps
             scope.enter_context(first.pop_all())
             return view, behind
 
+    caught_up = _wait_for_derivation(root, target)
+    view = scope.enter_context(snapshot(root))
+    return view, not caught_up and derivation.holds_back(view.connection, target)
+
+
+def await_snapshot_derivation(root: Path, *, until: float) -> None:
+    """Let acknowledged writes derive before the collection read takes a reader slot and pins its answer."""
+    from .. import mutation_lock
+    from . import derivation
+
+    if mutation_lock.current_thread_holds_boundary() or not runtime.drains(root) or not mode.store_mode_for_reads(root):
+        return
+    with snapshot(root, join_request=False) as view:
+        target = view.revision
+        if not derivation.holds_back(view.connection, target):
+            return
+    _wait_for_derivation(root, target, until=until)
+
+
+def _wait_for_derivation(root: Path, target: int, *, until: float | None = None) -> bool:
+    from .. import request_budget
+    from . import derivation
+
     def held_back() -> bool:
         with snapshot(root, join_request=False) as look:
             return derivation.holds_back(look.connection, target)
 
     budget = request_budget.current()
-    seconds = derivation.READ_WAIT_SECONDS if budget is None else min(
-        derivation.READ_WAIT_SECONDS, derivation.READ_WAIT_BUDGET_SHARE * budget.remaining()
-    )
-    caught_up = derivation.caught_up(held_back, seconds, may_progress=lambda: runtime.drains(root))
-    view = scope.enter_context(snapshot(root))
-    return view, not caught_up and derivation.holds_back(view.connection, target)
+    seconds = derivation.READ_WAIT_SECONDS
+    if budget is not None:
+        seconds = min(seconds, derivation.READ_WAIT_BUDGET_SHARE * budget.remaining())
+    if until is not None:
+        seconds = min(seconds, max(0.0, until - time.monotonic()))
+    return derivation.caught_up(held_back, seconds, may_progress=lambda: runtime.drains(root))
 
 
 @contextmanager

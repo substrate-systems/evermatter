@@ -2898,7 +2898,6 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
     legacy_truncated = False
     if semantic_profile == "records":
         from .collection_store.views import owned_view_paths
-        from .query_engine.runtime import PROFILES
 
         writer = bound_writer(root)
 
@@ -2915,7 +2914,6 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
             legacy, legacy_truncated = collections.discover_legacy_trackers(
                 root, authorize_path=authorize, accounted_paths=accounted, listing=listing,
                 owned_paths=find_owned_paths if writer is not None else None,
-                max_ownership_candidates=PROFILES["records"]["max_row_visits"] if writer is not None else None,
             )
     describe_route = capabilities.active_call_route("record_memory", {"action": "describe"})
     payload = {

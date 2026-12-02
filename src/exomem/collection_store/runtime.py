@@ -51,6 +51,16 @@ _REREAD_PAUSE_SECONDS = 0.005
 _REREAD_PAUSE_MAX_SECONDS = 0.1
 #: What `_read_beside` returns when a commit moved a collection under a read, for `read_beside` to read again.
 _COMMIT_MOVED = object()
+
+
+class _StaleSnapshot(NamedTuple):
+    records_query: bool
+
+
+class _WriterAdmission(NamedTuple):
+    records_query: bool
+
+
 # Producer-bound runtimes by vault: the export flush and the in-service owner route find them.
 _SERVING = weakref.WeakValueDictionary()
 
@@ -1623,7 +1633,7 @@ class StoreServer:
         self.thread.start()
 
     def call(self, work, *, wake_maintenance=True, read_only=False, extend=None, on_refusal=None, initial=None,
-             _execution="store"):
+             _execution="store", _accept_until=None):
         """Run ``work`` on the store thread and return its result or raise its error.
 
         ``read_only`` says the work changes nothing, so it runs under one view of path
@@ -1651,6 +1661,7 @@ class StoreServer:
                 return self._call(
                     work, wake_maintenance=wake_maintenance, read_only=read_only,
                     extend=extend, on_refusal=on_refusal, initial=initial, execution=_execution,
+                    accept_until=_accept_until,
                 )
             except BaseException:
                 fields["refused"] = 1
@@ -1682,12 +1693,12 @@ class StoreServer:
         )
         return accepted_unit, completion_deadline, min(completion_deadline, entry + timeout)
 
-    def await_open(self):
+    def await_open(self, *, until=None):
         """Wait for the store thread's first attempt to open this store, up to a read's acceptance deadline.
 
         Whether the store is open. When it is not, ``unserved`` names why, from the attempt that failed. Nothing queues.
         """
-        deadline = self._deadlines(time.monotonic(), request_budget.current_checkpoint())[2]
+        deadline = until if until is not None else self._deadlines(time.monotonic(), request_budget.current_checkpoint())[2]
         with self._condition:
             while self.runtime is None and not self._open_tried:
                 if (left := deadline - time.monotonic()) <= 0:
@@ -1712,7 +1723,7 @@ class StoreServer:
         if checkpoint is not None:
             checkpoint()
 
-    def _call(self, work, *, wake_maintenance, read_only, extend, on_refusal, initial, execution="store"):
+    def _call(self, work, *, wake_maintenance, read_only, extend, on_refusal, initial, execution="store", accept_until=None):
         from .. import write_intake
         from ..cli_ops import OpError
 
@@ -1730,6 +1741,9 @@ class StoreServer:
         entry = time.monotonic()
         accepted_unit, completion_deadline, deadline = self._deadlines(entry, waiting_check,
                                                                        record_request=record_request)
+        if accept_until is not None:
+            deadline = min(deadline, accept_until)
+            completion_deadline = min(completion_deadline, accept_until)
         # Once taken, the save owns its outcome. Only the wait to take it spends the intake budget.
         take_before = None if read_only or accepted_unit else write_intake.busy_wait_cap(initial_attempt=True)
         if take_before is not None:
@@ -1875,14 +1889,18 @@ class StoreServer:
             # The read's slot sits in its own stack, so a pause between two tries can give it back (design D6).
             held = bounds.enter_context(ExitStack())
             try:
+                entry = time.monotonic()
+                initial_checkpoint = request_budget.current_checkpoint()
+                acceptance = self._deadlines(entry, initial_checkpoint)[2]
                 if queue and borrow and not records_query:
                     # A read that borrows the checkout waits out a store handoff as the queue does, to the same
                     # deadline, before a Records budget starts. The snapshot route waits only for a move of the lease.
-                    checkpoint = request_budget.current_checkpoint()
-                    self._await_admission(self._deadlines(time.monotonic(), checkpoint)[2], checkpoint)
+                    self._await_admission(acceptance, initial_checkpoint)
+                if not borrow:
+                    self._prepare_snapshot_attempt(acceptance, derive=title_preflight is None)
                 if records_query or not borrow:
                     # Before the Records allowance starts, so waiting for a slot never spends query time.
-                    held.enter_context(self._read_slot())
+                    held.enter_context(self._read_slot(until=acceptance))
                 if records_query or row_list:
                     from ..query_engine import runtime as query_runtime
 
@@ -1895,7 +1913,7 @@ class StoreServer:
                 # keeps the Records deadline. Another read keeps its completion budget until it gets a read
                 # lifetime of its own (task 3.2): for an MCP read, its request budget less the delivery reserve.
                 until = (deadline.wall_until() if deadline is not None
-                         else self._deadlines(time.monotonic(), request_budget.current_checkpoint())[1])
+                         else self._deadlines(entry, initial_checkpoint)[1])
                 inherited = request_budget.current_checkpoint()
                 if (title_preflight is not None or not borrow and deadline is None
                         and (inherited is None or not inherited.bound_disclosure)):
@@ -1910,35 +1928,55 @@ class StoreServer:
                 kept_changing = "the collection kept changing until this read's deadline"
                 answer = self._read_beside(work, initial=initial, collection=collection, progress=progress,
                                            queue=queue, records_query=records_query, exits=exits, borrow=borrow,
-                                           refreshed=refreshed, title_preflight=title_preflight)
+                                           refreshed=refreshed, title_preflight=title_preflight,
+                                           accept_until=acceptance)
                 attempt = 0
-                while answer is _COMMIT_MOVED:
+                opening_writer = False
+                refreshing = False
+                while answer is _COMMIT_MOVED or isinstance(answer, (_StaleSnapshot, _WriterAdmission)):
                     # A commit moved a collection this read opened a second reader on (design D6). Read again from a
                     # fresh pin until the read's lifetime ends. The pause gives the slot back, so a collection under
                     # constant writes never keeps the readers of the others waiting; it doubles, so a writer that
                     # commits on every try does not cost a full read each time.
-                    left = until - time.monotonic()
-                    if left <= 0:
-                        raise connection.release_changed(kept_changing)
+                    moved = answer is _COMMIT_MOVED
+                    reopen = isinstance(answer, _WriterAdmission)
+                    refreshing = refreshing or moved or bool(refreshed)
                     held.close()
-                    time.sleep(min(_REREAD_PAUSE_SECONDS * 2 ** min(attempt, 8), _REREAD_PAUSE_MAX_SECONDS, left))
-                    attempt += 1
-                    connection.note_read_again("commit_moved")
+                    if moved:
+                        left = until - time.monotonic()
+                        if left <= 0:
+                            raise connection.release_changed(kept_changing)
+                        time.sleep(min(_REREAD_PAUSE_SECONDS * 2 ** min(attempt, 8), _REREAD_PAUSE_MAX_SECONDS, left))
+                        attempt += 1
+                        connection.note_read_again("commit_moved")
                     try:
-                        # Waits for a free slot as any new read does, but never past the read's lifetime.
-                        held.enter_context(self._read_slot(until=until))
+                        if reopen:
+                            if opening_writer:
+                                raise self._snapshot_writer_opening()
+                            opening_writer = True
+                            acceptance = min(acceptance, until)
+                            self._open_snapshot_writer(acceptance)
+                        else:
+                            acceptance = min(until, self._deadlines(
+                                time.monotonic(), request_budget.current_checkpoint(),
+                            )[2])
+                        self._prepare_snapshot_attempt(acceptance)
+                        held.enter_context(self._read_slot(until=acceptance))
                         answer = self._read_beside(
                             work, initial=initial, collection=collection, progress=progress, queue=queue,
-                            records_query=False, exits=exits, borrow=False, refreshing=True, refreshed=refreshed,
-                            title_preflight=title_preflight)
+                            records_query=False if moved else answer.records_query, exits=exits, borrow=False,
+                            refreshing=refreshing, refreshed=refreshed, title_preflight=title_preflight,
+                            accept_until=acceptance)
                     except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
                         # The deadline ended inside a try that a commit made necessary: the read did not time out
                         # on its own work, the collection kept changing under it.
-                        raise connection.release_changed(kept_changing) from None
+                        if moved:
+                            raise connection.release_changed(kept_changing) from None
+                        raise
                     except OpError as error:
                         # The lifetime ends such a try as `QUERY_TIMEOUT` (the query's own bound) or as `QUERY_BUSY`
                         # (no slot for the next try) at the same instant: the collection kept changing under it.
-                        if error.code in ("QUERY_TIMEOUT", "QUERY_BUSY") and time.monotonic() >= until:
+                        if moved and error.code in ("QUERY_TIMEOUT", "QUERY_BUSY") and time.monotonic() >= until:
                             raise connection.release_changed(kept_changing) from None
                         raise
                 fields["served"] = int(not exits)
@@ -1958,6 +1996,32 @@ class StoreServer:
                 fields["refused"] = 1
                 raise
 
+    def _prepare_snapshot_attempt(self, until, *, derive=False):
+        # A lease move or an unopened store can wait without using a reader slot.
+        self.manager.admit_snapshot_read(until)
+        if self.runtime is None and not self.await_open(until=until):
+            raise self.unserved()
+        if derive:
+            from ..vault_store.read import await_snapshot_derivation
+
+            await_snapshot_derivation(self.root, until=until)
+
+    @staticmethod
+    def _snapshot_writer_opening():
+        return connection.busy("the collection store is still opening or taking over its writer; send the same read again")
+
+    def _open_snapshot_writer(self, until):
+        """Send one empty admission unit within the read's original acceptance window."""
+        from ..cli_ops import OpError
+
+        try:
+            self.call(lambda: None, wake_maintenance=False, read_only=True,
+                      _execution="admit_read", _accept_until=until)
+        except OpError as error:
+            if error.code == "COLLECTION_STORE_BUSY":
+                raise self._snapshot_writer_opening() from None
+            raise
+
     @contextmanager
     def _read_slot(self, *, until=None):
         """One slot of the store's reader gate for the whole snapshot read, reruns beside the store included.
@@ -1970,17 +2034,17 @@ class StoreServer:
             yield
             return
         gate = reader_gate.gate_for(connection.store_path(self.root))
-        wait_until = self._deadlines(time.monotonic(), request_budget.current_checkpoint())[2]
+        wait_until = until if until is not None else self._deadlines(time.monotonic(), request_budget.current_checkpoint())[2]
         with call_spans.span("store.reader_wait"):
             slot = gate.take_store_read(client=reader_gate.request_client(),
-                                        until=wait_until if until is None else min(wait_until, until))
+                                        until=wait_until)
         if slot is None:
             raise connection.readers_busy("the store's readers are in use; send the same read again shortly")
         with slot, reader_gate.holding(slot):
             yield
 
-    def _read_beside(self, work, *, initial, collection, progress, queue, records_query, exits, borrow=True,
-                     refreshing=False, refreshed, title_preflight=None):
+    def _read_beside(self, work, *, initial, collection, progress, queue, records_query, exits, accept_until,
+                     borrow=True, refreshing=False, refreshed, title_preflight=None):
         """One try of ``read_beside``. ``refreshing`` makes it a rerun, which never queues for the store thread.
 
         ``refreshed`` is shared by every try of one read, and holds a mark once a stale release gave the read its
@@ -1996,7 +2060,7 @@ class StoreServer:
         from .governance import _StaleQueryHistoryProjection
         from .preview import preview_store
 
-        if self.runtime is None and not self.await_open():
+        if self.runtime is None and not self.await_open(until=accept_until):
             raise self.unserved()
         manager, runtime = self.manager, self.runtime
 
@@ -2072,9 +2136,6 @@ class StoreServer:
                     return None  # the store thread's checkout reacquires, as it does for any read
                 return handle
 
-            def acceptance_deadline():
-                return self._deadlines(time.monotonic(), request_budget.current_checkpoint())[2]
-
             # The snapshot route holds no checkout: it opens a reader of its own, and nothing that retires or
             # flushes the writer waits for it. Its release checks the lease token and the move of the lease.
             # A service's runtime that is not yet reporting resolves its takeover in a checkout on the store thread.
@@ -2088,7 +2149,7 @@ class StoreServer:
                     with request_budget.store_read_lock(manager._lock):
                         token = manager._fencing_token
                 else:
-                    token = manager.admit_snapshot_read(acceptance_deadline())
+                    token = manager.admit_snapshot_read(time.monotonic())
                     capability.require_not_disabled(self.root)
                 handle = admitted_handle(token)
             if handle is None and borrow:
@@ -2097,21 +2158,7 @@ class StoreServer:
                 # No admitted writer: the lease was released when the store went idle, or the takeover is still
                 # pending. One empty request opens the store thread's checkout, which takes the lease again or
                 # resolves the takeover. The read body never queues, and the read goes on beside the thread.
-                if runtime is None:
-                    raise self.unserved()
-                try:
-                    self.call(lambda: None, wake_maintenance=False, read_only=True, _execution="admit_read")
-                except OpError as error:
-                    if error.code != "COLLECTION_STORE_BUSY":
-                        raise
-                    raise connection.busy(
-                        "the collection store is still opening or taking over its writer; send the same read again"
-                    ) from None
-                token = manager.admit_snapshot_read(acceptance_deadline())
-                handle = admitted_handle(token)
-                if handle is None:
-                    raise connection.busy(
-                        "the collection store is still opening or taking over its writer; send the same read again")
+                return _WriterAdmission(records_query)
             entry = None if initial is None or collection is None else initial.selected(self.root, collection)
             if records_query and entry is None:
                 return ordinary(scope, "collection_not_routed", bounded_records=True)
@@ -2282,7 +2329,7 @@ class StoreServer:
                         scope.close()
                         return self._read_beside(work, initial=initial, collection=collection, progress=progress,
                                                  queue=queue, records_query=False, exits=exits, borrow=False,
-                                                 refreshing=refreshing, refreshed=refreshed)
+                                                 refreshing=refreshing, refreshed=refreshed, accept_until=accept_until)
                     if snapshot.query_deadline is not None and snapshot.query_deadline.records_visits:
                         raise connection.readers_busy("Records needs another reader to finish this query") from None
                     return ordinary(scope, exit.reason, bounded_records=True)
@@ -2294,18 +2341,7 @@ class StoreServer:
                     if deadline is None:
                         raise
                     refreshed.append(True)
-                    # Retry on this thread so the fresh snapshot shares the original CPU and wall budget.
-                    scope.close()
-                    with query_runtime.deadline_scope(deadline), request_budget.checking(deadline.admission_checkpoint()):
-                        try:
-                            request_budget.checkpoint()
-                            return self._read_beside(work, initial=initial, collection=collection, progress=progress,
-                                                     queue=False, records_query=True, exits=exits, borrow=False,
-                                                     refreshing=True, refreshed=refreshed)
-                        except request_budget.ReadBudgetExhausted:
-                            error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
-                            refusal = query_runtime.records_refusal(error, deadline)
-                            raise OpError(refusal.code, refusal.reason, details=refusal.details) from None
+                    return _StaleSnapshot(True)
             # One read transaction, so the job row and every check of it read the same commit.
             reader.execute("BEGIN")
             if not borrow:
@@ -2385,10 +2421,7 @@ class StoreServer:
                 scope.close()
                 return _COMMIT_MOVED
             if stale:
-                scope.close()
-                return self._read_beside(work, initial=initial, collection=collection, progress=progress,
-                                         queue=queue, records_query=False, exits=exits, borrow=False,
-                                         refreshing=True, refreshed=refreshed, title_preflight=title_preflight)
+                return _StaleSnapshot(False)
             return ordinary(scope, "read_wrote_store")
 
     def _release_title_ambiguity(self, error, reader, title_preflight, admit_release, verify_writer):

@@ -1742,12 +1742,11 @@ def discover_legacy_trackers(
     accounted_paths: Container[str] = frozenset(),
     listing: VaultListing | None = None,
     owned_paths: Callable[[tuple[str, ...]], frozenset[str]] | None = None,
-    max_ownership_candidates: int | None = None,
 ) -> tuple[tuple[LegacyCollection, ...], bool]:
     """Discover bounded exact-Records-layer tracker manifests without parsing items.
 
     Skip the file collections' ``accounted_paths`` and store views found by ``owned_paths``
-    before authorizing or parsing. Report truncation if the ownership allowance ends the sweep.
+    before authorizing or parsing. Only visible candidates count toward truncation.
     """
     if type(max_raw_candidates) is not int or not 1 <= max_raw_candidates <= 16_384:
         raise CollectionError(
@@ -1758,8 +1757,10 @@ def discover_legacy_trackers(
     if not records_root.is_dir():
         return (), False
     authorize = authorize_path or (lambda _path: True)
+    from . import request_budget
     from .governance import artifact_census
 
+    request_budget.checkpoint()
     candidates = []
     # The listing only proposes; the guards below read the disk and decide. Sorted before the bound applies.
     records_rel = records_root.relative_to(root).as_posix()
@@ -1770,13 +1771,13 @@ def discover_legacy_trackers(
          if os.path.normcase(rel).endswith(".md") and rel not in accounted_paths),
         key=lambda rel: root / rel,
     )
-    scan_limit = len(proposed) if max_ownership_candidates is None else min(len(proposed), max_ownership_candidates)
-    for start in range(0, scan_limit, max_raw_candidates):
-        batch = tuple(proposed[start:min(start + max_raw_candidates, scan_limit)])
+    for start in range(0, len(proposed), max_raw_candidates):
+        batch = tuple(proposed[start:start + max_raw_candidates])
         owned = owned_paths(batch) if owned_paths is not None else frozenset()
         for rel in batch:
             if rel in owned:
                 continue
+            request_budget.checkpoint()
             candidate = root / rel
             safe = _safe_candidate_rel(root, candidate)
             if safe is None or not authorize(safe[1]):
@@ -1786,11 +1787,12 @@ def discover_legacy_trackers(
                 break
         if len(candidates) > max_raw_candidates:
             break
-    truncated = scan_limit < len(proposed) or len(candidates) > max_raw_candidates
+    truncated = len(candidates) > max_raw_candidates
     trackers: list[LegacyCollection] = []
     for candidate in candidates[:max_raw_candidates]:
         if candidate.name == "_collection.md":
             continue
+        request_budget.checkpoint()
         # Inspection rechecks the path after authorization, then guards the byte read.
         try:
             with call_spans.span("records.inventory_legacy_inspect"):
@@ -1798,6 +1800,7 @@ def discover_legacy_trackers(
         except CollectionError:
             continue
         trackers.append(tracker)
+    request_budget.checkpoint()
     return tuple(trackers), truncated
 
 
