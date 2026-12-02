@@ -1022,6 +1022,19 @@ def _admitted(result: subprocess.CompletedProcess[str]) -> bool:
     return result.returncode == 0
 
 
+def _admission_of_a_live_policy(
+    live: Callable[[], subprocess.CompletedProcess[str]],
+    refusal: Callable[[subprocess.CompletedProcess[str]], bool],
+    admission: Callable[[], subprocess.CompletedProcess[str]],
+) -> subprocess.CompletedProcess[str]:
+    """A cluster whose webhook is not registered yet, or whose policy is gone, admits every image too.
+    So an admission counts only after the same policy has refused a known image: wait for that refusal,
+    then return the admission of the image under test."""
+    refused = _settled(live, refusal)
+    assert refusal(refused), _errors(refused)
+    return _settled(admission, _admitted)
+
+
 def _denied_by(policy: str, message: str) -> Callable[[subprocess.CompletedProcess[str]], bool]:
     """A Kyverno denial names its policy and the message of the validation that failed, in that form."""
 
@@ -1149,26 +1162,30 @@ def platform_workload(deploy_tier: DeployTier) -> None:
 @requires_admission_runtime
 @pytest.mark.timeout(900)
 def test_image_admission_runtime_admits_a_published_digest_with_its_attestation(
-    deploy_tier: DeployTier, evidence_cell: str, platform_workload: None
+    deploy_tier: DeployTier, evidence_cell: str, platform_workload: None, unsigned_image: str
 ) -> None:
     """Case 1: the release workflow's own image and attestation pass for a cell and for the platform workload."""
-    created = _settled(
+    cell_policy = "exomem-release-image-cloud-cell"
+    _, attested, _ = _validation_messages(deploy_tier, cell_policy)
+    created = _admission_of_a_live_policy(
+        lambda: _cellctl_creates(
+            deploy_tier, _statefulset("unsigned", evidence_cell, unsigned_image)
+        ),
+        _denied_by(cell_policy, attested),
         lambda: _cellctl_creates(
             deploy_tier, _statefulset("cloud", evidence_cell, RELEASE_CLOUD_IMAGE)
         ),
-        _admitted,
     )
     assert created.returncode == 0, _errors(created)
-    patched = _settled(
-        lambda: _deployer_patches(deploy_tier, _set_image(RELEASE_CELLCTL_IMAGE)), _admitted
+    # The platform policy refuses an image of the other family's repository; it checks the repository first.
+    platform_policy = "exomem-release-image-cellctl"
+    repository, _, _ = _validation_messages(deploy_tier, platform_policy)
+    patched = _admission_of_a_live_policy(
+        lambda: _deployer_patches(deploy_tier, _set_image(RELEASE_CLOUD_IMAGE)),
+        _denied_by(platform_policy, repository),
+        lambda: _deployer_patches(deploy_tier, _set_image(RELEASE_CELLCTL_IMAGE)),
     )
     assert patched.returncode == 0, _errors(patched)
-    # The platform policy is live on this workload: it refuses an image of the other family's repository.
-    repository, _, _ = _validation_messages(deploy_tier, "exomem-release-image-cellctl")
-    wrong_repository = _deployer_patches(deploy_tier, _set_image(RELEASE_CLOUD_IMAGE))
-    assert _denied_by("exomem-release-image-cellctl", repository)(wrong_repository), _errors(
-        wrong_repository
-    )
 
 
 @requires_admission_runtime
@@ -1267,24 +1284,23 @@ def test_image_admission_runtime_admits_a_labelled_job_on_an_attested_cell_image
     """Task 4.9: the Job's label sends its image to the Job policy, which admits the attested cell family."""
     policy = "exomem-release-image-cloud-cell-job"
     _, attested, family = _validation_messages(deploy_tier, policy)
-    admitted = _settled(
+    admitted = _admission_of_a_live_policy(
+        lambda: _cellctl_creates(deploy_tier, _labelled_job(evidence_cell, unsigned_image)),
+        _denied_by(policy, attested),
         lambda: _cellctl_creates(deploy_tier, _labelled_job(evidence_cell, RELEASE_CLOUD_IMAGE)),
-        _admitted,
     )
     assert admitted.returncode == 0, _errors(admitted)
+    # The policy also refuses an image of another family.
+    other_family = _cellctl_creates(
+        deploy_tier, _labelled_job(evidence_cell, RELEASE_CELLCTL_IMAGE)
+    )
+    assert _denied_by(policy, family)(other_family), _errors(other_family)
     # The same Job without the label is refused by the native rule: the label is what sends it to the policy.
     unlabelled = _cellctl_creates(
         deploy_tier, _labelled_job(evidence_cell, RELEASE_CLOUD_IMAGE, labelled=False)
     )
     native = _native_message(deploy_tier, "exomem-cell-job-image")
     assert unlabelled.returncode != 0 and native in unlabelled.stderr, _errors(unlabelled)
-    # The policy is live on labelled Jobs: it refuses an image without an attestation and one of another family.
-    for image, message in (
-        (unsigned_image, attested),
-        (RELEASE_CELLCTL_IMAGE, family),
-    ):
-        denied = _cellctl_creates(deploy_tier, _labelled_job(evidence_cell, image))
-        assert _denied_by(policy, message)(denied), _errors(denied)
 
 
 @requires_admission_runtime
