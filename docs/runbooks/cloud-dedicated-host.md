@@ -281,7 +281,11 @@ stops it.
 
 1. Note the workflow's state: `gh api repos/substrate-systems/evermatter/actions/workflows/cloud-deploy.yml --jq .state`.
 2. If it is `active`, disable it: `gh workflow disable cloud-deploy.yml -R substrate-systems/evermatter`.
-3. List its unfinished runs: `gh run list -R substrate-systems/evermatter --workflow cloud-deploy.yml --limit 100 --json databaseId,status --jq '.[] | select(.status != "completed")'`.
+3. List its unfinished runs by GitHub status. An empty result counts only if all requests succeed.
+
+   ```bash
+   (for status in requested queued waiting pending in_progress; do gh api --paginate "repos/substrate-systems/evermatter/actions/workflows/cloud-deploy.yml/runs?status=$status&per_page=100" --jq '.workflow_runs[] | [.id, .status] | @tsv' || exit; done)
+   ```
 4. Cancel each run that has not started: `gh run cancel <databaseId> -R substrate-systems/evermatter`. Wait for a run that is `in_progress` to end.
 5. Repeat step 3 until it prints nothing, and confirm that no host join or playbook of yours is running.
 6. Follow [Pause cell upgrades](#pause-cell-upgrades) and keep its record for thaw.
@@ -292,19 +296,26 @@ stops it.
    ```
 
 8. Repeat step 7 until the value changes. The pass that could have read the unpaused state has now ended.
-9. Wait until both upgrade hold checks succeed and return no rows. The StatefulSet can record a hold before the database does.
+9. Check both sources for upgrades and restores. The StatefulSet can record a hold before the database does.
 
    ```bash
-   (set -o pipefail; kubectl get statefulsets --all-namespaces --selector app.kubernetes.io/name=exomem-cell --output json | jq -r '.items[] | select(.metadata.annotations["exomem.io/hold"] == "upgrade") | .metadata.namespace')
+   (set -o pipefail; kubectl get statefulsets --all-namespaces --selector app.kubernetes.io/name=exomem-cell --output json | jq -r '.items[] | .metadata.annotations["exomem.io/hold"] as $hold | select($hold == "upgrade" or $hold == "restore") | [.metadata.labels["exomem.io/cell"], $hold, .metadata.annotations["exomem.io/upgrade-phase"], .spec.replicas, .status.replicas, (.status.observedGeneration == .metadata.generation)] | @tsv')
    ```
 
    ```sql
-   SELECT cell_id FROM exomem_cloud_cells WHERE hold_kind = 'upgrade';
+   SELECT cell_id, hold_kind FROM exomem_cloud_cells WHERE hold_kind IN ('upgrade', 'restore');
    ```
 
+10. Wait for both checks to return no rows. For rollback, a cell may stay
+    stopped under a [forward-only hold](cloud-platform-deploy.md#end-a-forward-only-hold).
+    Proceed only if every remaining row shows `upgrade` and its StatefulSet
+    shows phase `forward-only-held`, both replica counts at zero, and the
+    generation check `true`. Keep that cell's pause through thaw.
+
 If a freeze step fails before convergence, stop and thaw using the saved
-state. If a rollback follows a failed switch in the same window, keep the
-original freeze and its record through rollback.
+state. Do the same if the heartbeat or holds do not settle within the window.
+If a rollback follows a failed switch in the same window, keep the original
+freeze and its record through rollback.
 
 To thaw:
 
@@ -313,10 +324,10 @@ To thaw:
 
 #### Pause cell upgrades
 
-1. As the control database owner, pause cell upgrades. Save whether the update returns a row.
+1. As the control database owner, pause cell upgrades. Save the returned reason and cell, if any.
 
    ```sql
-   UPDATE exomem_cloud_rollout SET paused = true WHERE id = 1 AND NOT paused RETURNING paused;
+   UPDATE exomem_cloud_rollout SET paused = true WHERE id = 1 AND NOT paused RETURNING error_code, held_cell_id;
    ```
 
 2. Confirm that the rollout row exists and `paused` is true.
@@ -328,13 +339,22 @@ To thaw:
 #### Resume cell upgrades
 
 If the pause update returned a row, restore the previous state. Keep any pause
-that cellctl set with an error during the operation.
+that cellctl set for a new reason during the operation.
 
-1. As the control database owner, resume cell upgrades when the rollout has no error.
+1. In psql as the control database owner, set `prior_code` and `prior_cell` from the saved row. Use empty strings for nulls.
+2. Resume cell upgrades if the reason cleared or still matches the saved row.
 
    ```sql
-   UPDATE exomem_cloud_rollout SET paused = false WHERE id = 1 AND error_code IS NULL;
+   UPDATE exomem_cloud_rollout
+   SET paused = false
+   WHERE id = 1 AND paused
+     AND (error_code IS NULL OR (error_code, held_cell_id) IS NOT DISTINCT FROM
+          (nullif(:'prior_code', ''), nullif(:'prior_cell', '')))
+   RETURNING paused;
    ```
+
+3. If the update returns no row, read the current state from step 2 of
+   [Pause cell upgrades](#pause-cell-upgrades). Leave a new pause in place.
 
 ### Roll the backend back
 
