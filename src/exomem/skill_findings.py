@@ -166,14 +166,14 @@ def _switched_off(paths: list[str]) -> dict[str, Any]:
     count = len(paths)
     if count == 1:
         detail = "1 skill is switched off by status, so no turn offers it. "
-        undo = "give it a live status, or remove its status"
+        undo = "To offer it again, give it a live status or remove its status."
     else:
         detail = f"{count} skills are switched off by status, so no turn offers them. "
-        undo = "give one a live status, or remove its status"
+        undo = "To offer one again, give it a live status or remove its status."
     shown = paths[:_SHOWN]
     cut = f" The first {len(shown)} of {count} paths are listed." if count > len(shown) else ""
     return {
         "count": count,
         "paths": shown,
-        "detail": f"{detail}This is information, not work to do: {undo} only to offer it again.{cut}",
+        "detail": f"{detail}This is information, not work to do. {undo}{cut}",
     }

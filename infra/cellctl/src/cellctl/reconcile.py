@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import asyncpg
+from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
 
 from . import alerts, cell_readiness, db
@@ -179,7 +180,6 @@ from .state import (
     MediaCensus,
     row_hold_kind,
 )
-from .storage.interface import cell_object_prefix
 from .storage.topolvm import (
     FamilyRequest,
     LocalVolumeState,

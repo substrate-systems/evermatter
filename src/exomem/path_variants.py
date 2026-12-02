@@ -392,50 +392,56 @@ def _remove_emptied(
     """
     removed: list[str] = []
     kept: list[dict] = []
-    with maintenance_jobs.chunk_hold(root, "path_variants_commit"), _store_view(root) as view:
-        trees: list[list[str]] = []
-        for folder in folders:
-            if not (root / folder).is_dir():
-                continue
-            parent, _, name = folder.rpartition("/")
-            directory = root / parent if parent else root
-            reason = access.writable_reason(root, folder)
-            tree = None if reason else _empty_tree(root, view, folder)
-            if tree is None and reason is None and not _files_under(root, view, folder):
-                # The export drops these files (an editor's or a system's), so the split no longer
-                # blocks it; the merge never deletes a file, so the owner removes the folder.
-                reason = "only files an export drops are under it; remove the folder by hand"
-            if tree is None:
-                kept.append({"path": folder, "reason": reason or "files are still under it"})
-            elif not any(
-                name in group
-                for group in sibling_groups(
-                    vault._listed(directory),  # noqa: SLF001
-                    lambda sibling, directory=directory: (directory / sibling).is_dir(),
-                    parent=parent,
-                )
-            ):
-                kept.append({"path": folder, "reason": "it is no longer a split"})
-            else:
-                trees.append(tree)
-        if not trees:
-            return removed, kept, None
-        if _removal_log(root, plan_id, [tree[-1] for tree in trees], why).warning is not None:
-            # The log entry is the record of what was removed; without it nothing is removed.
-            return removed, kept, {
-                "code": "PATH_VARIANT_AUDIT_UNAVAILABLE",
-                "reason": "the vault log is required to record the removal; no folder was removed",
-            }
-        for tree in trees:
-            done = _remove_tree(root, tree)
-            removed.extend(done)
-            if len(done) < len(tree):
-                # Only a write from outside the service can refill a folder checked under the boundary.
-                kept.append({"path": tree[-1], "reason": "a file appeared in it during the removal"})
-        if removed:
-            # The entry names what was removed.
-            vault.batch_atomic_write(list(_removal_log(root, plan_id, removed, why).writes), vault_root=root)
-    return removed, kept, None
+
+    def remove(_boundary: Any) -> dict | None:
+        """Remove what is still an empty split; why removal stopped, if it did."""
+        with _store_view(root) as view:
+            trees: list[list[str]] = []
+            for folder in folders:
+                if not (root / folder).is_dir():
+                    continue
+                parent, _, name = folder.rpartition("/")
+                directory = root / parent if parent else root
+                reason = access.writable_reason(root, folder)
+                tree = None if reason else _empty_tree(root, view, folder)
+                if tree is None and reason is None and not _files_under(root, view, folder):
+                    # The export drops these files (an editor's or a system's), so the split no longer
+                    # blocks it; the merge never deletes a file, so the owner removes the folder.
+                    reason = "only files an export drops are under it; remove the folder by hand"
+                if tree is None:
+                    kept.append({"path": folder, "reason": reason or "files are still under it"})
+                elif not any(
+                    name in group
+                    for group in sibling_groups(
+                        vault._listed(directory),  # noqa: SLF001
+                        lambda sibling, directory=directory: (directory / sibling).is_dir(),
+                        parent=parent,
+                    )
+                ):
+                    kept.append({"path": folder, "reason": "it is no longer a split"})
+                else:
+                    trees.append(tree)
+            if not trees:
+                return None
+            if _removal_log(root, plan_id, [tree[-1] for tree in trees], why).warning is not None:
+                # The log entry is the record of what was removed; without it nothing is removed.
+                return {
+                    "code": "PATH_VARIANT_AUDIT_UNAVAILABLE",
+                    "reason": "the vault log is required to record the removal; no folder was removed",
+                }
+            for tree in trees:
+                done = _remove_tree(root, tree)
+                removed.extend(done)
+                if len(done) < len(tree):
+                    # Only a write from outside the service can refill a folder checked under the boundary.
+                    kept.append({"path": tree[-1], "reason": "a file appeared in it during the removal"})
+            if removed:
+                # The entry names what was removed.
+                vault.batch_atomic_write(list(_removal_log(root, plan_id, removed, why).writes), vault_root=root)
+        return None
+
+    stopped = maintenance_jobs.in_hold(root, "path_variants_commit", remove)
+    return removed, kept, stopped
 
 
 def _remove_tree(root: Path, tree: list[str]) -> list[str]:
@@ -501,16 +507,19 @@ def _move(root: Path, unit: dict) -> dict:
             return {"path": unit["from"], "code": previewed["code"], "reason": previewed["reason"]}
         try:
             # The hold waits out another writer's turn instead of failing the move.
-            with maintenance_jobs.chunk_hold(root, "path_variants_move"):
-                result = move_file(
+            result = maintenance_jobs.in_hold(
+                root,
+                "path_variants_move",
+                lambda _boundary, digest=previewed["digest"]: move_file(
                     root,
                     old_path=unit["from"],
                     new_path=unit["to"],
                     update_wikilinks=True,
-                    preview_digest=previewed["digest"],
+                    preview_digest=digest,
                     # Keeps the bytes of each append-only page the move repoints, owner-only.
                     record_repoints=True,
-                )
+                ),
+            )
         except MoveFileError as error:
             if error.code == PREVIEW_REQUIRED:
                 # A page this move rewrites changed between its preview and its commit.

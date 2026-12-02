@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import httpx
 
-from cellctl.storage.b2 import B2Config, B2ObjectStorage
+from keycustodian.storage.b2 import B2Config, B2ObjectStorage
 
 CONFIG = B2Config(key_id="list-key-id", application_key="list-app-key", bucket_id="bucket-1")
 

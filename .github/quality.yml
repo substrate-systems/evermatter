@@ -71,6 +71,7 @@ classes:
     - "contracts/*"
     - ".claude-plugin/*"
     - "infra/cellctl/*"
+    - "infra/key-custodian/*"
     - "infra/cloud-rehearsal/*"
     - "infra/helm/*"
     - "infra/ansible/*"
@@ -139,6 +140,7 @@ python:
     - "src"
     - "plugins/claude-code/hooks"
     - "infra/cellctl/src"
+    - "infra/key-custodian/src"
     - "infra/cloud-rehearsal/src"
   # Called by name from outside the code: Textual event and action handlers (watch_*
   # included), watchdog file-event handlers, FastMCP middleware, pydantic model_config.
@@ -179,6 +181,7 @@ duplicates:
     - "src"
     - "plugins/claude-code/hooks"
     - "infra/cellctl/src"
+    - "infra/key-custodian/src"
     - "infra/cloud-rehearsal/src"
   ignore: ["**/_sample_vault/**", "**/_scaffold/**"]
 

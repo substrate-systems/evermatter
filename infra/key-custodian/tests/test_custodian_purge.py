@@ -16,10 +16,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from kubernetes import client as k8s
 from kubernetes.client.exceptions import ApiException
 
-from cellctl.custodian import MAX_HIDES_PER_SWEEP, PurgeConfig, Purger, _ensure_each
-from cellctl.deletion_grant import load_public_keys, verify_grant
-from cellctl.storage.fake_b2_keys import FakeBucket, FakeKeyStore
-from cellctl.storage.interface import PURGE_KEY_CAPABILITIES
+from keycustodian.custodian import MAX_HIDES_PER_SWEEP, PurgeConfig, Purger, _ensure_each
+from keycustodian.deletion_grant import load_public_keys, verify_grant
+from keycustodian.storage.fake_b2_keys import FakeBucket, FakeKeyStore
+from keycustodian.storage.interface import PURGE_KEY_CAPABILITIES
 
 FIXTURE = json.loads(
     (Path(__file__).resolve().parents[3] / "infra/contracts/cell-deletion-grants-v1.json").read_text(encoding="utf-8"))
@@ -99,7 +99,8 @@ class Cluster:
 
     def restart(self) -> Purger:
         self.purger = Purger(self.core, self.keys, self.bucket.hider,
-                             PurgeConfig(grant_keys_path=self.keys_file, hold_path=self.hold_file),
+                             PurgeConfig(grant_keys_path=self.keys_file, hold_path=self.hold_file,
+                                         deletions_namespace="exomem-cloud"),
                              clock=lambda: self.now)
         return self.purger
 

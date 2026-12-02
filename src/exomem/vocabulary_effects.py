@@ -427,7 +427,7 @@ def classify_additive_effects(
 
     ids: dict[str, list[str]] = {}
     for path, state in after_states.items():
-        identifier = memory_refs.normalize_id(state.frontmatter.get(memory_refs.ID_FIELD))
+        identifier = memory_refs.read_identity(state.frontmatter).id
         if identifier is not None:
             ids.setdefault(identifier, []).append(path)
     for identifier, paths in ids.items():
@@ -456,7 +456,7 @@ def classify_additive_effects(
             frontmatter = new.frontmatter
             title = frontmatter.get("title")
             entity_type = frontmatter.get("entity_type")
-            identifier = memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD))
+            identifier = memory_refs.read_identity(frontmatter).id
             try:
                 # Folder validation consumes entity types; page parsing needs only relations and categories.
                 spec = instances.select(root, entity_types.SPEC, new.definitions.instance_id)
@@ -530,7 +530,7 @@ def classify_additive_effects(
     def ref_for(path: str) -> str | None:
         state = after_states.get(path)
         if state is not None:
-            identifier = memory_refs.normalize_id(state.frontmatter.get(memory_refs.ID_FIELD))
+            identifier = memory_refs.read_identity(state.frontmatter).id
             if identifier is not None:
                 return memory_refs.memory_ref(identifier)
             if indexed[path].before is None:

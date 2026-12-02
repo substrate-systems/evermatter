@@ -475,11 +475,33 @@ jobs:
       - name: Require NTFS and 8.3 aliases
         shell: pwsh
         run: |
-          $drive = (Get-Item $env:GITHUB_WORKSPACE).PSDrive.Name
+          # The gate's tests hold files under pytest's tmp_path, on the TEMP drive. Runner images
+          # format D: as ReFS since 2026-11-30, so C: may be the only built-in NTFS volume; a small
+          # NTFS VHD stands in as the second volume the cross-volume tests need.
+          $drive = (Get-Item $env:TEMP).PSDrive.Name
           $volume = Get-Volume -DriveLetter $drive
           if ($volume.FileSystem -ne "NTFS") {
             throw "held-filesystem verification requires NTFS"
           }
+          $used = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name })
+          $letter = @([char[]](70..90) | Where-Object { $used -notcontains "$_" })[0]
+          $vhd = "$drive`:\exomem-held-volume-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.vhdx"
+          $script = Join-Path $env:TEMP "exomem-held-volume.txt"
+          @(
+            "create vdisk file=`"$vhd`" maximum=1024 type=expandable"
+            "select vdisk file=`"$vhd`""
+            "attach vdisk"
+            "create partition primary"
+            "format fs=ntfs quick label=heldvolume"
+            "assign letter=$letter"
+          ) | Set-Content -LiteralPath $script -Encoding ascii
+          diskpart.exe /s $script
+          if ($LASTEXITCODE -ne 0) {
+            throw "failed to attach the second NTFS volume"
+          }
+          $alternate = "$letter`:\held-temp"
+          New-Item -ItemType Directory -Path $alternate -Force | Out-Null
+          "HELD_ALTERNATE_TEMP=$alternate" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $writableNtfs = @()
           foreach ($candidate in Get-Volume | Where-Object { $_.DriveLetter -and $_.FileSystem -eq "NTFS" }) {
             $probe = "$($candidate.DriveLetter):\exomem-held-volume-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
@@ -511,6 +533,8 @@ jobs:
           EXOMEM_DISABLE_EMBEDDINGS: "1"
           EXOMEM_DISABLE_WARMUP: "1"
           EXOMEM_WRITER_LEASE_STATE_DIR: ${{ runner.temp }}\exomem-reserved-state
+          # The cross-volume tests take their second volume from RUNNER_TEMP.
+          RUNNER_TEMP: ${{ env.HELD_ALTERNATE_TEMP }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: >-
           uv run --frozen --python 3.13 python -m pytest -q
