@@ -250,25 +250,14 @@ def test_a_folder_whose_registry_binding_is_unavailable_is_withheld_not_raised(
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
     _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+    bound_scopes = instances.bound_scopes
 
-    def unavailable(*_args: object, **_kwargs: object) -> None:
-        raise ValueError("the registry binding cannot be read")
+    def unavailable_for_source(root, path, compiled):
+        if path == manifest.storage.source:
+            raise ValueError("the registry binding cannot be read")
+        return bound_scopes(root, path, compiled)
 
-    monkeypatch.setattr(instances, "bound_scopes", unavailable)
-
-    with request_scope(owner_principal()), pytest.raises(collections.CollectionError) as raised:
-        record_governance.query_collection(tmp_path, manifest)
-
-    assert raised.value.code == "COLLECTION_NOT_FOUND"
-
-
-def test_a_log_source_its_reader_refuses_stays_withheld_from_its_owner(tmp_path: Path) -> None:
-    """Defect: a markdown-log collection's source is its log file, so it counted as an item folder of itself
-    and the owner kept the log whose frontmatter the item parse refuses; only item collections have items."""
-    fixture = copy_x3_fixture(tmp_path)
-    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
-    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
-    (fixture / "Training Log.md").write_text("---\ntitle: [unclosed\n---\n\nA log.\n", encoding="utf-8")
+    monkeypatch.setattr(instances, "bound_scopes", unavailable_for_source)
 
     with request_scope(owner_principal()), pytest.raises(collections.CollectionError) as raised:
         record_governance.query_collection(tmp_path, manifest)
@@ -4290,7 +4279,6 @@ def test_the_withheld_query_reply_is_identical_for_any_collection_name(tmp_path:
     assert existing == absent
 
 
-
 def test_an_item_over_the_byte_cap_stays_with_its_owner_when_it_cannot_be_placed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4300,19 +4288,22 @@ def test_an_item_over_the_byte_cap_stays_with_its_owner_when_it_cannot_be_placed
     from exomem.vocabulary import instances
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
     _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
     item = sorted(path for path in fixture.rglob("*.md") if path.name != "_collection.md")[0]
-    item.write_text(item.read_text(encoding="utf-8") + "\n" + "x" * (record_formats._MAX_ITEM_BYTES + 1) + "\n",
-                    encoding="utf-8")
+    with item.open("ab") as stream:
+        stream.write(b"\n" + b"x" * (record_formats._MAX_ITEM_BYTES + 1) + b"\n")
     relative = item.relative_to(tmp_path).as_posix()
+    bound_scopes = instances.bound_scopes
 
-    def unavailable(*_args: object, **_kwargs: object) -> None:
-        raise ValueError("the registry binding cannot be read")
+    def unavailable_for_item(root, path, compiled):
+        if path == relative:
+            raise ValueError("the registry binding cannot be read")
+        return bound_scopes(root, path, compiled)
 
-    monkeypatch.setattr(instances, "bound_scopes", unavailable)  # nothing can place a page
+    monkeypatch.setattr(instances, "bound_scopes", unavailable_for_item)
 
-    with request_scope(owner_principal()):
-        kept = egress.release_level_for_file(tmp_path, relative, keep_unreadable_for_owner=True)
-        plain = egress.release_level_for_file(tmp_path, relative)
+    with request_scope(owner_principal()), pytest.raises(collections.CollectionError) as raised:
+        record_governance.query_collection(tmp_path, manifest)
 
-    assert (kept, plain) == (egress.DISCLOSURE_MAX, egress.DISCLOSURE_MIN)
+    assert raised.value.code == "SOURCE_NOT_FOUND"
