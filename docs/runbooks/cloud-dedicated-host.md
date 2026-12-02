@@ -239,10 +239,10 @@ rules.
     while read -r namespace workload; do sudo k3s kubectl rollout restart --namespace "$namespace" "$workload"; done <<< "$workloads"
     while read -r namespace workload; do sudo k3s kubectl rollout status --timeout=10m --namespace "$namespace" "$workload"; done <<< "$workloads"
     sudo k3s kubectl get pods --all-namespaces --selector 'app.kubernetes.io/name!=exomem-cell' \
-      -o go-template='{{range .items}}{{if and (not .spec.hostNetwork) (eq .status.phase "Running") (lt .metadata.creationTimestamp "'"$since"'")}}{{.metadata.namespace}}/{{.metadata.name}}{{"\n"}}{{end}}{{end}}'
+      -o go-template='{{range .items}}{{if and (not .spec.hostNetwork) .status.podIP (ne .status.phase "Succeeded") (ne .status.phase "Failed") (lt .metadata.creationTimestamp "'"$since"'")}}{{.metadata.namespace}}/{{.metadata.name}}{{"\n"}}{{end}}{{end}}'
     ```
 
-    The last command lists each running pod on the pod network, other than a cell's, that started before the restarts. A workload whose update strategy keeps a pod, such as `OnDelete` or a partition, leaves one there. Expected result: it lists nothing.
+    The last command lists each unfinished pod on the pod network, other than a cell's, that has a network sandbox from before the restarts: a pod of a Job, or of a workload whose update strategy keeps it, such as `OnDelete` or a partition. Delete each pod it lists, never a cell's, so that its controller starts a new one, and run the command again. Expected result: it lists nothing.
 
 Expected result: each run reports "Require the flannel device and new pods at
 the configured MTU" as passed. Step 6 prints `wireguard` for every node. Step 7

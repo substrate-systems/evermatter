@@ -185,6 +185,9 @@ def _inventory(path: Path, agents: list[str]) -> None:
                 },
                 "k3s_join_retries": 60,
                 "k3s_join_delay": 5,
+                # The rig's containers lack the host kernel's module tree, so
+                # the WireGuard preflight cannot load its module here.
+                "k3s_flannel_backend": "vxlan",
             },
             "children": {"hosted_nodes": hosted},
         }
@@ -310,9 +313,7 @@ def test_node_pool_join_rerun_second_agent_preflight_removal_and_rejoin_refusal(
     code, stats, stderr = _playbook(two_agents, "site.yml")
     assert code == 0, stderr
     assert _node_ready(AGENT_2) == "True"
-    # The role's default backend, wireguard-native: flannel's WireGuard port, and no VXLAN port.
-    assert f"from {IPS[AGENT_2]} to any port 51830 proto udp" in _ufw_added(AGENT_1)
-    assert "port 8472 proto udp" not in _ufw_added(AGENT_1)
+    assert f"from {IPS[AGENT_2]} to any port 8472 proto udp" in _ufw_added(AGENT_1)
     assert f"from {IPS[AGENT_2]} to any port 6443 proto tcp" in _ufw_added(SERVER)
     assert f"from {IPS[AGENT_2]} to any port 6443 proto tcp" not in _ufw_added(AGENT_1)
     code, stats, stderr = _playbook(two_agents, "site.yml")
