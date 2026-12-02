@@ -6,7 +6,7 @@
 
 This applies to cells on local storage (the `exomem-cloud-local` class, TopoLVM). A cell on a Hetzner Cloud Volume never needs it: its volume survives its node. To restore such a cell from one of its backups, use [cloud operator restore](cloud-operator-restore.md).
 
-Run the `kubectl` steps as break-glass ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)) and the host steps as root on the agent.
+Run the `kubectl` steps as the node's admin kubeconfig, set up as the [import runbook's step 5](cloud-operator-import.md#5-stop-the-cell) does, and the host steps as root on the agent. Break-glass ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)) serves only the `opening` exec steps into a cell.
 
 ## Relocate the cells of a lost agent
 
@@ -234,7 +234,7 @@ differs from the server's.
 
 Every image that the cluster runs must list the target architecture. The gateway index inspected on 2026-10-15 lists `linux/amd64` only. Before changing architecture, select a gateway image that lists the target platform. Historical single-platform cell images also need replacement.
 
-1. On the node, under a break-glass identity, list every image that the
+1. On the node, as the admin kubeconfig, list every image that the
    cluster's workloads name. The list covers the platform chart, its
    dependencies and every cell:
 
@@ -290,7 +290,7 @@ For each cell:
    sidecars from disk:
 
    ```bash
-   kubectl -n "$NS" exec cell-0 -- python3 -I -c 'import json, subprocess; report = json.loads(subprocess.run(["exomem", "doctor", "--json"], capture_output=True, text=True).stdout); checks = {check["id"]: check for check in report["checks"]}; reembed = checks["embeddings.reembed"]; details = reembed.get("details") or {}; sidecar = (checks.get("embeddings.sidecar") or {}).get("details") or {}; print(json.dumps({"reembed": reembed["status"], "serving": details.get("serving"), "building": details.get("building"), "pages": details.get("paths_total"), "chunks": sidecar.get("vector_count")}, indent=1))'
+   opening -n "$NS" exec cell-0 -- python3 -I -c 'import json, subprocess; report = json.loads(subprocess.run(["exomem", "doctor", "--json"], capture_output=True, text=True).stdout); checks = {check["id"]: check for check in report["checks"]}; reembed = checks["embeddings.reembed"]; details = reembed.get("details") or {}; sidecar = (checks.get("embeddings.sidecar") or {}).get("details") or {}; print(json.dumps({"reembed": reembed["status"], "serving": details.get("serving"), "building": details.get("building"), "pages": details.get("paths_total"), "chunks": sidecar.get("vector_count")}, indent=1))'
    ```
 
    While the build runs, `reembed` is `warn` and `building.paths_done` counts
@@ -307,7 +307,7 @@ For each cell:
    the cell keeps running:
 
    ```bash
-   kubectl -n "$NS" exec cell-0 -- rm -rf -- "/data/.vectors-aside-${VECTOR_ASIDE_DATE:?date from the completed move}"
+   opening -n "$NS" exec cell-0 -- rm -rf -- "/data/.vectors-aside-${VECTOR_ASIDE_DATE:?date from the completed move}"
    ```
 
 On 2026-10-10 the move, doctor reader and delete were checked against the amd64 cloud image under Docker, on 300-page and 60-page
