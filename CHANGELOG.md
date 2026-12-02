@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.219.0](https://github.com/substrate-systems/evermatter/compare/v0.218.0...v0.219.0) (2026-12-02)
+
+
+### Features
+
+* **graph:** connect notes to the Entities they name ([#3481](https://github.com/substrate-systems/evermatter/issues/3481)) ([e86c471](https://github.com/substrate-systems/evermatter/commit/e86c471dd06627fc99d3524885a327a3864f33fa))
+* **owner:** know the owner's own page and link people to it ([#3493](https://github.com/substrate-systems/evermatter/issues/3493)) ([14841a9](https://github.com/substrate-systems/evermatter/commit/14841a9f7011e1c1c5f05d902140cc7cdbbf23b1))
+
+
+### Bug Fixes
+
+* **search:** keep optional lanes optional at the deadline and say when time ran out ([#3583](https://github.com/substrate-systems/evermatter/issues/3583)) ([dd164d3](https://github.com/substrate-systems/evermatter/commit/dd164d35bbf3ca7d3cadde1977a5185b18d14a10))
+
+
+### Performance
+
+* **media:** keep the allowance check and idle ledger writes out of the offload scan's per-original hold ([#3590](https://github.com/substrate-systems/evermatter/issues/3590)) ([6af436f](https://github.com/substrate-systems/evermatter/commit/6af436f1e8f3bf753bc8ab9a724fe8f8579b5b8e))
+
 ## [0.218.0](https://github.com/substrate-systems/evermatter/compare/v0.217.0...v0.218.0) (2026-12-02)
 
 
