@@ -213,9 +213,11 @@ of its issue.
 **Limits.** An administrator can delete the policy, the role or the reaper, and can read a Secret with the
 server's own kubeconfig, so these limits stop accidents, not intent. An opening can exec into the cell's pods
 until its binding lapses, and a shell there sees what the pod's own environment holds. A pod then stops
-within its termination grace, which the 55-minute lifetime leaves room for inside the hour. Substrate's
-database credential can mint a token for any account, and Substrate's admin token can set a cell image. The cluster audit log does not record either
-Substrate request. An image change appears there only as its effect, cellctl's StatefulSet update.
+within its termination grace, which the 55-minute lifetime leaves room for inside the hour.
+Substrate's database credential can mint a
+token for any account, and Substrate's admin token can set a cell image. The cluster audit log does not
+record either Substrate request. An image change appears there only as its effect, cellctl's StatefulSet
+update.
 
 **Changing.** `make-cloud-cells-operator-resistant` adds presence-gated administrator credentials.
 

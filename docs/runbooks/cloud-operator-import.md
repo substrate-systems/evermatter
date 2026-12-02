@@ -338,7 +338,7 @@ unset BREAK_GLASS_KUBECONFIG
 
 Then end the break-glass opening as the access runbook describes.
 
-Delete the prior directory only after cellctl's next scheduled backup of the cell succeeds. A cell on local storage is backed up hourly, and a cell on a Hetzner volume in the 02:00–05:00 UTC window. The backup has succeeded when `last_backup_at` on the cell's row moves past the swap time. Check that backup's duration against the backup Job's 900-second deadline. The owner's cell is the rollout canary, so a backup that cannot finish would stall every upgrade. Then, under a fresh break-glass opening and with the runtime stopped as in step 5, run the helper pod again and remove `/data/.restore-prior-$IMPORT_ID`.
+Delete the prior directory only after cellctl's next scheduled backup of the cell succeeds. A cell on local storage is backed up hourly, and a cell on a Hetzner volume in the 02:00–05:00 UTC window. The backup has succeeded when `last_backup_at` on the cell's row moves past the swap time. Check that backup's duration against the backup Job's 900-second deadline. If this cell is the rollout canary, a backup that cannot finish stalls every upgrade. Then, under a fresh break-glass opening and with the runtime stopped as in step 5, run the helper pod again and remove `/data/.restore-prior-$IMPORT_ID`.
 
 ## If a step fails after step 5
 
