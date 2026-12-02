@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.217.0](https://github.com/substrate-systems/evermatter/compare/v0.216.0...v0.217.0) (2026-12-02)
+
+
+### Features
+
+* **cloud:** alert when a cell backup's lock falls short of the margin ([#3552](https://github.com/substrate-systems/evermatter/issues/3552)) ([6b47643](https://github.com/substrate-systems/evermatter/commit/6b47643c60c7d8bd72014d0e4562a7ba7ba241b2))
+* **cloud:** let K3s carry pod traffic over flannel WireGuard, off by default ([#3528](https://github.com/substrate-systems/evermatter/issues/3528)) ([3e5e885](https://github.com/substrate-systems/evermatter/commit/3e5e88572fd583aec4644ddd3a537d583e045874))
+* **cloud:** run the key custodian from its own image ([#3541](https://github.com/substrate-systems/evermatter/issues/3541)) ([f4eb757](https://github.com/substrate-systems/evermatter/commit/f4eb757e5c83c684eb95d38cda446563a3d91417))
+* **identity:** read note identity and memory references under both the exomem and evermatter names ([#3526](https://github.com/substrate-systems/evermatter/issues/3526)) ([7277e7c](https://github.com/substrate-systems/evermatter/commit/7277e7c3fee6a0b71a08116d61d13613efe91ff5))
+* **recall:** show the current rows of Records collections a turn reaches ([#3494](https://github.com/substrate-systems/evermatter/issues/3494)) ([bac67a4](https://github.com/substrate-systems/evermatter/commit/bac67a4f7f53d146e552fd044ad4db73119f4319))
+
+
+### Bug Fixes
+
+* **episodes:** list what the person stated in session recaps ([#3549](https://github.com/substrate-systems/evermatter/issues/3549)) ([09dd46f](https://github.com/substrate-systems/evermatter/commit/09dd46f6e71f48d9d55048b9328efcc6af98cb65))
+* Keep long upkeep out of the vault boundary ([#3489](https://github.com/substrate-systems/evermatter/issues/3489)) ([5cb293b](https://github.com/substrate-systems/evermatter/commit/5cb293b6785e9c42f03568da8bc73bff7cb4c7ed))
+* **maintenance:** keep reads, saves and cancel answering while a store-mode job runs ([#3545](https://github.com/substrate-systems/evermatter/issues/3545)) ([ecdb2d8](https://github.com/substrate-systems/evermatter/commit/ecdb2d882b10e851904bb631ae6a4b4d14afe07c))
+* **maintenance:** make Markdown saved as .md.bin searchable ([#3554](https://github.com/substrate-systems/evermatter/issues/3554)) ([b075174](https://github.com/substrate-systems/evermatter/commit/b075174b672ba2671cce67be313a8aa7099f2f58))
+* **media:** hand child results to the parent and back off failing offloads ([#3503](https://github.com/substrate-systems/evermatter/issues/3503)) ([ddf8e82](https://github.com/substrate-systems/evermatter/commit/ddf8e82c70104a254be1801077ebd767fa2888eb))
+* **media:** name the offload scan's per-original hold apart from its allowance read ([#3540](https://github.com/substrate-systems/evermatter/issues/3540)) ([13cef51](https://github.com/substrate-systems/evermatter/commit/13cef51c69fb2f2b7101a39977958646f9df1679))
+* **recall:** catch up a store-mode vault's vectors under the workstation policy ([#3537](https://github.com/substrate-systems/evermatter/issues/3537)) ([8f1d34e](https://github.com/substrate-systems/evermatter/commit/8f1d34e56b255bbaebd664beea717e04ddf208f4))
+* **records:** place file-mode Records pages by their bytes ([#3533](https://github.com/substrate-systems/evermatter/issues/3533)) ([db76dc3](https://github.com/substrate-systems/evermatter/commit/db76dc33103aae2e24693183453cf37b2c024ed6))
+* **skills:** settle switched-off skills and judge step reports apart ([#3506](https://github.com/substrate-systems/evermatter/issues/3506)) ([5530dff](https://github.com/substrate-systems/evermatter/commit/5530dff5ca0af3942fef6cadbc43d830cbf2d0ce))
+
 ## [0.216.0](https://github.com/substrate-systems/evermatter/compare/v0.215.0...v0.216.0) (2026-12-01)
 
 
