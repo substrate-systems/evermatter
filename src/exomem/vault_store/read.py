@@ -38,8 +38,8 @@ DERIVED_BEHIND = "VAULT_STORE_DERIVED_BEHIND"
 T = TypeVar("T")
 
 # One covering index serves every metadata read, so a point read of a page's hash never walks the
-# body's overflow pages (the body precedes the hash in the row). SQLite prefers the primary key for
-# a point lookup, so the hint is what keeps the read off the body.
+# body's overflow pages (the body precedes the hash in the row). The `store_pages_meta` trusted view
+# carries the index hint, because SQLite prefers the primary key for a point lookup.
 _META_COLUMNS = governed_views.META_COLUMNS
 #: The last code point sorts after every character: ``path < prefix + AFTER`` ends a prefix range.
 AFTER = "\U0010ffff"
