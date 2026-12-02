@@ -71,6 +71,19 @@
         "alertDeliverySecretKey": {"type": "string", "minLength": 1}
       }
     },
+    "breakGlass": {
+      "type": "object", "additionalProperties": false,
+      "required": ["group", "role", "ttlLabel", "commonNamePrefix", "maxTtlMinutes", "overdueAfterMinutes", "reaperPeriodSeconds"],
+      "properties": {
+        "group": {"type": "string", "pattern": "^[a-z][a-z0-9:.-]*$"},
+        "role": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+        "ttlLabel": {"type": "string", "pattern": "^([a-z0-9.-]+/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"},
+        "commonNamePrefix": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+        "maxTtlMinutes": {"type": "integer", "minimum": 12, "maximum": 55, "description": "The longest TTL admission accepts. 55 leaves the reaper's period and the pods' termination grace inside the certificate's hour. The minimum, 12, is twice the restore tool's longest stretch between two renewals, rounded up: one round of the cell's start wait (300 s of rollout status and a 10 s pause) and a mint that waits up to 30 s for its certificate. The tool (infra/scripts/cloud_restore.sh) renews when half the bound is left, so with a shorter bound a binding can lapse mid-restore, and the reaper then restarts the cell. Each exec gets at least half the bound, up to 15 minutes."},
+        "overdueAfterMinutes": {"type": "integer", "minimum": 3, "maximum": 5, "description": "cellctl's break-glass-overdue alert fires when a binding stays this long past its TTL. A working reaper deletes a lapsed binding within one period, at most 120 s (reaperPeriodSeconds), so the minimum, 3, never fires on a working reaper. The maximum, 5, makes the alert fire by the end of the certificate's hour even at the longest TTL, 55: a stopped reaper leaves every session that the opening started running, and a longer grace would keep that silent past the hour."},
+        "reaperPeriodSeconds": {"type": "integer", "minimum": 5, "maximum": 120}
+      }
+    },
     "operatorDeploy": {
       "type": "object", "additionalProperties": false,
       "required": ["enabled", "group", "sourceRepository", "workflow", "cellFamily", "registryReadSecretName", "workloads"],
@@ -80,7 +93,7 @@
         "cellFamily": {"type": "string", "minLength": 1}, "registryReadSecretName": {"type": "string"},
         "workloads": {"type": "array", "items": {"type": "object", "additionalProperties": false,
           "required": ["name", "namespace", "family"], "properties": {
-            "name": {"type": "string", "enum": ["cellctl"]}, "namespace": {"type": "string", "minLength": 1},
+            "name": {"type": "string", "enum": ["cellctl", "exomem-break-glass-reaper"]}, "namespace": {"type": "string", "minLength": 1},
             "family": {"type": "string", "minLength": 1}
           }}}
       },

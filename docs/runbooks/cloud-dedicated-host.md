@@ -196,10 +196,12 @@ pod traffic crosses a wire during the switch. A later agent joins with the
 backend already in force.
 
 The switch is a reviewed commit that sets `k3s_flannel_backend:
-wireguard-native` in `infra/ansible/roles/k3s/defaults/main.yml`. When the
-signing cap is ready (`make-cloud-cells-operator-resistant` task 4.8), the same
-commit also sets `k3s_cluster_signing_duration: 1h`. The cap also restarts the
-server, so the window pays for one restart.
+wireguard-native` in `infra/ansible/roles/k3s/defaults/main.yml`. The same
+window sets the certificate cap, `k3s_cluster_signing_duration: 1h`, in the
+inventory's `infra/ansible/group_vars/hosted_nodes.yml`. The cap limits every
+certificate that the CSR API signs to one hour. The role's default stays empty,
+because the first run that renders the cap restarts the server. Setting it in
+this window makes the switch and the cap share one restart.
 
 A node's run with the commit refuses a node whose kernel cannot load the
 `wireguard` module, before it changes anything there. It admits UDP 51830 from
@@ -221,20 +223,21 @@ rules.
 1. On each node, check that flannel runs at the MTU rollout's 1350: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu'`. If it does not, finish the MTU rollout first.
 2. Do not start a platform deploy or a cell image release until the last step is done.
 3. Merge the reviewed commit only now: after the merge, every `site.yml` run switches each node it reaches.
-4. Converge the server, with the command of step 4 of the MTU rollout: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit exomem-alpha`. *Rehearsed: k3s-link check 13.*
-5. If the cluster has agents, run the same command without `--limit`. `site.yml` converges every node's firewall first, then the server, then each agent one at a time. Do not converge an agent with `--limit`: its join check reads every node's firewall, and a node outside the limit still admits only the old backend's port. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 13.*
-6. Read every node's flannel backend: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
-7. On each node, read flannel's WireGuard device and its peers: `ssh exomem-admin@<node> 'sudo wg show flannel-wg listen-port; sudo wg show flannel-wg endpoints; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
-8. On each node, list the inter-node UDP rules: `ssh exomem-admin@<node> 'sudo ufw show added' | grep 'Exomem K3s inter-node' | grep udp`.
-9. List the cell pods: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell`. For a pod that is not `Running` and `1/1` ready, follow [Cell unavailable](#cell-unavailable).
-10. Only if the cluster has agents, and outside the 02:00–05:00 UTC backup window, restart the platform workloads on the pod network with the loop of step 7 of the MTU rollout. *Rehearsed: k3s-link check 14.*
+4. Add `k3s_cluster_signing_duration: 1h` to `infra/ansible/group_vars/hosted_nodes.yml`.
+5. Converge the server, with the command of step 4 of the MTU rollout: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit exomem-alpha`. *Rehearsed: k3s-link check 13.*
+6. If the cluster has agents, run the same command without `--limit`. `site.yml` converges every node's firewall first, then the server, then each agent one at a time. Do not converge an agent with `--limit`: its join check reads every node's firewall, and a node outside the limit still admits only the old backend's port. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 13.*
+7. Read every node's flannel backend: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
+8. On each node, read flannel's WireGuard device and its peers: `ssh exomem-admin@<node> 'sudo wg show flannel-wg listen-port; sudo wg show flannel-wg endpoints; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
+9. On each node, list the inter-node UDP rules: `ssh exomem-admin@<node> 'sudo ufw show added' | grep 'Exomem K3s inter-node' | grep udp`.
+10. List the cell pods: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell`. For a pod that is not `Running` and `1/1` ready, follow [Cell unavailable](#cell-unavailable).
+11. Only if the cluster has agents, and outside the 02:00–05:00 UTC backup window, restart the platform workloads on the pod network with the loop of step 7 of the MTU rollout. *Rehearsed: k3s-link check 14.*
 
 Expected result: each run reports "Require the flannel device and new pods at
-the configured MTU" as passed. Step 6 prints `wireguard` for every node. Step 7
+the configured MTU" as passed. Step 7 prints `wireguard` for every node. Step 8
 prints `51830`, one endpoint for each other node at its private address and
 port 51830, `1320` and `FLANNEL_MTU=1320`, and no `flannel.1` in the device
-list. With the server as the only node, step 7 prints no endpoint. Step 8
-prints one rule on port 51830 for each other node, and no rule on 8472. Step 9
+list. With the server as the only node, step 8 prints no endpoint. Step 9
+prints one rule on port 51830 for each other node, and no rule on 8472. Step 10
 shows every cell pod running and ready.
 
 The rehearsal also shows what the live checks cannot. A capture on the link
@@ -253,19 +256,19 @@ configuration or a device of the other backend is left.
 
 Roll back in an operator window when the switch fails its checks, or pod
 traffic between nodes fails after it. The rollback is a reviewed commit that
-sets `k3s_flannel_backend` back to `vxlan` and keeps `k3s_flannel_mtu` set. If
-the switch commit also set the signing cap, keep the cap. A run then writes the
+sets `k3s_flannel_backend` back to `vxlan` and keeps `k3s_flannel_mtu` set.
+Keep `k3s_cluster_signing_duration: 1h` in the inventory. A run then writes the
 flannel configuration with `Type: vxlan`, admits UDP 8472 from each other node
 and deletes the rules for 51830. It recreates the device: it deletes
 `flannel-wg` and `flannel.1`, and K3s creates `flannel.1` again.
 
 1. Do not start a platform deploy or a cell image release until the last step is done.
 2. Merge the rollback commit only now.
-3. Converge the server with the command of step 4 above, then, if the cluster has agents, run it without `--limit` as in step 5 above. *Rehearsed: k3s-link check 17.*
-4. Read every node's flannel backend with the command of step 6 above. *Rehearsed: k3s-link check 17.*
+3. Converge the server with the command of step 5 above, then, if the cluster has agents, run it without `--limit` as in step 6 above. *Rehearsed: k3s-link check 17.*
+4. Read every node's flannel backend with the command of step 7 above. *Rehearsed: k3s-link check 17.*
 5. On each node, read the device: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 17.*
-6. Check the UDP rules and the cell pods with the commands of steps 8 and 9 above.
-7. Only if the cluster has agents, and outside the backup window, restart the pod-network workloads as in step 10 above. *Rehearsed: k3s-link check 17.*
+6. Check the UDP rules and the cell pods with the commands of steps 9 and 10 above.
+7. Only if the cluster has agents, and outside the backup window, restart the pod-network workloads as in step 11 above. *Rehearsed: k3s-link check 17.*
 8. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
 
 Expected result: step 4 prints `vxlan` for every node. Step 5 prints `1350`
@@ -588,6 +591,29 @@ so the alert cannot resolve until every serving cell has a `measured` reading.
 Expected result: after the cell's next fixity pass, up to one hour, the cell's
 readiness shows `originals.unresolved` `0`. A `RESOLVED: cell-originals-damaged`
 email follows within a few minutes of that pass.
+
+## Break-glass overdue
+
+cellctl emails `break-glass-overdue` while a break-glass binding stays more than
+`breakGlass.overdueAfterMinutes` (5 by default) past its TTL. A working reaper
+deletes each binding within one of its periods (`breakGlass.reaperPeriodSeconds`),
+so the alert means that the reaper has stopped, crashes or is refused. Until it
+runs again, every session that the opening started in that namespace stays open.
+The email names no binding. cellctl's log names each one as `<namespace>/<name>`.
+[cloud-operator-access.md](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)
+says how an opening ends.
+
+1. List the bindings: `kubectl -n exomem-cloud logs deployment/cellctl --since=1h | grep 'past their TTL'`.
+2. Check the reaper: `kubectl -n exomem-cloud get deployment exomem-break-glass-reaper`.
+3. Read why it does not end them: `kubectl -n exomem-cloud logs deployment/exomem-break-glass-reaper --since=1h`.
+4. If the Deployment shows no ready pod, fix the reason that `kubectl -n exomem-cloud describe deployment exomem-break-glass-reaper` shows.
+5. If the reaper runs and logs `was not fully ended`, fix the API error that the line names.
+6. If the reaper cannot run soon, end each listed opening's sessions as the admin: `kubectl -n <namespace> delete pods --all`.
+   Admission lets only the reaper delete the binding, so it stays until the reaper runs.
+   Its certificate expires within the hour after its mint, and grants no new exec after that.
+
+Expected result: the reaper logs `deleted <n> binding(s)`, step 1 lists nothing
+new, and a `RESOLVED: break-glass-overdue` email follows within a few minutes.
 
 ## Move a cell to a new claim
 

@@ -186,24 +186,43 @@ opt-in tenant lock under the owner's own key.
 
 ## Break-glass
 
-**Claim.** Reaching your content takes administrator access to the server, or an emergency credential
-that the procedure issues for at most an hour. The cluster does not yet enforce that limit.
+**Claim.** Reaching your content takes administrator access to the server, or an emergency credential for
+one cell that lasts at most an hour. The credential reaches only that cell and only what its role allows.
 
-**Public code.** The binding `exomem-break-glass` in
-[operator-access.yaml](../infra/helm/platform/templates/operator-access.yaml) maps the group
-`exomem:break-glass` to `cluster-admin`.
+**Public code.**
+- The role `exomem-break-glass-cell` in
+  [operator-access.yaml](../infra/helm/platform/templates/operator-access.yaml) allows exec into pods and
+  the read of a pod that exec makes first, and nothing else. It reads no Secret, lists nothing and allows no
+  pod logs.
+- No binding gives the group `exomem:break-glass` a role. Each opening binds only its own user, with a
+  RoleBinding of that role. Admission refuses a binding of any other role to a break-glass user.
+- The admission policy `exomem-break-glass-binding` in the same file admits such a RoleBinding only in one
+  cell's namespace or in a scratch namespace of that cell. The user must be named for that cell and one
+  opening, and the binding must carry a lifetime label of at most 55 minutes. Only the reaper may delete the
+  binding, except while its namespace is going away. Anyone else may only shorten the lifetime.
 
-**Operator's statement.** No standing credential carries that group. The issue procedure creates a client
-certificate that expires after one hour. The procedure sets that lifetime, and no public policy enforces it.
+**Operator's statement.** No standing credential carries that group. The issue procedure asks for a client
+certificate that lasts one hour, and refuses a certificate that lasts longer. The server's signing cap, which
+holds every certificate to that hour, is off by default. It applies from the operator window that switches pod
+traffic between nodes to the encrypted backend. The reaper in cellctl's image deletes each lapsed binding.
+Before it deletes the last binding of a namespace, it deletes every pod there, which ends the session, and the
+cell restarts once. The issue procedure, the signing cap and the reaper are not in the trust set, and no
+public policy limits them.
 
-**Check.** Read the binding.
+**Check.** Read the role and the binding policy. A new opening's certificate shows `notAfter` within one hour
+of its issue.
 
-**Limits.** An administrator can issue a longer certificate. Substrate's database credential can mint a
+**Limits.** An administrator can delete the policy, the role or the reaper, and can read a Secret with the
+server's own kubeconfig, so these limits stop accidents, not intent. An opening can exec into the cell's pods
+until its binding lapses, and a shell there sees what the pod's own environment holds. A pod then stops
+within its termination grace, which the 55-minute lifetime leaves room for inside the hour.
+Substrate's database credential can mint a
 token for any account, and Substrate's admin token can set a cell image. The cluster audit log does not
 record either Substrate request. An image change appears there only as its effect, cellctl's StatefulSet
 update.
 
-**Changing.** `make-cloud-cells-operator-resistant` adds presence-gated administrator credentials.
+**Changing.** `make-cloud-cells-operator-resistant` adds presence-gated administrator credentials. The
+signing cap shares its server restart with the backend switch of `encrypt-cloud-pod-traffic`.
 
 ## Audit logging
 
@@ -320,11 +339,11 @@ key watcher; the key custodian limits the locked backups.
   reads that rule back from the provider. The age rule needs the nightly backup to run, so the key watcher
   alerts when the newest finished backup set is older than 36 hours, and when the bucket's rules change.
 - Snapshots on the server node keep copies until K3s prunes them. `node_snapshots_cleared_at` records when
-  none taken before the last live key remain.
+  none taken before the last live key remain. No public policy limits the pruning.
 - Locked backups stay about 31 days by default, plus the provider's delay, because their 30-day lock
   outlasts the 7-day grace. The bucket setting allows a lock of up to 60 days.
 - With the key custodian off, no component purges backups. An old cell's backups in the legacy bucket
-  wait for an operator to empty them.
+  wait for an operator to empty them. No public policy limits how long they stay.
 
 **Changing.** `automate-cell-storage-deletion` still needs its final live verification.
 
