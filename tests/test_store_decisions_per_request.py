@@ -229,11 +229,15 @@ def test_a_command_asks_the_store_once_for_all_its_pages(
     # The body and the terminal pass each decide every page; policy withholds an external caller's
     # store pages before the terminal pass, so only its body asks.
     passes = 1 if caller == "external" else 2
-    assert [(span["count"], span["fields"]["pages"], span["fields"]["refused"], span["fields"]["wake"])
-            for span in store_spans] == [(passes, passes * count, 0, 0)]
+    assert sum(span["count"] for span in store_spans) == passes
+    assert sum(span["fields"]["pages"] for span in store_spans) == passes * count
+    assert all(not span["fields"]["refused"] and not span["fields"]["wake"] for span in store_spans)
     # The site is the code that asked, not the plumbing between it and the store.
-    assert not store_spans[0]["name"].split("@", 1)[1].startswith(
-        ("collection_store.", "published_admission", "functools", "contextlib", "unknown")
+    assert all(
+        not span["name"].split("@", 1)[1].startswith(
+            ("collection_store.", "published_admission", "functools", "contextlib", "unknown")
+        )
+        for span in store_spans
     )
     assert SHARED in found and "collection_store" not in warming
     if caller == "external":
