@@ -611,14 +611,17 @@ says how an opening ends. Run this procedure on the node with its admin kubeconf
    settings=$(admin -n exomem-platform get configmap exomem-break-glass -o json) &&
    ttl_label=$(jq -er '.data.ttlLabel | select(length > 0)' <<< "$settings") &&
    role=$(jq -er '.data.role | select(length > 0)' <<< "$settings") &&
+   max_ttl=$(jq -er '.data.maxTtlSeconds | tonumber' <<< "$settings") &&
    bindings=$(admin get rolebindings --all-namespaces --selector="$ttl_label" -o json) &&
+   printf 'Maximum TTL is %s seconds.\n' "$max_ttl" &&
    jq -r --arg label "$ttl_label" --arg role "$role" '
      .items[] | select(.roleRef.kind == "ClusterRole" and .roleRef.name == $role) |
      [.metadata.namespace, .metadata.name, .metadata.creationTimestamp, .metadata.labels[$label]] | @tsv
    ' <<< "$bindings"
    ```
 
-   A binding is overdue when its age exceeds its TTL by more than `breakGlass.overdueAfterMinutes`.
+   A binding expires at its creation time plus the lower of its TTL and the printed maximum.
+   It is overdue after `breakGlass.overdueAfterMinutes` more minutes.
 2. Check the reaper: `admin -n exomem-cloud get deployment exomem-break-glass-reaper`.
 3. Read why it does not end them: `admin -n exomem-cloud logs deployment/exomem-break-glass-reaper --since=1h`.
 4. If the Deployment shows no ready pod, fix the reason that `admin -n exomem-cloud describe deployment exomem-break-glass-reaper` shows.
@@ -626,10 +629,10 @@ says how an opening ends. Run this procedure on the node with its admin kubeconf
 6. If the reaper cannot run soon, agree a restart window with the recovery operator for each affected namespace.
    Finish or pause recovery safely and pause new openings for that namespace until the restart completes.
 7. Immediately before each restart, repeat step 1 and check every opening in the namespace.
-   Proceed only if the list still shows an overdue binding and every opening there has expired.
+   Proceed only if the list still shows an overdue binding and every binding there has expired.
    Run `admin -n <namespace> delete pods --all` to end the sessions.
    Admission lets only the reaper delete the bindings, so they stay until the reaper runs.
-8. If an overdue binding remains after the last affected certificate expires, repeat steps 6 and 7.
+8. If the restart happened before the last affected certificate expired, repeat steps 6 and 7 after that expiry.
    Use the `notAfter` time printed by the mint for each opening. If the time is unavailable, wait 61 minutes from that binding's creation time. The mint checks the certificate's maximum lifetime before creating its bindings.
 
 Expected result: the reaper logs `deleted <n> binding(s)`, step 1 lists no overdue binding,
