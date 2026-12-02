@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 from recall_parity import cli, private, reach
 
-from exomem import structured_collections
+from exomem import memory_refs, structured_collections
 
 BENCHMARKS = Path(__file__).resolve().parents[1] / "benchmarks"
 NOTES = "Knowledge Base/Notes"
@@ -117,6 +117,8 @@ def _arm(
     valid: bool = True,
     collections: dict | None = None,
     snapshot_sha256: str | None = None,
+    embedding_digest: str | None = None,
+    records_digest: str | None = None,
 ) -> None:
     directory = reach.reach_dir(root, "r1", arm)
     private.write_json(
@@ -127,8 +129,11 @@ def _arm(
             "vault": str(vault),
             **({"snapshot_sha256": snapshot_sha256} if snapshot_sha256 else {}),
             "cases_sha256": sha,
-            "profile": "lexical",
+            "profile": "embeddings" if embedding_digest else "lexical",
+            "embedding_seed": {"sha256": embedding_digest} if embedding_digest else None,
             "records_collections": collections,
+            "records_store_copied": collections is not None,
+            "records_input_sha256": records_digest,
         },
     )
     with private.open_new(directory / "captures.jsonl") as handle:
@@ -215,12 +220,8 @@ def test_a_record_key_counts_a_served_row_of_its_collection_and_a_linked_manifes
     assert report["coverage"]["cases_with_unmapped_references"] == 1
     # Tier B from a manifest is readable on its own: one key served a row, one only named the manifest.
     assert by_case["linked"]["record_keys_linked_only"] == 1
-    assert report["arms"]["base"]["record_keys"] == {
-        "scope": "decisive record keys of the scored cases; linked only is a named manifest and no served row",
-        "total": 3,
-        "served": 1,
-        "linked_only": 1,
-    }
+    counts = report["arms"]["base"]["record_keys"]
+    assert (counts["total"], counts["served"], counts["linked_only"]) == (3, 1, 1)
 
 
 def test_a_record_key_that_names_its_row_is_served_only_by_that_row(tmp_path: Path, snapshot: Path) -> None:
@@ -240,6 +241,72 @@ def test_a_record_key_that_names_its_row_is_served_only_by_that_row(tmp_path: Pa
     by_case = {row["case_id"]: row["base"] for row in report["per_case"]}
     assert (by_case["exact"]["recall_a"], by_case["exact"]["recall_ab"]) == (1.0, 1.0)
     assert (by_case["sibling"]["recall_a"], by_case["sibling"]["recall_ab"]) == (0.0, 1.0)
+
+
+def test_a_row_display_key_or_reference_in_its_values_cannot_prove_exact_identity(
+    tmp_path: Path, snapshot: Path
+) -> None:
+    decisive = {"ref": "records:Orders:order-1", "collection_id": ORDERS_ID, "item_key": "item-1"}
+    cases = [{"id": "c1", "turn": "t", "decisive_refs": [decisive]}]
+    target_ref = structured_collections.record_ref(ORDERS_ID, "item-1")
+    collection = {"ref": memory_refs.memory_ref(ORDERS_ID)}
+    base = _packet()
+    base["records"] = {
+        "entries": [{"collection": collection, "rows": [{"key": "order-1", "values": {"memo": target_ref}}]}]
+    }
+    cand = _packet()
+    cand["subject_records"] = {"entries": [{"collection": collection, "newest": [{"ref": target_ref}]}]}
+
+    report = _score(
+        tmp_path, snapshot, cases, [_row("c1", base, [])], [_row("c1", cand, [])],
+        collections={ORDERS_ID: MANIFEST},
+    )
+
+    [result] = report["per_case"]
+    assert (result["base"]["recall_a"], result["base"]["recall_ab"]) == (0.0, 1.0)
+    assert report["arms"]["base"]["record_keys"]["identity_unverified"] == 1
+    assert result["cand"]["recall_a"] == 1.0
+    assert report["arms"]["cand"]["record_keys"]["identity_unverified"] == 0
+
+
+@pytest.mark.parametrize(
+    ("base_input", "candidate_input", "reason"),
+    [
+        ({"collections": {ORDERS_ID: MANIFEST}}, {}, "different Records collection coverage"),
+        ({"embedding_digest": "base"}, {"embedding_digest": "candidate"}, "same index seed"),
+    ],
+)
+def test_reach_refuses_to_pair_arms_with_different_input_coverage(
+    tmp_path: Path, snapshot: Path, base_input: dict, candidate_input: dict, reason: str
+) -> None:
+    cases_path, sha = _cases(tmp_path, [{"id": "c1", "turn": "t"}])
+    root = tmp_path / "private"
+    rows = [_row("c1", _packet(), [])]
+    _arm(root, "base", snapshot, sha, rows, **base_input)
+    _arm(root, "cand", snapshot, sha, rows, **candidate_input)
+
+    with pytest.raises(reach.ReachError, match=reason):
+        reach.score_reach(root, "r1", cases_path, base="base", cand="cand")
+    with pytest.raises(reach.ReachError, match=reason):
+        reach.stability(root, "r1", cases_path, base="base", cand="cand")
+
+
+def test_scoring_requires_the_records_variant_to_be_declared(tmp_path: Path, snapshot: Path) -> None:
+    cases_path, sha = _cases(
+        tmp_path, [{"id": "c1", "turn": "t", "decisive_refs": [f"{NOTES}/lead.md"]}]
+    )
+    root = tmp_path / "private"
+    rows = [_row("c1", _packet(), [])]
+    collections = {ORDERS_ID: MANIFEST}
+    _arm(root, "base", snapshot, sha, rows, collections=collections, records_digest="before")
+    _arm(root, "cand", snapshot, sha, rows, collections=collections, records_digest="after")
+
+    with pytest.raises(reach.ReachError, match="use --records-variant"):
+        reach.score_reach(root, "r1", cases_path, base="base", cand="cand")
+
+    report = reach.score_reach(root, "r1", cases_path, base="base", cand="cand", records_variant=True)
+    assert report["records_comparison"]["variant_declared"]
+    assert report["records_comparison"]["inputs"]["cand"]["input_sha256"] == "after"
 
 
 def test_paired_differences_skip_ambiguous_cases_and_report_an_interval(
@@ -580,7 +647,7 @@ def test_the_records_store_is_copied_into_the_arm_and_the_source_is_never_writte
     arm_dir = reach.reach_dir(tmp_path / "private", "r1", "base")
 
     with reach.isolated_environment(arm_dir, snapshot, embeddings=False):
-        collections = reach.copy_records_store(source, snapshot)
+        collections, digest = reach.copy_records_store(source, snapshot)
         copied = connection.store_path(snapshot)
 
         assert copied.is_file() and arm_dir in copied.parents
@@ -588,7 +655,59 @@ def test_the_records_store_is_copied_into_the_arm_and_the_source_is_never_writte
             reach.copy_records_store(source, snapshot)
 
     assert collections == {}
+    assert len(digest) == 64
     assert hashlib.sha256(source.read_bytes()).hexdigest() == before
+
+
+def test_competing_capture_cannot_remove_the_winning_arm(
+    tmp_path: Path, snapshot: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "private"
+    arm = reach.reach_dir(root, "run", "base")
+    cases_path, _ = _cases(tmp_path, [{"id": "c1", "turn": "t"}])
+    mkdir = Path.mkdir
+
+    def claim(self: Path, *args, **kwargs):
+        if self == arm:
+            mkdir(arm, parents=True)
+            (arm / "winner").write_text("first run", encoding="utf-8")
+        return mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", claim)
+    with pytest.raises(reach.ReachError, match="already exist"):
+        reach.capture_arm(root, run="run", arm="base", vault=snapshot, cases_path=cases_path)
+
+    assert (arm / "winner").read_text(encoding="utf-8") == "first run"
+
+
+def test_capture_refuses_to_copy_into_a_git_checkout_through_a_symlink(
+    tmp_path: Path, snapshot: Path
+) -> None:
+    root = tmp_path / "private"
+    root.mkdir()
+    checkout = tmp_path / "checkout"
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    (root / "reach").symlink_to(checkout, target_is_directory=True)
+    cases_path, _ = _cases(tmp_path, [{"id": "c1", "turn": "t"}])
+
+    with pytest.raises(reach.ReachError, match="output path crosses a symlink"):
+        reach.capture_arm(root, run="run", arm="base", vault=snapshot, cases_path=cases_path)
+
+    assert not (checkout / "run").exists()
+
+
+def test_capture_refuses_a_snapshot_symlink(tmp_path: Path, snapshot: Path) -> None:
+    outside = tmp_path / "outside.md"
+    outside.write_text("outside the snapshot", encoding="utf-8")
+    (snapshot / "linked.md").symlink_to(outside)
+    root = tmp_path / "private"
+    cases_path, _ = _cases(tmp_path, [{"id": "c1", "turn": "t"}])
+
+    with pytest.raises(reach.ReachError, match="snapshot contains a symlink"):
+        reach.capture_arm(root, run="run", arm="base", vault=snapshot, cases_path=cases_path)
+
+    assert outside.read_text(encoding="utf-8") == "outside the snapshot"
+    assert not reach.reach_dir(root, "run", "base").exists()
 
 
 def test_an_arm_serves_the_semantic_index_its_seed_holds(tmp_path: Path, snapshot: Path) -> None:

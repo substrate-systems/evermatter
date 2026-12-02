@@ -94,8 +94,11 @@ def search_arguments(query: str) -> dict[str, Any]:
 
 
 def reach_dir(root: Path, run: str, arm: str | None = None) -> Path:
-    base = root / "reach" / run
-    return base if arm is None else base / arm
+    base = Path(root).resolve() / "reach" / check_name("run", run)
+    directory = base if arm is None else base / check_name("arm", arm)
+    if directory.resolve() != directory:
+        raise ReachError("the reach output path crosses a symlink; choose a different private directory")
+    return directory
 
 
 def check_name(kind: str, value: str) -> str:
@@ -142,6 +145,7 @@ def isolated_environment(
         "EXOMEM_LOG_DIR": str(arm_dir / "logs"),
         "EXOMEM_CONFIG_PATH": str(arm_dir / "config.json"),
         "EXOMEM_WRITER_LEASE_STATE_DIR": str(arm_dir / "leases"),
+        "EXOMEM_WRITER_LEASE_URL": "",
         # The lexical profile is the default. A run that asks for embeddings must get them or stop.
         "EXOMEM_DISABLE_EMBEDDINGS": "" if embeddings else "1",
         # The capture starts the product's own warm-up thread; an inherited switch must not turn it off.
@@ -165,8 +169,13 @@ def isolated_environment(
                 os.environ[name] = value
 
 
-def copy_records_store(records_db: Path, vault: Path) -> dict[str, str]:
-    """Copy a Records store into the arm's state, and return each collection's manifest path by id.
+def _file_digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def copy_records_store(records_db: Path, vault: Path) -> tuple[dict[str, str], str]:
+    """Copy a Records store into the arm's state, returning its collections and input digest.
 
     The source opens read-only and the copy uses the SQLite backup API, so a store a live service holds
     open is read consistently and never written. The copy then opens its writer once, which migrates it to
@@ -190,6 +199,7 @@ def copy_records_store(records_db: Path, vault: Path) -> dict[str, str]:
     finally:
         copy.close()
         source.close()
+    input_digest = _file_digest(target)
     # The arm owns this copy alone, so its writer needs no lease.
     with connection.open_writer(target, lease_check=lambda: True):
         pass
@@ -201,7 +211,7 @@ def copy_records_store(records_db: Path, vault: Path) -> dict[str, str]:
     if version is None or int(version[0]) != schema.SCHEMA_VERSION:
         raise ReachError(f"the Records store copy is at schema {version and version[0]}, "
                          f"not {schema.SCHEMA_VERSION}; its reads would all refuse")
-    return {str(collection_id): str(path) for collection_id, path in rows}
+    return {str(collection_id): str(path) for collection_id, path in rows}, input_digest
 
 
 def copy_embedding_index(seed_dir: Path, vault: Path) -> dict[str, str]:
@@ -247,11 +257,7 @@ def copy_embedding_index(seed_dir: Path, vault: Path) -> dict[str, str]:
         reader.close()
     if pointer.is_file():
         shutil.copyfile(pointer, target_dir / index_paths.ACTIVE_SIDECAR_POINTER)
-    digest = hashlib.sha256()
-    with target.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return {"seed": str(Path(seed_dir).resolve()), "sidecar": name, "sha256": digest.hexdigest()}
+    return {"seed": str(Path(seed_dir).resolve()), "sidecar": name, "sha256": _file_digest(target)}
 
 
 class ToolCaller:
@@ -450,7 +456,9 @@ def snapshot_digest(vault: Path) -> str:
     """One digest of every file's path and bytes, so arms can show they read the same snapshot wherever it lies."""
     digest = hashlib.sha256()
     for path in sorted(Path(vault).rglob("*")):
-        if path.is_file() and not path.is_symlink():
+        if path.is_symlink():
+            raise ReachError("the vault snapshot contains a symlink; supply a self-contained snapshot")
+        if path.is_file():
             digest.update(path.relative_to(vault).as_posix().encode() + b"\0")
             with path.open("rb") as handle:
                 for block in iter(lambda: handle.read(1 << 20), b""):
@@ -473,27 +481,28 @@ def capture_arm(
     poll_s: float = DEFAULT_POLL_S,
 ) -> dict[str, Any]:
     """Capture one arm's recall and search answers for every case, and write its manifest last."""
-    check_name("run", run)
-    check_name("arm", arm)
     source_vault = Path(vault).resolve()
     if not source_vault.is_dir():
         raise ReachError("the snapshot directory does not exist")
     cases_bytes = Path(cases_path).read_bytes()
     cases = read_cases(cases_path)
-    arm_dir = reach_dir(root, run, arm)
-    if arm_dir.exists():
-        raise ReachError("this run and arm already exist; artifacts are immutable")
-    if embedding_seed is not None and not embeddings:
-        raise ReachError("an embedding seed serves only an embeddings run")
+    arm_dir = private.private_root(reach_dir(root, run, arm))
+    if arm_dir.is_relative_to(source_vault):
+        raise ReachError("put the private output directory outside the vault snapshot")
+    if embeddings != (embedding_seed is not None):
+        raise ReachError("an embeddings run requires a seed, and a lexical run cannot use one")
+    try:
+        arm_dir.mkdir(parents=True, mode=0o700)
+    except FileExistsError as error:
+        raise ReachError("this run and arm already exist; artifacts are immutable") from error
 
     created = dt.datetime.now(dt.UTC)
     try:
         # The product writes into the vault it serves (governance receipts, for one), so each arm runs
         # on its own copy and the snapshot that every arm shares stays as it was taken.
-        snapshot_sha256 = snapshot_digest(source_vault)
-        arm_dir.mkdir(parents=True, mode=0o700)
         vault = arm_dir / "vault"
         shutil.copytree(source_vault, vault, symlinks=True)
+        snapshot_sha256 = snapshot_digest(vault)
         with isolated_environment(arm_dir, vault, embeddings=embeddings) as settings:
             profile = _embeddings_profile(embeddings)
             from exomem import embeddings as embeddings_module
@@ -503,7 +512,9 @@ def capture_arm(
             # Start-up writes the first state manifest only while the arm's state is empty; a copied
             # semantic index would make it refuse as unmigrated state, so the manifest comes first.
             state_migration.bootstrap_fresh_state(vault)
-            collections = copy_records_store(records_db, vault) if records_db is not None else None
+            collections, records_input_sha256 = (
+                copy_records_store(records_db, vault) if records_db is not None else (None, None)
+            )
             seeded = (
                 copy_embedding_index(embedding_seed, vault) if embedding_seed is not None else None
             )
@@ -587,6 +598,7 @@ def capture_arm(
         "readiness": readiness,
         "records_store_copied": records_db is not None,
         "records_collections": collections,
+        "records_input_sha256": records_input_sha256,
         "embedding_seed": seeded,
         "environment": sorted(settings),
         "calls": {"recall_context": len(rows), "search_memory": len(rows)},
@@ -600,12 +612,30 @@ def capture_arm(
 # ---------------------------------------------------------------------------
 
 
-def shared_snapshot(root: Path, run: str, arms: Mapping[str, Arm]) -> Path:
-    """The snapshot both arms read, to resolve references against; refuses arms that read different ones.
+def shared_snapshot(
+    root: Path, run: str, arms: Mapping[str, Arm], cases_sha256: str, *, records_variant: bool
+) -> Path:
+    """Resolve references against the shared inputs, refusing unrelated captures.
 
     Arms that recorded a snapshot digest match by it, so a snapshot may move; older arms match by path.
     An arm's own copy is preferred, since it holds the snapshot's bytes wherever the source now lies.
     """
+    for name, arm in arms.items():
+        if arm.manifest["cases_sha256"] != cases_sha256:
+            raise ReachError(f"arm {name} was captured against a different cases file")
+    base, cand = [arm.manifest for arm in arms.values()]
+    if base.get("records_collections") != cand.get("records_collections"):
+        raise ReachError("the two arms were captured with different Records collection coverage")
+    base_records, cand_records = base.get("records_input_sha256"), cand.get("records_input_sha256")
+    if base_records and cand_records and base_records != cand_records and not records_variant:
+        raise ReachError("the Records snapshots differ; use --records-variant to compare that change")
+    seed_digests = {
+        (arm.manifest.get("embedding_seed") or {}).get("sha256")
+        for arm in arms.values()
+        if arm.manifest["profile"] == "embeddings"
+    }
+    if None in seed_digests or len(seed_digests) > 1:
+        raise ReachError("embeddings arms must name the same index seed digest")
     digests = {arm.manifest.get("snapshot_sha256") for arm in arms.values()}
     paths = {arm.manifest["vault"] for arm in arms.values()}
     if (None in digests and len(paths) != 1) or (None not in digests and len(digests) != 1):
@@ -624,7 +654,7 @@ class Arm:
 
 
 def load_arm(root: Path, run: str, arm: str) -> Arm:
-    directory = reach_dir(root, run, check_name("arm", arm))
+    directory = reach_dir(root, run, arm)
     manifest = private.read_json(directory / "manifest.json")
     if not manifest.get("valid"):
         raise ReachError(
@@ -709,6 +739,7 @@ class Served:
     linked: set[str] = field(default_factory=set)  # link targets of served leads, pointers, related pages
     rows: set[str] = field(default_factory=set)  # collections with a served row, in any block
     row_keys: set[tuple[str, str]] = field(default_factory=set)  # (collection id, item key) of each served row
+    unverified_rows: set[str] = field(default_factory=set)  # collections with rows that omit a stable identity
     linked_rows: set[str] = field(default_factory=set)
 
     @property
@@ -726,24 +757,44 @@ def _first_page(item: Mapping[str, Any], resolver: Resolver) -> str | None:
     return None
 
 
-def _rows_in(value: Any, served: Served) -> None:
-    """Every row reference in a block, except those a lead merely links to: its collection and its item key."""
+def _record_row_ref(value: Any, served: Served) -> bool:
+    """Record a row's identity after the caller identifies the packet field that carries it."""
     from exomem import structured_collections
 
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key == "links":
-                continue
-            if isinstance(item, str):
-                parsed = structured_collections.parse_row_ref(item)
-                if parsed is not None:
-                    served.rows.add(parsed[1])
-                    served.row_keys.add((parsed[1], parsed[2]))
-            else:
-                _rows_in(item, served)
-    elif isinstance(value, list):
-        for item in value:
-            _rows_in(item, served)
+    parsed = structured_collections.parse_row_ref(value) if isinstance(value, str) else None
+    if parsed is None:
+        return False
+    served.rows.add(parsed[1])
+    served.row_keys.add((parsed[1], parsed[2]))
+    return True
+
+
+def _record_content_ref(item: Mapping[str, Any], served: Served) -> None:
+    for key in _REF_KEYS:
+        if _record_row_ref(item.get(key), served):
+            return
+
+
+def _record_block_rows(packet: Mapping[str, Any], served: Served, resolver: Resolver) -> None:
+    from exomem import memory_refs
+
+    collections_by_path = {path: cid for cid, path in resolver.manifests.items()}
+    # The recall packet fixes these two block and row-list names.
+    for name, row_list in (("records", "rows"), ("subject_records", "newest")):
+        block = packet.get(name)
+        entries = _block_items(block.get("entries")) if isinstance(block, dict) else ()
+        for entry in entries:
+            collection = entry.get("collection")
+            ref = collection.get("ref") if isinstance(collection, dict) else None
+            identity = None
+            if isinstance(ref, str):
+                identity = memory_refs.parse_memory_ref(ref) or collections_by_path.get(page_key(ref))
+            for row in _block_items(entry.get(row_list)):
+                if not _record_row_ref(row.get("ref"), served) and identity is not None:
+                    # The rendered natural key can be truncated or join several fields. It proves
+                    # collection reach, but cannot identify an exact stored item.
+                    served.rows.add(identity)
+                    served.unverified_rows.add(identity)
 
 
 def _block_items(block: Any) -> list[Mapping[str, Any]]:
@@ -763,6 +814,7 @@ def served_by(packet: Any, resolver: Resolver) -> Served:
         page = _first_page(lead, resolver)
         if page is not None:
             served.leads.append(page)
+        _record_content_ref(lead, served)
         for link in lead.get("links") or ():
             target = link.get("target_ref") if isinstance(link, dict) else None
             if not isinstance(target, str):
@@ -772,13 +824,16 @@ def served_by(packet: Any, resolver: Resolver) -> Served:
                 served.linked_rows.add(collection)
             elif (linked := resolver.page(target)) is not None:
                 served.linked.add(linked)
-    for names, into in ((_CONTENT_BLOCKS, served.stances), (_POINTER_BLOCKS, served.linked)):
-        for name in names:
-            for item in _block_items(packet.get(name)):
-                page = _first_page(item, resolver)
-                if page is not None:
-                    into.add(page)
-    _rows_in(packet, served)
+    for name in _CONTENT_BLOCKS:
+        for item in _block_items(packet.get(name)):
+            if (page := _first_page(item, resolver)) is not None:
+                served.stances.add(page)
+            _record_content_ref(item, served)
+    for name in _POINTER_BLOCKS:
+        for item in _block_items(packet.get(name)):
+            if (page := _first_page(item, resolver)) is not None:
+                served.linked.add(page)
+    _record_block_rows(packet, served, resolver)
     return served
 
 
@@ -937,6 +992,10 @@ def _arm_row(
         "record_keys": len(record_outcomes),
         "record_keys_served": sum(a for a, _ in record_outcomes),
         "record_keys_linked_only": sum(ab and not a for a, ab in record_outcomes),
+        "record_keys_identity_unverified": sum(
+            ref.item_key is not None and not a and bool(served.unverified_rows.intersection(ref.collections))
+            for ref, (a, _) in zip(refs, outcomes, strict=True)
+        ),
         "recall_error": None if captured["recall"]["ok"] else captured["recall"]["error"]["kind"],
         "recall_abstained": bool(isinstance(packet, dict) and packet.get("abstained")),
         "search_not_a_result": captured["search"].get("not_a_result"),
@@ -986,6 +1045,7 @@ def score_reach(
     cand: str,
     seed: int = DEFAULT_SEED,
     resamples: int = DEFAULT_RESAMPLES,
+    records_variant: bool = False,
 ) -> dict[str, Any]:
     """Per-case and per-arm reach shares, and the paired differences ``cand`` minus ``base``."""
     if base == cand:
@@ -993,14 +1053,8 @@ def score_reach(
     arms = {name: load_arm(root, run, name) for name in (base, cand)}
     cases = read_cases(cases_path)
     sha = hashlib.sha256(Path(cases_path).read_bytes()).hexdigest()
-    for name, arm in arms.items():
-        if arm.manifest["cases_sha256"] != sha:
-            raise ReachError(f"arm {name} was captured against a different cases file")
-    collections = {
-        **(arms[base].manifest["records_collections"] or {}),
-        **(arms[cand].manifest["records_collections"] or {}),
-    }
-    resolver = build_resolver(shared_snapshot(root, run, arms), collections)
+    vault = shared_snapshot(root, run, arms, sha, records_variant=records_variant)
+    resolver = build_resolver(vault, arms[base].manifest.get("records_collections"))
 
     scored: list[dict[str, Any]] = []
     undecided = no_refs = 0
@@ -1056,6 +1110,7 @@ def score_reach(
         "schema": RUN_SCHEMA + "/score",
         "run": run,
         "difference": f"{cand} minus {base}",
+        "records_comparison": _records_comparison(arms, records_variant),
         "bootstrap": {
             "method": "percentile, cases resampled with replacement",
             "resamples": resamples,
@@ -1089,14 +1144,14 @@ def score_reach(
                     for metric in ("recall_a", "recall_ab", "search_found")
                 },
                 "record_keys": {
-                    "scope": "decisive record keys of the scored cases; linked only is a named manifest "
-                    "and no served row",
+                    "scope": "decisive record keys of the scored cases; exact credit requires stable row identity",
                     **{
                         metric: sum(row[name][f"record_keys{suffix}"] for row in scored)
                         for metric, suffix in (
                             ("total", ""),
                             ("served", "_served"),
                             ("linked_only", "_linked_only"),
+                            ("identity_unverified", "_identity_unverified"),
                         )
                     },
                 },
@@ -1110,13 +1165,29 @@ def score_reach(
     }
 
 
-def stability(root: Path, run: str, cases_path: Path, *, base: str, cand: str) -> dict[str, Any]:
+def _records_comparison(arms: Mapping[str, Arm], variant: bool) -> dict[str, Any]:
+    return {
+        "variant_declared": variant,
+        "inputs": {
+            name: {
+                "store_copied": arm.manifest.get("records_store_copied"),
+                "input_sha256": arm.manifest.get("records_input_sha256"),
+            }
+            for name, arm in arms.items()
+        },
+    }
+
+
+def stability(
+    root: Path, run: str, cases_path: Path, *, base: str, cand: str, records_variant: bool = False
+) -> dict[str, Any]:
     """For a control set without keys: how many of the base arm's served leads the candidate still serves."""
     if base == cand:
         raise ReachError("--base and --cand must name two different arms")
     arms = {name: load_arm(root, run, name) for name in (base, cand)}
     cases = read_cases(cases_path)
-    resolver = build_resolver(shared_snapshot(root, run, arms), None)
+    sha = hashlib.sha256(Path(cases_path).read_bytes()).hexdigest()
+    resolver = build_resolver(shared_snapshot(root, run, arms, sha, records_variant=records_variant), None)
 
     rows: list[dict[str, Any]] = []
     for case in cases:
@@ -1149,6 +1220,7 @@ def stability(root: Path, run: str, cases_path: Path, *, base: str, cand: str) -
         "schema": RUN_SCHEMA + "/stability",
         "run": run,
         "difference": f"{cand} against {base}",
+        "records_comparison": _records_comparison(arms, records_variant),
         "coverage": {
             "cases": len(rows),
             "with_base_leads": len(measured),
@@ -1206,7 +1278,9 @@ def _capture_command(args: argparse.Namespace) -> int:
 
 
 def _write_report(root: Path, run: str, name: str, report: dict[str, Any]) -> Path:
-    path = reach_dir(root, run) / name
+    path = private.private_root(reach_dir(root, run)) / name
+    if path.is_symlink():
+        raise ReachError("the report path is a symlink; choose a different private directory")
     private.write_json(path, report, overwrite=True)
     return path
 
@@ -1221,6 +1295,7 @@ def _score_command(args: argparse.Namespace) -> int:
         cand=args.cand,
         seed=args.seed,
         resamples=args.resamples,
+        records_variant=args.records_variant,
     )
     path = _write_report(root, args.run, f"score-{args.base}-vs-{args.cand}.json", report)
     print(
@@ -1229,6 +1304,7 @@ def _score_command(args: argparse.Namespace) -> int:
                 key: report[key]
                 for key in (
                     "difference",
+                    "records_comparison",
                     "coverage",
                     "arms",
                     "paired",
@@ -1244,7 +1320,9 @@ def _score_command(args: argparse.Namespace) -> int:
 
 def _stability_command(args: argparse.Namespace) -> int:
     root = private.private_root(args.private_dir)
-    report = stability(root, args.run, Path(args.cases), base=args.base, cand=args.cand)
+    report = stability(
+        root, args.run, Path(args.cases), base=args.base, cand=args.cand, records_variant=args.records_variant
+    )
     path = _write_report(root, args.run, f"stability-{args.base}-vs-{args.cand}.json", report)
     print(
         json.dumps(
@@ -1252,6 +1330,7 @@ def _stability_command(args: argparse.Namespace) -> int:
                 key: report[key]
                 for key in (
                     "difference",
+                    "records_comparison",
                     "coverage",
                     "retained_share",
                     "dropped_leads_total",
@@ -1280,6 +1359,7 @@ def add_commands(commands: Any) -> None:
     def pair(command: argparse.ArgumentParser) -> None:
         command.add_argument("--base", required=True, help="the baseline arm name")
         command.add_argument("--cand", required=True, help="the candidate arm name")
+        command.add_argument("--records-variant", action="store_true", help="compare a deliberate change to the Records snapshot")
 
     capture_cmd = commands.add_parser(
         "reach-capture", help="capture recall and search for every case, in process"
