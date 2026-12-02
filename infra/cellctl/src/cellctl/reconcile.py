@@ -27,6 +27,7 @@ from kubernetes.client.rest import ApiException
 from . import alerts, cell_readiness, db
 from .backup_source import MEDIA_COLLECTION_COMPLETE
 from .barriers import crosses_backward, crosses_forward, image_digest, needs_history, parse_release
+from .break_glass import BreakGlassSettings, OpeningBinding, overdue_bindings
 from .capacity import (
     GIB,
     CapacityConfig,
@@ -416,6 +417,9 @@ class LoopMemory:
     # (bad, unreadable) nodes each host alert last logged: the email names none.
     host_alerts_at: datetime | None = None
     host_alert_nodes: dict[str, tuple[list[str], list[str]]] = field(default_factory=dict)
+    # D6 amendment (task 4.8): when the break-glass bindings were last listed, and the overdue ones last logged.
+    break_glass_checked_at: datetime | None = None
+    break_glass_overdue: list[str] = field(default_factory=list)
     # D4: when this process first saw each node absent from the API, until it
     # is seen present again. A restart restarts every clock.
     node_absent_since: dict[str, datetime] = field(default_factory=dict)
@@ -608,6 +612,9 @@ class ClusterConfig:
     # cell-disk-low alerts. main.py always sets them (it refuses to start
     # without); None, for a caller that builds a config by hand, evaluates neither.
     alert_thresholds: alerts.AlertThresholds | None = None
+    # D6 amendment (task 4.8): the break-glass role, TTL label and bounds the chart renders. main.py always sets
+    # them; None, for a caller that builds a config by hand, runs no overdue check.
+    break_glass: BreakGlassSettings | None = None
 
     def __post_init__(self) -> None:
         cell_ids = self.dedicated_cell_ids
@@ -777,6 +784,7 @@ class ClusterGateway:
         self, *, csi_driver: str, shared_policy: SharedWorkerPolicy | None = None
     ) -> CapacityObservation: ...  # pragma: no cover
     def local_capacity_inputs(self, local: LocalStorage) -> LocalCapacityObservation: ...  # pragma: no cover
+    def list_break_glass_bindings(self, role: str, ttl_label: str) -> list[OpeningBinding]: ...  # pragma: no cover
     def read_secret_value(self, namespace: str, name: str, key: str) -> str: ...  # pragma: no cover
     def scrape_pod_metrics(self, namespace: str, selector: str, port: int) -> dict[str, str]: ...  # pragma: no cover
     def read_cell_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]: ...  # pragma: no cover
@@ -2044,6 +2052,10 @@ async def reconcile_once(
     # Database-only retirement runs before Kubernetes or provider availability can delay it.
     await db.retire_content_keys(connection, now, media_keys=cluster_config.reads_media_keys)
 
+    # D6 amendment: a stopped reaper must show even while cellctl's own confinement is missing, so this
+    # runs before the self-check below, which can end the pass. It never ends a pass itself.
+    await _break_glass_alert(cluster, cluster_config, now, memory)
+
     # D4 self-check: without cellctl's own admission confinement in place,
     # its ClusterRole is close to cluster-admin. Do nothing this pass rather
     # than act unconfined.
@@ -2594,6 +2606,39 @@ async def _growth_alert(
 HOST_ALERT_INTERVAL = timedelta(minutes=1)
 # How often the cell-recall-lagging alert reads the cells' readiness answers.
 RECALL_LAG_INTERVAL = timedelta(minutes=1)
+
+
+BREAK_GLASS_CHECK_INTERVAL = timedelta(minutes=1)
+
+
+async def _break_glass_alert(
+    cluster: ClusterGateway, cluster_config: ClusterConfig, now: datetime, memory: LoopMemory
+) -> None:
+    """D6 amendment: one platform alert while a break-glass binding stays more than the grace past its TTL,
+    which a working reaper would have deleted. The read is cellctl's own and read-only; the reaper's
+    health is judged by what it leaves behind, so a stopped, crashed or blocked reaper all show. A list
+    that fails sends nothing, and neither resolves nor raises the alert. Nothing is read with no receiver
+    to tell. The bindings go to the log, because the email names none."""
+
+    settings = cluster_config.break_glass
+    if settings is None or cluster_config.alert_delivery_secret is None:
+        return
+    if memory.break_glass_checked_at is not None and now - memory.break_glass_checked_at < BREAK_GLASS_CHECK_INTERVAL:
+        return
+    memory.break_glass_checked_at = now
+    try:
+        bindings = await asyncio.to_thread(cluster.list_break_glass_bindings, settings.role, settings.ttl_label)
+    except Exception as error:  # noqa: BLE001 - an alert must not take the pass down
+        logger.error("cellctl: the break-glass bindings could not be listed, so no overdue alert is read: %s",
+                     _describe_error(error))
+        return
+    overdue = sorted(f"{binding.namespace}/{binding.name}" for binding in overdue_bindings(bindings, settings, now))
+    if overdue != memory.break_glass_overdue:
+        memory.break_glass_overdue = overdue
+        if overdue:
+            logger.warning("cellctl: break-glass bindings are past their TTL, so the reaper is not ending them: %s",
+                           ", ".join(overdue))
+    await _deliver_alert(cluster, cluster_config, memory, alerts.BREAK_GLASS_OVERDUE_ALERT, bool(overdue), now)
 
 
 async def _host_alerts(

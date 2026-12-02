@@ -174,6 +174,9 @@ class FakeClusterGateway:
     def scrape_pod_metrics(self, namespace: str, selector: str, port: int) -> dict[str, str]:
         return {}
 
+    def list_break_glass_bindings(self, role: str, ttl_label: str) -> list:
+        return []
+
     def read_cell_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]:
         return {cell: body for cell, body in self.readiness.items() if cell in addresses}
 
