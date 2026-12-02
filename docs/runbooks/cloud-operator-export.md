@@ -282,8 +282,11 @@ kubectl -n "$SCRATCH" wait --for=condition=Ready pod/vault-archive --timeout=180
 ```
 
 Open break-glass for the archive exec, naming the scratch namespace alone, and
-record the CSR name with the authorization. The opening lasts one hour. If the
-hour passes before the archive is done, open a new one the same way:
+record the CSR name with the authorization. The mint prints a `lapses=` time,
+at most 55 minutes away by default. The reaper then deletes the scratch pods,
+which ends the archive exec. If the archive may still run then, open a second
+shell on the node a few minutes before that time, and run this block there
+again. Do not wait for the first opening to lapse:
 
 ```bash
 BREAK_GLASS_DIR=$(bash infra/scripts/cloud_break_glass.sh mint "$CELL_ID" "$SCRATCH")

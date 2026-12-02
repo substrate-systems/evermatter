@@ -873,3 +873,55 @@ def test_the_drill_reads_the_cutoff_from_the_restore_log_and_fails_without_one(
         assert result.returncode == 1
         assert not result.stdout
         assert "no snapshot time" in result.stderr
+
+
+# A wait that outlasts the opening lets the reaper delete every pod of a namespace that the opening
+# named: during the in-place restore that is the Job's pod while it writes the tenant's volume, and
+# during the start it is the starting cell. The waits run on a fake clock: `sleep` and a blocking
+# rollout status advance it, the mint records when the newest binding lapses, and every poll checks
+# that a binding is still live.
+WAIT_FAKES = """
+CELL_ID=abcdefghijklmnop MODE=restore NS=exo-cell-$CELL_ID SCRATCH=exo-scratch-$CELL_ID-0a0b0c0d
+BG_DIR=$2/opening BG_LAPSES=0 BG_BOUND=0 FAKE=$2
+now() { cat "$FAKE/clock"; }
+advance() { echo $(($(now) + $1)) > "$FAKE/clock"; }
+date() { if [ "$*" = "-u +%s" ]; then now; else command date "$@"; fi; }
+sleep() { advance "$1"; }
+reaped() { [ "$(now)" -lt "$(cat "$FAKE/lapses")" ] || echo "reaped at $(now)" >> "$FAKE/reaped"; }
+# The mint, as cloud_break_glass.sh reports it: the bound is 55 minutes.
+break_glass_mint() {
+  echo $(($(now) + 3300)) > "$FAKE/lapses"
+  echo "minted at $(now)" >> "$FAKE/mints"
+  BREAK_GLASS_LAPSES_AT=$(($(now) + 3300)) BREAK_GLASS_MAX_TTL_SECONDS=3300
+}
+admin() {
+  reaped
+  case "$*" in
+    *"get namespace"*) ;;
+    *"get job"*) if [ "$(now)" -ge "$DONE_AT" ]; then echo 1/; else echo /; fi ;;
+    *"rollout status"*) [ "$(now)" -ge "$DONE_AT" ] || { advance 300; return 1; } ;;
+  esac
+}
+echo 0 > "$FAKE/clock"
+echo 99999999 > "$FAKE/lapses"
+mint_break_glass > /dev/null
+# The run reached the wait with ten minutes of the opening left.
+advance 2700
+"""
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the restore script is bash")
+@pytest.mark.parametrize(
+    ("wait", "lasts"),
+    [
+        ('wait_job "$NS" restore-in-place', 900),  # the in-place Job's deadline
+        ("wait_ready 30", 1500),  # a cell that rebuilds its index on start
+    ],
+)
+def test_a_wait_that_outlasts_the_opening_keeps_a_live_binding(tmp_path: Path, wait: str, lasts: int) -> None:
+    result = _restore_shell(tmp_path, f"{WAIT_FAKES}\n{wait}\necho waited", DONE_AT=str(2700 + lasts))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == "waited"
+    assert not (tmp_path / "reaped").exists(), (tmp_path / "reaped").read_text(encoding="utf-8")
+    assert len((tmp_path / "mints").read_text(encoding="utf-8").splitlines()) == 2

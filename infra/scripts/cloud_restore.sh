@@ -109,8 +109,8 @@ follow() {
   tail -n 40 "$STATE/$1/run.log"
 }
 
-# --- break-glass (cloud-operator-access.md): one hour, in memory, for exec alone. It is
-# minted into a new directory and swapped in only once it works, so a failed mint keeps
+# --- break-glass (cloud-operator-access.md): at most one hour, in memory, for exec alone. It
+# is minted into a new directory and swapped in only once it works, so a failed mint keeps
 # the identity in use. The opening is bound in the cell's own namespace for a restore,
 # which execs into it, and in this run's scratch namespace while that exists. A drill
 # never execs into the live cell, so its opening names no cell namespace and the reaper
@@ -132,20 +132,33 @@ mint_break_glass() {
   break_glass_mint "$new" "$CELL_ID" "${names[@]}" || return 1
   rm -rf -- "$BG_DIR"
   mv -- "$new" "$BG_DIR"
-  BG_EXPIRES=$BREAK_GLASS_NOT_AFTER
+  BG_LAPSES=$BREAK_GLASS_LAPSES_AT BG_BOUND=$BREAK_GLASS_MAX_TTL_SECONDS
 }
 
-# Mints again when less than 20 minutes remain, because a restore can outlast
-# one hour, and mints the first opening when none exists. The next opening is bound
-# before the current one lapses, so a namespace keeps a live binding and the reaper
-# restarts none of its pods mid-run. It fails only when no identity with a minute
-# left remains.
+# fresh_break_glass [SECONDS]: before an exec. Mints the first opening when none exists,
+# and the next one when the current one's bindings lapse within SECONDS (15 minutes by
+# default), because a restore can outlast an opening. The next opening is bound before
+# the current one lapses, so a namespace keeps a live binding and the reaper restarts
+# none of its pods mid-run. It fails only when no identity with a minute left remains.
 fresh_break_glass() {
-  local left=$((BG_EXPIRES - $(date -u +%s)))
-  [ "$left" -gt 1200 ] && return 0
+  local need=${1:-900} left=$((BG_LAPSES - $(date -u +%s)))
+  # A deployment with a short bound renews at half of it, not before every call.
+  [ "$need" -le $((BG_BOUND / 2)) ] || need=$((BG_BOUND / 2))
+  [ "$left" -gt "$need" ] && return 0
   mint_break_glass && return 0
-  echo "!! break-glass mint failed; the current identity has $left s left" >&2
+  echo "!! break-glass mint failed; the current opening lapses in $left s" >&2
   [ "$left" -gt 60 ]
+}
+
+# keep_break_glass [SECONDS]: on each round of a wait that can outlast the opening, such
+# as the in-place Job, which the reaper would otherwise delete while it writes the cell's
+# volume. While an opening is live, it mints the next one when the current one lapses
+# within SECONDS (10 minutes by default, longer than one round of any wait here). It
+# mints no first opening, and a failed mint does not end the wait: the next round or
+# exec tries again.
+keep_break_glass() {
+  [ "$BG_LAPSES" -gt "$(date -u +%s)" ] || return 0
+  fresh_break_glass "${1:-600}" || true
 }
 
 # cellctl backs up and stops cells in its nightly window (cells.backupWindow).
@@ -170,6 +183,7 @@ check_space() {
 wait_empty() {
   local out tries=0
   while [ "$tries" -lt 60 ]; do
+    keep_break_glass
     if out=$("$@") && [ -z "$out" ]; then return 0; fi
     tries=$((tries + 1))
     sleep 5
@@ -182,6 +196,7 @@ wait_empty() {
 wait_job() {
   local namespace=$1 job=$2 state="" reason pod_reason
   for _ in $(seq 196); do
+    keep_break_glass
     state=$(admin -n "$namespace" get job "$job" -o jsonpath='{.status.succeeded}/{.status.failed}') || state=""
     case "$state" in 1/*) return 0 ;; */1) break ;; esac
     sleep 5
@@ -235,6 +250,7 @@ hash_pod_roots() {
   local namespace=$1 pod=$2 label=$3 path name
   for path in "${BACKUP_PATHS[@]}"; do
     name=${path##*/}
+    fresh_break_glass || die 'no break-glass opening for the hash'
     opening -n "$namespace" exec "$pod" -- python3 -I -c "$DIGEST_SOURCE" hash "$path" \
       < /dev/null > "$HASH_DIR/$label-$name.hashes" || die "hashing $label $path failed"
     echo "$label $name entries=$(wc -l < "$HASH_DIR/$label-$name.hashes")"
@@ -316,6 +332,7 @@ scratch_restore() {
   echo "== hash the restored backup roots"
   start_helper restore-verify --scratch "$SCRATCH"
   hash_pod_roots "$SCRATCH" restore-verify snapshot
+  fresh_break_glass || die 'no break-glass opening for the size'
   RESTORED_BYTES=$(opening -n "$SCRATCH" exec restore-verify -- df -B1 --output=used /data < /dev/null | tail -n 1 | tr -d ' ')
   [[ "$RESTORED_BYTES" =~ ^[0-9]+$ ]] || die 'could not measure the restored size'
   echo "restored bytes=$RESTORED_BYTES"
@@ -418,6 +435,7 @@ cellctl_pods() {
 wait_ready() {
   local deadline=$(($(date -u +%s) + $1 * 60)) left
   while left=$((deadline - $(date -u +%s))) && [ "$left" -gt 0 ]; do
+    keep_break_glass
     admin -n "$NS" rollout status statefulset/cell --timeout="$((left < 300 ? left : 300))s" >/dev/null && return 0
     sleep 10
   done
@@ -439,6 +457,8 @@ run_restore() {
   # be restored is refused before any downtime.
   scratch_restore
   [ -s "$HASH_DIR/snapshot-vault.hashes" ] || die 'the snapshot holds an empty vault; stop'
+  # The opening names the live cell too: it outlasts the removal's 600 s and 300 s waits.
+  keep_break_glass 960
   cleanup_scratch || die 'the scratch namespace could not be removed; stop before any downtime'
   # The free space, measured through the running cell on whatever node it
   # runs; the helper measures it again after the stop.
@@ -563,7 +583,7 @@ run() {
   CELL_ID=$1 SNAPSHOT=$2
   NS="exo-cell-$CELL_ID"
   SCRATCH="exo-scratch-$CELL_ID-$RUN_ID"
-  SCRATCH_PV="" SCRATCH_CLEAN=no PHASE=checks VERDICT=fail BG_EXPIRES=0 RESTORED_BYTES=0 CUTOFF_NS=""
+  SCRATCH_PV="" SCRATCH_CLEAN=no PHASE=checks VERDICT=fail BG_LAPSES=0 BG_BOUND=0 RESTORED_BYTES=0 CUTOFF_NS=""
   CELLCTL_REPLICAS="" BACKUP_PATHS=() IN_PLACE_JOB="" RESTORE_JOBS=""
   HASH_DIR="$STATE/$RUN_ID/hashes"
   BG_DIR="/dev/shm/exomem-break-glass-$RUN_ID"
