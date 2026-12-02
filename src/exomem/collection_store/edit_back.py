@@ -1070,7 +1070,7 @@ def attention_findings(vault_root) -> tuple[list, str | None]:
             return [], "unknown"
         connection.load_store_libraries()
         # A read of the last commit beside the store thread, so a held thread never makes the queue say "unknown".
-        return server.read_beside(lambda: _findings(bound_writer(root)), initial=None, progress=False), None
+        return server.read_beside(lambda: _findings(bound_writer(root)), initial=None, progress=False, borrow=False), None
     except Exception:  # noqa: BLE001 - an unavailable store is reported as unknown, never as none
         return [], "unknown"
 

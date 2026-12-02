@@ -9984,7 +9984,7 @@ def invoke_command(
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
         from .cli_ops import _AuditBudgetExhausted
-        from .query_engine.runtime import current_queued_checkpoint
+        from .query_engine.runtime import current_deadline, current_queued_checkpoint
 
         preview_checkpoint = None
         if command.name == "manage_memory_file":
@@ -10012,6 +10012,11 @@ def invoke_command(
         call_spans.record_span_since("command.leaf_pre", "command.leaf_start")
         detached = ownership_scope.records_snapshot
         snapshot_release = ownership_scope.snapshot_release
+        snapshot_check = None
+        if snapshot_release is not None:
+            row_deadline = current_deadline()
+            snapshot_check = (row_deadline.release_checkpoint() if row_deadline is not None
+                              else request_budget.current_checkpoint())
         body_returned = False
         record_release_check = None
         records_proof = None
@@ -10125,7 +10130,7 @@ def invoke_command(
                 ):
                     try:
                         result = postfilter(command.name, result, injected[0], request_kwargs=kwargs,
-                                            checkpoint=record_release_check or checkpoint,
+                                            checkpoint=record_release_check or snapshot_check or checkpoint,
                                             reprove_aggregate=audit_checkpoint is not None)
                     except sqlite3.OperationalError as error:
                         if detached is not None:
@@ -10169,7 +10174,6 @@ def invoke_command(
                     if isinstance(error, request_budget.ReadBudgetExhausted):
                         raise
                     # Fatal signals keep their existing filtering and ownership finalization.
-                    snapshot_check = request_budget.current_checkpoint() if snapshot_release is not None else None
                     error_checkpoint = (record_release_check or checkpoint or snapshot_check
                                         if isinstance(error, Exception) else None)
                     with request_budget.checking(error_checkpoint):
@@ -10204,10 +10208,10 @@ def invoke_command(
         finally:
             if detached is not None:
                 detached.release_query_reader()
+            release_check = record_release_check or queued_checkpoint or (snapshot_check if snapshot_ready else None)
             try:
                 with (
-                    request_budget.checking(record_release_check or queued_checkpoint)
-                    if record_release_check is not None or queued_checkpoint is not None else nullcontext(),
+                    request_budget.checking(release_check) if release_check is not None else nullcontext(),
                     call_spans.span("command.disclosure_receipt"),
                 ):
                     if record_release_check is not None:

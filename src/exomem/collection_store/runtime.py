@@ -1894,7 +1894,11 @@ class StoreServer:
                 # lifetime of its own (task 3.2): for an MCP read, its request budget less the delivery reserve.
                 until = (deadline.wall_until() if deadline is not None
                          else self._deadlines(time.monotonic(), request_budget.current_checkpoint())[1])
-                if title_preflight is not None or not borrow and request_budget.current_checkpoint() is None:
+                inherited = request_budget.current_checkpoint()
+                if (title_preflight is not None or not borrow and deadline is None
+                        and (inherited is None or not inherited.bound_disclosure)):
+                    if inherited is not None:
+                        until = min(until, time.monotonic() + inherited.remaining())
                     check = request_budget.ReadCheckpoint(
                         request_budget.RequestBudget(seconds=until - time.monotonic()), bound_disclosure=True,
                         bound_store_reads=True,
@@ -2228,7 +2232,6 @@ class StoreServer:
                 with pin_release(lease_moved), state_paths.outside_resolution_scope(), state_paths.resolution_scope():
                     request_budget.checkpoint()
                     read_scope.finish()
-                    require_current_wire_origin()
                     with policy.outside_request_policy_snapshot(), policy.bounded_empty_release_policy(self.root) as empty:
                         current_access = access.publication_policy_snapshot(self.root) if empty else None
                     if (current_access is None or current_access.fingerprint != access_state[0]
@@ -2240,6 +2243,7 @@ class StoreServer:
                         if self._store_ids(fresh) != pinned_identity or not snapshot.release_contributors_current(fresh):
                             raise _StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
                     admit_release(lease_moved)
+                    require_current_wire_origin()
                     request_budget.checkpoint()
                     yield
 
@@ -2313,6 +2317,9 @@ class StoreServer:
             ambiguous = None
             try:
                 answer = work()
+                if owner_snapshot and not ownership_scope.finished:
+                    with admit_owner_snapshot(ownership_scope):
+                        pass
             except TitleAmbiguity as error:
                 if not title_preflight:
                     raise
@@ -2403,7 +2410,6 @@ class StoreServer:
                 raise proof_changed()
 
             def at_cutoff(receipt_connection=None):
-                require_current_wire_origin()
                 current_access = access.publication_policy_snapshot(root)
                 if (current_access is None or current_access.fingerprint != access_state[0]
                         or connector_boundary.release_stamp(root) != connector
@@ -2412,6 +2418,7 @@ class StoreServer:
                         or policy.disclosure_authority_stamp(root, who, connection=receipt_connection) != policy_state):
                     raise proof_changed()
                 admit_release()
+                require_current_wire_origin()
 
             if not egress.emit_boundary_receipt(disclosure, admit_connection=at_cutoff):
                 at_cutoff()

@@ -125,7 +125,13 @@ class Cell:
     def read(self, principal, kind, arguments):
         started = time.monotonic()
         reply, error, spans = traced(lambda: call_as(self.root, principal, arguments))
-        code, returned = ("ok", len(reply.get("rows", ()))) if error is None else (outcome(error), None)
+        if error is not None:
+            code, returned = outcome(error), None
+        elif reply.get("coverage") == "unavailable":
+            # Title lookup reports failure as a normal reply with a fixed diagnostics schema.
+            code, returned = reply.get("diagnostics", {}).get("code") or "unavailable", None
+        else:
+            code, returned = "ok", len(reply.get("rows", reply.get("matches", ())))
         phases = [(span["name"].split("@", 1)[0], span) for span in spans]
         gate_wait = next((span["ms"] for name, span in phases if name == "store.reader_wait"), None)
         beside = [span.get("fields", {}) for name, span in phases if name == "store.read_beside"]
@@ -150,8 +156,8 @@ class Cell:
                                 if name.startswith("store.read_exit.")),
                 "after_policy_change": self.policy_changed_at is not None,
             })
-            if error is not None:
-                self.refusal_examples.setdefault(code, str(error)[:240])
+            if code != "ok":
+                self.refusal_examples.setdefault(code, str(error or reply.get("summary", code))[:240])
 
     def client(self, principal):
         for kind, arguments in itertools.cycle(self.queries(principal).items()):

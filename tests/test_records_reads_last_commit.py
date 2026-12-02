@@ -307,22 +307,18 @@ def test_title_ambiguity_withholds_its_candidates_when_the_login_ends_at_receipt
 ):
     from test_collection_field_admission import GUEST
 
+    from exomem import record_governance
     from exomem.governance import authorization_request, receipts
 
     root = service.root
-    append_event = receipts.append_event
+    current_manifests = record_governance.title_candidate_manifests_current
     before = list(receipts.event_records(root))
     revoked = threading.Event()
 
-    def append(vault_root, **event):
-        admit = event.get("admit_connection")
-        if admit is not None:
-            def end_login(conn):
-                revoked.set()
-                admit(conn)
-
-            event["admit_connection"] = end_login
-        return append_event(vault_root, **event)
+    def end_login_after_manifest_proof(*args):
+        current = current_manifests(*args)
+        revoked.set()
+        return current
 
     async def origin_active():
         return not revoked.is_set()
@@ -332,7 +328,7 @@ def test_title_ambiguity_withholds_its_candidates_when_the_login_ends_at_receipt
         with authorization_request.wire_origin_scope(origin):
             await asyncio.to_thread(read_as, root, GUEST, {**arguments, "collection": "Work"})
 
-    monkeypatch.setattr(receipts, "append_event", append)
+    monkeypatch.setattr(record_governance, "title_candidate_manifests_current", end_login_after_manifest_proof)
     with pytest.raises(authorization_request.AuthorizationContextUnavailable):
         asyncio.run(read())
 
@@ -415,9 +411,43 @@ def test_attention_findings_answer_while_the_store_thread_is_held(service, monke
     from exomem.collection_store import edit_back
 
     root, server = service.root, runtime._server(service.root)
-    with monkeypatch.context() as short, store_thread_held(server):
+    flushed = []
+    with monkeypatch.context() as short, store_thread_held(server) as (holder, _release):
         short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
-        assert edit_back.attention_findings(root) == ([], None)
+        flush = threading.Thread(target=lambda: flushed.append(runtime.flush_for_export(root, timeout=20)))
+        flush.start()
+        _until(lambda: service.manager._store_handoff)
+        with request_scope(OWNER):
+            assert edit_back.attention_findings(root) == ([], None)
+        assert not holder.done() and flush.is_alive()
+    flush.join(20)
+    assert flushed and flushed[0]
+
+
+def test_a_planning_query_spends_its_read_allowance_waiting_for_a_disclosure_receipt(service, monkeypatch):
+    from test_records_read_routes_agree import PLAN, a_plan_with_an_item
+
+    from exomem.governance import egress, receipts
+    from exomem.query_engine import runtime as query_runtime
+
+    root = service.root
+    a_plan_with_an_item(root)
+    # The test suite extends every query profile. Exercise the service's normal allowance here.
+    monkeypatch.setitem(query_runtime.PROFILES["records"], "timeout_ms", 1000)
+    emit = egress.emit_boundary_receipt
+
+    def audit_a_redaction(collector, **options):
+        if options.get("admit") is not None:
+            collector.credential_redactions += 1
+        return emit(collector, **options)
+
+    monkeypatch.setattr(egress, "emit_boundary_receipt", audit_a_redaction)
+    with ThreadPoolExecutor(max_workers=1) as pool, receipts._receipt_lock(root):
+        reading = pool.submit(call, root, "plan_memory", action="query", collection=PLAN)
+        with pytest.raises(OpError) as refused:
+            reading.result(timeout=5)
+
+    assert refused.value.code == "QUERY_TIMEOUT"
 
 
 def test_a_save_by_title_refuses_while_the_store_is_not_open_and_the_store_thread_is_held(service, monkeypatch):
@@ -900,6 +930,15 @@ def test_a_title_lookup_reads_again_when_a_commit_lands_before_its_session(servi
         reply = call(root, "record_memory", action="find_title", title="Lead")
     assert len(landed) == 1
     assert len(moves) == 1
+    assert [match["title"] for match in reply["matches"]] == ["Lead"]
+
+
+def test_a_scoped_title_lookup_ignores_commits_to_another_collection(service, monkeypatch):
+    root = service.root
+    a_collection_with_title_lookup(root)
+    with saves_before_each_nested_open(root, 3, collection=CID) as landed, commit_moves_seen(monkeypatch) as moves:
+        reply = call(root, "record_memory", action="find_title", collection=TITLED, title="Lead")
+    assert landed and not moves
     assert [match["title"] for match in reply["matches"]] == ["Lead"]
 
 

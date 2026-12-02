@@ -444,10 +444,15 @@ def lookup(writer, values, *, private):
     if type(limit) is not int or not 1 <= limit <= _MAX_PAGE:
         raise QueryError("QUERY_VALUE_INVALID", f"Set limit between 1 and {_MAX_PAGE}.")
     request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {})
+    named = selector is not None and collection_refs.names_a_manifest(selector.strip())
     try:
-        # The lookup reads every Records collection of the vault, so a commit on any of them moves it (design D6).
+        entry = (ownership.current(writer.root, conn=writer.connection, private=private).selected(writer.root, selector)
+                 if named else None)
+        collection_ids = () if entry is None else (entry["collection_id"],)
+        # A named manifest reads one collection. Searching for a title can visit the whole vault.
         with connection.session_at_pin(
-                writer.handle, writer.root, limits=_limits(), deadline=deadline(), whole_vault=True) as session:
+                writer.handle, writer.root, limits=_limits(), deadline=deadline(),
+                collections=collection_ids, whole_vault=not named) as session:
             codec = cursors._codec(session)
             token = codec.open(values["continuation"]) if values.get("continuation") is not None else None
             if token is not None:
