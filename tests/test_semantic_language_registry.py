@@ -629,6 +629,28 @@ def test_a_deprecated_verdict_still_reads_on_a_page_but_no_list_offers_it() -> N
     assert language_registry.registry_proposal(registry) == proposal
 
 
+def test_a_status_written_as_a_list_is_a_finding_not_a_crash(tmp_path: Path) -> None:
+    """Catches a status check that hashes the written value: a list must report, not raise."""
+    from exomem.vocabulary import registry as vocabulary_registry
+
+    overlay = language_registry.registry_path(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(
+        yaml.safe_dump(_proposal(verdicts={"partly": {"status": ["deprecated"]}})),
+        encoding="utf-8",
+    )
+
+    registry = language_registry.load_registry(tmp_path)
+    loaded = vocabulary_registry.load(language_registry.CATEGORY_SPEC, tmp_path)
+
+    assert [(item.code, item.path) for item in registry.findings] == [
+        ("invalid_status", "verdicts.partly.status")
+    ]
+    assert [item["code"] for item in loaded.findings if item["severity"] == "error"] == [
+        "invalid_status"
+    ]
+
+
 def test_a_vault_entry_that_redescribes_a_shipped_verdict_is_ignored_with_a_warning() -> None:
     proposal = _proposal(
         verdicts={

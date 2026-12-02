@@ -1246,7 +1246,7 @@ def _parse_label_entries(
             _parse_members(labels, key, span, value, findings) if labels.has_members else ((), ())
         )
         status = value.get("status", "active")
-        if status not in semantic_labels.ENTRY_STATUSES:
+        if not isinstance(status, str) or status not in semantic_labels.ENTRY_STATUSES:
             findings.append(
                 _finding(
                     "invalid_status", f"{span}.status",
