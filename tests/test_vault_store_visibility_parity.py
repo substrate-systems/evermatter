@@ -29,7 +29,7 @@ from test_vault_store_readers import EXTERNAL
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance.principal import request_scope
-from exomem.vault_store import derivation, read, write
+from exomem.vault_store import derivation, read, rederive, write
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -101,10 +101,13 @@ def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault
     text = json.dumps(full, sort_keys=True)
     assert not sorted(name for name in names if name in text), f"the answer names a withheld page: {text}"
 
-    delete_pages(vault, withheld)
+    # A withheld page that feeds the schema or the access policy stays: deleting it would change what is withheld.
+    content = {path for path in withheld if not rederive.is_overlay_source(vault, path)}
+    assert content, "the read-surface policy withholds no content page from the external caller"
+    delete_pages(vault, content)
     with closing(connection.open_reader(connection.store_path(vault))) as reader:
         assert not reader.execute(
-            f"SELECT 1 FROM store_pages WHERE path IN ({','.join('?' for _ in withheld)})", sorted(withheld),
+            f"SELECT 1 FROM store_pages WHERE path IN ({','.join('?' for _ in content)})", sorted(content),
         ).fetchall()
     absent = external_answer(command, vault, arguments, source_schema)
     if sample in DIFFERENCES:
