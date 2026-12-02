@@ -12,9 +12,12 @@ from datetime import date
 from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from . import call_spans, date_precision, recall_timing, temporal
+
+if TYPE_CHECKING:
+    from .note_types import Basis
 
 
 @dataclass(frozen=True)
@@ -80,8 +83,10 @@ class ParsedPage:
         t = self.frontmatter.get("type")
         return str(t) if t else None
 
-    @property
-    def scope(self) -> str | None:
+    # A parsed page is shared across callers, and each admits the note-type overlay for itself, so
+    # every role-based reading takes the caller's basis. A graph build or a search request builds it
+    # once; the overlay loads once per basis, never once per page.
+    def scope_under(self, type_basis: Basis) -> str | None:
         """Per-type scope used by the public search result shape."""
         fm = self.frontmatter
         t = self.page_type
@@ -99,9 +104,11 @@ class ParsedPage:
             return str(fm["medium"]) if fm.get("medium") else None
         if t == "experiment":
             return str(fm["domain"]) if fm.get("domain") else None
-        if t == "entity":
+        from . import note_types
+
+        if type_basis.selects(t, note_types.entity_role):
             return str(fm["entity_type"]) if fm.get("entity_type") else None
-        if t == "source":
+        if type_basis.selects(t, note_types.captured_source):
             return str(fm["source_type"]) if fm.get("source_type") else None
         if t in ("research-note", "pattern", "insight", "failure"):
             return _project_or_projects()
@@ -153,14 +160,13 @@ class ParsedPage:
         ef = self.frontmatter.get("evidence_file")
         return str(ef) if ef else None
 
-    @property
-    def capture_date_source(self) -> str | None:
+    def capture_date_source_under(self, type_basis: Basis) -> str | None:
         """How this media sidecar's capture day was found, as a filter reads it; None for any other page."""
         if self.media_type is None:
             return None
         from . import structured_filters
 
-        source = structured_filters.page_view(self).get("capture_date_source")
+        source = structured_filters.page_view(self, type_basis).get("capture_date_source")
         return source if isinstance(source, str) else None
 
     @property
@@ -192,19 +198,19 @@ class ParsedPage:
         except (TypeError, ValueError):
             return None
 
-    @property
-    def is_dataset_card(self) -> bool:
+    def is_dataset_card_under(self, type_basis: Basis) -> bool:
         # The structured-source-preservation spec fixes this card shape: `data_file` on a
         # `dataset-export` source (the older `dataset` type has no source kind).
+        from . import note_types
+
         return self.page_type == "dataset" or (
-            self.page_type == "source"
+            type_basis.selects(self.page_type, note_types.captured_source)
             and self.frontmatter.get("source_type") == "dataset-export"
             and bool(self.frontmatter.get("data_file"))
         )
 
-    @property
-    def file_kind(self) -> str:
-        if self.is_dataset_card:
+    def file_kind_under(self, type_basis: Basis) -> str:
+        if self.is_dataset_card_under(type_basis):
             fmt = self.frontmatter.get("format")
             return str(fmt).lower() if fmt else "dataset"
         if self.media_type:

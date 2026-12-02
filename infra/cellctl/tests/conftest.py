@@ -22,6 +22,7 @@ from pathlib import Path
 
 import asyncpg
 import pytest
+import yaml
 
 from cellctl.control_test_contract import control_database_sql
 
@@ -274,3 +275,21 @@ def upgrade_window_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("CELLCTL_UPGRADE_BARRIERS", (
         Path(__file__).resolve().parents[3] / "infra/contracts/upgrade-barriers-v1.json").read_text(encoding="utf-8"))
+
+
+BREAK_GLASS_VALUES = yaml.safe_load(
+    (Path(__file__).resolve().parents[3] / "infra/helm/platform/values.yaml").read_text(encoding="utf-8")
+)["breakGlass"]
+
+
+@pytest.fixture(autouse=True)
+def break_glass_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """cellctl refuses to start without the break-glass values the chart renders from `breakGlass`
+    (main.build_break_glass_settings), so a test that builds a config gets the chart's own values."""
+
+    monkeypatch.setenv("CELLCTL_BREAK_GLASS_ROLE", BREAK_GLASS_VALUES["role"])
+    monkeypatch.setenv("CELLCTL_BREAK_GLASS_TTL_LABEL", BREAK_GLASS_VALUES["ttlLabel"])
+    # An example format: the chart renders its pattern from a template, not from values.yaml.
+    monkeypatch.setenv("CELLCTL_BREAK_GLASS_TTL_PATTERN", "^[0-9]+[smh]$")
+    monkeypatch.setenv("CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS", str(BREAK_GLASS_VALUES["maxTtlMinutes"] * 60))
+    monkeypatch.setenv("CELLCTL_BREAK_GLASS_OVERDUE_SECONDS", str(BREAK_GLASS_VALUES["overdueAfterMinutes"] * 60))

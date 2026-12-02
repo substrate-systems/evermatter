@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -51,19 +56,8 @@ def _retain_k3s_logs(name: str, path: Path) -> None:
     print(f"Retained exact-K3s failure logs at {path}")
 
 
-@pytest.fixture(scope="module")
-def k3s(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
-    if not RUN_LIVE:
-        pytest.skip("set RUN_K3S_ADMISSION_TEST=1 to run exact K3s tests")
-    if HELM is None:
-        pytest.skip("set HELM_BIN to run exact K3s API admission tests")
-    if not shutil_which("docker"):
-        pytest.skip("Docker is required for exact K3s API admission tests")
-
-    name = f"exomem-admission-{uuid.uuid4().hex[:12]}"
-    log_path = tmp_path_factory.mktemp("k3s-admission") / f"{name}.log"
-    failures_before = request.session.testsfailed
-    logs_retained = False
+def _docker_labels(name: str) -> tuple[str, str]:
+    """The ownership and disposal labels of every container, volume and image this module creates."""
     # The private helper exists on agent hosts. Disposable CI uses its run identity.
     helper = shutil_which("agent-docker-clean")
     label = (
@@ -76,6 +70,24 @@ def k3s(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
         if helper
         else f"exomem.disposable={os.environ.get('GITHUB_RUN_ID', name)}"
     )
+    return label, disposable
+
+
+def _disposable_k3s(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[str]:
+    if not RUN_LIVE:
+        pytest.skip("set RUN_K3S_ADMISSION_TEST=1 to run exact K3s tests")
+    if HELM is None:
+        pytest.skip("set HELM_BIN to run exact K3s API admission tests")
+    if not shutil_which("docker"):
+        pytest.skip("Docker is required for exact K3s API admission tests")
+
+    name = f"exomem-admission-{uuid.uuid4().hex[:12]}"
+    log_path = tmp_path_factory.mktemp("k3s-admission") / f"{name}.log"
+    failures_before = request.session.testsfailed
+    logs_retained = False
+    label, disposable = _docker_labels(name)
     image = _run(["docker", "image", "inspect", K3S_IMAGE], check=False)
     if image.returncode != 0:
         _run(["docker", "pull", K3S_IMAGE])
@@ -151,6 +163,19 @@ def k3s(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
         _run(["docker", "rm", "--force", name], check=False)
         for volume in volumes:
             _run(["docker", "volume", "rm", volume], check=False)
+
+
+@pytest.fixture(scope="module")
+def k3s(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    yield from _disposable_k3s(request, tmp_path_factory)
+
+
+@pytest.fixture(scope="module")
+def tier_k3s(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[str]:
+    """A cluster of its own for the deploy tier, so no other test's RBAC or policy colours its answers."""
+    yield from _disposable_k3s(request, tmp_path_factory)
 
 
 def shutil_which(command: str) -> str | None:
@@ -577,14 +602,160 @@ def test_deploy_cannot_change_commands_or_metadata_and_jobs_use_admitted_image(k
     assert defaulted.returncode == 0, defaulted.stderr
 
 
-@pytest.mark.skipif(
+# Task 4.10: the deploy tier on a cluster of its own, with a verifier that reaches real registries.
+# These are the cloud and cellctl images of one published release and their release family assertions,
+# which the verifier reads from the public registry and checks against Sigstore's public log. Another
+# release serves as well: replace both digests together.
+RELEASE_CLOUD_IMAGE = "ghcr.io/substrate-systems/evermatter@sha256:e991b64599db7db12973c3788b07adb2d47af9b6b8a9741908ddd718a4f9a903"
+RELEASE_CELLCTL_IMAGE = (
+    "ghcr.io/substrate-systems/evermatter-cellctl"
+    "@sha256:daf7946510e9e1eff6b0be1a57bc24f4ba0031743dbb184a713f9e9e8ea6ad64"
+)
+RELEASE_BUILDER = "substrate-systems/evermatter"
+# The registry that holds an unsigned image, reached over the Docker bridge (distribution 3.0.0).
+REGISTRY_IMAGE = "ghcr.io/distribution/distribution@sha256:4ba3adf47f5c866e9a29288c758c5328ef03396cb8f5f6454463655fa8bc83e2"
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+requires_admission_runtime = pytest.mark.skipif(
     os.environ.get("RUN_IMAGE_ADMISSION_RUNTIME_TEST") != "1",
     reason="dedicated disposable admission runtime job",
 )
-@pytest.mark.timeout(900)
-def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(k3s: str) -> None:
-    """The selected vendor profile starts with scoped credentials and updates its own trust after CA rotation."""
+
+
+@dataclass(frozen=True)
+class DeployTier:
+    """The chart's deploy tier with Kyverno installed, and the identities that act on it."""
+
+    k3s: str
+    namespace: str
+    documents: list[dict[str, Any]]
+    selected: list[dict[str, Any]]
+    cellctl: list[str]
+    cellctl_subject: dict[str, str]
+    deployer: list[str]
+
+
+@pytest.fixture(scope="module")
+def release_network() -> None:
+    """The evidence reads the public registry and Sigstore's log; only a host with no route to them skips it."""
+    for url in ("https://ghcr.io/v2/", "https://rekor.sigstore.dev/api/v1/log"):
+        try:
+            urllib.request.urlopen(url, timeout=10).close()
+        except urllib.error.HTTPError:
+            continue  # An answer, even a refusal, proves the route.
+        except OSError as error:
+            pytest.skip(f"no network route to {url}: {error}")
+
+
+def _registry_request(
+    url: str, method: str, *, data: bytes | None = None, content_type: str | None = None
+) -> Any:
+    request = urllib.request.Request(url, data=data, method=method)
+    if content_type:
+        request.add_header("Content-Type", content_type)
+    return urllib.request.urlopen(request, timeout=10)
+
+
+def _push_unsigned_image(base: str, repository: str) -> str:
+    """Push an image with no layers and no signature to a plain-HTTP registry; return its digest."""
+    config = json.dumps(
+        {"architecture": "amd64", "os": "linux", "rootfs": {"type": "layers", "diff_ids": []}}
+    ).encode()
+    config_digest = f"sha256:{hashlib.sha256(config).hexdigest()}"
+    with _registry_request(f"{base}/v2/{repository}/blobs/uploads/", "POST") as started:
+        upload = urllib.parse.urljoin(base, started.headers["Location"])
+    separator = "&" if "?" in upload else "?"
+    _registry_request(
+        f"{upload}{separator}digest={config_digest}",
+        "PUT",
+        data=config,
+        # Without a type, urllib sends a form encoding, which the registry reads as a form, not as the blob.
+        content_type="application/octet-stream",
+    ).close()
+    manifest = json.dumps(
+        {
+            "schemaVersion": 2,
+            "mediaType": OCI_MANIFEST,
+            "config": {
+                "mediaType": "application/vnd.oci.image.config.v1+json",
+                "digest": config_digest,
+                "size": len(config),
+            },
+            "layers": [],
+        }
+    ).encode()
+    _registry_request(
+        f"{base}/v2/{repository}/manifests/proof", "PUT", data=manifest, content_type=OCI_MANIFEST
+    ).close()
+    return f"sha256:{hashlib.sha256(manifest).hexdigest()}"
+
+
+@pytest.fixture(scope="module")
+def unsigned_image(release_network: None) -> Iterator[str]:
+    """A digest with no attestation, in a local registry that the cluster reaches over the Docker bridge."""
+    name = f"exomem-admission-registry-{uuid.uuid4().hex[:12]}"
+    label, disposable = _docker_labels(name)
+    try:
+        _run(
+            [
+                "docker",
+                "run",
+                "--detach",
+                "--label",
+                label,
+                "--label",
+                disposable,
+                "--memory",
+                "256m",
+                # The image declares a volume at this path; tmpfs keeps its data off a volume nobody removes.
+                "--tmpfs",
+                "/var/lib/registry",
+                "--name",
+                name,
+                "--publish",
+                "127.0.0.1::5000",
+                REGISTRY_IMAGE,
+            ]
+        )
+        host_port = (
+            _run(["docker", "port", name, "5000/tcp"]).stdout.splitlines()[0].rsplit(":", 1)[1]
+        )
+        # The K3s container sits on the same default bridge, so its pods reach this address.
+        address = _run(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                '{{(index .NetworkSettings.Networks "bridge").IPAddress}}',
+                name,
+            ]
+        ).stdout.strip()
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                _registry_request(f"http://127.0.0.1:{host_port}/v2/", "GET").close()
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.5)
+        digest = _push_unsigned_image(f"http://127.0.0.1:{host_port}", "proof/unsigned")
+        yield f"{address}:5000/proof/unsigned@{digest}"
+    finally:
+        _run(["docker", "rm", "--force", "--volumes", name], check=False)
+
+
+@pytest.fixture(scope="module")
+def deploy_tier(unsigned_image: str, tier_k3s: str) -> DeployTier:
+    """Install the deploy tier as the chart renders it, with each registry the evidence reads configured."""
+    k3s = tier_k3s
     profile = json.loads((ROOT / "infra/helm/platform/files/image-admission-v1.json").read_text())
+    # Each pair is a repository that the cell policy admits and the repository of the workflow that built it.
+    repositories = [
+        {"repository": "127.0.0.1:1/runtime", "builder": "example/runtime"},
+        {"repository": RELEASE_CLOUD_IMAGE.split("@")[0], "builder": RELEASE_BUILDER},
+        {"repository": RELEASE_CELLCTL_IMAGE.split("@")[0], "builder": RELEASE_BUILDER},
+        {"repository": unsigned_image.split("@")[0], "builder": RELEASE_BUILDER},
+    ]
     rendered = _run(
         [
             str(HELM),
@@ -597,11 +768,11 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(k
             "--set",
             "operatorDeploy.enabled=true",
             "--set",
-            "operatorDeploy.sourceRepository=example/runtime",
+            f"operatorDeploy.sourceRepository={RELEASE_BUILDER}",
             "--set",
             "operatorDeploy.registryReadSecretName=registry-read",
             "--set-json",
-            'cellctl.cellImageRepositories=[{"repository":"127.0.0.1:1/runtime","builder":"example/runtime"}]',
+            f"cellctl.cellImageRepositories={json.dumps(repositories)}",
         ]
     )
     all_docs = [doc for doc in yaml.safe_load_all(rendered.stdout) if isinstance(doc, dict)]
@@ -658,16 +829,39 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(k
             or doc.get("kind") == "Namespace"
             and doc["metadata"]["name"] == namespace
             or doc.get("metadata", {}).get("name") == "exomem-image-admission"
+            or doc.get("metadata", {}).get("name") == "exomem-image-deploy-cellctl"
             or doc.get("metadata", {}).get("name") in own_names
             or doc.get("kind") == "ImageValidatingPolicy"
             or doc.get("kind") in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding")
-            and doc["metadata"]["name"] == "exomem-cell-job-image"
+            and doc["metadata"]["name"] in ("exomem-cell-job-image", "exomem-image-only-deploy")
             or doc.get("kind") == "ClusterIssuer"
             and doc["metadata"]["name"] == "kyverno-selfsigned-issuer"
         )
     ]
     namespaces = [doc for doc in selected if doc["kind"] == "Namespace"]
+    # A Role's namespace that the chart's other templates create gets a bare Namespace here. A bare copy of a
+    # namespace that the selection already declares would strip its pod-security labels, so skip those.
+    declared = {doc["metadata"]["name"] for doc in namespaces}
+    for role in (doc for doc in selected if doc["kind"] == "Role"):
+        if role["metadata"]["namespace"] not in declared:
+            declared.add(role["metadata"]["namespace"])
+            namespaces.append(
+                {
+                    "apiVersion": "v1",
+                    "kind": "Namespace",
+                    "metadata": {"name": role["metadata"]["namespace"]},
+                }
+            )
     _kubectl(k3s, ["apply", "-f", "-"], documents=namespaces)
+    # Kyverno's pods start under the pod-security level that the chart sets on their namespace.
+    chart_namespace = next(doc for doc in namespaces if doc["metadata"]["name"] == namespace)
+    live_namespace = json.loads(
+        _kubectl(k3s, ["get", "namespace", namespace, "--output=json"]).stdout
+    )
+    chart_labels = chart_namespace["metadata"]["labels"]
+    live_labels = live_namespace["metadata"]["labels"]
+    assert chart_labels["pod-security.kubernetes.io/enforce"] == "restricted"
+    assert chart_labels.items() <= live_labels.items(), (chart_labels, live_labels)
     _kubectl(
         k3s,
         ["apply", "-f", "-"],
@@ -686,14 +880,6 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(k
         ["apply", "--server-side", "-f", "-"],
         documents=[doc for doc in selected if doc["kind"] != "Namespace"],
     )
-    deployments = [doc for doc in selected if doc["kind"] == "Deployment"]
-    assert len(deployments) == 1
-    for container in deployments[0]["spec"]["template"]["spec"]["containers"]:
-        assert (
-            container["resources"]["requests"]["memory"]
-            and container["resources"]["limits"]["memory"]
-        )
-        assert container["resources"]["requests"]["cpu"] and container["resources"]["limits"]["cpu"]
     rollout = _kubectl(
         k3s,
         [
@@ -734,6 +920,419 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(k
             diagnostic = _kubectl(k3s, [*arguments, "--request-timeout=10s"], check=False)
             print("kubectl " + " ".join(arguments) + "\n" + diagnostic.stdout + diagnostic.stderr)
     assert rollout.returncode == 0, rollout.stdout + rollout.stderr
+    controller = next(
+        doc
+        for doc in all_docs
+        if doc.get("kind") == "Deployment" and doc["metadata"]["name"] == "cellctl"
+    )
+    producer_account = controller["spec"]["template"]["spec"]["serviceAccountName"]
+    return DeployTier(
+        k3s=k3s,
+        namespace=namespace,
+        documents=all_docs,
+        selected=selected,
+        cellctl=[
+            f"--as=system:serviceaccount:{controller['metadata']['namespace']}:{producer_account}",
+            "--as-group=system:authenticated",
+        ],
+        cellctl_subject={
+            "kind": "ServiceAccount",
+            "name": producer_account,
+            "namespace": controller["metadata"]["namespace"],
+        },
+        deployer=[
+            "--as=deploy-proof",
+            "--as-group=exomem:deploy",
+            "--as-group=system:authenticated",
+        ],
+    )
+
+
+def _seed_cell(tier: DeployTier, cell_id: str, image: str) -> str:
+    """As an administrator would: a cell namespace, cellctl's rights in it and a StatefulSet on `image`."""
+    cell_namespace = f"exo-cell-{cell_id}"
+    _kubectl(
+        tier.k3s,
+        ["apply", "-f", "-"],
+        documents=[
+            {
+                "apiVersion": "v1",
+                "kind": "Namespace",
+                "metadata": {"name": cell_namespace, "labels": {"exomem.io/cloud-cell": cell_id}},
+            },
+            {
+                "apiVersion": "rbac.authorization.k8s.io/v1",
+                "kind": "Role",
+                "metadata": {"name": "cellctl-proof", "namespace": cell_namespace},
+                "rules": [
+                    {
+                        "apiGroups": ["apps"],
+                        "resources": ["statefulsets"],
+                        "verbs": ["get", "patch", "create"],
+                    },
+                    {"apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["create"]},
+                ],
+            },
+            {
+                "apiVersion": "rbac.authorization.k8s.io/v1",
+                "kind": "RoleBinding",
+                "metadata": {"name": "cellctl-proof", "namespace": cell_namespace},
+                "roleRef": {
+                    "apiGroup": "rbac.authorization.k8s.io",
+                    "kind": "Role",
+                    "name": "cellctl-proof",
+                },
+                "subjects": [tier.cellctl_subject],
+            },
+            _statefulset("cell", cell_namespace, image),
+        ],
+    )
+    return cell_namespace
+
+
+def _statefulset(name: str, namespace: str, image: str) -> dict[str, Any]:
+    return {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": name, "namespace": namespace},
+        "spec": {
+            "serviceName": name,
+            "replicas": 0,
+            "selector": {"matchLabels": {"app": name}},
+            "template": {
+                "metadata": {"labels": {"app": name}},
+                "spec": {"containers": [{"name": "exomem", "image": image}]},
+            },
+        },
+    }
+
+
+# How long Kyverno may take to register its webhooks after its rollout reports ready.
+ADMISSION_SETTLE_SECONDS = 120
+PLACEHOLDER_DIGEST = "sha256:" + "a" * 64
+
+
+def _settled(
+    attempt: Callable[[], subprocess.CompletedProcess[str]],
+    done: Callable[[subprocess.CompletedProcess[str]], bool],
+) -> subprocess.CompletedProcess[str]:
+    """Repeat `attempt` until `done` accepts its answer; return the last answer when time runs out."""
+    deadline = time.monotonic() + ADMISSION_SETTLE_SECONDS
+    result = attempt()
+    while not done(result) and time.monotonic() < deadline:
+        time.sleep(3)
+        result = attempt()
+    return result
+
+
+def _errors(result: subprocess.CompletedProcess[str]) -> str:
+    """What kubectl refused with, without the pod-security warnings that precede it."""
+    lines = [line for line in result.stderr.splitlines() if not line.startswith("Warning:")]
+    return f"exit {result.returncode}: " + " ".join(lines)
+
+
+def _admitted(result: subprocess.CompletedProcess[str]) -> bool:
+    return result.returncode == 0
+
+
+def _admission_of_a_live_policy(
+    live: Callable[[], subprocess.CompletedProcess[str]],
+    refusal: Callable[[subprocess.CompletedProcess[str]], bool],
+    admission: Callable[[], subprocess.CompletedProcess[str]],
+) -> subprocess.CompletedProcess[str]:
+    """A cluster whose webhook is not registered yet, or whose policy is gone, admits every image too.
+    So an admission counts only after the same policy has refused a known image: wait for that refusal,
+    then return the admission of the image under test."""
+    refused = _settled(live, refusal)
+    assert refusal(refused), _errors(refused)
+    return _settled(admission, _admitted)
+
+
+def _denied_by(policy: str, message: str) -> Callable[[subprocess.CompletedProcess[str]], bool]:
+    """A Kyverno denial names its policy and the message of the validation that failed, in that form."""
+
+    def denied(result: subprocess.CompletedProcess[str]) -> bool:
+        return result.returncode != 0 and f"Policy {policy} failed: {message}" in result.stderr
+
+    return denied
+
+
+def _validation_messages(tier: DeployTier, policy: str) -> tuple[str, str, str]:
+    """The messages of one release policy's three checks: repository, attestation, family."""
+    document = next(
+        doc
+        for doc in tier.documents
+        if doc["kind"] == "ImageValidatingPolicy" and doc["metadata"]["name"] == policy
+    )
+    repository, attested, family = (item["message"] for item in document["spec"]["validations"])
+    return repository, attested, family
+
+
+def _native_message(tier: DeployTier, policy: str) -> str:
+    document = next(
+        doc
+        for doc in tier.documents
+        if doc["kind"] == "ValidatingAdmissionPolicy" and doc["metadata"]["name"] == policy
+    )
+    (validation,) = document["spec"]["validations"]
+    return validation["message"]
+
+
+def _cellctl_creates(
+    tier: DeployTier, document: dict[str, Any]
+) -> subprocess.CompletedProcess[str]:
+    """Server-side admission of a create by cellctl's identity; the dry run changes nothing."""
+    return _kubectl(
+        tier.k3s,
+        [*tier.cellctl, "create", "--dry-run=server", "-f", "-"],
+        documents=[document],
+        check=False,
+    )
+
+
+def _deployer_patches(
+    tier: DeployTier, operations: list[dict[str, Any]]
+) -> subprocess.CompletedProcess[str]:
+    """Server-side admission of a JSON patch to the platform workload by the deploy identity."""
+    return _kubectl(
+        tier.k3s,
+        [
+            *tier.deployer,
+            "patch",
+            "deployment/cellctl",
+            "-n",
+            tier.cellctl_subject["namespace"],
+            "--dry-run=server",
+            "--type=json",
+            "-p",
+            json.dumps(operations),
+        ],
+        check=False,
+    )
+
+
+def _set_image(image: str) -> list[dict[str, Any]]:
+    return [{"op": "replace", "path": "/spec/template/spec/containers/0/image", "value": image}]
+
+
+def _labelled_job(namespace: str, image: str, *, labelled: bool = True) -> dict[str, Any]:
+    profile = json.loads((ROOT / "infra/helm/platform/files/image-admission-v1.json").read_text())
+    check = profile["jobImageCheck"]
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            "name": "prepare",
+            "namespace": namespace,
+            **({"labels": {check["label"]: check["value"]}} if labelled else {}),
+        },
+        "spec": {
+            "template": {
+                "spec": {"restartPolicy": "Never", "containers": [{"name": "pull", "image": image}]}
+            }
+        },
+    }
+
+
+@pytest.fixture(scope="module")
+def evidence_cell(deploy_tier: DeployTier) -> str:
+    """A cell namespace whose StatefulSet runs an image that no evidence case uses."""
+    return _seed_cell(deploy_tier, "cccccccccccccccc", f"127.0.0.1:1/runtime@{PLACEHOLDER_DIGEST}")
+
+
+@pytest.fixture(scope="module")
+def platform_workload(deploy_tier: DeployTier) -> None:
+    """The named platform workload, on an image that no evidence case uses so each patch changes it."""
+    repository = RELEASE_CELLCTL_IMAGE.split("@")[0]
+    _kubectl(
+        deploy_tier.k3s,
+        ["apply", "-f", "-"],
+        documents=[
+            {
+                "apiVersion": "apps/v1",
+                "kind": "Deployment",
+                "metadata": {
+                    "name": "cellctl",
+                    "namespace": deploy_tier.cellctl_subject["namespace"],
+                },
+                "spec": {
+                    "replicas": 0,
+                    "selector": {"matchLabels": {"app": "cellctl"}},
+                    "template": {
+                        "metadata": {"labels": {"app": "cellctl"}},
+                        "spec": {
+                            "containers": [
+                                {"name": "cellctl", "image": f"{repository}@{PLACEHOLDER_DIGEST}"}
+                            ]
+                        },
+                    },
+                },
+            }
+        ],
+    )
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_admits_a_published_digest_with_its_attestation(
+    deploy_tier: DeployTier, evidence_cell: str, platform_workload: None, unsigned_image: str
+) -> None:
+    """Case 1: the release workflow's own image and attestation pass for a cell and for the platform workload."""
+    cell_policy = "exomem-release-image-cloud-cell"
+    _, attested, _ = _validation_messages(deploy_tier, cell_policy)
+    created = _admission_of_a_live_policy(
+        lambda: _cellctl_creates(
+            deploy_tier, _statefulset("unsigned", evidence_cell, unsigned_image)
+        ),
+        _denied_by(cell_policy, attested),
+        lambda: _cellctl_creates(
+            deploy_tier, _statefulset("cloud", evidence_cell, RELEASE_CLOUD_IMAGE)
+        ),
+    )
+    assert created.returncode == 0, _errors(created)
+    # The platform policy refuses an image of the other family's repository; it checks the repository first.
+    platform_policy = "exomem-release-image-cellctl"
+    repository, _, _ = _validation_messages(deploy_tier, platform_policy)
+    patched = _admission_of_a_live_policy(
+        lambda: _deployer_patches(deploy_tier, _set_image(RELEASE_CLOUD_IMAGE)),
+        _denied_by(platform_policy, repository),
+        lambda: _deployer_patches(deploy_tier, _set_image(RELEASE_CELLCTL_IMAGE)),
+    )
+    assert patched.returncode == 0, _errors(patched)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_denies_an_unsigned_digest_in_a_reachable_registry(
+    deploy_tier: DeployTier, evidence_cell: str, unsigned_image: str
+) -> None:
+    """Case 2: the cell policy lists the registry, so the denial is the missing attestation, not the address."""
+    policy = "exomem-release-image-cloud-cell"
+    _, attested, _ = _validation_messages(deploy_tier, policy)
+    denied = _settled(
+        lambda: _cellctl_creates(
+            deploy_tier, _statefulset("unsigned", evidence_cell, unsigned_image)
+        ),
+        _denied_by(policy, attested),
+    )
+    assert _denied_by(policy, attested)(denied), _errors(denied)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_denies_a_digest_of_another_image_family(
+    deploy_tier: DeployTier, evidence_cell: str
+) -> None:
+    """Case 3: the cellctl image carries a valid attestation of its own family, which a cell must not run."""
+    policy = "exomem-release-image-cloud-cell"
+    _, _, family = _validation_messages(deploy_tier, policy)
+    denied = _settled(
+        lambda: _cellctl_creates(
+            deploy_tier, _statefulset("cellctl", evidence_cell, RELEASE_CELLCTL_IMAGE)
+        ),
+        _denied_by(policy, family),
+    )
+    assert _denied_by(policy, family)(denied), _errors(denied)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_denies_a_volume_patch_by_the_deploy_identity(
+    deploy_tier: DeployTier, platform_workload: None
+) -> None:
+    """Case 4: the deploy identity changes container images and nothing else."""
+    message = _native_message(deploy_tier, "exomem-image-only-deploy")
+    volume = {
+        "op": "add",
+        "path": "/spec/template/spec/volumes",
+        "value": [{"name": "x", "emptyDir": {}}],
+    }
+    denied = _settled(
+        lambda: _deployer_patches(deploy_tier, [volume]),
+        lambda result: result.returncode != 0 and message in result.stderr,
+    )
+    assert denied.returncode != 0 and message in denied.stderr, _errors(denied)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_deploy_identity_cannot_reach_secrets_exec_rbac_or_policies(
+    deploy_tier: DeployTier,
+) -> None:
+    """Case 5: the deploy group reads nothing and grants nothing; its one right is the platform workload's image."""
+    namespace = deploy_tier.cellctl_subject["namespace"]
+    for verb, resource in (
+        ("get", "secrets"),
+        ("list", "secrets"),
+        ("create", "pods/exec"),
+        ("create", "roles"),
+        ("create", "rolebindings"),
+        ("create", "clusterroles"),
+        ("create", "clusterrolebindings"),
+        ("create", "validatingadmissionpolicies"),
+        ("update", "validatingadmissionpolicies"),
+        ("create", "validatingadmissionpolicybindings"),
+        ("update", "imagevalidatingpolicies.policies.kyverno.io"),
+        ("create", "validatingwebhookconfigurations"),
+    ):
+        answer = _kubectl(
+            deploy_tier.k3s,
+            ["auth", "can-i", verb, resource, "-n", namespace, *deploy_tier.deployer],
+            check=False,
+        )
+        assert answer.stdout.strip() == "no", (verb, resource, answer.stdout, answer.stderr)
+    allowed = _kubectl(
+        deploy_tier.k3s,
+        ["auth", "can-i", "patch", "deployments/cellctl", "-n", namespace, *deploy_tier.deployer],
+        check=False,
+    )
+    assert allowed.stdout.strip() == "yes", (allowed.stdout, allowed.stderr)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_admits_a_labelled_job_on_an_attested_cell_image(
+    deploy_tier: DeployTier, evidence_cell: str, unsigned_image: str
+) -> None:
+    """Task 4.9: the Job's label sends its image to the Job policy, which admits the attested cell family."""
+    policy = "exomem-release-image-cloud-cell-job"
+    _, attested, family = _validation_messages(deploy_tier, policy)
+    admitted = _admission_of_a_live_policy(
+        lambda: _cellctl_creates(deploy_tier, _labelled_job(evidence_cell, unsigned_image)),
+        _denied_by(policy, attested),
+        lambda: _cellctl_creates(deploy_tier, _labelled_job(evidence_cell, RELEASE_CLOUD_IMAGE)),
+    )
+    assert admitted.returncode == 0, _errors(admitted)
+    # The policy also refuses an image of another family.
+    other_family = _settled(
+        lambda: _cellctl_creates(deploy_tier, _labelled_job(evidence_cell, RELEASE_CELLCTL_IMAGE)),
+        _denied_by(policy, family),
+    )
+    assert _denied_by(policy, family)(other_family), _errors(other_family)
+    # The same Job without the label is refused by the native rule: the label is what sends it to the policy.
+    unlabelled = _cellctl_creates(
+        deploy_tier, _labelled_job(evidence_cell, RELEASE_CLOUD_IMAGE, labelled=False)
+    )
+    native = _native_message(deploy_tier, "exomem-cell-job-image")
+    assert unlabelled.returncode != 0 and native in unlabelled.stderr, _errors(unlabelled)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(
+    deploy_tier: DeployTier,
+) -> None:
+    """The selected vendor profile starts with scoped credentials and updates its own trust after CA rotation."""
+    k3s, namespace, selected = deploy_tier.k3s, deploy_tier.namespace, deploy_tier.selected
+    profile = json.loads((ROOT / "infra/helm/platform/files/image-admission-v1.json").read_text())
+    deployments = [doc for doc in selected if doc["kind"] == "Deployment"]
+    assert len(deployments) == 1
+    for container in deployments[0]["spec"]["template"]["spec"]["containers"]:
+        assert (
+            container["resources"]["requests"]["memory"]
+            and container["resources"]["limits"]["memory"]
+        )
+        assert container["resources"]["requests"]["cpu"] and container["resources"]["limits"]["cpu"]
     actor = f"system:serviceaccount:{namespace}:exomem-image-admission"
     for verb, resource, target_namespace in (
         ("get", "secrets", "exo-cell-aaaaaaaaaaaaaaaa"),
@@ -784,78 +1383,10 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(k
             time.sleep(1)
     assert previous, "the runtime did not register its validating webhook"
 
-    controller = next(
-        doc
-        for doc in all_docs
-        if doc.get("kind") == "Deployment" and doc["metadata"]["name"] == "cellctl"
-    )
-    producer_namespace = controller["metadata"]["namespace"]
-    producer_account = controller["spec"]["template"]["spec"]["serviceAccountName"]
-    producer = [
-        f"--as=system:serviceaccount:{producer_namespace}:{producer_account}",
-        "--as-group=system:authenticated",
-    ]
-    cell_namespace = "exo-cell-eeeeeeeeeeeeeeee"
+    producer = deploy_tier.cellctl
     image = "127.0.0.1:1/runtime@sha256:" + "a" * 64
     # Admin seeds the previously admitted image; this does not prove a live signed family.
-    _kubectl(
-        k3s,
-        ["apply", "-f", "-"],
-        documents=[
-            {
-                "apiVersion": "v1",
-                "kind": "Namespace",
-                "metadata": {
-                    "name": cell_namespace,
-                    "labels": {"exomem.io/cloud-cell": "eeeeeeeeeeeeeeee"},
-                },
-            },
-            {
-                "apiVersion": "rbac.authorization.k8s.io/v1",
-                "kind": "Role",
-                "metadata": {"name": "runtime-proof-producer", "namespace": cell_namespace},
-                "rules": [
-                    {
-                        "apiGroups": ["apps"],
-                        "resources": ["statefulsets"],
-                        "verbs": ["get", "patch", "create"],
-                    },
-                    {"apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["create"]},
-                ],
-            },
-            {
-                "apiVersion": "rbac.authorization.k8s.io/v1",
-                "kind": "RoleBinding",
-                "metadata": {"name": "runtime-proof-producer", "namespace": cell_namespace},
-                "roleRef": {
-                    "apiGroup": "rbac.authorization.k8s.io",
-                    "kind": "Role",
-                    "name": "runtime-proof-producer",
-                },
-                "subjects": [
-                    {
-                        "kind": "ServiceAccount",
-                        "name": producer_account,
-                        "namespace": producer_namespace,
-                    }
-                ],
-            },
-            {
-                "apiVersion": "apps/v1",
-                "kind": "StatefulSet",
-                "metadata": {"name": "cell", "namespace": cell_namespace},
-                "spec": {
-                    "serviceName": "cell",
-                    "replicas": 0,
-                    "selector": {"matchLabels": {"app": "cell"}},
-                    "template": {
-                        "metadata": {"labels": {"app": "cell"}},
-                        "spec": {"containers": [{"name": "exomem", "image": image}]},
-                    },
-                },
-            },
-        ],
-    )
+    cell_namespace = _seed_cell(deploy_tier, "eeeeeeeeeeeeeeee", image)
     changed_patch = [
         *producer,
         "patch",
@@ -925,8 +1456,8 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(k
     # Task 4.9: a labelled Job reaches the Job policy, and an unlabelled one never does. The proof image has
     # no attestation and its registry is unreachable, so the policy's own check fails on the image's address.
     # Kyverno names the policy in an evaluation error too, so "verified" means the denial names that address
-    # and carries no evaluation error. A labelled Job with a real attested digest needs a registry and a
-    # transparency log that this cluster cannot reach (task 4.10).
+    # and carries no evaluation error. A labelled Job with a real attested digest is admitted in
+    # test_image_admission_runtime_admits_a_labelled_job_on_an_attested_cell_image, which runs first.
     check = profile["jobImageCheck"]
     unattested = "127.0.0.1:1/runtime@sha256:" + "b" * 64
     volume = {"name": "data", "persistentVolumeClaim": {"claimName": "data"}}
@@ -1045,7 +1576,8 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(k
     ), changed_image.stderr
     # Task 4.9: with Kyverno gone, a Job on the cell's image still needs no verifier, and a labelled Job,
     # whose image only Kyverno can check, is refused rather than admitted unchecked. This runs last because
-    # it leaves the admission controller at zero replicas for the rest of this cluster's life.
+    # it leaves the admission controller at zero replicas for the rest of this cluster's life, and the
+    # image admission evidence tests above read that controller from the same module-scoped cluster.
     _kubectl(k3s, ["scale", "deployment/kyverno-admission-controller", "-n", namespace, "--replicas=0"])
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:

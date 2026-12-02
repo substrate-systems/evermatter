@@ -119,9 +119,13 @@ def entity_types(vault_root: Path, snapshot: Snapshot) -> Usage:
     """Entity pages per registered type, from the graph's file nodes."""
 
     def read() -> Usage:
+        from .. import note_types
+
         # Stored rows hold the authored label; this snapshot resolves it.
         value = "json_extract(metadata, '$.entity_type_raw')"
-        source = "FROM graph_nodes WHERE kind = 'file' AND page_type = 'entity'"
+        # Registry keys are tokens, so each one is a safe SQL literal.
+        hubs = ", ".join(f"'{key}'" for key in note_types.entity_hub_keys())
+        source = f"FROM graph_nodes WHERE kind = 'file' AND page_type IN ({hubs})"
         rows = _graph_rows(vault_root, f"SELECT {value}, COUNT(*) {source} GROUP BY 1")
         if isinstance(rows, str):
             return _unavailable(rows, "graph entity pages")

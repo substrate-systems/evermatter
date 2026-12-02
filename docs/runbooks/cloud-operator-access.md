@@ -28,11 +28,18 @@ Use the least identity that does the job.
 - **Chart administration (the K3s admin kubeconfig, `/etc/rancher/k3s/k3s.yaml`).** Root
   only. Use it for scripted Helm and apply procedures, and for approving the
   CSRs below. Those procedures name it explicitly; nothing uses it by default.
-- **Break-glass (`exomem-break-glass`).** Mint it for one task and let it
-  expire. It is in group `exomem:break-glass`, which the chart binds to
-  `cluster-admin`, and cell admission admits connect subresources only for this
-  group. No file for it outlives the task, and client certificates cannot be
-  revoked, so the one-hour expiry is the control.
+- **Break-glass (`exomem-break-glass:<cell ID>:<opening ID>`).** Open it for one
+  task in one cell, for the exec that the admin kubeconfig must not make: cell
+  admission admits connect subresources only for its group, `exomem:break-glass`.
+  No binding gives that group a role. Each opening binds only its own user, in the
+  namespaces it names, to the role `exomem-break-glass-cell`. That role allows exec
+  and the read of a pod that exec makes first, and nothing else. It reads no Secret,
+  because a cell's Secret holds keys that outlive the opening. Run every other
+  command of the task, every read, write and log included, as the admin kubeconfig
+  in the same node session. No file for the identity outlives the task, and
+  client certificates cannot be revoked, so the cluster ends the opening: its
+  certificate lasts an hour, and the reaper restarts the pods of a namespace once
+  its last binding has lapsed.
 
 The metrics API grant is read-only (`get`/`list` for `metrics.k8s.io` nodes and
 pods). Use its observations with declared reservations for capacity checks;
@@ -316,82 +323,83 @@ Keep full chart upgrades outside the scoped deploy identity.
 
 ## Break-glass: mint a one-hour identity
 
-Use break-glass only when the everyday identity cannot do the task, for
-example a shell in a cell or reading a Secret. First record the reason and the
-cell in the operator channel. The certificate and kubeconfig live in a private
-directory in memory (`/dev/shm`) and are removed when the task ends. Nothing
-standing is written.
+Use break-glass only for a shell or another exec in a cell or scratch pod. First
+record the reason and the cell in the operator channel. One opening reaches one
+cell. Name only the namespaces the task needs: the cell's own namespace, or a
+scratch namespace of that cell when the task reads only a scratch copy. An opening
+that names only a scratch namespace leaves the live cell running. The certificate
+and kubeconfig live in a private directory in memory (`/dev/shm`) and are removed
+when the task ends. Nothing standing is written.
+
+Run the mint on the node as root, from the release checkout. Set `CELL_ID` first.
+The script reads the group, the role, the TTL label, the name prefix and the TTL
+bound from the platform chart's ConfigMap `exomem-break-glass` in
+`exomem-platform`. It asks for a one-hour certificate and checks that the signer
+gave no more. It then binds the one-cell role to the new user in each namespace
+you name. Each binding lapses once the bound (`breakGlass.maxTtlMinutes`, 55
+minutes by default) has passed since the certificate began. The script prints
+that time as `lapses=`. A mint that fails keeps nothing. The block below names
+the cell's own namespace. For a task that needs only a scratch namespace,
+create that namespace first and name it in the script's `mint` call instead, as
+the export runbook does.
 
 <!-- rehearsed: mint-break-glass -->
 ```bash
-BREAK_GLASS_CSR="exomem-break-glass-$(date -u +%Y%m%dt%H%M%S)"
-# The work runs in a subshell, so set -e and the cleanup trap stay out of your
-# shell and a failure leaves no key behind. Only the directory comes back.
-BREAK_GLASS_DIR=$(
-  set -euo pipefail
-  umask 077
-  exec 3>&1 1>&2
-  ADMIN_KUBECONFIG="${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
-  admin() { k3s kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
-  dir=$(mktemp -d "${BREAK_GLASS_TMP:-/dev/shm}/exomem-break-glass.XXXXXX")
-  trap 'rm -rf -- "$dir"' EXIT
-  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$dir/key.pem"
-  openssl req -new -key "$dir/key.pem" -subj "/O=exomem:break-glass/CN=exomem-break-glass" -out "$dir/csr.pem"
-  admin apply -f - <<EOF
-apiVersion: certificates.k8s.io/v1
-kind: CertificateSigningRequest
-metadata:
-  name: ${BREAK_GLASS_CSR}
-spec:
-  request: $(base64 -w0 < "$dir/csr.pem")
-  signerName: kubernetes.io/kube-apiserver-client
-  expirationSeconds: 3600
-  usages: [digital signature, client auth]
-EOF
-  admin certificate approve "$BREAK_GLASS_CSR"
-  certificate=""
-  for _ in $(seq 30); do
-    certificate=$(admin get csr "$BREAK_GLASS_CSR" -o jsonpath='{.status.certificate}')
-    [ -n "$certificate" ] && break
-    sleep 1
-  done
-  test -n "$certificate"
-  printf '%s' "$certificate" | base64 -d > "$dir/cert.pem"
-  # The signer must have honoured expirationSeconds: at most an hour from now
-  # (a minute's slack for clock granularity), never the signer's default year.
-  not_after=$(openssl x509 -in "$dir/cert.pem" -noout -enddate | cut -d= -f2)
-  echo "notAfter=$not_after"
-  test "$(date -u -d "$not_after" +%s)" -le "$(( $(date -u +%s) + 3600 + 60 ))"
-  admin config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$dir/ca.pem"
-  server=$(admin config view --raw -o jsonpath='{.clusters[0].cluster.server}')
-  k3s kubectl --kubeconfig "$dir/kubeconfig" config set-cluster exomem --server="$server" \
-    --certificate-authority="$dir/ca.pem" --embed-certs=true >/dev/null
-  k3s kubectl --kubeconfig "$dir/kubeconfig" config set-credentials exomem-break-glass \
-    --client-certificate="$dir/cert.pem" --client-key="$dir/key.pem" --embed-certs=true >/dev/null
-  k3s kubectl --kubeconfig "$dir/kubeconfig" config set-context break-glass --cluster=exomem \
-    --user=exomem-break-glass >/dev/null
-  k3s kubectl --kubeconfig "$dir/kubeconfig" config use-context break-glass >/dev/null
-  rm -f -- "$dir/key.pem" "$dir/csr.pem" "$dir/cert.pem" "$dir/ca.pem"
-  trap - EXIT
-  printf '%s\n' "$dir" >&3
-)
+: "${CELL_ID:?set CELL_ID to the cell ID}"
+BREAK_GLASS_DIR=$(bash infra/scripts/cloud_break_glass.sh mint "$CELL_ID" "exo-cell-$CELL_ID") || BREAK_GLASS_DIR=""
 BREAK_GLASS_KUBECONFIG="$BREAK_GLASS_DIR/kubeconfig"
 if [ -n "$BREAK_GLASS_DIR" ] && [ -s "$BREAK_GLASS_KUBECONFIG" ]; then
-  echo "csr=$BREAK_GLASS_CSR kubeconfig=$BREAK_GLASS_KUBECONFIG"
+  BREAK_GLASS_CSR=$(sed -n 's/^csr=//p' "$BREAK_GLASS_DIR/opening")
+  BREAK_GLASS_USER=$(sed -n 's/^user=//p' "$BREAK_GLASS_DIR/opening")
+  echo "opening=$BREAK_GLASS_USER csr=$BREAK_GLASS_CSR kubeconfig=$BREAK_GLASS_KUBECONFIG"
 else
   echo 'break-glass mint failed; nothing was kept' >&2
 fi
 ```
 
-Use it for the task alone, in the same shell, naming the kubeconfig on every
+Use it for the exec alone, in the same shell, naming the kubeconfig on the
 command, for example:
 
 ```bash
-k3s kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" -n "exo-cell-<cell id>" exec -it cell-0 -- sh
+k3s kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" -n "exo-cell-$CELL_ID" exec -it cell-0 -- sh
+```
+
+Run everything else as the admin kubeconfig. When the task creates a scratch
+namespace, set `SCRATCH` to its name and bind the opening to it once it exists:
+
+<!-- rehearsed: bind-break-glass -->
+```bash
+bash infra/scripts/cloud_break_glass.sh bind "$BREAK_GLASS_DIR" "$SCRATCH"
+```
+
+A task that runs longer than the opening needs the next opening before the
+current one lapses. Open a second shell on the node a few minutes before the
+`lapses=` time, and run the mint block there with the same namespaces. The
+namespace then keeps a live binding, so the reaper restarts none of its pods
+during the task. Use the new kubeconfig from then on.
+
+The cluster ends each opening. The reaper checks every 30 seconds. Once the last
+binding of a namespace has passed its TTL, it deletes every pod in that namespace.
+Their controllers recreate them, which ends every shell the opening started. It
+then deletes the binding. The tenant of a namespace that an opening named
+therefore sees one restart of the cell after the opening. To end an opening
+sooner, set the TTL label of each of its bindings to the present. The reaper does the
+rest on its next pass:
+
+<!-- rehearsed: end-break-glass-early -->
+```bash
+: "${BREAK_GLASS_USER:?set BREAK_GLASS_USER to the opening= value that the mint block printed}"
+admin() { k3s kubectl --kubeconfig "${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}" "$@"; }
+binding="break-glass-${BREAK_GLASS_USER##*:}"
+label=$(admin -n exomem-platform get configmap exomem-break-glass -o jsonpath='{.data.ttlLabel}')
+for namespace in $(admin get rolebinding --all-namespaces --field-selector "metadata.name=$binding" \
+    -o jsonpath='{.items[*].metadata.namespace}'); do
+  admin -n "$namespace" label rolebinding "$binding" "$label=0s" --overwrite
+done
 ```
 
 End the task by removing the directory. The certificate stays valid until it
-expires, so do not copy it anywhere:
+expires, and the binding until its TTL, so do not copy the certificate anywhere:
 
 <!-- rehearsed: end-break-glass -->
 ```bash
@@ -415,15 +423,19 @@ lines below:
 set -euo pipefail
 AUDIT_LOG="${AUDIT_LOG:-/var/lib/rancher/k3s/server/logs/audit.log}"
 : "${BREAK_GLASS_CSR:?the break-glass CSR name the mint step printed}"
+: "${BREAK_GLASS_USER:?the break-glass user the mint step printed}"
 # The CSR's creation and its approval.
 grep -F '"resource":"certificatesigningrequests"' "$AUDIT_LOG" | grep -F "\"name\":\"$BREAK_GLASS_CSR\"" \
   | grep -F '"verb":"create"'
 grep -F '"resource":"certificatesigningrequests"' "$AUDIT_LOG" | grep -F "\"name\":\"$BREAK_GLASS_CSR\"" \
   | grep -F '"subresource":"approval"'
-# Every request made as break-glass, exec sessions included: by the minted
+# The opening's binding in each namespace it names.
+grep -F '"resource":"rolebindings"' "$AUDIT_LOG" | grep -F "\"name\":\"break-glass-${BREAK_GLASS_USER##*:}\"" \
+  | grep -F '"verb":"create"'
+# Every request made as break-glass, exec sessions included: by any opening's
 # identity, by anyone carrying the group, or by an admin impersonating either
 # (impersonatedUser).
-grep -F -e '"username":"exomem-break-glass"' -e '"exomem:break-glass"' "$AUDIT_LOG"
+grep -F -e '"username":"exomem-break-glass:' -e '"exomem:break-glass"' "$AUDIT_LOG"
 )
 ```
 
