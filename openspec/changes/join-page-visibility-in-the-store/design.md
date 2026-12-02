@@ -166,7 +166,7 @@ D9's registry classifies every table of the store file as mapped to one of these
 
 ### D7. Link candidates resolve for each view, before the graph readers convert
 
-Store `link_candidate(name_key, candidate_path, axis_rank)`, keyed by the link's name key. Source pages reach name keys through `graph_dependencies`. So a new homonym adds one row and does not touch every page that links the name.
+If the rank proof passes, store `link_candidate(name_key, candidate_path, axis_rank)`, keyed by the link's name key. Source pages reach name keys through `graph_dependencies`. So a new homonym adds one row and does not touch every page that links the name.
 
 For each view, the released candidates with the lowest rank win:
 
@@ -174,7 +174,7 @@ For each view, the released candidates with the lowest rank win:
 - several winners: the link is ambiguous;
 - none: the link is unresolved. A reader that reads placeholders gets a placeholder. A reader that drops them gets nothing.
 
-This must equal `_normalize_wikilink` with `visible` (`src/exomem/vault.py:11064`). The proof runs first, on the homonym cases of task 3.5 of `make-vault-store-canonical`. Until then the equivalence is unverified.
+The rank query must match `_normalize_wikilink` with `visible` on the homonym cases of task 3.5 of `make-vault-store-canonical`. The migrated root-path case resolves to an unowned page while `released_pages` holds only the managed homonym. This fails the proof. Batch 4 keeps homonym-group re-resolution and its placeholder handling. The candidate table and the resolution deletions depend on a passing proof.
 
 Name mentions keep vault-wide ambiguity. The entity-mention change accepted that disclosure. It is not a consequence of this rule.
 
@@ -223,10 +223,10 @@ A mapped table becomes protected with the batch that converts its readers. `page
 | `graph_edges`, `graph_unit_links` | source and target paths | `released_edges` | batch 4 |
 | `graph_parent_refs` | path | `released_units` | batch 4 |
 | `graph_dependencies`, `graph_dependency_coverage` | source path, raw targets | `released_links`: the source page must be released | batch 4 |
-| `link_candidate` (D7) | candidate path | `released_links`: only released candidates rank | batch 4 |
+| `link_candidate` (D7) | candidate path | `released_links`: only released candidates rank | batch 4 if the rank proof passes |
 | `inbound_links`, `inbound_sources` | source path, link line, stem | `released_inbound`, with the context exception of D6 | batch 4 |
 | `pages` (lexical) | path, title, metadata | `named_pages` and `released_pages` | batch 5 |
-| `wikilink_keys` | path, name keys | the source of `link_candidate` rows (D7), read through `released_links` | batch 5 |
+| `wikilink_keys` | path, name keys | the link resolver reads keys. If the rank proof passes, these keys supply `link_candidate` rows | batch 5 |
 | `semantic_units`, `unit_row_keys`, `unit_revisions` | `parent_path`, unit text, row keys | `released_units` | batch 5 |
 
 **Excluded entries.** The registry gives each of these a reason, grouped here by class:
@@ -344,7 +344,7 @@ In store mode, as each family converts:
 
 - the loop of `_stored_admission_many` (`egress.py:2511`) for converted readers;
 - the published verdicts and the `_page_signatures` walk, for `find` admission (`lexstore.py:7134`, `lexstore.py:14346`);
-- after D7, in `GraphView`: `_kept_many` (`epistemic_graph.py:17778`), the store branches of `target_changes` and `_withheld_name_keys`, the restricted `_derive` (`epistemic_graph.py:17656`) and the homonym cache (`epistemic_graph.py:16493`);
+- if the D7 rank proof passes, in `GraphView`: `_kept_many` (`epistemic_graph.py:17778`), the store branches of `target_changes` and `_withheld_name_keys`, the restricted `_derive` (`epistemic_graph.py:17656`) and the homonym cache (`epistemic_graph.py:16493`);
 - the visibility loop of `_select_inbound_wikilinks` (function start at `src/exomem/vault.py:10242`).
 
 What stays:

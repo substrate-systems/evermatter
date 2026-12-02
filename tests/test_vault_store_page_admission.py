@@ -14,9 +14,10 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_rederive import settle_to_the_end
 
 from exomem import epistemic_graph, find, find_corpus, published_admission
+from exomem import vault as vault_module
 from exomem.collection_store import connection
 from exomem.governance import egress
-from exomem.governance.principal import request_scope
+from exomem.governance.principal import owner_principal, request_scope
 from exomem.vault_store import ownership, projector, read, rederive, verify, write
 
 
@@ -157,6 +158,33 @@ def test_name_group_edges_equal_the_corpus_algorithm(stored, writer, monkeypatch
     monkeypatch.setattr(epistemic_graph.GraphView, "_withheld_name_keys", corpus_keys)
     find.clear_cache()
     assert participants(stored) == actual
+
+
+def test_released_page_ranks_alone_lose_a_root_path_candidate(stored, writer):  # noqa: F811
+    """D7 proof: an unowned page can win the root-path axis of an authored link."""
+    root_page = "Notes/Beacon.md"
+    stored_page = "Knowledge Base/Notes/Beacon.md"
+    content = b"---\ntitle: Beacon\ntype: note\n---\nThe light marks a safe landing.\n"
+    (stored / root_page).parent.mkdir()
+    (stored / root_page).write_bytes(content)
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test root link candidate",
+        puts=(write.PagePut(stored_page, content),), refresh=(root_page,),
+    ))
+
+    with request_scope(owner_principal(surface="library")), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        resolver = find.recall_resolver_snapshot(stored)
+        resolved, warning = vault_module.normalize_wikilink(
+            "Notes/Beacon", stored, resolver=resolver, visible=lambda _path: True,
+        )
+        ranked = snapshot.governed().execute(
+            "SELECT w.path FROM wikilink_keys AS w JOIN released_pages AS r ON r.path = w.path "
+            "WHERE w.path_key IN (?, ?) ORDER BY w.path_key != ? LIMIT 1",
+            (root_page.removesuffix(".md"), stored_page.removesuffix(".md"), root_page.removesuffix(".md")),
+        ).fetchone()
+
+    assert warning is None and resolved == root_page.removesuffix(".md")
+    assert ranked == (stored_page,)
 
 
 @pytest.mark.timeout(900)

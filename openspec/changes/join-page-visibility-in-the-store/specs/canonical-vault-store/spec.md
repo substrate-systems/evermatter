@@ -256,13 +256,18 @@ The target gate of `op_list_inbound_links` SHALL stay a reader-side check. A tar
 
 ### Requirement: Link candidates resolve for each view
 
-The store SHALL record each link candidate with its rank, keyed by the link's name key. For each view, the released candidates with the lowest rank SHALL win. One winner SHALL mean a resolved link, several SHALL mean an ambiguous link, and none SHALL mean an unresolved link. The result SHALL equal the ordered steps of the wikilink resolver run with the view's visibility.
+Each view SHALL resolve links as the wikilink resolver does with that view's visibility. A reader SHALL keep homonym-group re-resolution unless it proves equivalent resolution from ranked store rows. With that proof, the store SHALL record each candidate with its rank, keyed by the link's name key. One released candidate at the lowest rank resolves the link. Several are ambiguous. A link with zero released candidates is unresolved.
 
 #### Scenario: A withheld homonym changes the winner
 
-- **WHEN** a restricted caller reads a link whose lowest-rank candidate is withheld from that caller
-- **THEN** the link resolves to the released candidate with the lowest rank among the released ones, or is ambiguous or unresolved by the rule above
+- **WHEN** a restricted caller reads a link whose first candidate is withheld from that caller
+- **THEN** the link resolves among the released candidates in the resolver's order, or is ambiguous or unresolved by the rule above
 - **AND** the result equals the resolver run on the vault without the withheld page
+
+#### Scenario: A released unowned page wins an exact root path
+
+- **WHEN** a released unowned page matches the exact root path and a managed page matches its Knowledge Base relative spelling
+- **THEN** the reader resolves the link to the released root-path page
 
 #### Scenario: An unresolved link follows the reader's placeholder rule
 
@@ -272,7 +277,7 @@ The store SHALL record each link candidate with its rank, keyed by the link's na
 
 #### Scenario: A new homonym adds one row
 
-- **WHEN** a new page shares a name with pages that other pages already link
+- **WHEN** ranked store rows serve link resolution and a new page shares a name with pages that other pages already link
 - **THEN** the store adds one candidate row for that name
 - **AND** it does not rewrite the rows of the pages that link the name
 

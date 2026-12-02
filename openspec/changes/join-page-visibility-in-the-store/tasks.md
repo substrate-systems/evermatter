@@ -42,9 +42,9 @@
 
 ## 3. Link candidates
 
-- [ ] 3.1 Prove the equivalence of D7 first: resolving stored candidates by rank among the released pages equals `_normalize_wikilink` with `visible`.
-  - Done when: a test covers the homonym set of task 3.5 of `make-vault-store-canonical` (stem, title, mixed, root-path, fully withheld and Unicode) and every case matches. If one differs, batch 4 keeps homonym-group re-resolution, and this task records why.
-- [ ] 3.2 Store `link_candidate(name_key, candidate_path, axis_rank)`, keyed by name key, and resolve for each view through `released_links`. State the placeholder rule: a reader that reads placeholders gets a placeholder, and a reader that drops them gets nothing.
+- [x] 3.1 Check whether D7's ranked released-page candidates match `_normalize_wikilink` with `visible`.
+  - The root-path case fails equivalence. A migrated-store test shows that the resolver chooses an unowned root-path page. A rank query over `released_pages` can only choose its managed homonym. Batch 4 keeps homonym-group re-resolution.
+- [ ] 3.2 Store `link_candidate(name_key, candidate_path, axis_rank)` only if the D7 rank proof passes. While the fallback applies, keep the current resolver and its placeholder rule.
   - Done when: the derivation test shows the rows equal one fresh derivation, a new homonym adds one row, and migration, rollback, the owner pass and a git revert are covered.
 - [x] 3.3 Check whether the rows of the entity-mention change can serve as `link_candidate`, and record the result.
   - `graph_name_mention_pass_entities` records which Entity changes started a name walk. Authored links need exact path, stem, title and prior-path lookup, plus the rank of each match. The name walk rows cannot supply these facts. `wikilink_keys` already stores the live path, stem and title keys. Use those keys when deriving authored link candidates.
@@ -57,8 +57,8 @@
   - Done when: tests show a limit that skips withheld rows, and a deadline cut that refuses and serves no partial result.
 - [ ] 4.3 Deny each table family in production once its last reader has converted.
   - Done when: the record-mode run reports no protected read outside a governed view for that family, and a test shows an unconverted read of a denied family errors.
-- [ ] 4.4 Delete, after D7: `_kept_many`, the store branches of `target_changes` and `_withheld_name_keys`, the restricted `_derive`, the homonym cache and the visibility loop of `_select_inbound_wikilinks`.
-  - Done when: the equality check, the canary run and the registered-read run pass, and the drill shows no scalar decision for ordinary link candidates.
+- [ ] 4.4 Delete the visibility loop of `_select_inbound_wikilinks` when `released_inbound` replaces it. Keep `_kept_many`, the store branches of `target_changes` and `_withheld_name_keys`, the restricted `_derive` and the homonym cache while the D7 fallback applies.
+  - Done when: the equality check, the canary run and the registered-read run pass with the governed inbound reader, and the graph still passes the D7 root-path case.
 - [ ] 4.5 Narrow the evidence obligations: path evidence and authored-currency obligations stay with `add-graph-traversal-queries`. Point that change's design at `released_nodes` and `released_edges`.
   - Done when: a recursive query over the two views breaks a path at a withheld page in a test, and the traversal change cites the views by name.
 - [ ] 4.6 Confirm the declared store-load budgets after this batch.
