@@ -29,7 +29,7 @@ from pathlib import Path
 
 from . import activation as activation_module
 from . import audit as audit_module
-from . import call_spans, fusion, request_budget, review_pass
+from . import call_spans, context_refs, fusion, request_budget, review_pass
 from . import contradiction_stance as contradiction_stance_module
 from . import review_state as review_state_module
 from .audit import AuditFinding
@@ -112,6 +112,9 @@ ATTENTION_CATEGORIES: tuple[str, ...] = (
     # Listed only by name, never in the default union or the due block: a custody Source
     # waits by choice, so nothing pushes it.
     audit_module.CUSTODY_SOURCE,
+    # Listed only by name: many `relationship` values (colleague, source-author) are deliberately not family roles,
+    # so in the default union an upgrade would fill the Inbox.
+    audit_module.RELATIONSHIP_ROLE_UNMAPPED,
 )
 _SEVERITY_RANK: dict[str, int] = {"info": 0, "warn": 1, "error": 2}
 _SEVERITY_BY_RANK: dict[int, str] = {v: k for k, v in _SEVERITY_RANK.items()}
@@ -605,6 +608,9 @@ def _decided_findings(vault_root: Path, findings: list[AuditFinding]) -> list[Au
             and finding.meta
             and "truncated" in finding.meta
         )
+        # Relationship roles are the owner's alone, and the item's count and examples span pages a restricted
+        # caller may not see.
+        and not (restricted and finding.category == audit_module.RELATIONSHIP_ROLE_UNMAPPED)
         and visible(finding.path)
         and all(visible(path) for path in finding.paths or ())
     ]
@@ -756,6 +762,8 @@ def activation(
 _TRIAGEABLE_CATEGORIES: tuple[str, ...] = (
     *DEFAULT_ATTENTION_CATEGORIES,
     *audit_module.EPISTEMIC_REVIEW_CATEGORIES,
+    # Opt-in, and dismissable by design: a value that is no family role is put down here.
+    audit_module.RELATIONSHIP_ROLE_UNMAPPED,
 )
 
 
@@ -1271,7 +1279,8 @@ def _apply_review_state(
     for item in report.items:
         target_ref = refs[item.path]
         identity = (
-            f"{identity_namespace}:{target_ref}"
+            # A reference inside a longer key keeps its stored spelling (`review_state.item_id`).
+            f"{identity_namespace}:{context_refs.stored(target_ref)}"
             if identity_namespace
             else target_ref
         )

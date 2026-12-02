@@ -249,7 +249,7 @@ def resolve_page(
     root = Path(root)
     raw = str(value or "").strip()
     visible = egress.visible_page_filter(root)
-    if not raw or raw.lower().startswith("exomem://") or _names_a_file(root, raw, visible):
+    if not raw or memory_refs.names_reference(raw) or _names_a_file(root, raw, visible):
         return resolve_reference(root, value, serve_stale=serve_stale)
     if page_ids.is_page_id(raw):
         paths = _paths_for_head(
@@ -313,7 +313,7 @@ def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
     operation refuses it as before.
     """
     raw = str(value or "").strip()
-    if raw.lower().startswith("exomem://"):
+    if memory_refs.names_reference(raw):
         return value
     path = resolve_page(Path(root), raw, field=field)
     owner = memory_refs.read_reference_owner(Path(root), Path(root) / path)
@@ -327,7 +327,7 @@ def resolve_hint(root: Path, value: str) -> str:
     still a hint, so nothing refuses and nothing is said about why it matched no page.
     """
     raw = str(value or "").strip()
-    if raw.lower().startswith("exomem://"):
+    if memory_refs.names_reference(raw):
         return value
     try:
         return resolve_page(Path(root), raw)

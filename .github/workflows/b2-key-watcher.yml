@@ -28,7 +28,9 @@ jobs:
     # A fork has none of the secrets, and a scheduled run there would only fail.
     if: github.repository == 'substrate-systems/evermatter'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # The backup lock watch lists the current version of every name in the locked bucket, up to the page cap. A run that
+    # outlasts this sends no heartbeat, so the receiver alerts; it stays well inside the hourly schedule.
+    timeout-minutes: 20
     environment: key-watcher
     permissions:
       contents: read
@@ -55,4 +57,8 @@ jobs:
           KEY_WATCHER_DELETIONS_URL: ${{ secrets.KEY_WATCHER_DELETIONS_URL }}
           B2_WATCHER_BACKUP_LIST_KEY_ID: ${{ secrets.B2_WATCHER_BACKUP_LIST_KEY_ID }}
           B2_WATCHER_BACKUP_LIST_KEY: ${{ secrets.B2_WATCHER_BACKUP_LIST_KEY }}
+          # make-cloud-cells-operator-resistant D2: the list-only key that reads the newest control-database
+          # backup's age. The key-retention render reads the same names.
+          B2_WATCHER_CONTROL_DB_KEY_ID: ${{ secrets.B2_WATCHER_CONTROL_DB_KEY_ID }}
+          B2_WATCHER_CONTROL_DB_KEY: ${{ secrets.B2_WATCHER_CONTROL_DB_KEY }}
         run: python3 infra/scripts/b2_key_watcher.py

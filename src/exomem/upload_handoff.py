@@ -259,10 +259,12 @@ TRANSFER_FAILURE = (
 )
 
 
-def _outcome(lane: str, saved_to: dict | None, resumable: bool) -> str:
+def _outcome(lane: str, saved_to: dict | None, resumable: bool, resumable_hold: bool = False) -> str:
     """One line the agent can repeat to the person: the file is not kept yet, and what keeps it."""
     if lane == held_uploads.IMPORT_LANE:
         return "The archive is not kept yet; it is imported once it is sent."
+    if resumable_hold:
+        return "The file is not kept yet; it is held once its upload finishes, and kept when it is saved."
     if resumable:
         return "The file is not kept yet; it is kept once its upload finishes."
     if saved_to is not None:
@@ -393,7 +395,9 @@ def prepare_upload(
         if size_bytes is not None and (lane != "source" or type(size_bytes) is not int or size_bytes < 0):
             raise ValueError("INVALID_UPLOAD_HANDOFF: size_bytes must be a nonnegative Source size")
         large_source = size_bytes is not None and size_bytes > limit
-        resumable = large_source and not (cloud or held_only or import_key is not None)
+        resumable = large_source and not (cloud or import_key is not None)
+        # A held request may be resumable: its session ends as a held handle, which `save_source` redeems.
+        resumable_hold = resumable and held_only
         if resumable:
             await _check_source_authority(vault_root, who)
         elif not await _active(vault_root, who):
@@ -428,7 +432,10 @@ def prepare_upload(
         else:
             token = (RESUMABLE_PREFIX if resumable else TOKEN_PREFIX) + secret
         # Name the next step before writing a ticket.
-        if resumable:
+        if resumable_hold:
+            steps = [{"step": "send", "text": "Use evermatter attach with this handoff file and the original. The upload resumes "
+                      "after an interruption and ends as a held file; pass that file to save_source."}]
+        elif resumable:
             steps = [{"step": "send", "text": "Use evermatter attach with this handoff file and the Source original. "
                       "The client resumes the upload and returns the verified Source receipt."}]
         elif saved_to is not None:
@@ -468,6 +475,7 @@ def prepare_upload(
                 "expected_sha256": expected, "max_bytes": limit,
                 **({"import_key": import_key} if import_key is not None else {}),
                 **({"size_bytes": size_bytes} if resumable else {}),
+                **({"hold": True} if resumable_hold else {}),
                 **({"destination": saved_to} if saved_to is not None else {}),
             }, temp_suffix=".part")
         # Only a personal destination ticket records a status; a Cloud cell's send never reaches one.
@@ -479,10 +487,10 @@ def prepare_upload(
             })
         return {
             "token": token, "upload_url": endpoint,
-            "ttl_seconds": ttl, "hold": not resumable, "lane": lane,
+            "ttl_seconds": ttl, "hold": resumable_hold or not resumable, "lane": lane,
             "expected_sha256": expected, "max_bytes": limit,
             "handoff_status": "handoff_prepared", "committed": False,
-            "outcome": _outcome(lane, saved_to, resumable),
+            "outcome": _outcome(lane, saved_to, resumable, resumable_hold),
             "if_transfer_fails": TRANSFER_FAILURE,
             # An import archive is filed by imports.file, never by the file-handle saves, so it has no attachment route.
             "next": steps if lane == held_uploads.IMPORT_LANE else [
@@ -528,7 +536,7 @@ def page_endpoint(upload_url: str) -> str:
 
 async def claim_upload(
     vault_root: Path, token: str, *, resumable: bool = False, size_bytes: int | None = None, sha256: str | None = None,
-    admit: Callable[[principal.RequestPrincipal], Awaitable[None]] | None = None,
+    admit: Callable[[principal.RequestPrincipal, dict], Awaitable[None]] | None = None,
     admit_ticket: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict:
     """Consume the ticket before byte receipt, after delegated admission if supplied.
@@ -574,7 +582,7 @@ async def claim_upload(
     if resumable:
         await _check_source_authority(vault_root, who)
         if admit is not None:
-            await admit(who)
+            await admit(who, record)
     elif not await _active(vault_root, who):
         raise _unavailable()
     elif admit_ticket is not None:

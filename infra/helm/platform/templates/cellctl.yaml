@@ -96,6 +96,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "events"]
     verbs: ["get", "list"]
+  # make-cloud-cells-operator-resistant D2: which node-local datastore snapshots still exist, to date a deleted
+  # cell's key copies. Read-only, and K3s's own records name no key.
+  - apiGroups: ["k3s.cattle.io"]
+    resources: ["etcdsnapshotfiles"]
+    verbs: ["list"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create", "patch", "delete"]
@@ -439,6 +444,8 @@ spec:
             # Shared cap and optional local classes (_cell-storage.tpl).
             - name: CELLCTL_KEY_RETENTION_SOURCES
               value: {{ .Values.cellctl.keyRetentionSources | toJson | quote }}
+            - name: CELLCTL_KEY_RETENTION_MAX_AGE
+              value: {{ int64 .Values.cellctl.keyRetentionMaxAge | quote }}
             - name: CELLCTL_CELL_STORAGE
               value: {{ $storage | toJson | quote }}
             {{- if .Values.artifactBroker.enabled }}
@@ -502,15 +509,25 @@ spec:
             {{- end }}
             {{- end }}
             {{- if .Values.cloudGateway.uploadCellIds }}
-            # The gateway's EXOMEM_CLOUD_UPLOAD_CELL_IDS comes from this same list. The
-            # public key is the one Secret entry the broker verifies grants with.
+            # The gateway's EXOMEM_CLOUD_UPLOAD_CELL_IDS comes from this same list.
             - name: CELLCTL_UPLOAD_CELL_IDS
               value: {{ .Values.cloudGateway.uploadCellIds | toJson | quote }}
+            {{- end }}
+            {{- if include "exomem.gatewaySigns" . }}
+            # The gateway signs proofs for every cell whenever it holds the private key, under this same
+            # helper (templates/_gateway-signing.tpl). cellctl then gives every cell the public half as its
+            # proof key, and only the cells in the upload list also get it as their upload key. The Secret
+            # entry is the one the broker verifies grants with.
             - name: CELLCTL_UPLOAD_PUBLIC_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.artifactBroker.publicKeySecretName }}
                   key: {{ .Values.artifactBroker.publicKeySecretKey }}
+            {{- end }}
+            {{- with .Values.cellOperations.grantPublicKeys }}
+            # The control plane's operation-grant key. The schema allows one key, so first is the whole list.
+            - name: CELLCTL_GRANT_PUBLIC_KEY
+              value: {{ first . | quote }}
             {{- end }}
             {{- if .Values.cells.jobEgressExcept }}
             - name: CELLCTL_JOB_EGRESS_EXCEPT

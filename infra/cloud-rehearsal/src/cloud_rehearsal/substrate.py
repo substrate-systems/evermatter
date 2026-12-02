@@ -33,15 +33,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import asyncpg
+from cellctl.control_test_contract import key_expiry_test_sql
 
 from . import images, tls
 from .infra import PG_DATABASE, PG_ROLES, Stack, docker_labels
 from .shell import run, wait_for
 
 # The full rehearsal and controller fixtures must use the same companion schema.
-_SUBSTRATE_CONTRACT = json.loads(
-    (images.REPO_ROOT / "infra/cellctl/tests/fixtures/substrate-contract.json").read_text(encoding="utf-8")
-)
+_FIXTURES = images.REPO_ROOT / "infra/cellctl/tests/fixtures"
+_SUBSTRATE_CONTRACT = json.loads((_FIXTURES / "substrate-contract.json").read_text(encoding="utf-8"))
 SUBSTRATE_REPOSITORY = f"https://github.com/{_SUBSTRATE_CONTRACT['repository']}.git"
 SUBSTRATE_COMMIT = _SUBSTRATE_CONTRACT["ref"]
 NODE_IMAGE = "node:24.18.1-bookworm-slim@sha256:235600a8101ab264e117b1768e925532262668dc9b581ef1dd7d96ced463b8e7"
@@ -163,6 +163,24 @@ def migrate(stack: Stack, source: Path) -> str:
     }
     result = run(["npx", "--no-install", "tsx", "scripts/migrate.ts"], cwd=source, env=env, timeout=900)
     return result.stdout[-4000:]
+
+
+async def control_database(stack: Stack, source: Path) -> str:
+    """The role set, Substrate's own migrations at the pin, then the Substrate migrations that cellctl requires
+    and the pin lacks. Returns the tail of the runner's output.
+
+    The last step runs the same SQL as cellctl's live suite: migration 0100 read from its own commit, and its
+    grants stanza. It fails on a duplicate column once the pin reaches that commit, so the pin update removes it.
+    """
+
+    await bootstrap_database(stack)
+    tail = migrate(stack, source)
+    owner = await asyncpg.connect(stack.postgres.dsn("substrate_owner", from_host=True))
+    try:
+        await owner.execute(key_expiry_test_sql(_FIXTURES))
+    finally:
+        await owner.close()
+    return tail
 
 
 def _app_environment(stack: Stack, substrate_secrets: SubstrateSecrets, cell_image_repository: str,

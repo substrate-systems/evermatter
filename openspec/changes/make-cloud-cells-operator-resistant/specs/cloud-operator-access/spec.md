@@ -174,7 +174,7 @@ Once the per-cell key hierarchy, its content-scratch rule, the access record, th
 - reaching content needs the operator's physical presence;
 - access through the cluster API and node logins is recorded off the server, where received events cannot be erased, and is shown to the tenant;
 - the cell's data is encrypted under keys for that cell alone;
-- deleting the cell destroys those keys, and copies in platform backups expire by the date shown.
+- deleting the cell destroys the live copies of those keys; the date shown is when the platform backups taken before then expire, and the status says the copies expired only once the platform has also confirmed that none of the cell's encrypted data remains.
 
 For a cell in tenant-locked mode, this becomes claimable from `lock_complete_at`: stored data and backups cannot be decrypted without the tenant's key.
 
@@ -186,6 +186,7 @@ The descriptions SHALL also disclose that:
 - in tenant-locked mode, while the cell is unlocked, a deliberate attack on the node that runs it can still reach its content;
 - in tenant-locked mode, losing both the recovery code and every passkey loses the vault;
 - code merged to the repository can reach a release, so anyone with merge rights could ship code that reads content, through a path that is public and permanent;
+- leftover bytes of a deleted cell's wrapped keys can sit in platform backups taken after deletion until their space is reused; they open nothing once the cell's encrypted data is gone, and the date does not bound them;
 - an owner export's archive sits in platform storage, readable by the operator, until the export expires (its configured retention, 24 hours by default) or a newer export replaces it.
 
 They SHALL NOT claim:
@@ -278,36 +279,3 @@ The log SHALL state that it lists what the record received.
 
 - **WHEN** the access record has a gap while a cell runs
 - **THEN** that cell's access log shows the gap as a gap, not as an access
-
-### Requirement: Deploys cannot reach tenant content
-
-A deploy identity SHALL be able to change only container image fields:
-- of cells, through cellctl release attempts;
-- of named platform workloads.
-
-Admission SHALL accept an image only when it carries a GitHub artifact attestation signed by this repository's release workflow on a release ref, for that workload's image family. A release ref SHALL be a `v*` tag that only the release App can create, move or delete, on a commit that `main` contains. The App's signing key SHALL be readable only by workflows running on `main`, and GitHub Actions' own token SHALL NOT be able to create `v*` tags. The release workflow SHALL also refuse to build from a tag whose commit `main` does not contain, as a guard against mistakes. Admission SHALL deny any other change by this identity. The identity SHALL NOT be able to read Secrets, or to exec, attach, port-forward, proxy or add ephemeral containers. It SHALL NOT be able to change RBAC, admission policies, volumes or Secrets. A platform change outside an attested image-only update SHALL require the admin tier.
-
-#### Scenario: Attested image rollout
-
-- **WHEN** the deploy identity sets a named platform workload's image to a digest that the release workflow attested for that workload's image family
-- **THEN** admission permits the change
-
-#### Scenario: Image pushed outside the release workflow
-
-- **WHEN** the deploy identity sets a workload's image to a registry digest with no release-workflow attestation, or to an attestation for another image family
-- **THEN** admission denies the change
-
-#### Scenario: Tag outside the release automation
-
-- **WHEN** a workflow on a branch other than `main` tries to read the release App's key, or any credential other than the release App creates, moves or deletes a `v*` tag
-- **THEN** the environment withholds the key or the repository refuses the tag, so no release attestation exists for an unmerged commit
-
-#### Scenario: Deploy identity widens its access
-
-- **WHEN** the deploy identity changes a workload's volumes, command or service account, or any RBAC or admission object
-- **THEN** admission denies the change
-
-#### Scenario: Deploy identity opens a shell
-
-- **WHEN** the deploy identity requests exec in a cell namespace
-- **THEN** the API server denies the request

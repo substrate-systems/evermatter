@@ -28,6 +28,7 @@ _DESCRIPTOR_ID = "authorization-projections"
 _OWNER = "governance.projections"
 _STORE_FILENAME = "rows.sqlite"
 _STORE_STATUS = "variant-rows-ready"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _ROW_DOMAIN = b"exomem.authorization-projection-row.v1"
 _ITEM_DOMAIN = b"exomem.authorization-projection-item.v1"
 _STORE_DOMAIN = b"exomem.authorization-projection-rows.v1"

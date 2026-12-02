@@ -12,7 +12,7 @@
 
 ## 3. Prove and ship
 
-- [ ] 3.1 Follow a complete continuation through the installed wheel for both a Markdown and a store collection.
+- [x] 3.1 Follow a complete continuation through the installed wheel for both a Markdown and a store collection.
 - [x] 3.2 Verify exact recovery of escaped text, Unicode, nested values and a stored row larger than the legacy response cap and a valid long predicate.
 - [x] 3.3 Verify that changed link projections, stale continuations and withheld fields release no extra data.
 - [ ] 3.4 Compare filtered query latency at 5,000 and 100,000 rows on the same instrument.

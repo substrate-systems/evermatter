@@ -13,7 +13,9 @@ from urllib.parse import unquote
 from . import (
     capabilities,
     cloud_cell,
+    context_refs,
     document_identity,
+    memory_refs,
     operation_entries,
     page_ids,
     relation_registry,
@@ -1592,7 +1594,6 @@ def _entity_candidate_projection(leaf: Any) -> dict[str, Any] | None:
 _MAX_UNDECLARED_REFERENTS = 3
 _MAX_UNDECLARED_REFERENT_NAME_CHARS = 64
 _MAX_UNDECLARED_REFERENT_ORIGIN_CHARS = 512
-_UNDECLARED_REFERENT_REVIEW_PREFIX = "exomem://review/write-advisory/"
 _REVIEW_FINGERPRINT_CHARS = 24
 
 
@@ -1615,7 +1616,7 @@ def _undeclared_referent(value: Any) -> dict[str, Any] | None:
         return None
     if (
         not isinstance(review, str)
-        or not review.startswith(_UNDECLARED_REFERENT_REVIEW_PREFIX)
+        or context_refs.parse_ref(review, context_refs.WRITE_ADVISORY_REVIEW) is None
         or len(review) > _MAX_DUE_STATE_REF_CHARS
     ):
         return None
@@ -1662,8 +1663,6 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
 _MAX_DUE_STATE_REF_CHARS = 256
 # The advisory protocol fixes this scope; omitted scope means historical global counts.
 DUE_STATE_AFFECTED_PATHS = "affected_paths"
-#: Every reference this substrate puts on the wire is an `exomem://` URI.
-_ADVISORY_REF_SCHEME = "exomem://"
 
 
 #: Wire bounds on the advisory capture-sweep block. This module's own numbers
@@ -1732,7 +1731,7 @@ def _capture_sweep_projection(leaf: Any) -> dict[str, Any] | None:
                 continue
             if not all(
                 isinstance(ref, str)
-                and ref.startswith(_ADVISORY_REF_SCHEME)
+                and context_refs.parse_ref(ref) is not None
                 and len(ref) <= _MAX_DUE_STATE_REF_CHARS
                 for ref in written
             ):
@@ -2183,7 +2182,7 @@ def with_fast_acknowledgement(
     applicable_advisory = advisory_sync != "not_required"
     if applicable_advisory != (
         isinstance(advisory_result_ref, str)
-        and advisory_result_ref.startswith("exomem://write-advisory-result/")
+        and context_refs.parse_ref(advisory_result_ref, context_refs.WRITE_ADVISORY_RESULT) is not None
         and len(advisory_result_ref) <= 256
     ):
         raise ValueError("applicable advisory acknowledgement requires one stable result ref")
@@ -2798,7 +2797,7 @@ def project_terminal(
         if (
             result["advisory_sync"] != "not_required"
             and isinstance(advisory_ref, str)
-            and advisory_ref.startswith("exomem://write-advisory-result/")
+            and context_refs.parse_ref(advisory_ref, context_refs.WRITE_ADVISORY_RESULT) is not None
             and len(advisory_ref) <= 256
         ):
             compact["advisory_result_ref"] = advisory_ref
@@ -3250,7 +3249,7 @@ def _commit_metadata_projection(leaf: Any) -> dict[str, Any]:
 
 def _is_unit_receipt_ref(value: str) -> bool:
     """Accept the canonical unit reference shape before final path egress."""
-    from . import context_refs, semantic_units, vault
+    from . import semantic_units, vault
 
     parent, separator, fragment = value.partition("#")
     anchor = unquote(fragment)
@@ -3259,16 +3258,17 @@ def _is_unit_receipt_ref(value: str) -> bool:
         or semantic_units._anchored_unit_ref(parent, anchor) != value
     ):
         return False
-    if parent.startswith("exomem://memory/"):
-        return _normalized_uuid(parent.removeprefix("exomem://memory/"))
-    if not parent.startswith("exomem://vault/"):
+    if memory_refs.has_ref_prefix(parent):
+        return memory_refs.is_canonical_ref(parent)
+    encoded = context_refs.parse_ref(parent, context_refs.VAULT)
+    if encoded is None:
         return False
-    path = unquote(parent.removeprefix("exomem://vault/"))
+    path = unquote(encoded)
     try:
         vault._safe_guard_target(path)
     except vault.PathGuardError:
         return False
-    return path.lower().endswith(".md") and context_refs.vault_ref(path) == parent
+    return path.lower().endswith(".md") and context_refs.stored(parent) == context_refs.stored(context_refs.vault_ref(path))
 
 
 def valid_record_receipt(value: Any) -> bool:

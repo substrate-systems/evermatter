@@ -1219,7 +1219,7 @@ def _find_adoption_receipt(
         if not isinstance(value, Mapping) or value.get("key_digest") != key_digest:
             continue
         receipt = _validate_receipt(value, page_path=page, vault_root=vault_root)
-        identity = memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD))
+        identity = memory_refs.read_identity(frontmatter).id
         source_ref = memory_refs.memory_ref(identity) if identity is not None else None
         matches.append(AdoptionReceiptSnapshot(receipt, page_guard, source_ref))
     if len(matches) > 1:
@@ -1798,6 +1798,7 @@ def capture_source_artifacts(
     files: list[Mapping[str, object]],
     adoption: Mapping[str, object] | None = None,
     import_key: str | None = None,
+    transcriptions: object = None,
     **source_fields: object,
 ) -> dict:
     """Stage remote files first, then capture each as a Source under a guard.
@@ -1818,6 +1819,8 @@ def capture_source_artifacts(
             source_fields=source_fields,
         )
 
+    # Before anything is staged: a malformed transcription refuses the call, as it does for Evidence.
+    transcripts = _transcriptions_by_file(transcriptions, files)
     if not isinstance(files, list) or not files:
         return {"files": [], "summary": {"stored": 0, "failed": 0}}
     if len(files) > MAX_FILES:
@@ -1837,18 +1840,20 @@ def capture_source_artifacts(
             return _commit_staged_sources(
                 vault_root, source_schema=source_schema, title=title, staged=manifest.files,
                 outcomes=manifest.refusals, source_fields=source_fields, import_key=import_key,
+                transcripts=transcripts,
             )
         with attempt(vault_root, manifest) as prepared:
             outcomes = _source_attempt_outcomes(files, manifest, prepared)
             return _commit_staged_sources(
                 vault_root, source_schema=source_schema, title=title, staged=prepared,
                 outcomes=outcomes, source_fields=source_fields, import_key=import_key,
+                transcripts=transcripts,
             )
 
     staged, outcomes = stage_source_inputs(vault_root, files)
     return _commit_staged_sources(
         vault_root, source_schema=source_schema, title=title, staged=staged, outcomes=outcomes,
-        source_fields=source_fields, import_key=import_key,
+        source_fields=source_fields, import_key=import_key, transcripts=transcripts,
     )
 
 
@@ -1913,6 +1918,17 @@ def stage_source_inputs(
     return staged, outcomes
 
 
+def _redacted_transcript(transcripts: Mapping[int, str] | None, index: int) -> tuple[str | None, list[str]]:
+    """The supplied text for the file at `index` with card numbers and credentials removed, and its warnings."""
+    text = (transcripts or {}).get(index)
+    if not text:
+        return None, []
+    from .preserve import redact_capture_text
+
+    _content, _caption, kept, warnings = redact_capture_text(text=text)
+    return (kept if kept and kept.strip() else None), warnings
+
+
 def _commit_staged_sources(
     vault_root: Path,
     *,
@@ -1923,8 +1939,12 @@ def _commit_staged_sources(
     source_fields: Mapping[str, object],
     import_key: str | None = None,
     correction_speech_original: Path | None = None,
+    transcripts: Mapping[int, str] | None = None,
 ) -> dict:
     """Capture each staged file as a Source under the mutation guard, releasing the staged bytes.
+
+    `transcripts` holds the text a client supplied for the file at each position; the page records it as
+    `client-transcription`, after card numbers and credentials are removed as for Evidence.
 
     A correction names its predecessor, so it never meets an earlier Source that holds the same bytes.
     """
@@ -2020,6 +2040,7 @@ def _commit_staged_sources(
                             vault_root, artifact.sha256, raw_protection=bool(source_fields.get("raw_protection")),
                         )
                     if duplicate is None:
+                        transcript, transcript_warnings = _redacted_transcript(transcripts, index)
                         diarize, tracks = artifact.diarize, artifact.tracks
                         if (
                             correction_speech_original is not None
@@ -2047,6 +2068,7 @@ def _commit_staged_sources(
                             identity_check=identity.frontmatter() if identity is not None else None,
                             import_capture=import_capture,
                             _import_resume=resumed,
+                            transcript=transcript,
                             **source_fields,
                         )
                     elif import_capture is not None:
@@ -2063,6 +2085,11 @@ def _commit_staged_sources(
                     mark_active_mutation_committed()
                 if duplicate is not None:
                     outcomes[index] = _already_stored_outcome(artifact, duplicate, lane="source")
+                    if transcripts and index in transcripts:
+                        outcomes[index]["transcription"] = {
+                            "state": "not_recorded",
+                            "reason": "the original was already preserved; its page is unchanged",
+                        }
                     continue
                 payload = _with_unavailable_warning(result.as_dict(), available, "this file")
                 if payload.get("artifact_path"):
@@ -2095,8 +2122,10 @@ def _commit_staged_sources(
                     "hash_algorithm": payload.get("hash_algorithm"),
                     "media_id": None,
                     "content_type": artifact.content_type,
-                    "warnings": list(payload.get("warnings") or []),
+                    "warnings": [*transcript_warnings, *(payload.get("warnings") or [])],
                 }
+                if transcript:
+                    outcomes[index]["transcription"] = {"state": "recorded", "page": payload["path"]}
                 if isinstance(payload.get("document_container"), Mapping):
                     outcomes[index]["document_container"] = dict(payload["document_container"])
                 if identity is not None:

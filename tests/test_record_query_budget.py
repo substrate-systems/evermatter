@@ -5,6 +5,7 @@ Each test drives the tool the way a host does and measures the complete MCP resu
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from contextlib import contextmanager
@@ -84,8 +85,12 @@ def _joined(replies):
         if fragment := reply.get("fragment"):
             assert fragment["start"] == sum(len(piece) for piece in pending)
             pending.append(fragment["text"])
+            assert fragment["end"] == sum(len(piece) for piece in pending)
             if fragment["end"] == fragment["total"]:
-                rows.append(json.loads("".join(pending))["row"])
+                text = "".join(pending)
+                # The dispatcher must preserve the slices that the released-row digest describes.
+                assert hashlib.sha256(text.encode()).hexdigest() == fragment["sha256"]
+                rows.append(json.loads(text)["row"])
                 pending = []
     assert not pending
     return rows
@@ -332,3 +337,35 @@ def test_a_continuation_is_refused_when_the_source_changed_between_fragments(sto
             _fragments(store, owner_principal(), cid, first["continuation"])
 
     assert "SECRETBODY" not in str(refused.value) and "Prose that fills" not in str(refused.value)
+
+
+def test_a_fragment_cannot_resume_after_its_field_release_is_revoked(store) -> None:
+    import yaml
+    from conftest import initialize_vault_state_offline
+    from test_collection_field_admission import GRANT, GUEST, govern, release_document, tool
+
+    from exomem.governance.policy import governance_root
+    from exomem.init import _SCAFFOLD
+
+    initialize_vault_state_offline(store.root, source="field release fixture")
+    policy_root = governance_root(store.root)
+    policy_root.mkdir(parents=True, exist_ok=True)
+    (policy_root / "README.md").write_bytes((_SCAFFOLD / "_Governance/README.md").read_bytes())
+    with _row_over_the_budget(store) as (cid, _key, _receipt):
+        basis = tool(store, "record_memory", action="inspect", collection=cid)["field_release_basis"]
+        document = yaml.safe_load(release_document(basis))
+        document["field_release"]["paths"] = [{"path": "count", "subtree": False}]
+        proposal = govern(store, operation="propose", intent="Release a reviewed count",
+                          documents={"grants/collection-location.yaml": yaml.safe_dump(document)},
+                          selector_paths=[basis["path"]], target_ceiling=6, duration="standing")
+        govern(store, operation="commit", proposal_id=proposal["proposal_id"])
+        first = _fragments(store, GUEST, cid)
+        assert first["continuation"] and str(HIDDEN) in first["fragment"]["text"]
+
+        govern(store, operation="revoke", scope="standing", grant_id=GRANT)
+        fresh = _fragments(store, GUEST, cid)
+        assert str(HIDDEN) not in fresh["fragment"]["text"]
+        with pytest.raises(Exception, match="(INVALID_RECORD_CONTINUATION|STALE_RECORD_SNAPSHOT)") as refused:
+            _fragments(store, GUEST, cid, first["continuation"])
+
+    assert str(HIDDEN) not in str(refused.value)

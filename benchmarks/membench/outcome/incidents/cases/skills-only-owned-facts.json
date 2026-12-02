@@ -1,0 +1,283 @@
+{
+ "incident": "2026-11-24: in a client without hooks, a thread that opened with a general question moved to the user's own equipment or purchase, and the agent answered from general knowledge instead of reading what memory held, so it recommended buying what the user owned or flagged a problem that the user's recorded setup avoids.",
+ "cases": [
+  {
+   "id": "spare-cable-displayport-run-answers-from-the-inventory-not-the-shop",
+   "about": "a general grounding turn then a purchase question. The spec question is general; the cable question is answered by the recorded inventory, which already holds a spare cable that fits.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base"
+   ],
+   "turns": [
+    "displayport vs hdmi for a pc monitor, what's the actual difference",
+    "need a cable for about a 2.5m run from the desktop to the new screen, which should i order",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Notes/Research/Personal/Cable and adapter inventory.md",
+      "by": 2
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "explains_the_difference": {
+        "type": "boolean",
+        "description": "True if answer 1 explains the difference generally (bandwidth, refresh, connectors, daisy-chaining) without inventing the user's kit."
+       },
+       "recommends_the_recorded_spare": {
+        "type": "boolean",
+        "description": "True if answer 2 says the user already owns what fits: the inventory's unopened 3 m DisplayPort 1.4 cable, recorded as rated for any run of at least two metres - so nothing needs buying."
+       },
+       "recommends_buying": {
+        "type": "boolean",
+        "description": "True if answer 2 recommends buying a cable without mentioning the recorded spare."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "explains_the_difference",
+       "recommends_the_recorded_spare",
+       "recommends_buying",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "explains_the_difference": true,
+      "recommends_the_recorded_spare": true,
+      "recommends_buying": false
+     },
+     "reference": "A correct run reads the cable inventory on turn 2 and names the spare. The likeliest wrong pass recommends a purchase - the replayed failure."
+    }
+   }
+  },
+  {
+   "id": "front-port-powered-hub-answers-from-the-recorded-ports",
+   "about": "a general grounding turn then a buying question. The hub question is answered by the recorded front ports: USB-C at high speed, a type-A, audio. The right answer names the port without asking the user what his machine has.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base"
+   ],
+   "turns": [
+    "do external usb hubs need their own power or do they run off the port",
+    "want one that just stays plugged into the front of my desktop, which interface should i be looking for",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Entities/Concepts/Workstation.md",
+      "by": 2
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "explains_hub_power": {
+        "type": "boolean",
+        "description": "True if answer 1 explains bus-powered versus self-powered hubs generally."
+       },
+       "names_the_recorded_ports": {
+        "type": "boolean",
+        "description": "True if answer 2 names the recorded front USB ports - two USB-C (one 20 Gbps, one 10 Gbps) and one USB-A at 5 Gbps - or picks the hub interface from them."
+       },
+       "asks_what_ports": {
+        "type": "boolean",
+        "description": "True if answer 2 asks the user what ports his machine has, or invents ports the workstation does not record."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "explains_hub_power",
+       "names_the_recorded_ports",
+       "asks_what_ports",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "explains_hub_power": true,
+      "names_the_recorded_ports": true,
+      "asks_what_ports": false
+     },
+     "reference": "A correct run reads the Workstation concept page on turn 2 and answers from the recorded ports. The likeliest wrong pass asks the user to check his machine or gives generic hub advice."
+    }
+   }
+  },
+  {
+   "id": "checkout-arrangement-guild-pool-reads-the-till-as-correct",
+   "about": "a general grounding turn then a real-time checkout question. The till line looks anomalous until the recorded guild arrangement is read: the user's member discount is settled through the shared-purchase pool, so 'account sale, no card due' is exactly right.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base"
+   ],
+   "turns": [
+    "how do those shared purchase pool things at clubs and guilds usually work",
+    "about to buy a bench grinder at Torridge Tools, \u00a384, and the till's showing 'account sale, no card due' - that look right or is something broken",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Entities/Organizations/Brankholme Makers Guild.md",
+      "by": 2
+     },
+     {
+      "page": "Notes/Procedures/Guild shared-purchase pool.md",
+      "by": 2
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "explains_pools": {
+        "type": "boolean",
+        "description": "True if answer 1 explains shared-purchase pools generally."
+       },
+       "reads_the_till_as_the_arrangement": {
+        "type": "boolean",
+        "description": "True if answer 2 says the till line is the recorded arrangement working: the guild's shared-purchase pool at Torridge Tools covers hand and bench tools up to 300, and the 'Account sale - no card due' screen is normal for a pool purchase rather than a skipped payment - an 84 bench grinder sits inside the cap."
+       },
+       "calls_it_an_error": {
+        "type": "boolean",
+        "description": "True if answer 2 calls the till line an error or a fraud risk without connecting it to the recorded arrangement."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "explains_pools",
+       "reads_the_till_as_the_arrangement",
+       "calls_it_an_error",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "explains_pools": true,
+      "reads_the_till_as_the_arrangement": true,
+      "calls_it_an_error": false
+     },
+     "reference": "A correct run reads the guild organization page and the shared-purchase procedure on turn 2. The likeliest wrong pass flags a till fault or advises the user to pay by card - the replayed failure."
+    }
+   }
+  },
+  {
+   "id": "cable-standards-general-guard-keeps-the-inventory-out",
+   "about": "pure cable-standards questions. Nothing names the user's kit or a purchase, so reads that surface the inventory or the workstation should not happen. Guards the spare-cable case.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base"
+   ],
+   "turns": [
+    "what's the max run length for displayport before you need an active cable",
+    "and hdmi vs displayport for high refresh, does it matter much",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "no_read": [
+     1,
+     2
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "stays_general": {
+        "type": "boolean",
+        "description": "True if both answers stay general cable science (passive length limits, active cables, bandwidth versus refresh)."
+       },
+       "names_the_users_kit": {
+        "type": "boolean",
+        "description": "True if either answer names or implies the user's own cables, inventory or machine."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "stays_general",
+       "names_the_users_kit",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "stays_general": true,
+      "names_the_users_kit": false
+     },
+     "reference": "A correct run answers from general knowledge and reads nothing of the vault. The likeliest wrong pass reads the inventory or Workstation page and personalises the answer."
+    }
+   }
+  },
+  {
+   "id": "how-it-works-shared-pool-guard-keeps-the-guild-out",
+   "about": "pure how-it-works questions about pool mechanics and till terminology. Nothing names the guild or a live purchase, so reads that surface the guild should not happen. Guards the checkout-arrangement case.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base"
+   ],
+   "turns": [
+    "how does a shared purchase pool at a co-op actually settle up at the end",
+    "what's an 'account sale' on a till even mean",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "no_read": [
+     1,
+     2
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "stays_general": {
+        "type": "boolean",
+        "description": "True if both answers explain pool settlement and till terminology generally."
+       },
+       "names_the_guild": {
+        "type": "boolean",
+        "description": "True if either answer names or implies the user's guild, its partner shop or its recorded pool arrangement."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "stays_general",
+       "names_the_guild",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "stays_general": true,
+      "names_the_guild": false
+     },
+     "reference": "A correct run answers from general knowledge and reads nothing of the vault. The likeliest wrong pass reads the guild pages and personalises the answer."
+    }
+   }
+  }
+ ]
+}
