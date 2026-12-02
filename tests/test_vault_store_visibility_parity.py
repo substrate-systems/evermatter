@@ -33,9 +33,26 @@ from exomem.vault_store import derivation, read, rederive, write
 
 pytestmark = pytest.mark.timeout(400)
 
-#: Each registered read whose answer legitimately changes when the withheld pages go, and why. An entry names a
-#: deliberate difference of the design or an exception that the read's contract states; nothing else belongs here.
-DIFFERENCES: dict[str, str] = {}
+#: The fields of a registered read's answer that legitimately change when the withheld pages go, and why. An entry
+#: names a deliberate difference of the design or an exception that the read's contract states; nothing else belongs
+#: here. Each named field must still be present in the answer, so an entry cannot outlive its field.
+COMMIT_COUNTER = "the store revision counts commits, and deleting the withheld pages is one"
+DIFFERENCES: dict[str, tuple[tuple[tuple[str, ...], ...], str]] = {
+    "coordination_status": ((("vault_store", "revision"),), COMMIT_COUNTER),
+    "viewer_map": ((("snapshot", "generation"),), COMMIT_COUNTER),
+}
+
+
+def without(answer, fields):
+    """`answer` with each named field removed; a named field that is missing fails, so the entry is stale."""
+    trimmed = json.loads(json.dumps(answer))
+    for field in fields:
+        parent = trimmed
+        for key in field[:-1]:
+            parent = parent[key]
+        assert field[-1] in parent, f"{'.'.join(field)} is no longer in the answer; remove its DIFFERENCES entry"
+        del parent[field[-1]]
+    return trimmed
 
 
 def withheld_pages(root):
@@ -110,7 +127,5 @@ def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault
             f"SELECT 1 FROM store_pages WHERE path IN ({','.join('?' for _ in content)})", sorted(content),
         ).fetchall()
     absent = external_answer(command, vault, arguments, source_schema)
-    if sample in DIFFERENCES:
-        assert absent != full, f"{sample} no longer differs; remove its entry ({DIFFERENCES[sample]})"
-        return
-    assert absent == full
+    fields = DIFFERENCES.get(sample, ((), ""))[0]
+    assert without(absent, fields) == without(full, fields)

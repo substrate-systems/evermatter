@@ -261,9 +261,9 @@ In store mode, a read by a caller that a filter applies to SHALL return the resu
 - **THEN** both requests receive the same error class and text
 - **AND** a path with a terminal `release_reason` stays inspectable, and owner inspection is unchanged
 
-#### Scenario: A whole-vault maintenance pass is the owner's
+#### Scenario: A whole-vault maintenance pass or census is the owner's
 
-- **WHEN** a filtering caller runs a maintenance mode whose report or plan id reduces every page: `fix`, `backfill-ids` or `reconcile`
+- **WHEN** a filtering caller runs a maintenance mode whose report or plan id reduces every page (`fix`, `backfill-ids` or `reconcile`), or the semantic census of an adoption scan
 - **THEN** it receives the owner-only refusal that an audit receives, decided before anything is read
 
 #### Scenario: Four cases stay exceptions
