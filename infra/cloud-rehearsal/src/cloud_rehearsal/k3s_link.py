@@ -1205,11 +1205,15 @@ def first_packets(link: Link, pcap: Path, expression: str) -> list[str]:
 
 
 def link_filters(link: Link) -> dict[str, str]:
-    """Each flannel backend's port, the host network's and everything else."""
+    """Each flannel backend's port, the host network's and everything else. Only a packet between the
+    two node addresses can count as a backend or host-network packet; a packet with a pod address
+    outside, on any port, is "other"."""
 
-    vxlan, wireguard = (f"udp port {link.flannel(backend)['port']}" for backend in (VXLAN, WIREGUARD))
-    return {VXLAN: vxlan, WIREGUARD: wireguard, "host network": HOST_NETWORK_FILTER,
-            "other": f"not ({vxlan} or {wireguard} or {HOST_NETWORK_FILTER})"}
+    nodes = f"host {SERVER_IP} and host {AGENT_IP}"
+    vxlan, wireguard = (f"({nodes} and udp port {link.flannel(backend)['port']})" for backend in (VXLAN, WIREGUARD))
+    host_network = f"({nodes} and ({HOST_NETWORK_FILTER}))"
+    return {VXLAN: vxlan, WIREGUARD: wireguard, "host network": host_network,
+            "other": f"not ({vxlan} or {wireguard} or {host_network})"}
 
 
 def capture_findings(packets: dict[str, int], marker_seen: bool, backend: str) -> list[str]:
