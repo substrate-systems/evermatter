@@ -1397,11 +1397,6 @@ def test_a_lock_listing_of_several_pages_is_read_in_full() -> None:
                                                 ["bucketId", "maxFileCount", "startFileName"]]
 
 
-def _retention_unreadable(platform: Platform) -> None:
-    platform.files[BACKUP_BUCKET_ID].append(
-        backup_version("data/unreadable", "upload", LOCK_NOW - timedelta(days=7), readable=False))
-
-
 def _lock_listing_fails(platform: Platform) -> None:
     platform.name_listing[BACKUP_BUCKET_ID] = 503
 
@@ -1410,13 +1405,10 @@ def _lock_listing_reaches_the_page_cap(platform: Platform) -> None:
     platform.name_listing[BACKUP_BUCKET_ID] = {"files": [], "nextFileName": "cells/x"}
 
 
-@pytest.mark.parametrize("fail", [_retention_unreadable, _lock_listing_fails, _lock_listing_reaches_the_page_cap,
-                                  _backup_list_key_refused],
-                         ids=["a retention the key cannot read", "the listing fails", "the listing reaches the page cap",
-                              "the backup list key is refused"])
-def test_a_lock_watch_that_could_not_read_everything_alerts_unknown_and_reports_nothing_else(fail: Any) -> None:
-    """Defect: a blind watch reads as a clear one, or reports the versions it did see as the whole, so the
-    operator trusts a lock that nobody checked."""
+@pytest.mark.parametrize("fail", [_lock_listing_fails, _lock_listing_reaches_the_page_cap, _backup_list_key_refused],
+                         ids=["the listing fails", "the listing reaches the page cap", "the backup list key is refused"])
+def test_a_lock_watch_that_found_no_readable_versions_reports_only_unknown(fail: Any) -> None:
+    """A blind watch must not send a clear state for any lock alert."""
     platform = lock_platform(locked_until(5), locked_until(32))
     fail(platform)
 
@@ -1426,6 +1418,25 @@ def test_a_lock_watch_that_could_not_read_everything_alerts_unknown_and_reports_
                                  "BACKUP_LOCK_UNKNOWN": True}
     assert code == 1
     assert "backup lock: BACKUP_LOCK_UNKNOWN\n" in out
+
+
+@pytest.mark.parametrize("failure", ["unreadable retention", "missing cursor"])
+def test_a_partial_watch_keeps_observed_failures_and_sends_no_clear_states(failure: str) -> None:
+    missing = backup_version("data/unlocked", "upload", LOCK_NOW - timedelta(days=7))
+    short = locked_until(5)
+    platform = lock_platform(missing, short)
+    if failure == "unreadable retention":
+        unreadable = backup_version("data/0", "upload", LOCK_NOW - timedelta(days=7), readable=False)
+        platform.files[BACKUP_BUCKET_ID].append(unreadable)
+    else:
+        platform.name_listing[BACKUP_BUCKET_ID] = {"files": [missing, short]}
+
+    fake, code, _ = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {
+        "BACKUP_LOCK_UNKNOWN": True, "BACKUP_LOCK_MISSING": True, "BACKUP_LOCK_SHORT": True, "BACKUP_LOCK_LONG": None,
+    }
+    assert code == 1
 
 
 def test_a_pinned_set_without_a_backup_lock_lists_no_locks_and_sends_no_lock_token() -> None:

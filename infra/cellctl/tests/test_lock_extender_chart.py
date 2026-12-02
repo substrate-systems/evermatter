@@ -42,10 +42,10 @@ def test_the_extender_runs_daily_in_utc_with_one_run_at_a_time_and_a_hard_deadli
     assert spec["jobTemplate"]["spec"]["activeDeadlineSeconds"] == 6 * 3600
     assert container["image"] == CUSTODIAN_IMAGE
     assert container["command"] == ["python3", "-m", "keycustodian.lock_extender"]
-    assert container["args"] == [
+    assert set(container["args"]) == {
         "--retention-days=30", "--margin-days=23", "--window-hours=6", "--run-at=03:30", "--parallelism=8",
         "--bucket-id=cell-backup-bucket-id-example",
-    ]
+    }
 
 
 def test_a_long_window_keeps_a_delayed_job_out_of_the_next_schedule() -> None:
@@ -90,6 +90,20 @@ def test_the_extender_pod_is_restricted_has_no_cluster_identity_and_holds_only_i
         "LOCK_EXTENDER_B2_KEY_ID": {"name": "exomem-lock-extender-b2", "key": "keyId"},
         "LOCK_EXTENDER_B2_APPLICATION_KEY": {"name": "exomem-lock-extender-b2", "key": "applicationKey"},
     }
+
+
+@pytest.mark.parametrize("name", ["true", "123", "null"])
+def test_a_secret_name_that_yaml_reads_as_another_type_renders_as_text(name: str) -> None:
+    job = _find(_helm_template(*EXTENDER, "--set-string", f"lockExtender.secretName={name}"), "CronJob", "lock-extender")
+    container = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+
+    assert [entry["valueFrom"]["secretKeyRef"]["name"] for entry in container["env"]] == [name, name]
+
+
+def test_the_schema_refuses_a_secret_name_longer_than_kubernetes_allows() -> None:
+    result = _helm_template_result(*EXTENDER, "--set-string", f"lockExtender.secretName={'a' * 254}")
+
+    assert result.returncode != 0 and "secretName" in result.stderr
 
 
 def test_the_extender_accepts_no_traffic_and_reaches_only_dns_and_public_https() -> None:

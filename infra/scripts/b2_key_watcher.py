@@ -617,7 +617,10 @@ def _iter_files(
             ):
                 raise ApiError("unexpected file entry")
             yield entry
-        cursor = {f"startFile{field}": page.get(f"nextFile{field}") for field in _FILE_CURSORS[endpoint]}
+        try:
+            cursor = {f"startFile{field}": page[f"nextFile{field}"] for field in _FILE_CURSORS[endpoint]}
+        except KeyError:
+            raise ApiError("missing file cursor") from None
         if all(value is None for value in cursor.values()):
             return
         if not all(isinstance(value, str) and value for value in cursor.values()):
@@ -952,17 +955,17 @@ def _lock_flags(
     if (
         entry["action"] != UPLOAD_ACTION
         or _dig(retention, "isClientAuthorizedToRead") is not True
-        or not (isinstance(value, dict) and "retainUntilTimestamp" in value)
+        or not (isinstance(value, dict) and "mode" in value and "retainUntilTimestamp" in value)
     ):
         return None
-    until = value["retainUntilTimestamp"]
-    if until is None:
+    mode, until = value["mode"], value["retainUntilTimestamp"]
+    if mode is None and until is None:
         return True, False, False
-    if type(until) is not int:
+    if mode not in ("compliance", "governance") or type(until) is not int or until < 0:
         return None
     # A governance lock yields to any key with bypassGovernance: it is no lock, so it is missing at any
     # end, and never long, because a lock that can be lifted is not the irreversible one.
-    if value.get("mode") != "compliance":
+    if mode == "governance":
         return True, False, False
     return False, until < short_before_ms, until > long_after_ms
 
@@ -980,16 +983,15 @@ def check_backup_lock(
     the version has none or a governance-mode one, short when a compliance-mode lock ends before now plus the
     margin, and long when it ends after now plus the retention period and a day: the extender refuses to set
     one that far ahead, and a compliance lock cannot be shortened. A listing that failed or reached its page
-    cap, a refused key, or a current version whose lock B2 withholds makes the whole check unknown, and an
-    unknown check sends no missing, short or long state: "inactive" would clear a live alert while the
-    watcher is blind.
+    cap, a refused key, or an unreadable current lock makes the check unknown. Report any observed
+    missing, short or long lock and withhold clear states until the watcher checks the entire listing.
     """
     key_id = environ.get(watch.backup_key_id_env, "")
     key = environ.get(watch.backup_key_env, "")
     now_ms = int(now.timestamp() * 1000)
     short_before = now_ms + lock.margin_days * DAY_SECONDS * 1000
     long_after = now_ms + (watch.retention_days + 1) * DAY_SECONDS * 1000
-    missing = short = long = False
+    unknown = missing = short = long = False
     try:
         if not key_id or not key:
             raise ApiError("credential missing")
@@ -1001,17 +1003,18 @@ def check_backup_lock(
                 continue
             flags = _lock_flags(entry, short_before, long_after)
             if flags is None:
-                return {BACKUP_LOCK_UNKNOWN: True}
+                unknown = True
+                continue
             missing = missing or flags[0]
             short = short or flags[1]
             long = long or flags[2]
     except ApiError:
-        return {BACKUP_LOCK_UNKNOWN: True}
+        unknown = True
     return {
-        BACKUP_LOCK_UNKNOWN: False,
-        BACKUP_LOCK_MISSING: missing,
-        BACKUP_LOCK_SHORT: short,
-        BACKUP_LOCK_LONG: long,
+        token: active
+        for token, active in ((BACKUP_LOCK_UNKNOWN, unknown), (BACKUP_LOCK_MISSING, missing),
+                              (BACKUP_LOCK_SHORT, short), (BACKUP_LOCK_LONG, long))
+        if active or not unknown
     }
 
 

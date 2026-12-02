@@ -360,8 +360,8 @@ The extender stops sending requests when it reaches the deadline or a fatal erro
 | `retention` | `lockExtender.retentionDays` is longer than the bucket's default retention, or the provider withheld or garbled it. | Compare the chart's value with the bucket's default retention. Follow "Change the retention period". Never lower the bucket's retention first. |
 | `guard` | A new date would lie more than R plus one day ahead. | Stop. Suspend the CronJob: `kubectl --namespace exomem-lock-extension patch cronjob lock-extender --patch '{"spec":{"suspend":true}}'`. This is a defect in the extender: report it with the log line. |
 | `deadline` | The run started after its window closed, reached its deadline, or received SIGTERM. | Check the start time, `elapsed` and `due`. If scheduled runs keep reaching their deadline, raise `lockExtender.parallelism` or `windowHours` within the threshold rule. Verify a complete pass. |
-| `listing` | A listing call failed or returned an entry that the extender cannot read, so it ended the run. | Check the provider's status and that the key holds `listFiles` and `readFileRetentions`. The next run retries. |
-| `provider` | The provider refused a request, or the extender skipped a governance lock with an end date beyond the guard. | Check the key and its capabilities. If `refused` stays above 0, check the current versions for governance locks and read their end dates. Contact the provider if the refusals persist. |
+| `listing` | A listing call failed or returned an unreadable page, cursor or entry. | Check the provider's status and that the key holds `listFiles` and `readFileRetentions`. The next run retries. |
+| `provider` | A request failed, the provider did not confirm an update, or the extender skipped a governance lock beyond the guard. An unconfirmed update may already have applied. | Check the key and its capabilities. If `refused` stays above 0, check current versions for governance locks and read their deadlines. Contact the provider if the failures persist. |
 | `internal` | A defect in the extender. The line adds `detail=` with an error class and the innermost source file and line, never the message. | Report the line. Locks stay as they were or longer. |
 
 A run that never started, such as a node that cannot schedule the Pod, writes no line. The watcher's alerts
@@ -472,7 +472,7 @@ and write the set back. The receiver keeps the last state of each token until yo
 | `BACKUP_LOCK_MISSING` | At least one current version has no lock or a governance-mode lock | Read the lock extender's last log line. A version that was uploaded after the last run waits for the next one. A version that stays missing after a complete run is one the extender skipped: find why in "Read a failed run". |
 | `BACKUP_LOCK_SHORT` | At least one current version has a compliance-mode lock that ends sooner than the margin | Check the lock extender's last run: see "Read a failed run". |
 | `BACKUP_LOCK_LONG` | At least one current version has a compliance lock that ends more than the retention period plus one day ahead | Stop the lock extender and read its log. A lock cannot be shortened. |
-| `BACKUP_LOCK_UNKNOWN` | The watcher could not read every current version's lock. The listing failed or reached the page cap, the provider refused the key, or it withheld a lock. The run sends no `BACKUP_LOCK_MISSING`, `BACKUP_LOCK_SHORT` or `BACKUP_LOCK_LONG`. | Check the secrets `B2_WATCHER_BACKUP_LIST_KEY_ID` and `B2_WATCHER_BACKUP_LIST_KEY`, and that the key holds `readFileRetentions`. |
+| `BACKUP_LOCK_UNKNOWN` | The watcher could not read every current version's lock. It reports any missing, short or long lock it saw. Only a complete scan can clear those alerts. | Act on any lock alerts that accompany this one. Check the listing, the backup-list credential and its `readFileRetentions` capability. |
 
 ## Watch the age of the control-database backup
 

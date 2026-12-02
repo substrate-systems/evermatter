@@ -106,10 +106,13 @@ def _version(entry: Any) -> CurrentVersion | None:
     # be judged due or not, so the listing is unusable.
     if _dig(retention, "isClientAuthorizedToRead") is not True:
         raise Malformed("lock withheld")
-    mode, until = _dig(retention, "value", "mode"), _dig(retention, "value", "retainUntilTimestamp")
+    value = retention.get("value")
+    if not isinstance(value, dict) or "mode" not in value or "retainUntilTimestamp" not in value:
+        raise Malformed("lock")
+    mode, until = value["mode"], value["retainUntilTimestamp"]
     if mode is None and until is None:
         return CurrentVersion(name, file_id, None, None)
-    if mode in _LOCK_MODES and type(until) is int and until >= 0:
+    if isinstance(mode, str) and mode in _LOCK_MODES and type(until) is int and until >= 0:
         return CurrentVersion(name, file_id, mode, until)
     raise Malformed("lock")
 
@@ -226,13 +229,14 @@ class B2LockClient:
             entries = payload.get("files")
             if not isinstance(entries, list):
                 raise Malformed("file page")
+            if "nextFileName" not in payload:
+                raise Malformed("file cursor")
+            cursor = payload["nextFileName"]
+            if cursor is not None and (not isinstance(cursor, str) or cursor <= request.get("startFileName", "")):
+                raise Malformed("file cursor")
             yield [version for version in map(_version, entries) if version is not None]
-            cursor = payload.get("nextFileName")
             if cursor is None:
                 return
-            # A cursor that does not move would list the same page for ever.
-            if not isinstance(cursor, str) or not cursor or cursor == request.get("startFileName"):
-                raise Malformed("file cursor")
             request["startFileName"] = cursor
 
     def extend(
@@ -240,17 +244,25 @@ class B2LockClient:
     ) -> None:
         """Sets the version's lock to compliance mode ending at `until_ms`. A retry sends the same body, so
         the provider sees the same date again. Raises Refused when it refuses this version for good,
-        ProviderError for any other failure."""
+        ProviderError for a failed call or a response that cannot confirm the update."""
         body = {
             "fileName": name,
             "fileId": file_id,
             "fileRetention": {"mode": "compliance", "retainUntilTimestamp": until_ms},
         }
         try:
-            self._post("b2_update_file_retention", body, stopped=stopped)
+            result = self._post("b2_update_file_retention", body, stopped=stopped)
         except ProviderError as error:
             if error.status is not None and 400 <= error.status < 500 and error.status not in (
                 SYSTEMIC_STATUSES | RETRYABLE_STATUSES
             ):
                 raise Refused from None
             raise
+        retention = result.get("fileRetention")
+        # Backblaze's SDK reads a flat value. The v4 documentation shows the authorized read envelope.
+        if isinstance(retention, dict) and ("isClientAuthorizedToRead" in retention or "value" in retention):
+            retention = retention.get("value") if retention.get("isClientAuthorizedToRead") is True else None
+        if (result.get("fileName") != name or result.get("fileId") != file_id
+                or _dig(retention, "mode") != "compliance"
+                or type(until := _dig(retention, "retainUntilTimestamp")) is not int or until != until_ms):
+            raise ProviderError(200)

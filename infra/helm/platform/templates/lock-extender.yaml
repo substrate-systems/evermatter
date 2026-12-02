@@ -117,12 +117,12 @@ spec:
                 - name: LOCK_EXTENDER_B2_KEY_ID
                   valueFrom:
                     secretKeyRef:
-                      name: {{ $extender.secretName }}
+                      name: {{ $extender.secretName | quote }}
                       key: keyId
                 - name: LOCK_EXTENDER_B2_APPLICATION_KEY
                   valueFrom:
                     secretKeyRef:
-                      name: {{ $extender.secretName }}
+                      name: {{ $extender.secretName | quote }}
                       key: applicationKey
               resources:
                 {{- $extender.resources | toYaml | nindent 16 }}

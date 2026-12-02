@@ -51,6 +51,16 @@ A procedure SHALL restore a cell's backup repository from its hidden versions. A
 - **WHEN** the extender's configured retention period is longer than the bucket's default retention, or the provider withholds that retention
 - **THEN** it applies no extension and its run fails
 
+#### Scenario: The provider does not confirm coverage
+
+- **WHEN** a listing page omits its cursor, a version's retention is unreadable, or an update response does not confirm the requested lock on that version
+- **THEN** the extender reports a partial run and counts only confirmed extensions
+
+#### Scenario: An incomplete watch finds a lock failure
+
+- **WHEN** the key watcher observes a lock failure and cannot check the entire listing
+- **THEN** it raises `BACKUP_LOCK_UNKNOWN` and the observed lock alert, and sends no clear states
+
 #### Scenario: Restic prunes
 
 - **WHEN** a cell's backup runs `forget --prune`

@@ -465,6 +465,56 @@ def test_an_unreadable_listing_page_ends_the_run_before_any_update() -> None:
     assert_refused(fake, run(fake), "listing")
 
 
+def test_a_page_without_a_cursor_cannot_prove_listing_coverage() -> None:
+    fake = FakeB2()
+    fake.add("cells/aaaa/unlocked")
+    fake._b2_list_file_names = lambda _: httpx.Response(  # type: ignore[method-assign]
+        200, json={"files": fake.files}
+    )
+
+    assert_refused(fake, run(fake), "listing")
+
+
+def test_a_null_retention_value_cannot_authorize_an_irreversible_update() -> None:
+    fake = FakeB2()
+    fake.add("cells/aaaa/unlocked")
+    fake.files[0]["fileRetention"]["value"] = None
+
+    assert_refused(fake, run(fake), "listing")
+
+
+@pytest.mark.parametrize("result", ["another version", "unchanged lock"])
+def test_only_the_requested_version_and_lock_confirm_an_extension(result: str) -> None:
+    fake = FakeB2()
+    fake.add("cells/aaaa/unlocked")
+
+    def unconfirmed(body: dict) -> httpx.Response:
+        return httpx.Response(200, json={
+            "fileId": "another-version" if result == "another version" else body["fileId"],
+            "fileName": body["fileName"],
+            "fileRetention": (body["fileRetention"] if result == "another version"
+                              else {"mode": None, "retainUntilTimestamp": None}),
+        })
+
+    fake._b2_update_file_retention = unconfirmed  # type: ignore[method-assign]
+    report = run(fake)
+
+    assert (report.complete, report.reason, report.due, report.extended) == (False, "provider", 1, 0)
+    assert len(fake.updates()) == 1
+
+
+def test_the_flat_retention_response_used_by_the_provider_sdk_confirms_an_extension() -> None:
+    fake = FakeB2()
+    fake.add("cells/aaaa/unlocked")
+    fake._b2_update_file_retention = lambda body: httpx.Response(  # type: ignore[method-assign]
+        200, json=body
+    )
+
+    report = run(fake)
+
+    assert (report.complete, report.due, report.extended) == (True, 1, 1)
+
+
 def test_an_entry_with_an_unknown_action_ends_the_run() -> None:
     fake = FakeB2()
     fake.add("cells/aaaa/odd", action="copy")
@@ -531,8 +581,7 @@ def test_a_transient_failure_is_retried_with_the_same_date(failure) -> None:
 
 
 def test_a_retry_that_the_provider_applied_before_it_answered_repeats_the_same_date() -> None:
-    """B2 may apply an update and lose the answer. The retry then sends an equal date, which the fake (like B2,
-    proved by the runbook's drill) accepts."""
+    """The provider may apply an update and lose the answer. The retry must send the same deadline."""
     fake = FakeB2()
     only = fake.add("cells/aaaa/only")
     seen: list[int] = []
