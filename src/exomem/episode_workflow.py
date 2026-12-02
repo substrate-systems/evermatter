@@ -55,7 +55,14 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
-from . import curation, episode_capture, episode_materials, memory_refs, origin_bindings
+from . import (
+    curation,
+    episode_capture,
+    episode_materials,
+    memory_refs,
+    note_types,
+    origin_bindings,
+)
 from . import episode_model as model
 from .episode_reconciliation import current_coverage, reconcile_curation_leaf
 from .episode_recovery import EpisodeInputOwner
@@ -340,9 +347,8 @@ def _page_is_there(vault_root: Path, binding: Mapping[str, Any], path: str, keep
 
 #: Distinct candidates landing on one page before the pass reports it.
 SINK_CLUSTERS = 3
-#: A page of these kinds legitimately gathers many candidates: an entity, a
-#: production log, or a page tagged as a hub.
-SINK_EXEMPT_TYPES = frozenset({"entity", "production-log"})
+#: A page of a type the registry marks `sink_exempt` (an entity, a production log) or tagged as a
+#: hub legitimately gathers many candidates.
 SINK_EXEMPT_TAGS = frozenset({"hub"})
 SINK_GUIDANCE = (
     "Each page in `sink` received effects from the distinct candidates listed "
@@ -353,7 +359,9 @@ SINK_GUIDANCE = (
 )
 
 
-def _page_kind(vault_root: Path, path: str) -> tuple[str | None, bool]:
+def _page_kind(
+    vault_root: Path, path: str, type_basis: note_types.Basis
+) -> tuple[str | None, bool]:
     """The page's `type` and whether it is exempt from sink flagging."""
     try:
         text = (vault_root / path).read_text(encoding="utf-8")
@@ -364,7 +372,8 @@ def _page_kind(vault_root: Path, path: str) -> tuple[str | None, bool]:
     page_type = page_type if isinstance(page_type, str) else None
     tags = frontmatter.get("tags")
     tagged = isinstance(tags, list) and any(t in SINK_EXEMPT_TAGS for t in tags)
-    return page_type, page_type in SINK_EXEMPT_TYPES or tagged
+    exempt = type_basis.selects(page_type, note_types.sink_exempt)
+    return page_type, exempt or tagged
 
 
 def _sinks(vault_root: Path, receipts: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -374,6 +383,7 @@ def _sinks(vault_root: Path, receipts: list[dict[str, Any]]) -> list[dict[str, A
     type; it never judges topics. Entity, production-log and hub pages, which
     are meant to gather many candidates, are not reported.
     """
+    type_basis = note_types.Basis(vault_root)
     by_path: dict[str, set[str]] = {}
     for item in receipts:
         if item["path"] is not None:
@@ -382,7 +392,7 @@ def _sinks(vault_root: Path, receipts: list[dict[str, Any]]) -> list[dict[str, A
     for path, keys in sorted(by_path.items()):
         if len(keys) < SINK_CLUSTERS:
             continue
-        page_type, exempt = _page_kind(vault_root, path)
+        page_type, exempt = _page_kind(vault_root, path, type_basis)
         if not exempt:
             sinks.append(
                 {

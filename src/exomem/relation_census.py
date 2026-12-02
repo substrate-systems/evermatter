@@ -47,7 +47,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import __version__, audit, capabilities, entity_types, relation_registry, request_budget
+from . import (
+    __version__,
+    audit,
+    capabilities,
+    entity_types,
+    note_types,
+    relation_registry,
+    request_budget,
+)
 from .collection_store.ownership import reader
 from .kbdir import managed_join, managed_relative, managed_splitter
 
@@ -260,7 +268,7 @@ def operation_provenance(
     predecessor_content_hash: str | None = None,
 ) -> dict[str, Any] | None:
     """Retain authored additions from a writer's exact semantic before/after images."""
-    from . import note_types, semantic_writes, vault
+    from . import semantic_writes, vault
 
     if preflight.provenance_server_at is None:
         return None
@@ -974,6 +982,7 @@ class _Reader:
         identity = store_read.snapshot_identity(connection, ("generation",))
         self.generation = _int_or_none(identity.get("generation"))
         self.pages: dict[str, _Page] = {}
+        type_basis = note_types.Basis(vault_root)
         for path, page_type, status, tags_json, origin_date, tier, entity, scope in (
             connection.execute(
                 "SELECT path, page_type, lifecycle_status, tags_json, origin_date, "
@@ -987,7 +996,7 @@ class _Reader:
                 status=status,
                 tags=_tags(tags_json),
                 origin_date=origin_date,
-                entity_type=(entity or scope) if page_type == "entity" else None,
+                entity_type=(entity or scope) if type_basis.selects(page_type, note_types.entity_role) else None,
                 admitted=tier != "excluded" and self._path_ok(path),
             )
         # Units are the ones each admitted page's selected interpretation emits;
@@ -1220,11 +1229,16 @@ def _census_payload(
     registry = relation_registry.load_registry(vault_root)
     generic_key = relation_registry.generic_relation_key()
     types = entity_types.load_entity_types(vault_root)
+    type_basis = note_types.Basis(vault_root)
     eligible, undated, outside = _eligible_cohort(vault_root, reader, start=start, end=end)
 
     def entity_family(path: str) -> str | None:
         page = reader.pages.get(path)
-        if page is None or not page.admitted or page.page_type != "entity":
+        if (
+            page is None
+            or not page.admitted
+            or not type_basis.selects(page.page_type, note_types.entity_role)
+        ):
             return None
         # Stored rows hold the authored label; this census resolves it.
         definition = types.resolve(page.entity_type) if page.entity_type else None
