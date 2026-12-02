@@ -2787,6 +2787,8 @@ def _decide_path(
         st.st_mtime_ns,
         st.st_size,
         live_content_hash,
+        # A held download uses artifact policy and cannot prove Markdown admission.
+        artifact_copy is not None,
         scope_ids,
     )
     cached = _DECISION_MEMO.get(key)
