@@ -166,10 +166,12 @@ class StoreAdapter:
                     elif not queued:
                         snapshot = operation.row_release(manifest.collection_id)[1]
                     admitted = session.admit(manifest.collection_id)
-                    if admitted.layout is not None and admitted.layout.encoding != typed_storage.TYPED_V2:
-                        yield None
+                    if admitted.layout is None or admitted.layout.encoding == typed_storage.TYPED_V2:
+                        yield _Selecting(self, manifest, snapshot, admitted)
                         return
-                    yield _Selecting(self, manifest, snapshot, admitted)
+                # The whole read answers rows kept in an older layout and uses none of this session, so the session
+                # ends, and its commit is compared, before that read runs: it never opens a second one beside it.
+                yield None
             except RecordVisitLimit as error:
                 if query_snapshot is not None:
                     raise runtime.records_refusal(error, self.deadline, rows_fit=self.rows_fit_records_query()) \

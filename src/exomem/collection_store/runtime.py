@@ -1904,7 +1904,8 @@ class StoreServer:
                     attempt += 1
                     connection.note_read_again("commit_moved")
                     try:
-                        held.enter_context(self._read_slot())  # waits for a free slot as any new read does
+                        # Waits for a free slot as any new read does, but never past the read's lifetime.
+                        held.enter_context(self._read_slot(until=until))
                         answer = self._read_beside(
                             work, initial=initial, collection=collection, progress=progress, queue=queue,
                             records_query=False, exits=exits, borrow=False, refreshing=True, refreshed=refreshed)
@@ -1913,8 +1914,9 @@ class StoreServer:
                         # on its own work, the collection kept changing under it.
                         raise connection.release_changed(kept_changing) from None
                     except OpError as error:
-                        # The query's own bound ends such a try as `QUERY_TIMEOUT`, at the same instant.
-                        if error.code == "QUERY_TIMEOUT" and time.monotonic() >= until:
+                        # The lifetime ends such a try as `QUERY_TIMEOUT` (the query's own bound) or as `QUERY_BUSY`
+                        # (no slot for the next try) at the same instant: the collection kept changing under it.
+                        if error.code in ("QUERY_TIMEOUT", "QUERY_BUSY") and time.monotonic() >= until:
                             raise connection.release_changed(kept_changing) from None
                         raise
                 fields["served"] = int(not exits)
@@ -1931,20 +1933,21 @@ class StoreServer:
                 raise
 
     @contextmanager
-    def _read_slot(self):
+    def _read_slot(self, *, until=None):
         """One slot of the store's reader gate for the whole snapshot read, reruns beside the store included.
 
         A read inside a store read reuses the outer slot. Otherwise the read waits for a free slot, in FIFO
-        order, up to its acceptance deadline and never queues for the store thread: a read with no slot then
-        answers ``QUERY_BUSY`` (design D6).
+        order, up to its acceptance deadline, or ``until`` (a ``time.monotonic`` instant) when that comes first,
+        and never queues for the store thread: a read with no slot then answers ``QUERY_BUSY`` (design D6).
         """
         if reader_gate.current() is not None:
             yield
             return
         gate = reader_gate.gate_for(connection.store_path(self.root))
-        until = self._deadlines(time.monotonic(), request_budget.current_checkpoint())[2]
+        wait_until = self._deadlines(time.monotonic(), request_budget.current_checkpoint())[2]
         with call_spans.span("store.reader_wait"):
-            slot = gate.take_store_read(client=reader_gate.request_client(), until=until)
+            slot = gate.take_store_read(client=reader_gate.request_client(),
+                                        until=wait_until if until is None else min(wait_until, until))
         if slot is None:
             raise connection.readers_busy("the store's readers are in use; send the same read again shortly")
         with slot, reader_gate.holding(slot):
@@ -1966,16 +1969,19 @@ class StoreServer:
             raise self.unserved()
         manager, runtime = self.manager, self.runtime
 
-        def ordinary(scope, reason, *, bounded_records=False, rules_changed=None):
+        def ordinary(scope, reason, *, bounded_records=False, rules_changed=None, readers_full=False):
             scope.close()
             if (slot := reader_gate.current()) is not None:
                 slot.release()  # a read that queues holds no reader while it waits for the store thread
             if refreshing:
-                # A rerun never queues, so each exit refuses for its own reason: a change of the rules, or a route
-                # that cannot serve this try.
-                if rules_changed is not None:
-                    raise connection.release_changed(rules_changed)
-                raise connection.busy(f"this read could not stay on the last commit ({reason}); send the same read again")
+                # A rerun never queues, so each exit refuses for its own cause (design D8): no free reader, a change
+                # of the rules, or a collection that no longer suits this route. `COLLECTION_STORE_BUSY` stays with
+                # the lease.
+                if readers_full:
+                    raise connection.readers_busy("no snapshot reader was free for this read's next try; send the same read again")
+                raise connection.release_changed(
+                    rules_changed or f"the collection changed so that this read could not stay on the last commit "
+                                     f"({reason}); send the same read again")
             if not queue:
                 raise connection.busy("the store has no open writer to read beside, and this read never queues")
             connection.note_read_exit(reason)
@@ -2101,10 +2107,10 @@ class StoreServer:
                 except sqlite3.OperationalError as error:
                     if query_runtime._sqlite_refusal(error).code != "QUERY_BUSY":
                         raise
-                    return ordinary(scope, "reader_busy", bounded_records=True)
+                    return ordinary(scope, "reader_busy", bounded_records=True, readers_full=True)
                 except query_runtime.QueryError:
                     # The ordinary route resolves visibility before it asks for a capped query reader.
-                    return ordinary(scope, "query_reader_refused", bounded_records=True)
+                    return ordinary(scope, "query_reader_refused", bounded_records=True, readers_full=True)
                 if not qualified:
                     return ordinary(scope, connection.records_snapshot_exit(reader, entry["collection_id"])
                                     or "collection_not_served", bounded_records=True)

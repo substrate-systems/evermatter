@@ -570,7 +570,41 @@ def test_reads_of_a_collection_that_keeps_changing_hold_no_slot_between_their_tr
                     future.result(timeout=30)
                 outcomes.append(refused.value.code)
     assert answered["rows"], "the read of another collection answers while two reads reread"
-    assert set(outcomes) <= {"QUERY_RELEASE_CHANGED", "QUERY_TIMEOUT"}, "both rereading reads end retryable"
+    assert outcomes == ["QUERY_RELEASE_CHANGED"] * 2, "a read that its lifetime ends answers one thing"
+
+
+def test_a_read_that_finds_no_slot_for_its_next_try_ends_at_its_lifetime(service, monkeypatch):
+    """Other clients take the slot that a rereading read gave back; it waits no longer than its lifetime for one.
+
+    The Records deadline (2 s) is the lifetime. The acceptance deadline of the gate wait is longer here, so a wait that
+    followed it would outlive the read.
+    """
+    from test_records_read_routes_agree import LINKED, a_collection_with_a_link
+
+    from exomem.collection_store import connection, reader_gate
+    from exomem.query_engine import runtime as query_runtime
+
+    root = service.root
+    a_collection_with_a_link(root)
+    gate = reader_gate.gate_for(connection.store_path(root))
+    take, takes = gate.take_store_read, []
+
+    def other_clients_take_the_freed_slot(*, client, until):
+        takes.append(until)
+        if len(takes) != 2:  # the second take is the read's, for its first try again
+            return take(client=client, until=until)
+        with store_read_slots_held(root, [a_client("cli")[1], a_client("rest")[1]]):
+            return take(client=client, until=until)
+
+    monkeypatch.setattr(service.manager, "_mutation_timeout_seconds", 20.0)
+    monkeypatch.setitem(query_runtime.PROFILES, "records", {**query_runtime.PROFILES["records"], "timeout_ms": 2000})
+    monkeypatch.setattr(gate, "take_store_read", other_clients_take_the_freed_slot)
+    started = time.monotonic()
+    with saves_before_each_nested_open(root, 1), pytest.raises(OpError) as refused:
+        call(root, "record_memory", action="query", collection=LINKED, columns=["title", "related"])
+    assert refused.value.code == "QUERY_RELEASE_CHANGED", refused.value.message
+    assert len(takes) >= 2, "the read never asked for a slot for its next try"
+    assert time.monotonic() - started < 4, "the read waited for a slot past its lifetime"
 
 
 TITLED = "33333333-3333-4333-8333-333333333333"
@@ -664,6 +698,45 @@ def test_a_release_that_is_stale_twice_ends_the_read_as_release_changed_after_tw
     assert refused.value.code == "QUERY_RELEASE_CHANGED"
     assert len(tries) == 2, "a stale release reads one fresh snapshot, then refuses"
     assert time.monotonic() - started < 1, "the read refused before its deadline"
+
+
+@pytest.mark.parametrize(("fresh_pass", "code"), [("readers_full", "QUERY_BUSY"),
+                                                    ("route_no_longer_suits", "QUERY_RELEASE_CHANGED")])
+def test_a_fresh_snapshot_that_cannot_be_served_names_its_cause(service, monkeypatch, fresh_pass, code):
+    """A stale release gives a Records query one fresh snapshot. If that pass cannot run, the refusal says why.
+
+    A full set of readers is capacity (`QUERY_BUSY`); a collection that no longer suits the snapshot route is a
+    change (`QUERY_RELEASE_CHANGED`). Neither is `COLLECTION_STORE_BUSY`, which names a move of the lease.
+    """
+    from exomem.collection_store import connection, governance
+    from exomem.query_engine import runtime as query_runtime
+
+    passes, rechecked = [], []
+    real_snapshot, real_eligible = query_runtime.query_snapshot, connection.records_snapshot_eligible
+    real_recheck = governance.recheck_records_query_release
+
+    def stale_once(root, handle, proof):
+        rechecked.append(1)
+        if len(rechecked) == 1:
+            governance.OperationAuthorization.refuse(governance._StaleQueryHistoryProjection)
+        return real_recheck(root, handle, proof)
+
+    def snapshot(*args, **kwargs):
+        passes.append(1)
+        if fresh_pass == "readers_full" and len(passes) > 1:
+            raise query_runtime.QueryError("QUERY_BUSY")
+        return real_snapshot(*args, **kwargs)
+
+    def eligible(*args, **kwargs):
+        return real_eligible(*args, **kwargs) and not (fresh_pass == "route_no_longer_suits" and len(passes) > 1)
+
+    monkeypatch.setattr(governance, "recheck_records_query_release", stale_once)
+    monkeypatch.setattr(query_runtime, "query_snapshot", snapshot)
+    monkeypatch.setattr(connection, "records_snapshot_eligible", eligible)
+    with pytest.raises(OpError) as refused:
+        call(service.root, "record_memory", **QUERY)
+    assert len(passes) == 2, "the read did not get its fresh snapshot"
+    assert refused.value.code == code, refused.value.message
 
 
 def test_a_unit_that_holds_the_store_thread_past_the_wal_limit_does_not_close_the_gate(service):
