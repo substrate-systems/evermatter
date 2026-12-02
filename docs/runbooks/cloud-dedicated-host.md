@@ -276,7 +276,10 @@ and deletes the rules for 51830. It recreates the device: it deletes
 If the run fails at a node's device check, it stops before the nodes after it,
 while every firewall already admits VXLAN. Restart K3s on that node (`k3s` on
 the server, `k3s-agent` on an agent) and read its device with step 5. Then run
-step 3 again for the whole fleet, and repeat steps 4 to 7 for every node.
+step 3 again for the whole fleet, and repeat steps 4 to 7 for every node. If
+the node's device still fails after its restart, stop the window: keep every
+other playbook stopped, and read `sudo journalctl -u k3s` (`k3s-agent` on an
+agent) on that node for flannel's error before you change anything else.
 
 Expected result: step 4 prints `vxlan` for every node. Step 5 prints `1350`
 and `FLANNEL_MTU=1350`, and no `flannel-wg` in the device list. Step 6 shows
