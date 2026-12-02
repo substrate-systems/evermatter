@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 from . import (
     call_spans,
     cli_ops,
+    date_precision,
     dimension_display,
     epistemic_dimensions,
     find_candidates,
@@ -2401,6 +2402,7 @@ def find(
                 snapshot=snapshot,
                 prefer_active=prefer_active,
                 status_basis=status_basis,
+                type_basis=type_basis,
                 config=resolved_config,
                 mode=mode,
                 degraded_out=degraded,
@@ -2691,6 +2693,7 @@ def find(
                 snapshot=snapshot,
                 prefer_active=prefer_active,
                 status_basis=status_basis,
+                type_basis=type_basis,
                 config=resolved_config,
                 mode=mode,
                 degraded_out=degraded,
@@ -2739,6 +2742,7 @@ def find(
             defer_finish=defer_finish,
             page_memo=page_memo,
             stage_name=stage_name,
+            type_basis=type_basis,
         )
 
     mixed_plan: _MixedPlan | None = None
@@ -2765,7 +2769,7 @@ def find(
                 metadata = _managed_page_metadata(
                     vault_root, represented, scope="vault",
                     freshness_key=snapshot.for_scope("vault"), pending=pending,
-                    include_structure=True,
+                    include_structure=True, type_basis=type_basis,
                 )
                 # Complete structural units bound matches before prose, query
                 # filtering and deduplication, including page-only parents.
@@ -2809,7 +2813,7 @@ def find(
                             metadata = _managed_page_metadata(
                                 vault_root, set(paths), scope="vault",
                                 freshness_key=snapshot.for_scope("vault"), pending=pending,
-                                include_ranking=True,
+                                include_ranking=True, type_basis=type_basis,
                             )
                     except RetrievalIndexWarming:
                         return set(paths)
@@ -2854,6 +2858,7 @@ def find(
             snapshot=snapshot,
             timings=timings,
             pending=pending,
+            type_basis=type_basis,
         )
 
     eligible_paths: set[str] | None = None
@@ -3002,7 +3007,7 @@ def find(
                 annotation_candidates = _unit_metadata_records(
                     vault_root, annotation_paths,
                     scope=annotation_scope, freshness_key=snapshot.for_scope(annotation_scope),
-                    plan=filter_plan, pending=pending,
+                    plan=filter_plan, pending=pending, type_basis=type_basis,
                 )
             except (RetrievalIndexWarming, structured_filters.FilterError) as error:
                 # As for the parents read: the offline fallback never follows a deadline refusal.
@@ -3018,6 +3023,7 @@ def find(
                     annotation_candidates = _unit_metadata_records(
                         vault_root, held_paths, scope=annotation_scope,
                         freshness_key=snapshot.for_scope(annotation_scope), plan=filter_plan, pending=pending,
+                        type_basis=type_basis,
                     )
                     annotation_fallback_paths = annotation_paths - held_paths
 
@@ -3200,14 +3206,14 @@ def find(
                     vault_root, [hit for hit in page_hits if hit.path not in annotation_fallback_paths],
                     filter_plan,
                     catalog_view=catalog_view, parent_reads=unit_reads, pending=pending,
-                    candidates=annotation_candidates, pages=page_memo,
+                    candidates=annotation_candidates, pages=page_memo, type_basis=type_basis,
                 )
                 if annotation_fallback_paths:
                     _annotate_matched_units(
                         vault_root, [hit for hit in page_hits if hit.path in annotation_fallback_paths],
                         filter_plan,
                         catalog_view=catalog_view, parent_reads=unit_reads, pending=pending,
-                        pages=page_memo,
+                        pages=page_memo, type_basis=type_basis,
                     )
         _note_projection_lag()
         if mixed:
@@ -3304,8 +3310,10 @@ def _eligible_unit_records(
     scope: str,
     plan: structured_filters.FilterPlan,
     allowed_parent_paths: set[str] | None = None,
+    type_basis: note_types.Basis | None = None,
 ) -> dict[str, tuple[ParsedPage, Any, int]]:
     """Return current unit identities satisfying one exact `(page, unit)` plan."""
+    type_basis = type_basis or note_types.Basis(vault_root)
     if allowed_parent_paths is not None:
         walk: Iterable[Path] = (vault_root / rel for rel in allowed_parent_paths)
     else:
@@ -3340,7 +3348,7 @@ def _eligible_unit_records(
                 error,
             )
             continue
-        page_value = structured_filters.page_view(page)
+        page_value = structured_filters.page_view(page, type_basis)
         prose_units = find_results.prose_units(vault_root, page, state.document.units)
         for source_order, unit in enumerate(state.document.units):
             if unit.unit_ref is None:
@@ -3478,6 +3486,14 @@ class _UnitCandidate:
         return self.selected_unit.until
 
     @property
+    def as_of_precision(self) -> str | None:
+        return self.selected_unit.as_of_precision
+
+    @property
+    def until_precision(self) -> str | None:
+        return self.selected_unit.until_precision
+
+    @property
     def check_by(self) -> str | None:
         value = self.unit_view.get("check_by")
         return value.isoformat() if value is not None else None
@@ -3486,13 +3502,14 @@ class _UnitCandidate:
 def _unit_metadata_records(
     vault_root: Path, paths: set[str], *, scope: str, freshness_key: tuple | None,
     plan: structured_filters.FilterPlan, pending: Any | None = None,
-    recall_checkpoint: Any | None = None,
+    recall_checkpoint: Any | None = None, type_basis: note_types.Basis | None = None,
 ) -> dict[str, list[_UnitCandidate]]:
     from . import access, lexstore, semantic_index
 
     metadata_by_path = _managed_page_metadata(
         vault_root, paths, scope=scope, freshness_key=freshness_key, pending=pending,
         include_ranking=True, include_occurrences=True, recall_checkpoint=recall_checkpoint,
+        type_basis=type_basis,
     )
     if hasattr(plan.dimensions, "prepare"):
         plan.dimensions.prepare(paths)
@@ -3565,6 +3582,7 @@ def _select_indexed_unit_records(
     vault_root: Path, indexed: list[Any], *, plan: structured_filters.FilterPlan,
     scope: str, freshness_key: tuple | None, stale_out: list[str] | None = None,
     parent_reads: UnitParentReads | None = None, recall_checkpoint: Any | None = None,
+    type_basis: note_types.Basis | None = None,
 ) -> dict[str, tuple[Any, Any, int]]:
     if not indexed:
         return {}
@@ -3572,6 +3590,7 @@ def _select_indexed_unit_records(
         metadata = _unit_metadata_records(
             vault_root, {hit.parent_path for hit in indexed}, scope=scope,
             freshness_key=freshness_key, plan=plan, recall_checkpoint=recall_checkpoint,
+            type_basis=type_basis,
         )
     except (RetrievalIndexWarming, structured_filters.FilterError):
         if _managed_reader():
@@ -3579,6 +3598,7 @@ def _select_indexed_unit_records(
         # Kept after a deadline refusal too: it reads only the found hits' parents, a bounded read.
         return _hydrate_indexed_unit_records(
             vault_root, indexed, plan=plan, stale_out=stale_out, parent_reads=parent_reads,
+            type_basis=type_basis,
         )
     records = {}
     by_parent = {}
@@ -3808,6 +3828,7 @@ def _hydrate_indexed_unit_records(
     plan: structured_filters.FilterPlan,
     stale_out: list[str] | None = None,
     parent_reads: UnitParentReads | None = None,
+    type_basis: note_types.Basis | None = None,
 ) -> dict[str, tuple[ParsedPage, Any, int]]:
     """Hydrate only sidecar-selected parents, rejecting any generation race.
 
@@ -3819,6 +3840,7 @@ def _hydrate_indexed_unit_records(
     from . import lexstore, semantic_index
     from .governance import egress
 
+    type_basis = type_basis or note_types.Basis(vault_root)
     catalog_view = lexstore._admitted_catalog_view(vault_root)
     parents: dict[str, tuple[ParsedPage, Any, tuple[Any, ...]] | None] = {}
     records: dict[str, tuple[ParsedPage, Any, int]] = {}
@@ -3895,7 +3917,7 @@ def _hydrate_indexed_unit_records(
             continue
         if not structured_filters.evaluate_filter(
             plan,
-            page=structured_filters.page_view(page),
+            page=structured_filters.page_view(page, type_basis),
             unit=structured_filters.unit_view(unit, instance=state.instance_id),
         ):
             continue
@@ -3990,6 +4012,8 @@ def _semantic_unit_hit(
         check_by=getattr(unit, "check_by", None),
         as_of=getattr(unit, "as_of", None),
         until=getattr(unit, "until", None),
+        as_of_precision=getattr(unit, "as_of_precision", None),
+        until_precision=getattr(unit, "until_precision", None),
         **{key: getattr(unit, key, None) for key in semantic_units.UNIT_ROW_KEYS},
         relations=[relation.to_dict() for relation in unit.relations],
         source_anchor=unit.anchor,
@@ -4186,6 +4210,7 @@ def _find_semantic_units(
     max_catalog_candidates: int | None = None,
     truncated_out: list[bool] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
+    type_basis: note_types.Basis | None = None,
     parent_reads: UnitParentReads | None = None,
     _defer_hydration: bool = False,
     _candidate_window: _UnitCandidateWindow | None = None,
@@ -4217,7 +4242,8 @@ def _find_semantic_units(
             query_vector_provider=query_vector_provider, allowed_parent_paths=allowed_parent_paths,
             prepared_queries=prepared_queries, recall_checkpoint=recall_checkpoint, repair=repair,
             max_catalog_candidates=max_catalog_candidates, truncated_out=truncated_out,
-            status_basis=status_basis, parent_reads=parent_reads, _defer_hydration=_defer_hydration,
+            status_basis=status_basis, type_basis=type_basis, parent_reads=parent_reads,
+            _defer_hydration=_defer_hydration,
             _candidate_window=_candidate_window, _dimension_window=window * 2,
             _dimension_parents=parents,
         )
@@ -4237,6 +4263,7 @@ def _find_semantic_units(
         return _select_indexed_unit_records(
             vault_root, indexed, plan=plan, scope=scope, freshness_key=snapshot.for_scope(scope),
             stale_out=stale_out, parent_reads=parent_reads, recall_checkpoint=recall_checkpoint,
+            type_basis=type_basis,
         )
 
     def dimension_rows(
@@ -4279,6 +4306,7 @@ def _find_semantic_units(
         return members, stopped or len(members) > bound
 
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
+    type_basis = type_basis or note_types.Basis(vault_root)
     # Empty queries carry no vector signal. Match the page lane's contract and
     # treat them as filter-only keyword recall before deciding whether exact
     # catalog rows can stay cold for vector ranking.
@@ -4474,12 +4502,18 @@ def _find_semantic_units(
             # query remains answerable from current Markdown; do not turn
             # that bounded fallback into an authoritative empty result.
             records = (
-                _eligible_unit_records(vault_root, scope=scope, plan=plan, allowed_parent_paths=allowed_parent_paths)
+                _eligible_unit_records(
+                    vault_root, scope=scope, plan=plan, allowed_parent_paths=allowed_parent_paths,
+                    type_basis=type_basis,
+                )
                 if _bounded_lexical_repair_allowed(snapshot.for_scope(scope))
                 else {}
             )
         else:
-            records = _eligible_unit_records(vault_root, scope=scope, plan=plan, allowed_parent_paths=allowed_parent_paths)
+            records = _eligible_unit_records(
+                vault_root, scope=scope, plan=plan, allowed_parent_paths=allowed_parent_paths,
+                type_basis=type_basis,
+            )
     elif not exact_eligibility:
         if len(indexed) > window:
             candidate_window_exhausted = True
@@ -4963,6 +4997,7 @@ def _annotate_matched_units(
     pending: Any | None = None,
     candidates: dict[str, list[_UnitCandidate]] | None = None,
     pages: dict[str, ParsedPage | None] | None = None,
+    type_basis: note_types.Basis | None = None,
 ) -> None:
     """Attach bounded same-unit matches without changing default page bytes."""
     from . import semantic_index
@@ -4983,6 +5018,7 @@ def _annotate_matched_units(
         return
     if catalog_view is not None and parent_reads is None:
         parent_reads = UnitParentReads()
+    type_basis = type_basis or note_types.Basis(vault_root)
     for hit in hits:
         if parent_reads is not None:
             if hit.path not in parent_reads.parents:
@@ -5033,7 +5069,7 @@ def _annotate_matched_units(
                 log.warning("matched-unit parse failed for %s: %s", hit.path, error)
                 hit.matched_units = []
                 continue
-        page_value = structured_filters.page_view(page)
+        page_value = structured_filters.page_view(page, type_basis)
         matched = [
             unit
             for unit in find_results.prose_units(vault_root, page, state.document.units)
@@ -5065,8 +5101,10 @@ def _eligible_filter_paths(
     scope: str,
     plan: structured_filters.FilterPlan,
     pending: Any | None = None,
+    type_basis: note_types.Basis | None = None,
 ) -> set[str]:
     """Resolve the one backend-independent eligible parent identity set."""
+    type_basis = type_basis or note_types.Basis(vault_root)
     walk = _corpus_walk(vault_root, scope)
     if pending is not None and not pending.empty:
         walk = _merge_pending_walk(vault_root, walk, pending=pending, scope=scope)
@@ -5127,7 +5165,7 @@ def _eligible_filter_paths(
                     )
             matches = structured_filters.page_matches(
                 plan,
-                page=structured_filters.page_view(emitted),
+                page=structured_filters.page_view(emitted, type_basis),
                 units=units,
             )
             eligibility_by_emitted_path[emitted.rel_path] = matches
@@ -5357,6 +5395,10 @@ def _relation_match_dict(match: Any, *, matched: str = "self") -> dict[str, Any]
         result["requested_relation"] = match.requested_relation
     if match.resolved_relation is not None:
         result["resolved_relation"] = match.resolved_relation
+    # The authoring unit's dates, each with its precision, and `history` when their end has passed.
+    result.update(date_precision.stated(match))
+    if getattr(match, "history", False):
+        result["history"] = True
     return result
 
 
@@ -5788,6 +5830,7 @@ def _resolve_eligible_filter_paths(
     snapshot: FreshnessSnapshot,
     timings: FindTimings | None = None,
     pending: Any | None = None,
+    type_basis: note_types.Basis | None = None,
 ) -> set[str]:
     """Resolve eligible parents, preferring the maintained catalogues.
 
@@ -5817,6 +5860,7 @@ def _resolve_eligible_filter_paths(
             snapshot=snapshot,
             timings=timings,
             pending=pending,
+            type_basis=type_basis,
         )
     algebra = structured_filters.plan_index_candidates(plan)
     if algebra.status != "complete":
@@ -5825,7 +5869,7 @@ def _resolve_eligible_filter_paths(
         # be able to describe as index-backed.
         _mark_source(timings, "filter_eligibility", find_types.SOURCE_COMPUTED)
         return _eligible_filter_paths(
-            vault_root, scope=scope, plan=plan, pending=pending
+            vault_root, scope=scope, plan=plan, pending=pending, type_basis=type_basis
         )
     if algebra.definitely_empty:
         _mark_source(timings, "filter_eligibility", find_types.SOURCE_INDEX)
@@ -5860,6 +5904,7 @@ def _resolve_eligible_filter_paths(
         plan=plan,
         candidate_parent_paths=candidate_parents,
         pending=pending,
+        type_basis=type_basis,
     )
 
 
@@ -5975,6 +6020,7 @@ def _managed_eligible_filter_paths(
     snapshot: FreshnessSnapshot,
     timings: FindTimings | None = None,
     pending: Any | None = None,
+    type_basis: note_types.Basis | None = None,
 ) -> set[str]:
     """Index-backed eligibility for a managed reader — never a scope walk."""
     eligibility = _answerable_eligibility(plan, timings)
@@ -6021,6 +6067,7 @@ def _managed_eligible_filter_paths(
         freshness_key=snapshot.for_scope(scope),
         pending=pending,
         include_units=plan.has_unit_predicate,
+        type_basis=type_basis,
     )
     return _metadata_eligible_filter_paths(
         plan=plan,
@@ -6116,6 +6163,7 @@ def _managed_page_metadata(
     include_structure: bool = False,
     ordering_only: bool = False,
     recall_checkpoint: Any | None = None,
+    type_basis: note_types.Basis | None = None,
 ) -> dict[str, Any]:
     """Resolve current page metadata without opening canonical page files.
 
@@ -6127,6 +6175,7 @@ def _managed_page_metadata(
     """
     from . import lexstore, semantic_index, semantic_units, vault
 
+    type_basis = type_basis or note_types.Basis(vault_root)
     requested = set(paths)
     if pending is not None:
         for row in pending.current_pages():
@@ -6227,7 +6276,7 @@ def _managed_page_metadata(
                         raise
                     # An optional bound stays unknown when its held proof is unavailable.
             metadata[rel] = lexstore.EligibilityMetadata(
-                structured_filters.page_view(page),
+                structured_filters.page_view(page, type_basis),
                 page.emitted_parent,
                 page.updated,
                 page.media_file,
@@ -6409,6 +6458,7 @@ def _indexed_eligible_filter_paths(
     plan: structured_filters.FilterPlan,
     candidate_parent_paths: set[str],
     pending: Any | None = None,
+    type_basis: note_types.Basis | None = None,
 ) -> set[str]:
     """Evaluate eligibility for indexed candidate parents only — no scope walk.
 
@@ -6418,6 +6468,8 @@ def _indexed_eligible_filter_paths(
     parents from the maintained index instead of a Markdown walk.
     """
     from . import semantic_index
+
+    type_basis = type_basis or note_types.Basis(vault_root)
 
     def _indexable(page: ParsedPage) -> bool:
         return _passes_filters(
@@ -6467,7 +6519,7 @@ def _indexed_eligible_filter_paths(
                     )
             matches = structured_filters.page_matches(
                 plan,
-                page=structured_filters.page_view(emitted),
+                page=structured_filters.page_view(emitted, type_basis),
                 units=units,
             )
             eligibility_by_emitted_path[emitted.rel_path] = matches
@@ -6777,6 +6829,7 @@ def _window_order(
     freshness_key: tuple[int, int, str] | None,
     pending: Any,
     proven: AbstractSet[str],
+    type_basis: note_types.Basis,
 ) -> Iterator[_Emitted]:
     """Emitted pages newest first, read a chunk at a time, with the exhaustive route's grouping.
 
@@ -6819,6 +6872,7 @@ def _window_order(
             freshness_key=freshness_key,
             pending=pending,
             include_units=plan is not None and plan.has_unit_predicate,
+            type_basis=type_basis,
         )
         read = {row.path: row.updated for row in emitted_rows if row.path in metadata} | keys
         if any(metadata[rel].updated != updated for rel, updated in read.items()):
@@ -6873,6 +6927,7 @@ def _find_managed_browse(
     select_pages: Callable[[list[str]], set[str]] | None = None,
     proven: AbstractSet[str] = frozenset(),
     window: _BrowseWindow | None = None,
+    type_basis: note_types.Basis | None = None,
 ) -> list[Hit]:
     """Order emitted identities before hydrating a bounded answer.
 
@@ -6885,6 +6940,7 @@ def _find_managed_browse(
     follows the limit. `eligible_paths` then holds only the relation and admission set; a window
     that cannot answer exactly resolves the plan and takes the exhaustive route.
     """
+    type_basis = type_basis or note_types.Basis(vault_root)
     common = dict(
         limit=limit,
         pending=pending,
@@ -6896,6 +6952,7 @@ def _find_managed_browse(
         exclude_file_types=exclude_file_types,
         page_memo=page_memo,
         select_pages=select_pages,
+        type_basis=type_basis,
     )
     if window is not None:
         try:
@@ -6910,6 +6967,7 @@ def _find_managed_browse(
                     freshness_key=freshness_key,
                     pending=pending,
                     proven=proven,
+                    type_basis=type_basis,
                 ),
                 filtered=eligible_paths is not None or window.plan is not None,
                 **common,
@@ -6938,6 +6996,7 @@ def _find_managed_browse(
         scope=scope,
         freshness_key=freshness_key,
         pending=pending,
+        type_basis=type_basis,
     )
     for rel in candidates:
         if pending is not None and pending.covers(rel):
@@ -6994,6 +7053,7 @@ def _browse_hits(
     exclude_file_types: list[str] | None,
     page_memo: dict[str, ParsedPage | None] | None,
     select_pages: Callable[[list[str]], set[str]] | None,
+    type_basis: note_types.Basis,
 ) -> list[Hit]:
     """Hydrate the first `limit` emitted pages of `order`, refilling from it after a failed hydration."""
     emitted_pages = iter(order)
@@ -7031,7 +7091,7 @@ def _browse_hits(
             ):
                 raise RetrievalIndexWarming(site="browse_ordering_stale")
         if not _passes_filters(
-            page,
+            page, type_basis=type_basis,
             vault_root=vault_root,
             types=types,
             projects=projects,
@@ -7049,13 +7109,13 @@ def _browse_hits(
         hit = Hit(
             path=page.rel_path,
             type=page.page_type,
-            scope=page.scope,
+            scope=page.scope_under(type_basis),
             title=page.title,
             updated=page.updated,
             excerpt=_make_excerpt(candidate, "") or "",
             media_type=page.media_type,
             media_file=page.media_file,
-            capture_date_source=page.capture_date_source,
+            capture_date_source=page.capture_date_source_under(type_basis),
             label=page.picture_label,
             status=page.status,
             superseded_by=page.superseded_by,
@@ -7146,9 +7206,9 @@ def _keyword_hit(
 ) -> Hit:
     """The keyword result projection, including its parent-first frame fallback."""
     hit = Hit(
-        path=page.rel_path, type=page.page_type, scope=page.scope, title=page.title,
+        path=page.rel_path, type=page.page_type, scope=page.scope_under(type_basis), title=page.title,
         updated=page.updated, excerpt=excerpt, media_type=page.media_type, media_file=page.media_file,
-        capture_date_source=page.capture_date_source, label=page.picture_label,
+        capture_date_source=page.capture_date_source_under(type_basis), label=page.picture_label,
         status=page.status, superseded_by=page.superseded_by,
         scene_frame=scene_frame, scene_frame_ts=scene_frame_ts if scene_frame else None,
         snapshot_hash=page.snapshot_hash, **(part_match or {}),
@@ -7244,7 +7304,7 @@ def _find_managed_keyword(
             continue
         excerpt = _make_excerpt(source, query_norm)
         if excerpt is None or not _passes_filters(
-            page, vault_root=vault_root, types=types, projects=projects, tags=tags,
+            page, type_basis=type_basis, vault_root=vault_root, types=types, projects=projects, tags=tags,
             speakers=speakers, file_types=file_types, exclude_file_types=exclude_file_types,
         ):
             if view is not None:
@@ -7342,6 +7402,7 @@ def _find_keyword(
             select_pages=select_pages,
             proven=proven,
             window=window,
+            type_basis=type_basis,
         )
     lexical_repair = _bounded_lexical_repair_allowed(freshness_key)
     if query_norm:
@@ -7442,7 +7503,7 @@ def _find_keyword(
         if page.rel_path in by_path:
             continue
         if not _passes_filters(
-            page,
+            page, type_basis=type_basis,
             vault_root=vault_root,
             types=types,
             projects=projects,
@@ -7568,7 +7629,7 @@ def _find_semantic(
             admitted = admitted & admitted_paths
         rows = _managed_page_metadata(
             vault_root, paths & admitted, scope=scope, freshness_key=lexical_freshness,
-            pending=pending, include_ranking=True, ordering_only=True,
+            pending=pending, include_ranking=True, ordering_only=True, type_basis=type_basis,
         )
         return {rel: row.ranking for rel, row in rows.items() if rel in admitted}
 
@@ -7889,7 +7950,7 @@ def _find_semantic(
             if eligible_paths is not None and rel_path not in eligible_paths:
                 return None
             if not _passes_filters(
-                page,
+                page, type_basis=type_basis,
                 vault_root=vault_root,
                 types=types,
                 projects=projects,
@@ -8012,13 +8073,13 @@ def _find_semantic(
             hit = Hit(
                 path=page.rel_path,
                 type=page.page_type,
-                scope=page.scope,
+                scope=page.scope_under(type_basis),
                 title=page.title,
                 updated=page.updated,
                 excerpt=excerpt or "",
                 media_type=page.media_type,
                 media_file=page.media_file,
-                capture_date_source=page.capture_date_source,
+                capture_date_source=page.capture_date_source_under(type_basis),
                 label=page.picture_label,
                 status=page.status,
                 superseded_by=page.superseded_by,
@@ -8325,6 +8386,7 @@ def _widening_allowed_paths(
     plan: structured_filters.FilterPlan | None,
     snapshot: FreshnessSnapshot,
     freshness: tuple | None,
+    type_basis: note_types.Basis,
 ) -> set[str] | None:
     """The out-of-KB eligible set for the reserve, or None to decline.
 
@@ -8356,6 +8418,7 @@ def _widening_allowed_paths(
                     scope="vault",
                     plan=plan,
                     snapshot=snapshot,
+                    type_basis=type_basis,
                 )
             else:
                 empty = structured_filters.compile_filter(None)
@@ -8403,6 +8466,7 @@ def _find_outside_kb(
     defer_finish: bool = False,
     page_memo: dict[str, ParsedPage | None] | None = None,
     stage_name: str = _OUTSIDE_KB_STAGE,
+    type_basis: note_types.Basis | None = None,
 ) -> list[Hit] | _OutsideSelection:
     """BM25/keyword recall over the vault, RESTRICTED to paths outside
     `Knowledge Base/`. Powers the requested `scope="kb"` widening.
@@ -8432,6 +8496,7 @@ def _find_outside_kb(
         return []
     from . import bm25, lexstore
 
+    type_basis = type_basis or note_types.Basis(vault_root)
     managed = _managed_reader()
     if managed and snapshot is not None and snapshot.projection_is_lagging("vault"):
         # Ordinary recall can use its proven pending overlay, but widening has
@@ -8458,6 +8523,7 @@ def _find_outside_kb(
             plan=filter_plan,
             snapshot=snapshot,
             freshness=vault_freshness,
+            type_basis=type_basis,
         )
         if allowed_outside is None:
             _mark_source(timings, stage_name, find_types.SOURCE_DECLINED)
@@ -8469,6 +8535,7 @@ def _find_outside_kb(
                 scope="vault",
                 plan=filter_plan,
                 snapshot=snapshot,
+                type_basis=type_basis,
             )
             if filter_plan is not None
             else None
@@ -8614,7 +8681,7 @@ def _find_outside_kb(
             return None
         metadata = _managed_page_metadata(
             vault_root, set(candidates), scope="vault", freshness_key=vault_freshness,
-            pending=None, include_ranking=True,
+            pending=None, include_ranking=True, type_basis=type_basis,
         )
         if any(row.view is not None and row.ranking is None for row in metadata.values()):
             return None
@@ -8672,7 +8739,7 @@ def _find_outside_kb(
             if post_eligibility is not None and rel_path not in post_eligibility:
                 continue
             if not _passes_filters(
-                page,
+                page, type_basis=type_basis,
                 vault_root=vault_root,
                 types=types,
                 projects=projects,
@@ -8691,13 +8758,13 @@ def _find_outside_kb(
                 Hit(
                     path=page.rel_path,
                     type=page.page_type,
-                    scope=page.scope,
+                    scope=page.scope_under(type_basis),
                     title=page.title,
                     updated=page.updated,
                     excerpt=excerpt or "",
                     media_type=page.media_type,
                     media_file=page.media_file,
-                    capture_date_source=page.capture_date_source,
+                    capture_date_source=page.capture_date_source_under(type_basis),
                     label=page.picture_label,
                     status=page.status,
                     superseded_by=page.superseded_by,

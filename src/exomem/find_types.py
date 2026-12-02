@@ -12,9 +12,12 @@ from datetime import date
 from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-from . import call_spans, recall_timing, temporal
+from . import call_spans, date_precision, recall_timing, temporal
+
+if TYPE_CHECKING:
+    from .note_types import Basis
 
 
 @dataclass(frozen=True)
@@ -31,13 +34,16 @@ class GraphProvenance:
     direction: str
     seed: str
     relation_label: str | None = None
+    #: The edge's authoring unit has ended: the hit is a former relation, not a current one.
+    history: bool = False
 
-    def as_dict(self) -> dict[str, str | None]:
+    def as_dict(self) -> dict[str, str | bool | None]:
         return {
             "relation_type": self.relation_type,
             "relation_label": self.relation_label,
             "direction": self.direction,
             "seed": self.seed,
+            **({"history": True} if self.history else {}),
         }
 
 
@@ -77,8 +83,10 @@ class ParsedPage:
         t = self.frontmatter.get("type")
         return str(t) if t else None
 
-    @property
-    def scope(self) -> str | None:
+    # A parsed page is shared across callers, and each admits the note-type overlay for itself, so
+    # every role-based reading takes the caller's basis. A graph build or a search request builds it
+    # once; the overlay loads once per basis, never once per page.
+    def scope_under(self, type_basis: Basis) -> str | None:
         """Per-type scope used by the public search result shape."""
         fm = self.frontmatter
         t = self.page_type
@@ -96,9 +104,11 @@ class ParsedPage:
             return str(fm["medium"]) if fm.get("medium") else None
         if t == "experiment":
             return str(fm["domain"]) if fm.get("domain") else None
-        if t == "entity":
+        from . import note_types
+
+        if type_basis.selects(t, note_types.entity_role):
             return str(fm["entity_type"]) if fm.get("entity_type") else None
-        if t == "source":
+        if type_basis.selects(t, note_types.captured_source):
             return str(fm["source_type"]) if fm.get("source_type") else None
         if t in ("research-note", "pattern", "insight", "failure"):
             return _project_or_projects()
@@ -150,14 +160,13 @@ class ParsedPage:
         ef = self.frontmatter.get("evidence_file")
         return str(ef) if ef else None
 
-    @property
-    def capture_date_source(self) -> str | None:
+    def capture_date_source_under(self, type_basis: Basis) -> str | None:
         """How this media sidecar's capture day was found, as a filter reads it; None for any other page."""
         if self.media_type is None:
             return None
         from . import structured_filters
 
-        source = structured_filters.page_view(self).get("capture_date_source")
+        source = structured_filters.page_view(self, type_basis).get("capture_date_source")
         return source if isinstance(source, str) else None
 
     @property
@@ -189,19 +198,19 @@ class ParsedPage:
         except (TypeError, ValueError):
             return None
 
-    @property
-    def is_dataset_card(self) -> bool:
+    def is_dataset_card_under(self, type_basis: Basis) -> bool:
         # The structured-source-preservation spec fixes this card shape: `data_file` on a
         # `dataset-export` source (the older `dataset` type has no source kind).
+        from . import note_types
+
         return self.page_type == "dataset" or (
-            self.page_type == "source"
+            type_basis.selects(self.page_type, note_types.captured_source)
             and self.frontmatter.get("source_type") == "dataset-export"
             and bool(self.frontmatter.get("data_file"))
         )
 
-    @property
-    def file_kind(self) -> str:
-        if self.is_dataset_card:
+    def file_kind_under(self, type_basis: Basis) -> str:
+        if self.is_dataset_card_under(type_basis):
             fmt = self.frontmatter.get("format")
             return str(fmt).lower() if fmt else "dataset"
         if self.media_type:
@@ -693,6 +702,9 @@ class SemanticUnitHit:
     check_by: str | None = None
     as_of: str | None = None
     until: str | None = None
+    # The written precision of each date. Absent means the default, which `as_dict` states.
+    as_of_precision: str | None = None
+    until_precision: str | None = None
     # A belief's rows and the statement rows (`semantic_units.UNIT_ROW_KEYS`). Context reads
     # them; no serializer below emits them.
     credence: str | None = None
@@ -753,10 +765,8 @@ class SemanticUnitHit:
             out["verdict"] = self.verdict
         if self.check_by is not None:
             out["check_by"] = self.check_by
-        if self.as_of is not None:
-            out["as_of"] = self.as_of
-        if self.until is not None:
-            out["until"] = self.until
+        # A date always travels with its precision, so a reader never has to guess how much of it is known.
+        out.update(date_precision.stated(self))
         if self.parent_superseded_by:
             out["parent_superseded_by"] = self.parent_superseded_by
         if self.relation_match is not None:

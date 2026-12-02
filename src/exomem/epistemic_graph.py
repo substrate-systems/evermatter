@@ -24,6 +24,7 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypeVar
 
@@ -31,6 +32,7 @@ from . import (
     access,
     call_spans,
     context_refs,
+    date_precision,
     deferred_index,
     entity_types,
     foreground_priority,
@@ -496,6 +498,11 @@ class GraphEdge:
         }
 
 
+def edge_is_history(edge: Mapping[str, Any]) -> bool:
+    """Whether `GraphView.edge` marked this edge as ended: its authoring unit's `until` passed."""
+    return (edge.get("metadata") or {}).get("history") is True
+
+
 @dataclass(frozen=True)
 class GraphNeighbor:
     """One typed edge touching a find-lane seed, resolved to file endpoints.
@@ -511,6 +518,8 @@ class GraphNeighbor:
     direction: str
     plain_link: bool
     relation_label: str | None = None
+    #: The authoring unit has ended: a reader marks the edge history, not current.
+    history: bool = False
 
     @property
     def typed(self) -> bool:
@@ -535,11 +544,18 @@ class RelationMatch:
     matched_via: str
     requested_relation: str | None = None
     resolved_relation: str | None = None
+    # The dates of the unit that authors the edge, as it states them, and whether their end
+    # makes the edge history. All empty for an edge that no dated unit authors.
+    as_of: str | None = None
+    as_of_precision: str | None = None
+    until: str | None = None
+    until_precision: str | None = None
+    history: bool = False
 
 
 #: What a participant's qualifying edge gives its match: (relation type, direction, counterpart,
-#: matched via, matched key).
-_MatchedEdge = tuple[str | None, str, str, str, str | None]
+#: matched via, matched key, the edge's metadata, whether the edge is history).
+_MatchedEdge = tuple[str | None, str, str, str, str | None, Mapping[str, Any], bool]
 
 
 class _ParticipantMatches(Mapping[str, RelationMatch]):
@@ -564,10 +580,17 @@ class _ParticipantMatches(Mapping[str, RelationMatch]):
     def __getitem__(self, page: str) -> RelationMatch:
         match = self._matches.get(page)
         if match is None:
-            relation_type, direction, counterpart, matched_via, matched_key = self._edges[page]
+            (
+                relation_type, direction, counterpart, matched_via, matched_key, facts, history,
+            ) = self._edges[page]
             match = self._matches[page] = RelationMatch(
                 relation_type, direction, counterpart, matched_via,
                 *self._identity(matched_key, matched_via),
+                as_of=facts.get("as_of"),
+                as_of_precision=facts.get("as_of_precision"),
+                until=facts.get("until"),
+                until_precision=facts.get("until_precision"),
+                history=history,
             )
         return match
 
@@ -10351,10 +10374,12 @@ class EpistemicGraphIndex:
         )
         if page is None:
             return False
+        type_basis = type_basis or producer_type_basis(self.vault_root)
         state = semantic_index.current_parent_index_state(
             self.vault_root,
             path,
             source=raw,
+            owner_type_basis=type_basis,
         )
         rows = page_graph_rows(
             self.vault_root,
@@ -10363,7 +10388,7 @@ class EpistemicGraphIndex:
             page=page,
             state=state,
             resolver=resolver,
-            type_basis=type_basis or producer_type_basis(self.vault_root),
+            type_basis=type_basis,
             target_exists=_target_exists_on_disk(self.vault_root),
             landing=_landing_on_disk(self.vault_root),
         )
@@ -10638,6 +10663,7 @@ class EpistemicGraphIndex:
                                     if definition
                                     else None
                                 ),
+                                history=edge_is_history(edge),
                             ),
                         )
                     )
@@ -10895,6 +10921,7 @@ class EpistemicGraphIndex:
             cand_dir: str,
             matched_via: str,
             matched_key: str | None,
+            edge: Mapping[str, Any],
         ) -> None:
             # The batch pass above admitted most of these pages; any other page is decided here.
             if (
@@ -10903,11 +10930,18 @@ class EpistemicGraphIndex:
                 or not (verdict(counterpart) or _path_allowed(counterpart))
             ):
                 return
-            matched_edges.setdefault(
-                page, (relation_type, cand_dir, counterpart, matched_via, matched_key)
+            ended = edge_is_history(edge)
+            held = matched_edges.get(page)
+            # The first admitted match owns page provenance. A current edge replaces an ended
+            # one, so a page with both is not described by the relation that has ended.
+            if held is not None and not (held[6] and not ended):
+                return
+            matched_edges[page] = (
+                relation_type, cand_dir, counterpart, matched_via, matched_key,
+                edge.get("metadata") or {}, ended,
             )
 
-        for src_path, dst_path, relation_type, matched_via, matched_key, symmetric, _edge in rows:
+        for src_path, dst_path, relation_type, matched_via, matched_key, symmetric, edge in rows:
             if src_path == dst_path:
                 continue
             if anchor_rel is not None:
@@ -10936,6 +10970,7 @@ class EpistemicGraphIndex:
                     cand_dir,
                     matched_via,
                     matched_key,
+                    edge,
                 )
             else:
                 if symmetric or direction in ("any", "outbound"):
@@ -10946,6 +10981,7 @@ class EpistemicGraphIndex:
                         "outbound",
                         matched_via,
                         matched_key,
+                        edge,
                     )
                 if symmetric or direction in ("any", "inbound"):
                     _add(
@@ -10955,6 +10991,7 @@ class EpistemicGraphIndex:
                         "inbound",
                         matched_via,
                         matched_key,
+                        edge,
                     )
 
         return RelationFilterResult(
@@ -15000,7 +15037,7 @@ def _file_node(
     metadata: dict[str, Any] = {
         "page_type": page.page_type,
         "status": frontmatter.get("status") if isinstance(frontmatter.get("status"), str) else None,
-        "scope": page.scope,
+        "scope": page.scope_under(type_basis),
         "origin": "file",
         # One versioned structural summary; readers interpret it per operation.
         STRUCTURAL_METADATA: {
@@ -15009,7 +15046,9 @@ def _file_node(
             "body_wikilinks": len(activation.find_body_wikilinks(state.body)),
         },
     }
-    if page.page_type == "entity" and frontmatter.get("entity_type"):
+    if type_basis.selects(page.page_type, note_types.entity_role) and frontmatter.get(
+        "entity_type"
+    ):
         # The authored label only; each reader resolves it with its own definitions.
         metadata["entity_type_raw"] = str(frontmatter["entity_type"])
     return GraphNode(
@@ -17004,7 +17043,7 @@ class GraphView:
             return row
         metadata = dict(row.get("metadata") or {})
         served = {**row, "metadata": metadata}
-        if metadata.get("page_type") != "entity":
+        if not note_types.entity_hub(metadata.get("page_type")):
             return served
         parent = self.parent(path)
         if parent is None or parent.definitions is None:
@@ -17351,6 +17390,8 @@ class GraphView:
                     kind=unit.kind, category=unit.category,
                     **({"block_kind": unit.kind} if unit.form == "rich" else {}),
                 )
+                # A unit's relation takes the unit's dates; its end makes the edge history.
+                metadata.update(date_precision.record(unit, date.today()))
             row = {
                 **row,
                 "relation_type": resolution.canonical,

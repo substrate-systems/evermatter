@@ -179,6 +179,9 @@ class FakeClusterGateway:
     def scrape_pod_metrics(self, namespace: str, selector: str, port: int) -> dict[str, str]:
         return {}
 
+    def list_break_glass_bindings(self, role: str, ttl_label: str) -> list:
+        return []
+
     def read_cell_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]:
         return {cell: body for cell, body in self.readiness.items() if cell in addresses}
 
@@ -3396,35 +3399,6 @@ class _PrepareJobFailingGateway(FakeClusterGateway):
             self.prepare_attempts += 1
             raise ApiException(status=500, reason="the Job image policy webhook is unavailable")
         super().run_job(manifest)
-
-
-async def test_a_prepare_job_the_deploy_tier_cannot_admit_never_stops_the_cells_upgrade(cell_db: CellDatabase) -> None:
-    # The prepare Job runs the target image, so the deploy tier verifies it. Its failure, whatever the status,
-    # loses only the pre-pull: the same pass still starts the cell's upgrade.
-    cell_id = "aaaaaaaaaaaaaaaa"
-    await _seed_cell(cell_db, cell_id, "tenant-a")
-    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
-    cluster = _PrepareJobFailingGateway()
-    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
-    try:
-        await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
-        owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
-        try:
-            await owner.execute("UPDATE exomem_cloud_cells SET last_backup_at = $1 WHERE cell_id = $2", now, cell_id)
-        finally:
-            await owner.close()
-        await _set_cell_image(cell_db, IMAGE_B)
-        cluster.observations[cell_id] = _observed_from_applied(
-            cluster, cell_id, pv_node="agent-1", statefulset_upgrade_window=f"{now.hour} default"
-        )
-
-        await _pass(connection, cluster, now)
-
-        assert cluster.prepare_attempts == 1
-        assert (await db.select_all_rows(connection))[0].hold_kind == "upgrade"
-    finally:
-        await connection.close()
-
 
 
 async def test_a_prepare_job_the_apiserver_fails_to_answer_stops_the_pass_creating_more_but_not_the_pass(

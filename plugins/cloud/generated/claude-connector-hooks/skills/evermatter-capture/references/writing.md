@@ -19,7 +19,7 @@ Resolve entity candidates against the active entity registry and the selected kn
    and states no meaning, so use a `relations` item to name a specific relation. Between two entities
    a plain link is refused: how two entities relate is a `relations` item, and an
    observation may quote what was said but does not replace the relation. How a person relates to
-   the user stays in that person's `relationship` field.
+   the user is a relation to the owner's own page: see [People and the owner's page](#people-and-the-owners-page).
 5. If the reply says the entity type is unregistered, save the type through [vocabulary](vocabulary.md).
    Never edit frontmatter around the registry rule.
 
@@ -36,6 +36,146 @@ script other than the one the user used for it, add a native-script alias: the u
 Use only a spelling the user wrote or the source states. Never invent a transliteration or a
 translation. An alias is a name the page answers to, so a name that any other page already answers to
 (a note's title included) is refused, at capture and on edit.
+
+## People and the owner's page
+
+How a person relates to the owner is a typed relation between that person's page and the owner's own
+page. That page carries `self: true`. It is a person page, or the organization page of a company that
+runs the vault. `recall_context` and the session bootstrap report it as `owner_page`: its title and
+ref, or one of three states.
+
+| `owner_page` | What you do |
+|---|---|
+| a title and a ref | Write and read relations to that page. |
+| `unidentified` | Offer once to mark the owner's page. Write the mark only after the owner confirms that exact page, with the call in `set_with`. |
+| `ambiguous` | Name the pages it lists and ask which one is the owner's. Write no relation yet. |
+| `unknown` | The page has not loaded. Write no relation yet; the next recall reports it. |
+
+A guest audience gets no `owner_page`. Never guess the owner's page from a name or from the global profile.
+
+### Write the relation
+
+1. Resolve the person, or create their page ([entity resolution](#entity-resolution)).
+2. Read the owner's words for the person. Each phrase that says how the person relates to the owner
+   needs a typed relation. Pick one with `connections.resolve_relation`. When none fits, propose a new
+   relation type ([vocabulary](vocabulary.md)). A phrase that only describes the person, such as
+   "public figure", gets no relation.
+3. Write the relation on the person's page, pointing at the owner's page. Never write it on the owner's
+   page: every new person would write to that one page.
+4. Keep the owner's own words in the person's `relationship` field, for example "mother" or "former
+   colleague; now a collaborator". They hold the detail that a relation key cannot.
+
+A directed relation names the person's end. A symmetric relation reads the same from both ends.
+
+```markdown
+## Relations
+
+- parent_of [[Owner page]]
+```
+
+That line on a mother's page says that she is the owner's parent. A child's page carries
+`- child_of [[Owner page]]`, a manager's page `- manages [[Owner page]]`, and a friend's page
+`- friend_of [[Owner page]]`.
+
+When the owner's page is an organization, a person's relation is one whose endpoints accept an
+organization, such as `works_at`, `member_of`, `affiliated_with`, `operates` or `supplies`. The refusal
+lists the relations that fit, and `friend_of` is not one of them. The `relationship` field keeps the
+owner's words, for example "launch tenant".
+
+### Capture from passing speech
+
+The owner does not dictate relations. The owner may mention a person in passing, such as "I talked to
+Birch" or "my friend Birch". Write that person's relation to the owner's page in the same turn, without
+being asked, under the live `proactive_capture` disposition. Resolve the page first, and create it only
+as [engagement](engagement.md) allows.
+
+Use the relation that the words state: "my friend Birch" is `friend_of`. "I talked to Birch" shows only
+that the owner knows Birch, so it is `knows`. `knows` is the fallback relation: never use it when the
+words state more. This section covers the owner's end only. A relation between two other people follows
+[entity resolution](#entity-resolution) and the relation guidance in SKILL.md.
+
+### Record the whole relation
+
+A bullet records a current relation with nothing more to say. When the owner says more, write a rich unit
+that carries the relation. Each part has one place.
+
+| Part | Where it goes |
+|---|---|
+| The relation | the `relations:` row |
+| When it started | `as_of`, with `as_of_precision` |
+| When it ended | `until`, with `until_precision` |
+| Where the owner learned it | an `evidenced_by` or `derived_from` entry in the `relations:` row, pointing at the Source |
+| The owner's own words and detail | the unit body |
+| How sure the owner is | a separate `## Belief` unit that `assesses` this unit |
+
+```markdown
+## Timeline event
+- id: worked-together
+- relations: colleague_of: [[Owner page]], evidenced_by: [[2025-03-14 call notes]]
+- as_of: 2019-01-01
+- as_of_precision: year
+- until: 2021-06-30
+- until_precision: month
+
+Worked together at a previous employer. The owner calls them "former colleague;
+now a collaborator".
+```
+
+- `as_of` and `until` stay ISO dates. A precision is `day` (the default), `month` or `year`; `until` also
+  takes `on_or_before`. For a month or a year, write the first day in `as_of` and the last day in `until`.
+- A "former" relation with no date: set `until` to the date on which the owner said it was over, with
+  `until_precision: on_or_before`. Invent no other date. The relation is history from that date.
+- A relation that changes is two units: an ended `colleague_of` and a current `friend_of`. A unit that
+  corrects an earlier one uses `supersedes`.
+- When the owner is unsure, write a separate `## Belief` unit that assesses the relation unit. Never put
+  doubt in the relation unit: it stays current or history by its dates alone.
+
+```markdown
+## Belief
+- credence_holder: Owner name
+- credence: likely
+- relations: assesses: [[#worked-together]]
+
+The owner thinks they worked together at that employer, and is not certain.
+```
+
+  Write `credence` only as the owner stated it, and invent no number ([page types](page-types.md),
+  "Recording a degree of belief").
+
+### Read the owner's relations
+
+With the owner's page known, this call answers "who are my friends":
+
+```
+search_memory(query="", options={"relations": ["friend_of"], "relation_of": "<the owner page's ref>"})
+```
+
+A directed relation sits on the other person's page, so ask for it inbound. This call answers "who are my
+parents":
+
+```
+search_memory(query="", options={"relations": ["parent_of"], "relation_of": "<the owner page's ref>", "relation_direction": "inbound"})
+```
+
+A symmetric relation ignores the direction. A relation past its end comes back marked as history: say
+"used to be", not "is".
+
+### Link an existing vault's people to the owner's page
+
+A vault that predates owner relations holds `relationship` values and no relation to the owner's page.
+Move it over one reviewed batch at a time. Write only what the owner confirms.
+
+1. Read `owner_page`. When it is not a title and a ref, follow the table above and stop here.
+2. Read the person pages in batches: `search_memory` with an empty query and `filters` lists them, and
+   `read_page` shows each page's `relationship` value and `## Relations`.
+3. Draft, page by page, the relation lines that the value names, and the full record when it names a
+   start, an end, a source or a doubt. Judge the value with your own reading, never with a word list. A
+   value that only names a role takes the relation that fits it, or a proposed new relation type. A value
+   that only describes the person gets no line, and a value that names no relation never gets `knows`.
+4. Group the drafts by relation, for example "friend_of: Birch, Cedar, Elm". Show the owner each group and each
+   full record, and ask which to keep.
+5. Write only the confirmed lines on the person's page with `edit_note`. A page the owner did not confirm
+   gets no relation. The `relationship` field stays as it is.
 
 ## Vocabulary consideration
 

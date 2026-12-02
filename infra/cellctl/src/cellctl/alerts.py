@@ -82,6 +82,9 @@ ROLLOUT_PAUSED_ALERT = "cloud-rollout-paused"
 ROLLOUT_HELD_ALERT = "cloud-rollout-held"
 ROLLOUT_STALLED_ALERT = "cloud-rollout-stalled"
 ROLLOUT_CANARY_WAITING_ALERT = "cloud-rollout-canary-waiting"
+# make-cloud-cells-operator-resistant D6 amendment: a break-glass binding stays more than the grace past its
+# TTL, so the reaper that ends openings has stopped. The transition names no cell, namespace or opening.
+BREAK_GLASS_OVERDUE_ALERT = "break-glass-overdue"
 # An hourly backup missed twice, or a nightly one missed once with two hours'
 # grace for the window.
 HOURLY_ALERT_AFTER = timedelta(hours=2)

@@ -1462,6 +1462,10 @@ def _check_relation_census(vault_root: Path | None) -> DoctorCheck:
         details={
             "graph_generation": result.get("graph_generation"),
             "eligible_pages": result["cohort"]["eligible_pages"],
+            "link_pairs": {
+                key: result["links"]["link_pairs"][key]
+                for key in ("total", "resolved", "ambiguous", "forward_reference", "unresolved")
+            },
         },
     )
 
