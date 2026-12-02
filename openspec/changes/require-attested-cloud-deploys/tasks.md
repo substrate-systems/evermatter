@@ -25,7 +25,7 @@ Tasks 4.9 and 4.10 are new in this change. Task 4.10 closes the evidence of task
   - a catalogue build Job for a target release, while the cell serves its current release;
   - the prepare Job for a target release.
 
-  A Job that declares a volume and runs an image that the design does not admit is still denied, and so is a Job that declares no volume and runs an unattested image. A Job with another image is denied when its label has another value or sits only on its pod template. With Kyverno scaled to zero, a full cellctl pass completes and the cell's backup Job runs, while a labelled prepare Job is refused.
+  A Job that declares a volume and runs an image that the design does not admit is still denied, and so is a Job that declares no volume and runs an unattested image. A Job with another image is denied by the native rule when its label has another value or sits only on its pod template beside other Job labels; a Job with no labels of its own and the label on its template goes to the Job policy. With Kyverno scaled to zero, a full cellctl pass completes and the cell's backup Job runs, while a labelled prepare Job is refused.
 - [ ] 4.10 Close the evidence gaps of task 4.1 on the disposable K3s, with the deploy tier and Kyverno installed and a registry that the cluster reaches. Evidence:
   - a real published digest with its release attestation is admitted for a cell StatefulSet that cellctl's identity creates, and for the named platform workload;
   - an unsigned digest pushed to a local registry is denied for a cell StatefulSet that cellctl's identity creates, with the cell policy's configured repository set to that registry, so that the denial names the missing attestation and not the repository check or a failed lookup;
