@@ -111,54 +111,90 @@ follow() {
 
 # --- break-glass (cloud-operator-access.md): at most one hour, in memory, for exec alone. It
 # is minted into a new directory and swapped in only once it works, so a failed mint keeps
-# the identity in use. The opening is bound in the cell's own namespace for a restore,
-# which execs into it, and in this run's scratch namespace while that exists. A drill
-# never execs into the live cell, so its opening names no cell namespace and the reaper
-# never restarts the cell.
-opening_namespaces() {
-  local scratch
-  scratch=$(admin get namespace "$SCRATCH" --ignore-not-found -o name) || return 1
-  [ "$MODE" != restore ] || echo "$NS"
-  [ -z "$scratch" ] || echo "$SCRATCH"
-  return 0
-}
+# the identity in use. The opening is bound in this run's scratch namespace while that
+# exists, and in the cell's own namespace only from a restore's first exec there, which
+# comes after the scratch namespace is gone. A restore refused before then, and every
+# drill, which never execs into the live cell, leave the cell no binding, so the reaper
+# never restarts it for them. BG_NAMESPACES holds the namespaces the current opening is
+# bound in, space-delimited; BG_BINDINGS holds every binding the run made, as
+# NAMESPACE/NAME, for end_break_glass.
+BG_NAMESPACES=" " BG_BINDINGS=()
 
+# mint_break_glass [NAMESPACE]: a new opening, bound where the run needs one. NAMESPACE is
+# where the next exec goes; the opening also keeps every namespace that the current one is
+# bound in and that still exists. With no NAMESPACE and nothing left to keep, it mints none.
 mint_break_glass() {
-  local new="$BG_DIR.new" namespaces names
-  namespaces=$(opening_namespaces) || return 1
-  read -r -a names <<< "$namespaces"
+  local target=${1:-} new="$BG_DIR.new" scratch opening namespace names=()
+  scratch=$(admin get namespace "$SCRATCH" --ignore-not-found -o name) || return 1
+  [ -z "$scratch" ] || names+=("$SCRATCH")
+  if [ "$MODE" = restore ] && { [ "$target" = "$NS" ] || [[ "$BG_NAMESPACES" == *" $NS "* ]]; }; then
+    names+=("$NS")
+  fi
+  if [ -n "$target" ] && [[ " ${names[*]} " != *" $target "* ]]; then
+    echo "!! this run binds no break-glass opening in $target" >&2
+    return 1
+  fi
+  if [ "${#names[@]}" -eq 0 ]; then
+    BG_NAMESPACES=" " BG_LAPSES=0
+    return 0
+  fi
   rm -rf -- "$new"
   mkdir -m 700 "$new" || return 1
   break_glass_mint "$new" "$CELL_ID" "${names[@]}" || return 1
   rm -rf -- "$BG_DIR"
   mv -- "$new" "$BG_DIR"
-  BG_LAPSES=$BREAK_GLASS_LAPSES_AT BG_BOUND=$BREAK_GLASS_MAX_TTL_SECONDS
+  opening=$(_break_glass_field "$BG_DIR" opening)
+  for namespace in "${names[@]}"; do BG_BINDINGS+=("$namespace/break-glass-$opening"); done
+  BG_NAMESPACES=" ${names[*]} " BG_LAPSES=$BREAK_GLASS_LAPSES_AT BG_BOUND=$BREAK_GLASS_MAX_TTL_SECONDS
 }
 
-# fresh_break_glass [SECONDS]: before an exec. Mints the first opening when none exists,
-# and the next one when the current one's bindings lapse within SECONDS (15 minutes by
-# default), because a restore can outlast an opening. The next opening is bound before
-# the current one lapses, so a namespace keeps a live binding and the reaper restarts
-# none of its pods mid-run. It fails only when no identity with a minute left remains.
+# fresh_break_glass NAMESPACE [SECONDS]: before an exec into NAMESPACE. Mints an opening
+# when none is bound there, and the next one when the current one's bindings lapse within
+# SECONDS (15 minutes by default), because a restore can outlast an opening. The next
+# opening is bound before the current one lapses, so a namespace keeps a live binding and
+# the reaper restarts none of its pods mid-run. It fails only when no identity bound in
+# NAMESPACE with a minute left remains.
 fresh_break_glass() {
-  local need=${1:-900} left=$((BG_LAPSES - $(date -u +%s)))
+  local namespace=$1 need=${2:-900} left=0
+  [[ "$BG_NAMESPACES" != *" $namespace "* ]] || left=$((BG_LAPSES - $(date -u +%s)))
   # A deployment with a short bound renews at half of it, not before every call.
   [ "$need" -le $((BG_BOUND / 2)) ] || need=$((BG_BOUND / 2))
   [ "$left" -gt "$need" ] && return 0
-  mint_break_glass && return 0
-  echo "!! break-glass mint failed; the current opening lapses in $left s" >&2
+  mint_break_glass "$namespace" && return 0
+  echo "!! break-glass mint failed; the opening in $namespace lapses in $left s" >&2
   [ "$left" -gt 60 ]
 }
 
 # keep_break_glass [SECONDS]: on each round of a wait that can outlast the opening, such
 # as the in-place Job, which the reaper would otherwise delete while it writes the cell's
-# volume. While an opening is live, it mints the next one when the current one lapses
-# within SECONDS (10 minutes by default, longer than one round of any wait here). It
-# mints no first opening, and a failed mint does not end the wait: the next round or
-# exec tries again.
+# volume. While an opening is live, it mints the next one for the same namespaces when the
+# current one lapses within SECONDS (10 minutes by default, longer than one round of any
+# wait here). It mints no first opening and binds no new namespace, and a failed mint
+# does not end the wait: the next round or exec tries again.
 keep_break_glass() {
-  [ "$BG_LAPSES" -gt "$(date -u +%s)" ] || return 0
-  fresh_break_glass "${1:-600}" || true
+  local need=${1:-600} left=$((BG_LAPSES - $(date -u +%s)))
+  [ "$left" -gt 0 ] || return 0
+  [ "$need" -le $((BG_BOUND / 2)) ] || need=$((BG_BOUND / 2))
+  [ "$left" -gt "$need" ] && return 0
+  mint_break_glass || echo "!! break-glass mint failed; the current opening lapses in $left s" >&2
+  return 0
+}
+
+# end_break_glass: on exit, shortens every binding the run made to 0s, so the reaper ends
+# the opening, and restarts a namespace that has no other live binding, on its next pass
+# while the operator watches, not when the TTL runs out. Admission lets any update shorten
+# a binding. A binding whose namespace is gone needs nothing.
+end_break_glass() {
+  local entry namespace name found ok=0
+  for entry in "${BG_BINDINGS[@]}"; do
+    namespace=${entry%%/*} name=${entry#*/}
+    found=$(admin -n "$namespace" get rolebinding "$name" --ignore-not-found -o name) || found=unknown
+    [ -n "$found" ] || continue
+    admin -n "$namespace" label rolebinding "$name" "$BREAK_GLASS_TTL_LABEL=0s" --overwrite >/dev/null && continue
+    echo "!! could not shorten $entry; it lapses at its TTL, or end it as cloud-operator-access.md says" >&2
+    ok=1
+  done
+  return "$ok"
 }
 
 # cellctl backs up and stops cells in its nightly window (cells.backupWindow).
@@ -213,7 +249,7 @@ wait_job() {
 start_helper() {
   local namespace=$NS
   [ "$#" -eq 1 ] || namespace=$3
-  fresh_break_glass || return 1
+  fresh_break_glass "$namespace" || return 1
   py "$MANIFESTS" helper-pod --kubeconfig "$ADMIN_KUBECONFIG" --cell-id "$CELL_ID" --name "$1" \
     --field-manager "$FIELD_MANAGER" "${@:2}" || return 1
   admin -n "$namespace" wait --for=condition=Ready "pod/$1" --timeout=180s >/dev/null
@@ -250,7 +286,7 @@ hash_pod_roots() {
   local namespace=$1 pod=$2 label=$3 path name
   for path in "${BACKUP_PATHS[@]}"; do
     name=${path##*/}
-    fresh_break_glass || die 'no break-glass opening for the hash'
+    fresh_break_glass "$namespace" || die 'no break-glass opening for the hash'
     opening -n "$namespace" exec "$pod" -- python3 -I -c "$DIGEST_SOURCE" hash "$path" \
       < /dev/null > "$HASH_DIR/$label-$name.hashes" || die "hashing $label $path failed"
     echo "$label $name entries=$(wc -l < "$HASH_DIR/$label-$name.hashes")"
@@ -332,7 +368,7 @@ scratch_restore() {
   echo "== hash the restored backup roots"
   start_helper restore-verify --scratch "$SCRATCH"
   hash_pod_roots "$SCRATCH" restore-verify snapshot
-  fresh_break_glass || die 'no break-glass opening for the size'
+  fresh_break_glass "$SCRATCH" || die 'no break-glass opening for the size'
   RESTORED_BYTES=$(opening -n "$SCRATCH" exec restore-verify -- df -B1 --output=used /data < /dev/null | tail -n 1 | tr -d ' ')
   [[ "$RESTORED_BYTES" =~ ^[0-9]+$ ]] || die 'could not measure the restored size'
   echo "restored bytes=$RESTORED_BYTES"
@@ -457,18 +493,7 @@ run_restore() {
   # be restored is refused before any downtime.
   scratch_restore
   [ -s "$HASH_DIR/snapshot-vault.hashes" ] || die 'the snapshot holds an empty vault; stop'
-  # The opening names the live cell too: it outlasts the removal's 600 s and 300 s waits.
-  keep_break_glass 960
   cleanup_scratch || die 'the scratch namespace could not be removed; stop before any downtime'
-  # The free space, measured through the running cell on whatever node it
-  # runs; the helper measures it again after the stop.
-  if [ "$(admin -n "$NS" get pod cell-0 -o jsonpath='{.status.phase}' 2>/dev/null)" = Running ]; then
-    fresh_break_glass
-    available=$(opening -n "$NS" exec cell-0 -c exomem -- df -B1 --output=avail /data < /dev/null | tail -n 1 | tr -d ' ')
-    check_space "$available"
-  else
-    echo 'the cell runtime does not run; the free space is checked after the stop'
-  fi
 
   # 2. Stop the cell. Paused, cellctl cannot start a backup, upgrade or hold,
   # or bring the runtime back mid-restore.
@@ -479,6 +504,16 @@ run_restore() {
   [[ "$CELLCTL_REPLICAS" =~ ^[1-9][0-9]*$ ]] || die 'cellctl is already paused; another procedure may own the pause'
   [ "$(admin -n "$NS" get statefulset cell -o jsonpath='{.spec.replicas}')" = 1 ] || die 'the cell is not scaled to one'
   py "$MANIFESTS" idle --kubeconfig "$ADMIN_KUBECONFIG" --cell-id "$CELL_ID"
+  # The free space, measured through the running cell on whatever node it runs; the helper
+  # measures it again after the stop. This is the run's first exec into the live cell, so it
+  # comes after every other check: only a refusal for space can follow its binding.
+  if [ "$(admin -n "$NS" get pod cell-0 -o jsonpath='{.status.phase}' 2>/dev/null)" = Running ]; then
+    fresh_break_glass "$NS" || die 'no break-glass opening for the free space'
+    available=$(opening -n "$NS" exec cell-0 -c exomem -- df -B1 --output=avail /data < /dev/null | tail -n 1 | tr -d ' ')
+    check_space "$available"
+  else
+    echo 'the cell runtime does not run; the free space is checked after the stop'
+  fi
   PHASE=stopping
   ctl scale deployment cellctl --replicas=0 >/dev/null
   wait_empty cellctl_pods || die 'cellctl pods are still running'
@@ -568,6 +603,8 @@ on_exit() {
   trap '' INT TERM
   if [ "$MODE" = restore ]; then recover || rc=1; fi
   cleanup_scratch || rc=1
+  # A binding that stays lapses at its TTL; the warning names it, and the verdict stands.
+  end_break_glass
   rm -rf -- "$BG_DIR" "$BG_DIR.new"
   if [ "$rc" -eq 0 ] && [ "$VERDICT" != pass ]; then rc=1; fi
   if [ "$rc" -eq 0 ]; then rm -rf -- "$HASH_DIR"; fi

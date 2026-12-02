@@ -11,6 +11,7 @@ functions, sourced with one stubbed command."""
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import os
@@ -18,9 +19,14 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 ROOT = Path(__file__).resolve().parents[1]
 DIGEST = ROOT / "infra" / "scripts" / "cloud_vault_digest.py"
@@ -890,6 +896,7 @@ sleep() { advance "$1"; }
 reaped() { [ "$(now)" -lt "$(cat "$FAKE/lapses")" ] || echo "reaped at $(now)" >> "$FAKE/reaped"; }
 # The mint, as cloud_break_glass.sh reports it: the bound is 55 minutes.
 break_glass_mint() {
+  echo "opening=$(now)" > "$1/opening"
   echo $(($(now) + 3300)) > "$FAKE/lapses"
   echo "minted at $(now)" >> "$FAKE/mints"
   BREAK_GLASS_LAPSES_AT=$(($(now) + 3300)) BREAK_GLASS_MAX_TTL_SECONDS=3300
@@ -904,7 +911,7 @@ admin() {
 }
 echo 0 > "$FAKE/clock"
 echo 99999999 > "$FAKE/lapses"
-mint_break_glass > /dev/null
+fresh_break_glass "$NS" > /dev/null
 # The run reached the wait with ten minutes of the opening left.
 advance 2700
 """
@@ -925,3 +932,135 @@ def test_a_wait_that_outlasts_the_opening_keeps_a_live_binding(tmp_path: Path, w
     assert result.stdout.splitlines()[-1] == "waited"
     assert not (tmp_path / "reaped").exists(), (tmp_path / "reaped").read_text(encoding="utf-8")
     assert len((tmp_path / "mints").read_text(encoding="utf-8").splitlines()) == 2
+
+
+# The real mint (cloud_break_glass.sh) runs against this stand-in for `k3s kubectl` on the K3s
+# server. It reports a namespace present while FAKE/namespaces lists it, and records each RoleBinding
+# that it is asked to create or relabel in FAKE/bindings.json, in order.
+STAND_IN_K3S = '''#!{python}
+import json, os, sys
+from pathlib import Path
+
+import yaml
+
+fake = Path(os.environ["FAKE"])
+call = sys.argv[1:]
+assert call[:2] == ["kubectl", "--kubeconfig"], call
+kubeconfig, args = Path(call[2]), call[3:]
+namespace = None
+if args[:1] == ["-n"]:
+    namespace, args = args[1], args[2:]
+present = fake.joinpath("namespaces").read_text().split()
+bindings_file = fake / "bindings.json"
+bindings = json.loads(bindings_file.read_text()) if bindings_file.exists() else []
+verb = args[:2]
+if verb == ["get", "configmap"]:
+    print("exomem:break-glass exomem-break-glass-cell exomem.io/break-glass-ttl exomem-break-glass 3300", end="")
+elif verb == ["get", "namespace"]:
+    if args[2] in present:
+        print(f"namespace/{{args[2]}}")
+elif verb in (["apply", "-f"], ["create", "-f"]):
+    document = yaml.safe_load(sys.stdin)
+    if document["kind"] == "RoleBinding":
+        meta = document["metadata"]
+        bindings.append({{"namespace": meta["namespace"], "name": meta["name"], "ttl": meta["labels"]["exomem.io/break-glass-ttl"]}})
+        bindings_file.write_text(json.dumps(bindings))
+elif verb == ["get", "csr"]:
+    print(fake.joinpath("certificate").read_text(), end="")
+elif verb == ["config", "view"]:
+    print("Q0E=" if "certificate-authority-data" in args[-1] else "https://127.0.0.1:6443", end="")
+elif verb == ["auth", "whoami"]:
+    opening = dict(line.split("=", 1) for line in kubeconfig.parent.joinpath("opening").read_text().splitlines())
+    print(f"Username  {{opening['user']}}")
+elif verb == ["get", "rolebinding"]:
+    if namespace in present and any(b["namespace"] == namespace and b["name"] == args[2] for b in bindings):
+        print(f"rolebinding.rbac.authorization.k8s.io/{{args[2]}}")
+elif verb == ["label", "rolebinding"]:
+    key, value = args[3].split("=")
+    for b in bindings:
+        if b["namespace"] == namespace and b["name"] == args[2] and key == "exomem.io/break-glass-ttl":
+            b["ttl"] = value
+    bindings_file.write_text(json.dumps(bindings))
+elif args[0] not in ("certificate", "config", "wait"):
+    sys.exit(f"stand-in k3s: unexpected kubectl {{' '.join(call)}}")
+'''
+
+RESTORE_SCRATCH = f"exo-scratch-{CELL_ID}-0a0b0c0d"
+RESTORE_NS = f"exo-cell-{CELL_ID}"
+
+
+def _stand_in_cluster(tmp_path: Path) -> None:
+    """The stand-in k3s, the cell and scratch namespaces, and a signed certificate that lasts the
+    hour the mint asks for, which the mint checks before it binds anything."""
+
+    k3s = tmp_path / "k3s"
+    k3s.write_text(STAND_IN_K3S.format(python=sys.executable), encoding="utf-8")
+    k3s.chmod(0o700)
+    (tmp_path / "namespaces").write_text(f"{RESTORE_NS}\n{RESTORE_SCRATCH}\n", encoding="utf-8")
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "stand-in")])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(1).not_valid_before(now).not_valid_after(now + timedelta(hours=1))
+        .sign(key, hashes.SHA256())
+    )
+    pem = certificate.public_bytes(serialization.Encoding.PEM)
+    (tmp_path / "certificate").write_text(base64.b64encode(pem).decode(), encoding="utf-8")
+
+
+RESTORE_RUN = f"""
+CELL_ID={CELL_ID} NS={RESTORE_NS} SCRATCH={RESTORE_SCRATCH} HELPER=cell-restore-helper FIELD_MANAGER=test
+K3S=$2/k3s ADMIN_KUBECONFIG=$2/admin.yaml BG_DIR=$2/opening BG_LAPSES=0 BG_BOUND=0
+export FAKE=$2
+py() {{ :; }}  # the helper pod's manifest; the stand-in reports it Ready
+"""
+
+
+def _bindings(tmp_path: Path) -> list[dict[str, str]]:
+    return json.loads((tmp_path / "bindings.json").read_text(encoding="utf-8"))
+
+
+# The opening must reach the scratch namespace, where the run's first exec goes, and reach the live
+# cell only once the restore execs there, after the scratch namespace is gone: a restore refused
+# before downtime must not cost the tenant the reaper's restart, and a drill never execs into the cell.
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("openssl") is None, reason="the mint is bash and openssl")
+@pytest.mark.parametrize(
+    ("mode", "bound"),
+    [("restore", [RESTORE_SCRATCH, RESTORE_NS]), ("drill", [RESTORE_SCRATCH])],
+)
+def test_the_opening_binds_scratch_first_and_the_live_cell_only_at_a_restore_exec_there(
+    tmp_path: Path, mode: str, bound: list[str]
+) -> None:
+    _stand_in_cluster(tmp_path)
+    live_cell_phase = 'start_helper "$HELPER"' if mode == "restore" else "keep_break_glass"
+    result = _restore_shell(tmp_path, f"""{RESTORE_RUN}
+MODE={mode}
+start_helper restore-verify --scratch "$SCRATCH" || exit 1
+echo "after the scratch exec: $(cat "$FAKE/bindings.json")"
+echo {RESTORE_NS} > "$FAKE/namespaces"  # cleanup_scratch removed the scratch namespace
+{live_cell_phase}
+""")
+
+    assert result.returncode == 0, result.stderr
+    first = json.loads(result.stdout.split("after the scratch exec: ", 1)[1].splitlines()[0])
+    assert [b["namespace"] for b in first] == [RESTORE_SCRATCH]
+    assert [b["namespace"] for b in _bindings(tmp_path)] == bound
+
+
+# On exit the run shortens each binding it made to 0s, so the reaper restarts the cell on its next
+# pass, while the operator watches, not when the TTL runs out up to 55 minutes later.
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("openssl") is None, reason="the mint is bash and openssl")
+def test_the_run_ends_its_bindings_on_exit(tmp_path: Path) -> None:
+    _stand_in_cluster(tmp_path)
+    result = _restore_shell(tmp_path, f"""{RESTORE_RUN}
+MODE=restore RUN_ID=0a0b0c0d PHASE=finished VERDICT=pass SCRATCH_CLEAN=yes HASH_DIR=$2/hashes
+start_helper restore-verify --scratch "$SCRATCH" || exit 1
+echo {RESTORE_NS} > "$FAKE/namespaces"
+start_helper "$HELPER" || exit 1
+on_exit
+""")
+
+    assert result.returncode == 0, result.stderr
+    assert {b["namespace"]: b["ttl"] for b in _bindings(tmp_path)}[RESTORE_NS] == "0s"
+    assert not (tmp_path / "opening").exists()
