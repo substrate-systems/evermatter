@@ -2534,10 +2534,8 @@ def main(argv: list[str] | None = None) -> None:
         case_ids={case["id"] for case in load_cases(None)}
     )
     admitted = admission.admitted_digests(admitted_lines)
-    admitted_models = {
-        line["digest"]: line.get("model")
-        for line in admitted_lines
-        if line["run"] == "admission"
+    admission_lines = {
+        line["digest"]: line for line in admitted_lines if line["run"] == "admission"
     }
     if args.surface != "full":
         # The skills-only and OpenAI actors serve their own fixed surface: refuse rather than skip.
@@ -2577,19 +2575,20 @@ def main(argv: list[str] | None = None) -> None:
             f"{sorted({args.without_fix, args.with_fix} - set(arms))}"
         )
     if args.admit == "fix":
-        # A fix run replays the case on the model its admission line names: any other model
+        # A fix run replays the case on the model and client its admission line names: any other
         # proves nothing about the fix, so refuse before a session starts.
         for case in cases:
             client = args.actor or case.get("client", "claude")
             model = args.model or (
                 ACTOR_MODEL if client != "openai" else openai_actor.OPENAI_MODEL
             )
-            recorded_model = admitted_models.get(case["digest"])
-            if recorded_model is not None and recorded_model != model:
-                raise SystemExit(
-                    f"{case['id']}: a fix run replays on the admission line's model "
-                    f"{recorded_model!r}, not {model!r}"
-                )
+            recorded = admission_lines.get(case["digest"], {})
+            for field, value in (("model", model), ("client", client)):
+                if recorded.get(field) is not None and recorded[field] != value:
+                    raise SystemExit(
+                        f"{case['id']}: a fix run replays on the admission line's {field} "
+                        f"{recorded[field]!r}, not {value!r}"
+                    )
     actors = {args.actor or case.get("client", "claude") for case in cases}
     if "openai" in actors:
         openai_actor.require_sdk(os.environ)
@@ -2721,7 +2720,7 @@ def main(argv: list[str] | None = None) -> None:
                 without_fix=args.without_fix,
                 with_fix=args.with_fix,
             )
-            problem = admission.check_line(line, case_ids, admitted_models)
+            problem = admission.check_line(line, case_ids, admission_lines)
             if problem:
                 print(f"{case['id']}: not admitted: {problem}")
             else:
