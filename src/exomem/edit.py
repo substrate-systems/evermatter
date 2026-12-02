@@ -620,7 +620,8 @@ def append_only_path_refusal(path: str) -> EditError | None:
     """
     text = path.strip()
     parts = text.replace("\\", "/").split("/")
-    if not text or text[0] in "/\\" or text[1:2] == ":" or any(part in {".", ".."} for part in parts):
+    dot_segments = {".", ".."}  # nosemgrep: ep-lexical-intent -- path syntax fixes them.
+    if not text or text[0] in "/\\" or text[1:2] == ":" or any(part in dot_segments for part in parts):
         return None
     return append_only_refusal(kb_page_relative_form(text))
 
