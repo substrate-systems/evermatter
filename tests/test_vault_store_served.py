@@ -478,9 +478,9 @@ def test_a_search_right_after_a_save_finds_the_page_and_the_graph_its_link(
     reader_waits = threading.Event()
     real_caught_up = derivation.caught_up
 
-    def caught_up(still_held_back, seconds):
+    def caught_up(still_held_back, seconds, *, may_progress):
         reader_waits.set()
-        return real_caught_up(still_held_back, seconds)
+        return real_caught_up(still_held_back, seconds, may_progress=may_progress)
 
     monkeypatch.setattr(derivation, "caught_up", caught_up)
     real = derive.derive_paths
@@ -701,9 +701,9 @@ def test_a_write_and_a_drain_never_wait_for_rows(stored, service, monkeypatch):
     waits = []
     real_caught_up = derivation.caught_up
 
-    def caught_up(still_held_back, seconds):
+    def caught_up(still_held_back, seconds, *, may_progress):
         waits.append(threading.current_thread().name)
-        return real_caught_up(still_held_back, seconds)
+        return real_caught_up(still_held_back, seconds, may_progress=may_progress)
 
     monkeypatch.setattr(derivation, "caught_up", caught_up)
     with monkeypatch.context() as patch:
@@ -741,12 +741,12 @@ def test_a_reader_holds_no_store_connection_while_it_waits_for_the_rows(
     held_while_waiting = []
     real_caught_up = derivation.caught_up
 
-    def caught_up(still_held_back, seconds):
+    def caught_up(still_held_back, seconds, *, may_progress):
         def look():
             held_while_waiting.append(open_readers.get(threading.get_ident(), 0))
             return still_held_back()
 
-        return real_caught_up(look, seconds)
+        return real_caught_up(look, seconds, may_progress=may_progress)
 
     monkeypatch.setattr(connection, "store_reader", store_reader)
     monkeypatch.setattr(derivation, "caught_up", caught_up)

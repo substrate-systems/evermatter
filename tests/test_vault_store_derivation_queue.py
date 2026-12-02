@@ -902,9 +902,9 @@ def test_a_reader_does_not_wait_for_a_write_that_committed_after_it_began(
     waiting, answered = threading.Event(), threading.Event()
     real_caught_up = derivation.caught_up
 
-    def caught_up(still_held_back, seconds):
+    def caught_up(still_held_back, seconds, *, may_progress):
         waiting.set()
-        return real_caught_up(still_held_back, seconds)
+        return real_caught_up(still_held_back, seconds, may_progress=may_progress)
 
     monkeypatch.setattr(derivation, "caught_up", caught_up)
     seen = []
