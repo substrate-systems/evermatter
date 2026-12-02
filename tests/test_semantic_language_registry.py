@@ -590,11 +590,12 @@ def test_a_vault_adds_a_verdict_and_labels_a_shipped_one_in_another_language() -
         ({"retracted": {"labels": {"en": "Retracted"}}}, "missing_description"),
         ({"retracted": {"description": "Withdrawn", "behaviour": "closes"}}, "unknown_field"),
         ({"Not A Key": {"description": "Withdrawn"}}, "invalid_key"),
+        ({"retracted": {"description": "Withdrawn", "status": "retired"}}, "invalid_status"),
     ],
     ids=[
         "label-is-another-key", "label-is-another-label", "bad-language-tag", "labels-not-a-map",
         "no-description",
-        "unknown-field", "bad-key",
+        "unknown-field", "bad-key", "unknown-status",
     ],
 )
 def test_a_malformed_verdict_is_refused_and_hides_every_vault_verdict(verdicts, code: str) -> None:
@@ -603,6 +604,29 @@ def test_a_malformed_verdict_is_refused_and_hides_every_vault_verdict(verdicts, 
     assert code in [item["code"] for item in registry.findings]
     # The shipped verdicts always resolve; the vault's own wait for a clean registry.
     assert registry.label_keys(semantic_labels.VERDICTS) == language_registry.core_registry().label_keys(semantic_labels.VERDICTS)
+
+
+def test_a_deprecated_verdict_still_reads_on_a_page_but_no_list_offers_it() -> None:
+    """Catches a deprecated entry that stops classifying a page that stores its key, or that a
+    listing, a menu of keys or a save's proposal still offers or drops."""
+    proposal = _proposal(
+        verdicts={
+            "retracted": {
+                "labels": {"en": "Retracted by authors"}, "description": "Withdrawn", "status": "deprecated",
+            }
+        }
+    )
+    registry = language_registry.load_registry(proposal=proposal)
+    unit = parse_semantic_units(
+        "## Prediction\n- verdict: Retracted by authors\n\nRetry budgets hold.\n",
+        language_registry=registry,
+    ).units[0]
+
+    assert registry.findings == ()
+    assert unit.verdict == "retracted"
+    assert "retracted" not in registry.label_keys(semantic_labels.VERDICTS)
+    assert "retracted" not in registry.label_definitions(semantic_labels.VERDICTS)
+    assert language_registry.registry_proposal(registry) == proposal
 
 
 def test_a_vault_entry_that_redescribes_a_shipped_verdict_is_ignored_with_a_warning() -> None:

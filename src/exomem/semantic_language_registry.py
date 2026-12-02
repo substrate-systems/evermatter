@@ -389,22 +389,28 @@ class SemanticLanguageRegistry:
         return added
 
     def label_definitions(self, registry: LabelRegistry) -> dict[str, LabelDefinition]:
-        """The entries of `registry` a reader may use, by key: the shipped ones, then the vault's.
+        """The entries of `registry` a list may offer, by key: the shipped ones, then the vault's.
 
         A vault entry for a shipped key carries only labels; each replaces the shipped label in
         its language. The vault's own entries are unavailable while the registry has an error
-        finding, as its kinds are; the shipped entries always resolve.
+        finding, as its kinds are; the shipped entries always resolve. A deprecated entry is not
+        offered, though `resolve_label` still reads it.
         """
-        return dict(self._labels(registry)[0])
+        return {
+            key: definition
+            for key, definition in self._labels(registry)[0].items()
+            if definition.status == "active"
+        }
 
     def label_keys(self, registry: LabelRegistry) -> tuple[str, ...]:
-        """The keys a unit row of `registry` may hold, sorted."""
-        return tuple(self._labels(registry)[0])
+        """The keys a unit row of `registry` may be offered, sorted; a deprecated key is not."""
+        return tuple(self.label_definitions(registry))
 
     def resolve_label(self, registry: LabelRegistry, raw: str) -> str | None:
         """The key that `raw` spells in `registry`, as its key or a label in any language, or None.
 
         The comparison is NFKC-normalised and casefolded, so the matched value is always a key.
+        A deprecated entry still resolves, so a page that stores its key keeps reading.
         """
         return self._labels(registry)[1].get(semantic_labels.fold(raw))
 
@@ -873,6 +879,8 @@ def _label_proposal(definition: LabelDefinition) -> dict[str, Any]:
         out["members"] = {name: list(values) for name, values in definition.members}
     if definition.display:
         out["display"] = list(definition.display)
+    if definition.status != "active":
+        out["status"] = definition.status
     return out
 
 
@@ -1237,6 +1245,15 @@ def _parse_label_entries(
         members, display = (
             _parse_members(labels, key, span, value, findings) if labels.has_members else ((), ())
         )
+        status = value.get("status", "active")
+        if status not in semantic_labels.ENTRY_STATUSES:
+            findings.append(
+                _finding(
+                    "invalid_status", f"{span}.status",
+                    f"must be one of {', '.join(sorted(semantic_labels.ENTRY_STATUSES))}",
+                )
+            )
+            continue
         if core is not None:
             # Kept as written, so a save preserves the entry; `_effective_label` ignores it.
             raw_description = value.get("description")
@@ -1245,6 +1262,7 @@ def _parse_label_entries(
                 name
                 for name, written in (
                     ("description", description), ("members", members), ("display", display),
+                    ("status", status if status != "active" else ""),
                 )
                 if written
             ]
@@ -1279,7 +1297,7 @@ def _parse_label_entries(
                 continue
         entries[key] = LabelDefinition(
             key=key, labels=entry_labels, description=description, core=core is not None,
-            members=members, display=display,
+            members=members, display=display, status=status,
         )
     _check_label_spellings(labels, shipped, entries, findings)
     return entries
@@ -1415,7 +1433,7 @@ def _effective_label(
     """
     if shipped is None:
         return entry
-    if entry.description or entry.members or entry.display:
+    if entry.description or entry.members or entry.display or entry.status != "active":
         return None
     merged = {**dict(shipped.labels), **dict(entry.labels)}
     return LabelDefinition(
