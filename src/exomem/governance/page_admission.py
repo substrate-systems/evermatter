@@ -76,7 +76,7 @@ def scope_reading(path: str, raw: bytes, page: ParsedPage | None) -> tuple[tuple
     # A container claim names its parent through a stored binding, which no path names.
     if "container_member" in frontmatter:
         return None, "container_child"
-    # Only the parsed bridge grammar proves absence; the byte probe is a positive cache guard.
+    # Parse bridge metadata before treating the page as independent of its sources.
     if bridges.parse_bridge_frontmatter(frontmatter) != (None, None):
         return None, "bridge"
     if document_containers.in_payload_tree(path):

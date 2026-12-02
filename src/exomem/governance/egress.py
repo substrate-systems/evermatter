@@ -2787,10 +2787,12 @@ def _decide_path(
         st.st_mtime_ns,
         st.st_size,
         live_content_hash,
+        # A held download uses artifact policy and cannot prove Markdown admission.
+        artifact_copy is not None,
         scope_ids,
     )
     cached = _DECISION_MEMO.get(key)
-    if cached is not None and (raw is None or not bridges.maybe_bridge(raw)):
+    if cached is not None:
         _DECISION_MEMO.move_to_end(key)
         return _resolve_l4_bridge(
             vault_root,
@@ -2805,36 +2807,30 @@ def _decide_path(
         policy=policy,
         active_grants=active_grants,
     )
-    if raw is not None:
-        admission = bridges.admit(
-            vault_root,
-            rel_path,
-            raw,
-            policy=policy,
-            audience=audience,
-        )
-        if admission.is_bridge:
-            if not admission.allowed:
-                decision = replace(
-                    decision,
-                    level=LEVEL_NONE,
-                    options={},
-                    notice=None,
-                    bridge=None,
-                    release_reason=admission.reason,
-                )
-            else:
-                decision = replace(
-                    decision,
-                    release_grant_id=admission.grant.id if admission.grant else None,
-                    release_strip=admission.strip_identities,
-                    release_dependency_digest=admission.dependency_digest,
-                )
-
-    _DECISION_MEMO[key] = decision
-    _DECISION_MEMO.move_to_end(key)
-    while len(_DECISION_MEMO) > _DECISION_MEMO_MAX:
-        _DECISION_MEMO.popitem(last=False)
+    admission = bridges.admit(vault_root, rel_path, raw, policy=policy, audience=audience) if raw is not None else None
+    if admission is not None and admission.is_bridge:
+        if not admission.allowed:
+            decision = replace(
+                decision,
+                level=LEVEL_NONE,
+                options={},
+                notice=None,
+                bridge=None,
+                release_reason=admission.reason,
+            )
+        else:
+            decision = replace(
+                decision,
+                release_grant_id=admission.grant.id if admission.grant else None,
+                release_strip=admission.strip_identities,
+                release_dependency_digest=admission.dependency_digest,
+            )
+    else:
+        # A bridge depends on source state beyond this page's content hash.
+        _DECISION_MEMO[key] = decision
+        _DECISION_MEMO.move_to_end(key)
+        while len(_DECISION_MEMO) > _DECISION_MEMO_MAX:
+            _DECISION_MEMO.popitem(last=False)
     return _resolve_l4_bridge(
         vault_root,
         decision,
@@ -4257,8 +4253,9 @@ def _frozen_release_identity(identity: tuple | None) -> str | None:
     """Canonical serialization of a release-admission identity, for equality across time."""
     if identity is None:
         return None
+    # Earlier held reports classified pages with a different bridge check. Read their pages again.
     return json.dumps(
-        _freeze_identity_value(identity), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        _freeze_identity_value((*identity, 2)), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     )
 
 
