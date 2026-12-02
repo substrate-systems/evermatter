@@ -137,6 +137,13 @@
   ansible.builtin.import_tasks: agent.yml
   when: k3s_node_role == 'agent'
 
+# After the node is running and Ready: the checks read its live state.
+- name: Record the node's swap and core dump evidence for cellctl
+  ansible.builtin.import_tasks: node_custody.yml
+
+- name: Converge the node's swap and core dump labels
+  ansible.builtin.import_tasks: node_custody_labels.yml
+
 - name: Prepare the independent retained access record
   ansible.builtin.include_role:
     name: access_record
