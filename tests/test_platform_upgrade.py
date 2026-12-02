@@ -105,11 +105,13 @@ class Recorded:
     def __init__(self, tmp_path: Path, *, barriers=(), schema_check=True, secret_changed=False,
                  deployments=None, statuses=None, detail=None, live_tag=LIVE_TAG,
                  failures=(), cronjobs=None, storage_class=True,
-                 status_fails=None, manifest_exists=None, schema_exit=0) -> None:
+                 status_fails=None, manifest_exists=None, schema_exit=0,
+                 csi_rollout="1 1 1") -> None:
         self.checkout = tmp_path / "upgrade" / "checkout"
         self.barriers = list(barriers)
         self.schema_check = schema_check
         self.schema_exit = schema_exit
+        self.csi_rollout = csi_rollout
         self.cluster_schema_result = None
         self.secret_changed = secret_changed
         self.deployments = deployments if deployments is not None else [{"id": 9001, "ref": LIVE_TAG}]
@@ -215,6 +217,8 @@ class Recorded:
                 return pu.Completed(result.returncode, result.stdout, result.stderr)
             case "kubectl" if "cronjob" in argv:
                 return pu.Completed(0, self.cronjobs)
+            case "kubectl" if "get" in argv and "daemonset/exomem-platform-hcloud-csi-node" in argv:
+                return pu.Completed(0, self.csi_rollout)
             case "kubectl" if "storageclass" in argv:
                 return pu.Completed(
                     0 if self.storage_class else 1, "",
@@ -473,6 +477,13 @@ def test_a_missing_storage_class_fails_the_verify(tmp_path: Path) -> None:
 
 def test_an_incomplete_csi_rollout_never_records_a_success(tmp_path: Path) -> None:
     result, runner, _ = run_upgrade(tmp_path, failures=["daemonset/exomem-platform-hcloud-csi-node"])
+    assert result == 1
+    assert any("state=failure" in " ".join(c) for c in runner.calls if "/statuses" in " ".join(c))
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+
+def test_a_csi_rollout_to_zero_nodes_never_records_a_success(tmp_path: Path) -> None:
+    result, runner, _ = run_upgrade(tmp_path, csi_rollout="0 0 0")
     assert result == 1
     assert any("state=failure" in " ".join(c) for c in runner.calls if "/statuses" in " ".join(c))
     assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)

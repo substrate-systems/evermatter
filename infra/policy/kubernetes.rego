@@ -50,6 +50,12 @@ deny contains message if {
   message := sprintf("DaemonSet/%s must use a rolling update", [input.metadata.name])
 }
 
+deny contains message if {
+  hcloud_csi_workload("controller")
+  object.get(input.spec, "replicas", 1) < 1
+  message := sprintf("Deployment/%s must have at least one CSI controller replica", [input.metadata.name])
+}
+
 approved_hcloud_csi_paths := {
   "/var/lib/kubelet",
   "/var/lib/kubelet/plugins/csi.hetzner.cloud/",

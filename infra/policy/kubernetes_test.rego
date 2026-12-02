@@ -106,6 +106,14 @@ test_the_hcloud_node_requires_rolling_updates if {
   "DaemonSet/exomem-platform-hcloud-csi-node must use a rolling update" in deny with input as doc
 }
 
+test_the_hcloud_controller_cannot_be_scaled_to_zero if {
+  doc := object.union(
+    hcloud_node([{"name": "hcloud-csi-driver", "image": approved_hcloud_csi_image("controller")}]),
+    {"kind": "Deployment", "metadata": {"name": "exomem-platform-hcloud-csi-controller"}, "spec": {"replicas": 0}},
+  )
+  "Deployment/exomem-platform-hcloud-csi-controller must have at least one CSI controller replica" in deny with input as doc
+}
+
 topolvm_node(overrides) := object.union({
   "kind": "DaemonSet",
   "metadata": {
