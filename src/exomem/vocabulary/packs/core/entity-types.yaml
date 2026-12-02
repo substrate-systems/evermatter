@@ -4,10 +4,10 @@
 # Beyond `folder`, `optional_frontmatter` and `cue_nouns`, an entry may carry three behaviour
 # attributes, and a vault type inherits all three from its parent:
 # `claim_sections` names the H2 sections that carry a page's conclusion, lower-cased, in priority
-# order; `frontmatter_values` maps an `optional_frontmatter` field to its allowed values, which a
-# write refuses to leave; `traits` lists closed behaviours that code implements (`person`: the
-# type's pages are people, for the relation census and for name resolution). Only this pack sets
-# `traits`.
+# order; `frontmatter_values` maps an `optional_frontmatter` field to its allowed values, which
+# `link` checks when it writes an entity page (no other writer reads them); `traits` lists closed
+# behaviours that code implements (`person`: the type's pages are people, for the relation census
+# and for name resolution). Only this pack sets `traits`.
 schema_version: 1
 registry: entity-types
 entries:
