@@ -1,0 +1,18 @@
+# Tasks
+
+## 1. Qualify the dedicated test host
+
+- [ ] 1.1 Pin patched host and guest artifacts. Verify repeat installation, the effective handler, and guest pressure reporting in the isolated K3s cluster.
+- [ ] 1.2 Use disposable encrypted claims and scoped backup credentials. Verify the admitted mount layout, writes, remount, backup and full export with narrow spool access.
+
+## 2. Admit the selected workload
+
+- [ ] 2.1 After the closed Job policy lands, add operator-owned runtime selection and overhead. Prove VM-backed Pods and refusal of runtime overrides, unqualified placement and untrusted qualification labels.
+- [ ] 2.2 Verify that the selected cell's namespace quota and scheduler admit normal overlapping Jobs. Prove that losing the handler or capacity keeps the cell unavailable until the operator acts.
+- [ ] 2.3 Prove a fresh stopped-source backup before switching. Make the Kata handler unavailable and verify that authorized same-volume rollback preserves acknowledged writes.
+
+## 3. Decide whether to expand
+
+- [ ] 3.1 Compare both runtimes on the same host class, storage and data. Record latency, resource pressure, projected density, and serving and recovery host costs.
+- [ ] 3.2 Fence the disposable cell's original host and restore a Kata-produced backup on a qualified replacement. Verify the data and existing recovery point.
+- [ ] 3.3 Before tenant rollout, prove normal Job overlap at the proposed occupancy with competing disposable cells and verify the replacement reserve.

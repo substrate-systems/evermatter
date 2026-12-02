@@ -1,0 +1,51 @@
+# Kata cell isolation
+
+## ADDED Requirements
+
+### Requirement: The platform pins the runtime for selected cells
+
+Kata SHALL be disabled by default. Only the operator SHALL select cells and dedicated hosts for Kata. Admission SHALL require the selected runtime and qualified placement for data-bearing workload templates and Pods. Workload settings SHALL be unable to override the pinned runtime configuration. The controller and kubelet SHALL have no authority to alter host qualification.
+
+#### Scenario: The controller changes the cell runtime or placement
+
+- **WHEN** the controller submits a workload for a selected cell with a different runtime or unqualified placement
+- **THEN** admission refuses the workload
+
+#### Scenario: A workload supplies a runtime override
+
+- **WHEN** a selected workload supplies a runtime override or a kubelet attempts to assign its own qualification label
+- **THEN** the platform rejects the change and keeps the selected runtime configuration
+
+#### Scenario: A selected cell cannot start in Kata
+
+- **WHEN** no qualified host can start the workload in Kata
+- **THEN** the platform reports the workload unavailable and uses the default runtime only after operator authorization
+
+#### Scenario: An existing cell changes runtime
+
+- **WHEN** the operator changes the selected runtime of a cell and the current runtime can run its backup
+- **THEN** the platform stops serving and drains writers before taking a fresh off-host backup. It verifies the backup and stops old data-bearing Pods before switching. It accepts readiness only after data-bearing Pods run under the selected runtime.
+
+#### Scenario: An unavailable Kata handler prevents the backup
+
+- **WHEN** the operator authorizes rollback, the original volume is intact and the Kata handler cannot run a backup
+- **THEN** the platform keeps the volume and cell stopped while the operator verifies backup coverage of all acknowledged writes, taking an offline backup if required. The authorized default runtime resumes on the original volume.
+
+### Requirement: The operator qualifies Kata before serving tenant data
+
+The operator SHALL qualify the pinned runtime and production storage configuration in an isolated cluster, using a disposable cell and its own backup destination and credentials. Qualification SHALL preserve existing service and recovery gates. The platform SHALL account for pod overhead in scheduling and namespace quota.
+
+#### Scenario: A disposable cell is qualified
+
+- **WHEN** a disposable cell runs the selected runtime and storage path
+- **THEN** the proof shows VM-backed sandboxes, preserved acknowledged writes after same-volume rollback, and recovery from a Kata-produced backup on a qualified replacement after fencing the original host. It reports measured pressure, latency and recovery time and states the projected density as an estimate.
+
+#### Scenario: The operator considers tenant rollout
+
+- **WHEN** the operator considers using Kata for tenant cells
+- **THEN** the proof shows normal Job overlap at the proposed occupancy with competing cells, and reserved recovery capacity on a qualified replacement host
+
+#### Scenario: Qualification evidence is incomplete
+
+- **WHEN** the runtime, storage path or required evidence is missing, a budget fails, or the operator has yet to accept the measured service and recovery times
+- **THEN** the operator leaves tenant cells outside the Kata cohort
