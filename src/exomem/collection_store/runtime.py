@@ -1891,6 +1891,7 @@ class StoreServer:
                         raise connection.release_changed("the collection kept changing until this read's deadline")
                     time.sleep(min(_REREAD_PAUSE_SECONDS * 2 ** min(attempt, 8), _REREAD_PAUSE_MAX_SECONDS, left))
                     attempt += 1
+                    connection.note_read_again("commit_moved")
                     try:
                         answer = self._read_beside(
                             work, initial=initial, collection=collection, progress=progress, queue=queue,

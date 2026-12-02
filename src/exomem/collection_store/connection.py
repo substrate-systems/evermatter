@@ -596,6 +596,13 @@ def note_read_exit(reason: str) -> None:
     call_spans.record_span(f"store.read_exit.{reason}", 0.0)
 
 
+def note_read_again(reason: str) -> None:
+    """Record, in the current call's spans, that a store read started again from a fresh pin for ``reason``."""
+    from .. import call_spans
+
+    call_spans.record_span(f"store.read_again.{reason}", 0.0)
+
+
 def note_read_inside(reason: str) -> None:
     """Record, in the current call's spans, that a store read took the ordinary path on its own snapshot for ``reason``."""
     from .. import call_spans

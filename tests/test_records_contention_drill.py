@@ -121,6 +121,7 @@ class Cell:
                 "client": "restricted" if principal is RESTRICTED else "owner",
                 "ms": (time.monotonic() - started) * 1000, "outcome": code, "rows": returned,
                 "gate_wait_ms": gate_wait,
+                "read_again": sum(name.startswith("store.read_again.") for name in names),
                 "route": "snapshot" if beside is not None and beside["fields"].get("served") else "queue",
                 "exits": sorted(name.removeprefix("store.read_exit.") for name in names
                                 if name.startswith("store.read_exit.")),
@@ -224,6 +225,12 @@ class Cell:
                 exit for read in self.reads if read["route"] == "queue" and read["after_policy_change"]
                 for exit in read["exits"] or ["none"])),
             "query_release_changed": sum(read["outcome"] == "QUERY_RELEASE_CHANGED" for read in self.reads),
+            # A commit on another collection refuses nothing, and a commit on the read's own collection makes it
+            # read again until its deadline. At the load target's save rate the refusal share is the bar to watch.
+            "query_release_changed_share": (sum(read["outcome"] == "QUERY_RELEASE_CHANGED" for read in self.reads)
+                                            / len(self.reads) if self.reads else None),
+            "reads_that_read_again": sum(read["read_again"] > 0 for read in self.reads),
+            "read_again_tries": sum(read["read_again"] for read in self.reads),
             "query_busy": sum(read["outcome"] == "QUERY_BUSY" for read in self.reads),
             "refusal_examples": self.refusal_examples,
             "filtered_page_ms": {"p50": percentile(filtered, 0.5), "p95": percentile(filtered, 0.95),

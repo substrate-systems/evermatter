@@ -63,18 +63,28 @@ A snapshot read SHALL keep a writer that refuses every write bound for the whole
 
 ### Requirement: A Read Answers From One Commit
 
-Every reader that a store read's body opens SHALL read the commit that the read pinned. When a later commit lands before such a reader opens, the read SHALL read again once from a fresh pin, then answer `QUERY_RELEASE_CHANGED`.
+A store read SHALL read one commit through each reader that its body opens beside its pinned one: title lookup, and the reference reports of `links` and `inspect`. A commit on a collection that such a reader reads SHALL make the read start again, until its deadline, then answer `QUERY_RELEASE_CHANGED`. A commit elsewhere MUST NOT refuse it. Title lookup's revalidation and the short internal readers read their own data and MAY read a later commit.
 
-#### Scenario: A commit lands between the read's pin and a reader that its body opens
+#### Scenario: A commit lands on the read's collection between its pin and a reader that its body opens
 
-- **WHEN** a save commits after a read pinned its snapshot and before its body opens a query session of its own
+- **WHEN** a save commits to the read's collection after the read pinned its snapshot and before its body opens a query session of its own
 - **THEN** the read answers from one commit and never from rows of the later commit under pages of the pinned one
-- **AND** it reads again once from a fresh pin
-- **AND** a second commit during that read answers `QUERY_RELEASE_CHANGED`
+- **AND** it reads again from a fresh pin
+
+#### Scenario: Commits on the read's collection last until its deadline
+
+- **WHEN** commits on the read's collection keep landing until the read's deadline
+- **THEN** the read answers `QUERY_RELEASE_CHANGED` at its deadline, not before
+
+#### Scenario: Saves land in another collection throughout a read
+
+- **WHEN** saves commit to another collection while a read runs
+- **THEN** the read answers its rows
+- **AND** it is never refused `QUERY_RELEASE_CHANGED`
 
 ### Requirement: A Store Read Refuses With Its Own Codes
 
-A store read SHALL answer `COLLECTION_STORE_BUSY` only when a move of the lease outlasts its deadline; a step that keeps the lease, such as an export flush, MUST NOT cause it. A release that changed twice SHALL answer `QUERY_RELEASE_CHANGED`, a full reader gate or a locked release read `QUERY_BUSY` with a retry hint, and a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each SHALL name the next step.
+A store read SHALL answer `COLLECTION_STORE_BUSY` only when a move of the lease outlasts its deadline; a step that keeps the lease, such as an export flush, MUST NOT cause it. A release that changed twice, or a collection that kept changing until the read's deadline, SHALL answer `QUERY_RELEASE_CHANGED`, a full reader gate or a locked release read `QUERY_BUSY` with a retry hint, and a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each SHALL name the next step.
 
 #### Scenario: Authority changes twice during a read
 
@@ -132,7 +142,7 @@ Each store read SHALL hold exactly one slot of one gate per store, and every rea
 
 ### Requirement: Internal Readers And The WAL Copy Do Not Starve Each Other
 
-A short internal reader SHALL NOT wait for a slot, but SHALL wait for a gate that the truncating WAL copy has closed, within its caller's deadline and the copy's bound. A truncating attempt that leaves frames SHALL NOT repeat before one read lifetime plus a backoff.
+A short internal reader SHALL NOT wait for a slot, but SHALL wait for a gate that the truncating WAL copy has closed, within its caller's deadline and the copy's bound, which is the drain bound plus `COPY_WAIT_SECONDS` (1.0 s) for the copy itself. A truncating attempt that leaves frames SHALL NOT repeat before one read lifetime plus a backoff.
 
 #### Scenario: An internal reader meets the gate during the WAL copy
 
