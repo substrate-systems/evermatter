@@ -45,9 +45,8 @@ from . import (
 )
 from .kbdir import managed_root
 from .media_jobs import (
-    BLOCKED,
-    FAILED,
     OFFLOAD_MEDIA_TYPE,
+    REARMABLE_OFFLOAD_STATES,
     STATUS_JOB_LIMIT,
     MediaJob,
     MediaJobStore,
@@ -1293,9 +1292,8 @@ def _enqueue_offload(
     if current is not None and current.do_offload:
         # An outage or a disabled store fails the attempt but keeps its demand;
         # an enabled store returns it to the queue. A disabled one keeps it parked.
-        # Only a failed or blocked row can return to the queue; re-arming any other row would only take the
-        # ledger's write lock under the hold.
-        rearmable = current.state in (FAILED, BLOCKED)
+        # `current` was read just above, so a row that cannot re-arm skips the update and its ledger write lock.
+        rearmable = current.state in REARMABLE_OFFLOAD_STATES
         return int(config.get("enabled") is True and rearmable and store.rearm_offload(current, explicit=explicit))
     # A separate row keeps offload runnable without changing extraction verdicts.
     store.enqueue(MediaJob(snapshot.path, snapshot.sidecar_path,
