@@ -352,7 +352,7 @@ compare_roots() {
 }
 
 scratch_restore() {
-  local started job
+  local started job sizes size roots
   echo "== restore the snapshot into $SCRATCH"
   started=$(date -u +%s)
   py "$MANIFESTS" scratch --kubeconfig "$ADMIN_KUBECONFIG" --cell-id "$CELL_ID" --snapshot "$SNAPSHOT" \
@@ -369,8 +369,15 @@ scratch_restore() {
   start_helper restore-verify --scratch "$SCRATCH"
   hash_pod_roots "$SCRATCH" restore-verify snapshot
   fresh_break_glass "$SCRATCH" || die 'no break-glass opening for the size'
-  RESTORED_BYTES=$(opening -n "$SCRATCH" exec restore-verify -- df -B1 --output=used /data < /dev/null | tail -n 1 | tr -d ' ')
-  [[ "$RESTORED_BYTES" =~ ^[0-9]+$ ]] || die 'could not measure the restored size'
+  # du, not df: where volumes share the node's filesystem (K3s local-path), df reports the whole disk as used.
+  sizes=$(opening -n "$SCRATCH" exec restore-verify -- du -sB1 -- "${BACKUP_PATHS[@]}" < /dev/null) \
+    || die 'could not measure the restored size'
+  RESTORED_BYTES=0 roots=0
+  while read -r size _; do
+    [[ "$size" =~ ^[0-9]+$ ]] || die 'could not measure the restored size'
+    RESTORED_BYTES=$((RESTORED_BYTES + size)) roots=$((roots + 1))
+  done <<< "$sizes"
+  [ "$roots" -eq "${#BACKUP_PATHS[@]}" ] || die 'could not measure the restored size of every backup root'
   echo "restored bytes=$RESTORED_BYTES"
 }
 

@@ -57,3 +57,13 @@ output "key_watcher_backup_list_application_key" {
   value     = b2_application_key.key_watcher_backup_list.application_key
   sensitive = true
 }
+
+output "lock_extender_application_key_id" {
+  value     = b2_application_key.lock_extender.application_key_id
+  sensitive = true
+}
+
+output "lock_extender_application_key" {
+  value     = b2_application_key.lock_extender.application_key
+  sensitive = true
+}

@@ -657,8 +657,9 @@ PLAN_REPORT = os.environ.get("EXOMEM_GRAPH_PLAN_REPORT")
 GENERATED = int(os.environ.get("EXOMEM_READERS_DRILL_PAGES", "40"))
 
 
-def linked_page(index):
+def linked_page(index, *, pages=None):
     """A generated note that links to the claim and to its neighbour, as a vault's notes link."""
+    pages = GENERATED if pages is None else pages
     units = "".join(
         f"- [constraint] The keeper logs observation {unit} of lantern {index}. ^observation-{unit}\n"
         for unit in range(int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")))
@@ -676,18 +677,22 @@ def linked_page(index):
             "sources: []\nrelated: []\n---\n"
             f"# Page {index}\n\n"
             f"The lantern number {index} burns at the lighthouse, as [[Lantern Claim]] says; "
-            f"see [[Page-{(index + 1) % max(GENERATED, 1):04d}]].\n"
+            f"see [[Page-{(index + 1) % max(pages, 1):04d}]].\n"
             + (f"\n## Observations\n{units}" if units else "")
         ).encode(),
     )
 
 
-def commit_linked(writer, pages):  # noqa: F811
+def commit_linked(writer, pages, *, hub_links=None, sweep_degrees=(), link_cycle_pages=None):  # noqa: F811
     for start in range(0, pages, 200):
-        puts = tuple(
-            write.PagePut(*linked_page(index)) for index in range(start, min(pages, start + 200))
-        )
-        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "drill", puts=puts))
+        puts = []
+        for index in range(start, min(pages, start + 200)):
+            rel, body = linked_page(index, pages=link_cycle_pages)
+            if hub_links is not None and index >= hub_links:
+                body = body.replace(b"[[Lantern Claim]]", b"the keeper")
+            body += b"".join(f"\nAlso [[Sweep {degree}]].\n".encode() for degree in sweep_degrees if index < degree)
+            puts.append(write.PagePut(rel, body))
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "drill", puts=tuple(puts)))
 
 
 #: The graph and link calls that the plan test reads through and the drill times, at the tool entry.
@@ -2920,16 +2925,8 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     for degree, anchor in anchors.items():
         if anchor != CLAIM:
             write.commit(writer, put(anchor, f"---\ntitle: Sweep {degree}\ntype: insight\n---\n# Sweep\n".encode()))
-    for start in range(0, GENERATED, 200):
-        puts = []
-        for index in range(start, min(GENERATED, start + 200)):
-            rel, body = linked_page(index)
-            if index >= links:
-                body = body.replace(b"[[Lantern Claim]]", b"the keeper")
-            body += b"".join(f"\nAlso [[Sweep {degree}]].\n".encode()
-                             for degree, anchor in anchors.items() if anchor != CLAIM and index < degree)
-            puts.append(write.PagePut(rel, body))
-        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "drill", puts=tuple(puts)))
+    commit_linked(writer, GENERATED, hub_links=links,
+                  sweep_degrees=tuple(degree for degree, anchor in anchors.items() if anchor != CLAIM))
     restrict_external(stored, 'tags: ["cohort-0"]')
     report = {"pages": GENERATED, "hub_links": links, "host": host_identity(),
               "units_per_page": int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")), "samples": {}}
