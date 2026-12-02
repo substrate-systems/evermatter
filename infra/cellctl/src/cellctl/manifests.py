@@ -241,16 +241,17 @@ def check_media_slot_url(endpoint: str) -> None:
     _check_literal_service_url(endpoint, MEDIA_SLOT_PORT, "media slot")
 
 
-def _check_ed25519_public_key(pem: str, name: str) -> None:
+def _check_ed25519_public_key(pem: str, name: str) -> Ed25519PublicKey | None:
     """Like the cell, accept only an Ed25519 public key PEM, and never echo the value."""
     if not pem:
-        return
+        return None
     try:
         key = serialization.load_pem_public_key(pem.strip().encode("ascii"))
     except (ValueError, TypeError, UnicodeError):
         key = None
     if not isinstance(key, Ed25519PublicKey):
         raise ValueError(f"{name} must be an Ed25519 public key PEM")
+    return key
 
 
 def check_upload_public_key(pem: str) -> None:
@@ -258,9 +259,19 @@ def check_upload_public_key(pem: str) -> None:
     _check_ed25519_public_key(pem, "cell upload public key")
 
 
-def check_grant_public_key(pem: str) -> None:
-    """The key that verifies the signed grants of an import and an export; empty leaves them unverified."""
-    _check_ed25519_public_key(pem, "cell grant public key")
+def check_operation_key_rotation(*, proof: str, proof_next: str, grant: str, grant_next: str) -> None:
+    """Keep the proof and grant signers separate, even when the proof key comes from a Secret."""
+    if (proof_next and not proof) or (grant_next and not grant):
+        raise ValueError("a next operation key requires a current key of the same kind")
+    keys = (
+        _check_ed25519_public_key(proof, "cell proof public key"),
+        _check_ed25519_public_key(proof_next, "cell next proof public key"),
+        _check_ed25519_public_key(grant, "cell grant public key"),
+        _check_ed25519_public_key(grant_next, "cell next grant public key"),
+    )
+    identities = [key.public_bytes_raw() for key in keys if key is not None]
+    if len(set(identities)) != len(identities):
+        raise ValueError("cell proof and grant keys must all be distinct")
 
 
 @dataclass(frozen=True)
@@ -381,12 +392,14 @@ class CellManifestSpec:
     # contain-cloud-controller-compromise D1: the same public key, for the proof the gateway signs for every
     # cell. It selects no feature, so every cell receives it and the upload key still marks the upload cells.
     proof_public_key: str = ""
+    proof_next_public_key: str = ""
     # contain-cloud-controller-compromise D2/D4: the anchors an import or export Job checks its grant and
     # presigned URLs against. Only those Jobs receive them. The endpoint and the bucket are the ones
     # cellctl itself presigns for; the grant key is "" until Substrate signs grants.
     object_store_endpoint: str = ""
     object_store_bucket: str = ""
     grant_public_key: str = ""
+    grant_next_public_key: str = ""
     # cloud-multimodal-processing D7: the media engines switched on in this cell,
     # comma-separated, or "" to leave the image's default (every engine off).
     media_engines: str = ""
@@ -422,8 +435,10 @@ class CellManifestSpec:
         check_media_edge_url(self.media_edge_url)
         check_media_slot_url(self.media_slot_url)
         check_upload_public_key(self.upload_public_key)
-        _check_ed25519_public_key(self.proof_public_key, "cell proof public key")
-        check_grant_public_key(self.grant_public_key)
+        check_operation_key_rotation(
+            proof=self.proof_public_key, proof_next=self.proof_next_public_key,
+            grant=self.grant_public_key, grant_next=self.grant_next_public_key,
+        )
         if self.media_edge_url and not (
             self.media_edge_credential and self.media_age_identity and self.media_recipient
             and len(self.media_name_key) == 32 and self.media_key_version > 0 and self.media_max_object_bytes > 0
@@ -816,14 +831,18 @@ def render_service(spec: CellManifestSpec) -> dict:
     }
 
 
-def _pod_security_context() -> dict:
+def _pod_security_fields() -> dict:
     return {
-        "runAsNonRoot": True,
-        "runAsUser": RUNTIME_UID,
-        "runAsGroup": RUNTIME_GID,
-        "fsGroup": RUNTIME_GID,
-        "fsGroupChangePolicy": "OnRootMismatch",
-        "seccompProfile": {"type": "RuntimeDefault"},
+        "automountServiceAccountToken": False,
+        "enableServiceLinks": False,
+        "securityContext": {
+            "runAsNonRoot": True,
+            "runAsUser": RUNTIME_UID,
+            "runAsGroup": RUNTIME_GID,
+            "fsGroup": RUNTIME_GID,
+            "fsGroupChangePolicy": "OnRootMismatch",
+            "seccompProfile": {"type": "RuntimeDefault"},
+        },
     }
 
 
@@ -851,77 +870,15 @@ DISABLE_CLIP_ENV = "EVERMATTER_DISABLE_CLIP"
 PASSAGE_MATRIX_BYTES_ENV = "EXOMEM_PASSAGE_MATRIX_BYTES"
 
 
-# NEW-2: model_env is operator-only chart configuration, so this stays a
-# denylist rather than an allowlist (which would make every new model setting
-# a cellctl change). It refuses what relocates state, config or a writable
-# directory in src/exomem -- cloud-mode state roots follow HOME and XDG_*,
-# so the image's passwd home stays in charge -- and every variable cellctl
-# renders itself, which a duplicate entry would silently shadow.
-MODEL_ENV_FORBIDDEN_KEYS = frozenset(
-    {
-        "HOME",
-        "TMPDIR",
-        "EXOMEM_VAULT_PATH",
-        "EXOMEM_LOG_DIR",
-        "EXOMEM_STATE_ROOT",
-        "EXOMEM_HOSTED_STATE_ROOT",
-        "EXOMEM_WRITER_LEASE_STATE_DIR",
-        "EXOMEM_CONFIG_PATH",
-        "EXOMEM_CALL_LEDGER_DIR",
-        "EXOMEM_KB_DIRNAME",
-        # Rendered per cell from the media engine selection, never chart-wide.
-        MEDIA_ENGINES_ENV,
-        # Rendered per cell from the erasure selection: a chart-wide value would enable every owner's cell.
-        SOURCE_ERASURE_POLICY_ENV,
-        # Rendered per cell from the face selection: a chart-wide value would enable faces in every cell.
-        FACES_HOSTED_ENV,
-        # Names the cell's media store and holds its key paths; cellctl renders it per cell.
-        MEDIA_STORE_CONFIG_ENV,
-        # `inline` would run media extraction inside the serving process, which a
-        # cell must never do (cloud-multimodal-processing): media stays in its child.
-        "EXOMEM_MEDIA_WORKER_MODE",
-        "EXOMEM_LEASE_COORDINATOR_DB",
-        "EXOMEM_RANKING_CONFIG",
-        "EXOMEM_HOOK_HOME",
-        "EXOMEM_SERVICE_ENV",
-        "CODEX_HOME",
-        "CLAUDE_CONFIG_DIR",
-        "HF_HOME",
-        "HF_HUB_CACHE",
-    }
-)
-# Also refused: anything that picks the code the cell runs (the loader, the
-# interpreter, helper executables), changes the process's mode or carries a
-# credential or an endpoint.
-MODEL_ENV_FORBIDDEN_KEYS = MODEL_ENV_FORBIDDEN_KEYS | {"PATH", "EXOMEM_UV", "EXOMEM_MODE"}
-MODEL_ENV_FORBIDDEN_PREFIXES = (
-    "XDG_",
-    "LD_",
-    "PYTHON",
-    "EXOMEM_CLOUD_",
-    "EXOMEM_MEDIA_EDGE_",
-    "EXOMEM_HOSTED_",
-    "EXOMEM_WRITER_LEASE_",
-    "EXOMEM_LEASE_",
-    "EXOMEM_OAUTH_",
-    "EXOMEM_AUTH_",
-)
-MODEL_ENV_FORBIDDEN_SUFFIXES = (
-    "_CMD",
-    "_PYTHON",
-    "_BIN",
-    "_KEY",
-    "_TOKEN",
-    "_SECRET",
-    "_URL",
-    "_URLS",
-    "_FILE",
-    "_PATH",
-    "_DIR",
-    "_HOME",
-    "_ROOT",
-    "_DB",
-)
+# The fixed runtime options exposed to Cloud operators through model_env.
+# Each name selects a model/backend, a recall view or a memory ceiling.
+MODEL_ENV_KEYS = frozenset({
+    "EXOMEM_ACTIVATION_PACKET",
+    "EXOMEM_ACTIVATION_TURN_SLICE",
+    "EXOMEM_EMBED_BACKEND",
+    "EXOMEM_WHISPER_MODEL",
+    PASSAGE_MATRIX_BYTES_ENV,
+})
 _MODEL_ENV_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 
 
@@ -932,20 +889,18 @@ def check_model_env(model_env: object) -> None:
 
     if not isinstance(model_env, dict):
         raise ValueError("cell model environment must be a JSON object")
+    validated: set[str] = set()
     for key in sorted(model_env, key=str):
         if not isinstance(key, str) or not _MODEL_ENV_NAME_RE.fullmatch(key):
             raise ValueError(f"cell model environment has an invalid name: {key!r}")
         if not isinstance(model_env[key], str):
             raise ValueError(f"cell model environment value for {key} must be a string")
-        # The cell reads an EVERMATTER_ or KB_MCP_ name as the EXOMEM_ name, so it is refused
-        # exactly as that name is.
         internal = canonical_name(key)
-        if (
-            internal in MODEL_ENV_FORBIDDEN_KEYS
-            or internal.startswith(MODEL_ENV_FORBIDDEN_PREFIXES)
-            or internal.endswith(MODEL_ENV_FORBIDDEN_SUFFIXES)
-        ):
+        if internal not in MODEL_ENV_KEYS:
             raise ValueError(f"cell model environment may not set {key}")
+        if internal in validated:
+            raise ValueError(f"cell model environment repeats {internal} under an alias")
+        validated.add(internal)
 
 
 # The longest signed object the cell reads (src/exomem/cloud_origin.py MAX_TOKEN_CHARS). cellctl is a separate
@@ -1029,6 +984,8 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
         env.append({"name": "EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY", "value": spec.upload_public_key})
     if spec.proof_public_key:
         env.append({"name": "EXOMEM_CLOUD_PROOF_PUBLIC_KEY", "value": spec.proof_public_key})
+    if spec.proof_next_public_key:
+        env.append({"name": "EXOMEM_CLOUD_PROOF_NEXT_PUBLIC_KEY", "value": spec.proof_next_public_key})
     env.extend(
         [
             {"name": "EXOMEM_VAULT_PATH", "value": CELL_VAULT_PATH},
@@ -1085,6 +1042,7 @@ def _containment_env(spec: CellManifestSpec) -> list[dict]:
         "EXOMEM_CLOUD_OBJECT_STORE_ENDPOINT": spec.object_store_endpoint,
         "EXOMEM_CLOUD_OBJECT_STORE_BUCKET": spec.object_store_bucket,
         "EXOMEM_CLOUD_GRANT_PUBLIC_KEY": spec.grant_public_key,
+        "EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY": spec.grant_next_public_key,
     }
     return [{"name": name, "value": value} for name, value in anchors.items() if value]
 
@@ -1192,10 +1150,9 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                 },
                 "spec": {
                     **_dedicated_placement(spec),
-                    "automountServiceAccountToken": False,
+                    **_pod_security_fields(),
                     "restartPolicy": "Always",
                     "terminationGracePeriodSeconds": 30,
-                    "securityContext": _pod_security_context(),
                     "initContainers": [
                         {
                             "name": INIT_CONTAINER_NAME,
@@ -1595,8 +1552,7 @@ def _job_pod_spec(
     return {
         **placement,
         "restartPolicy": "Never",
-        "automountServiceAccountToken": False,
-        "securityContext": _pod_security_context(),
+        **_pod_security_fields(),
         "containers": [
             {
                 "name": job_kind,
@@ -1660,8 +1616,7 @@ def render_catalogue_build_job(spec: CellManifestSpec, *, deadline_seconds: int,
     pod = {
         **_dedicated_placement(spec),
         "restartPolicy": "Never",
-        "automountServiceAccountToken": False,
-        "securityContext": _pod_security_context(),
+        **_pod_security_fields(),
         "affinity": {"podAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
             "labelSelector": {"matchLabels": {"statefulset.kubernetes.io/pod-name": "cell-0"}},
             "topologyKey": "kubernetes.io/hostname",
@@ -1965,8 +1920,7 @@ def render_prepare_job(spec: CellManifestSpec, *, node: str, image: str) -> dict
                 "spec": {
                     "nodeName": node,
                     "restartPolicy": "Never",
-                    "automountServiceAccountToken": False,
-                    "securityContext": _pod_security_context(),
+                    **_pod_security_fields(),
                     "containers": [
                         {
                             "name": JOB_KIND_PREPARE,

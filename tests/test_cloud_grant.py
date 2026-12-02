@@ -87,6 +87,16 @@ def test_an_export_grant_and_the_exact_object_url_pass(signer, env):
     assert _reasons(env, grant=_grant(signer), urls=[_url()]) == []
 
 
+def test_staging_an_operation_key_keeps_both_grant_signers_valid(signer, env):
+    next_signer = Ed25519PrivateKey.generate()
+    next_grant = _grant(next_signer)
+    assert _reasons(env, grant=next_grant, urls=[_url()]) == [Reason.GRANT_INVALID]
+
+    env["EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY"] = _pem(next_signer)
+    assert _reasons(env, grant=next_grant, urls=[_url()]) == []
+    assert _reasons(env, grant=_grant(signer), urls=[_url()]) == []
+
+
 def test_an_import_grant_passes_only_for_the_ciphertext_the_request_names(signer, env):
     grant = _grant(signer, Operation.IMPORT)
     same = {"ciphertext_bytes": 10, "ciphertext_sha256": DIGEST}

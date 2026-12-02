@@ -103,9 +103,8 @@ from .manifests import (
     backup_job_store,
     backup_store,
     check_artifact_broker_url,
-    check_grant_public_key,
     check_media_slot_url,
-    check_upload_public_key,
+    check_operation_key_rotation,
     clone_claim_name,
     dedicated_placement,
     hold_job_name,
@@ -578,9 +577,11 @@ class ClusterConfig:
     # only a listed cell also receives it as its upload key, which is the upload switch.
     upload_cell_ids: tuple[str, ...] = ()
     upload_public_key: str = ""
+    proof_next_public_key: str = ""
     # contain-cloud-controller-compromise D4: the PEM public key that verifies the signed grants of an
     # import and an export, for every cell. "" until Substrate signs them; the Jobs then log a missing grant.
     grant_public_key: str = ""
+    grant_next_public_key: str = ""
     dedicated_cell_ids: tuple[str, ...] = ()
     # cloud-multimodal-processing D7: engine name -> the cells it is switched on in.
     # A selection, not a chart-wide value, so an engine can canary in one cell.
@@ -659,8 +660,10 @@ class ClusterConfig:
             or (cell_ids and not self.upload_public_key.strip())
         ):
             raise ValueError("upload activation requires a public key and at most 1024 unique base32 cell IDs")
-        check_upload_public_key(self.upload_public_key)
-        check_grant_public_key(self.grant_public_key)
+        check_operation_key_rotation(
+            proof=self.upload_public_key, proof_next=self.proof_next_public_key,
+            grant=self.grant_public_key, grant_next=self.grant_next_public_key,
+        )
         for engine, cell_ids in self.media_engine_cell_ids.items():
             if (
                 not isinstance(engine, str)
@@ -1088,6 +1091,8 @@ def _compute_render_digest(
     if cluster_config.upload_public_key:
         # Every cell sees its digest move when the key is first configured, and a changed signing pair restarts it.
         material["proof_public_key"] = cluster_config.upload_public_key
+    if cluster_config.proof_next_public_key:
+        material["proof_next_public_key"] = cluster_config.proof_next_public_key
     upload_key = cluster_config.upload_public_key_for_cell(row.cell_id)
     if upload_key:
         material["upload_public_key"] = upload_key
@@ -3746,10 +3751,12 @@ async def _reconcile_row(
             media_slot_url=cluster_config.media_slot_for_cell(row.cell_id),
             upload_public_key=cluster_config.upload_public_key_for_cell(row.cell_id),
             proof_public_key=cluster_config.upload_public_key,
+            proof_next_public_key=cluster_config.proof_next_public_key,
             # D9: exports and imports are presigned in the staging bucket, so a Job checks its URLs there.
             object_store_endpoint=cluster_config.cell_data_endpoint,
             object_store_bucket=cluster_config.cell_data_staging_bucket,
             grant_public_key=cluster_config.grant_public_key,
+            grant_next_public_key=cluster_config.grant_next_public_key,
             media_engines=cluster_config.media_engines_for_cell(row.cell_id),
             source_erasure_policy=cluster_config.source_erasure_policy_for_cell(row.cell_id),
             faces_hosted=cluster_config.faces_hosted_for_cell(row.cell_id),

@@ -103,18 +103,18 @@ Pinning the command alone is not enough. A pod template has other fields that ru
 The admission policy therefore accepts a cell StatefulSet or Job only when its whole pod template is an allowlisted shape. Every container and init container must meet all of these:
 - the command is the fixed process preamble followed by `exomem` and one subcommand from the closed set, or the separately pinned backup verification command;
 - there is no `lifecycle`, and probes are `httpGet` on the cell's own fixed ports and paths;
-- `volumeMounts` are exactly the known (name, mountPath) pairs for that subcommand, with no `subPath` and no `volumeDevices`;
+- `volumeMounts` are exactly the known (name, mountPath) pairs for that subcommand, with no `volumeDevices`. Only export upload uses `subPath`. Admission binds its exact spool path to the export's staging claim so the upload cannot access the staged members or the media keys;
 - `workingDir` is unset;
 - there is no `envFrom`. Every environment name is on the allowlist for its workload. A `valueFrom` names an allowlisted key of `cell-credentials`. Backup, restore, migration and repository verification Jobs may also use allowlisted keys of `cell-object-store-key` (D9). A trust anchor is a literal `value` (D2). Export verification may also read the URL key of the Secret named for its own export ID. Cleanup removes only that export's Secret.
 
 Pod Security `restricted` does not cover every security field, so admission also pins these on every container:
 - `readOnlyRootFilesystem: true` and the full container security context;
-- `terminationMessagePolicy: File`, because the default copies the log tail into the message that `cellctl` reads.
+- `terminationMessagePolicy: File` and `terminationMessagePath: /dev/termination-log`. `cellctl` can read that outcome file. Admission excludes log-tail fallback and any alternate file.
 
 At the pod level:
 - the template has no ephemeral containers;
 - `dnsPolicy` is `ClusterFirst`, and there is no `dnsConfig`;
-- `enableServiceLinks` is false, so the kubelet injects no environment outside the allowlist;
+- `enableServiceLinks` is false, so the kubelet injects no environment from Services in the cell namespace. The kubelet always injects the Kubernetes API Service environment from the default namespace, which `cellctl` cannot change;
 - each volume name is bound to its expected source: the data volume to the cell's own claim, and Secret volumes to `cell-credentials`, or to `cell-object-store-key` for the three backup subcommands.
 
 Admission already denies `hostAliases`.
@@ -385,7 +385,7 @@ What the check shows against D3:
 - The closed set for the subcommands is smaller today than D3 names. The cell has `cell-init`, `cell-import` and `cell-export`, and `serve` is the process with no subcommand. `cell-backup` and `cell-restore` are shell strings until task 4.1. `cell-backup-migrate` belongs to D5.
 - D3 lists `cell-export-verify` as a subcommand, but the cell runs it as `cell-export --verify` with a different environment set and no scratch volume. Task 4.2 must either add the subcommand or let the policy tell the two apart by `--verify`.
 - The environment allowlist is per rendered variant, not per subcommand: `cell-export` renders two sets, and the serving container's conditional names depend on the cell.
-- `model_env` is still a denylist. `check_model_env` refuses the names in `MODEL_ENV_FORBIDDEN_KEYS`, `MODEL_ENV_FORBIDDEN_PREFIXES` and `MODEL_ENV_FORBIDDEN_SUFFIXES`, and accepts any other upper-case name. So the serving container's names are not a closed set yet, and task 4.2 needs an allowlist in its place. The denylist already refuses the `EXOMEM_CLOUD_` prefix, so it cannot set the trust anchors below.
+- Task 4.2 closes `model_env` to the runtime settings that `cellctl` lists. `cellctl` accepts each setting under one supported environment spelling and refuses duplicate aliases. The platform chart supplies the configured names and values to the serving workload.
 
 ### Task 2.3: every caller of the bearer
 

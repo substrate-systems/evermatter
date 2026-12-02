@@ -1,5 +1,6 @@
 {{- if .Values.cellctl.enabled }}
 {{- $workloadName := "cellctl" }}
+{{- $cellPort := 8765 }}
 {{- $verificationSlot := "exomem-restic-verification-slot" }}
 {{- /* JSON Schema fixes the supported CPU and memory quantity formats. It cannot compare request and limit fields. */}}
 {{- $build := .Values.cellctl.catalogueBuildResources }}
@@ -35,6 +36,41 @@ int64 keeps Helm from printing a large JSON number as 1.073741824e+09.
 {{- if eq .Values.cellData.stagingBucketName .Values.cellData.backupBucketName }}
 {{- fail "cellData.stagingBucketName must differ from cellData.backupBucketName" }}
 {{- end }}
+{{- /* The schema fixes canonical Ed25519 PEM and permits one trailing newline. Trim before comparing identities. */ -}}
+{{- $proofKeys := .Values.cellOperations.proofPublicKeys }}
+{{- $grantKeys := .Values.cellOperations.grantPublicKeys }}
+{{- $closedWorkload := .Values.cellOperations.enforcePodTemplates }}
+{{- $operationKeys := list }}
+{{- range concat $proofKeys $grantKeys }}
+{{- if has (trim .) $operationKeys }}
+{{- fail "cellOperations proof and grant keys must all be distinct" }}
+{{- end }}
+{{- $operationKeys = append $operationKeys (trim .) }}
+{{- end }}
+{{- if and $closedWorkload (not (and $proofKeys $grantKeys .Values.operatorDeploy.enabled .Values.operatorDeploy.minimumRelease)) }}
+{{- fail "cellOperations.enforcePodTemplates requires proof and grant public keys and an enabled operatorDeploy.minimumRelease" }}
+{{- end }}
+{{- if and $closedWorkload (not (include "exomem.gatewaySigns" .)) }}
+{{- fail "cellOperations.enforcePodTemplates requires gateway proof signing" }}
+{{- end }}
+{{- $servingAnchors := dict }}
+{{- $operationAnchors := dict }}
+{{- $nextProofName := "EXOMEM_CLOUD_PROOF_NEXT_PUBLIC_KEY" }}
+{{- $nextGrantName := "EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY" }}
+{{- if $closedWorkload }}
+{{- $_ := set $servingAnchors "EXOMEM_CLOUD_PROOF_PUBLIC_KEY" (first $proofKeys) }}
+{{- $_ := set $operationAnchors "EXOMEM_CLOUD_GRANT_PUBLIC_KEY" (first $grantKeys) }}
+{{- $_ := set $operationAnchors "EXOMEM_CLOUD_OBJECT_STORE_ENDPOINT" .Values.cellData.endpoint }}
+{{- $_ := set $operationAnchors "EXOMEM_CLOUD_OBJECT_STORE_BUCKET" .Values.cellData.stagingBucketName }}
+{{- if eq (len $proofKeys) 2 }}
+{{- $_ := set $servingAnchors $nextProofName (last $proofKeys) }}
+{{- end }}
+{{- if eq (len $grantKeys) 2 }}
+{{- $_ := set $operationAnchors $nextGrantName (last $grantKeys) }}
+{{- end }}
+{{- end }}
+{{- $uploadAnchors := merge (dict "EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY" (get $servingAnchors "EXOMEM_CLOUD_PROOF_PUBLIC_KEY")) $servingAnchors }}
+{{- $publicAnchorNames := concat (keys $uploadAnchors $operationAnchors) (list $nextProofName $nextGrantName) | uniq | sortAlpha }}
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -533,17 +569,28 @@ spec:
             # The gateway signs proofs for every cell whenever it holds the private key, under this same
             # helper (templates/_gateway-signing.tpl). cellctl then gives every cell the public half as its
             # proof key, and only the cells in the upload list also get it as their upload key. The Secret
-            # entry is the one the broker verifies grants with.
+            # entry is the compatibility path. The chart values pin the proof keys ready for rotation.
             - name: CELLCTL_UPLOAD_PUBLIC_KEY
+              {{- if $proofKeys }}
+              value: {{ first $proofKeys | quote }}
+              {{- else }}
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.artifactBroker.publicKeySecretName }}
                   key: {{ .Values.artifactBroker.publicKeySecretKey }}
+              {{- end }}
+            {{- if eq (len $proofKeys) 2 }}
+            - name: CELLCTL_PROOF_NEXT_PUBLIC_KEY
+              value: {{ last $proofKeys | quote }}
             {{- end }}
-            {{- with .Values.cellOperations.grantPublicKeys }}
-            # The control plane's operation-grant key. The schema allows one key, so first is the whole list.
+            {{- end }}
+            {{- if $grantKeys }}
             - name: CELLCTL_GRANT_PUBLIC_KEY
-              value: {{ first . | quote }}
+              value: {{ first $grantKeys | quote }}
+            {{- if eq (len $grantKeys) 2 }}
+            - name: CELLCTL_GRANT_NEXT_PUBLIC_KEY
+              value: {{ last $grantKeys | quote }}
+            {{- end }}
             {{- end }}
             {{- if .Values.cells.jobEgressExcept }}
             - name: CELLCTL_JOB_EGRESS_EXCEPT
@@ -559,6 +606,10 @@ spec:
               value: {{ .Values.cellctl.cellResources.memoryLimit | quote }}
             - name: CELLCTL_CELL_PASSAGE_MATRIX_BUDGET
               value: {{ .Values.cellctl.cellResources.passageMatrixBudget | quote }}
+            {{- with .Values.cellctl.modelEnvironment }}
+            - name: CELLCTL_CELL_MODEL_ENV
+              value: {{ toJson . | quote }}
+            {{- end }}
             - name: CELLCTL_B2_BUCKET_NAME
               value: {{ .Values.cellctl.b2BucketName | quote }}
             - name: CELLCTL_B2_ENDPOINT
@@ -839,6 +890,34 @@ spec:
     - name: podLabels
       expression: >-
         has(variables.target.spec.template.metadata.labels) ? variables.target.spec.template.metadata.labels : {}
+    {{- if $closedWorkload }}
+    - name: checksPodTemplate
+      expression: >-
+        request.operation != 'DELETE' && request.subResource == '' &&
+          request.resource.resource in ['statefulsets', 'jobs']
+    - name: isExportUpload
+      expression: >-
+        request.resource.resource == 'jobs' &&
+          'exomem.io/cell-job' in variables.podLabels && variables.podLabels['exomem.io/cell-job'] == 'export' &&
+          variables.target.metadata.name.matches('^export-[a-f0-9]{32}-upload$') &&
+          has(variables.podSpec.volumes) && variables.podSpec.volumes.exists(v, v.name == 'data' &&
+            has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName ==
+              'export-staging-' + variables.target.metadata.name.substring(7, 39))
+    - name: workloadAnchors
+      expression: >-
+        request.resource.resource == 'statefulsets'
+          ? (variables.namespaceName.substring(9) in {{ .Values.cloudGateway.uploadCellIds | toJson }}
+              ? {{ $uploadAnchors | toJson }} : {{ $servingAnchors | toJson }})
+          : variables.podSpec.containers[0].name in ['import', 'export']
+          ? {{ $operationAnchors | toJson }}
+          : {}
+    - name: publicAnchorNames
+      expression: >-
+        {{ $publicAnchorNames | toJson }}
+    - name: servingContainer
+      expression: >-
+        variables.podSpec.containers[0]
+    {{- end }}
     # add-cloud-media-store D8: the media keys of the cell Secret, and the ones each pod
     # template may name. The runtime holds the store keys, the export's pack the two it reads
     # evicted originals with (job-egress gives it no public egress), and a backup the collector
@@ -922,6 +1001,63 @@ spec:
         !(request.resource.resource in ['statefulsets', 'jobs']) || request.operation == 'DELETE' ||
         variables.target.spec.template.spec.automountServiceAccountToken == false
       message: cellctl may run only pod templates with automountServiceAccountToken false.
+    {{- if $closedWorkload }}
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (variables.podSpec.enableServiceLinks == false && variables.podSpec.dnsPolicy == 'ClusterFirst' &&
+          !has(variables.podSpec.dnsConfig) && !has(variables.podSpec.ephemeralContainers) &&
+          variables.podSpec.containers.size() == 1 &&
+          (request.resource.resource == 'statefulsets'
+            ? has(variables.podSpec.initContainers) && variables.podSpec.initContainers.size() == 1
+            : !has(variables.podSpec.initContainers)))
+      message: A cell workload may use only its expected containers, cluster DNS, and no service-link environment.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (variables.podSpec.containers +
+          (has(variables.podSpec.initContainers) ? variables.podSpec.initContainers : [])).all(c,
+          !has(c.lifecycle) && !has(c.workingDir) && !has(c.envFrom) && !has(c.volumeDevices) &&
+          c.terminationMessagePolicy == 'File' && c.terminationMessagePath == '/dev/termination-log' &&
+          (!has(c.volumeMounts) || c.volumeMounts.all(m, !has(m.subPathExpr) && !has(m.mountPropagation) &&
+            (!has(m.subPath) || (variables.isExportUpload && c.name == 'export' && m.name == 'data' &&
+              m.mountPath == '/data/.cell-export/spool' && m.subPath == '.cell-export/spool')))))
+      message: A cell container may not add process hooks, mount overrides or implicit environment, and may report only from its termination file.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (request.resource.resource == 'statefulsets'
+          ? variables.servingContainer.name == 'exomem' &&
+            has(variables.servingContainer.ports) &&
+            variables.servingContainer.ports.exists(p, p.name == 'http' && p.containerPort == {{ $cellPort }}) &&
+            has(variables.servingContainer.readinessProbe) && has(variables.servingContainer.livenessProbe) &&
+            has(variables.servingContainer.startupProbe) &&
+            [variables.servingContainer.readinessProbe, variables.servingContainer.livenessProbe,
+              variables.servingContainer.startupProbe].all(p, has(p.httpGet) && p.httpGet.port == 'http' &&
+                p.httpGet.scheme == 'HTTP' && p.httpGet.?host.orValue('') == '' && !has(p.httpGet.httpHeaders)) &&
+            variables.servingContainer.readinessProbe.httpGet.path == '/health/ready' &&
+            variables.servingContainer.livenessProbe.httpGet.path == '/health' &&
+            variables.servingContainer.startupProbe.httpGet.path == '/health' &&
+            variables.podSpec.initContainers.all(c, !has(c.readinessProbe) && !has(c.livenessProbe) && !has(c.startupProbe))
+          : !has(variables.servingContainer.readinessProbe) && !has(variables.servingContainer.livenessProbe) &&
+            !has(variables.servingContainer.startupProbe))
+      message: A cell may use only the serving container's fixed HTTP health probes.
+    # These are the cell's fixed proof and operation anchor environment names. Checking both presence and
+    # exact value prevents a controller from substituting a key, reading one from its Secret, or omitting it.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (variables.workloadAnchors.all(name, variables.podSpec.containers[0].?env.orValue([]).exists(
+          e, e.name == name && !has(e.valueFrom) && e.value == variables.workloadAnchors[name])) &&
+        variables.podSpec.containers[0].?env.orValue([]).all(e, !(e.name in variables.publicAnchorNames) ||
+          (e.name in variables.workloadAnchors && !has(e.valueFrom) && e.value == variables.workloadAnchors[e.name])) &&
+        (!has(variables.podSpec.initContainers) || variables.podSpec.initContainers.all(c,
+          c.?env.orValue([]).all(e, !(e.name in variables.publicAnchorNames)))))
+      message: A cell workload may use only the operator-pinned keys and object-store anchors for its role.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (variables.podSpec.containers +
+          (has(variables.podSpec.initContainers) ? variables.podSpec.initContainers : [])).all(c,
+          c.?env.orValue([]).all(e, e.name != 'EXOMEM_CLOUD_CELL_ID' ||
+            (!has(e.valueFrom) && e.value == variables.namespaceName.substring(9))))
+      message: A cell workload's cell ID must match its namespace.
+    {{- end }}
     # 4b. ...and none of them may mount a credential through a volume
     # instead, which automountServiceAccountToken does not cover. Volume
     # types are an allowlist (persistentVolumeClaim, emptyDir, secret,
@@ -1265,7 +1401,7 @@ spec:
           !has(variables.np.ingress[0].from[0].podSelector.matchExpressions) &&
           size(variables.np.ingress[0].ports) == 1 &&
           variables.np.ingress[0].ports[0].protocol == 'TCP' &&
-          variables.np.ingress[0].ports[0].port == 8765 &&
+          variables.np.ingress[0].ports[0].port == {{ $cellPort }} &&
           !has(variables.np.ingress[0].ports[0].endPort) &&
           {{- /* The second rule admits cellctl to the cell's health-only port and nothing else.
                The one-rule form stays admitted: it is narrower, and the cellctl a chart

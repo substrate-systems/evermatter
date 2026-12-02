@@ -49,7 +49,7 @@ The admission policy SHALL accept a cell StatefulSet or Job only when its whole 
 - it runs the fixed process preamble followed by `exomem` and a pinned subcommand, or the fixed backup verification command;
 - it has no lifecycle hooks;
 - its probes are `httpGet` on the cell's own fixed ports and paths;
-- its volume mounts are exactly the known pairs for its subcommand, with no `subPath`;
+- its volume mounts are exactly the known pairs for its subcommand. Only export upload can use `subPath`, bound to the exact spool directory in that export's staging claim;
 - `workingDir` is unset;
 - it has no `envFrom`;
 - every environment name is on the allowlist for its subcommand.

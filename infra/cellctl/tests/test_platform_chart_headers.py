@@ -1623,15 +1623,45 @@ def test_cellctl_gets_no_operation_grant_key_while_the_list_is_empty() -> None:
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_cellctl_receives_both_slots_of_each_operation_key() -> None:
+    proof, next_proof, grant, next_grant = (_public_key_pem() for _ in range(4))
+    documents = _helm_template(
+        *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([proof, next_proof])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([grant, next_grant])}",
+    )
+    env = _container_env(documents, "cellctl")
+    assert env["CELLCTL_UPLOAD_PUBLIC_KEY"]["value"] == proof
+    assert env["CELLCTL_PROOF_NEXT_PUBLIC_KEY"]["value"] == next_proof
+    assert env["CELLCTL_GRANT_PUBLIC_KEY"]["value"] == grant
+    assert env["CELLCTL_GRANT_NEXT_PUBLIC_KEY"]["value"] == next_grant
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_chart_refuses_a_grant_key_equal_to_the_next_proof_key() -> None:
+    proof, shared_key = (_public_key_pem() for _ in range(2))
+    result = _helm_template_result(
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([proof, shared_key])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([shared_key.rstrip()])}",
+    )
+    assert result.returncode != 0
+    assert "cellOperations proof and grant keys must all be distinct" in result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 @pytest.mark.parametrize("keys", [
-    pytest.param(lambda: [_public_key_pem(), _public_key_pem()], id="two keys"),
+    pytest.param(lambda: [_public_key_pem() for _ in range(3)], id="three keys"),
     pytest.param(lambda: ["not a key"], id="not a PEM"),
     pytest.param(lambda: [_ec_public_key_pem()], id="an EC key, which cellctl refuses at startup"),
     pytest.param(lambda: [_noncanonical_public_key_pem()], id="noncanonical Base64 pad bits"),
 ])
 def test_the_operation_grant_key_list_refuses_what_cellctl_would_not_start_on(keys) -> None:
-    """The cell verifies with one key until the current-plus-next set lands, and cellctl refuses to start on a
-    key that is not an Ed25519 public key, which stops every cell's reconcile."""
+    """Refuse a key the cell cannot verify or a third key that it cannot load."""
     result = _helm_template_result("--set-json", f"cellOperations.grantPublicKeys={json.dumps(keys())}")
     assert result.returncode != 0
     assert "/cellOperations/grantPublicKeys" in result.stderr, result.stderr

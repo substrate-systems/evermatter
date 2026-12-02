@@ -166,6 +166,8 @@ cellctl:
   # each of which renders the sources again.
   keyRetentionMaxAge: 2592000
   enabled: false
+  # Apply the same model settings to every cell. cellctl accepts only its documented runtime options.
+  modelEnvironment: {}
   # Operator-selected cells reserve agents carrying their own cell ID.
   dedicatedCellIds: []
   # Media engine -> the cells it is switched on in (cloud-multimodal-processing
@@ -379,12 +381,13 @@ cellDeletion:
 # contain-cloud-controller-compromise D4: a cell moves its data only on an operation grant that the control
 # plane signed.
 cellOperations:
-  # The public half of the control plane's operation-grant key, one Ed25519 PEM string. The control plane signs
-  # grants with the private half, which never reaches the cluster. cellctl gives this key to the export and
-  # import Jobs, and each Job verifies its grant with it. An empty list renders no key, so every cell's
-  # operation check reports grant_unconfigured. The list holds at most one key until a cell can verify against
-  # a current-plus-next set. This key is not cellDeletion.grantPublicKeys, which verifies deletion grants.
+  # Operation grant public keys in Ed25519 PEM form. List the current key first and stage a next key for rotation.
+  # An empty list renders no key, so every cell's operation check reports grant_unconfigured.
   grantPublicKeys: []
+  # Gateway proof public keys in the same order. An empty list retains the Secret reference for older installs.
+  proofPublicKeys: []
+  # Activate after the workload rollout proves the new command vectors and supported recovery images.
+  enforcePodTemplates: false
 
 # D9: capacity is observed from the cluster (CSINode allocatable + live
 # VolumeAttachments), never a chart constant or a Hetzner server id. The old

@@ -127,6 +127,7 @@
           "if": {"properties": {"enabled": {"const": true}}},
           "then": {"properties": {"readerSecretName": {"minLength": 1}}}
         },
+        "modelEnvironment": {"type": "object", "additionalProperties": {"type": "string"}},
         "keyRetentionMaxAge": {"type": "integer", "minimum": 1},
         "keyRetentionSources": {
           "type": "array",
@@ -445,9 +446,11 @@
     "cellOperations": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["grantPublicKeys"],
+      "required": ["grantPublicKeys", "proofPublicKeys", "enforcePodTemplates"],
       "properties": {
-        "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 1, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}}
+        "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
+        "proofPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
+        "enforcePodTemplates": {"type": "boolean"}
       }
     },
     "artifactBroker": {

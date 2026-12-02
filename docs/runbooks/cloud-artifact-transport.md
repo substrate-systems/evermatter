@@ -59,6 +59,10 @@ artifact signing key and the deletion-grant key have their own custody paths.
 3. Render the reviewed platform chart with those values. Confirm that cellctl receives the configured public key.
 4. At rollout, check that a test operation with a valid grant logs a passing grant check.
 
+Stage a rotation by listing the current public PEM first and the next public PEM second.
+`cellOperations.proofPublicKeys` follows the same order for gateway proofs. Keep its keys distinct from the operation grant keys.
+Verify both public keys against the serving release before switching a signer. Keep the current key until its last signed request or grant expires.
+
 ## Stage, preflight, activate
 
 1. With `cloudGateway.artifactTransportEnabled=false`, deploy the compatible
