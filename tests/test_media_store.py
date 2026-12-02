@@ -2532,7 +2532,7 @@ def test_cloud_upload_files_on_an_old_census_answers_busy_and_its_retry_refuses_
     """
     import threading
 
-    from exomem import media_allowance, media_jobs, media_store
+    from exomem import media_allowance, media_jobs
 
     used = _recorded_by_a_batch(vault)
     values, config = selected_store

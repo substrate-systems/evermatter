@@ -1903,8 +1903,9 @@ def _store_upload_decision(vault: Path, declared_bytes: int, allowance_bytes: ob
                                   datetime.now(UTC).isoformat())
 
 
-#: How long the census that a busy answer's confirm recorded may refuse the client's retry without a fresh walk.
-#: It refuses once: a further over-limit attempt counts again, so space freed after a refusal is never missed.
+#: How long the census that a busy answer's confirm recorded may decide the client's retry without a fresh walk.
+#: The first upload check that reads it spends it, so any later over-limit attempt counts again and media freed
+#: after that check is counted. Media freed between the confirm and that first check is counted one attempt later.
 _CONFIRMED_CENSUS_SECONDS = 60.0
 #: The retry hint before this process has timed a confirming census. A first guess only: each confirm's own
 #: time replaces it, and a retry that arrives early is answered busy again at the cost of one record read.
@@ -1918,8 +1919,8 @@ _confirm_failed: dict[Path, float] = {}
 _confirms_lock = threading.Lock()
 
 
-def _refuses_from_confirm(vault: Path, recorded: RecordedCensus) -> bool:
-    """Whether `recorded` is the unused census that this process's confirm recorded; using it spends it."""
+def _spend_confirmed_census(vault: Path, recorded: RecordedCensus) -> bool:
+    """Whether `recorded` is the unspent census that this process's confirm recorded; any check that reads it spends it."""
     with _confirms_lock:
         if _confirmed_census.get(vault) != recorded.observed_at or recorded.older_than(_CONFIRMED_CENSUS_SECONDS):
             return False
@@ -1981,8 +1982,8 @@ def upload_refusal(
     `most_bytes`, is refused only when every size in it is. An artifact too large to offload stays on the volume in either lane. The recorded
     census decides first. A record that says the upload does not fit is confirmed by a census: after the body has
     arrived, read now; before the body (`before_body`), read in the background behind an `UploadBusy` answer, so
-    that the walk never holds the request. That confirm's census refuses the retry, once, while it is younger than
-    `_CONFIRMED_CENSUS_SECONDS`; any other over-limit record counts again. Only a confirmed figure refuses. No record, an unknown figure, or a configuration, volume or ledger
+    that the walk never holds the request. That confirm's census decides the first check that reads it while it is
+    younger than `_CONFIRMED_CENSUS_SECONDS`; any other over-limit record counts again. Only a confirmed figure refuses. No record, an unknown figure, or a configuration, volume or ledger
     that cannot be read admits the upload: its original stays local with retryable offload demand, and offload
     rechecks the allowance before publication. The declared size counts as a new version, because nothing
     shows a duplicate of a stored version before the bytes arrive.
@@ -2022,9 +2023,9 @@ def upload_refusal(
             recorded = recorded_census(vault)
             if recorded is None:
                 return None
+            confirmed = _spend_confirmed_census(vault, recorded)
             decision = _upload_decision(recorded, declared_bytes, config.get("allowance_bytes"))
-            if (decision.code == media_allowance.MEDIA_ALLOWANCE_EXCEEDED
-                    and not _refuses_from_confirm(vault, recorded)):
+            if decision.code == media_allowance.MEDIA_ALLOWANCE_EXCEEDED and not confirmed:
                 if before_body:
                     # Busy before the body keeps the walk off the request; the retry reads the confirm's record.
                     return _confirm_census_in_background(vault)
