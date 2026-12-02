@@ -189,7 +189,8 @@ class Definition:
     #: Pack-only (kinds): only the server files this kind, so its `path_label` folder is its alone
     #: and no capture, move or reclassification enters or leaves it.
     reserved_path: bool = False
-    #: Pack-only (kinds): pages of this kind are the agent's own working record, not captured material.
+    #: Pack-only (kinds): pages of this kind are the agent's own working record, not captured
+    #: material.
     working_context: bool = False
     #: Sensitivity class keys (kinds only) that a Source or Evidence capture of this kind takes when
     #: it declares none. A vault declares them; the shipped kinds declare none. A capture applies
@@ -317,7 +318,9 @@ def reserved_path_kinds() -> frozenset[str]:
 
 def reserved_path_labels() -> frozenset[str]:
     """The casefolded `Sources/` folder names that shipped kinds with `reserved_path` own."""
-    return frozenset(item.path_label.casefold() for item in builtin_kinds().values() if item.reserved_path)
+    return frozenset(
+        item.path_label.casefold() for item in builtin_kinds().values() if item.reserved_path
+    )
 
 
 def working_context_path_labels() -> frozenset[str]:
@@ -808,7 +811,8 @@ def _definition_from_entry(
             None,
         )
         shipped = builtin_kinds().get(key)
-        if reserved_owner != key and (reserved_owner is not None or (shipped and shipped.reserved_path)):
+        shipped_reserved = bool(shipped and shipped.reserved_path)
+        if reserved_owner != key and (reserved_owner is not None or shipped_reserved):
             owner = builtin_kinds()[reserved_owner or key]
             raise TaxonomyError(
                 f"{axis} {key!r} cannot use path_label {path_label!r}: "
@@ -1398,7 +1402,10 @@ _LABEL_FIELDS = frozenset(
 )
 
 def deprecation_warning(resolution: Resolution) -> str:
-    """The finding a writer reports when it skipped a deprecated key (`Resolution.deprecated_from`)."""
+    """The finding a writer reports when it skipped a deprecated key.
+
+    The skipped key is `Resolution.deprecated_from`.
+    """
     axis = resolution.axis.upper()
     if resolution.status == "unregistered":
         return (

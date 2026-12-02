@@ -342,7 +342,9 @@ class EntityTypeRegistry:
 
     def claim_sections_of(self, value: str) -> tuple[str, ...]:
         """The H2 sections that hold the conclusion of a page of this type, or none."""
-        return next((item.claim_sections for item in self._lineage(value) if item.claim_sections), ())
+        return next(
+            (item.claim_sections for item in self._lineage(value) if item.claim_sections), ()
+        )
 
     def allowed_values(self, value: str, field_name: str) -> tuple[str, ...] | None:
         """The values `field_name` accepts on this type, or None when it takes any.
@@ -911,7 +913,11 @@ def _parse_frontmatter_values(
     if raw is None:
         return ()
     if not isinstance(raw, dict):
-        findings.append(_finding("invalid_frontmatter_values", path, "must be an object", entity_type=entity_type))
+        findings.append(
+            _finding(
+                "invalid_frontmatter_values", path, "must be an object", entity_type=entity_type
+            )
+        )
         return ()
     out: list[tuple[str, tuple[str, ...]]] = []
     for raw_field, raw_values in raw.items():

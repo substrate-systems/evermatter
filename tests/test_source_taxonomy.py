@@ -943,7 +943,10 @@ def test_a_capture_does_not_file_under_a_deprecated_key_that_has_no_replacement(
         title="Notebook entry",
     )
 
-    assert any("DEPRECATED_SOURCE_KIND" in warning and "unregistered" in warning for warning in result.warnings)
+    assert any(
+        "DEPRECATED_SOURCE_KIND" in warning and "unregistered" in warning
+        for warning in result.warnings
+    )
     assert any("DEPRECATED_DOCUMENT_FORM" in warning for warning in result.warnings)
     assert before == (
         st.registry_path(vault).read_text(encoding="utf-8"),
