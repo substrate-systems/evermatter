@@ -12,9 +12,10 @@ from itertools import islice
 from pathlib import Path
 
 from .. import sensitivity_classes
-from ..vault import frontmatter_as_written, parse_frontmatter
+from ..vault import FrontmatterError, parse_frontmatter
 
 OWNER_REQUIRED = "SENSITIVITY_OWNER_REQUIRED"
+FRONTMATTER_UNREADABLE = "SENSITIVITY_FRONTMATTER_UNREADABLE"
 UNTRACKED = "SENSITIVITY_PAGE_UNTRACKED"
 
 
@@ -65,8 +66,17 @@ def check_page_writes(root: Path, writes: Sequence[tuple[str, str]]) -> None:
 
     untracked = [(rel, text) for rel, text in writes if not _is_graph_page(rel) and _declared(text)]
     masking = [(rel, text) for rel, text in writes if _masked(text)]
+    unreadable = [rel for rel, text in writes if not _readable(text)]
     policy_active = class_policy_active(root)
-    restricted = (policy_active or bool(masking)) and not unrestricted_owner(root)
+    restricted = (policy_active or bool(masking) or bool(unreadable)) and not unrestricted_owner(root)
+    if restricted and unreadable:
+        # No reader can see a class or mask in frontmatter YAML cannot build; it would take effect unchecked
+        # once someone repairs the YAML. The owner and system writes (media sidecars) keep the lenient read.
+        raise SensitivityWriteRefused(
+            f"{FRONTMATTER_UNREADABLE}: the frontmatter of {unreadable[0]} is not YAML this vault can read, "
+            "so its sensitivity classes cannot be checked. Fix the frontmatter (each date a real date, every "
+            "list closed, no YAML tag it cannot build), then save again."
+        )
     guarded = restricted and policy_active
     mask_checked = masking if restricted else []
     checked = writes if guarded else [*untracked, *mask_checked]
@@ -104,16 +114,30 @@ def check_page_writes(root: Path, writes: Sequence[tuple[str, str]]) -> None:
 
 
 def _front(text: str) -> dict:
-    """A page's frontmatter; when YAML cannot build one of its values (a date such as 2026-99-99), as written.
-
-    The non-strict parser lets that constructor error through. Reading the fields as written keeps the page
-    saving as it did before this check while every class and mask it writes is still checked.
-    """
+    """A page's frontmatter, or none when YAML cannot build it; only the owner and system writes reach here so."""
     try:
         return parse_frontmatter(text)[0]
     except (ValueError, TypeError, AttributeError, KeyError):
         # YAML's constructors raise each of these: a bad date, `!!timestamp invalid`, `!!bool invalid`.
-        return frontmatter_as_written(text)
+        return {}
+
+
+def _readable(text: str) -> bool:
+    """Whether YAML builds every value of the page's frontmatter; a page with none is readable."""
+    try:
+        front, _body, block = parse_frontmatter(text)
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return False
+    if block is None or front:
+        return True
+    # The lenient parser reads YAML it refuses, or a non-mapping root, as no frontmatter.
+    try:
+        parse_frontmatter(text, strict=True)
+    except FrontmatterError as error:
+        return error.code == "DUPLICATE_FRONTMATTER_KEY"
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return False
+    return True
 
 
 def _masked(text: str) -> set[str]:

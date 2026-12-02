@@ -8800,32 +8800,6 @@ def parse_frontmatter(
     return fm, body, fm_text
 
 
-class _AsWrittenLoader(_YAML_SAFE_LOADER):  # type: ignore[misc, valid-type]
-    """The safe loader with each typed scalar kept as its written string; merges and structure stay the same."""
-
-
-for _tag in ("bool", "int", "float", "timestamp", "binary"):
-    # The safe schema's typed scalars: the only constructors that raise on a value written with their tag.
-    _AsWrittenLoader.add_constructor(f"tag:yaml.org,2002:{_tag}", lambda loader, node: loader.construct_scalar(node))
-
-
-def frontmatter_as_written(text: str) -> dict[str, Any]:
-    """A page's frontmatter as the safe parser builds it, but with typed scalars kept as their written strings.
-
-    A guard reads this when `parse_frontmatter` cannot build a value (a date such as 2026-99-99), so the
-    fields it checks stay visible, merge keys included. YAML the safe parser refuses, or a non-mapping root,
-    reads as no frontmatter, as there.
-    """
-    match = _FM_PATTERN.match(text)
-    if match is None:
-        return {}
-    try:
-        fm = yaml.load(match.group(1), Loader=_AsWrittenLoader)  # noqa: S506 - the safe schema, scalars as strings
-    except yaml.YAMLError:
-        return {}
-    return fm if isinstance(fm, dict) else {}
-
-
 def serialize_frontmatter(fm: dict[str, Any]) -> str:
     """YAML-serialize a frontmatter dict into the inner block (no `---` fences).
 

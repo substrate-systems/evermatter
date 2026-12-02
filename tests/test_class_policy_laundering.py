@@ -76,16 +76,17 @@ def test_a_restricted_writer_cannot_mask_a_class_on_its_own_page(served, writer,
     assert "SENSITIVITY_OWNER_REQUIRED" in json.dumps(planted), planted
 
 
-def test_a_restricted_writer_cannot_hide_a_mask_behind_a_value_yaml_cannot_build(tmp_path, monkeypatch):
-    monkeypatch.setattr(sensitivity_writes, "unrestricted_owner", lambda root: False)
+@pytest.mark.parametrize("fault", ["created: 2026-99-99", "x: !!python/name:os.system", "broken: [unclosed"])
+def test_a_restricted_writer_cannot_hide_a_mask_in_frontmatter_yaml_cannot_build(tmp_path, monkeypatch, fault):
     page = "Knowledge Base/Notes/Inbox/writer/planted.md"
+    text = f"---\ntype: note\n{fault}\nsensitivity_mask: [health]\n---\n# Planted\n"
 
-    # The date is no date, so the safe parser raises; the guard must still see the mask, merged or not.
-    for mask in ("sensitivity_mask: [health]\n", "shared: &m {sensitivity_mask: [health]}\n<<: *m\n"):
-        with pytest.raises(sensitivity_writes.SensitivityWriteRefused, match="SENSITIVITY_OWNER_REQUIRED"):
-            sensitivity_writes.check_page_writes(
-                tmp_path, [(page, f"---\ntype: note\ncreated: 2026-99-99\n{mask}---\n# Planted\n")])
-    sensitivity_writes.check_page_writes(tmp_path, [(page, "---\ntype: note\ncreated: 2026-99-99\n---\n# Kept\n")])
+    # No reader sees the mask until someone repairs the YAML; then it would strip `health` unchecked.
+    monkeypatch.setattr(sensitivity_writes, "unrestricted_owner", lambda root: False)
+    with pytest.raises(sensitivity_writes.SensitivityWriteRefused, match="SENSITIVITY_FRONTMATTER_UNREADABLE"):
+        sensitivity_writes.check_page_writes(tmp_path, [(page, text)])
+    monkeypatch.setattr(sensitivity_writes, "unrestricted_owner", lambda root: True)
+    sensitivity_writes.check_page_writes(tmp_path, [(page, text)])
 
 
 def test_a_note_citing_a_title_two_pages_share_stays_withheld(served, writer, tmp_path, monkeypatch):  # noqa: F811
