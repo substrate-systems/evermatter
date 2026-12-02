@@ -229,13 +229,14 @@ A mapped table becomes protected with the batch that converts its readers. `page
 | `wikilink_keys` | path, name keys | the source of `link_candidate` rows (D7), read through `released_links` | batch 5 |
 | `semantic_units`, `unit_row_keys`, `unit_revisions` | `parent_path`, unit text, row keys | `released_units` | batch 5 |
 
-**Excluded entries.** The registry gives each of these a reason, grouped here by class:
+**Excluded entries.** `vault_store/store_guard.py` classifies these tables and gives each exclusion a reason.
 
 - Unit aliases and anchor requests (`store_unit_aliases`, `store_unit_anchor_requests`) hold a unit ref or id and no path. A reader reaches the unit through `store_unit_ids`, which `released_units` governs.
 - Binary and manifest tables (`store_binaries`, `store_manifest`) hold path, hash and size and no text. `children()`, `page_paths()` and the byte chokepoint read them on trusted views, and the per-path chain decides an artifact that a caller names.
 - Held edits (`store_held`) hold the body of an outside edit. `vault_store/held.py`, the importer and the projector read them on trusted views.
 - Builder and writer bookkeeping holds a path or operation and no text. It covers `store_audit`, `store_projection_queue`, `store_derivation_queue`, `graph_dependency_pass` (path and link names) and `catalogue_changes`, the lexical change journal (`lexstore.py:4435`, created in the store file by `adopt_change_journal` at `vault_store/rederive.py:361`). Trusted views read them.
-- The FTS tables (`fts`, `title_fts`, `tri`, `unit_fts`) hold indexed text. FTS5's own shadow reads look exactly like direct reads in the probe.
+- The FTS tables (`fts`, `title_fts`, `tri`, `unit_fts`, `name_mention_fts`) hold indexed text. FTS5's own shadow reads look exactly like direct reads in the probe.
+- `graph_name_mention_pass` and `graph_name_mention_pass_entities` track name walks. The builder reads them. A status read looks up a walk by an Entity path or name the caller already holds.
 - `graph_meta` names no page.
 - Records tables (`items`, `item_versions`, `projection_state`, `held_candidates`, `collection_manifests` and the rest, each named in the registry) keep their rows on the collection governance layer (Non-Goals).
 
