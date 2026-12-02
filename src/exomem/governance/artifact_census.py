@@ -393,6 +393,7 @@ def _census_from(
             request_budget.checkpoint()
             tables.add_file(f"{directory}/{name}" if directory else name)
     for path in sorted(unprojected):
+        request_budget.checkpoint()
         tables.add_file(path)
     return replace(tables.census(listings), unprojected=unprojected)
 
@@ -449,7 +450,12 @@ def _walk_census(
         relist=relist,
         between=between,
     )
-    unprojected = frozenset(path for path in store_paths if not _listed_file(listings, path))
+    pending = set()
+    for path in store_paths:
+        request_budget.checkpoint()
+        if not _listed_file(listings, path):
+            pending.add(path)
+    unprojected = frozenset(pending)
     if previous is not None and previous.unprojected == unprojected and previous.same_names(listings):
         census = replace(previous, listings=MappingProxyType(listings))
     else:
@@ -780,6 +786,7 @@ def _store_page_paths(vault_root: Path) -> Collection[str]:
     # A projection leaves the queue only after the file exists. Read the queue
     # before the walk. The gate needs committed names even if its request
     # snapshot predates a write.
+    request_budget.checkpoint()
     with read.snapshot(vault_root, join_request=False, holder="artifact-census") as view:
         paths = []
         for path in view.page_paths_pending_projection():

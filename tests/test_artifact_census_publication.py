@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import create_file, file_watcher, move_file, preserve, reserved_paths
+from exomem import create_file, file_watcher, move_file, preserve, request_budget, reserved_paths
 from exomem.file_watcher import FileWatcher
 from exomem.governance import artifact_census, egress, lifecycle, membership, policy
 from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
@@ -221,6 +221,28 @@ def test_an_unpublished_census_takes_the_walk_and_is_never_empty(
     assert egress.WITHHELD_REFERENCE in released
     assert "_walk_listings" in walks, "no census was published, yet the request did not walk"
     assert artifact_census.published_view(vault) is None
+
+
+def test_a_cold_gate_obeys_its_deadline_while_indexing_pending_store_pages(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    pending = (f"{WITHHELD_DIR}/first-pending.md", f"{WITHHELD_DIR}/second-pending.md")
+    monkeypatch.setattr(artifact_census, "_store_page_paths", lambda _vault: pending)
+    budget = request_budget.RequestBudget(seconds=60)
+    add_file = artifact_census._Tables.add_file
+
+    def add_then_expire(tables, relative):
+        add_file(tables, relative)
+        if relative == pending[0]:
+            budget.deadline = time.monotonic()
+
+    monkeypatch.setattr(artifact_census._Tables, "add_file", add_then_expire)
+
+    with request_budget.checking(request_budget.ReadCheckpoint(budget, bound_disclosure=True)):
+        with pytest.raises(request_budget.ReadBudgetExhausted):
+            _gate(vault, "See second-pending.md.")
+    assert _gate(vault, "See second-pending.md.") == "See [withheld]."
 
 
 def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(
