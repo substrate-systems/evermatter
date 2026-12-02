@@ -3478,6 +3478,19 @@ def test_admission_refuses_each_malformed_break_glass_binding_with_its_own_reaso
         assert result.returncode != 0 and BINDING_POLICY in result.stderr, (described, result.stderr)
         assert f"binds the ClusterRole {role} and no other role" in result.stderr, (described, result.stderr)
 
+    # A finalizer would keep a binding in force after the reaper deletes it, and an UPDATE may not remove one.
+    for described, metadata in (
+        ("a binding created with a finalizer", {"finalizers": ["example.test/keep"]}),
+        ("a binding created with an owner reference", {"ownerReferences": [{
+            "apiVersion": "v1", "kind": "ConfigMap", "name": "anchor", "uid": "00000000-0000-0000-0000-000000000001"}]}),
+    ):
+        binding = _opening_binding(cluster.namespace, user, name="held-open")
+        binding["metadata"].update(metadata)
+        result = _kubectl(k3s.name, ["create", "--dry-run=server", "--filename=-"], documents=[binding], check=False)
+        print(f"[binding] {described}: exit={result.returncode} {result.stderr.strip()!r}")
+        assert result.returncode != 0 and BINDING_POLICY in result.stderr, (described, result.stderr)
+        assert "created with no finalizer and no owner reference" in result.stderr, (described, result.stderr)
+
     cluster_wide = _kubectl(k3s.name, ["create", "--filename=-"], check=False, documents=[{
         "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding", "metadata": {"name": "opening-everywhere",
         "labels": {BREAK_GLASS_VALUES["ttlLabel"]: "30m"}},

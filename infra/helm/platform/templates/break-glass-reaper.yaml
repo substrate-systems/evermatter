@@ -87,6 +87,8 @@ spec:
               value: {{ $glass.role | quote }}
             - name: CELLCTL_BREAK_GLASS_TTL_LABEL
               value: {{ $glass.ttlLabel | quote }}
+            - name: CELLCTL_BREAK_GLASS_TTL_PATTERN
+              value: {{ include "exomem.breakGlass.ttlPattern" . | quote }}
             - name: CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS
               value: {{ mul (int $glass.maxTtlMinutes) 60 | quote }}
             - name: CELLCTL_BREAK_GLASS_REAP_PERIOD_SECONDS

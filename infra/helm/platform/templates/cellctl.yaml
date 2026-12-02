@@ -436,6 +436,8 @@ spec:
               value: {{ .Values.breakGlass.role | quote }}
             - name: CELLCTL_BREAK_GLASS_TTL_LABEL
               value: {{ .Values.breakGlass.ttlLabel | quote }}
+            - name: CELLCTL_BREAK_GLASS_TTL_PATTERN
+              value: {{ include "exomem.breakGlass.ttlPattern" . | quote }}
             - name: CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS
               value: {{ mul (int .Values.breakGlass.maxTtlMinutes) 60 | quote }}
             - name: CELLCTL_BREAK_GLASS_OVERDUE_SECONDS

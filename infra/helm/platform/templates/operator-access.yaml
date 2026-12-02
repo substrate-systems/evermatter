@@ -229,6 +229,13 @@ spec:
         request.operation == 'DELETE' || !variables.isOpening || !variables.ttlFormatOk ||
         duration(variables.ttl) <= duration('{{ .Values.breakGlass.maxTtlMinutes }}m')
       message: the label {{ .Values.breakGlass.ttlLabel }} allows at most {{ .Values.breakGlass.maxTtlMinutes }} minutes.
+    # A finalizer would keep a binding in force after the reaper deletes it, and an UPDATE cannot
+    # remove one (below). An owner reference would tie the binding's end to another object.
+    - expression: >-
+        request.operation != 'CREATE' || !variables.isOpening ||
+        ((!has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0) &&
+          (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0))
+      message: an opening's binding is created with no finalizer and no owner reference, so that the reaper alone ends it. Mint the opening with infra/scripts/cloud_break_glass.sh.
     - expression: >-
         request.operation != 'UPDATE' || !variables.isOpening ||
         (variables.unchangedExceptTtl && variables.ttlFormatOk && variables.oldTtlFormatOk &&

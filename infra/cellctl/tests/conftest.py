@@ -289,5 +289,7 @@ def break_glass_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setenv("CELLCTL_BREAK_GLASS_ROLE", BREAK_GLASS_VALUES["role"])
     monkeypatch.setenv("CELLCTL_BREAK_GLASS_TTL_LABEL", BREAK_GLASS_VALUES["ttlLabel"])
+    # An example format: the chart renders its pattern from a template, not from values.yaml.
+    monkeypatch.setenv("CELLCTL_BREAK_GLASS_TTL_PATTERN", "^[0-9]+[smh]$")
     monkeypatch.setenv("CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS", str(BREAK_GLASS_VALUES["maxTtlMinutes"] * 60))
     monkeypatch.setenv("CELLCTL_BREAK_GLASS_OVERDUE_SECONDS", str(BREAK_GLASS_VALUES["overdueAfterMinutes"] * 60))

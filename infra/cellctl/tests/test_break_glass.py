@@ -7,6 +7,7 @@ TTL or restarts a cell that is still in use.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -25,8 +26,9 @@ from cellctl.main import build_break_glass_settings
 from cellctl.reconcile import ClusterConfig
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+# An example format: the chart renders its own pattern into the environment (_break-glass.tpl).
 SETTINGS = BreakGlassSettings(
-    role="exomem-break-glass-cell", ttl_label="exomem.io/break-glass-ttl",
+    role="exomem-break-glass-cell", ttl_label="exomem.io/break-glass-ttl", ttl_pattern=re.compile(r"[0-9]+[smh]"),
     max_ttl=timedelta(minutes=55), overdue_after=timedelta(minutes=5),
 )
 
@@ -73,6 +75,15 @@ def test_a_missing_or_unreadable_ttl_ends_the_opening_at_once(ttl: str | None) -
     # Admission refuses these, so a binding that has one reached the cluster another way.
     opening = binding("ns", "b", age=timedelta(seconds=1), ttl=ttl)
     assert expires_at(opening, SETTINGS) == opening.created_at
+
+
+def test_the_reaper_reads_a_ttl_only_in_the_format_the_chart_passes() -> None:
+    # A deployment whose pattern allows minutes only: a value in seconds is a valid duration, but
+    # admission would refuse it, so it ends the opening at once.
+    minutes_only = BreakGlassSettings(role=SETTINGS.role, ttl_label=SETTINGS.ttl_label,
+                                      ttl_pattern=re.compile(r"[0-9]+m"), max_ttl=SETTINGS.max_ttl)
+    assert ttl_of(binding("ns", "b", age=timedelta(0), ttl="45m"), minutes_only) == timedelta(minutes=45)
+    assert ttl_of(binding("ns", "b", age=timedelta(0), ttl="3000s"), minutes_only) == timedelta(0)
 
 
 def test_the_last_expired_binding_restarts_the_namespace_and_a_live_one_prevents_it() -> None:
@@ -193,11 +204,12 @@ async def test_a_binding_past_its_grace_raises_the_alert_and_deleting_it_resolve
 def test_the_settings_come_from_the_environment_the_chart_renders(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CELLCTL_BREAK_GLASS_ROLE", "some-role")
     monkeypatch.setenv("CELLCTL_BREAK_GLASS_TTL_LABEL", "example.test/ttl")
+    monkeypatch.setenv("CELLCTL_BREAK_GLASS_TTL_PATTERN", "^[0-9]+m$")
     monkeypatch.setenv("CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS", "1200")
     monkeypatch.setenv("CELLCTL_BREAK_GLASS_OVERDUE_SECONDS", "90")
 
     assert build_break_glass_settings(overdue_check=True) == BreakGlassSettings(
-        role="some-role", ttl_label="example.test/ttl",
+        role="some-role", ttl_label="example.test/ttl", ttl_pattern=re.compile("^[0-9]+m$"),
         max_ttl=timedelta(seconds=1200), overdue_after=timedelta(seconds=90))
     assert build_break_glass_settings(overdue_check=False).overdue_after is None
     monkeypatch.delenv("CELLCTL_BREAK_GLASS_ROLE")

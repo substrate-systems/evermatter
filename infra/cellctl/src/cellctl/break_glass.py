@@ -2,8 +2,8 @@
 
 An opening is one RoleBinding of the break-glass role in a cell's namespace, labelled with its TTL.
 The chart's admission policy (operator-access.yaml) fixes what such a binding may be, and the chart
-passes this module the role name, the label's key and the TTL bound through the environment, so none
-of them is written here.
+passes this module the role name, the label's key, the label's format and the TTL bound through the
+environment, so none of them is written here.
 
 The reaper (`python -m cellctl.main reap`) runs `reap_once` every period. A binding past its
 creation time plus its TTL is expired. In a namespace where every binding has expired, one pass
@@ -27,11 +27,11 @@ from typing import Protocol
 
 logger = logging.getLogger("cellctl.break_glass")
 
-# The chart's exomem.breakGlass.ttlPattern fixes the label's format: a whole number and one unit.
-# Admission refuses any other value, so a binding that carries one reached the cluster another
-# way, and `ttl_of` then reads it as already expired. The three units are time's own.
-_TTL_FORMAT = re.compile(r"[0-9]{1,6}[smh]")
-_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600}
+# Admission reads a label that passes the chart's pattern with CEL's duration(), which takes Go's
+# duration syntax. These are Go's units (time.ParseDuration) that a label value can hold, a closed
+# set that Go's specification fixes (a label value is ASCII, so the micro sign is out); the
+# pattern picks which of them a label may use.
+_GO_DURATION_SECONDS = {"ns": 1e-9, "us": 1e-6, "ms": 1e-3, "s": 1, "m": 60, "h": 3600}
 
 
 @dataclass(frozen=True)
@@ -41,6 +41,8 @@ class BreakGlassSettings:
 
     role: str
     ttl_label: str
+    # The chart's exomem.breakGlass.ttlPattern, the format admission checks the label with.
+    ttl_pattern: re.Pattern[str]
     max_ttl: timedelta
     overdue_after: timedelta | None = None
 
@@ -67,14 +69,26 @@ class ReapReport:
     failed_namespaces: list[str] = field(default_factory=list)
 
 
-def ttl_of(binding: OpeningBinding, settings: BreakGlassSettings) -> timedelta:
-    """The binding's TTL, never above the bound. A missing or unreadable label ends the opening at
-    once: access that the policy would have refused must not outlive a pass."""
+def _one_duration(value: str) -> float | None:
+    """Seconds in a Go duration of one term, a whole number and a unit, or None for any other value."""
 
-    if binding.ttl is None or not _TTL_FORMAT.fullmatch(binding.ttl):
+    digits = len(value) - len(value.lstrip("0123456789"))
+    if digits == 0 or value[digits:] not in _GO_DURATION_SECONDS:
+        return None
+    return int(value[:digits]) * _GO_DURATION_SECONDS[value[digits:]]
+
+
+def ttl_of(binding: OpeningBinding, settings: BreakGlassSettings) -> timedelta:
+    """The binding's TTL, never above the bound. A missing label, or one that the chart's pattern
+    refuses, ends the opening at once: admission refuses such a value, so the binding reached the
+    cluster another way, and access that the policy would have refused must not outlive a pass."""
+
+    if binding.ttl is None or not settings.ttl_pattern.fullmatch(binding.ttl):
         return timedelta(0)
-    ttl = timedelta(seconds=int(binding.ttl[:-1]) * _UNIT_SECONDS[binding.ttl[-1]])
-    return min(ttl, settings.max_ttl)
+    seconds = _one_duration(binding.ttl)
+    if seconds is None:
+        return timedelta(0)
+    return min(timedelta(seconds=seconds), settings.max_ttl)
 
 
 def expires_at(binding: OpeningBinding, settings: BreakGlassSettings) -> datetime:

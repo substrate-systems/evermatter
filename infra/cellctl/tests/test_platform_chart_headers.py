@@ -1165,12 +1165,15 @@ def test_the_mint_the_reaper_and_the_overdue_check_take_their_values_from_the_on
     assert reaper["serviceAccountName"] == "exomem-break-glass-reaper"
     reaper_env = {entry["name"]: entry["value"] for entry in container["env"]}
     cellctl_env = _container_env(documents, "cellctl")
+    policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-break-glass-binding")["spec"]
+    ttl_format = {variable["name"]: variable["expression"] for variable in policy["variables"]}["ttlFormatOk"]
     for env in (reaper_env, {name: entry["value"] for name, entry in cellctl_env.items() if "value" in entry}):
         assert env["CELLCTL_BREAK_GLASS_ROLE"] == BREAK_GLASS_ROLE
         assert env["CELLCTL_BREAK_GLASS_TTL_LABEL"] == BREAK_GLASS_TTL_LABEL
         assert env["CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS"] == str(40 * 60)
+        # The reaper reads a label with the pattern that admission checks it with.
+        assert ttl_format == f"variables.ttl.matches('{env['CELLCTL_BREAK_GLASS_TTL_PATTERN']}')"
     assert cellctl_env["CELLCTL_BREAK_GLASS_OVERDUE_SECONDS"]["value"] == str(7 * 60)
-    policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-break-glass-binding")["spec"]
     messages = " ".join(validation["message"] for validation in policy["validations"])
     assert "at most 40 minutes" in messages and BREAK_GLASS_TTL_LABEL in messages
 

@@ -257,13 +257,14 @@ def build_alert_thresholds() -> AlertThresholds:
 
 
 def build_break_glass_settings(*, overdue_check: bool) -> BreakGlassSettings:
-    """The break-glass role, TTL label and bounds, which the chart renders from `breakGlass` in values.yaml
+    """The break-glass role, TTL label, the label's format and bounds, which the chart renders from `breakGlass` in values.yaml
     for the reaper and for cellctl's overdue check alike. A missing value fails the process at startup:
     with no default in code, the chart is the one place each lives. Only the check reads the grace."""
 
     return BreakGlassSettings(
         role=_required_env("CELLCTL_BREAK_GLASS_ROLE"),
         ttl_label=_required_env("CELLCTL_BREAK_GLASS_TTL_LABEL"),
+        ttl_pattern=re.compile(_required_env("CELLCTL_BREAK_GLASS_TTL_PATTERN")),
         max_ttl=timedelta(seconds=_positive_integer_env("CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS")),
         overdue_after=(
             timedelta(seconds=_positive_integer_env("CELLCTL_BREAK_GLASS_OVERDUE_SECONDS")) if overdue_check else None

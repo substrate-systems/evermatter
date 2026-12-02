@@ -711,6 +711,7 @@ class ClusterClient:
                 raise
 
     # -- break-glass openings (D6 amendment, task 4.8) --
+    # Like every call here, each request below carries API_REQUEST_TIMEOUT (_bound_requests in __init__).
 
     def list_break_glass_bindings(self, role: str, ttl_label: str) -> list[OpeningBinding]:
         """Every RoleBinding of `role` that carries the TTL label, in every namespace, a page at a time.
