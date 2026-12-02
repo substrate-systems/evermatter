@@ -1607,23 +1607,22 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "assess", "verdict": "confirmed"}, "INVALID_OBSERVE_INPUT"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint"},
      "INVALID_OBSERVE_INPUT"),
-    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "relation_disposition": "maybe"}, "INVALID_RELATION_REVIEW"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "verdict": "confirmed", "relation_disposition": "maybe"},
      "COMPACT_METADATA_REQUIRES_RICH_KIND"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": "/etc/hosts"}, "INVALID_PATH"),
     ("record_memory", {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_RECORD_ID"),
-    ("record_memory", {"action": "update", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
-                       "expected_container_hash": "guard", "expected_item_version": "guard",
-                       "changes": {"status": "resolved"}, "why": "correct an entry"}, "INVALID_RECORD_ID"),
+    ("record_memory", {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
+                       "item": ledger_item(slug="keyed-note"), "body": "A body the log cannot store.",
+                       "why": "record an entry"}, "INVALID_RECORD_ID"),
     ("plan_memory", {"action": "add", "collection": "../outside/_collection.md", "item": {"title": "Ship it"},
                      "why": "plan it"}, "INVALID_COLLECTION_PATH"),
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md",
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
 ], ids=[
     "note-with-a-multiline-summary", "note-of-an-unsupported-type", "assess-without-a-target", "observation-without-content",
-    "observation-unknown-relation-disposition", "observation-compact-verdict-before-disposition", "observation-outside-the-kb",
-    "record-append-item-key", "record-update-item-key", "plan-collection-outside-the-vault",
+    "observation-compact-verdict-before-disposition", "observation-outside-the-kb",
+    "record-append-item-key", "log-append-key-before-body", "plan-collection-outside-the-vault",
     "record-collection-outside-the-vault",
 ])
 def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_queue_and_never_queued(
@@ -1632,7 +1631,11 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
     """Defect: a save with a mistake in its own arguments came back queued and failed only at the replay, hours later.
     Each case is refused in the reply, with the code and message that the commit gives the same call."""
     _writer, holder = managers
-    setup_ledger_collection(vault)
+    manifest = setup_ledger_collection(vault)
+    if "body" in call:
+        manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+            "strategy: markdown-items\n  source: Entries", "strategy: markdown-log\n  source: Log.md",
+        ), encoding="utf-8")
     injected = (schema_module.load_source_schema(vault),) if command == "episode_memory" else ()
     # The commit of the call, on a free boundary, is the refusal that the busy reply must repeat.
     with pytest.raises((ValueError, OpError)) as committed:
@@ -1656,6 +1659,35 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
+
+
+@pytest.mark.parametrize(("tool", "call", "code"), [
+    ("observe_memory", {"path": _FLAG_PAGE, "operation": "update", "unit_ref": "current-unit"},
+     "DRIFT_GUARDS_REQUIRED"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "expected_revision": 9, "relation_disposition": "maybe"},
+     "STALE_PAGE_REVISION"),
+    ("record_memory", {"action": "update", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
+                       "expected_container_hash": "guard", "expected_item_version": "guard",
+                       "changes": {"status": "resolved"}, "why": "correct an entry"}, "INVALID_RECORD_ID"),
+], ids=["file-drift-guards-before-content", "page-revision-before-relations", "guarded-record-edit"])
+def test_a_busy_save_with_an_earlier_state_dependent_check_keeps_its_replay_refusal(
+    vault, managers, drainer, monkeypatch, tool, call, code,
+):
+    _, holder = managers
+    setup_ledger_collection(vault)
+    command = _command(tool)
+    with pytest.raises((ValueError, OpError)) as direct:
+        _send(command, vault, call)
+    assert _code_and_message(direct.value)[0] == code
+
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(command, vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    assert _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")["error"]["code"] == code
 
 
 def test_a_malformed_record_key_keeps_the_missing_collection_refusal(vault: Path, managers):

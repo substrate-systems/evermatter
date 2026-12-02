@@ -1958,11 +1958,10 @@ def file_save_value_refusal(root, manifest, action, arguments):
     _validate_hold(True if arguments.get("hold") is None else arguments["hold"])
     manifest, _, _ = _load_guarded_manifest(root, manifest)
     body = arguments.get("body")
-    if body is not None:
-        _validate_body(body)
     if action == "append":
-        if manifest.storage.strategy == "dataset" or (body and manifest.storage.strategy == "markdown-log"):
+        if manifest.storage.strategy == "dataset":
             return None
+        # The append reaches the key and value checks before it considers the body.
         values = arguments["item"]
         _refuse_excluded_authored_names(values)
         values = _registered_classes(root, manifest, values)
@@ -1970,6 +1969,8 @@ def file_save_value_refusal(root, manifest, action, arguments):
             _validate_item_key(key, manifest=manifest, candidate=values)
         written = None
     else:
+        if body is not None:
+            _validate_body(body)
         changes = arguments["changes"]
         key = _validate_update_item_key(root, manifest, arguments.get("item_key"), changes)
         _refuse_excluded_authored_names(changes)

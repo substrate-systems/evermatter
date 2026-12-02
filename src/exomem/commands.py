@@ -16782,8 +16782,7 @@ def declared_refusal_before_queueing(
     save. A declaration change made outside the queue and not committed at this check, such as a direct revise
     that holds the boundary or a saved Planning value, is not seen: the check refuses a value that the change
     adds, and the refusal tells the caller to send it again once that change has committed. A Records update
-    with a valid row key also depends on its current row guards, so any open or newly accepted save leaves that
-    check to replay. A malformed key never reaches the row guards.
+    also depends on its current row guards, so any open or newly accepted save leaves that check to replay.
     """
     from . import request_budget, write_intake
 
@@ -16792,8 +16791,7 @@ def declared_refusal_before_queueing(
         return None
     budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
     leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
-    guard_sensitive = (command.name == operation_entries.RECORDS.command and arguments.get("action") == "update"
-                       and record_memory_module.supplied_item_key_refusal(leaf_arguments) is None)
+    guard_sensitive = command.name == operation_entries.RECORDS.command and arguments.get("action") == "update"
     marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining(), guard_sensitive=guard_sensitive)
     if marker is None:
         return None

@@ -26,7 +26,6 @@ from . import (
     page_ids,
     provenance,
     relation_registry,
-    relation_review,
     request_budget,
     semantic_blocks,
     semantic_contract,
@@ -2061,13 +2060,8 @@ def _require_edit_request(
     id: str | None,
     expected_hash: str | None,
     expected_fingerprint: str | None,
-) -> None:
-    """Refuse a call whose own arguments its operation cannot take, in `observe_memory`'s order.
-
-    The busy intake runs this too (`request_refusal`), with `store_edges` None: whether the
-    vault keeps its pages in the store is state, so the two checks that need it are left to the
-    commit.
-    """
+) -> bool:
+    """Refuse invalid arguments in write order, or return False at a check that needs the storage mode."""
     # Only these operations have a preview entry; elsewhere the surface would queue
     # and report a preview as a write.
     if validate_only and op not in {"supersede", "assess"}:
@@ -2075,10 +2069,13 @@ def _require_edit_request(
             "INVALID_OBSERVE_INPUT",
             f"validate_only previews a supersede or assess; preview {op} as operation validate",
         )
-    if op == "insert" and store_edges is False:
-        raise ObserveMemoryError(
-            "UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault"
-        )
+    if op == "insert":
+        if store_edges is None:
+            return False
+        if not store_edges:
+            raise ObserveMemoryError(
+                "UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault"
+            )
     if unit is not None and unit_ref:
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
@@ -2132,15 +2129,16 @@ def _require_edit_request(
             "UNIT_REFERENCE_REQUIRED",
             f"{op} requires the current unit_ref",
         )
-    if store_edges is False and op in {"update", "remove"} and unit is None and (
-        not expected_hash or not expected_fingerprint
-    ):
-        raise ObserveMemoryError(
-            "DRIFT_GUARDS_REQUIRED",
-            f"{op} requires the current parent hash and unit fingerprint",
-            "Re-read the parent and exact unit, then echo both expected_hash "
-            "and expected_fingerprint.",
-        )
+    if op in {"update", "remove"} and unit is None and (not expected_hash or not expected_fingerprint):
+        if store_edges is None:
+            return False
+        if not store_edges:
+            raise ObserveMemoryError(
+                "DRIFT_GUARDS_REQUIRED",
+                f"{op} requires the current parent hash and unit fingerprint",
+                "Re-read the parent and exact unit, then echo both expected_hash "
+                "and expected_fingerprint.",
+            )
     if op == "remove" and any(
         value is not None
         for value in (
@@ -2177,53 +2175,28 @@ def _require_edit_request(
                 details={"retry_with": missing},
             )
 
+    return True
 
-def request_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpError | None:
-    """The refusal that a call's own arguments get from `observe_memory` before it reads a page.
 
-    The busy intake raises it instead of queueing a save that its replay would refuse, with the code
-    and message that the commit gives for that mistake. It reads no page and no vault state.
-    `arguments` hold the call's defaults too (`commands._arguments_with_defaults`).
-    """
+def argument_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpError | None:
+    """Return a refusal the request and compact metadata decide before reading the vault."""
     op = str(arguments.get("operation") or "").strip().lower()
-    unit_ref, unit, span = arguments.get("unit_ref"), arguments.get("unit"), arguments.get("span")
-    validate_only = bool(arguments.get("validate_only"))
-    fields = {name: arguments.get(name) for name in _REQUEST_ARGUMENTS}
     try:
         _require_operation(op)
         if op in _RELOCATION_OPERATIONS:
             _require_relocation_request(op, arguments)
-        else:
-            _require_edit_request(
-                op, store_edges=None, validate_only=validate_only,
-                unit=unit, unit_ref=unit_ref, span=span,
-                expected_hash=arguments.get("expected_hash"),
-                expected_fingerprint=arguments.get("expected_fingerprint"), **fields,
-            )
+            return None
+        complete = _require_edit_request(
+            op, store_edges=None, validate_only=bool(arguments.get("validate_only")),
+            unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"), span=arguments.get("span"),
+            expected_hash=arguments.get("expected_hash"),
+            expected_fingerprint=arguments.get("expected_fingerprint"),
+            **{name: arguments.get(name) for name in _REQUEST_ARGUMENTS},
+        )
+        if not complete:
+            return None
     except (ObserveMemoryError, OpError) as error:
         return error
-    return None
-
-
-def _require_relation_disposition(value: Any) -> None:
-    """Refuse a relation disposition that no review can take, by the semantic write's own check."""
-    if (reason := relation_review.disposition_refusal(value)) is not None:
-        raise ObserveMemoryError("INVALID_RELATION_REVIEW", reason)
-
-
-def argument_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpError | None:
-    """The refusal that a call's arguments alone decide, or None.
-
-    It checks the request, then compact metadata, then the semantic relation disposition.
-
-    The busy intake queues a save and replays it later, so a save that is certain to be
-    refused would otherwise come back as a queued receipt and fail only at the replay. This
-    reads no page. A unit reference without `kind` keeps the unit's own kind, which only the
-    page knows, so that call is left to the replay. So is a call with dates and no `kind`:
-    the page's registry says whether one kind takes the dates.
-    """
-    if (request := request_refusal(arguments)) is not None:
-        return request
     passed = _compact_names_passed(arguments)
     if passed:
         return _compact_metadata_refusal(
@@ -2232,10 +2205,6 @@ def argument_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpErr
             with_relations=bool(arguments.get("relations")),
             kind_named=arguments.get("kind") is not None,
         )
-    try:
-        _require_relation_disposition(arguments.get("relation_disposition"))
-    except ObserveMemoryError as error:
-        return error
     return None
 
 
