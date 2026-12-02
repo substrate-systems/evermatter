@@ -469,8 +469,8 @@ def _prepare(
     """One page's rows from its stored bytes, and the stamp that goes with them.
 
     None means that the store no longer holds the page. Rows None with an owed stamp means that the
-    attempt failed on these bytes; with a plain stamp, that recall policy does not admit them or that
-    they exceed the preparation budget.
+    attempt failed on these bytes, and a parked one that they exceed the preparation budget; with a
+    plain stamp, that recall policy does not admit them.
     """
     from .. import embeddings
 
@@ -505,9 +505,9 @@ def _prepare(
             )
     except runtime_resources.PreparationBudgetExceeded:
         # These bytes can never fit the bulk budget, so a retry would fail the same way on every turn.
-        # The page is stamped without rows, as an unadmitted page is, and is tried again when it changes.
-        log.warning("store-mode vectors skip %s: too large to embed; recall finds it by its words", rel)
-        return stamp, None
+        # The page stays owed, so the failure stays visible, but parked: tried again when it changes.
+        log.warning("store-mode vectors for %s are owed until it changes: it exceeds the preparation budget", rel)
+        return stamp._replace(owed=True, parked=True), None
     except Exception as error:  # noqa: BLE001 - a page that fails is owed, not skipped
         log.warning("store-mode vectors for %s are owed: %s", rel, error)
         return stamp._replace(owed=True), None
