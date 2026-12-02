@@ -8,7 +8,7 @@ import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import memory_refs
+from . import memory_refs, note_types
 from .entity_types import load_entity_types
 from .kbdir import managed_join
 from .vault import PathGuardError, kb_root, parse_frontmatter, read_guarded_text
@@ -208,7 +208,7 @@ def resolve_entity_candidate(
             except (OSError, UnicodeError, ValueError):
                 continue
             if (
-                str(frontmatter.get("type") or "").casefold() != "entity"
+                not note_types.entity_hub(frontmatter.get("type"))
                 or str(frontmatter.get("status") or "").casefold() != "active"
             ):
                 continue
@@ -301,7 +301,7 @@ def claimed_names(
                 )
             except (OSError, UnicodeError, ValueError):
                 continue
-            if str(frontmatter.get("type") or "").casefold() != "entity":
+            if not note_types.entity_hub(frontmatter.get("type")):
                 continue
             rel_path = path.relative_to(vault_root).as_posix()
             for spelling in (

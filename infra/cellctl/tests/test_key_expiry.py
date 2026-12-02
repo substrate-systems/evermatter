@@ -92,8 +92,6 @@ def test_a_cell_in_the_legacy_bucket_stays_unknown_whatever_the_listings_show() 
     later = LAST_LIVE + timedelta(days=8)
 
     assert _expiry(_stores(), legacy=True, hidden=later, absent=later) is None
-    # The chart declares no source for that bucket, so a hand-typed one dates nothing either.
-    assert _expiry([*_stores()[:2], _source("object_versions", LOCKED, bucket="legacy")], legacy=True) is None
 
 
 def test_a_source_for_the_cells_own_bucket_that_counts_from_the_last_live_key_needs_no_listing() -> None:

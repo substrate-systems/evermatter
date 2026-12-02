@@ -264,10 +264,13 @@ def governed_frontmatter_reason(
         return None
     # Deferred: `semantic_language_registry` imports this module. The vocabulary still has
     # exactly one definition, the verdict registry.
-    from . import semantic_labels, semantic_language_registry, semantic_units
+    from . import note_types, semantic_labels, semantic_language_registry, semantic_units
 
     normalized_type = str(page_type or "").strip().casefold()
-    if normalized_type != "experiment":
+    # `outcome` is a typed field of the note types that declare it (the shipped experiment and
+    # its promoted children); the page's own vault decides which types those are.
+    definition = note_types.Basis(page[0] if page is not None else None).resolve(page_type).note_type
+    if definition is None or "outcome" not in definition.fields:
         return (
             "`outcome:` is an experiment-only field; this page has type "
             f"{normalized_type or 'none'}. Record how a non-experiment "

@@ -52,7 +52,8 @@ STATEMENT_UNIT_METADATA_KEYS = (
 # Closed metadata keys of the semantic-unit language, shared with the writer and the bootstrap.
 # nosemgrep: ep-word-set -- closed keys of the unit language, fixed by its spec
 GOVERNED_UNIT_METADATA_KEYS = (
-    "verdict", "check_by", "as_of", "until", *BELIEF_UNIT_METADATA_KEYS,
+    "verdict", "check_by", "as_of", "until", "as_of_precision", "until_precision",
+    *BELIEF_UNIT_METADATA_KEYS,
     *STATEMENT_UNIT_METADATA_KEYS,
 )
 _RESERVED_METADATA_KEYS = frozenset(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import pathlib
 import subprocess
 import time
 import uuid
@@ -407,6 +408,34 @@ def _all_rendered_containers(spec: CellManifestSpec) -> list[dict]:
         render_restore_job(held, bucket_name="b", endpoint="https://s3.example", snapshot_id="a" * 64)["spec"]["template"]["spec"],
     ]
     return [container for pod in pod_specs for container in [*pod.get("initContainers", []), *pod["containers"]]]
+
+
+def test_no_pod_cellctl_renders_outlives_the_break_glass_hour_by_its_termination_grace() -> None:
+    # A break-glass session ends when the reaper deletes the pod, and the pod then runs for its grace
+    # period. A binding lasts at most maxTtlMinutes and the reaper runs every reaperPeriodSeconds, so a
+    # longer grace lets a session outlive the certificate's hour (make-cloud-cells-operator-resistant D6).
+    # Kubernetes' default grace is 30 s, which counts as the value of a pod that sets none.
+    import yaml
+
+    chart = yaml.safe_load((pathlib.Path(__file__).resolve().parents[2] / "helm/platform/values.yaml").read_text(encoding="utf-8"))
+    values = chart["breakGlass"]
+    ceiling = 3600 - values["maxTtlMinutes"] * 60 - values["reaperPeriodSeconds"]
+    spec = _spec(hold_started_at="2026-01-01T00:00:00+00:00", hold_kind="backup",
+                 catalogue_build_resources=ResourceSettings("2", "2", "3Gi", "3Gi"))
+    storage = dict(bucket_name="b", endpoint="https://s3.example")
+    pods = {
+        "cell": manifests.render_statefulset(spec),
+        "backup": manifests.render_backup_job(spec, **storage),
+        "restore": manifests.render_restore_job(spec, snapshot_id="a" * 64, **storage),
+        "clone restore": manifests.render_clone_restore_job(spec, snapshot_claim="claim"),
+        "prepare": manifests.render_prepare_job(spec, node="agent-1", image=spec.image),
+        "catalogue build": manifests.render_catalogue_build_job(spec, deadline_seconds=1800, node="agent-1"),
+        "restic verification": manifests.render_restic_verify_job(
+            spec, attempt_id="attempt", part=1, total=2, download_kib_per_second=8192, deadline_seconds=300,
+            start_before=1_800_000_000, statefulset_uid="uid", **storage),
+    }
+    grace = {name: pod["spec"]["template"]["spec"].get("terminationGracePeriodSeconds", 30) for name, pod in pods.items()}
+    assert max(grace.values()) <= ceiling, grace
 
 
 def test_no_rendered_container_sets_home_or_any_xdg_variable() -> None:

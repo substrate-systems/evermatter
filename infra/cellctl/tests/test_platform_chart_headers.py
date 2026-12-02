@@ -618,7 +618,12 @@ def test_only_a_labelled_cell_job_may_run_another_image_and_the_job_policy_selec
         "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
     )
     policy_names = sorted(doc["metadata"]["name"] for doc in documents if doc.get("kind") == "ImageValidatingPolicy")
-    assert policy_names == ["exomem-release-image-cellctl", "exomem-release-image-cloud-cell", "exomem-release-image-cloud-cell-job"]
+    assert policy_names == [
+        "exomem-release-image-cellctl",
+        "exomem-release-image-cloud-cell",
+        "exomem-release-image-cloud-cell-job",
+        "exomem-release-image-exomem-break-glass-reaper",
+    ]
 
     native = _find(documents, "ValidatingAdmissionPolicy", "exomem-cell-job-image")["spec"]
     (native_rule,) = native["validations"]
@@ -640,6 +645,29 @@ def test_only_a_labelled_cell_job_may_run_another_image_and_the_job_policy_selec
     (native_producers,) = [c["expression"] for c in native["matchConditions"] if c["name"] == "confined-producer"]
     (job_producers,) = [c["expression"] for c in job["matchConditions"] if c["name"] == "expected-producer"]
     assert job_producers.split() == native_producers.split()
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_every_deployment_on_the_cellctl_image_is_one_the_deploy_identity_updates() -> None:
+    # Catches a release that rolls cellctl and leaves a second Deployment (the break-glass reaper) on the
+    # old image: the deploy group can patch only the Deployments that operatorDeploy.workloads lists.
+    documents = _helm_template(
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=substrate-systems/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+    )
+    values = yaml.safe_load((PLATFORM_CHART / "values.validation.yaml").read_text(encoding="utf-8"))
+    repository = values["cellctl"]["image"].split("@")[0]
+    on_cellctl_image = {
+        document["metadata"]["name"] for document in documents if document.get("kind") == "Deployment"
+        and any(c["image"].startswith(repository + "@") for c in document["spec"]["template"]["spec"]["containers"])
+    }
+    assert {"cellctl", "exomem-break-glass-reaper"} <= on_cellctl_image
+    for name in on_cellctl_image:
+        role = _find(documents, "Role", f"exomem-image-deploy-{name}")
+        assert role["rules"][0]["resourceNames"] == [name]
+        policy = _find(documents, "ImageValidatingPolicy", f"exomem-release-image-{name}")["spec"]
+        assert any('predicate.family == "cellctl"' in v["expression"] for v in policy["validations"]), name
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
@@ -1044,6 +1072,8 @@ def test_only_the_edge_namespace_may_request_a_certificate_from_the_cloud_cluste
 
 RETIRED_OPERATOR_GROUP = "exomem:operators"
 BREAK_GLASS_GROUP = "exomem:break-glass"
+BREAK_GLASS_ROLE = "exomem-break-glass-cell"
+BREAK_GLASS_TTL_LABEL = "exomem.io/break-glass-ttl"
 CONNECT_SUBRESOURCES = {"pods/exec", "pods/attach", "pods/portforward", "pods/proxy", "pods/ephemeralcontainers"}
 
 
@@ -1101,14 +1131,72 @@ def test_the_everyday_operator_reads_status_events_and_logs_but_no_secret_or_con
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
-def test_the_break_glass_group_is_bound_to_cluster_admin_and_nothing_else() -> None:
-    # D4: no standing credential carries this group; a one-hour certificate
-    # minted through an approved CSR does.
-    (binding,) = _group_bindings(_helm_template(), BREAK_GLASS_GROUP)
-    assert binding["kind"] == "ClusterRoleBinding"
-    assert binding["metadata"]["name"] == "exomem-break-glass"
-    assert binding["roleRef"] == {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "cluster-admin"}
-    assert binding["subjects"] == [{"kind": "Group", "name": BREAK_GLASS_GROUP, "apiGroup": "rbac.authorization.k8s.io"}]
+def test_no_binding_names_the_break_glass_group_and_the_role_a_binding_gets_execs_only() -> None:
+    # D6 amendment (task 4.8): the chart holds no standing break-glass binding; an opening creates one
+    # RoleBinding of this role for its one user. The group only opens the connect guard. Catches a role
+    # that reads a cell's Secret, whose backup password and object-store key outlive the opening.
+    documents = _helm_template()
+    assert not _group_bindings(documents, BREAK_GLASS_GROUP)
+    assert not [doc for doc in documents if doc.get("kind") in {"RoleBinding", "ClusterRoleBinding"}
+                and doc["roleRef"]["name"] in {"cluster-admin", BREAK_GLASS_ROLE}]
+    role = _find(documents, "ClusterRole", BREAK_GLASS_ROLE)
+    granted = {(group, resource): set(rule["verbs"]) for rule in role["rules"]
+               for group in rule["apiGroups"] for resource in rule["resources"]}
+    # `kubectl exec` reads the pod first.
+    assert granted == {("", "pods"): {"get"}, ("", "pods/exec"): {"create"}}
+    assert all("resourceNames" not in rule and "nonResourceURLs" not in rule for rule in role["rules"])
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_mint_the_reaper_and_the_overdue_check_take_their_values_from_the_one_chart_block() -> None:
+    # D6 amendment (task 4.8): the role, the TTL label and the bound live in `breakGlass`; a changed
+    # value reaches the admission policy, the mint's ConfigMap, the reaper and cellctl's check alike,
+    # and no Python module or script repeats one. Catches a mint that still asks for 55 minutes where
+    # the deployment set a shorter bound.
+    documents = _helm_template("--set", "breakGlass.maxTtlMinutes=40", "--set", "breakGlass.overdueAfterMinutes=4")
+    mint = _find(documents, "ConfigMap", "exomem-break-glass")
+    assert mint["metadata"]["namespace"] == "exomem-platform"
+    assert mint["data"] == {"group": BREAK_GLASS_GROUP, "role": BREAK_GLASS_ROLE, "ttlLabel": BREAK_GLASS_TTL_LABEL,
+                            "commonNamePrefix": "exomem-break-glass", "maxTtlSeconds": str(40 * 60)}
+    reaper = _find(documents, "Deployment", "exomem-break-glass-reaper")["spec"]["template"]["spec"]
+    (container,) = reaper["containers"]
+    assert container["args"] == ["reap"]
+    assert container["image"] == _find(documents, "Deployment", "cellctl")["spec"]["template"]["spec"]["containers"][0]["image"]
+    assert reaper["serviceAccountName"] == "exomem-break-glass-reaper"
+    reaper_env = {entry["name"]: entry["value"] for entry in container["env"]}
+    cellctl_env = _container_env(documents, "cellctl")
+    policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-break-glass-binding")["spec"]
+    ttl_format = {variable["name"]: variable["expression"] for variable in policy["variables"]}["ttlFormatOk"]
+    for env in (reaper_env, {name: entry["value"] for name, entry in cellctl_env.items() if "value" in entry}):
+        assert env["CELLCTL_BREAK_GLASS_ROLE"] == BREAK_GLASS_ROLE
+        assert env["CELLCTL_BREAK_GLASS_TTL_LABEL"] == BREAK_GLASS_TTL_LABEL
+        assert env["CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS"] == str(40 * 60)
+        # The reaper reads a label with the pattern that admission checks it with.
+        assert ttl_format == f"variables.ttl.matches('{env['CELLCTL_BREAK_GLASS_TTL_PATTERN']}')"
+    assert cellctl_env["CELLCTL_BREAK_GLASS_OVERDUE_SECONDS"]["value"] == str(4 * 60)
+    messages = " ".join(validation["message"] for validation in policy["validations"])
+    assert "at most 40 minutes" in messages and BREAK_GLASS_TTL_LABEL in messages
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_reaper_may_only_list_and_delete_bindings_and_delete_pods_and_cellctl_may_only_list_them() -> None:
+    documents = _helm_template()
+    reaper_role = _find(documents, "ClusterRole", "exomem-break-glass-reaper")
+    assert {(group, resource): set(rule["verbs"]) for rule in reaper_role["rules"]
+            for group in rule["apiGroups"] for resource in rule["resources"]} == {
+        ("rbac.authorization.k8s.io", "rolebindings"): {"list", "delete"},
+        ("", "pods"): {"deletecollection"},
+    }
+    (binding,) = [doc for doc in documents if doc.get("kind") == "ClusterRoleBinding"
+                  and doc["roleRef"]["name"] == "exomem-break-glass-reaper"]
+    assert binding["subjects"] == [{"kind": "ServiceAccount", "name": "exomem-break-glass-reaper", "namespace": "exomem-cloud"}]
+    cellctl_role = _find(documents, "ClusterRole", "cellctl")
+    on_bindings = [rule for rule in cellctl_role["rules"] if "rolebindings" in rule["resources"]]
+    assert [(rule["apiGroups"], rule["verbs"]) for rule in on_bindings] == [(["rbac.authorization.k8s.io"], ["list"])]
+    policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-break-glass-reaper-scope")["spec"]
+    assert policy["failurePolicy"] == "Fail"
+    assert _find(documents, "ValidatingAdmissionPolicyBinding", "exomem-break-glass-reaper-scope")["spec"] == {
+        "policyName": "exomem-break-glass-reaper-scope", "validationActions": ["Deny"]}
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")

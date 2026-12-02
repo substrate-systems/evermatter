@@ -622,18 +622,20 @@ def test_operator_configuration_keeps_certificate_verification(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("requested", [False, True])
-def test_abort_only_renders_the_shipped_break_glass_binding(monkeypatch, tmp_path, requested) -> None:
-    """The optional operator must mint its own identity without breaking ordinary observer exec."""
+def test_abort_only_renders_the_one_cell_break_glass_role_and_the_mint_values(monkeypatch, tmp_path, requested) -> None:
+    """The optional operator mints its own opening, so it gets the role it binds and the values the mint reads,
+    and not the CONNECT guard."""
     from types import SimpleNamespace
 
-    import yaml
-
-    documents = list(yaml.safe_load_all((platform.PLATFORM_CHART / "templates/operator-access.yaml").read_text()))
-    binding = next(doc for doc in documents if doc["metadata"]["name"] == "exomem-break-glass")
+    # The documents stand in for the chart's templates/operator-access.yaml; the role's name is the chart's own value.
+    role = {"kind": "ClusterRole", "metadata": {"name": platform.BREAK_GLASS_ROLE}}
+    guard = {"kind": "ValidatingAdmissionPolicy", "metadata": {"name": "connect-guard"}}
+    reader = {"kind": "ClusterRole", "metadata": {"name": "routine-reader"}}
+    mint_values = {"kind": "ConfigMap", "metadata": {"name": "mint-values"}}
 
     def render(_stack, _values, **kwargs):
         return [("templates/cloud-storage-class.yaml", {"kind": "StorageClass", "metadata": {"name": "test-storage"}}),
-                *[("templates/operator-access.yaml", doc) for doc in documents
+                *[("templates/operator-access.yaml", doc) for doc in (guard, role, reader, mint_values)
                   if "templates/operator-access.yaml" in kwargs["show_only"]]]
 
     monkeypatch.setattr(platform, "render_chart", render)
@@ -642,7 +644,7 @@ def test_abort_only_renders_the_shipped_break_glass_binding(monkeypatch, tmp_pat
     stack = SimpleNamespace(postgres=SimpleNamespace(ip="192.0.2.3"), workdir=tmp_path, k3s=SimpleNamespace(ip="192.0.2.5"),
                             object_store=SimpleNamespace(endpoint=lambda **_kwargs: "https://192.0.2.4"))
     rendered = platform._render(stack, config).rendered
-    assert rendered[1:] == ([binding] if requested else [])
+    assert rendered[1:] == ([role, mint_values] if requested else [])
 
 
 def test_the_chart_value_for_the_transfer_tools_follows_the_setting_the_large_import_run_reads(monkeypatch, tmp_path) -> None:

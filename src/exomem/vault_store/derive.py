@@ -77,6 +77,7 @@ def prepare_lexical_page(
     page, state = _parse(root, rel, raw, mtime_ns, type_basis)
     rows = lexstore.page_rows(
         root, rel, raw, page=page, state=state, mtime_ns=mtime_ns, in_kb=in_kb, in_vault=in_vault,
+        owner_type_basis=type_basis,
     )
     return _LexicalPage(page, state, rows)
 

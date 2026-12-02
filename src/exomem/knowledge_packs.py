@@ -16,11 +16,12 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from . import capabilities, operation_entries
+from . import capabilities, operation_entries, semantic_language_registry
 from .entity_types import ENTITY_TYPE_IDS, load_entity_types
 from .kbdir import managed_join
 from .text_scripts import comparison_words
 from .vault import PlannedWrite, batch_atomic_write, kb_root
+from .vocabulary import registry as vocabulary_registry
 
 PACK_DIRECTORY = "packs"
 PACK_SELECTION_DIR = "_Packs"
@@ -59,22 +60,21 @@ PACK_WORKFLOW_REQUIRED_FIELDS: frozenset[str] = frozenset(
     {"title", "intent", "route", "example"}
 )
 PACK_WORKFLOW_ALLOWED_FIELDS: frozenset[str] = PACK_WORKFLOW_REQUIRED_FIELDS
-# Debt (C13): a closed manifest schema that mixes page types and kinds, so no kind trait reaches it.
-PACK_ALLOWED_PRIMITIVES: frozenset[str] = frozenset(
-    {
-        "source",
-        "evidence",
-        "case",
-        "decision",
-        "record",
-        "asset",
-        "production",
-        "entity",
-        "failure",
-        "pattern",
-        "experiment",
-    }
-)
+
+
+def allowed_primitives() -> frozenset[str]:
+    """The names a pack's `primitives` may use: the shipped note types, entity types and kinds.
+
+    A pack ships inside the package, so it names only what the package ships; each registry owns
+    its own list, and this union is the one place a pack's vocabulary is read from them.
+    """
+    return frozenset(
+        {entry.key for entry in vocabulary_registry.pack_entries("note-types.yaml")}
+        | set(ENTITY_TYPE_IDS)
+        | set(semantic_language_registry.core_registry().core_kinds)
+    )
+
+
 PACK_ALLOWED_ACTIONS: frozenset[str] = frozenset(
     {
         "save",
@@ -186,7 +186,7 @@ def pack_schema() -> dict:
         "directory": f"src/exomem/{PACK_DIRECTORY}/",
         "required_fields": sorted(PACK_REQUIRED_FIELDS),
         "optional_fields": sorted(PACK_OPTIONAL_FIELDS),
-        "allowed_primitives": sorted(PACK_ALLOWED_PRIMITIVES),
+        "allowed_primitives": sorted(allowed_primitives()),
         "allowed_actions": sorted(PACK_ALLOWED_ACTIONS),
         "workflow_required_fields": sorted(PACK_WORKFLOW_REQUIRED_FIELDS),
         "selection_manifest": managed_join(f"{PACK_SELECTION_DIR}/{PACK_SELECTION_FILE}"),
@@ -274,7 +274,7 @@ def validate_pack_dict(
     )
 
     primitives = _string_tuple("primitives")
-    bad_primitives = sorted(set(primitives) - PACK_ALLOWED_PRIMITIVES)
+    bad_primitives = sorted(set(primitives) - allowed_primitives())
     if bad_primitives:
         raise PackValidationError(
             "INVALID_PRIMITIVE",

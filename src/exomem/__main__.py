@@ -2118,6 +2118,8 @@ def _relations_main(argv: list[str]) -> int:
         print(json.dumps(result, ensure_ascii=False))
     else:
         print(relation_census.summary_line(result))
+        for line in relation_census.links_lines(result):
+            print(line)
         print(f"  served by: {served_by}")
     return 0
 
