@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Evermatter Cloud break-glass mint. Run on the K3s server, as root, from a checkout of
+# the reviewed release. docs/runbooks/cloud-operator-access.md says when to open one.
+#
+#   cloud_break_glass.sh mint CELL_ID NAMESPACE...
+#     Mint an identity for one cell that lives for one hour, and bind it to the one-cell
+#     role in each NAMESPACE: the cell's own namespace or one of its scratch namespaces.
+#     Name only the namespaces the task needs. Print the directory that holds the
+#     kubeconfig. Progress goes to standard error.
+#   cloud_break_glass.sh bind DIRECTORY NAMESPACE
+#     Bind the opening in DIRECTORY to one more namespace, such as a scratch namespace
+#     created after the mint.
+#
+# The identity can exec into pods and read the namespaces it is bound in. Everything
+# else, including every write and every log, runs as the admin kubeconfig in the same
+# node session. The cluster ends the opening: its bindings carry a TTL, and the reaper
+# deletes the pods of a namespace whose last binding has lapsed. cloud_restore.sh sources
+# this file and calls break_glass_mint and break_glass_bind.
+
+# These equal breakGlass in infra/helm/platform/values.yaml. The chart's admission policy
+# refuses an identity, role or label that differs, and the K3s runbook test mints through
+# this file, so a stale value fails there.
+BREAK_GLASS_GROUP=exomem:break-glass
+BREAK_GLASS_ROLE=exomem-break-glass-cell
+BREAK_GLASS_TTL_LABEL=exomem.io/break-glass-ttl
+BREAK_GLASS_NAME_PREFIX=exomem-break-glass
+# 55 minutes: the reaper's period and a pod's termination grace fit in the last five.
+BREAK_GLASS_MAX_TTL_SECONDS=3300
+BREAK_GLASS_RESERVE_SECONDS=300
+: "${K3S:=k3s}"
+: "${ADMIN_KUBECONFIG:=/etc/rancher/k3s/k3s.yaml}"
+
+_break_glass_admin() { "$K3S" kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
+
+# The label's lifetime in seconds: at most 55 minutes, and the reserve short of the
+# certificate's end, so a session that the reaper ends still ends inside the hour.
+_break_glass_ttl() {
+  local ttl=$(($1 - $(date -u +%s) - BREAK_GLASS_RESERVE_SECONDS))
+  [ "$ttl" -le "$BREAK_GLASS_MAX_TTL_SECONDS" ] || ttl=$BREAK_GLASS_MAX_TTL_SECONDS
+  [ "$ttl" -ge 60 ] || return 1
+  printf '%ss' "$ttl"
+}
+
+# _break_glass_bind USER OPENING NAMESPACE NOT_AFTER: one RoleBinding, which admission accepts
+# only for a user named after the namespace's cell.
+_break_glass_bind() {
+  local ttl
+  ttl=$(_break_glass_ttl "$4") || { echo '!! the opening has under six minutes left; mint a new one' >&2; return 1; }
+  _break_glass_admin create -f - >/dev/null <<BINDING || return 1
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: break-glass-${2}
+  namespace: ${3}
+  labels:
+    ${BREAK_GLASS_TTL_LABEL}: ${ttl}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ${BREAK_GLASS_ROLE}
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: ${1}
+BINDING
+}
+
+_break_glass_field() { sed -n "s/^$2=//p" "$1/opening"; }
+
+# break_glass_bind DIRECTORY NAMESPACE
+break_glass_bind() {
+  local dir=$1 user opening not_after
+  [ "$#" -eq 2 ] || { echo 'usage: bind DIRECTORY NAMESPACE' >&2; return 1; }
+  [ -s "$dir/opening" ] || { echo "!! $dir holds no opening" >&2; return 1; }
+  user=$(_break_glass_field "$dir" user) opening=$(_break_glass_field "$dir" opening)
+  not_after=$(_break_glass_field "$dir" not_after)
+  _break_glass_bind "$user" "$opening" "$2" "$not_after"
+}
+
+_break_glass_mint() {
+  local dir=$1 cell=$2 opening user csr cert enddate not_after server whoami namespace kc="$1/kubeconfig"
+  shift 2
+  [[ "$cell" =~ ^[a-z2-7]{16}$ ]] || { echo '!! CELL_ID is not a cell ID' >&2; return 1; }
+  [ "$#" -gt 0 ] || { echo '!! name at least one namespace' >&2; return 1; }
+  opening=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n') || return 1
+  user="$BREAK_GLASS_NAME_PREFIX:$cell:$opening"
+  csr="$BREAK_GLASS_NAME_PREFIX-$opening"
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$dir/key.pem" 2>/dev/null || return 1
+  openssl req -new -key "$dir/key.pem" -subj "/O=$BREAK_GLASS_GROUP/CN=$user" -out "$dir/csr.pem" || return 1
+  _break_glass_admin apply -f - >/dev/null <<CSR || return 1
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata:
+  name: ${csr}
+spec:
+  request: $(base64 -w0 < "$dir/csr.pem")
+  signerName: kubernetes.io/kube-apiserver-client
+  expirationSeconds: 3600
+  usages: [digital signature, client auth]
+CSR
+  _break_glass_admin certificate approve "$csr" >/dev/null || return 1
+  cert=""
+  for _ in $(seq 30); do
+    cert=$(_break_glass_admin get csr "$csr" -o jsonpath='{.status.certificate}') && [ -n "$cert" ] && break
+    sleep 1
+  done
+  [ -n "$cert" ] || return 1
+  printf '%s' "$cert" | base64 -d > "$dir/cert.pem" || return 1
+  # The signer must have honoured expirationSeconds: at most an hour from now (a minute's
+  # slack for clock granularity), never its default year.
+  enddate=$(openssl x509 -in "$dir/cert.pem" -noout -enddate | cut -d= -f2) || return 1
+  echo "notAfter=$enddate"
+  not_after=$(date -u -d "$enddate" +%s) || return 1
+  [ "$not_after" -le $(($(date -u +%s) + 3660)) ] || { echo '!! the signer gave more than an hour' >&2; return 1; }
+  _break_glass_admin config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' \
+    | base64 -d > "$dir/ca.pem" || return 1
+  server=$(_break_glass_admin config view --raw -o jsonpath='{.clusters[0].cluster.server}') || return 1
+  "$K3S" kubectl --kubeconfig "$kc" config set-cluster exomem --server="$server" \
+    --certificate-authority="$dir/ca.pem" --embed-certs=true >/dev/null || return 1
+  "$K3S" kubectl --kubeconfig "$kc" config set-credentials "$BREAK_GLASS_NAME_PREFIX" \
+    --client-certificate="$dir/cert.pem" --client-key="$dir/key.pem" --embed-certs=true >/dev/null || return 1
+  "$K3S" kubectl --kubeconfig "$kc" config set-context break-glass --cluster=exomem \
+    --user="$BREAK_GLASS_NAME_PREFIX" >/dev/null || return 1
+  "$K3S" kubectl --kubeconfig "$kc" config use-context break-glass >/dev/null || return 1
+  rm -f -- "$dir/key.pem" "$dir/csr.pem" "$dir/cert.pem" "$dir/ca.pem"
+  printf 'user=%s\nopening=%s\ncsr=%s\nnot_after=%s\n' "$user" "$opening" "$csr" "$not_after" > "$dir/opening" || return 1
+  whoami=$("$K3S" kubectl --kubeconfig "$kc" auth whoami) || return 1
+  [[ "$whoami" == *"$user"* ]] || { echo '!! the new identity is not accepted' >&2; return 1; }
+  for namespace in "$@"; do
+    _break_glass_bind "$user" "$opening" "$namespace" "$not_after" || return 1
+  done
+  # shellcheck disable=SC2034 # the sourcing script reads it
+  BREAK_GLASS_NOT_AFTER=$not_after
+  echo "break-glass opening=$user csr=$csr namespaces=$*"
+}
+
+# break_glass_mint DIRECTORY CELL_ID NAMESPACE...: DIRECTORY is a new private directory. A
+# failed mint removes it, so no key outlives the failure. A success sets BREAK_GLASS_NOT_AFTER
+# to the certificate's end, in epoch seconds.
+break_glass_mint() {
+  _break_glass_mint "$@" || { rm -rf -- "$1"; return 1; }
+}
+
+break_glass_cli() {
+  local dir
+  case "${1:-}" in
+    mint)
+      shift
+      dir=$(mktemp -d "${BREAK_GLASS_TMP:-/dev/shm}/exomem-break-glass.XXXXXX") || return 1
+      break_glass_mint "$dir" "$@" >&2 || return 1
+      printf '%s\n' "$dir"
+      ;;
+    bind) shift && break_glass_bind "$@" ;;
+    *) echo 'usage: cloud_break_glass.sh mint CELL_ID NAMESPACE... | bind DIRECTORY NAMESPACE' >&2; return 2 ;;
+  esac
+}
+
+# Sourcing the file only defines the functions.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  set -euo pipefail
+  umask 077
+  break_glass_cli "$@"
+fi

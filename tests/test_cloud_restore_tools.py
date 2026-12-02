@@ -447,12 +447,12 @@ def test_in_place_restore_guards_distinguish_the_read_only_verifier(monkeypatch,
     monkeypatch.setattr(manifests, "_apply", lambda _context, document, _manager: applied.append(document))
 
     if writable_pod:
-        assert manifests.main(["idle", "--context", "fixture", "--cell-id", CELL_ID]) == 1
+        assert manifests.main(["idle", "--kubeconfig", "fixture", "--cell-id", CELL_ID]) == 1
         with pytest.raises(ValueError, match="a pod still runs"):
             manifests.apply_in_place("fixture", CELL_ID, SNAPSHOT, "restore-manager")
         assert not applied
     else:
-        assert manifests.main(["idle", "--context", "fixture", "--cell-id", CELL_ID]) == 0
+        assert manifests.main(["idle", "--kubeconfig", "fixture", "--cell-id", CELL_ID]) == 0
         manifests.apply_in_place("fixture", CELL_ID, SNAPSHOT, "restore-manager")
         assert applied[0]["metadata"]["labels"][manifests.JOB_KIND_LABEL] == manifests.JOB_KIND_RESTORE
 
@@ -460,7 +460,7 @@ def test_in_place_restore_guards_distinguish_the_read_only_verifier(monkeypatch,
     workloads["jobs"] = []
     pod["metadata"].pop("ownerReferences")
     capsys.readouterr()
-    assert manifests.main(["running-pods", "--context", "fixture", "--cell-id", CELL_ID]) == 0
+    assert manifests.main(["running-pods", "--kubeconfig", "fixture", "--cell-id", CELL_ID]) == 0
     assert capsys.readouterr().out.splitlines() == ([pod["metadata"]["name"]] if writable_pod else [])
 
 
@@ -477,7 +477,7 @@ def test_verifier_statefulset_lookup_has_both_request_and_subprocess_deadlines(m
 
     monkeypatch.setattr(manifests.subprocess, "run", timed_out)
 
-    assert manifests.main(["running-pods", "--context", "fixture", "--cell-id", CELL_ID]) == 1
+    assert manifests.main(["running-pods", "--kubeconfig", "fixture", "--cell-id", CELL_ID]) == 1
     assert "timed out" in capsys.readouterr().err
 
 
@@ -863,7 +863,7 @@ def test_the_drill_reads_the_cutoff_from_the_restore_log_and_fails_without_one(
     )
 
     result = _restore_shell(
-        tmp_path, 'SCRATCH=scratch; k() { cat "$LOG"; }\nread_snapshot_cutoff job\necho "$CUTOFF_NS"', LOG=str(log)
+        tmp_path, 'SCRATCH=scratch; admin() { cat "$LOG"; }\nread_snapshot_cutoff job\necho "$CUTOFF_NS"', LOG=str(log)
     )
 
     if has_time:
