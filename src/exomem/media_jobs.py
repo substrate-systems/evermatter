@@ -35,6 +35,8 @@ RUNNING = "running"
 BLOCKED = "blocked"
 FAILED = "failed"
 COMPLETED = "completed"
+#: The states from which a retained offload demand may return to the queue (`MediaJobStore.rearm_offload`).
+REARMABLE_OFFLOAD_STATES = (FAILED, BLOCKED)
 # This queue token names offload-only work, not a vocabulary classification.
 OFFLOAD_MEDIA_TYPE = "binary"
 # The ledger uses one private row kind for a filing's preview demands.
@@ -1587,9 +1589,10 @@ class MediaJobStore:
                     "returns = CASE WHEN ? THEN 0 ELSE returns + 1 END, "
                     f"retry_at = ? + CASE WHEN ? THEN 0 ELSE {_RETRY_WAIT_SQL} END "
                     "WHERE id = ? AND claim_revision = ? "
-                    "AND do_offload = 1 AND state IN ('failed', 'blocked') AND NOT EXISTS "
-                    "(SELECT 1 FROM media_job_results WHERE media_job_results.job_id = jobs.id)",
-                    (now, int(explicit), int(explicit), now, int(explicit), job.id, job.claim_revision),
+                    f"AND do_offload = 1 AND state IN ({','.join('?' for _state in REARMABLE_OFFLOAD_STATES)}) "
+                    "AND NOT EXISTS (SELECT 1 FROM media_job_results WHERE media_job_results.job_id = jobs.id)",
+                    (now, int(explicit), int(explicit), now, int(explicit), job.id, job.claim_revision,
+                     *REARMABLE_OFFLOAD_STATES),
                 ).rowcount == 1
         finally:
             conn.close()
