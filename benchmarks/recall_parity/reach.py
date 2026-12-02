@@ -54,6 +54,7 @@ from urllib.parse import quote
 from . import private
 
 RUN_SCHEMA = "recall-parity/reach/1"
+SNAPSHOT_DIGEST_VERSION = 2
 #: The capture asks for the full reply: the compact one drops each lead's links and every block's `missing`
 #: entries, and the scorer reads the packet that recall assembled (`recall_packet`), not its compact projection.
 RECALL_ARGUMENTS: dict[str, Any] = {"max_chars": 8000, "response_detail": "full"}
@@ -146,6 +147,7 @@ def isolated_environment(
         "EXOMEM_CONFIG_PATH": str(arm_dir / "config.json"),
         "EXOMEM_WRITER_LEASE_STATE_DIR": str(arm_dir / "leases"),
         "EXOMEM_WRITER_LEASE_URL": "",
+        "EXOMEM_WRITER_LEASE_TOPOLOGY": "",
         # The lexical profile is the default. A run that asks for embeddings must get them or stop.
         "EXOMEM_DISABLE_EMBEDDINGS": "" if embeddings else "1",
         # The capture starts the product's own warm-up thread; an inherited switch must not turn it off.
@@ -459,11 +461,10 @@ def snapshot_digest(vault: Path) -> str:
         if path.is_symlink():
             raise ReachError("the vault snapshot contains a symlink; supply a self-contained snapshot")
         if path.is_file():
-            digest.update(path.relative_to(vault).as_posix().encode() + b"\0")
-            with path.open("rb") as handle:
-                for block in iter(lambda: handle.read(1 << 20), b""):
-                    digest.update(block)
-            digest.update(b"\0")
+            relative = path.relative_to(vault).as_posix().encode()
+            digest.update(len(relative).to_bytes(8, "big"))
+            digest.update(relative)
+            digest.update(bytes.fromhex(_file_digest(path)))
     return digest.hexdigest()
 
 
@@ -590,6 +591,7 @@ def capture_arm(
         "finished_utc": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
         "vault": str(source_vault),
         "snapshot_sha256": snapshot_sha256,
+        "snapshot_digest_version": SNAPSHOT_DIGEST_VERSION,
         "cases_sha256": hashlib.sha256(cases_bytes).hexdigest(),
         "case_ids": [case["id"] for case in cases],
         "recall_arguments": RECALL_ARGUMENTS,
@@ -613,20 +615,23 @@ def capture_arm(
 
 
 def shared_snapshot(
-    root: Path, run: str, arms: Mapping[str, Arm], cases_sha256: str, *, records_variant: bool
+    root: Path, run: str, arms: Mapping[str, Arm], *, records_variant: bool, cases_sha256: str | None = None
 ) -> Path:
     """Resolve references against the shared inputs, refusing unrelated captures.
 
     Arms that recorded a snapshot digest match by it, so a snapshot may move; older arms match by path.
     An arm's own copy is preferred, since it holds the snapshot's bytes wherever the source now lies.
     """
-    for name, arm in arms.items():
-        if arm.manifest["cases_sha256"] != cases_sha256:
-            raise ReachError(f"arm {name} was captured against a different cases file")
     base, cand = [arm.manifest for arm in arms.values()]
+    expected_cases = cases_sha256 if cases_sha256 is not None else base["cases_sha256"]
+    for name, arm in arms.items():
+        if arm.manifest["cases_sha256"] != expected_cases:
+            raise ReachError(f"arm {name} was captured against a different cases file")
     if base.get("records_collections") != cand.get("records_collections"):
         raise ReachError("the two arms were captured with different Records collection coverage")
     base_records, cand_records = base.get("records_input_sha256"), cand.get("records_input_sha256")
+    if bool(base_records) != bool(cand_records):
+        raise ReachError("both arms must record the Records input digest when either arm does")
     if base_records and cand_records and base_records != cand_records and not records_variant:
         raise ReachError("the Records snapshots differ; use --records-variant to compare that change")
     seed_digests = {
@@ -637,8 +642,11 @@ def shared_snapshot(
     if None in seed_digests or len(seed_digests) > 1:
         raise ReachError("embeddings arms must name the same index seed digest")
     digests = {arm.manifest.get("snapshot_sha256") for arm in arms.values()}
+    versions = {arm.manifest.get("snapshot_digest_version", 1) for arm in arms.values()}
     paths = {arm.manifest["vault"] for arm in arms.values()}
-    if (None in digests and len(paths) != 1) or (None not in digests and len(digests) != 1):
+    if len(versions) != 1:
+        raise ReachError("the two arms used different snapshot digest versions")
+    if len(digests) != 1 or (None in digests and len(paths) != 1):
         raise ReachError("the two arms were captured against different snapshots")
     for name in arms:
         copy = reach_dir(root, run, name) / "vault"
@@ -861,11 +869,14 @@ def decisive(case: Mapping[str, Any], resolver: Resolver) -> list[Reference]:
             ids = resolver.titles.get(
                 vault_module.title_key(unicodedata.normalize("NFC", title)), ()
             )
-            row = raw.get("item_key") if isinstance(raw, Mapping) else None
-            if isinstance(row, str) and isinstance(raw.get("collection_id"), str):
-                ids = (raw["collection_id"],)
+            row = None
+            if isinstance(raw, Mapping) and ("item_key" in raw or "collection_id" in raw):
+                row, collection = raw.get("item_key"), raw.get("collection_id")
+                if not all(isinstance(value, str) and value.strip() for value in (row, collection)):
+                    raise ReachError("an exact Records reference needs non-empty collection_id and item_key strings")
+                ids = (collection,)
             out.append(Reference(text, collections=ids, unmapped=not ids, record_key=True,
-                                 item_key=row if isinstance(row, str) else None))
+                                 item_key=row))
         else:
             page = resolver.page(text)
             out.append(Reference(text, page=page, unmapped=page is None))
@@ -1053,7 +1064,7 @@ def score_reach(
     arms = {name: load_arm(root, run, name) for name in (base, cand)}
     cases = read_cases(cases_path)
     sha = hashlib.sha256(Path(cases_path).read_bytes()).hexdigest()
-    vault = shared_snapshot(root, run, arms, sha, records_variant=records_variant)
+    vault = shared_snapshot(root, run, arms, cases_sha256=sha, records_variant=records_variant)
     resolver = build_resolver(vault, arms[base].manifest.get("records_collections"))
 
     scored: list[dict[str, Any]] = []
@@ -1186,8 +1197,11 @@ def stability(
         raise ReachError("--base and --cand must name two different arms")
     arms = {name: load_arm(root, run, name) for name in (base, cand)}
     cases = read_cases(cases_path)
-    sha = hashlib.sha256(Path(cases_path).read_bytes()).hexdigest()
-    resolver = build_resolver(shared_snapshot(root, run, arms, sha, records_variant=records_variant), None)
+    resolver = build_resolver(shared_snapshot(root, run, arms, records_variant=records_variant), None)
+    case_ids = [case["id"] for case in cases]
+    for name, arm in arms.items():
+        if missing := set(case_ids).difference(arm.rows):
+            raise ReachError(f"arm {name} did not capture control case {min(missing)!r}")
 
     rows: list[dict[str, Any]] = []
     for case in cases:
@@ -1238,7 +1252,7 @@ def stability(
             for name in (base, cand)
         },
         "arms": {
-            name: arm_health(arm, [case["id"] for case in cases]) for name, arm in arms.items()
+            name: arm_health(arm, case_ids) for name, arm in arms.items()
         },
         "per_case": rows,
     }

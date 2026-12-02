@@ -269,11 +269,27 @@ def test_a_row_display_key_or_reference_in_its_values_cannot_prove_exact_identit
     assert report["arms"]["cand"]["record_keys"]["identity_unverified"] == 0
 
 
+def test_an_invalid_exact_key_does_not_get_credit_from_a_sibling(tmp_path: Path, snapshot: Path) -> None:
+    bad_key = {"ref": "records:Orders:order-1", "collection_id": ORDERS_ID, "item_key": 1}
+    cases = [{"id": "c1", "turn": "t", "decisive_refs": [bad_key]}]
+    sibling = _packet(slice_refs=[structured_collections.record_ref(ORDERS_ID, "order-2")])
+    rows = [_row("c1", sibling, [])]
+
+    with pytest.raises(reach.ReachError, match="an exact Records reference needs"):
+        _score(tmp_path, snapshot, cases, rows, rows, collections={ORDERS_ID: MANIFEST})
+
+
 @pytest.mark.parametrize(
     ("base_input", "candidate_input", "reason"),
     [
         ({"collections": {ORDERS_ID: MANIFEST}}, {}, "different Records collection coverage"),
         ({"embedding_digest": "base"}, {"embedding_digest": "candidate"}, "same index seed"),
+        ({"snapshot_sha256": "a" * 64}, {}, "different snapshots"),
+        (
+            {"collections": {ORDERS_ID: MANIFEST}, "records_digest": "a" * 64},
+            {"collections": {ORDERS_ID: MANIFEST}},
+            "both arms must record the Records input digest",
+        ),
     ],
 )
 def test_reach_refuses_to_pair_arms_with_different_input_coverage(
@@ -460,6 +476,24 @@ def test_stability_shows_each_query_latency_and_missing_reasons_for_both_arms(
     assert report["latency_ratio"]["geometric_mean"] == pytest.approx((10 * 65 / 60) ** 0.5)
 
 
+def test_stability_accepts_a_control_subset_without_answer_keys(tmp_path: Path, snapshot: Path) -> None:
+    cases = [
+        {"id": "c1", "turn": "first", "decisive_refs": [f"{NOTES}/lead.md"]},
+        {"id": "c2", "turn": "second", "decisive_refs": [f"{NOTES}/shed.md"]},
+    ]
+    _cases_path, sha = _cases(tmp_path, cases)
+    root = tmp_path / "private"
+    rows = [_row(case["id"], _packet(), []) for case in cases]
+    _arm(root, "base", snapshot, sha, rows)
+    _arm(root, "cand", snapshot, sha, rows)
+    control = tmp_path / "control.json"
+    control.write_text(json.dumps([{"id": "c2", "turn": "second"}]), encoding="utf-8")
+
+    report = reach.stability(root, "r1", control, base="base", cand="cand")
+
+    assert [row["case_id"] for row in report["per_case"]] == ["c2"]
+
+
 def test_readiness_waits_until_both_tools_answer_for_real() -> None:
     warming = {
         "ok": True,
@@ -584,6 +618,8 @@ def test_the_capture_runs_in_isolation_and_leaves_the_snapshot_alone(
         "PYTHONPATH": str(BENCHMARKS),
         "XDG_STATE_HOME": str(untouched_state),
         "EXOMEM_STATE_ROOT": str(tmp_path / "other-live-state"),
+        "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EXOMEM_WRITER_LEASE_URL": "http://127.0.0.1:1",
         "EXOMEM_DISABLE_WARMUP": "1",  # an inherited switch; the capture must override it
     }
 
@@ -708,6 +744,17 @@ def test_capture_refuses_a_snapshot_symlink(tmp_path: Path, snapshot: Path) -> N
 
     assert outside.read_text(encoding="utf-8") == "outside the snapshot"
     assert not reach.reach_dir(root, "run", "base").exists()
+
+
+def test_snapshot_digest_records_file_boundaries(tmp_path: Path) -> None:
+    one_file, two_files = tmp_path / "one-file", tmp_path / "two-files"
+    one_file.mkdir()
+    two_files.mkdir()
+    (one_file / "a.dat").write_bytes(b"x\0b.md\0y")
+    (two_files / "a.dat").write_bytes(b"x")
+    (two_files / "b.md").write_bytes(b"y")
+
+    assert reach.snapshot_digest(one_file) != reach.snapshot_digest(two_files)
 
 
 def test_an_arm_serves_the_semantic_index_its_seed_holds(tmp_path: Path, snapshot: Path) -> None:

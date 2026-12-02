@@ -285,14 +285,16 @@ PYTHONPATH=benchmarks uv run python -m recall_parity reach-stability --private-d
   base search; and what it could not decide. An interval that includes zero is "no change". It refuses
   arms with different cases, vault snapshots, Records collection coverage, or embeddings seeds when
   both use embeddings. If the test changes only the Records input, pass `--records-variant` to declare
-  the change. The report shows each input digest when the capture recorded it. Tier A (`recall_a`)
+  the change. Pair captures that recorded the same digest versions. The report shows each Records
+  input digest when the capture recorded it. Tier A (`recall_a`)
   and A or B (`recall_ab`) stay separate columns. Per-arm `record_keys` also reports how many exact
   keys could not be verified from the row identities in the reply.
 - Both reach commands report, per arm and over every recall call of the cases file, the no-regression
   gate's inputs: `recall_latency` (client-side p50, p95 and max in milliseconds over successful calls,
   with failed calls counted by kind and given no latency) and `recall_gaps` (the packets with a `missing`
   entry whose reason is `budget` or `lane_failed`, with their case ids; `lane_truncated` is a cap, not a gap).
-- `reach-stability` takes a control set without keys. For each query it reports the share of the base
+- `reach-stability` selects control cases by ID from two captures of the same cases file. The control
+  file can omit the answer keys and select a subset. For each query it reports the share of the base
   arm's served leads that the candidate still serves, both packets' sizes in bytes, both arms' recall
   latency and both arms' `missing` entries as `role:reason`, and lists every dropped lead in its report
   file under `$P`. Over all queries it reports the kept share's mean, median and minimum, and
