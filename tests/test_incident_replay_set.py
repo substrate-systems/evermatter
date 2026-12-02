@@ -856,6 +856,8 @@ def test_the_openai_actor_attributes_each_call_to_its_user_turn() -> None:
     [
         ("claude", "full", True),
         ("claude", "mcp", False),
+        ("claude-hookless", "full", True),
+        ("openai", None, False),
         *((mode, None, False) for mode in skills_client.SKILL_CLIENT_MODES),
     ],
 )

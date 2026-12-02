@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from conftest import _drain_background_threads, held_link_index_warm
+from page_opens import page_open_counts
 from record_fixtures import (
     copy_dataset_fixture,
     copy_vehicle_maintenance_fixture,
@@ -37,7 +38,12 @@ from exomem import note as note_module
 from exomem import structured_collections as collections
 from exomem.cli_ops import OpError
 from exomem.governance import egress, receipts
-from exomem.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
+from exomem.governance.principal import (
+    RequestPrincipal,
+    library_scope,
+    owner_principal,
+    request_scope,
+)
 
 EXTERNAL = "external"
 
@@ -209,6 +215,75 @@ def test_a_tag_scope_leaves_the_owner_their_file_mode_collection(tmp_path: Path)
         result = record_governance.query_collection(tmp_path, manifest)
 
     assert result.rows
+
+
+def test_a_file_mode_query_reads_each_settled_item_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: placing an item by its bytes read the whole file and hashed it, and the item reader then read
+    it again, so every query paid two reads per item (and read an oversized item whole) before the cap."""
+    from exomem import record_item_cache
+
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+    items = {
+        path.relative_to(tmp_path).as_posix() for path in fixture.rglob("*.md") if path.name != "_collection.md"
+    }
+    monkeypatch.setattr(record_item_cache, "RACY_WINDOW_NS", 0)  # the fresh files count as settled
+    record_item_cache.clear()
+
+    with request_scope(owner_principal()), page_open_counts(tmp_path) as opened:
+        record_governance.query_collection(tmp_path, manifest)
+
+    assert {path: opened[path] for path in items} == dict.fromkeys(items, 1)
+
+
+def test_a_folder_whose_registry_binding_is_unavailable_is_withheld_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: placing a Records item folder by its path asked the registry binding again, and a binding that
+    was unavailable raised out of the access check instead of leaving the folder withheld."""
+    from exomem.vocabulary import instances
+
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+
+    def unavailable(*_args: object, **_kwargs: object) -> None:
+        raise ValueError("the registry binding cannot be read")
+
+    monkeypatch.setattr(instances, "bound_scopes", unavailable)
+
+    with request_scope(owner_principal()):
+        released = record_governance._authorize(
+            tmp_path, manifest.storage.source, items_under=manifest.storage.source
+        )
+
+    assert released is False
+
+
+def test_a_log_source_its_reader_refuses_stays_withheld_from_the_owners_item_authorizer(tmp_path: Path) -> None:
+    """Defect: a markdown-log collection's source is its log file, so it counted as an item folder of itself
+    and the owner kept the log whose frontmatter the item parse refuses; only item collections have items."""
+    fixture = copy_x3_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+    (fixture / "Training Log.md").write_text("---\ntitle: [unclosed\n---\n\nA log.\n", encoding="utf-8")
+
+    with request_scope(owner_principal()):
+        released = record_governance._authorize(
+            tmp_path, manifest.storage.source, items_under=record_governance._items_under(manifest)
+        )
+
+    assert released is False
+
+
+def test_a_path_that_steps_out_of_the_item_folder_is_not_inside_it() -> None:
+    """Defect: the folder check compared paths as text, so a path that climbs out through `..` counted as one
+    of the collection's items and got the owner's keep for an item its reader refuses."""
+    items = "Knowledge Base/Records/Items"
+
+    assert record_governance._within(f"{items}/2026-06-01-oil.md", items) is True
+    assert record_governance._within(f"{items}/../../Notes/Hidden Plan.md", items) is False
 
 
 def test_an_undecodable_item_still_reaches_its_owner_as_an_error(tmp_path: Path) -> None:
