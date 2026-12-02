@@ -94,8 +94,9 @@
 
 - [ ] 7.1 Run the Records benchmark on the change branch with the cases of 1.1 and the bounds of 1.2, 3 repeats each.
   - Check: each timeline bound holds at 5,000 and 100,000 rows, and each existing bound holds, as a per-case difference against the baseline with its 95% interval. The run files are kept, and this task records the results, the index size and the build time. If a bound fails, stop and report to the operator before release. The at-limit case is recorded against the same bounds; if an existing bound misses there, the limit's value goes back to the operator before release.
-- [ ] 7.2 Add one step to the installed-artifact Records release journey: record a late move, correct it and read the field's timeline by natural key through a real MCP transport.
+- [x] 7.2 Add one step to the installed-artifact Records release journey: record a late move, correct it and read the field's timeline by natural key through a real MCP transport.
   - Check: the release gate passes with the new step.
+  - Evidence: on 2026-12-02, the installed-wheel product E2E job for PR #3597 passed with the late move, correction, and natural-key timeline check.
 - [x] 7.3 Rehearse migration 22 on a byte copy of a production store.
   - Check: before and after, the integrity check, `foreign_key_check`, chain verification from the first transaction, `txns` identical in its existing columns, row-identical `item_versions` and `audit_effects`, per-collection current counts and the migration time are recorded.
   - Evidence: on 2026-11-30 a byte copy at schema 21 migrated to 22 with both integrity checks clean, no foreign-key violation, every table's rows (`txns`, `item_versions` and `audit_effects` among them) and every version's values unchanged, per-collection counts unchanged, and every collection's chain verified. The counts and timings stay in the operator's private record. The copy predates the derived span tables' prior columns, which start empty.

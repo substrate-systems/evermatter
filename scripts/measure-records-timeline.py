@@ -70,13 +70,17 @@ import datetime as dt
 import importlib.util
 import json
 import math
+import os
 import random
 import resource
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 CID = "3c7e1d52-8a4b-4f6e-9d21-5b0a6c8e2f47"
@@ -251,19 +255,21 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
     if timeline:
         from exomem.collection_store import timeline_index, timeline_query
 
-    # A tree that predates the limit has none to reach, so its at-limit cases index every field.
-    limit = getattr(timeline_index, "FIELD_LIMIT", len(LIMIT_FIELDS)) if timeline else 0
-    limit_fields = LIMIT_FIELDS[:max(limit, len(INDEXED))]
+    limit = getattr(timeline_index, "FIELD_LIMIT", None) if timeline else None
+    limit_fields = LIMIT_FIELDS[:limit] if limit is not None and len(INDEXED) <= limit <= len(LIMIT_FIELDS) else ()
     rng = random.Random(args.seed)
     bound_sizes = [int(part) for part in args.bound_versions.split(",") if part]
+    limit_cases = [*AT_LIMIT_EDITS, "index_build/at_limit",
+                   *(f"{IMPORT_CASE}/limit_index/{number + 1}" for number in range(args.repeats))]
     timeline_cases = (*TIMELINE_EDITS, *(f"{query}/{phase}" for query in _queries("")
                                          for phase in ("before_build", "after_build")),
                       *(f"direct_bound/{size}/{phase}" for size in bound_sizes
                         for phase in ("before_build", "after_build")),
-                      *AT_LIMIT_EDITS, "index_build/at_limit",
-                      *(f"{IMPORT_CASE}/limit_index/{number + 1}" for number in range(args.repeats)),
+                      *limit_cases,
                       *(f"index_build/{field}" for field in INDEXED))
     skipped = {} if timeline else {name: "the source tree has no timeline" for name in timeline_cases}
+    if timeline and not limit_fields:
+        skipped.update(dict.fromkeys(limit_cases, f"the fixture cannot reach the source tree's index limit ({limit})"))
     result: dict[str, object] = {"rows": args.rows, "encoding": args.encoding, "seed": args.seed,
                                  "exomem_file": str(Path(exomem.__file__).resolve()),
                                  "timeline": timeline, "cases": {}, "index_build": {}, "imports": [],
@@ -454,6 +460,10 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
                     "ready": found is not None and found[3], "spans": spans, "build_s": build_s, "seed": seed,
                     "batches": batches, "span_bytes_after": sizes, "span_bytes_after_total": sum(sizes.values())}
 
+        def ready_fields(cid, fields):
+            return [name for name in fields if (state := timeline_index.state(
+                handle.connection, cid, name)) is not None and state[3]]
+
         # The current-value filter that a timeline's own filter extends, which a tree without the timeline serves too.
         run("current_filter_by_natural_key",
             {"filters": [{"column": "asset_tag", "op": "eq", "value": held[rng.randrange(args.rows)]["asset_tag"]}]})
@@ -468,15 +478,24 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
             for name, arguments in queries.items():
                 run(f"{name}/after_build", arguments)
             measure_bound("after_build")
-            # The collection now holds as many indexes as the tree allows, so each edit maintains all of them.
-            result["index_build"]["at_limit"] = build(CID, limit_fields[-1], limit_fields[len(INDEXED):-1])
-            for name, case in edits.items():
-                case(spare.pop())
-                result["cases"][f"at_limit/{name}"] = [case(spare.pop()) for _ in range(args.repeats)]
+            if limit_fields:
+                built = build(CID, limit_fields[-1], limit_fields[len(INDEXED):-1])
+                built["indexed_fields"] = ready_fields(CID, limit_fields)
+                built["ready"] = len(built["indexed_fields"]) == limit
+                result["index_build"]["at_limit"] = built
+                if built["ready"]:
+                    for name, case in edits.items():
+                        case(spare.pop())
+                        result["cases"][f"at_limit/{name}"] = [case(spare.pop()) for _ in range(args.repeats)]
+                else:
+                    skipped.update(dict.fromkeys(AT_LIMIT_EDITS, "not all indexes reached ready"))
 
         # Each import arm's indexed fields: none, the first, or as many as the tree allows.
-        arms = ({"no_index": [], "location_index": [INDEXED[0]], "limit_index": list(limit_fields)}
-                if timeline else {"no_index": []})
+        arms = {"no_index": []}
+        if timeline:
+            arms["location_index"] = [INDEXED[0]]
+        if limit_fields:
+            arms["limit_index"] = list(limit_fields)
         for number, arm in ((number, arm) for number in range(args.repeats) for arm in arms):
             cid = str(uuid.uuid5(uuid.UUID(CID), f"arrivals-{arm}-{number}"))
             title = f"Arrivals {arm} {number + 1}"
@@ -487,8 +506,10 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
                                         "batches": []}
             if arms[arm]:
                 build(cid, arms[arm][0], arms[arm][1:])  # the requests a large query on each field makes
-                entry["indexed_fields"] = [name for name in arms[arm] if (state := timeline_index.state(
-                    handle.connection, cid, name)) is not None and state[3]]
+                entry["indexed_fields"] = ready_fields(cid, arms[arm])
+                if entry["indexed_fields"] != arms[arm]:
+                    skipped[f"{IMPORT_CASE}/{arm}/{number + 1}"] = "not all indexes reached ready"
+                    continue
 
             def job(body, cid=cid):
                 with request_scope(owner_principal()), preview_store(vault, handle):
@@ -564,6 +585,39 @@ ceiling: 0
 """
 
 
+@contextmanager
+def _link_coordinator(tmp: Path):
+    """Run the link fixture's lease coordinator on a private loopback port."""
+    import uvicorn
+
+    from exomem.lease_coordinator import create_app
+
+    token = uuid.uuid4().hex
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        os.environ.update({
+            "EXOMEM_WRITER_LEASE_URL": f"http://127.0.0.1:{listener.getsockname()[1]}",
+            "EXOMEM_WRITER_LEASE_TOKEN": token,
+            "EXOMEM_WRITER_LEASE_VAULT_ID": "records-timeline-measurement",
+            "EXOMEM_WRITER_LEASE_REPLICA_ID": "measurement",
+            "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
+        })
+        app = create_app(database=tmp / "coordinator.sqlite", bearer_token=token)
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error", ws="none", lifespan="off", access_log=False))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not server.started:
+                if not thread.is_alive() or time.monotonic() >= deadline:
+                    raise RuntimeError("the link benchmark's lease coordinator did not start")
+                time.sleep(0.01)
+            yield
+        finally:
+            server.should_exit = True
+            thread.join(10)
+
+
 def _link_child(args: argparse.Namespace) -> dict[str, object]:
     """A guest's and the owner's link timeline reads over `args.link_page_count` pages; see the module text."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -583,66 +637,116 @@ def _link_child(args: argparse.Namespace) -> dict[str, object]:
     withheld = [number % 10 < round(args.link_withheld_share * 10) for number in range(pages)]
     identities = [str(uuid.uuid5(uuid.UUID(LINK_CID), f"manual-{number}")) for number in range(pages)]
     links = []  # each page's link value, in the form this run writes
+    page_paths = []
     for number, identity in enumerate(identities):
         folder = WITHHELD_FOLDER if withheld[number] else "Manuals/Open"
         page = base / folder / f"Manual {number:05d}.md"
-        links.append({"memory_ref": "exomem://memory/" + identity, "path": f"Knowledge Base/{folder}/{page.name}",
+        relative = page.relative_to(vault).as_posix()
+        page_paths.append(relative)
+        links.append({"memory_ref": "exomem://memory/" + identity, "path": relative,
                       "title": f"Manual {number:05d}"}[args.link_form])
-        page.parent.mkdir(parents=True, exist_ok=True)
-        page.write_text(f"---\nexomem_id: {identity}\ntitle: Manual {number:05d}\n---\n# Manual {number:05d}\n",
-                        encoding="utf-8")
 
     import exomem
-    from exomem import freshness, semantic_contract
+    from exomem import (
+        epistemic_graph,
+        freshness,
+        lexstore,
+        memory_refs,
+        semantic_contract,
+        state_migration,
+    )
     from exomem import structured_collections as collections
     from exomem.cli_ops import OpError
-    from exomem.collection_store import connection, runtime, timeline_index
+    from exomem.collection_store import connection, runtime, timeline_index, typed_storage
     from exomem.collection_store.preview import _mutate, preview_store
     from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
+    from exomem.governance.principal import (
+        RequestPrincipal,
+        library_scope,
+        owner_principal,
+        request_scope,
+    )
     from exomem.record_memory import record_memory
     from exomem.vault import walk_vault_md
+    from exomem.vault_store import migrate, mode, read, rederive
 
-    # The corpus a running service keeps published, which a guest's link decisions borrow to find pages.
-    freshness.seed(vault, "vault", ((str(found), freshness.stat_signature(found)) for found in walk_vault_md(vault)))
-    semantic_contract.build_corpus_context(vault)
+    governance = base / "_Governance"
+    (governance / "scopes").mkdir(parents=True)
+    (governance / "rules").mkdir(parents=True)
+    (governance / "scopes" / "withheld.yaml").write_text(GUEST_SCOPE.format(folder=WITHHELD_FOLDER),
+                                                          encoding="utf-8")
+    (governance / "rules" / "withheld-guest.yaml").write_text(GUEST_RULE.format(audience=GUEST_AUDIENCE),
+                                                              encoding="utf-8")
+
+    authority = state_migration.assert_offline_migration_authority(source="disposable Records benchmark")
+    state_migration.migrate_vault_state_offline(vault, authority=authority)
     result: dict[str, object] = {"pages": pages, "rows": rows, "rounds": rounds, "seed": args.seed,
                                  "link_form": args.link_form,
                                  "withheld_pages": sum(withheld), "exomem_file": str(Path(exomem.__file__).resolve()),
                                  "cases": {}}
-    store_path = tmp / "collections.sqlite"
-    with connection.open_writer(store_path, lease_check=lambda: True) as handle, library_scope():
+    store_path = connection.store_path(vault)
+    with _link_coordinator(tmp), connection.open_writer(store_path, lease_check=lambda: True) as handle, library_scope():
         store = CollectionWriter(vault, handle)
         with request_scope(owner_principal()):
             store.create_collection(f"Knowledge Base/Records/{LINK_TITLE}/_collection.md",
                                     LINK_MANIFEST.format(cid=LINK_CID, title=LINK_TITLE), why="measure",
                                     scaffold=False)
             started = time.perf_counter()
-            # Round k links row r to page (r + k * rows) mod pages, so the rounds name every page when they can.
+            # Write the links before their targets exist. The writer would otherwise replace a
+            # resolvable title or path with a memory ref, erasing the comparison between forms.
             for round_number in range(rounds):
                 for start in range(0, rows, BATCH):
-                    guard = store.inspect_collection(LINK_CID)["lifecycle_guards"]["expected_container_hash"]
+                    guard = store.current_guards(LINK_CID)[0]
                     batch = [{"item": {"asset_tag": f"EQ-{number:06d}",
                                        "manual": links[(number + round_number * rows) % pages]}}
                              for number in range(start, min(rows, start + BATCH))]
                     store.bulk_upsert_records(LINK_CID, rows=batch, why="lend", source=EVIDENCE,
                                               expected_container_hash=guard, effective_at=_day(round_number))
             result["seed_s"] = round(time.perf_counter() - started, 1)
-        governance = base / "_Governance"
-        (governance / "scopes").mkdir(parents=True)
-        (governance / "rules").mkdir(parents=True)
-        (governance / "scopes" / "withheld.yaml").write_text(GUEST_SCOPE.format(folder=WITHHELD_FOLDER),
-                                                              encoding="utf-8")
-        (governance / "rules" / "withheld-guest.yaml").write_text(GUEST_RULE.format(audience=GUEST_AUDIENCE),
-                                                                  encoding="utf-8")
+        keys = [key for (key,) in handle.connection.execute(
+            "SELECT item_key FROM items WHERE collection_id = ?", (LINK_CID,))]
+        recorded = {row["asset_tag"]: row["manual"] for _, row in typed_storage.keyed_values(
+            handle.connection, LINK_CID, keys)}
+        expected = {f"EQ-{number:06d}": links[(number + (rounds - 1) * rows) % pages] for number in range(rows)}
+        if recorded != expected:
+            raise RuntimeError(f"the Records writer did not preserve the {args.link_form} links")
+
+        # Stage a fresh fixture with the real page and admission row builders. Cutover and lease
+        # recovery are separate workflows and do not belong in this read measurement.
+        for number, (relative, identity) in enumerate(zip(page_paths, identities, strict=True)):
+            page = vault / relative
+            page.parent.mkdir(parents=True, exist_ok=True)
+            page.write_text(f"---\nexomem_id: {identity}\ntitle: Manual {number:05d}\n---\n# Manual {number:05d}\n",
+                            encoding="utf-8")
+        if not lexstore.get_store(vault).rebuild_atomic():
+            raise RuntimeError("could not build the linked pages' catalogue")
+        epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+        memory_refs.ReferenceIndex(vault).rebuild_all()
+        migrate.stage(vault, handle.connection, tmp / "expected.sqlite")
+        with handle.transaction() as tx:
+            tx.execute("INSERT INTO store_mode(id, mode, revision, changed_at, release) VALUES (1, ?, 1, ?, ?)",
+                       (mode.STORE_MODE, _day(0), exomem.__version__))
+            rederive.record_derived_from_files(tx, 1)
+        state_migration.record_vault_store_compatibility(vault, authority_check=lambda: True, active=True)
+        with read.snapshot(vault) as snapshot:
+            if not mode.store_mode_for_reads(vault) or len(snapshot.page_metas(page_paths)) != pages:
+                raise RuntimeError("the link benchmark requires all target pages in the canonical store")
+        result["store_pages"] = pages
+        # Reference links borrow the same published corpus as a serving reader.
+        freshness.seed(vault, "vault", ((str(found), freshness.stat_signature(found)) for found in walk_vault_md(vault)))
+        semantic_contract.build_corpus_context(vault)
         with preview_store(vault, handle) as writer:
             timeline_index.request(handle.path, LINK_CID, "manual")
             _mutate(vault, writer.seed_timeline_indexes)
-            while timeline_index.due(handle.connection, LINK_CID):
+            for _ in range(rows // runtime.BACKFILL_BATCH_ROWS + 1):
+                if not timeline_index.due(handle.connection, LINK_CID):
+                    break
                 _mutate(vault, writer.backfill_derived, LINK_CID, limit=runtime.BACKFILL_BATCH_ROWS,
                         projection=False, rollup=False, references=False)
         found = timeline_index.state(handle.connection, LINK_CID, "manual")
-        result["index_ready"] = found is not None and bool(found[3])
+        if found is None or not found[3]:
+            raise RuntimeError("the link benchmark requires a ready timeline index")
+        result["index_ready"] = True
         statements = [0]
 
         def count(_sql):
@@ -661,7 +765,8 @@ def _link_child(args: argparse.Namespace) -> dict[str, object]:
                 wall, cpu = time.perf_counter(), time.thread_time()
                 reply = error = None
                 try:
-                    reply = record_memory(vault, "query", collection=LINK_CID, timeline=timeline)
+                    with read.request_snapshot(vault, holder="query_records"):
+                        reply = record_memory(vault, "query", collection=LINK_CID, timeline=timeline)
                 except (OpError, collections.CollectionError) as raised:
                     error = raised
                 finally:
@@ -671,7 +776,8 @@ def _link_child(args: argparse.Namespace) -> dict[str, object]:
             if error is not None:
                 return {**sample, "outcome": getattr(error, "code", type(error).__name__), "message": str(error)[:200]}
             return {**sample, "outcome": "ok", "source": reply["timeline"]["source"],
-                    "total_matched": reply["total_matched"], "returned": reply["returned"]}
+                    "total_matched": reply["total_matched"], "returned": reply["returned"],
+                    "spans_with_value": sum(span.get("value") is not None for span in reply["spans"])}
 
         for who in readers:
             for name, timeline in timelines.items():
