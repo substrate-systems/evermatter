@@ -227,22 +227,31 @@ rules.
 7. On each node, read flannel's WireGuard device and its peers: `ssh exomem-admin@<node> 'sudo wg show flannel-wg listen-port; sudo wg show flannel-wg endpoints; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
 8. On each node, list the inter-node UDP rules: `ssh exomem-admin@<node> 'sudo ufw show added' | grep 'Exomem K3s inter-node' | grep udp`.
 9. List the cell pods: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell`. For a pod that is not `Running` and `1/1` ready, follow [Cell unavailable](#cell-unavailable).
-10. Outside cellctl's backup window, `cells.backupWindow` in the platform chart's values, restart every workload on the pod network except the cells, then wait until each rollout reports success. Run the block on the server, after `ssh exomem-admin@<server>`, with `sudo k3s kubectl`, as the scripted procedures of [Cloud operator access](cloud-operator-access.md) do. A failed or empty list stops it. *The rehearsal recreates pods and checks their MTU (k3s-link check 14); it does not run this block.*
+10. Outside cellctl's backup window, `cells.backupWindow` in the platform chart's values, restart the platform's workloads on the pod network, then wait until each rollout reports success. Run the block on the server, after `ssh exomem-admin@<server>`, with `sudo k3s kubectl`, as the scripted procedures of [Cloud operator access](cloud-operator-access.md) do. *The rehearsal recreates pods and checks their MTU (k3s-link check 14); it does not run this block.*
 
     ```bash
     set -euo pipefail
-    workloads="$(sudo k3s kubectl get deployments,daemonsets,statefulsets --all-namespaces \
-      --selector 'app.kubernetes.io/name!=exomem-cell' \
-      -o go-template='{{range .items}}{{if not .spec.template.spec.hostNetwork}}{{.metadata.namespace}} {{.kind}}/{{.metadata.name}} {{with .spec.updateStrategy}}{{.type}}{{end}}{{"\n"}}{{end}}{{end}}')"
-    test -n "$workloads"
-    while read -r namespace workload strategy; do sudo k3s kubectl rollout restart --namespace "$namespace" "$workload"; done <<< "$workloads"
+    # K3s's own namespace and the platform chart's (infra/helm/platform/values.yaml).
+    namespaces="kube-system exomem-platform exomem-cloud exomem-edge exomem-key-custody exomem-admission"
+    workloads=""
+    for namespace in $namespaces; do
+      workloads+="$(sudo k3s kubectl get deployments,daemonsets,statefulsets --namespace "$namespace" \
+        -o go-template='{{range .items}}{{if not .spec.template.spec.hostNetwork}}{{.metadata.namespace}} {{.kind}}/{{.metadata.name}} {{with .spec.updateStrategy}}{{.type}}{{else}}{{if .spec.paused}}paused{{end}}{{end}}{{"\n"}}{{end}}{{end}}')"$'\n'
+    done
+    test -n "${workloads//[[:space:]]/}"
+    while read -r namespace workload mode; do
+      [ -n "$namespace" ] || continue
+      if [ "$mode" = paused ]; then echo "skipped, paused: $namespace $workload"; continue; fi
+      sudo k3s kubectl rollout restart --namespace "$namespace" "$workload"
+    done <<< "$workloads"
     # rollout status refuses an OnDelete workload, whose pods a restart does not replace.
-    while read -r namespace workload strategy; do
-      [ "$strategy" = OnDelete ] || sudo k3s kubectl rollout status --timeout=10m --namespace "$namespace" "$workload"
+    while read -r namespace workload mode; do
+      case "$namespace:$mode" in :*|*:paused|*:OnDelete) continue ;; esac
+      sudo k3s kubectl rollout status --timeout=10m --namespace "$namespace" "$workload"
     done <<< "$workloads"
     ```
 
-    Expected result: each `rollout status` reports success. The block does not replace every pod. These keep the VXLAN pod MTU until they next start: cell pods and cell Jobs, which cellctl recreates; other Jobs' pods; and the pods of an `OnDelete` or partitioned workload. Their TCP connections keep working, because TCP sends segments no larger than the smaller of the two ends' MTUs.
+    Expected result: each `rollout status` reports success. The block does not replace every pod. These keep the VXLAN pod MTU until they next start: a paused Deployment's pods, which the block names; the pods of an `OnDelete` or partitioned workload; Jobs' pods; and cell pods and cell Jobs, which cellctl recreates. A connection between such a pod and a restarted pod sends segments no larger than the restarted pod's MTU, so it keeps working. A connection between two such pods on different nodes can stall on a large segment; restart one of them by its own procedure.
 
 Expected result: each run reports "Require the flannel device and new pods at
 the configured MTU" as passed. Step 6 prints `wireguard` for every node. Step 7
