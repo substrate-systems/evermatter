@@ -761,11 +761,14 @@ def _governed_enum_value(
 
     The policy itself lives in `vault.governed_frontmatter_reason`, beside the
     excluded-field policy, so this boundary and `create_file` enforce one rule
-    rather than two that can drift. This wrapper adds only the thing a
+    rather than two that can drift. `page` holds the page's stored frontmatter, so
+    a deprecated verdict it already stores stays. This wrapper adds only the thing a
     field-setter needs and a creation path does not: normalizing an accepted
     spelling on the way in, so a file never carries two spellings of one state.
     """
-    reason = governed_frontmatter_reason(field, value, page_type, page=page)
+    reason = governed_frontmatter_reason(
+        field, value, page_type, page=page, kept=page[2].get("outcome")
+    )
     if reason is not None:
         raise SetFrontmatterError(code="INVALID_OUTCOME", reason=reason)
     if field.strip().casefold() == "outcome":
