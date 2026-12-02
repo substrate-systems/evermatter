@@ -357,6 +357,13 @@ class EntityTypeRegistry:
                     return values
         return None
 
+    def claim_sections_digest(self) -> str:
+        """A digest of `claim_sections_of` for every name `resolve` accepts, which is all a claim
+        reads from this registry: an edit to anything else leaves it unchanged."""
+        names = sorted({*self.by_id, *self.by_alias, *self.by_folder})
+        rows = [[name, list(self.claim_sections_of(name))] for name in names]
+        return hashlib.sha256(json.dumps(rows).encode("utf-8")).hexdigest()
+
     def has_trait(self, value: str, trait: str) -> bool:
         """Whether the type, or its parent, carries the closed trait `trait`."""
         return any(trait in item.traits for item in self._lineage(value))
