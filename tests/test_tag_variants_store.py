@@ -19,7 +19,7 @@ def _note(name, tags):
     return put(rel, f"---\ntype: insight\ntitle: {name}\ntags: [{tags}]\n---\nPlain body text.\n".encode())
 
 
-def test_a_store_vault_counts_each_caller_by_one_set_decision(stored, writer):  # noqa: F811
+def test_a_store_vault_counts_each_caller_by_one_set_decision(stored, writer, monkeypatch):  # noqa: F811
     """The counts are the ones a per-page answer gives, so a withheld page counts as if it were absent.
 
     Deciding each tagged page on its own cost one store decision per page on every save.
@@ -31,6 +31,9 @@ def test_a_store_vault_counts_each_caller_by_one_set_decision(stored, writer):  
     restrict_external(stored, 'tags: ["secret"]')
     assert lexstore.get_store(stored).rebuild_atomic()
     counted = {}
+    sets = []
+    admitted = egress.admitted
+    monkeypatch.setattr(egress, "admitted", lambda keep, paths, **kw: sets.append(list(paths)) or admitted(keep, sets[-1], **kw))
     for caller, scope in (("owner", None), ("external", EXTERNAL)):
         with preview_store(stored, writer.handle), request_scope(scope) if scope is not None else nullcontext():
             keep = egress.restricted_release_filter(stored)
@@ -44,8 +47,11 @@ def test_a_store_vault_counts_each_caller_by_one_set_decision(stored, writer):  
             # A plain function offers no admission, so it takes the per-page loop.
             one_by_one = tag_variants._usage(stored, one_page)
             tag_variants._INDEX_CACHE.clear()
+            sets.clear()
             as_a_set = tag_variants.usage(stored)
-        assert decisions and as_a_set.spellings == one_by_one.spellings
+        # Every tagged page is decided in one set request, never one request per page.
+        assert len(sets) == 1 and len(sets[0]) == len(decisions) >= 7
+        assert as_a_set.spellings == one_by_one.spellings
         assert as_a_set.forms == one_by_one.forms
         counted[caller] = as_a_set.spellings
     assert counted["owner"] == {"failures": 4, "failure": 3, "secret": 3}

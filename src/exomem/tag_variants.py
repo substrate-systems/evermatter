@@ -238,7 +238,7 @@ def _visible_rows(vault_root: Path, keep: Any) -> list[tuple[str, frozenset[str]
             return None
         rows = [(path, members) for path, members in rows if not _owned_elsewhere(path)]
         if keep is not None and admission_of(keep) is not None:
-            # A store-mode vault gives every caller, the owner included, this filter. Asking it once per
+            # A bound collection writer gives every caller, the owner included, this filter. Asking it once per
             # tagged page cost one store decision per page on every save; one set decision answers alike.
             admitted = egress.admitted(keep, (path for path, _ in rows), kept=True)
             return [
