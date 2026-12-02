@@ -17,6 +17,7 @@ from exomem import (
     freshness,
     memory_refs,
     relation_census,
+    semantic_contract,
     semantic_language_registry,
     sensed_model,
     vocabulary_projection,
@@ -188,6 +189,28 @@ def test_graph_context_seeds_from_a_unit_ref_issued_before_the_scheme_change(
         current = epistemic_graph.graph_context(root, unit_ref=emitted, depth=1)
     assert legacy["unit_status"] == current["unit_status"] == "found"
     assert legacy["seeds"] == current["seeds"] != []
+
+
+def test_a_rich_unit_relation_keeps_its_fact_identity_when_the_emitted_scheme_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rich unit's relation keeps one identity across the writer switch (design D0)."""
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+
+    def identities(root: Path) -> list[str]:
+        corpus = semantic_contract.build_corpus_context(root)
+        return [
+            fact.identity
+            for fact in semantic_contract.writer_authored_facts(corpus.pages[SOURCE], corpus)
+            if fact.origin == "semantic_relation"
+        ]
+
+    before = identities(_vault(tmp_path / "before"))
+    new_scheme = context_refs.SCHEMES[1]
+    monkeypatch.setattr(context_refs, "SCHEME", new_scheme)
+    monkeypatch.setattr(memory_refs, "REF_PREFIX", f"{new_scheme}://{memory_refs.NAMESPACE}")
+    after = identities(_vault(tmp_path / "after"))
+    assert before and after == before
 
 
 def test_public_note_rename_preserves_exact_relation_destination(tmp_path: Path) -> None:
