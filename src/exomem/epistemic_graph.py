@@ -28,6 +28,7 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypeVar
 
@@ -35,6 +36,7 @@ from . import (
     access,
     call_spans,
     context_refs,
+    date_precision,
     deferred_index,
     entity_recurrence,
     entity_types,
@@ -519,6 +521,11 @@ class GraphEdge:
         }
 
 
+def edge_is_history(edge: Mapping[str, Any]) -> bool:
+    """Whether `GraphView.edge` marked this edge as ended: its authoring unit's `until` passed."""
+    return (edge.get("metadata") or {}).get("history") is True
+
+
 @dataclass(frozen=True)
 class GraphNeighbor:
     """One typed edge touching a find-lane seed, resolved to file endpoints.
@@ -536,6 +543,8 @@ class GraphNeighbor:
     plain_link: bool
     relation_label: str | None = None
     origin: str | None = None
+    #: The authoring unit has ended: a reader marks the edge history, not current.
+    history: bool = False
 
     @property
     def typed(self) -> bool:
@@ -560,11 +569,18 @@ class RelationMatch:
     matched_via: str
     requested_relation: str | None = None
     resolved_relation: str | None = None
+    # The dates of the unit that authors the edge, as it states them, and whether their end
+    # makes the edge history. All empty for an edge that no dated unit authors.
+    as_of: str | None = None
+    as_of_precision: str | None = None
+    until: str | None = None
+    until_precision: str | None = None
+    history: bool = False
 
 
 #: What a participant's qualifying edge gives its match: (relation type, direction, counterpart,
-#: matched via, matched key).
-_MatchedEdge = tuple[str | None, str, str, str, str | None]
+#: matched via, matched key, the edge's metadata, whether the edge is history).
+_MatchedEdge = tuple[str | None, str, str, str, str | None, Mapping[str, Any], bool]
 
 
 class _ParticipantMatches(Mapping[str, RelationMatch]):
@@ -589,10 +605,17 @@ class _ParticipantMatches(Mapping[str, RelationMatch]):
     def __getitem__(self, page: str) -> RelationMatch:
         match = self._matches.get(page)
         if match is None:
-            relation_type, direction, counterpart, matched_via, matched_key = self._edges[page]
+            (
+                relation_type, direction, counterpart, matched_via, matched_key, facts, history,
+            ) = self._edges[page]
             match = self._matches[page] = RelationMatch(
                 relation_type, direction, counterpart, matched_via,
                 *self._identity(matched_key, matched_via),
+                as_of=facts.get("as_of"),
+                as_of_precision=facts.get("as_of_precision"),
+                until=facts.get("until"),
+                until_precision=facts.get("until_precision"),
+                history=history,
             )
         return match
 
@@ -11179,6 +11202,7 @@ class EpistemicGraphIndex:
                                     else None
                                 ),
                                 origin=edge.get("origin"),
+                                history=edge_is_history(edge),
                             ),
                         )
                     )
@@ -11436,6 +11460,7 @@ class EpistemicGraphIndex:
             cand_dir: str,
             matched_via: str,
             matched_key: str | None,
+            edge: Mapping[str, Any],
         ) -> None:
             # The batch pass above admitted most of these pages; any other page is decided here.
             if (
@@ -11444,11 +11469,18 @@ class EpistemicGraphIndex:
                 or not (verdict(counterpart) or _path_allowed(counterpart))
             ):
                 return
-            matched_edges.setdefault(
-                page, (relation_type, cand_dir, counterpart, matched_via, matched_key)
+            ended = edge_is_history(edge)
+            held = matched_edges.get(page)
+            # The first admitted match owns page provenance. A current edge replaces an ended
+            # one, so a page with both is not described by the relation that has ended.
+            if held is not None and not (held[6] and not ended):
+                return
+            matched_edges[page] = (
+                relation_type, cand_dir, counterpart, matched_via, matched_key,
+                edge.get("metadata") or {}, ended,
             )
 
-        for src_path, dst_path, relation_type, matched_via, matched_key, symmetric, _edge in rows:
+        for src_path, dst_path, relation_type, matched_via, matched_key, symmetric, edge in rows:
             if src_path == dst_path:
                 continue
             if anchor_rel is not None:
@@ -11477,6 +11509,7 @@ class EpistemicGraphIndex:
                     cand_dir,
                     matched_via,
                     matched_key,
+                    edge,
                 )
             else:
                 if symmetric or direction in ("any", "outbound"):
@@ -11487,6 +11520,7 @@ class EpistemicGraphIndex:
                         "outbound",
                         matched_via,
                         matched_key,
+                        edge,
                     )
                 if symmetric or direction in ("any", "inbound"):
                     _add(
@@ -11496,6 +11530,7 @@ class EpistemicGraphIndex:
                         "inbound",
                         matched_via,
                         matched_key,
+                        edge,
                     )
 
         return RelationFilterResult(
@@ -17978,6 +18013,8 @@ class GraphView:
                     kind=unit.kind, category=unit.category,
                     **({"block_kind": unit.kind} if unit.form == "rich" else {}),
                 )
+                # A unit's relation takes the unit's dates; its end makes the edge history.
+                metadata.update(date_precision.record(unit, date.today()))
             row = {
                 **row,
                 "relation_type": resolution.canonical,
