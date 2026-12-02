@@ -52,6 +52,10 @@ def _excluded(reason: str, *tables: str) -> dict[str, Excluded]:
     return dict.fromkeys(tables, Excluded(reason))
 
 
+#: The inbound index's two tables. Its owned readers use governed views and its integrity checks use trusted views.
+_INBOUND_TABLES = ("inbound_links", "inbound_sources")
+
+
 #: Every table of the store file. A mapped table becomes protected with the batch that converts its readers (D9).
 REGISTRY: dict[str, Mapped | Excluded] = {
     # Batch 2: the page views and the scope-set proof that their inner views read.
@@ -70,7 +74,7 @@ REGISTRY: dict[str, Mapped | Excluded] = {
     ),
     **_mapped("released_nodes", "graph_nodes"),
     **_mapped("released_links", "graph_dependencies", "graph_dependency_coverage"),
-    **_mapped("released_inbound", "inbound_links", "inbound_sources"),
+    **_mapped("released_inbound", *_INBOUND_TABLES, protected=True),
     # Batch 5: the lexical catalogue.
     **_mapped("named_pages and released_pages", "pages"),
     **_mapped("released_links", "wikilink_keys"),
@@ -104,7 +108,7 @@ REGISTRY: dict[str, Mapped | Excluded] = {
 
 PROTECTED = frozenset(name for name, entry in REGISTRY.items() if isinstance(entry, Mapped) and entry.protected)
 #: The protected tables whose reads outside a governed view are refused, not only recorded.
-DENIED: frozenset[str] = frozenset()
+DENIED = frozenset(_INBOUND_TABLES)
 
 # nosemgrep: ep-word-set -- SQLite's FTS5 documentation fixes these shadow-table suffixes; no vocabulary of ours.
 _FTS5_SHADOW_SUFFIXES = ("data", "idx", "content", "docsize", "config")

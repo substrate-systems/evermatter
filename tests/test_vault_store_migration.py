@@ -271,7 +271,7 @@ def test_a_migration_reads_the_files_once_for_link_and_admission_rows_and_stores
     expected = tmp_path / "expected.sqlite"
     verify.derive_expected(vault, expected)
     with closing(sqlite3.connect(expected)) as derived, closing(
-        connection.open_reader(connection.store_path(vault))
+        connection.open_reader(connection.store_path(vault), governed=False)
     ) as store:
         for table in ("inbound_links", "inbound_sources", "page_admission"):
             assert table_rows(store, table) == table_rows(derived, table)

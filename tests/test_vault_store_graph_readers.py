@@ -66,7 +66,7 @@ from exomem import (
 from exomem import vault as vaults
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview
-from exomem.governance import egress, lifecycle, page_admission, scope_sets
+from exomem.governance import egress, lifecycle, page_admission, scope_sets, trusted_views
 from exomem.governance import policy as policy_module
 from exomem.governance.principal import library_scope, request_scope
 from exomem.vault_store import (
@@ -585,7 +585,7 @@ def drop_link_tables(root):
 def link_rows(root):
     with closing(connection.open_reader(connection.store_path(root))) as reader:
         return {
-            table: sorted(reader.execute(f"SELECT * FROM {table}").fetchall())
+            table: sorted(reader.execute(f"SELECT * FROM {trusted_views.source(reader, table)}").fetchall())
             for table in ("inbound_links", "inbound_sources")
         }, sorted(
             name for name, in reader.execute(
@@ -594,7 +594,7 @@ def link_rows(root):
         )
 
 
-def test_governed_inbound_keeps_unowned_lines_and_basename_competitors(vault, monkeypatch):  # noqa: F811
+def test_governed_inbound_keeps_unowned_lines_and_basename_competitors(vault):  # noqa: F811
     """The store keeps unowned sources and counts only released basename competitors."""
     target = "Knowledge Base/Notes/Beacon.md"
     source = "Notes/Guide.md"
@@ -617,9 +617,6 @@ def test_governed_inbound_keeps_unowned_lines_and_basename_competitors(vault, mo
 
     before = replies()
     assert migrate_apply(vault) == 0
-    family = frozenset({"inbound_links", "inbound_sources"})
-    monkeypatch.setattr(store_guard, "PROTECTED", store_guard.PROTECTED | family)
-    monkeypatch.setattr(store_guard, "DENIED", store_guard.DENIED | family)
     owner, external = replies()
     assert (owner, external) == before
     assert {path for path, _line, _context, _target in owner[1]} == {source, hidden_source}

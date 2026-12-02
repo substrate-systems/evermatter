@@ -60,7 +60,7 @@
   - Done when: record mode and a code audit find no direct protected reads. The caller-facing counts use governed owned rows, and keyed unowned rows take the existing release check. A direct read of a denied family errors.
 - [ ] 4.4 Delete the owned-source visibility loop of `_select_inbound_wikilinks` where `released_inbound` replaces it. Keep the loop for file mode and unowned store sources. Keep homonym-group re-resolution while the D7 fallback applies.
   - Done when: the equality check, the canary run and the registered-read run pass with the governed inbound reader, and the graph still passes the D7 root-path case.
-- [ ] 4.5 Narrow the evidence obligations: path evidence and authored-currency obligations stay with `add-graph-traversal-queries`. Point that change's design at `released_nodes` and `released_edges`.
+- [x] 4.5 Narrow the evidence obligations: path evidence and authored-currency obligations stay with `add-graph-traversal-queries`. Point that change's design at `released_nodes` and `released_edges`.
   - Done when: a recursive query over the two views breaks a path at a withheld page in a test, and the traversal change cites the views by name.
 - [ ] 4.6 Confirm the declared store-load budgets after this batch.
   - Done when: a drill dispatch at the load target passes every declared cell. For owned ordinary pages, decisions follow the distinct scope sets. Record the separate D7 and unowned candidate work in the drill.

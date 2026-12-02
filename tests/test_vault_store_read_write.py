@@ -42,6 +42,7 @@ from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
+from exomem.governance import trusted_views
 from exomem.vault_store import ownership, read, write
 
 LIMIT = 1 << 20
@@ -771,9 +772,11 @@ def test_a_refresh_of_a_page_path_the_store_holds_no_row_for_derives_the_files_r
     )
     assert rows(stored, "SELECT path FROM store_pages WHERE path = ?", loose) == []
     assert rows(stored, "SELECT path FROM pages WHERE path = ?", loose) != []
-    assert rows(
-        stored, "SELECT raw_target FROM inbound_links WHERE source_path = ?", loose
-    ) == [("Alpha",)]
+    with read.snapshot(stored) as snapshot:
+        links = trusted_views.source(snapshot.connection, "inbound_links")
+        assert snapshot.connection.execute(
+            f"SELECT raw_target FROM {links} WHERE source_path = ?", (loose,),
+        ).fetchall() == [("Alpha",)]
 
     write.commit(writer, put(loose, b"# Loose\n\nOwned now, citing nobody.\n"))
     with pytest.raises(OpError, match=write.NOT_OWNED):
