@@ -2761,11 +2761,14 @@ def find(
         complete = False
         if plan.unit_count >= limit:
             try:
-                metadata = _managed_page_metadata(
-                    vault_root, represented, scope="vault",
-                    freshness_key=snapshot.for_scope("vault"), pending=pending,
-                    include_structure=True, type_basis=type_basis,
-                )
+                # An optional read: a deadline here withdraws the proof, not the search. The stage carries
+                # the name of the `semantic_units_candidate_window` degradation that the cut causes.
+                with _optional_lane("semantic_units_candidate_window"):
+                    metadata = _managed_page_metadata(
+                        vault_root, represented, scope="vault",
+                        freshness_key=snapshot.for_scope("vault"), pending=pending,
+                        include_structure=True, type_basis=type_basis,
+                    )
                 # Complete structural units bound matches before prose, query
                 # filtering and deduplication, including page-only parents.
                 complete = all(
