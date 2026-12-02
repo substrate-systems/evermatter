@@ -205,6 +205,40 @@ def test_an_edge_origin_no_writer_types_counts_as_derived() -> None:
     assert tally.inbound == {"q.md", "r.md"}
 
 
+def test_a_name_mention_is_no_link_spelling_and_names_no_withheld_page(tmp_path: Path) -> None:
+    """A derived name mention joins its pages but is no link the page wrote: an alias-spelled mention is no
+    forward reference, and a mention of a withheld Entity puts no path of that Entity in the section."""
+    vault = tmp_path / "vault"
+    orgs = "Knowledge Base/Entities/Organizations"
+    entity = "---\ntype: entity\nentity_type: organization\nstatus: active\n{extra}---\n# {title}\n\nPlain.\n"
+    _write(
+        vault,
+        f"{orgs}/Flint Registry.md",
+        entity.format(title="Flint Registry", extra="aliases: [Flint Catalogue]\n"),
+    )
+    _write(vault, f"{orgs}/Hidden Works.md", entity.format(title="Hidden Works", extra=""))
+    _write(
+        vault,
+        f"{NOTES}/tide.md",
+        _note("Tide", "The Flint Catalogue logged the tide. Hidden Works shipped."),
+    )
+    _write(vault, f"{NOTES}/wait.md", _note("Wait", "Waiting on [[Missing Page]]."))
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    withheld = f"{orgs}/Hidden Works.md"
+
+    whole = relation_census.census(vault, keep=None, detail="keys")["links"]
+    partial = relation_census.census(vault, keep=lambda path: path != withheld, detail="keys")[
+        "links"
+    ]
+
+    assert [row["spelling"] for row in whole["forward_references"]["top"]] == ["Missing Page"]
+    assert whole["link_pairs"]["forward_reference"] == 1
+    # The mentions still join the note to both Entities, as derived pairs.
+    assert whole["link_pairs"]["resolved"] == 2
+    assert [row["spelling"] for row in partial["forward_references"]["top"]] == ["Missing Page"]
+    assert "entities/organizations/hidden works" not in json.dumps(partial).lower()
+
+
 def test_cli_prints_the_links_section(
     linked_vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
