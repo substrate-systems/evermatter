@@ -348,6 +348,33 @@ def test_only_a_claim_section_edit_changes_the_claim_identity(vault: Path) -> No
     assert claims.claim_identity(vault) != before
 
 
+def test_a_sectionless_entity_type_or_alias_keeps_the_claim_identity(vault: Path) -> None:
+    """A new type or alias that picks no claim section, which would otherwise rebuild and re-embed
+    every claim."""
+
+    def save(aliases: list[str]) -> None:
+        row = {
+            "folder": "FieldTeams",
+            "label": "Field team",
+            "aliases": aliases,
+            "capture_guidance": "A team that works on site.",
+            "parent": "organization",
+        }
+        current = entity_types.load_entity_types(vault)
+        entity_types.save_registry(
+            vault,
+            {"schema_version": 1, "entity_types": {"field-team": row}},
+            expected_hash=current.extension_hash if current.extensions else None,
+            observed_ids=(),
+        )
+
+    before = claims.claim_identity(vault)
+    save([])
+    assert claims.claim_identity(vault) == before
+    save(["crew"])
+    assert claims.claim_identity(vault) == before
+
+
 def test_upsert_claims_drops_non_compiled(vault: Path, _claims_on) -> None:
     # A raw source is not a compiled conclusion → no claim row.
     _seed_claim_md(vault, "Sources/Other/raw.md", type_="source", h1="Raw", claim="Just a capture.")

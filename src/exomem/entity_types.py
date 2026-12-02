@@ -358,10 +358,13 @@ class EntityTypeRegistry:
         return None
 
     def claim_sections_digest(self) -> str:
-        """A digest of `claim_sections_of` for every name `resolve` accepts, which is all a claim
-        reads from this registry: an edit to anything else leaves it unchanged."""
+        """A digest of `claim_sections_of` for every name `resolve` accepts that has sections, which
+        is all a claim reads from this registry. A name with none takes the claim from the page's
+        note type, as an unknown name does, so adding one leaves the digest unchanged."""
         names = sorted({*self.by_id, *self.by_alias, *self.by_folder})
-        rows = [[name, list(self.claim_sections_of(name))] for name in names]
+        rows = [
+            [name, list(sections)] for name in names if (sections := self.claim_sections_of(name))
+        ]
         return hashlib.sha256(json.dumps(rows).encode("utf-8")).hexdigest()
 
     def has_trait(self, value: str, trait: str) -> bool:
