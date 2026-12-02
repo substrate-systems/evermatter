@@ -12491,10 +12491,16 @@ class LexicalStore:
         from .vault import VaultLockError
 
         def query(conn: sqlite3.Connection):
+            scope = budget_scope()
+            # Only a search's own scope bounds this query: a caller outside one keeps the unbounded read.
+            bounded = (
+                _interrupt_at_budget(conn) if scope is not None and scope.bound_waits else contextlib.nullcontext()
+            )
             try:
-                return query_fn(conn)
+                with bounded:
+                    return query_fn(conn)
             except _CatalogueDeadline as stopped:
-                # A search's deadline stopped a catalogue row fill this query reads (`_bounded_fill`). The
+                # A search's deadline stopped this query or a catalogue row fill it reads (`_bounded_fill`). The
                 # stop reaches the caller as a catalogue that cannot answer in time, as a recall-row read's
                 # does, never as a failed lane that the search would quietly answer without.
                 raise CatalogUnavailable(CatalogReadiness(DEADLINE_STATUS, False, backend())) from stopped

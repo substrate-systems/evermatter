@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -39,21 +40,27 @@ def test_lists_all_pages_including_hide_markers_with_the_same_bucket_and_prefix(
     storage, requests = _storage([
         httpx.Response(200, json={
             "files": [
-                {"fileName": PREFIX + "snapshot", "fileId": "upload-2", "action": "upload", "contentLength": 7},
-                {"fileName": PREFIX + "snapshot", "fileId": "hide-1", "action": "hide"},
+                {"fileName": PREFIX + "snapshot", "fileId": "upload-2", "action": "upload", "contentLength": 7,
+                 "uploadTimestamp": 1_700_000_000_000},
+                {"fileName": PREFIX + "snapshot", "fileId": "hide-1", "action": "hide",
+                 "uploadTimestamp": 1_700_000_100_500},
             ],
             "nextFileName": PREFIX + "snapshot", "nextFileId": "upload-1",
         }),
         httpx.Response(200, json={
-            "files": [{"fileName": PREFIX + "snapshot", "fileId": "upload-1", "action": "upload", "contentLength": 5}],
+            "files": [{"fileName": PREFIX + "snapshot", "fileId": "upload-1", "action": "upload", "contentLength": 5,
+                       "uploadTimestamp": "not-a-number"}],
             "nextFileName": None, "nextFileId": None,
         }),
     ])
 
-    # The size and action the provider reports ride along for the physical meter; a size it omits stays unknown.
+    # The size and action the provider reports ride along for the physical meter, and the upload time (a hide
+    # marker's is the hide) for the key-expiry date. A size or time it omits or garbles stays unknown.
     assert storage.list_object_versions(PREFIX) == [
-        ObjectVersion(key=PREFIX + "snapshot", version_id="upload-2", size=7, action="upload"),
-        ObjectVersion(key=PREFIX + "snapshot", version_id="hide-1", action="hide"),
+        ObjectVersion(key=PREFIX + "snapshot", version_id="upload-2", size=7, action="upload",
+                      uploaded_at=datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC)),
+        ObjectVersion(key=PREFIX + "snapshot", version_id="hide-1", action="hide",
+                      uploaded_at=datetime(2023, 11, 14, 22, 15, 0, 500_000, tzinfo=UTC)),
         ObjectVersion(key=PREFIX + "snapshot", version_id="upload-1", size=5, action="upload"),
     ]
     assert requests == [

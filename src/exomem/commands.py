@@ -9908,6 +9908,8 @@ def op_capture_source(
     custody_only: bool | None = None,
     import_identity: str | None = None,
     sensitivity: list[str] | None = None,
+    link: dict[str, Any] | None = None,
+    transcriptions: _OptionalClientTranscriptions = (),  # noqa: B006 - read-only
 ) -> dict:
     """Save Source text or original files.
 
@@ -9940,10 +9942,33 @@ def op_capture_source(
         custody_only: Keep the Source for safekeeping with no note expected; a correction carries it.
         sensitivity: Sensitivity classes you judge the material to carry, such as identity, health or financial.
             Keep it in full and classify it. Omit it to take the kind's default. A correction keeps its predecessor's.
+        link: Where files saved from a link came from, with files: provider, provider_id, url (the page's canonical
+            address; it becomes the Source url), published (YYYY-MM-DD), uploader, title and description. The
+            description is kept as inert text.
+        transcriptions: With files, {file_id, text} for a file whose text you already hold.
     """
-    from . import source_imports
+    from . import link_record, source_imports
 
     sensitivity = _checked_sensitivity(vault_root, sensitivity)
+    link_warnings: list[str] = []
+    if link is not None:
+        link = link_record.validate(link)
+        if not files or adoption is not None or correction is not None or passages is not None:
+            raise ValueError("INVALID_LINK_RECORD: send `link` with the files it describes, and without adoption, correction or passages")
+        from . import duplicates
+
+        if url is not None and duplicates.canonical_url(url) != link["url"]:
+            raise ValueError("INVALID_LINK_RECORD: remove `url`, or make it the link's own `url`")
+        url = link["url"]
+        if "description" in link:
+            from .governance import capture_redaction
+
+            redaction = capture_redaction.redact(link["description"])
+            link = {**link, "description": redaction.text}
+            if redaction.removed:
+                link_warnings.append(capture_redaction.warning("description", redaction.removed))
+    if transcriptions and not files:
+        raise ValueError("INVALID_TRANSCRIPTIONS: send transcriptions with the files they transcribe")
     import_key = None
     if import_identity is not None:
         if not files or len(files) != 1 or adoption is not None or correction is not None:
@@ -10037,6 +10062,7 @@ def op_capture_source(
             "domain": domain, "projects": projects, "raw_protection": raw_protection,
             "expected_sha256": expected_sha256, "document_form": document_form,
             "custody_only": custody_only, "sensitivity": sensitivity,
+            **({"link": link} if link else {}),
         }
         if metadata_only:
             captured = client_artifacts.capture_source_correction(
@@ -10048,7 +10074,7 @@ def op_capture_source(
             try:
                 captured = client_artifacts.capture_source_artifacts(
                     vault_root, source_schema=source_schema, title=title, files=files, adoption=adoption,
-                    correction=plan, import_key=import_key, **source_fields,
+                    correction=plan, import_key=import_key, transcriptions=transcriptions, **source_fields,
                 )
             except OpError as error:
                 raise client_artifacts.store_busy_refusal(error) from error
@@ -10110,6 +10136,8 @@ def op_capture_source(
                 out[key] = source.pop(key)
         source_paths = [source["path"]]
         source_refs = {source["path"]: (source["ref"],)}
+    if link_warnings:
+        out["warnings"] = [*link_warnings, *(out.get("warnings") or [])]
     out["semantic_compilation"] = source_coverage_module.compilation_guidance(vault_root, source_paths, source_refs=source_refs)
     if compile_guidance:
         if stores_original:
@@ -15939,6 +15967,20 @@ def op_inspect_captured_sources(
     return inventory(vault_root, system=system, record_id=record_id, cursor=cursor, limit=limit)
 
 
+def op_inspect_source_url(
+    vault_root: Path,
+    url: Annotated[str, Field(min_length=1, max_length=2048)],
+) -> dict:
+    """List the Sources you may read that hold one web address, at most five, and the largest file the service accepts.
+
+    Read-only. state is found, none or unknown (the index could not answer, which is not none). The owner also
+    sees raw-protected Sources. The address is compared in its canonical form.
+    """
+    from . import sources_by_url
+
+    return sources_by_url.lookup(vault_root, url)
+
+
 def op_inspect_name_drift(
     vault_root: Path,
     cursor: str | None = None,
@@ -16652,6 +16694,7 @@ _SPEC: tuple[tuple, ...] = (
     ("configure_memory", op_configure_memory, 1, True, False, None, _RC),
     ("coordination_status", op_coordination_status, 1, False, False, None, _MCRC),
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
+    ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
@@ -16773,6 +16816,16 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         _MCRC, (),
         {"public_title": "Erase a captured Source", "surface": "service", "actions": ("update",), "first_run_safe": False,
          "mcp_meta": {capabilities_module.SERVICE_CAPABILITIES_META_KEY: ("captured_source_erasure",)}},
+    ),
+    (
+        "inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC,
+        ("inspect_source_url",),
+        {
+            "public_title": "Find Sources saved under a web address",
+            "surface": "advanced",
+            "actions": ("review",),
+            "first_run_safe": True,
+        },
     ),
     (
         "inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC,

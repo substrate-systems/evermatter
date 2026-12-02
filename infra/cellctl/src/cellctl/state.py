@@ -101,6 +101,9 @@ UPGRADE_BACKWARD_CROSSING = "UPGRADE_BACKWARD_CROSSING"
 FORWARD_ONLY_HELD = "forward-only-held"
 # D4/D6: the rollout waits on an owner cell whose last apply was refused.
 CANARY_PARKED = "CANARY_PARKED"
+# The rollout waits on an owner cell that has an export in `packing`; the wait ends with the export.
+CANARY_EXPORTING = "CANARY_EXPORTING"
+CANARY_WAITS = (CANARY_PARKED, CANARY_EXPORTING)
 # move-cloud-cells-to-local-storage D4: a cell on a node confirmed stopped has
 # no backup to relocate from, so it stays where it is for the operator.
 RELOCATION_NO_BACKUP = "RELOCATION_NO_BACKUP"
@@ -157,6 +160,9 @@ class CellRow:
     last_live_key_destroyed_at: datetime | None = None
     key_retention_sources: str | None = None
     keys_expire_at: datetime | None = None
+    backup_hidden_at: datetime | None = None
+    backup_absent_at: datetime | None = None
+    node_snapshots_cleared_at: datetime | None = None
     custody_observation: str | None = None
     relocation_target_storage_class: str | None = None
     relocation_old_volume_id: str | None = None
@@ -208,6 +214,15 @@ class CellRow:
         test, so a row with half a key is a new cell for each of them alike."""
 
         return self.b2_key_id is not None and self.b2_key_wrapped is not None
+
+    @property
+    def backs_up_to_founder_bucket(self) -> bool:
+        """An old cell, whose backups sit in the founder-account bucket, before and after its deletion. A live
+        old cell holds its stored key (`has_stored_object_store_key`). Its deletion drops the wrapped key and
+        keeps only the key ID as the mark (`decide`), so that test turns false while the backups stay. The
+        key-expiry forecast and the listing evidence it records route on this one test (D2)."""
+
+        return self.b2_key_id is not None
 
     def is_dirty(self, *, refusal_parked: bool = False) -> bool:
         # D4: a refused row (MANIFEST_IMMUTABLE) is dirty unless cellctl holds
