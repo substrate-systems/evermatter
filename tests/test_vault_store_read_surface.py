@@ -640,7 +640,6 @@ PROTECTED_READ = "protected read outside a governed view"
 #: The registered reads that still read the protected store tables directly. Task 2.6 of
 #: join-page-visibility-in-the-store converts them to the governed views and empties this set.
 UNCONVERTED_READS = frozenset({
-    "activate_context",
     "adopt_vault:scan-only",
     "ask_memory",
     "attention",
@@ -667,7 +666,6 @@ UNCONVERTED_READS = frozenset({
     "maintain_memory:backfill-ids",
     "maintain_memory:capture-metadata",
     "maintain_memory:convert-originals",
-    "maintain_memory:curation:work-item",
     "maintain_memory:fix",
     "maintain_memory:markdown-originals",
     "maintain_memory:reconcile",
@@ -704,12 +702,10 @@ UNCONVERTED_READS = frozenset({
     "review_memory:relation-debt",
     "review_memory:relation-queue",
     "review_memory:unprocessed-sources",
-    "schema_memory:census",
     "schema_memory:preview",
     "search",
     "suggest_links",
     "suggest_relations",
-    "transfer_artifact:download",
 })
 
 #: Each registered read that still breaks the store-mode read contract, why, and the only violations
