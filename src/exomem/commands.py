@@ -16705,19 +16705,20 @@ def _note_type_value_refusal(
     return ValueError(_leaf_error_message(note_module.NoteError("INVALID_NOTE", ["note_type"], refusal)))
 
 
-def _remember_value_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
-    """The refusal a `remember` call gets from its note type, then from its own arguments against that type."""
-    if (refusal := _note_type_value_refusal(vault_root, arguments, budget)) is not None:
-        return refusal
-    error = note_module.request_refusal(vault_root, _arguments_with_defaults(op_remember, arguments))
+def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    arguments = _arguments_with_defaults(op_remember, arguments)
+    error = note_module.summary_refusal(arguments.get("summary"))
     return None if error is None else ValueError(_leaf_error_message(error))
 
 
 #: The request-only check of each command whose own arguments can condemn a save before it queues. The keys
 #: are the registry's own command names; each check reads no page.
 _ARGUMENT_REFUSALS: Mapping[str, Callable[[Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
+    "remember": _note_argument_refusal,
     "observe_memory": _observation_argument_refusal,
     "episode_memory": lambda arguments: episode_memory_module.argument_refusal(dict(arguments)),
+    operation_entries.RECORDS.command: record_memory_module.reference_refusal,
+    operation_entries.PLANS.command: plan_memory_module.reference_refusal,
 })
 
 
@@ -16728,25 +16729,22 @@ def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> E
     fail only later. Each check reads no page, so a save that depends on an earlier queued
     save is never refused for what that save has not written yet.
     """
+    rules = _ARGUMENT_RULES.get(command.name)
+    operations = None if rules is None else operation_entries.register_operations(command.name)
+    if rules is not None and operations is not None and operations.selector is not None:
+        # The action rules judge the caller's selector before the action's references.
+        skipped = {operations.selector, *(name for rendering in _renderings_for(command.name)
+                                          for name in rendering.tool_arguments)}
+        fields = {key: value for key, value in arguments.items() if key not in skipped}
+        try:
+            rules.validate(arguments.get(operations.selector), fields)
+        except Exception as error:  # noqa: BLE001 - the command's own refusal, whatever its type
+            return error
     if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
         try:
             return check(arguments)
-        except Exception:  # noqa: BLE001 - a malformed call that no check can read is left to the commit, which refuses it
+        except Exception:  # noqa: BLE001 - the leaf handles input that the early check cannot judge
             log.debug("a busy %s save could not be checked before queueing", command.name, exc_info=True)
-            return None
-    rules = _ARGUMENT_RULES.get(command.name)
-    operations = None if rules is None else operation_entries.register_operations(command.name)
-    if rules is None or operations is None or operations.selector is None:
-        return None
-    # These rules take the caller's own selector value and refuse an unknown one themselves; the
-    # tool-level arguments its renderings declare are not operation fields.
-    skipped = {operations.selector, *(name for rendering in _renderings_for(command.name)
-                                      for name in rendering.tool_arguments)}
-    fields = {key: value for key, value in arguments.items() if key not in skipped}
-    try:
-        rules.validate(arguments.get(operations.selector), fields)
-    except Exception as error:  # noqa: BLE001 - the command's own refusal, whatever its type
-        return error
     return None
 
 
@@ -16762,30 +16760,8 @@ _DECLARED_VALUE_REFUSALS = MappingProxyType({
     operation_entries.RECORDS.command: record_memory_module.value_refusal,
     operation_entries.PLANS.command: plan_memory_module.value_refusal,
     # The registry's own command names whose `note_type` argument the declared check resolves.
-    "remember": _remember_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
+    "remember": _note_type_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
     "replace_memory": _note_type_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
-})
-
-
-def _note_sensitivity_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
-    error = note_module.sensitivity_refusal(vault_root, arguments.get(sensitivity_classes_module.FIELD))
-    return None if error is None else ValueError(_leaf_error_message(error))
-
-
-def _evidence_sensitivity_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
-    return sensitivity_classes_module.refusal(vault_root, arguments.get(sensitivity_classes_module.FIELD))
-
-
-#: The busy check of each command whose saves carry a value that no queued save can change: each reads at most
-#: one declaration and answers the refusal its own commit would give, or None. The sensitivity registry changes
-#: only through `schema_memory`, which never queues, and whether a collection path or an item key is spelled
-#: right depends on the spelling alone, so these need no queue mark.
-_UNCHANGEABLE_VALUE_REFUSALS = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its busy check.
-    "remember": _note_sensitivity_refusal,
-    "preserve_evidence": _evidence_sensitivity_refusal,
-    "episode_memory": episode_memory_module.sensitivity_refusal,
-    operation_entries.RECORDS.command: record_memory_module.unchangeable_refusal,
-    operation_entries.PLANS.command: plan_memory_module.unchangeable_refusal,
 })
 
 
@@ -16795,9 +16771,8 @@ def declared_refusal_before_queueing(
     """The refusal that a save's values get from what the vault declares, or None.
 
     `refusal_before_queueing` reads nothing. This one reads a declaration (a collection's manifest, and for
-    Planning the vault's Planning values, or the registered sensitivity classes), so the intake runs it
-    only for a save that is about to queue. A value that no queued save can change is refused at once
-    (`_UNCHANGEABLE_VALUE_REFUSALS`). A refusal for a collection's values holds only while no queued save can
+    Planning the vault's Planning values), so the intake runs it only for a save that is about to queue.
+    A refusal for a collection's values holds only while no queued save can
     change that declaration before this one replays: a save of a
     command that declares `Command.sets_any_frontmatter_field`, whichever page it names, or a save that
     carries a manifest's text (`write_intake.may_change_declaration`, which each queued save keeps). The queue
@@ -16811,17 +16786,11 @@ def declared_refusal_before_queueing(
     """
     from . import request_budget, write_intake
 
-    unchangeable = _UNCHANGEABLE_VALUE_REFUSALS.get(command.name)
     value_refusal = _DECLARED_VALUE_REFUSALS.get(command.name)
-    if unchangeable is None and value_refusal is None:
+    if value_refusal is None:
         return None
     budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
     leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
-    if unchangeable is not None:
-        refusal = unchangeable(vault_root, leaf_arguments, budget)
-        if refusal is not None or value_refusal is None:
-            return refusal
-    assert value_refusal is not None
     guard_sensitive = command.name == operation_entries.RECORDS.command and arguments.get("action") == "update"
     marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining(), guard_sensitive=guard_sensitive)
     if marker is None:

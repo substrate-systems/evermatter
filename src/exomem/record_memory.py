@@ -1211,43 +1211,17 @@ def value_refusal(
     )
 
 
-def unchangeable_refusal(
-    vault_root: Path, arguments: Mapping[str, Any], budget: request_budget.RequestBudget
-) -> OpError | None:
-    """The refusal that a save's collection path or item key gets from its spelling, or None.
-
-    The busy intake raises it instead of queueing a save whose replay would refuse the same value
-    (`commands.declared_refusal_before_queueing`). No queued save can change either value, so it needs no
-    queue mark. The normal path never runs this: its own leaves answer, with their own wording and hint.
-    """
-    return collection_refs.unspellable_path_refusal(arguments.get("collection")) or _item_key_refusal(
-        vault_root, arguments, budget
-    )
-
-
-def _item_key_refusal(
-    vault_root: Path, arguments: Mapping[str, Any], budget: request_budget.RequestBudget
-) -> OpError | None:
-    """The refusal that an append's or an update's `item_key` gets when it is no UUID, or None.
-
-    Only the natural-key hint reads the collection's declaration, as the leaves read it and within `budget`;
-    a declaration that cannot be read in time gives the refusal without the hint.
-    """
+def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
+    """Refuse an invalid collection path or item key without reading the manifest."""
+    if (path_error := collection_refs.unspellable_path_refusal(arguments.get("collection"))) is not None:
+        return path_error
     action = arguments.get("action")
     key = arguments.get("item_key")
     # An append takes an empty key as no key, as its leaf does; an update refuses any key that is no UUID.
     if action not in {"append", "update"} or key is None or (action == "append" and not key):
         return None
-    if (plain := records.item_key_refusal(key)) is None:
+    if (error := records.item_key_refusal(key)) is None:
         return None
-    candidate = arguments.get("item" if action == "append" else "changes")
-    row = candidate if isinstance(candidate, Mapping) else None
-    collection = arguments.get("collection")
-    hinted = None if type(collection) is not str else collection_refs.decide_on_declaration(
-        Path(vault_root), collection, budget, profile="records",
-        decide=lambda _selector, manifest: records.item_key_refusal(key, manifest, row),
-    )
-    error = hinted or plain
     return OpError(error.code, error.reason, collection_remediation(error),
                    details=_json_safe_details(error.details))
 

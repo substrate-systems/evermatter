@@ -1584,9 +1584,7 @@ _FLAG_PAGE = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollou
 _ADD_TO_THE_FLAG_PAGE = {
     "path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint", "content": "Keep each step small",
 }
-_RECAP = {"action": "record", "subject": "Rollout review", "summary": "Reviewed the rollout steps.", "worked_on": ["Rollout steps"]}
 _NOTE = {"content": "# Rollout\n\nRoll out in steps.\n", "title": "Rollout", "suggestions": False}
-_NO_SUCH_CLASS = ["no-such-class"]
 _A_RECORD_UUID = "6f1c3d52-8f0a-4b8e-9d57-2a0c6a1e4b11"
 
 
@@ -1604,13 +1602,8 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize(("command", "call", "code"), [
-    ("remember", {**_NOTE, "note_type": "experiment"}, "INVALID_NOTE"),
+    ("remember", {**_NOTE, "summary": "Two\nlines"}, "INVALID_NOTE"),
     ("remember", {**_NOTE, "note_type": "entity"}, "INVALID_NOTE"),
-    ("remember", {**_NOTE, "note_type": "insight", "project": "alpha", "status": "bogus"}, "INVALID_NOTE"),
-    ("remember", {**_NOTE, "sensitivity": _NO_SUCH_CLASS}, "SENSITIVITY_CLASS_UNKNOWN"),
-    ("preserve_evidence", {"scope": "case-1", "category": "notes", "filename": "n.txt", "content": "text",
-                           "sensitivity": _NO_SUCH_CLASS}, "SENSITIVITY_CLASS_UNKNOWN"),
-    ("episode_memory", {**_RECAP, "sensitivity": _NO_SUCH_CLASS}, "SENSITIVITY_CLASS_UNKNOWN"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "assess", "verdict": "confirmed"}, "INVALID_OBSERVE_INPUT"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint"},
      "INVALID_OBSERVE_INPUT"),
@@ -1626,8 +1619,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md",
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
 ], ids=[
-    "note-missing-its-experiment-fields", "note-of-an-unsupported-type", "note-with-a-lone-project-and-a-bad-status", "note-unknown-sensitivity", "evidence-unknown-sensitivity",
-    "recap-unknown-sensitivity", "assess-without-a-target", "observation-without-content",
+    "note-with-a-multiline-summary", "note-of-an-unsupported-type", "assess-without-a-target", "observation-without-content",
     "observation-unknown-relation-disposition", "observation-outside-the-kb",
     "record-append-item-key", "record-update-item-key", "plan-collection-outside-the-vault",
     "record-collection-outside-the-vault",
@@ -1649,6 +1641,8 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
         with pytest.raises((ValueError, OpError)) as refused:
             _send(_command(command), vault, call, scope="principal:session-b", injected=injected)
         assert _code_and_message(refused.value) == _code_and_message(committed.value)
+        if code == "INVALID_RECORD_ID":
+            assert "natural_key" not in refused.value.details
         assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
     finally:
         paused.set()
@@ -1656,17 +1650,17 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
 
 
 @pytest.mark.parametrize(("command", "operation", "parameter", "patched", "call"), [
-    ("remember", commands.op_remember, "note_type", "experiment", _NOTE),
+    ("remember", commands.op_remember, "summary", "Two\nlines", _NOTE),
     ("observe_memory", commands.op_observe_memory, "operation", "assess",
      {"path": _FLAG_PAGE, "category": "operating_constraint", "content": "Keep each step small"}),
-], ids=["remember-note-type", "observe-operation"])
+], ids=["remember-summary", "observe-operation"])
 def test_a_busy_check_reads_an_omitted_argument_from_the_signature_the_replay_runs_with(
     vault: Path, monkeypatch: pytest.MonkeyPatch, command: str, operation, parameter: str, patched: str,
     call: dict,
 ) -> None:
     """Defect: the request checks restated the defaults of `remember` and `observe_memory`, and the surface
     drops an argument that equals its default, so a changed default would be judged by the old one.
-    A note's checks read the vault's note types, so they run in the check made just before queueing."""
+    Both argument checks read only the request."""
     def busy_refusal() -> Exception | None:
         return commands.refusal_before_queueing(_command(command), call) or (
             commands.declared_refusal_before_queueing(_command(command), call, vault)
@@ -1678,6 +1672,28 @@ def test_a_busy_check_reads_an_omitted_argument_from_the_signature_the_replay_ru
         p.replace(default=patched) if p.name == parameter else p for p in signature.parameters.values()
     ]), raising=False)
     assert busy_refusal() is not None
+
+
+def test_an_evidence_save_waits_for_a_sensitivity_class_declared_before_replay(vault, managers, drainer, monkeypatch):
+    from exomem.governance.principal import library_scope
+
+    _writer, holder = managers
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        queued = _send(_command("preserve_evidence"), vault, {
+            "scope": "case-1", "category": "notes", "filename": "n.txt", "content": "text",
+            "sensitivity": ["test-class"],
+        }, scope="principal:session-b")
+        assert queued["state"] == "queued"
+        with library_scope():
+            commands.op_schema_memory(
+                vault, subject="sensitivity-classes", operation="save", expected_hash="none", why="classify test data",
+                proposal={"upsert": {"test-class": {"label": "Test class", "description": "Invented evidence."}}},
+            )
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    _wait_for_state(vault, queued["queued_write"]["ref"], "applied")
 
 
 @pytest.mark.parametrize(("command", "call"), [

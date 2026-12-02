@@ -355,15 +355,8 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
                            "remove " + ", ".join(sorted(supplied - {"collection", "plan_id"})))
 
 
-def unchangeable_refusal(
-    vault_root: Path, arguments: Mapping[str, Any], budget: request_budget.RequestBudget
-) -> OpError | None:
-    """The refusal that a save's collection path gets from its spelling, or None.
-
-    The busy intake raises it instead of queueing a save whose replay would refuse the same path
-    (`commands.declared_refusal_before_queueing`). No queued save can change a spelling, so it needs no queue
-    mark. The normal path never runs this: its own leaf answers, with its own wording.
-    """
+def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
+    """Refuse a collection selector that cannot name a path inside the vault."""
     return collection_refs.unspellable_path_refusal(arguments.get("collection"))
 
 
