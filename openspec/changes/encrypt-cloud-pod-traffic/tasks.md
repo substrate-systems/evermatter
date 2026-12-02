@@ -7,7 +7,7 @@
 ## 2. Production
 
 - [ ] 2.1 In an operator window, merge and run the commit that sets `wireguard-native`, before the first agent joins. When the signing cap of `make-cloud-cells-operator-resistant` task 4.8 is ready, apply it in the same window. Evidence: the outcome checks from 1.3, recorded from the live cluster, and a recall on a live cell.
-- [ ] 2.2 When the first agent joins, capture a gateway request to a cell on that agent on the private link. Evidence: the capture summary holds only WireGuard UDP to the flannel port.
+- [ ] 2.2 When the first agent joins, capture a gateway request to a cell on that agent on the private link. Evidence: the capture summary holds only WireGuard UDP to the flannel port and host-network traffic on 6443 and 10250, with no 8472 and no plaintext HTTP.
 
 ## 3. Claims
 
