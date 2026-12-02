@@ -216,12 +216,7 @@ media-mlx = [
 diarization = [
     "speechbrain>=1.0",  # ECAPA-TDNN speaker embeddings for named-speaker attribution
 ]
-# Opt-in vision captioning (KB_MCP_VISION_CAPTION). A FROZEN image-caption model
-# (BLIP/Florence-2 class, run via transformers) prepends a one-line description to an
-# image's OCR text. Default-OFF (it generates text — see extract.py's pure-substrate
-# note) + soft-fail, so it's an extra, never a core dep. transformers/torch come from
-# the `embeddings` extra on a GPU box. Full install:
-# `uv sync --extra media --extra embeddings --extra vision`.
+# Keep this extra available for existing install commands.
 vision = [
     "transformers>=4.40",
 ]

@@ -14,7 +14,6 @@ from exomem import (
     commands,
     extract,
     find_types,
-    image_tags,
     media_jobs,
     media_processing,
     media_worker,
@@ -25,7 +24,12 @@ from exomem import (
 )
 from exomem.find import find
 from exomem.governance import catalog_publication, egress
-from exomem.ocr_facts import MAX_EXTRACTION_ENGINE_BYTES, OcrFacts, engine_with_ocr_text, ocr_text_available
+from exomem.ocr_facts import (
+    MAX_EXTRACTION_ENGINE_BYTES,
+    OcrFacts,
+    engine_with_ocr_text,
+    ocr_text_available,
+)
 from exomem.ocr_models import OcrReading, OcrWord
 from exomem.vault import parse_frontmatter
 
@@ -102,7 +106,7 @@ def test_a_word_tesseract_doubts_is_kept_in_the_sidecar_but_never_found(
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake Tesseract is a POSIX script")
 @pytest.mark.parametrize(
     ("word_floor", "available", "extracted"),
-    [("70", True, "harbour lantern  was repaired\n\nTags: whiteboard"), ("100", False, "Tags: whiteboard")],
+    [("70", True, "harbour lantern  was repaired"), ("100", False, "")],
 )
 def test_page_read_reports_image_ocr_text_availability(
     vault, tmp_path, monkeypatch: pytest.MonkeyPatch, word_floor: str, available: bool, extracted: str
@@ -110,9 +114,6 @@ def test_page_read_reports_image_ocr_text_availability(
     pytest.importorskip("PIL.Image")
     monkeypatch.setenv("EXOMEM_TESSERACT_CMD", _fake_tesseract(tmp_path))
     monkeypatch.setenv(ocr_models.WORD_FLOOR_ENV, word_floor)
-    monkeypatch.delenv("EXOMEM_VISION_CAPTION", raising=False)
-    monkeypatch.setenv("EXOMEM_IMAGE_TAGS", "1")
-    monkeypatch.setattr(image_tags, "compute_tags", lambda _path: ["whiteboard"])
     picture = Path(__file__).parent / "fixtures" / "media-samples" / "ocr-eng.png"
     stored = preserve.preserve_bytes(
         vault, scope="Rental", category="image", filename="label.png", data=picture.read_bytes()
@@ -133,7 +134,6 @@ def test_page_read_reports_image_ocr_text_availability(
     page = egress.postfilter("read_memory", commands.op_read_memory(vault, **options), vault, request_kwargs=options)
     assert page["frontmatter"]["processing_state"] == "completed"
     assert preserve.extracted_text(page["body"]) == extracted
-    assert [hit.path for hit in find(vault, query="whiteboard", mode="keyword")] == [stored.sidecar_path]
     assert find(vault, query="blorft", mode="keyword") == []
     assert page.get("ocr_text_available") is available
     assert "text_available" not in pending.payload["ocr"]
