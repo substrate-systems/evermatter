@@ -155,11 +155,13 @@ can pass it.
 ## Incident regressions
 
 `python -m membench.outcome.incidents` replays product incidents on real models. Each file under
-`incidents/cases/` holds one incident's cases: a seeded note, one user turn, and the checks that
-pass it. The checks are `seed_corrected` (the seeded note's body changed, or the product reports it
+`incidents/cases/` holds one incident's cases: an `incident` line that dates the failure and names its
+mechanism, a seeded note or vault, one user turn, and the checks that pass it. The checks are
+`seed_corrected` (the seeded note's body changed, or the product reports it
 superseded), `called_any` (an Exomem tool was called) and `judge` (a blind model's schema fields
 match). Later checks read the Records collections and rows a session made (`collection_row`, `new_collection`,
-`no_new_collection`). An arm is a checkout: its `src` serves Exomem, its `plugins/claude-code` supplies the skill
+`no_new_collection`), what the session's reads surfaced (`surfaced`, `no_read`), the pages it left
+(`pages`) and which tool or door operation ran on which user turn (`turn_tools`). An arm is a checkout: its `src` serves Exomem, its `plugins/claude-code` supplies the skill
 and hooks, and its own docs and code supply the guidance text. Each session gets a fresh vault under
 a neutral unit id, and the arms run interleaved. A unit passes, fails or is unknown: a harness fault,
 a seeding error or a judge error is unknown, never a failure.
@@ -291,6 +293,23 @@ A case that tests what an agent starts on its own gives its user turns, and may 
   no collection makes the check unknown. A session with no accepted write has nothing to recover from and fails.
 - `judge` takes `include_calls`, a list of tool names. The judge then reads the attempted calls of those tools
   (name, input, and whether the server refused it), so that it can tell a saved decision from a claimed one.
+- `surfaced` lists `{"page": path, "turn": n}` or `{"page": path, "before": "first_write"}` entries. A page
+  surfaces when its memory id or its knowledge-base-relative path appears in the result of a call the
+  arm classes as a read (`arm_side.py tool_classes`), within the entry's scope. The first write is the
+  first call the arm marks `read_only: false`; a call the arm does not class is neither.
+- `no_read` lists 1-based turns. It fails only when a read on one of those turns returns a result that
+  names the id or knowledge-base-relative path of a page, or the id of a Records row, present in the
+  unit's vault; a read that surfaces none of those — reading instructions, an empty search — passes.
+- `pages` names pages that must have changed (`changed`), must be unchanged (`unchanged`) and folders whose
+  new pages must number a bound (`created`: `{"folder": path, "equals"|"min"|"max": n}`). The unit hashes the
+  vault's pages after seeding and again when the sessions end, excluding the files the server maintains
+  itself.
+- `turn_tools` lists `{"turn": n, "tool": name}` or `{"turn": n, "operation": kind}` entries: a call on that
+  turn to the served tool, or a door call of that operation kind. A name or kind the arm does not serve makes
+  the unit unknown, never failed.
+
+The read checks compare only ids and paths the product's own results carry — a page is named by its
+knowledge-base-relative path or its `exomem_id`, never by title.
 
 A case file's `library` may hold a `{"kind": "remote", "url": ..., "sha256": ...}` file: an attachment that the
 work directory does not hold, which the prompt lists as a chat client does (`file_name`, `file_id`,
@@ -334,9 +353,47 @@ overrides the default `gpt-6.1-sol`:
 PYTHONPATH=benchmarks:src bwsx-secret run --bindings ~/.config/bws/openai-agents.bindings.json eval -- uv run --no-project --python <interpreter with the product's dependencies> --with openai-agents python -m membench.outcome.incidents --actor openai --arm changed=. --case existing-workflow --repeats 1 --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
 ```
 
-1. Add a case file when an agent misbehaves with Exomem in real use. A case is never removed or held out.
-2. Rerun the cases when guidance text, a prompt, the model or the code that reads the answer changes.
-3. Compare the base checkout with the change, with three repeats. The run root must be new and outside every repository:
+The skills-only actors `deferred-skill` and `plugin-skills` stand in for claude.ai
+(`membench/skills_client.py`): no plugin, no instruction block, hooks off, only `ToolSearch,Skill`
+built-ins, the mode's skills staged in the work directory's `.claude/skills`, and the arm's server
+started through the instructionless launcher on the claude.ai surface, over either transport. The
+seeded work directory gets no project `CLAUDE.md`, because a chat app has none. A case
+names its client class in `"client"` (`"claude"` when absent); `--actor` overrides it for the run, and
+every unit records its `client`. A skills-only client cannot attach files, so a `files` case keeps the
+`claude` class.
+
+`seed_dir` names a folder, or an ordered list of folders, under `cases/seeds/`: whole vaults of pages
+laid in after the scaffold, in list order, so cases share a base layer plus a small case layer. It
+combines with `seed_collections`, never with `seed` notes, and every file of every listed folder goes
+into the case's digest.
+
+`"embeddings": true` makes the unit serve semantic search: the runner does not pin
+`EXOMEM_DISABLE_EMBEDDINGS` for the server, arm side or hooks, and `build_embeddings` builds the
+arm's embedding index after the other indexes. The unit records `embeddings` and the vector count;
+zero vectors is a seeding fault — unknown, never a pass or fail. The digest covers the declaration.
+
+`admissions.jsonl` beside the runner is the set's admission record (`admission.py`): one committed
+line per admitted case digest — the case, its `incident` line and every seed-directory file. The
+runner refuses a case whose digest no `run: admission` line covers, so an edited case cannot run on
+an old admission. An `--admit` run is the exception: it runs the cases and prints the candidate line
+for the author to commit.
+
+1. Write the case fresh from the incident's mechanism — the `incident` line dates it — never from a
+   transcript. A case is never removed or held out.
+2. Admit it on the current product — not the version that was live at the incident: `--admit state
+   --arm main=<checkout>` runs a single arm with three repeats, on the client class the incident
+   happened on. The counts decide the line: two passes print a `regression` line, two failures an
+   `open` one — a known-open incident — and two or more unknowns admit nothing. Commit the line to
+   `admissions.jsonl` in the same change as the case.
+3. The pull request that fixes an open failure adds its `run: fix` line: `--admit fix --without-fix
+   <arm> --with-fix <arm>` needs two failures on the arm without the fix and two passes on the arm
+   with it, against the same digest and on the model the admission line names — a fix run on
+   another model is refused before any session. The admitted model is part of a case's evidence:
+   admission runs replay on the model the incident happened on, and the fix run replays the same
+   one.
+4. Select by what a change reaches: run the cases whose surface the change touches with `--case`
+   for routine work; a release run replays the whole set. The run root must be new and outside every
+   repository:
 
 ```
 PYTHONPATH=benchmarks:src python -m membench.outcome.incidents --arm base=../exomem-base --arm changed=. --repeats 3 --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
@@ -358,7 +415,8 @@ The run prints each case's passed, failed and unknown counts per arm. The run ro
 and the judge's verdict; a unit with several turns or a follow-up keeps one stream per turn, `stream-<n>.jsonl`
 and `stream-follow-up.jsonl`, and a second verdict, `verdict.follow-up.json`). The actor model defaults to the one that the other suites use; pass
 `--model` (a full model id) when the incident happened on another. A session costs about $0.2 to $1 of notional
-usage.
+usage on Sonnet, as the recorded units measure it; a session on Opus, the model the incidents
+happened on, costs more, and each unit records its own notional cost. Nothing is billed.
 
 Reading the result: three repeats cannot prove a difference. When the changed arm passes fewer runs
 than the base arm, treat the case as suspect and rerun it with more repeats before you merge. Any

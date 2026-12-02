@@ -156,33 +156,38 @@ into the cell.
 
 ## What operators can do day to day
 
-**Claim.** Everyday operator access cannot read your data or its keys. It cannot open a session inside
-your cell.
+**Claim.** Nobody reaches your content by accident; reaching it is a deliberate act. As the privacy page
+says, administrator access to the server that runs your cell can reach your data and its keys.
 
 **Public code.**
 - The ClusterRole `exomem-operator-read` in
   [operator-access.yaml](../infra/helm/platform/templates/operator-access.yaml) grants read access to workload
-  status and logs. It grants no Secrets and no exec, attach or port-forward.
+  status and logs. It grants no Secrets and no exec, attach, port-forward or proxy.
 - [routine-reader.yaml](../infra/helm/platform/templates/routine-reader.yaml) binds that role to one service
   account, the routine reader.
 - The admission policy `exomem-cell-connect-guard` in `operator-access.yaml` refuses exec, attach,
-  port-forward and ephemeral containers in a cell namespace, except for the break-glass group.
+  port-forward and ephemeral containers in a cell namespace to every identity outside the break-glass group,
+  the cluster administrator included.
+- The role and the policy act only on requests to the cluster API.
 
 **Operator's statement.** Operators and their agents do everyday work with the routine reader's token. The
 operator revokes that token when it deletes the token's Secret. The role above limits what the token can do.
 
 **Check.** Read the role, the binding and the admission policy.
 
-**Limits.** The routine reader's token does not expire. The everyday role reads every pod's logs, so this
-claim depends on content-free logging. A cluster administrator can delete the admission policy, so the policy
-stops accidents, not intent.
+**Limits.** Root on the server reaches a cell without the cluster API. It can read what a running cell
+holds, including its open volume, and the cluster audit log records only requests to the cluster API. The
+routine reader's token does not expire. The role reads every pod's logs, so the claim also depends on
+content-free logging. A cluster administrator can delete the admission policy, so the policy stops accidents,
+not intent.
 
-**Changing.** `make-cloud-cells-operator-resistant` adds an opt-in tenant lock under the owner's own key.
+**Changing.** `make-cloud-cells-operator-resistant` issues the routine reader on the Cloud node, and adds an
+opt-in tenant lock under the owner's own key.
 
 ## Break-glass
 
-**Claim.** Reaching your content needs an emergency credential that the procedure issues for at most an
-hour, or administrator access to the server. The cluster does not yet enforce that limit.
+**Claim.** Reaching your content takes administrator access to the server, or an emergency credential
+that the procedure issues for at most an hour. The cluster does not yet enforce that limit.
 
 **Public code.** The binding `exomem-break-glass` in
 [operator-access.yaml](../infra/helm/platform/templates/operator-access.yaml) maps the group
