@@ -288,7 +288,7 @@ def _about(value: Any) -> tuple[str, ...]:
     for ref in refs:
         memory_id = memory_refs.canonical_id(ref)
         if memory_id is None:
-            raise _error("EPISODE_INVALID", "about takes canonical exomem:// memory refs only")
+            raise _error("EPISODE_INVALID", "about takes canonical evermatter:// memory refs only")
         by_id.setdefault(memory_id, ref)
     unique = tuple(by_id.values())
     if len(unique) > MAX_ABOUT:

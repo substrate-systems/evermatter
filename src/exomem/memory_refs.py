@@ -31,13 +31,12 @@ SCHEMA_VERSION = 6
 # identifiers fixes, not vocabulary.
 # nosemgrep: ep-word-set -- closed pair fixed by the rename-stored-identifiers-to-evermatter spec
 IDENTITY_KEYS = ("exomem_id", "evermatter_id")
-# The key the one writer emits. The next release of that rename moves this to
-# "evermatter_id"; no reader changes then.
-ID_FIELD = IDENTITY_KEYS[0]
+# The key the one writer emits. A note written before it took over keeps `exomem_id`, which every
+# reader still reads.
+ID_FIELD = IDENTITY_KEYS[1]
 # The namespace that names a page in a reference: `<scheme>://memory/<id>`.
 NAMESPACE = "memory/"
-# The prefix every emitted memory reference carries. It follows `context_refs.SCHEME`, so the
-# release that flips that scheme flips this too.
+# The prefix every emitted memory reference carries. It follows `context_refs.SCHEME`.
 REF_PREFIX = f"{context_refs.SCHEME}://{NAMESPACE}"
 # The canonical prefix of a memory reference in each scheme a reference may carry.
 REF_PREFIXES = context_refs.spellings(REF_PREFIX)

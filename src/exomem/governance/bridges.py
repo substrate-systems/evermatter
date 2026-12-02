@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from .. import find_corpus, memory_refs, note_types, reserved_paths
+from .. import context_refs, find_corpus, memory_refs, note_types, reserved_paths
 from ..kbdir import managed_split
 from . import membership
 from .policy import Policy, ReleaseGrant
@@ -158,6 +158,16 @@ def _decode_fixed_point(value: str) -> str:
     return current
 
 
+def _bridge_ref(identity: str) -> str:
+    """A page's reference in the stored spelling.
+
+    A release grant and the dependency digest persist a bridge's references, so they keep the
+    spelling that was stored before the emitted scheme changed. A grant's own reference may carry
+    either scheme, so every comparison with one passes it through `context_refs.stored`.
+    """
+    return context_refs.stored(memory_refs.memory_ref(identity))
+
+
 def _reference_key(value: str) -> str:
     """Canonical comparison key for one path/ref/title spelling."""
     text = _decode_fixed_point(value).strip().strip("'\"")
@@ -184,7 +194,7 @@ def _identity_keys(identities: tuple[StripIdentity, ...]) -> frozenset[str]:
             {
                 path_key,
                 path_key.rsplit("/", 1)[-1],
-                _reference_key(identity.ref),
+                *(_reference_key(spelling) for spelling in context_refs.spellings(identity.ref)),
                 _reference_key(identity.title),
             }
         )
@@ -217,8 +227,10 @@ def _embedded_identity_aliases(
         add(path.rsplit("/", 1)[-1].removesuffix(".md"))
         add(_reference_key(path))
         add(_reference_key(path).rsplit("/", 1)[-1])
-        add(identity.ref)
-        add(_reference_key(identity.ref))
+        # A bridge's text may name a dependency in either scheme, so both spellings are stripped.
+        for spelling in context_refs.spellings(identity.ref):
+            add(spelling)
+            add(_reference_key(spelling))
         add(identity.ref.rsplit("/", 1)[-1])
         add(identity.title)
 
@@ -616,7 +628,7 @@ def parse_bridge_frontmatter(
     for value in raw_sources:
         if not isinstance(value, str) or memory_refs.parse_memory_ref(value) is None:
             return None, "bridge_of accepts stable memory refs only"
-        canonical = memory_refs.memory_ref(memory_refs.parse_memory_ref(value) or "")
+        canonical = _bridge_ref(memory_refs.parse_memory_ref(value) or "")
         if canonical in refs:
             return None, "bridge_of refs must be unique"
         refs.append(canonical)
@@ -633,7 +645,7 @@ def parse_bridge_frontmatter(
         return None, "bridge_review must be an ISO date"
     return (
         BridgeMetadata(
-            ref=memory_refs.memory_ref(identity),
+            ref=_bridge_ref(identity),
             source_refs=tuple(sorted(refs)),
             scope=scope,
             review=parsed_review.isoformat(),
@@ -883,7 +895,7 @@ def _dependency_snapshot(
         signature = restriction_signature(scopes, policy=policy, audience=audience)
     except _CanonicalizationError:
         return None
-    live_ref = memory_refs.memory_ref(live_id)
+    live_ref = _bridge_ref(live_id)
     if not _identity_canonicalizes_nonempty(
         StripIdentity(path=resolved, ref=live_ref, title=parsed.title)
     ):
@@ -919,7 +931,7 @@ def admit(
         grant
         for grant in policy.release_grants if grant.raw_protection is None and grant.field_release is None
         if grant.path == rel_path
-        and grant.ref == metadata.ref
+        and context_refs.stored(grant.ref) == metadata.ref
         and grant.to_audience == audience
     ]
     if not candidates:
@@ -930,7 +942,8 @@ def admit(
         if (
             grant.content_hash != bridge_hash
             or grant.bridge_scope != metadata.scope
-            or tuple(dep.ref for dep in grant.bridge_of) != metadata.source_refs
+            or tuple(context_refs.stored(dep.ref) for dep in grant.bridge_of)
+            != metadata.source_refs
             or not _reference_resolves_exactly_to(Path(vault_root), parsed.rel_path, grant.ref)
         ):
             continue
@@ -947,7 +960,7 @@ def admit(
             path, content_hash, signature, title, live_ref = live
             if (
                 path != dependency.path
-                or live_ref != dependency.ref
+                or live_ref != context_refs.stored(dependency.ref)
                 or content_hash != dependency.content_hash
                 or signature != dependency.restriction_signature
             ):
@@ -1081,7 +1094,7 @@ def review_signal(
         path, content_hash, signature, _title, live_ref = live
         exact = (
             path == dependency.path
-            and live_ref == dependency.ref
+            and live_ref == context_refs.stored(dependency.ref)
             and content_hash == dependency.content_hash
             and signature == dependency.restriction_signature
         )
@@ -1093,7 +1106,7 @@ def review_signal(
                 "content_hash": content_hash,
                 "restriction_signature": signature,
                 "path_match": path == dependency.path,
-                "ref_match": live_ref == dependency.ref,
+                "ref_match": live_ref == context_refs.stored(dependency.ref),
             }
         )
     dependency_digest = hashlib.sha256(
@@ -1105,9 +1118,9 @@ def review_signal(
         and _reference_resolves_exactly_to(vault_root, grant.path, grant.ref)
         and bridge_hash == grant.content_hash
         and metadata is not None
-        and metadata.ref == grant.ref
+        and metadata.ref == context_refs.stored(grant.ref)
         and metadata.scope == grant.bridge_scope
-        and metadata.source_refs == tuple(dep.ref for dep in grant.bridge_of)
+        and metadata.source_refs == tuple(context_refs.stored(dep.ref) for dep in grant.bridge_of)
     )
     if not bridge_exact:
         cause = BRIDGE_EDITED

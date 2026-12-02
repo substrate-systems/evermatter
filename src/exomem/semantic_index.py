@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from . import (
+    context_refs,
     memory_refs,
     note_types,
     relation_registry,
@@ -171,7 +172,9 @@ def parent_generation(
     Stable parents are path-independent, so an unchanged move retains its unit
     generation. Legacy parents deliberately bind the generation to their path.
     """
-    identity = parent_ref or f"path:{parent_path}"
+    # The generation is stored with every sidecar row, so a page keeps the one it had under the
+    # reference spelling of the release that indexed it (`context_refs.stored`).
+    identity = context_refs.stored(parent_ref) if parent_ref else f"path:{parent_path}"
     payload = json.dumps(
         {
             "schema": _GENERATION_SCHEMA,
@@ -1080,8 +1083,11 @@ def audit_semantic_unit_sidecars(
     from . import epistemic_graph, index_paths, lexstore
 
     expected = dict(expected_states)
+    # Sidecar rows keep the reference spelling of the release that indexed them, so both sides
+    # of the moved-page lookup use the stored spelling.
     expected_by_ref = {
-        state.parent_ref: path for path, state in expected.items() if state.parent_ref is not None
+        context_refs.stored(state.parent_ref): path
+        for path, state in expected.items() if state.parent_ref is not None
     }
     # Each sidecar with the keys it stores for one parse: the structural
     # occurrences shared rows hold before any interpretation.
@@ -1145,10 +1151,10 @@ def audit_semantic_unit_sidecars(
                     orphan_reasons.add("trashed")
                 moved_to = next(
                     (
-                        expected_by_ref[parent_ref]
+                        expected_by_ref[context_refs.stored(parent_ref)]
                         for parent_ref in actual.parent_refs
-                        if parent_ref in expected_by_ref
-                        and expected_by_ref[parent_ref] != parent_path
+                        if context_refs.stored(parent_ref) in expected_by_ref
+                        and expected_by_ref[context_refs.stored(parent_ref)] != parent_path
                     ),
                     None,
                 )

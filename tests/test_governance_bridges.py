@@ -1064,6 +1064,7 @@ def test_release_strips_dependency_provenance_from_direct_and_search_outputs(
     hits_wire = json.dumps(hits, sort_keys=True, default=str).casefold()
     for wire in (page_wire, hits_wire):
         assert SOURCE_REF.casefold() not in wire
+        assert SOURCE_REF.replace("exomem://", "evermatter://").casefold() not in wire
         assert SOURCE_PATH.casefold() not in wire
         assert SOURCE_PATH.removesuffix(".md").casefold() not in wire
         assert "private source title" not in wire
@@ -2203,7 +2204,8 @@ def test_normal_remember_review_flow_normalizes_and_binds_bridge_fields(
     )
     raw = (vault / result["path"]).read_text(encoding="utf-8")
 
-    assert SOURCE_REF in raw
+    # A note written now cites its source in the emitted scheme.
+    assert SOURCE_REF.replace("exomem://", "evermatter://") in raw
     assert f"bridge_scope: {kwargs['bridge_scope']}" in raw
     assert f"bridge_review: {kwargs['bridge_review']}" in raw
     assert SOURCE_PATH not in raw

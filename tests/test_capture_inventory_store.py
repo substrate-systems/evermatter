@@ -151,7 +151,7 @@ def test_store_bound_inventory_has_constant_sql_and_zero_source_reads_for_two_an
     parent = path.rsplit("/", 1)[0]
     puts = []
     for number in range(1, 200):
-        fields = {**fields, "exomem_id": str(uuid4()), "source_identity": {"system": "inventory-reference", "record_id": f"record-{number:03}", "revision": "one"}}
+        fields = {**fields, "evermatter_id": str(uuid4()), "source_identity": {"system": "inventory-reference", "record_id": f"record-{number:03}", "revision": "one"}}
         puts.append(write.PagePut(f"{parent}/inventory-{number:03}.md", ("---\n" + yaml.safe_dump(fields) + "---\n" + body).encode()))
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "reference", puts=tuple(puts)))
     catch_up(served)
