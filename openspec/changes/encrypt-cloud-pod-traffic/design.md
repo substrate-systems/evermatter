@@ -76,14 +76,15 @@ The default stays `vxlan`. A routine platform run therefore never restarts a pro
 1. Apply the commit to the server, which restarts K3s there.
 2. Restart K3s on every agent.
 3. Delete `flannel.1`.
-4. Restart the workloads on the pod network, as in the MTU runbook's step 7.
-5. Check the outcome checks in the runbook.
+4. Check the outcome checks in the runbook.
+
+The switch restarts no workload. A pod that started on VXLAN keeps its MTU until it next starts, cell pods included, which cellctl recreates on its own schedule. Its traffic with a pod started on WireGuard still crosses: TCP settles on the smaller MTU of the two ends, and a don't-fragment packet at the WireGuard pod MTU fits the path. The rehearsal proves both with one pod at each MTU. Restarting the platform's workloads instead would interrupt the single-replica ingress and still leave the cells at the old MTU.
 
 The signing cap of `make-cloud-cells-operator-resistant` (task 4.8) also restarts the server. When both are ready, it runs in the same window, so production pays for one restart.
 
 When the cluster has one server and no agent, only that server restarts and no pod traffic crosses a wire during the switch. That is the cheapest time to switch, so it happens before the first agent joins. A later agent joins with the backend already in force.
 
-**Rollback.** Revert the commit that set the backend, and keep `k3s_flannel_mtu` set: the role then renders the same file with `Type: vxlan`, which its validation accepts. Restart in the same order, delete `flannel-wg` and restart the pod-network workloads. A role test runs this revert, and the rehearsal (D5) runs the rollback as well as the switch.
+**Rollback.** Revert the commit that set the backend, and keep `k3s_flannel_mtu` set: the role then renders the same file with `Type: vxlan`, which its validation accepts. Converge every node in one run, server first, which deletes `flannel-wg`. Restart no workload: a pod started on WireGuard has the smaller MTU, which fits the VXLAN path. A role test runs this revert, and the rehearsal (D5) runs the rollback as well as the switch.
 
 ### D5. Rehearsal
 
@@ -91,7 +92,7 @@ The disposable K3s link job (`.github/workflows/cloud-k3s-link.yml`, `infra/clou
 1. Start on VXLAN, then switch to `wireguard-native` by the runbook's steps. Check pod-to-pod traffic between the two nodes.
 2. Capture on the link during a cross-node HTTP request. Check that the capture holds only UDP to the flannel WireGuard port, with no 8472 and no plaintext HTTP.
 3. Send don't-fragment probes at the pod MTU over a WireGuard underlay between the two nodes, to reproduce a `wgexomem` host. A probe one byte larger must fail.
-4. Roll back to VXLAN and repeat step 1.
+4. Roll back to VXLAN without recreating the pods, and repeat step 1.
 
 The job's nodes share one kernel, and the job restarts K3s by restarting its container, which recreates the network namespace. As built, it therefore cannot exercise deleting `flannel.1` or `flannel-wg`, or pods that keep an old MTU. The rehearsal either restarts K3s in place, keeping the namespace, or moves those steps to a disposable two-host run. The MTU probe moves there too if the shared kernel cannot reproduce the underlay faithfully. A two-host run needs the operator's approval for its spend.
 
