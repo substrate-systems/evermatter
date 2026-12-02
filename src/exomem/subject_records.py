@@ -683,6 +683,9 @@ class _Cells:
 
         parameters = {"measure_path": path(subject.measure)}
         measure_type = "json_type(i.values_json,:measure_path)"
+        measure = "json_extract(i.values_json,:measure_path)"
+        # SQLite promotes out-of-range JSON integers to REAL and loses their integer precision.
+        summable = f"({measure_type}='real' OR ({measure_type}='integer' AND typeof({measure})='integer'))"
         if subject.state is not None:
             parameters["state_path"] = path(subject.state)
             state = dict(state_inner="json_type(i.values_json,:state_path) AS state_type,"
@@ -703,8 +706,7 @@ class _Cells:
         else:
             order_unknown, newest = "0", "r.row_id DESC"
         return cls(
-            source="items i", row_id="i.row_id", measure="json_extract(i.values_json,:measure_path)",
-            summable=f"{measure_type} IN ('integer','real')",
+            source="items i", row_id="i.row_id", measure=measure, summable=summable,
             measure_unknown=f"coalesce({measure_type},'null')='null'",
             order_unknown=order_unknown, state_join="", **state, order_join="", newest_first=newest,
             parameters=parameters)

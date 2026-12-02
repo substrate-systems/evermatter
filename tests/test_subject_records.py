@@ -184,6 +184,17 @@ def test_a_total_past_the_integer_range_refuses_the_pair(store, monkeypatch, cor
     assert "state" not in packet["subject_records"]
 
 
+def test_an_integer_that_json_extract_would_round_refuses_the_pair(store, monkeypatch, corpus_cache_on):
+    build(store, monkeypatch, layout="markdown-items", rows=(
+        ("r1", MARA_REF, 2**63, "settled", "2026-11-01", "out-of-range integer"),
+        ("r2", MARA_REF, 1, "provisional", "2026-11-02", "one more"),
+    ))
+
+    [entry] = blocks(_activate(store.root, turn=TURN))
+    assert entry["state"] == "unavailable" and entry["reason"]
+    assert "total" not in entry and "by_state" not in entry
+
+
 @pytest.mark.parametrize("layout", ["sqlite", "markdown-items"], ids=["typed rows", "json rows"])
 @pytest.mark.parametrize(("settled", "settled_sum", "total", "sentence"), [
     ((0.1, 0.2, -4.15), -3.85, 8.5,
