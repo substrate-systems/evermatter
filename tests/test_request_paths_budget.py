@@ -446,6 +446,40 @@ def test_an_unmanaged_widening_cut_by_the_deadline_names_its_lane_not_a_failure(
     assert "Reference/widen-outside.md" not in [hit["path"] for hit in cut["hits"]]
 
 
+def test_an_unmanaged_widening_whose_maintained_ranking_read_is_cut_names_its_lane_not_a_failure(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An offline or store-mode reader above the inline-repair page cap widens through the maintained
+    ranking read. When the deadline stopped that read, the whole search ended with a retry naming the
+    search, though the knowledge-base results were in hand. The widening is optional: the search answers
+    without it and its budget names the widening."""
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    outside = vault / "Reference" / "widen-outside.md"
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text("# Widen\n\nmetabolism outside\n", encoding="utf-8")
+    lexstore.ensure_fresh(vault)
+    commands.op_find(vault, query=QUERY, limit=7, widen_outside_kb=True)
+    monkeypatch.setattr(find_module, "_FOREGROUND_LEXICAL_REPAIR_PAGE_CAP", 0)
+    budget = request_budget.RequestBudget(seconds=3600.0)
+    ranking = lexstore.LexicalStore._bm25_query
+
+    def at_the_deadline(self, conn, tokens, k, scope, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if scope == "vault":
+            budget.deadline = time.monotonic()
+        return ranking(self, conn, tokens, k, scope, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", at_the_deadline)
+    token = request_budget.set_current(budget)
+    try:
+        cut = commands.op_find(vault, query=QUERY, limit=5, widen_outside_kb=True)
+    finally:
+        request_budget.reset_current(token)
+
+    assert budget.truncated == [find_module._OUTSIDE_KB_STAGE]
+    assert "outside_kb_lexical" not in (cut.get("degraded") or [])
+    assert "Reference/widen-outside.md" not in [hit["path"] for hit in cut["hits"]]
+
+
 def test_a_caller_that_stops_at_the_budget_without_a_search_keeps_the_warming_refusal(
     managed_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

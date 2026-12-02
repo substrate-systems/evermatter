@@ -8579,10 +8579,12 @@ def _find_outside_kb(
                 admitted_paths=admitted_paths,
             )
             if not catalog_result.readiness.complete:
-                if managed:
-                    if lexstore.stopped_in_search(catalog_result.readiness):
-                        # The widening is optional: the search answers without it and its budget says so.
-                        request_budget.note_truncated(_OUTSIDE_KB_STAGE)
+                stopped = lexstore.stopped_in_search(catalog_result.readiness)
+                if stopped:
+                    # The widening is optional for every reader: the search answers without it and its
+                    # budget says so.
+                    request_budget.note_truncated(_OUTSIDE_KB_STAGE)
+                if managed or stopped:
                     _mark_source(timings, stage_name, find_types.SOURCE_DECLINED)
                     return []
                 _raise_catalog_outcome(catalog_result.readiness)
