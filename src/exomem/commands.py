@@ -7311,10 +7311,12 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
         ):
             return _SEARCH_NOTICE_RECENT
         return _SEARCH_NOTICE_WARMING
-    if envelope.get("degraded"):
-        return _SEARCH_NOTICE_DEGRADED
+    # The time limit comes before a failed method: a cut search can fall back to keyword and report it
+    # failed, though time ran out, and retrying is the remedy.
     if envelope.get("budget"):
         return _SEARCH_NOTICE_BUDGET
+    if envelope.get("degraded"):
+        return _SEARCH_NOTICE_DEGRADED
     if envelope.get("dimension_check") or envelope.get("partial_coverage"):
         return _SEARCH_NOTICE_DIMENSION
     return None

@@ -46,6 +46,7 @@ from . import (
 from .kbdir import managed_root
 from .media_jobs import (
     OFFLOAD_MEDIA_TYPE,
+    REARMABLE_OFFLOAD_STATES,
     STATUS_JOB_LIMIT,
     MediaJob,
     MediaJobStore,
@@ -1233,24 +1234,67 @@ def enqueue_offload(vault: Path, path: Path) -> int:
     return _enqueue_offload(vault, path)
 
 
-def _enqueue_offload(
-    vault: Path, path: Path, *, usage: media_allowance.ReferenceUsage | None = None, census: bool = True,
-    explicit: bool = False,
-) -> int:
+@dataclass(frozen=True, slots=True)
+class _RefusalVerdict:
+    """What the offload scan decided about one original's recorded refusal before it took that original's hold."""
+
+    snapshot: OriginalSnapshot
+    code: str | None
+
+    def holds_for(self, current: OriginalSnapshot) -> bool:
+        """Whether the hold's own read still names the bytes and store reference that this verdict judged."""
+        return ((self.snapshot.binary_sha256, self.snapshot.binary_size, self.snapshot.reference)
+                == (current.binary_sha256, current.binary_size, current.reference))
+
+
+def _queueable_original(vault: Path, path: Path) -> tuple[dict[str, object], OriginalSnapshot] | None:
+    """The offload policy and the snapshot of an original that is local and offloadable now; else none."""
     config = originals.configuration(vault)
     if config is None:
-        return 0
+        return None
     snapshot = original_state(vault, path)
     if snapshot.state != "local" or snapshot.binary_sha256 is None or not snapshot.offloadable:
+        return None
+    return config, snapshot
+
+
+def _decide_refusal(
+    vault: Path, path: Path, store: MediaJobStore, *, usage: media_allowance.ReferenceUsage | None, census: bool,
+) -> _RefusalVerdict | None:
+    """Decide one original's refusal outside its hold: an allowance refusal re-checks the allowance, which
+    selects reuse and reads the ledger under the admission's own hold, and a save waits behind any hold."""
+    found = _queueable_original(vault, path)
+    if found is None:
+        return None
+    config, snapshot = found
+    return _RefusalVerdict(snapshot, _refused(store, snapshot, config, usage=usage, census=census))
+
+
+def _enqueue_offload(
+    vault: Path, path: Path, *, census: bool = True, explicit: bool = False, store: MediaJobStore | None = None,
+    decided: _RefusalVerdict | None = None,
+) -> int:
+    found = _queueable_original(vault, path)
+    if found is None:
         return 0
-    store = MediaJobStore(vault)
-    if _refused(store, snapshot, config, usage=usage, census=census) or _resident(vault, snapshot, config):
+    config, snapshot = found
+    store = store or MediaJobStore(vault)
+    if decided is not None and decided.holds_for(snapshot):
+        refused = decided.code
+    else:
+        # No verdict, or one for other bytes: never admit on it. The scan passes `census=False`, so a refusal
+        # that nothing here can re-check stands until the next scan decides it before its hold.
+        refused = _refused(store, snapshot, config, census=census)
+    if refused or _resident(vault, snapshot, config):
         return 0
-    current = store.get_by_binary(snapshot.path, media_type=OFFLOAD_MEDIA_TYPE)
+    # A read-only connection: this read takes no ledger write lock, which a hold must not wait for.
+    current = store.get_by_binary(snapshot.path, media_type=OFFLOAD_MEDIA_TYPE, readonly=True)
     if current is not None and current.do_offload:
         # An outage or a disabled store fails the attempt but keeps its demand;
         # an enabled store returns it to the queue. A disabled one keeps it parked.
-        return int(config.get("enabled") is True and store.rearm_offload(current, explicit=explicit))
+        # `current` was read just above, so a row that cannot re-arm skips the update and its ledger write lock.
+        rearmable = current.state in REARMABLE_OFFLOAD_STATES
+        return int(config.get("enabled") is True and rearmable and store.rearm_offload(current, explicit=explicit))
     # A separate row keeps offload runnable without changing extraction verdicts.
     store.enqueue(MediaJob(snapshot.path, snapshot.sidecar_path,
                            OFFLOAD_MEDIA_TYPE,
@@ -1285,15 +1329,20 @@ def enqueue_offloads(vault: Path) -> int:
     # With no census taken above, an allowance refusal recorded during the walk stays refused until the
     # next scan, instead of taking a whole-vault census inside an enqueue's hold.
     queued = 0
+    store: MediaJobStore | None = None
     with foreground_priority.bulk():  # the progress floor keeps a busy foreground from parking every item
         usage = None
         if rows and allowance is not None:
             usage = (_projected_census(vault, config) if projected
                      else media_allowance.advisory_reference_usage(vault))
         for path in foreground_priority.yielding(_offload_candidates(vault)):
+            if store is None:
+                # One ledger handle per scan, built outside every hold: its setup takes the ledger's write lock.
+                store = MediaJobStore(vault)
+            decided = _decide_refusal(vault, path, store, usage=usage, census=usage is not None)
             # Its own name: a hold log then tells one original's enqueue from the scan's allowance read.
             with get_manager().consistency_guard(vault, operation="media_offload_enqueue", holder_kind="background"):
-                queued += _enqueue_offload(vault, path, usage=usage, census=usage is not None)
+                queued += _enqueue_offload(vault, path, census=False, store=store, decided=decided)
     return queued
 
 
