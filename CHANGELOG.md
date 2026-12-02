@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.218.0](https://github.com/substrate-systems/evermatter/compare/v0.217.0...v0.218.0) (2026-12-02)
+
+
+### Features
+
+* **bench:** replay every production failure from one admitted set ([#3559](https://github.com/substrate-systems/evermatter/issues/3559)) ([43a8b29](https://github.com/substrate-systems/evermatter/commit/43a8b29699081374e0a5245a22d41d3ccdfe90bc))
+* **cloud:** bind break-glass to one cell, for exec only, and end each opening within the hour ([#3586](https://github.com/substrate-systems/evermatter/issues/3586)) ([883e71e](https://github.com/substrate-systems/evermatter/commit/883e71e13a8b8fb36b30239a83f634168c037e06))
+* **cloud:** give deleted cells a key-expiry date they can rely on ([#3567](https://github.com/substrate-systems/evermatter/issues/3567)) ([e57d78e](https://github.com/substrate-systems/evermatter/commit/e57d78e19616a5b8e410fa1e1c691adb6fe3b5c5))
+* **cloud:** let every cell verify gateway proofs and operation grants ([#3550](https://github.com/substrate-systems/evermatter/issues/3550)) ([644ce2a](https://github.com/substrate-systems/evermatter/commit/644ce2aea1ad74d14f32076411b12d1c67abb9f3))
+* **cloud:** report each cell node's swap and core-dump state ([#3551](https://github.com/substrate-systems/evermatter/issues/3551)) ([38975aa](https://github.com/substrate-systems/evermatter/commit/38975aae70b81704cc6186ee8e5ab6a88501faa9))
+* **links:** find record-linked pages on large vaults and report link health ([#3505](https://github.com/substrate-systems/evermatter/issues/3505)) ([9830088](https://github.com/substrate-systems/evermatter/commit/9830088020601263e24c909ae3c14c83ef67c29d))
+* **recall:** find relatives named by role, and keep found context when time runs out ([#3492](https://github.com/substrate-systems/evermatter/issues/3492)) ([dd2fa41](https://github.com/substrate-systems/evermatter/commit/dd2fa4169aeed26f33d28cae6476006b1e018961))
+* Save the media behind a link from the command line ([#3574](https://github.com/substrate-systems/evermatter/issues/3574)) ([02ff18e](https://github.com/substrate-systems/evermatter/commit/02ff18e1b2e706c65ea3ceed416fea6f8ed89524))
+* **served-context:** show which catalogue skills were offered and opened ([#3568](https://github.com/substrate-systems/evermatter/issues/3568)) ([3acec90](https://github.com/substrate-systems/evermatter/commit/3acec9063f1a056aaff05ba7de16e56f2b1ff733))
+* **vocabulary:** promoted note types work like shipped ones ([#3544](https://github.com/substrate-systems/evermatter/issues/3544)) ([f551845](https://github.com/substrate-systems/evermatter/commit/f551845f5ecfd77bb3e43425e360e4eb8adad5e0))
+
+
+### Bug Fixes
+
+* **bench:** seed the learning instruction only for the Claude Code actors ([#3569](https://github.com/substrate-systems/evermatter/issues/3569)) ([3c9b719](https://github.com/substrate-systems/evermatter/commit/3c9b719aa0613198e27133530aecd16d7dc76964))
+* **bench:** tie a fix line to its admission line's client ([#3578](https://github.com/substrate-systems/evermatter/issues/3578)) ([0b4885c](https://github.com/substrate-systems/evermatter/commit/0b4885cd4af98c71d3b44299841d27333a6a5228))
+* **cloud:** let the deploy tier admit cellctl's Jobs and cell creates ([#3571](https://github.com/substrate-systems/evermatter/issues/3571)) ([f57c66c](https://github.com/substrate-systems/evermatter/commit/f57c66cf048180383809c034328f24732d56924e))
+* **recall:** end search reads at the request deadline and decide task context's pages together ([#3509](https://github.com/substrate-systems/evermatter/issues/3509)) ([e8a4110](https://github.com/substrate-systems/evermatter/commit/e8a41100de38c929be3e25b1248bfc0758814fae))
+* **recall:** stop retrying a store page too large to embed ([#3576](https://github.com/substrate-systems/evermatter/issues/3576)) ([afa38d9](https://github.com/substrate-systems/evermatter/commit/afa38d9b82d5475b40032c6bb5c838ef25df4605))
+* Register the link save and Source lookup in the command catalogs ([#3582](https://github.com/substrate-systems/evermatter/issues/3582)) ([a1da405](https://github.com/substrate-systems/evermatter/commit/a1da4051555eb28a58b9029094bf59cf8ba2e75f))
+* **search:** stop the older path's queries at the deadline and name cut widenings ([#3572](https://github.com/substrate-systems/evermatter/issues/3572)) ([59ad74f](https://github.com/substrate-systems/evermatter/commit/59ad74fb61fb725ad98fc96c6372204d1789967b))
+
+
+### Performance
+
+* **records:** read each file-mode item once and close four access-check edges ([#3562](https://github.com/substrate-systems/evermatter/issues/3562)) ([69dbd04](https://github.com/substrate-systems/evermatter/commit/69dbd04c34bf4935b11bc90216554167b05a2335))
+* **release:** reuse the FFmpeg and PyAV build between releases ([#3548](https://github.com/substrate-systems/evermatter/issues/3548)) ([2c65581](https://github.com/substrate-systems/evermatter/commit/2c655816fb123194c51d35fe92c481add1436553))
+
 ## [0.217.0](https://github.com/substrate-systems/evermatter/compare/v0.216.0...v0.217.0) (2026-12-02)
 
 
