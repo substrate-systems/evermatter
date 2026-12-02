@@ -26,6 +26,7 @@ MIN_WAKE_SECONDS = 0.05
 PROOF_LIMIT = 64
 _LOCK = threading.Lock()
 _ACTIVE: dict[str, SemanticDrain] = {}
+_STORE_ACTIVE: dict[str, StoreVectorDrain] = {}
 
 
 def _key(root: Path) -> str:
@@ -91,8 +92,11 @@ def signal(root: Path, paths: list[str] | tuple[str, ...] = ()) -> None:
     """A hint never creates a worker or execution debt."""
     with _LOCK:
         owner = _ACTIVE.get(_key(root))
+        store_owner = _STORE_ACTIVE.get(_key(root))
     if owner is not None:
         owner.signal(paths)
+    if store_owner is not None:
+        store_owner.wake()
 
 
 def request_inventory_proof(root: Path, entry, space: str) -> None:
@@ -141,10 +145,153 @@ def request(root: Path, paths: list[Path], *, edited: bool, claims_required: boo
     return len(receipts)
 
 
-def start(root: Path) -> SemanticDrain | None:
-    if not mode.service_profile_enabled() or os.environ.get("EXOMEM_DISABLE_EMBEDDINGS"):
+#: Paths per receipt write of the picture-terms pass: an upgrade queues every picture page once.
+PICTURE_RECEIPT_BATCH = 512
+
+
+def enqueue_stale_pictures(root: Path) -> int | None:
+    """Queue a re-chunk for each picture page whose chunks were cut before the current picture terms.
+
+    The drain's upsert records the version with the rows, so a second pass after the debt is
+    drained finds nothing. Returns how many pages were queued, or None while the catalogue cannot
+    list the picture pages yet (the caller asks again on a later turn).
+    """
+    from . import embeddings, lexstore, picture_terms
+
+    index = embeddings.get_embedding_index(root)
+    queued, after = 0, ""
+    while True:
+        pictures = lexstore.paths_of_file_type(
+            root, picture_terms.PICTURE_KIND, after=after, limit=PICTURE_RECEIPT_BATCH
+        )
+        if pictures is None:
+            return None  # the caller asks again; queuing a path twice is idempotent
+        if not pictures:
+            return queued
+        stale = index.stale_picture_terms(pictures, picture_terms.PICTURE_TERMS_VERSION)
+        if stale:
+            receipts = deferred_index.ensure_receipts(root, stale)
+            signal(root, tuple(receipt.rel_path for receipt in receipts))
+            queued += len(stale)
+        after = pictures[-1]
+
+
+def start(root: Path) -> SemanticDrain | StoreVectorDrain | None:
+    """The service policy's dispatcher, or a store-mode vault's vector catch-up under the workstation policy.
+
+    The workstation policy embeds a file-mode vault's writes inline, so it starts no dispatcher for one. A store-mode
+    vault's commits queue no receipt there, and nothing else follows its audit trail into the vector sidecar.
+    """
+    if os.environ.get("EXOMEM_DISABLE_EMBEDDINGS"):
         return None
-    return SemanticDrain(root).start()
+    if mode.service_profile_enabled():
+        return SemanticDrain(root).start()
+    from .vault_store import vectors
+
+    return StoreVectorDrain(root).start() if vectors.in_store_mode(root) else None
+
+
+def _store_vector_turn(root: Path, stop: threading.Event, *, pages: int | None = None) -> tuple[bool, bool, float]:
+    """One bounded store-mode vector turn, for either policy: (progressed, more work waiting, seconds to the next)."""
+    from .vault_store import vectors
+
+    try:
+        report = vectors.drain(root, stop=stop, pages=vectors.PAGES_PER_TURN if pages is None else pages)
+    except foreground_priority.BulkCancelled:
+        return False, False, IDLE_POLL_SECONDS
+    if report.blocked is not None:
+        return False, False, IDLE_POLL_SECONDS  # the backend is off or cannot load: the work waits
+    return report.progressed, report.more, MIN_WAKE_SECONDS if report.more else IDLE_POLL_SECONDS
+
+
+class StoreVectorDrain:
+    """Bring a store-mode vault's vector sidecar level with the store under the workstation policy.
+
+    `SemanticDrain` runs these turns itself under the service policy. Without this worker no store page is ever
+    stamped: dense recall withholds every store page, and each dense read compares every page again. It is not the
+    publication owner, so `publication_ready`, `request` and the hints keep their workstation behaviour; a commit's
+    `signal` only wakes it. A vault that becomes store-mode while the service runs gets its worker at the next start.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._failure: str | None = None
+        self._catching_up = False
+
+    def start(self) -> StoreVectorDrain:
+        with _LOCK:
+            existing = _STORE_ACTIVE.get(_key(self.root))
+            if existing is not None and existing._alive():
+                if existing._stop.is_set():
+                    raise RuntimeError("store-mode vector drain is still running during shutdown")
+                return existing
+            self._wake.set()
+            self._thread = threading.Thread(target=self._run, name="exomem-store-vectors", daemon=True)
+            _STORE_ACTIVE[_key(self.root)] = self
+            self._thread.start()
+        return self
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def _alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def _run(self) -> None:
+        interval = IDLE_POLL_SECONDS
+        while not self._stop.is_set():
+            self._wake.wait(timeout=interval)
+            self._wake.clear()
+            if self._stop.is_set():
+                break
+            interval = self._turn()
+
+    def _turn(self) -> float:
+        """One bounded drain turn; the seconds until the next one."""
+        if mode.defer_expensive_indexes():
+            return IDLE_POLL_SECONDS  # quiet mode defers encoding, as the file watcher defers its embeds
+        try:
+            progressed, more, interval = _store_vector_turn(self.root, self._stop)
+        except Exception as error:  # noqa: BLE001 - the audit trail keeps the work; the next turn resumes it
+            reason = f"{type(error).__name__}: {error}"
+            if reason != self._failure:  # a poll every 30 s must not log the same failure each time
+                self._failure = reason
+                log.warning("store-mode vector turn failed: %s", reason, exc_info=True)
+            return IDLE_POLL_SECONDS
+        self._failure = None
+        if progressed:
+            process_memory.trim_allocator()
+        if more:
+            self._catching_up = True
+        elif self._catching_up:
+            self._catching_up = False
+            log.info("store-mode vectors caught up with the store")
+        return interval
+
+    def stop(self, *, timeout: float = 5.0) -> None:
+        self._stop.set()
+        self._wake.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=max(0.0, timeout))
+        if self._alive():
+            raise RuntimeError("store-mode vector drain is still running during shutdown")
+        self._forget()
+
+    def join(self) -> None:
+        """Finish already-stopped native work before interpreter teardown."""
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join()
+        self._forget()
+
+    def _forget(self) -> None:
+        with _LOCK:
+            if _STORE_ACTIVE.get(_key(self.root)) is self:
+                _STORE_ACTIVE.pop(_key(self.root), None)
 
 
 class SemanticDrain:
@@ -163,6 +310,8 @@ class SemanticDrain:
         self._proofs: OrderedDict[str, Any] = OrderedDict()
         self._inventory_proofs: OrderedDict[str, Any] = OrderedDict()
         self._proof_yield_to_mutations = False
+        # Picture pages cut before the current picture terms are queued once per worker start (file mode).
+        self._pictures_checked = False
 
     def start(self) -> SemanticDrain:
         with _LOCK:
@@ -270,6 +419,11 @@ class SemanticDrain:
         if vectors.in_store_mode(self.root):
             progressed, interval = self._store_turn(pages=max(1, vectors.PAGES_PER_TURN - int(proof_progressed)))
             return progressed or proof_progressed, MIN_WAKE_SECONDS if proof_progressed else interval
+        if not self._pictures_checked:
+            try:
+                self._pictures_checked = enqueue_stale_pictures(self.root) is not None
+            except Exception:  # noqa: BLE001 - the pass runs again next turn and never holds back queued debt
+                log.debug("picture re-chunk pass failed; it runs again next turn", exc_info=True)
         with self._lock:
             hints = self._hints
             self._hints = set()
@@ -378,15 +532,8 @@ class SemanticDrain:
         The drain bounds its own turn, so this runs it inline: a page's bytes come from the store,
         and nothing here reads or waits on a file.
         """
-        from .vault_store import vectors
-
-        try:
-            report = vectors.drain(self.root, stop=self._stop, pages=vectors.PAGES_PER_TURN if pages is None else pages)
-        except foreground_priority.BulkCancelled:
-            return False, IDLE_POLL_SECONDS
-        if report.blocked is not None:
-            return False, IDLE_POLL_SECONDS  # the backend is off or cannot load: the work waits
-        return report.progressed, MIN_WAKE_SECONDS if report.more else IDLE_POLL_SECONDS
+        progressed, _more, interval = _store_vector_turn(self.root, self._stop, pages=pages)
+        return progressed, interval
 
     def _bulk(self, receipt, signature: str, policy: str) -> None:
         try:

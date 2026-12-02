@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from . import note_types, semantic_kinds, semantic_language_registry
+from . import date_precision, note_types, semantic_kinds, semantic_language_registry
 
 AUTHORING_CONTRACT_VERSION = 12
 AUTHORING_CONTRACT_ID = "exomem.semantic-authoring"
@@ -308,7 +308,9 @@ def build_semantic_authoring_contract() -> SemanticAuthoringContract:
             "- verdict: <epistemic outcome>",
             "- check_by: <ISO revisit date>",
             "- as_of: <ISO start date>",
+            f"- as_of_precision: <{'|'.join(date_precision.keys_for('as_of'))}>",
             "- until: <ISO last valid date>",
+            f"- until_precision: <{'|'.join(date_precision.keys_for('until'))}>",
         ],
         "accepted_metadata_order": "flexible while rows remain leading",
         "canonical_metadata_order": [

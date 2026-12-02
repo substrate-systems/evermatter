@@ -31,7 +31,7 @@ from cellctl.media_meter import HIDE, UPLOAD
 from cellctl.reconcile import run_loop
 from cellctl.storage.fake_b2 import FakeB2
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
-from cellctl.storage.interface import ObjectVersion
+from keycustodian.storage.interface import ObjectVersion
 from kubernetes import client as k8s
 from kubernetes import config as k8s_config
 
@@ -58,10 +58,13 @@ class S3BackedFakeB2(FakeB2):
         for page in paginator.paginate(Bucket=self._bucket, Prefix=prefix):
             entries = [(item, UPLOAD) for item in page.get("Versions", [])]
             entries += [(item, HIDE) for item in page.get("DeleteMarkers", [])]
-            # B2 lists in name order; S3 returns a page's versions and delete markers apart.
-            for item, action in sorted(entries, key=lambda entry: entry[0]["Key"]):
+            # B2 lists by name and newest first within a name, and `current_names` reads that order. S3 returns a
+            # page's versions and delete markers apart, so the page is merged into it; `IsLatest` breaks a tie.
+            entries.sort(key=lambda entry: (entry[0]["LastModified"], entry[0].get("IsLatest", False)), reverse=True)
+            entries.sort(key=lambda entry: entry[0]["Key"])
+            for item, action in entries:
                 yield ObjectVersion(key=item["Key"], version_id=item["VersionId"], size=item.get("Size"),
-                                    action=action)
+                                    action=action, uploaded_at=item.get("LastModified"))
 
 
 def main() -> None:

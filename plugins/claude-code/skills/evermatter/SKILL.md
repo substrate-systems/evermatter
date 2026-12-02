@@ -1,8 +1,8 @@
 ---
 name: evermatter
-description: 'The user''s long-term memory (Evermatter, formerly Exomem). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s message (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
+description: 'The user''s long-term memory (Evermatter, formerly Exomem). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: ea010a1cf69398c7c164fc5fb4662515503b2b42de3cc3a63f259c266bfd7729
+  skill_contract: 5e01e1447aaef3805b26d0feb7ad836109c632d9cb2ddbbf5c9ad989bc937573
   version: "0.32.0"
 ---
 
@@ -39,7 +39,8 @@ field: see [page-types](references/page-types.md).
 Name a specific relation on every edge. When none fits, propose a new relation type;
 a plain link is the last resort, and a write that adds the generic relation is refused.
 Between any two entity pages, concepts included, a plain link is refused too: name how they
-relate, or leave the link out.
+relate, or leave the link out. A person who relates to the user takes a typed relation to the
+owner's own page (`owner_page`): see [writing](references/writing.md#people-and-the-owners-page).
 Use product tools so validation, indexes, logs, and provenance stay governed.
 
 ## Loading the tools
@@ -198,7 +199,7 @@ when you offer it after they repeat one:
 
 1. Look for an owner skill that already covers it, in `skills` or with `search_memory`; revise that one instead of adding a second.
 2. Write the body: what the method is for, when it applies, its steps in the owner's terms, and each destination by name. Name the workflow it builds on ("Builds on evermatter-ingest") instead of restating calls or rules. Link a skill the method reuses in the step that uses it, with a wiki link to its page path, as in "Run [[Skills/check-against-earlier-notes/SKILL]] on the result"; never copy its steps, because the link always reads the linked skill's current text. End the body with its done check: what must be true when the method has run.
-3. Save it with `manage_memory(operation="files.create", arguments={"path": "Knowledge Base/Skills/<name>/SKILL.md", "frontmatter": {"name": "<name>", "description": "<when it applies, in the user's words>"}, "content": "<body>"})`. The description decides when the skill is picked, so say when, not only what.
+3. Save it with `manage_memory(operation="files.create", arguments={"path": "Knowledge Base/Skills/<name>/SKILL.md", "frontmatter": {"name": "<name>", "description": "<when it applies, in plain words>"}, "content": "<body>"})`. The description decides when the skill is picked, so say when, not only what.
 4. Revise it later with `edit_note(note="Knowledge Base/Skills/<name>/SKILL.md", action="replace_text", old_text=..., new_text=..., why=...)`.
 
 The next `recall_context` lists the new skill.
@@ -259,7 +260,7 @@ Follow the live recall policy: at `balanced`, skip unrelated fresh tasks; at
 `maximal`, recall before every substantive turn. Connection alone does not
 authorize sending context or saving it.
 
-Before a substantive turn with no prior context, call `recall_context` with the turn verbatim. Follow `next_action` when present.
+Before a substantive turn with no prior context, call `recall_context` with the request. Follow `next_action` when present.
 
 If activation returns a map, read it as an index of what exists. Pull by ref
 with `read_page` or use `search_memory` before answering; cite the refs you use.
@@ -276,8 +277,9 @@ new evidence, a task change, or continuation restoration, judge whether the
 context needs refresh. When the exposed tool supports it, set
 `trigger="task_refresh"` and `initiator="agent"`. Keep the original human `turn`
 and put the current task in `conversation.focus`. Reuse relevant held material;
-memory replies alone do not justify another refresh. Refresh grants no write
-authority. See [recall](references/recall.md) for qualification and client limits.
+memory replies alone do not justify another refresh. A `next_action` that says recall
+ran out of time asks for one refresh: make the call it gives, then use `search_memory`
+if that is cut too. Refresh grants no write authority. See [recall](references/recall.md) for qualification and client limits.
 
 When a configured native hook reports a checkpoint controller, associate a bounded
 refresh through its content-free declaration, then end that association after the
@@ -285,7 +287,7 @@ read group. New declarations keep the scope's cumulative totals. Ordinary reads
 after end and governed writes remain available. Native correlation does not prove
 human origin; honor the reported coverage and unavailable states.
 
-Only when needed to resolve the current subject in a long thread or attachments, also pass `conversation`: relevant `focus` (including attachment names) and `refs`; never rewrite the turn or send full history.
+Only when needed to resolve the current subject in a long thread or attachments, also pass `conversation`: relevant `focus` (including attachment names) and `refs`; keep `turn` to the current request and never send full history.
 
 For a follow-up whose subject the conversation establishes, reuse held material first.
 If another activation is needed, select that subject's visible `anchor`.

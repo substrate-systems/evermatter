@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
-from . import freshness, memory_refs, recall_policy
+from . import freshness, memory_refs, note_types, recall_policy
 from .entity_types import EntityTypeRegistry, load_entity_types
 from .find_corpus import CACHE
 from .referent_resolution import EntityRecord
@@ -78,13 +78,13 @@ def _build_registry(
             if page is None:
                 continue
             frontmatter = page.frontmatter
-            if str(frontmatter.get("type") or "").casefold() != "entity":
+            if not note_types.entity_hub(frontmatter.get("type")):
                 continue
             registered = registry.resolve(str(frontmatter.get("entity_type") or ""))
             if registered is None:
                 continue
             rel_path = page.rel_path
-            exomem_id = str(frontmatter.get("exomem_id") or "").strip()
+            identity = memory_refs.read_identity(frontmatter).id
             records[rel_path] = EntityRecord(
                 path=rel_path,
                 title=str(frontmatter.get("title") or page.title or path.stem).strip(),
@@ -101,7 +101,7 @@ def _build_registry(
                     if field not in {"relationship", "affiliation"}
                     for item in _attribute_strings(frontmatter.get(field))
                 ),
-                ref=memory_refs.memory_ref(exomem_id) if exomem_id else None,
+                ref=memory_refs.memory_ref(identity) if identity else None,
             )
     return MappingProxyType(dict(sorted(records.items())))
 

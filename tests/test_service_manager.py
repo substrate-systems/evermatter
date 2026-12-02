@@ -113,8 +113,18 @@ def test_stop_proves_a_worker_process_group_has_exited(tmp_path: Path) -> None:
 class _Ingress:
     def __init__(self):
         self.events = []
+        # One answer for every attempt, or a list answered in turn.
         self.drained = True
         self.stats = {"active": 0, "queued": 0}
+        # The oldest active request's age, and what `holders` reports.
+        self.oldest = None
+        self.holding = []
+
+    def oldest_age(self):
+        return self.oldest
+
+    def holders(self, limit=5):
+        return self.holding[:limit]
 
     def pause(self):
         self.events.append("pause")
@@ -127,6 +137,8 @@ class _Ingress:
 
     async def drain(self, timeout):
         self.events.append("drain")
+        if isinstance(self.drained, list):
+            return self.drained.pop(0)
         return self.drained
 
     async def detach_streams(self):
@@ -185,7 +197,8 @@ def test_failed_drain_resumes_old_worker_without_signalling_it(tmp_path):
         result = await manager.upgrade(target)
         assert result["ok"] is False
         assert runtime.events == ["inspect"]
-        assert ingress.events == ["pause", "drain", ("resume", None)]
+        assert ingress.events == ["pause", "drain", ("resume", None)] * 3
+        assert result["handoff"]["drain"]["attempts"] == 3
         assert manager.records.pending() is None
 
     asyncio.run(scenario())
@@ -1257,6 +1270,12 @@ class _StandbyRuntime(_Runtime):
         self.standby_failure = None
         self.migration = (False, "declared_none")
         self.promoted = None
+        # None, "warm" while the candidate runs, or "exited" once it died on its own.
+        self.standby_state = None
+
+    @property
+    def standby_alive(self):
+        return self.standby_state == "warm"
 
     async def start_standby(self, target, timeout):
         self.events.append("start-standby")
@@ -1265,12 +1284,19 @@ class _StandbyRuntime(_Runtime):
             raise TimeoutError("standby warm budget expired")
         if self.standby_failure == "spawn":
             raise RuntimeError("standby could not be spawned")
+        self.standby_state = "warm"
         return "standby-upstream"
+
+    async def retained_standby(self, target):
+        if self.standby_state == "exited":
+            return None, "exited"
+        return ("standby-upstream", None) if self.standby_alive else (None, None)
 
     async def discard_standby(self, timeout=10):
         self.events.append("discard-standby")
         if self.standby_failure == "cleanup":
             raise TimeoutError("candidate exit was not proven")
+        self.standby_state = None
 
     def migration_required(self, target):
         return self.migration
@@ -1278,6 +1304,7 @@ class _StandbyRuntime(_Runtime):
     async def promote_standby(self, *, migrated, timeout):
         self.events.append("promote")
         assert self.pid == 0, "promotion overlapped the previous worker"
+        self.standby_state = None
         self.promoted = migrated
         self.pid = 200
         # As the real runtime does: the record is retained as soon as the
@@ -1442,14 +1469,196 @@ def test_a_target_that_cannot_stand_by_reports_the_one_worker_sequence(tmp_path)
     asyncio.run(scenario())
 
 
-def test_a_failed_drain_discards_the_standby_before_resuming(tmp_path):
+_HOLDER = {"call": "POST /mcp search", "age_s": 30.0}
+
+
+def test_a_held_drain_keeps_the_standby_and_a_later_attempt_promotes_it(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        ingress.drained = [False, True]
+        ingress.holding = [_HOLDER]
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        # One warm serves both attempts: no second spawn and no discard.
+        assert runtime.events == ["inspect", "start-standby", "stop", "promote"]
+        assert ingress.events == [
+            "pause", "drain", ("resume", None),
+            "pause", "drain", "detach", ("resume", "new-upstream"),
+        ]
+        assert result["handoff"]["drain"] == {"attempts": 2, "holders": [_HOLDER]}
+
+    asyncio.run(scenario())
+
+
+def test_a_drain_held_through_every_attempt_discards_the_standby_and_keeps_serving(tmp_path):
     async def scenario():
         manager, ingress, runtime, target = _standby_supervisor(tmp_path)
         ingress.drained = False
+        ingress.holding = [_HOLDER]
         result = await manager.upgrade(target)
         assert result["ok"] is False
         assert runtime.events == ["inspect", "start-standby", "discard-standby"]
+        assert ingress.events == ["pause", "drain", ("resume", None)] * 3
+        assert result["handoff"]["drain"] == {"attempts": 3, "holders": [_HOLDER]}
+        assert result["handoff"]["standby"] == "discarded"
+        assert manager.phase == "ready"
+        assert manager.records.pending() is None
+
+    asyncio.run(scenario())
+
+
+def test_a_long_request_holds_off_the_pause_until_the_patience_window_ends(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(
+            tmp_path, standby_warm_timeout=0.3
+        )
+        ingress.oldest = 60.0
+        ingress.holding = [_HOLDER]
+        result = await manager.upgrade(target)
+        assert result["ok"] is False
+        # Never paused: the queued calls would only have waited behind it.
+        assert ingress.events == []
+        assert runtime.events == ["inspect", "start-standby", "discard-standby"]
+        assert result["handoff"]["drain"] == {"attempts": 0, "holders": [_HOLDER]}
+        assert manager.phase == "ready"
+
+    asyncio.run(scenario())
+
+
+def test_a_standby_that_exits_between_drain_attempts_leaves_the_old_worker_serving(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        ingress.drained = [False, True]
+        resume = ingress.resume
+
+        def exits_while_resumed(client=None):
+            runtime.standby_state = "exited"
+            resume(client)
+
+        ingress.resume = exits_while_resumed
+        result = await manager.upgrade(target)
+        assert result["ok"] is False
+        assert "stop" not in runtime.events
         assert ingress.events == ["pause", "drain", ("resume", None)]
+        assert result["handoff"]["standby"] == "discarded"
+        assert result["handoff"]["reason"] == "exited before the drain finished"
+        assert manager.phase == "ready"
+
+    asyncio.run(scenario())
+
+
+def test_a_standby_that_exits_while_a_long_request_holds_off_the_first_pause_leaves_the_old_worker_serving(
+    tmp_path,
+):
+    """The wait for a long request comes after the warm proved the standby ready, so the standby can exit in
+    it. Fails when the supervisor then drains and stops the serving worker for a promotion that cannot happen,
+    which leaves the service down until an operator resumes."""
+
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        ingress.oldest = 60.0
+
+        async def the_standby_exits_then_the_request_ends():
+            while runtime.standby_state != "warm":
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.15)  # the supervisor is in its wait for the long request
+            runtime.standby_state = "exited"
+            ingress.oldest = None
+
+        exits = asyncio.create_task(the_standby_exits_then_the_request_ends())
+        result = await manager.upgrade(target)
+        await exits
+        assert result["ok"] is False and "the standby exited" in result["error"]
+        assert "stop" not in runtime.events and "promote" not in runtime.events
+        assert ingress.events[-1:] in ([], [("resume", None)]), "admission is open again"
+        assert result["handoff"]["reason"] == "exited before the drain finished"
+        assert manager.phase == "ready" and manager.records.pending() is None
+
+    asyncio.run(scenario())
+
+
+def test_a_standby_that_exits_during_the_drain_leaves_the_old_worker_serving(tmp_path):
+    """The drain can take its whole budget, and its end is the last point before the stop. Fails when a standby
+    that exits in that time is only noticed at promotion, after the serving worker stopped."""
+
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        drain = ingress.drain
+
+        async def exits_while_draining(timeout):
+            runtime.standby_state = "exited"
+            return await drain(timeout)
+
+        ingress.drain = exits_while_draining
+        result = await manager.upgrade(target)
+        assert result["ok"] is False and "the standby exited" in result["error"]
+        assert "stop" not in runtime.events and "promote" not in runtime.events
+        assert ingress.events == ["pause", "drain", ("resume", None)]
+        assert manager.phase == "ready" and manager.records.pending() is None
+
+    asyncio.run(scenario())
+
+
+def test_calls_queued_behind_a_failed_drain_reach_the_serving_worker_once(tmp_path):
+    import httpx
+
+    from exomem.service_ingress import ServiceIngress
+
+    async def scenario():
+        manager, _, runtime, target = _standby_supervisor(
+            tmp_path, drain_timeout=0.3, drain_start_age=0.2
+        )
+        ingress = ServiceIngress()
+        manager.ingress = ingress
+        paused = asyncio.Event()
+        pause = ingress.pause
+
+        def observed_pause():
+            pause()
+            paused.set()
+
+        ingress.pause = observed_pause
+        slow_entered, release = asyncio.Event(), asyncio.Event()
+        quick_calls = 0
+
+        async def worker(request):
+            nonlocal quick_calls
+            if request.url.path == "/slow":
+                slow_entered.set()
+                await release.wait()
+                return httpx.Response(200, json={"worker": "old", "call": "slow"})
+            quick_calls += 1
+            return httpx.Response(200, json={"worker": "old", "call": "quick"})
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(worker), base_url="http://worker"
+        ) as upstream, httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ingress), base_url="http://service"
+        ) as client:
+            ingress.resume(upstream)
+            slow = asyncio.create_task(client.get("/slow"))
+            await asyncio.wait_for(slow_entered.wait(), 1)
+            upgrade = asyncio.create_task(manager.upgrade(target))
+            await asyncio.wait_for(paused.wait(), 1)
+            queued = asyncio.create_task(client.get("/quick"))
+            async with asyncio.timeout(1):
+                while ingress.stats["queued"] != 1:
+                    await asyncio.sleep(0.01)
+            assert quick_calls == 0
+            quick = await asyncio.wait_for(queued, 2)
+            # Answered by the serving worker once the attempt failed, not refused.
+            assert quick.json() == {"worker": "old", "call": "quick"}
+            assert not upgrade.done()
+            release.set()
+            assert (await asyncio.wait_for(slow, 1)).json()["call"] == "slow"
+            result = await asyncio.wait_for(upgrade, 2)
+        assert result["ok"] is True
+        assert quick_calls == 1
+        assert runtime.events == ["inspect", "start-standby", "stop", "promote"]
+        drain = result["handoff"]["drain"]
+        assert drain["attempts"] == 2
+        assert [holder["call"] for holder in drain["holders"]] == ["GET /slow"]
+        await ingress.aclose()
 
     asyncio.run(scenario())
 
@@ -1501,12 +1710,23 @@ def test_an_owned_forward_over_the_stop_allowance_blocks_migration_and_promotion
             assert manager.records.pending()["worker_pid"] == runtime.pid == 100
             assert manager.records.active() is None
             assert ingress.events[-1] == "unavailable"
+            # The standby never owned state, so it waits for the resume, and
+            # the status names the step to fix before resuming.
+            assert result["handoff"]["standby"] == "retained"
+            assert "discard-standby" not in runtime.events
+            assert manager.status()["pending"]["failed_step"] == "stopping"
             release.set()
             await asyncio.to_thread(worker.join)
             resumed = await manager.upgrade(None, resume=True)
             assert resumed["ok"]
             assert runtime.pid == 200
-            assert "migrate" in runtime.events and "start" in runtime.events
+            # The resume repeats the stop proof and the migrator, then promotes
+            # the same standby: no second warm and no cold start.
+            assert runtime.events.count("start-standby") == 1
+            assert "start" not in runtime.events
+            assert runtime.events[-3:] == ["stop", "migrate", "promote"]
+            assert runtime.promoted is True
+            assert resumed["handoff"]["standby"] == "promoted_retained"
             assert manager.records.pending() is None
         finally:
             release.set()
@@ -1525,6 +1745,134 @@ def test_a_failed_promotion_retains_recovery_state_and_stops_every_owned_process
         assert runtime.events[-1] == "stop"
         assert manager.records.pending()["phase"] == "failed"
         assert ingress.events[-1] == "unavailable"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failed_step", ["migrating", "collections-rerun"])
+def test_a_resume_after_a_state_migration_re_proves_the_retained_standby(tmp_path, failed_step):
+    """The retained standby warmed against the state before the migration.
+
+    Promoting it with the cheap checkpoint comparison would serve a snapshot
+    that the migration changed, even when the resume itself has no state
+    migration left to run because the first attempt finished it.
+    """
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        runtime.migration = (True, "descriptors_changed")
+
+        def declared(requested):
+            runtime.collections_migration = {"state": "requested"}
+            return runtime.migration
+
+        async def rerun(requested):
+            runtime.events.append("rerun")
+            if runtime.failure == "rerun":
+                raise RuntimeError("the collections store is still held")
+
+        runtime.migration_required = declared
+        runtime.rerun_pending_collections = rerun
+        runtime.failure = "migrate" if failed_step == "migrating" else "rerun"
+        result = await manager.upgrade(target)
+        assert not result["ok"]
+        assert result["handoff"]["standby"] == "retained"
+        assert manager.status()["pending"]["failed_step"] == failed_step
+
+        runtime.failure = None
+        if failed_step == "collections-rerun":
+            # The first attempt's migrator finished the state migration.
+            runtime.migration = (False, "declared_none")
+        resumed = await manager.upgrade(None, resume=True)
+        assert resumed["ok"], resumed
+        assert runtime.events.count("start-standby") == 1
+        assert "start" not in runtime.events
+        assert runtime.promoted is True
+        assert resumed["handoff"]["standby"] == "promoted_retained"
+
+    asyncio.run(scenario())
+
+
+def test_a_resume_whose_retained_standby_died_starts_the_target_cold_and_says_why(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        runtime.migration = (True, "descriptors_changed")
+        runtime.failure = "migrate"
+        result = await manager.upgrade(target)
+        assert result["handoff"]["standby"] == "retained"
+        # The candidate exits on its own while the transition waits for the operator.
+        runtime.standby_state = "exited"
+        runtime.failure = None
+        resumed = await manager.upgrade(None, resume=True)
+        assert resumed["ok"], resumed
+        assert "promote" not in runtime.events
+        assert runtime.events[-1] == "start" and runtime.pid == 200
+        assert resumed["handoff"]["standby"] == "cold:exited"
+
+    asyncio.run(scenario())
+
+
+def test_a_supervisor_shutdown_stops_a_retained_standby(tmp_path):
+    """The retained standby is the supervisor's child; nothing else would stop it."""
+    module = _manager()
+
+    class _ClosingIngress(_Ingress):
+        async def aclose(self):
+            self.events.append("aclose")
+
+    async def scenario():
+        ingress, runtime = _ClosingIngress(), _StandbyRuntime()
+        target = {"python": sys.executable, "version": "1.2.3"}
+        manager = module.Supervisor(
+            module.private_directory(tmp_path / "managed"),
+            initial_target=target,
+            ingress=ingress,
+            runtime=runtime,
+            identity={"unit": "sample.service", "invocation": "abc", "boot": "boot"},
+        )
+        runtime.migration = (True, "descriptors_changed")
+        runtime.failure = "migrate"
+        result = await manager.upgrade(target)
+        assert result["handoff"]["standby"] == "retained" and runtime.standby_alive
+        serving = asyncio.create_task(module.serve(manager, host="127.0.0.1", port=0))
+        async with asyncio.timeout(10):
+            while not ingress.events.count("unavailable") >= 2:
+                await asyncio.sleep(0.02)
+        serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
+        assert not runtime.standby_alive
+        assert "discard-standby" in runtime.events
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("returncode", "ready", "promotable", "reason"),
+    [
+        (None, {"cutover": {"cutover_ready": True}}, True, None),
+        (-9, {"cutover": {"cutover_ready": True}}, False, "exited"),
+        (None, {"cutover": {"cutover_ready": False}}, False, "not cutover-ready"),
+    ],
+)
+def test_a_retained_standby_is_offered_only_while_it_runs_and_stays_cutover_ready(
+    tmp_path, returncode, ready, promotable, reason
+):
+    module = _manager()
+
+    class _RetainedClient(_PromotingClient):
+        async def get(self, path):
+            if path == "/health":
+                return _FakeResponse(200, {"version": "1.2.3"})
+            return _FakeResponse(200, ready)
+
+    async def scenario():
+        runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        assert await runtime.retained_standby({"version": "1.2.3"}) == (None, None)
+        runtime.standby = _FakeChild()
+        runtime.standby.returncode = returncode
+        runtime.standby_client = _RetainedClient()
+        client, why = await runtime.retained_standby({"version": "1.2.3"})
+        assert (client is runtime.standby_client) is promotable
+        assert why == reason
 
     asyncio.run(scenario())
 
@@ -1648,6 +1996,7 @@ def test_an_upgrade_is_acknowledged_immediately_and_polled_to_its_outcome(tmp_pa
             runtime.events.append("start-standby")
             warming.set()
             await asyncio.sleep(0.6)
+            runtime.standby_state = "warm"  # the standby runs, as the runtime's own start records
             return "standby-upstream"
 
         runtime.start_standby = slow_standby
@@ -1938,6 +2287,7 @@ def test_a_client_that_disconnects_after_the_acknowledgement_does_not_stop_the_t
         async def slow_standby(candidate, timeout):
             runtime.events.append("start-standby")
             await released.wait()
+            runtime.standby_state = "warm"  # the standby runs, as the runtime's own start records
             return "standby-upstream"
 
         runtime.start_standby = slow_standby
@@ -2223,6 +2573,7 @@ class _SlowReplacementRuntime(_StandbyRuntime):
     async def promote_standby(self, *, migrated, timeout):
         self.events.append("promote")
         assert self.pid == 0, "promotion overlapped the previous worker"
+        self.standby_state = None
         self.promoted = migrated
         self.pid = 200
         # Ownership changes hands when the POST is accepted, before readiness.
@@ -2722,7 +3073,7 @@ def test_admission_during_the_longer_wait_stays_bounded_and_explicit(tmp_path):
     asyncio.run(scenario())
 
 
-def test_the_operator_polling_deadline_covers_the_cold_start_budget(monkeypatch):
+def test_the_operator_polling_deadline_covers_the_warm_patience_and_cold_start_budgets(monkeypatch):
     """The client must not report failure while the supervisor legitimately waits."""
     from exomem import service_upgrade
 
@@ -2730,9 +3081,12 @@ def test_the_operator_polling_deadline_covers_the_cold_start_budget(monkeypatch)
     monkeypatch.delenv(module.STANDBY_WARM_ENV, raising=False)
     monkeypatch.delenv(module.COLD_START_ENV, raising=False)
     budget = service_upgrade._transition_budget()
-    assert budget >= module.standby_warm_budget() + module.cold_start_window()
+    # The warm, then the drain retries' patience window, which equals it.
+    assert budget >= 2 * module.standby_warm_budget() + module.cold_start_window()
     monkeypatch.setenv(module.COLD_START_ENV, "900")
     assert service_upgrade._transition_budget() >= budget + 600
+    monkeypatch.setenv(module.STANDBY_WARM_ENV, "900")
+    assert service_upgrade._transition_budget() >= budget + 600 + 2 * 600
 
 
 def test_a_successful_handoff_reports_how_long_the_replacement_took(tmp_path):

@@ -101,6 +101,17 @@ def tree_state(root: Path) -> dict[str, tuple[str | None, int | None]]:
 # --------------------------------------------------------------------------- #
 
 
+def test_a_fence_behind_repeated_byte_order_marks_is_not_valid_metadata_in_the_facts():
+    """The disclosure diff must agree with serving: it withholds such a page, so it is not evaluated as valid."""
+    from exomem.relayout import facts
+
+    marked = b"\xef\xbb\xbf\xef\xbb\xbf---\ntags: [secret]\n---\nBody.\n"
+    assert facts.read_fact("Knowledge Base/Notes/a.md", marked).subject.frontmatter_valid is False
+    assert facts.read_fact("Knowledge Base/Notes/a.md", b"---\ntags: [secret]\nBody, never closed.\n").subject.frontmatter_valid is False
+    assert facts.read_fact("Knowledge Base/Notes/a.md", b"\xef\xbb\xbf---\ntags: [secret]\n---\nBody.\n").subject.frontmatter_valid is True
+    assert facts.read_fact("Knowledge Base/Notes/a.md", b"A plain note.\n").subject.frontmatter_valid is True
+
+
 def test_the_plan_prints_its_outcome_first_and_states_what_the_counts_say(vault, capsys):
     code, out, err = run(capsys, vault)
     report = json.loads(out)

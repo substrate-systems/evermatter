@@ -50,6 +50,7 @@ from exomem import (
     media_storage_record,
     media_store,
     media_version_counts,
+    media_worker,
     mutation_lock,
     original_pool,
     originals,
@@ -179,6 +180,14 @@ def run_media_child(stored, log_dir):
         capture_output=True, text=True, timeout=60, check=False,
     )
     assert result.returncode == 0, result.stderr
+    # A store-mode child cannot commit an offload, so it leaves the offload to the serving process, which this
+    # test process stands for. That process settles the job: the child's own answer is only the hand-off.
+    worker = media_worker.MediaWorker(stored, execution_mode="process")
+    worker._drain_parent_results()
+    handoff = worker._handoff_thread
+    assert handoff is not None, "the child must leave its offload to the serving process"
+    handoff.join(60)
+    assert not handoff.is_alive()
 
 
 def test_version_occurrences_correct_a_suffix_without_scanning_shared_filings(tmp_path):
@@ -730,6 +739,68 @@ def test_a_save_commits_while_the_owner_total_is_being_read(stored, selected_sto
     assert saved and read.owned_bytes(stored, saved[0].sidecar_path)
 
 
+def scannable_original(stored, store_thread):
+    """An original whose companion the projector has written to the vault, where the offload scan's walk finds it."""
+    path = stored_original(stored, store_thread)
+    projector.Projector(stored, run=store_thread.run).run_pass()
+    return path
+
+
+def refused_and_unqueued(stored, path, code):
+    """Leave the refusal row that the worker records for an original's current bytes, and no queued offload."""
+    ledger = media_jobs.MediaJobStore(stored)
+    with pytest.raises(media_store.MediaStoreError):
+        media_store._require_allowance(ledger, originals.original_state(stored, path), code)
+    with closing(ledger._connect()) as conn, conn:  # the import queued an offload; the scan must decide anew
+        conn.execute("DELETE FROM jobs WHERE media_type = ?", (media_jobs.OFFLOAD_MEDIA_TYPE,))
+    return ledger
+
+
+def test_the_offload_scan_decides_an_allowance_refusal_before_the_hold_of_its_original(
+        stored, selected_store, store_thread, monkeypatch):
+    """Catches the allowance verdict (reuse selection and its ledger reads) running inside the scan's
+    per-original hold: a save waits behind it, and, being re-entrant, it logs no hold of its own."""
+    allow(selected_store, stored, 1 << 30)
+    assert media_bindings.recover(stored)
+    path = scannable_original(stored, store_thread)
+    refused_and_unqueued(stored, path, media_allowance.MEDIA_ALLOWANCE_UNKNOWN)
+    held_at_admission: list[bool] = []
+    admission = media_store._offload_admission
+
+    def record(*args, **kwargs):
+        held_at_admission.append(mutation_lock.current_thread_holds_boundary())
+        return admission(*args, **kwargs)
+
+    monkeypatch.setattr(media_store, "_offload_admission", record)
+
+    assert media_store.enqueue_offloads(stored) == 1  # the counted total admits what the unknown one refused
+
+    assert held_at_admission == [False]
+
+
+def test_the_offload_scan_does_not_admit_an_original_on_a_verdict_for_other_bytes(
+        stored, selected_store, store_thread, monkeypatch):
+    """Catches a verdict that the scan decided before the hold being used for bytes that changed since: an original
+    that the allowance refuses would be queued."""
+    allow(selected_store, stored, 1)
+    assert media_bindings.recover(stored)
+    path = scannable_original(stored, store_thread)
+    ledger = refused_and_unqueued(stored, path, media_allowance.MEDIA_ALLOWANCE_EXCEEDED)
+    read = media_store.original_state
+
+    def other_bytes_until_the_hold(*args, **kwargs):
+        snapshot = read(*args, **kwargs)
+        # The bytes at the walk's and the scan's own reads are not the bytes that the refusal row names.
+        return snapshot if mutation_lock.current_thread_holds_boundary() else dataclasses.replace(
+            snapshot, binary_sha256="0" * 64)
+
+    monkeypatch.setattr(media_store, "original_state", other_bytes_until_the_hold)
+
+    assert media_store.enqueue_offloads(stored) == 0
+
+    assert ledger.get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE) is None
+
+
 # Tasks 2.4, 2.7 and 3.6: a total that is not known now.
 
 def test_offload_waits_if_publication_loses_its_total_stamp(stored, selected_store, store_thread, monkeypatch):
@@ -777,6 +848,7 @@ def test_an_offload_that_meets_a_projection_needing_a_rebuild_returns_its_job_an
                                     (job.id,)).fetchone()
     assert since is not None and waits == 1
     assert media_bindings.recover(stored)
+    caplog.clear()  # Count only the publication's log; a shard already logging INFO also captured the return.
     with caplog.at_level("INFO"):
         assert media_store.offload(stored, path, job=job) is not None
     with closing(ledger._connect(readonly=True)) as conn:
@@ -833,7 +905,7 @@ def test_the_media_worker_refunds_the_attempt_while_the_projection_needs_rebuild
 
 def test_the_media_worker_reads_a_failed_rebuild_from_the_ledger(
         stored, selected_store, store_thread, monkeypatch, tmp_path):
-    """The worker sees the named failure even though it runs in another process."""
+    """The worker reads the named failure from the ledger, not from the process that recorded it."""
     assert media_bindings.recover(stored)
     path = stored_original(stored, store_thread)
     ledger = media_jobs.MediaJobStore(stored)
@@ -1330,6 +1402,35 @@ def test_the_drain_census_rebuild_publishes_when_a_follow_publishes_during_its_c
     assert followed == [media_bindings.HEAD]
     assert media_bindings.follow_until(stored).state == media_bindings.HEAD
     assert media_bindings.head_total(stored).used_bytes == 35
+
+
+def test_a_rebuild_names_its_store_snapshot_and_releases_it_before_staging(
+        stored, selected_store, store_thread, monkeypatch):
+    """Catches a rebuild whose store snapshot the WAL bound cannot name, or that holds it through staging and
+    publication, which keeps every store commit made meanwhile in the WAL."""
+    from exomem.collection_store import connection as store_connection
+
+    allow(selected_store, stored, 100)
+    bind(store_thread, range(2), size=10)
+    store = store_connection.store_path(stored).resolve()
+    confirm, fill = media_bindings._confirm_pages, media_bindings._fill_staged
+    pins = {}
+
+    def note_census_pin(*args, **kwargs):
+        pins["census"] = store_connection.oldest_pin(store)
+        return confirm(*args, **kwargs)
+
+    def note_staging_pin(*args, **kwargs):
+        pins["staging"] = store_connection.oldest_pin(store)
+        return fill(*args, **kwargs)
+
+    monkeypatch.setattr(media_bindings, "_confirm_pages", note_census_pin)
+    monkeypatch.setattr(media_bindings, "_fill_staged", note_staging_pin)
+    assert media_bindings.rebuild(stored)
+
+    assert pins["census"][1] == "media allowance"
+    assert pins["staging"] is None
+    assert media_bindings.head_total(stored).used_bytes == 20
 
 
 def save_while_parked(stored, store_thread, monkeypatch, step, publish):

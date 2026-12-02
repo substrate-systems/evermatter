@@ -42,9 +42,10 @@ def enabled() -> bool:
     return os.environ.get("EXOMEM_ACTIVATION_SKILLS", "on").strip().casefold() != "off"
 
 
-#: What a write's receipt says when it leaves a skill page without the fields that make it one.
+#: What a write's receipt says when it leaves a `SKILL.md` page without the fields that make it a skill, whether the
+#: write edits a skill or creates a page that never was one.
 NOT_A_SKILL = (
-    "This page is no longer a skill: a skill needs a name and a description in its frontmatter, both text, "
+    "This page is not a skill: a skill needs a name and a description in its frontmatter, both text, "
     "so no turn offers it."
 )
 

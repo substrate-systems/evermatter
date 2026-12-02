@@ -14,7 +14,10 @@ registry: page-fields
 # writes it onto each Source of a stage that states an origin, and `item-time` onto a Source
 # derived from an app export's item. Its `source` is `envelope` (the value is the named
 # `envelope` key of the stage's series file), `member-time` (the staged member's modification
-# time) or `item-time` (the created time that the item states for itself). This pack is the
+# time), `item-time` (the created time that the item states for itself) or `link` (the value is
+# the named `link` key of the link record that `save_source` takes). An `identity` field
+# marks the one page that is the owner's own (`self: true`); the entity types that may carry it
+# declare `self_identity` in the `entity-types` registry. This pack is the
 # only source of a role: a vault overlay may retire an entry and nothing else.
 entries:
   project:
@@ -56,6 +59,21 @@ entries:
   item-created:
     label: Item created
     attributes: {field: item_created, role: provenance, source: item-time}
+  link-provider:
+    label: Link provider
+    attributes: {field: link_provider, role: provenance, source: link, link: provider}
+  provider-id:
+    label: Provider id
+    attributes: {field: provider_id, role: provenance, source: link, link: provider_id}
+  published:
+    label: Published
+    attributes: {field: published, role: provenance, source: link, link: published}
+  uploader:
+    label: Uploader
+    attributes: {field: uploader, role: provenance, source: link, link: uploader}
   sensitivity:
     label: Sensitivity
     attributes: {field: sensitivity, role: pointer, writer: classify, shape: list}
+  self:
+    label: Self
+    attributes: {field: self, role: identity}

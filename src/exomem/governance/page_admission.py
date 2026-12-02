@@ -22,7 +22,8 @@ from . import bridges, membership, raw_protection
 from .policy import Policy
 
 # Bump when normalized subjects or the simple-page proof change; independent of policy revisions.
-FACTS_VERSION = 1
+# Version 2: a fence behind repeated byte-order marks is ambiguous metadata (`frontmatter_valid` False).
+FACTS_VERSION = 2
 
 
 def create_schema(conn: sqlite3.Connection) -> None:
@@ -49,37 +50,48 @@ def scope_parents(path: str, raw: bytes, page: ParsedPage | None) -> tuple[str, 
     sources, collection state, or a frontmatter that the normalized parse reads differently. A RAW
     marking is not judged here: its floor reads the caller's authority, not another page.
     """
+    return scope_reading(path, raw, page)[0]
+
+
+def scope_reading(path: str, raw: bytes, page: ParsedPage | None) -> tuple[tuple[str, ...] | None, str]:
+    """`scope_parents` with the reason it gave None, named for the census that counts each kind of exception.
+
+    The reason is empty when the parents are known. Each name stands for the one condition below that
+    failed, so the census reads the same conditions the proof applies and keeps no copy of them.
+    """
     from ..collection_store import ownership as collections
     from ..vault_store import ownership
 
     if page is None:
-        return None
+        return None, "not_markdown"
     try:
         frontmatter, _, _ = vault.parse_frontmatter(raw.decode("utf-8"))
     except (UnicodeDecodeError, vault.FrontmatterError):
-        return None
+        return None, "unreadable_frontmatter"
     # Custody reads raw bytes; normalized Markdown must agree before it can prove any claim absent.
     if frontmatter != page.frontmatter:
-        return None
-    if not (
-        ownership.classify(path) is ownership.Ownership.PAGE
-        and ownership.is_markdown(path)
-        # A container claim names its parent through a stored binding, which no path names.
-        and "container_member" not in frontmatter
-        # Only the parsed bridge grammar proves absence; the byte probe is a positive cache guard.
-        and bridges.parse_bridge_frontmatter(frontmatter) == (None, None)
-        and not document_containers.in_payload_tree(path) and not collections.relevant(path)
-    ):
-        return None
+        return None, "frontmatter_disagreement"
+    if not (ownership.classify(path) is ownership.Ownership.PAGE and ownership.is_markdown(path)):
+        return None, "outside_page_ownership"
+    # A container claim names its parent through a stored binding, which no path names.
+    if "container_member" in frontmatter:
+        return None, "container_child"
+    # Parse bridge metadata before treating the page as independent of its sources.
+    if bridges.parse_bridge_frontmatter(frontmatter) != (None, None):
+        return None, "bridge"
+    if document_containers.in_payload_tree(path):
+        return None, "payload_tree"
+    if collections.relevant(path):
+        return None, "collection_layer"
     part, frame = "part_of" in frontmatter, "parent_media" in frontmatter
     if not (part or frame):
-        return ()
+        return (), ""
     edge = membership.inheritance_edge(path, part_of=part, parent_media=page.parent_media)
     # Exactly one of these closed extraction and frame claims, with the edge membership reads for it.
     # A claim without its edge, or both claims, stays on the scalar dependency chain.
     if edge is None or part == frame or edge.kind != (membership.PART_EDGE if part else membership.FRAME_EDGE):
-        return None
-    return (edge.parent,)
+        return None, "inheritance_claim_without_its_edge"
+    return (edge.parent,), ""
 
 
 def replace_row(
@@ -137,6 +149,11 @@ def _subject(raw: str, path: str) -> membership.MarkdownSubject:
     return subject
 
 
+def decode_subject(text: str, path: str) -> membership.MarkdownSubject:
+    """The selector facts that a `page_admission` row holds for `path`; `ValueError` or `TypeError` when malformed."""
+    return _subject(text, path)
+
+
 #: Entries kept for each vault's scope sets. The bound sits above the 50,000-page case, so the load target never evicts.
 _SCOPE_ENTRIES_MAX = 65_536
 #: Summed subject-text bytes kept for each vault (the stored text is ASCII, so characters are bytes). It bounds the text and the page path inside it, not the whole memo: with about 245 B of table and string headers for each entry, one vault holds at most about 80 MiB.
@@ -180,8 +197,13 @@ def _scope_header(root: Path, policy: Policy, memo: dict) -> tuple:
     key = (__name__, "scope header", policy.fingerprint, managed_root_rel())
     kept = memo.get(key)
     if kept is None:
-        kept = memo[key] = (FACTS_VERSION, *membership.subject_inputs(root, policy))
+        kept = memo[key] = scope_header(root, policy)
     return kept
+
+
+def scope_header(root: Path, policy: Policy) -> tuple:
+    """The header of the process map of scope sets, computed anew: a caller that holds no request memo keeps it itself."""
+    return (FACTS_VERSION, *membership.subject_inputs(root, policy))
 
 
 def _remember(root: Path, header: tuple, touched: list[str], fresh: dict[str, tuple]) -> None:
@@ -238,6 +260,30 @@ def _resolve(
         fresh[text] = (path, found)
     if touched or fresh:
         _remember(root, header, touched, fresh)
+
+
+def subject_scopes(root: Path, policy: Policy, header: tuple, path: str, text: str) -> frozenset[str] | None:
+    """The scope set of one stored subject, from the process map under `header` or evaluated and kept on a miss.
+
+    It reads no request memo, so a worker thread of a request takes it as the request's own thread does.
+    None when the subject text is malformed or its membership is unresolved: the caller treats the page as
+    one that no scope set describes.
+    """
+    held = _SCOPE_MEMOS.get(str(root))
+    if held is not None and held.header == header:
+        entry = held.entries.get(text)
+        if entry is not None and entry[0] == path:  # a row that names another page is no hit
+            return entry[1]
+    try:
+        subject = _subject(text, path)
+    except (TypeError, ValueError):
+        return None
+    try:
+        found = membership.evaluate_subject(root, subject, policy)
+    except membership.MembershipUnresolved:
+        found = None  # Unresolved stays unresolved: an empty set would release the page as unscoped.
+    _remember(root, header, [], {text: (path, found)})
+    return found
 
 
 def scopes_many(root: Path, paths: list[str], policy: Policy) -> dict[str, frozenset[str]]:

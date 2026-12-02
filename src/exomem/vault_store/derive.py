@@ -31,22 +31,26 @@ import yaml
 
 from .. import (
     context_refs,
+    entity_recurrence,
     epistemic_graph,
     find_corpus,
     lexstore,
     memory_refs,
+    name_mentions,
     note_types,
     recall_policy,
+    semantic_contract,
     semantic_index,
     semantic_units,
     vault,
 )
 from ..find_types import ParsedPage
-from ..governance import page_admission
+from ..governance import page_admission, scope_sets
 from ..semantic_index import SemanticParentIndexState
 from . import (
     block_names,
     dependency_pass,
+    name_mention_pass,
     read,
     referrer_review,
     relationships,
@@ -77,6 +81,7 @@ def prepare_lexical_page(
     page, state = _parse(root, rel, raw, mtime_ns, type_basis)
     rows = lexstore.page_rows(
         root, rel, raw, page=page, state=state, mtime_ns=mtime_ns, in_kb=in_kb, in_vault=in_vault,
+        owner_type_basis=type_basis,
     )
     return _LexicalPage(page, state, rows)
 
@@ -106,6 +111,7 @@ class _GraphInputs:
     resolver: vault.WikilinkResolver
     stamps: tuple[tuple[str, str], ...]
     type_basis: note_types.Basis
+    entity_names: name_mentions.NameIndex
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,7 +212,8 @@ class _FragmentLanding:
             path = identity.parent_path
             parent_ref = unit_anchors.identity_parent(identity)
             # An alias binds a logical anchor. A physical block can reuse its spelling.
-            target = self(path, identity.anchor) if self.parent_reference(path) == parent_ref else None
+            target = (self(path, identity.anchor) if context_refs.stored(self.parent_reference(path))
+                      == context_refs.stored(parent_ref) else None)
             if target is not None and target[2].get("fragment_resolution") != "unit":
                 target = None
             for canonical, fragment in wanted[reference]:
@@ -256,6 +263,7 @@ class ResolverDelta:
         default=None, compare=False, repr=False
     )
     pending_dependencies: frozenset[str] = frozenset()
+    name_lookup_work: bool = False
 
 
 def derive_paths(
@@ -272,6 +280,7 @@ def derive_paths(
     relationship_moves: frozenset[str] = frozenset(),
     dependency_revisions: Mapping[str, int] | None = None,
     dependency_limit: int = 32,
+    name_walk_step: bool = True,
 ) -> ResolverDelta:
     """Derive the rows of the paths that a drain batch names into ``tx``, and return its resolver delta.
 
@@ -287,6 +296,10 @@ def derive_paths(
 
     The derived catalogue tells a new page from an edited one: no path counts as held before, so a
     page that the catalogue does not hold re-resolves every link that may name it.
+
+    ``name_walk_step`` runs the first step of the name walks that the batch's Entities started. A
+    retried intent leaves it to the store thread, where a page that keeps failing holds back only
+    its own walk and never the Entity's own rows.
     """
     return _Derivation(
         tx,
@@ -302,6 +315,7 @@ def derive_paths(
         relationship_moves=relationship_moves,
         dependency_revisions=dependency_revisions,
         dependency_limit=dependency_limit,
+        name_walk_step=name_walk_step,
     ).run()
 
 
@@ -330,6 +344,19 @@ def resume_dependencies(
     ).resume_dependencies(cursor)
 
 
+def resume_name_mentions(
+    tx: Connection, root: Path, before: tuple, keys: list[str], reached: dict[str, tuple[int, str]],
+) -> None:
+    """Re-derive one bounded step of the pages that the Entity name walks of ``keys`` move.
+
+    ``reached`` receives where the step takes each walk that continues before its pages derive, so a
+    step that fails knows how far it went (``name_mention_pass.record_failure``).
+    """
+    _Derivation(
+        tx, root, written=[], removed=[], refreshed=[], existing=frozenset(), before=before,
+    ).resume_name_mentions(keys, reached)
+
+
 class _Derivation:
     def __init__(
         self,
@@ -348,6 +375,7 @@ class _Derivation:
         dependency_revisions: Mapping[str, int] | None = None,
         dependency_limit: int = 32,
         include_relationships: bool = True,
+        name_walk_step: bool = True,
     ) -> None:
         self.tx, self.root, self.existing = tx, root, existing
         self.before_triple = before
@@ -358,7 +386,9 @@ class _Derivation:
         self.written, self.removed, self.refreshed = written, removed, refreshed
         self.dependency_revisions = dependency_revisions or {}
         self.dependency_limit = dependency_limit
+        self.name_walk_step = name_walk_step
         self.pending_dependencies: set[str] = set()
+        self.name_lookup_work = False
         # A store that an older build set up has no link tables until the registry pass creates
         # them and derives every page's rows (``rederive``), so a commit before then writes none.
         # Released owner1 stores stay writable before the owner2 job creates its optional projections.
@@ -382,6 +412,10 @@ class _Derivation:
         self.admission = tx.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'page_admission'"
         ).fetchone() is not None
+        # The scope-set tables arrive with the owner pass as well; a store without them writes no row.
+        self.scope_sets = self.admission and set(scope_sets.TABLES) <= self.projections
+        self._scope_basis: scope_sets.Basis | None = None
+        self._scope_basis_read = False
         # Likewise the prior-path index: the registry pass creates it and derives every page's rows.
         self.priors = tx.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prior_paths'"
@@ -394,6 +428,12 @@ class _Derivation:
         # One basis for the commit, so that the registry loads once and not once per page parse.
         self.type_basis = epistemic_graph.producer_type_basis(root)
         self.fragment_landing = _FragmentLanding(tx, root, self.page_bytes, indexed_names=self.unit_names)
+
+    def _replace_scope_set(self, rel: str, raw: bytes | None, page: ParsedPage | None) -> None:
+        """Replace the page's stored scope set, reading the policy and the epoch once for this derivation."""
+        if raw is not None and not self._scope_basis_read:
+            self._scope_basis, self._scope_basis_read = scope_sets.current_basis(self.root), True
+        scope_sets.replace_row(self.tx, self.root, rel, raw, page, self._scope_basis)
 
     def relayout(self) -> object:
         """The relayout record as this transaction sees it, read once per commit."""
@@ -440,6 +480,33 @@ class _Derivation:
     def target_exists(self, rel: str) -> bool:
         return read.link_target_exists(self.tx, self.root, rel)
 
+    def _entity_names(self) -> name_mentions.NameIndex:
+        """The Entity registry at the exact canonical revision this drain reads.
+
+        Built once per Entity name generation, which every commit that may change a name renews.
+        """
+        generation = name_mention_pass.entity_generation(self.tx)
+        cached = name_mention_pass.cached_names(self.root, generation)
+        if cached is not None:
+            return cached
+        revision = self.before_triple[1] if self.before_triple is not None else None
+        resident = semantic_contract.borrow_published_corpus(self.root) if revision is not None else None
+        prefix = entity_recurrence.entities_prefix()
+        if resident is not None and resident.store_revision == revision:
+            facts = ((path, page.frontmatter) for path, page in resident.pages(path_prefix=prefix))
+        else:
+            # Migration also runs this against a view over the staged canonical table.
+            facts = (
+                (path, json.loads(frontmatter or "{}"))
+                for path, frontmatter in self.tx.execute(
+                    "SELECT path, frontmatter_json FROM store_pages WHERE path >= ? AND path < ? ORDER BY path",
+                    (prefix, prefix + read.AFTER),
+                )
+            )
+        names = name_mentions.index_frontmatter(self.root, facts)
+        name_mention_pass.remember_names(self.root, generation, names)
+        return names
+
     # ------------------------------------------------------------------ run
 
     def run(self) -> ResolverDelta:
@@ -476,6 +543,7 @@ class _Derivation:
             resolver=resolver,
             stamps=epistemic_graph.graph_registry_stamps(self.root),
             type_basis=self.type_basis,
+            entity_names=self._entity_names(),
         )
         if self.unit_referrer_review and self.removed:
             self.tx.execute(
@@ -486,13 +554,15 @@ class _Derivation:
             epistemic_graph.drop_page_graph_rows(self.tx, rel, unit_links=self.unit_links)
         self._write_graph_batch(list(derived), graph, charge=self.metered)
         dependents, linking = self._dependents(before, after_entries, before_resolver, resolver)
+        if named := self._name_mention_dependents(graph.entity_names, set(dependents)):
+            dependents = sorted({*dependents, *named})
         self._write_graph_batch(dependents, graph, charge=linking, require_live=True)
         if self.stamp_unit_links:
             epistemic_graph.stamp_unit_links_generation(self.tx)
-        return replace(delta, pending_dependencies=frozenset(self.pending_dependencies))
+        return replace(delta, pending_dependencies=frozenset(self.pending_dependencies),
+                       name_lookup_work=self.name_lookup_work)
 
-    def resume_dependencies(self, cursor: dependency_pass.DependencyPass) -> bool:
-        """Re-derive one bounded batch of linkers and advance the cursor in this transaction."""
+    def _continuation_inputs(self) -> _GraphInputs:
         held = resident_catalogue.held(self.root, self.before_triple)
         # The continuation only binds claims and never edits the shared name maps.
         resolver = (
@@ -503,9 +573,13 @@ class _Derivation:
             from .. import prior_claims
 
             resolver.bound_claims = prior_claims.from_connection(self.root, self.tx)
-        inputs = _GraphInputs(
-            resolver, epistemic_graph.graph_registry_stamps(self.root), self.type_basis,
+        return _GraphInputs(
+            resolver, epistemic_graph.graph_registry_stamps(self.root), self.type_basis, self._entity_names(),
         )
+
+    def resume_dependencies(self, cursor: dependency_pass.DependencyPass) -> bool:
+        """Re-derive one bounded batch of linkers and advance the cursor in this transaction."""
+        inputs = self._continuation_inputs()
         paths, following = cursor.batch(
             self.tx, self.dependency_limit, include_relationships=self.stored_relationships,
         )
@@ -520,6 +594,38 @@ class _Derivation:
             dependency_pass.save(self.tx, following)
             return False
         return True
+
+    def resume_name_mentions(self, keys: list[str], reached: dict[str, tuple[int, str]]) -> None:
+        """Re-derive one bounded step of the name walks of ``keys`` and record where each stands."""
+        walks = name_mention_pass.for_keys(self.tx, keys)
+        if not walks:
+            return
+        inputs = self._continuation_inputs()
+        found, remaining, ended = name_mention_pass.advance(
+            self.tx, walks, names=inputs.entity_names, covered=frozenset(),
+            candidates=name_mention_pass.StoreCandidates(self.tx, self.root),
+        )
+        reached.update((walk.name_key, (walk.phase, walk.after)) for walk in remaining)
+        self._write_graph_batch(sorted(found), inputs, require_live=True)
+        if self.stamp_unit_links:
+            epistemic_graph.stamp_unit_links_generation(self.tx)
+        name_mention_pass.store(self.tx, remaining, ended)
+
+    def _name_mention_dependents(self, names: name_mentions.NameIndex, scheduled: set[str]) -> set[str]:
+        """The first step of the name walks that this batch's Entities started. The rest of each walk
+        runs after every due intent. Its pages draw on no room (``name_mention_pass.advance``)."""
+        entities = [rel for rel in (*self.written, *self.removed) if rel in self.dependency_revisions]
+        walks = name_mention_pass.for_paths(self.tx, entities) if entities and self.name_walk_step else []
+        if not walks:
+            return set()
+        self.name_lookup_work = True
+        found, remaining, ended = name_mention_pass.advance(
+            self.tx, walks, names=names,
+            covered={*self.written, *self.refreshed, *self.removed, *scheduled},
+            candidates=name_mention_pass.StoreCandidates(self.tx, self.root),
+        )
+        name_mention_pass.store(self.tx, remaining, ended)
+        return set(found)
 
     def _resolver_entries(self) -> dict[str, str | None]:
         """The ``(path, title)`` of every page that the catalogue holds in the vault scope.
@@ -545,6 +651,8 @@ class _Derivation:
             self._replace_priors(rel, None)
             if self.admission:
                 page_admission.replace_row(self.tx, rel, None)
+            if self.scope_sets:
+                self._replace_scope_set(rel, None, None)
         derived: dict[str, tuple[str | None, bool]] = {}
         for rel in (*self.written, *self.refreshed):
             found = self.source(rel)
@@ -556,6 +664,8 @@ class _Derivation:
                 self._replace_priors(rel, None)
                 if self.admission:
                     page_admission.replace_row(self.tx, rel, None)
+                if self.scope_sets:
+                    self._replace_scope_set(rel, None, None)
                 derived[rel] = (None, False)
                 continue
             raw, mtime_ns = found
@@ -577,6 +687,8 @@ class _Derivation:
                         self.root / rel, mtime_ns / 1e9, self.root, content=raw, resolved_relative=rel,
                     )
                 page_admission.replace_row(self.tx, rel, raw, page)
+                if self.scope_sets:
+                    self._replace_scope_set(rel, raw, page)
             identity = memory_refs.identity_row(self.root, rel, raw)
             memory_refs.replace_identity_row(self.tx, rel, identity)
             self._replace_priors(rel, raw if identity is not None else None)
@@ -666,6 +778,8 @@ class _Derivation:
                 ),
                 prepared_unit_rows=lexical.unit_rows if lexical else None,
                 prepared_dependencies=page.dependencies, unit_links=self.unit_links,
+                entity_names=graph.entity_names,
+                prepared_mention_regions=lexical.mention_regions if lexical else None,
             )
         if self.unit_referrer_review:
             referrer_review.replace_source(self.tx, rel, () if rows is None else rows.unit_links)
@@ -690,8 +804,10 @@ class _Derivation:
         self, rel: str, page: _GraphPage,
     ) -> Iterator[tuple[epistemic_graph.GraphEdge, ...]]:
         """Stream only the active adjacency of current anchors during graph replacement."""
+        # Keyed like the stored unit identities, which hold the stored reference.
+        parent_ref = context_refs.stored(page.state.parent_ref)
         bound = {
-            (rel, unit.anchor, page.state.parent_ref): unit for unit in page.state.document.units
+            (rel, unit.anchor, parent_ref): unit for unit in page.state.document.units
             if unit.anchor is not None and unit.unit_ref is not None
         }
         if not bound:

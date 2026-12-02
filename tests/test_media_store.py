@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 from test_agent_upload_handoff import _post, _prepare
 from test_agent_upload_handoff import upload_env as upload_env
+from test_cloud_upload_bridge import LOGIN_A, _mcp_origin, _run, _ticket, _tool, _upload_origin
+from test_cloud_upload_bridge import cell as cell
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_governance_egress import _reset_governance_caches, write_rule, write_scope
 
@@ -441,6 +443,14 @@ def test_authorized_delete_holds_original_pins_through_the_transition(vault: Pat
     assert originals.original_state(vault, path).state == "missing"
 
 
+def _pass_the_rearm_wait(patch: pytest.MonkeyPatch) -> None:
+    """A scan arms a failed offload again behind a wait; this moves the clock past it, so its claim is due."""
+    from exomem import media_jobs
+
+    after_the_wait = time.time() + media_jobs.RETRY_LIMIT_SECONDS + 1
+    patch.setattr(time, "time", lambda: after_the_wait)
+
+
 @pytest.mark.parametrize("failure", ["outage", "disabled"])
 def test_store_failure_keeps_offload_demand_retryable_through_the_worker(vault: Path, selected_store, monkeypatch, failure):
     """A failed attempt once stranded its demand: the row ended failed and nothing re-queued it."""
@@ -461,9 +471,11 @@ def test_store_failure_keeps_offload_demand_retryable_through_the_worker(vault: 
                 raise OSError("store unavailable")
 
             outage.setattr(media_store.FilesystemStore, "upload", unavailable)
-        # A second discovery retries an outage but leaves a disabled store's demand parked.
-        for _attempt in range(2):
+        # A second discovery arms an outage's demand again behind a wait and leaves a disabled store's demand parked.
+        for attempt in range(2):
             media_store.enqueue_offloads(vault)
+            if attempt:
+                _pass_the_rearm_wait(outage)
             assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
     failed = ledger.get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE)
     assert failed.do_offload and "MEDIA_STORE_UNAVAILABLE" in failed.last_error
@@ -472,6 +484,7 @@ def test_store_failure_keeps_offload_demand_retryable_through_the_worker(vault: 
         assert captured.execute("SELECT count(*) FROM media_protections").fetchone()[0] == int(failure == "outage")
     config.write_text(json.dumps({"vaults": {str(vault): values}}))
     assert media_store.enqueue_offloads(vault) == 1
+    _pass_the_rearm_wait(monkeypatch)
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
     assert originals.original_state(vault, path).state == "cached"
     assert ledger.get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE) is None
@@ -2336,6 +2349,7 @@ def test_allowance_worker_retains_demand_until_current_quota_admits_it(vault: Pa
     else:
         config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": size + len(original)}}}))
     assert media_store.enqueue_offloads(vault) == 1
+    _pass_the_rearm_wait(monkeypatch)
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
     stored = originals.original_state(vault, path)
     assert stored.state == "cached" and stored.binary_sha256 == digest
@@ -2343,7 +2357,7 @@ def test_allowance_worker_retains_demand_until_current_quota_admits_it(vault: Pa
     assert media_jobs.tool_status(vault)["offload_refusals"] == []
 
 
-def test_allowance_refusal_reports_the_current_unknown_or_exceeded_code(vault: Path, selected_store):
+def test_allowance_refusal_reports_the_current_unknown_or_exceeded_code(vault: Path, selected_store, monkeypatch):
     import os
 
     from exomem import media_jobs, media_store, media_worker
@@ -2368,6 +2382,7 @@ def test_allowance_refusal_reports_the_current_unknown_or_exceeded_code(vault: P
     assert refused.value.code == "MEDIA_ALLOWANCE_EXCEEDED"
     config.write_text(json.dumps({"vaults": {str(vault): values}}))
     assert media_store.enqueue_offloads(vault) == 1
+    _pass_the_rearm_wait(monkeypatch)
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
     assert originals.original_state(vault, path).state == "cached"
 
@@ -2420,7 +2435,8 @@ def test_a_source_ticket_upload_that_its_length_shows_above_the_allowance_is_ref
         vault: Path, selected_store, upload_env):
     """Defect: a Source ticket upload far above the remaining allowance is received whole before its refusal.
 
-    Its Content-Length alone shows that the file cannot fit, so no body byte is read and nothing is held. An
+    Its Content-Length alone shows that the file cannot fit, so no body byte is read and nothing is held: the
+    first send answers busy while a census confirms the figure, and its retry with the same ticket is refused. An
     Evidence dataset of the same length is still received and held, because only its name, in the body, decides.
     """
     import asyncio
@@ -2448,6 +2464,9 @@ def test_a_source_ticket_upload_that_its_length_shows_above_the_allowance_is_ref
                 "Authorization": "Bearer " + token, "Content-Type": "multipart/form-data; boundary=part",
                 "Content-Length": "5000000"})
 
+    busy = asyncio.run(send())
+    assert busy.status_code == 503 and int(busy.headers["Retry-After"]) >= 1, busy.text
+    _await_upload_census(vault)
     refused = asyncio.run(send())
 
     assert refused.status_code == 413, refused.text
@@ -2458,6 +2477,155 @@ def test_a_source_ticket_upload_that_its_length_shows_above_the_allowance_is_ref
     evidence = _post(upload_env, _prepare(upload_env, dataset, lane="evidence"), dataset, filename="table.csv",
                      lane="evidence")
     assert evidence.status_code == 201, evidence.text
+
+
+def test_cloud_upload_files_checks_the_declaration_before_issuing_a_ticket(
+    vault: Path, selected_store, cell,
+):
+    """File size and name reach admission through the public MCP call, and refuse before any ticket.
+
+    Each refusal follows one busy answer while a census confirms the recorded figure.
+    """
+    used = _recorded_by_a_batch(vault)
+    values, config = selected_store
+    config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": used + 40}}}))
+    key, app, _ = cell
+    data = b"a" * 41
+    arguments = {"size_bytes": len(data), "expected_sha256": hashlib.sha256(data).hexdigest()}
+
+    async def scenario(client):
+        origin = _mcp_origin(key, LOGIN_A)
+        unnamed = await _tool(client, "upload_files", {**arguments, "lane": "source"}, origin)
+        assert unnamed["error"]["code"] == "INVALID_UPLOAD_HANDOFF" and "token" not in unnamed
+
+        async def refused_after_its_count(declared):
+            busy = await _tool(client, "upload_files", {**arguments, **declared}, origin)
+            assert busy["error"]["code"] == "MEDIA_STORE_BUSY" and "token" not in busy
+            _await_upload_census(vault)
+            return await _tool(client, "upload_files", {**arguments, **declared}, origin)
+
+        source = await refused_after_its_count({"lane": "source", "filename": "talk.mp4"})
+        evidence = await refused_after_its_count({"lane": "evidence", "filename": "photo.jpg"})
+        dataset = await _tool(client, "upload_files", {
+            **arguments, "lane": "evidence", "filename": "table.c?sv",
+        }, origin)
+        for refused in (source, evidence):
+            assert refused["error"]["code"] == "MEDIA_ALLOWANCE_EXCEEDED"
+            assert f"{used + 40:,} bytes" in refused["error"]["message"]
+            assert "token" not in refused
+        held = await client.post(
+            "/upload", headers=_upload_origin(key, LOGIN_A, _ticket(dataset)),
+            files={"file": ("table.c?sv", data, "text/csv")}, data={"lane": "evidence", "hold": "1"},
+        )
+        assert held.status_code == 201, held.text
+
+    _run(app, scenario)
+
+
+def test_cloud_upload_files_on_an_old_census_answers_busy_and_its_retry_refuses_from_the_fresh_count(
+    vault: Path, selected_store, cell, monkeypatch,
+):
+    """Defect: each over-limit declaration on a file-mode cell walks every note on the request before refusing.
+
+    The first call answers busy with a retry hint and confirms the old figure in the background. The retry reads
+    that confirmed figure and refuses without walking again, so the walk never runs on a request.
+    """
+    import threading
+
+    from exomem import media_allowance, media_jobs
+
+    used = _recorded_by_a_batch(vault)
+    values, config = selected_store
+    config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": used + 40}}}))
+    with sqlite3.connect(media_jobs.MediaJobStore(vault).path) as connection:
+        connection.execute("UPDATE media_owner_census SET observed_at = ?",
+                           ((datetime.now(UTC) - timedelta(hours=1)).isoformat(),))
+    walked_on: list[str] = []
+    read = media_allowance.reference_usage
+
+    def counted(*args, **kwargs):
+        walked_on.append(threading.current_thread().name)
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(media_allowance, "reference_usage", counted)
+    key, app, _ = cell
+    data = b"a" * 41
+    arguments = {"size_bytes": len(data), "expected_sha256": hashlib.sha256(data).hexdigest(), "lane": "source",
+                 "filename": "talk.mp4"}
+
+    async def scenario(client):
+        origin = _mcp_origin(key, LOGIN_A)
+        busy = await _tool(client, "upload_files", arguments, origin)
+        assert busy["error"]["code"] == "MEDIA_STORE_BUSY"
+        assert busy["error"]["retry"]["after_s"] >= 1
+        assert "token" not in busy
+        _await_upload_census(vault)
+        refused = await _tool(client, "upload_files", arguments, origin)
+        assert refused["error"]["code"] == "MEDIA_ALLOWANCE_EXCEEDED"
+        assert "token" not in refused
+
+    _run(app, scenario)
+
+    assert walked_on == ["media-upload-census"]
+
+
+def test_a_census_recorded_before_space_was_freed_counts_again_before_it_refuses(vault: Path, selected_store):
+    """Defect: a fresh census refuses an upload after the stored original it counted has lost its last reference.
+
+    Only the census that a busy answer's own confirm recorded may refuse without a new count, and only once.
+    """
+    from exomem import media_allowance, media_store
+
+    path = _filed(vault, 1, category="recorded")[0]
+    media_store.offload(vault, path, batch=media_store.OffloadBatch(vault))
+    used = path.stat().st_size
+    values, config = selected_store
+    config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": used + 40}}}))
+
+    assert media_store.upload_refusal(vault, 41, "talk.mp4", "source") is not None  # counted now: it does not fit
+    originals.sidecar_path(path).unlink()
+    assert media_allowance.reference_usage(vault).used_bytes == 0
+
+    assert media_store.upload_refusal(vault, 41, "talk.mp4", "source") is None  # after the body: counts again
+    busy = media_store.upload_refusal(vault, 41, "talk.mp4", "source", before_body=True)
+    assert busy is None or isinstance(busy, media_store.UploadBusy)
+    _await_upload_census(vault)
+    assert media_store.upload_refusal(vault, 41, "talk.mp4", "source", before_body=True) is None
+
+
+def test_a_prepared_ticket_checks_a_lower_allowance_before_reading_the_upload(vault, selected_store, upload_env):
+    """A ticket issued earlier still refuses without reading bytes if the remaining space is now smaller.
+
+    The first send answers busy while a census confirms the figure; the ticket stays usable for the retry.
+    """
+    import asyncio
+
+    import httpx
+
+    used = _recorded_by_a_batch(vault)
+    values, config = selected_store
+    data = b"a" * 41
+    ticket = _prepare(upload_env, data, lane="evidence", size_bytes=len(data), filename="photo.jpg")
+    config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": used + 40}}}))
+
+    async def body():
+        pytest.fail("the server read a body that the declared allowance could not fit")
+        yield b""
+
+    async def send():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=upload_env[-1]), base_url="https://capture.example",
+        ) as client:
+            return await client.post("/upload", content=body(), headers={
+                "Authorization": "Bearer " + ticket["token"], "Content-Type": "multipart/form-data; boundary=part",
+            })
+
+    busy = asyncio.run(send())
+    assert busy.status_code == 503, busy.text
+    _await_upload_census(vault)
+    response = asyncio.run(send())
+    assert response.status_code == 413
+    assert response.json()["code"] == "MEDIA_ALLOWANCE_EXCEEDED"
 
 
 def test_allowance_rechecks_a_new_upload_before_publishing_and_keeps_protection(vault: Path, selected_store, monkeypatch):
@@ -3694,6 +3862,15 @@ def test_a_status_call_records_and_renews_a_demand_for_each_series_and_ignores_o
     assert set(leases()) == {"series-a", "series-b"}
 
 
+def _await_upload_census(vault: Path) -> None:
+    """Wait for the census that an upload's busy answer started in the background, if one runs."""
+    from exomem import media_store
+
+    confirm = media_store._confirms.get(vault.resolve())
+    if confirm is not None:
+        confirm.join(timeout=30)
+
+
 def _recorded_by_a_batch(vault: Path) -> int:
     """Offload one original through a batch, which records its owner census; returns the bytes that the census counts."""
     from exomem import media_store
@@ -3752,13 +3929,17 @@ def _count_censuses(monkeypatch) -> list[int]:
     from exomem import media_allowance
 
     reads: list[int] = []
-    read = media_allowance.reference_usage
 
-    def counted(*args, **kwargs):
-        reads.append(1)
-        return read(*args, **kwargs)
+    def counting(read):
+        def counted(*args, **kwargs):
+            reads.append(1)
+            return read(*args, **kwargs)
 
-    monkeypatch.setattr(media_allowance, "reference_usage", counted)
+        return counted
+
+    # A batch reads its census with no boundary held (`advisory_reference_usage`), a direct publication under its hold.
+    for name in ("reference_usage", "advisory_reference_usage"):
+        monkeypatch.setattr(media_allowance, name, counting(getattr(media_allowance, name)))
     return reads
 
 
@@ -3799,6 +3980,71 @@ def test_other_writes_land_between_two_members_of_a_batch(vault: Path, selected_
     assert not writer.is_alive() and landed and landed[0].exists()
     assert originals.original_state(vault, second).reference is not None
     assert len(reads) == 1
+
+
+def test_a_write_takes_the_boundary_while_an_offload_counts_the_owner_references(vault: Path, selected_store, monkeypatch):
+    """Defect (2026-11-30): offload admission counted every owner reference inside the boundary, so each count held
+    every write for as long as the vault is large. Here a write lands while the count runs. The member that counted
+    across that commit returns to the queue instead of admitting against the older count, and its next try admits."""
+    import threading
+    from contextlib import suppress
+
+    from exomem import media_allowance, media_publication, media_store
+    from exomem.writer_lease import get_manager
+
+    (path,) = _filed(vault, 1)
+    counting, written = threading.Event(), threading.Event()
+    waited: list[float] = []
+    walk = media_allowance.bound_references
+
+    def slow_walk(*args, **kwargs):
+        counting.set()
+        written.wait(timeout=3 * media_publication.BATCH_HOLD_SECONDS)
+        yield from walk(*args, **kwargs)
+
+    def write() -> None:
+        counting.wait(timeout=30)
+        asked = time.monotonic()
+        with suppress(Exception):  # a write refused as busy waited for the whole of its timeout
+            with get_manager().mutation_guard(vault, operation="test_write_during_census"):
+                pass
+        waited.append(time.monotonic() - asked)
+        written.set()
+
+    monkeypatch.setattr(media_allowance, "bound_references", slow_walk)
+    writer = threading.Thread(target=write, daemon=True)
+    writer.start()
+    batch = media_store.OffloadBatch(vault)
+    try:
+        outcome = media_store.offload(vault, path, batch=batch)
+    except media_store.MediaStoreError as error:
+        outcome = error.code
+    writer.join(timeout=30)
+
+    assert waited and waited[0] < media_publication.BATCH_HOLD_SECONDS, waited
+    assert outcome == media_store.STORE_BUSY_CODE
+    assert originals.original_state(vault, path).reference is None
+
+    monkeypatch.setattr(media_allowance, "bound_references", walk)
+    assert media_store.offload(vault, path, batch=batch) is not None
+
+
+def test_a_batch_counts_again_at_once_when_a_write_landed_after_a_census_that_no_hold_confirmed(
+        vault: Path, selected_store, monkeypatch):
+    """Catches a batch that keeps a census whose generation moved before any hold confirmed it, so that its next
+    member returns to the queue with a backoff instead of counting again at once."""
+    from exomem import media_jobs, media_store
+    from exomem.writer_lease import get_manager
+
+    (path,) = _filed(vault, 1)
+    reads = _count_censuses(monkeypatch)
+    batch = media_store.OffloadBatch(vault)
+    batch.prepare(media_jobs.MediaJobStore(vault))
+    with get_manager().mutation_guard(vault, operation="test_write_after_census"):
+        pass
+
+    assert media_store.offload(vault, path, batch=batch) is not None
+    assert len(reads) == 2
 
 
 def test_a_batch_charges_each_version_it_publishes_to_its_census(vault: Path, selected_store, monkeypatch):
@@ -3876,7 +4122,7 @@ def test_a_census_that_could_not_count_replaces_an_older_known_figure_in_the_sta
 
     _recorded_by_a_batch(vault)
     unreadable = media_allowance.ReferenceUsage(None, "2026-11-01T08:00:00+00:00")
-    monkeypatch.setattr(media_allowance, "reference_usage", lambda *args, **kwargs: unreadable)
+    monkeypatch.setattr(media_allowance, "advisory_reference_usage", lambda *args, **kwargs: unreadable)
     next_member = _filed(vault, 2, category="next")[1]
 
     with pytest.raises(media_store.MediaStoreError) as refused:
@@ -3936,7 +4182,9 @@ def test_a_ledger_that_refuses_the_census_record_does_not_stop_the_batch(vault: 
         def _connect(self, **_options):
             raise error
 
-    usage = media_store.OffloadBatch(vault).usage(RefusingLedger())
+    batch = media_store.OffloadBatch(vault)
+    batch.prepare(RefusingLedger())
+    usage = batch.usage(RefusingLedger())
 
     assert usage.versions is not None
 

@@ -23,6 +23,7 @@ from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Fie
 from pydantic_core import PydanticCustomError
 
 from . import prominence
+from .context_refs import parse_ref
 from .held_uploads import HOLD_MAX_COUNT
 from .query_compat import public_filter_annotation
 from .speech_tracks import MAX_TRACKS
@@ -532,7 +533,7 @@ class EditNote(Wire):
     expected_revision: int | None = Field(default=None, description="For a unit edit: the store revision it expects.")
     retire_units: list[str] | None = Field(default=None, description="For a body edit: unit references it may remove.")
     unit: str | None = Field(default=None, description="The claim's unit id or anchor.")
-    span: str | None = Field(default=None, description="The claim's exact text, when its id is unknown.")
+    span: str | None = Field(default=None, description="The claim's stored text, when its id is unknown.")
     verdict: str | None = Field(default=None, description="In words, such as refuted.")
     check_by: str | None = Field(default=None, description="A date to revisit the claim.")
     kind: str | None = Field(default=None, description="A kind such as hypothesis; needed to turn a plain observation into a claim.")
@@ -566,8 +567,8 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
         # The leaf previews an edit of one unit as `validate` with that unit.
         operation = "remove" if action == "remove_observation" else "validate" if wire.get("preview") else "update"
         observation = wire["observation"]
-        # Unit references use the exomem URI scheme. Other inputs keep the versioned-id guard.
-        locator = "unit_ref" if observation.startswith("exomem://") else "unit"
+        # Unit references carry a reference scheme. Other inputs keep the versioned-id guard.
+        locator = "unit_ref" if parse_ref(observation) is not None else "unit"
         leaf = {
             "operation": operation,
             "path": wire["note"], locator: observation, "reason": wire["why"],
@@ -805,7 +806,7 @@ class SaveEvidence(Wire):
     scope: str = Field(description="Case or project key, one path segment.")
     category: str = Field(description="One path segment.")
     name: str | None = Field(default=None, description="File name with extension, for `text`.")
-    text: str | None = Field(default=None, description="The exact text to keep.")
+    text: str | None = Field(default=None, description="The text to keep, unchanged.")
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     description: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
@@ -835,7 +836,7 @@ class SaveEpisode(Wire):
     worked_on: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was worked on, one item per line.")
     decided: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was decided, one item per line.")
     open: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was left open.")
-    said: list[Annotated[str, Field(max_length=300)]] | None = Field(default=None, max_length=3, description="Up to three verbatim user statements.")
+    said: list[Annotated[str, Field(max_length=300)]] | None = Field(default=None, max_length=3, description="Up to three facts the person stated.")
     about: list[str] | None = Field(default=None, max_length=3, description="Pages this concerns, by their exomem:// ref.")
     client: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
@@ -851,7 +852,8 @@ class UploadFiles(Wire):
     lane: Literal["source", "evidence", "import"] = Field(
         description="source, evidence or import.")
     expected_sha256: str | None = Field(default=None, description="The file's expected digest.")
-    size_bytes: int | None = Field(default=None, strict=True, ge=0, description="Exact Source bytes.")
+    size_bytes: int | None = Field(default=None, strict=True, ge=0, description="File size in bytes.")
+    filename: str | None = Field(default=None, description="File name. Give it with size_bytes.")
     import_identity: str | None = Field(default=None, description="The import id of a file sent earlier.")
     hold: bool | None = Field(default=None, description="Wait for a later save instead of saving on arrival.")
     scope: str | None = None
@@ -870,7 +872,7 @@ def _upload_files(wire: dict[str, Any], ctx: Context) -> Translated:
     return "transfer_artifact", {"operation": "upload", **_given({
         "lane": wire["lane"], "expected_sha256": wire.get("expected_sha256"), "hold": held,
         "import_identity": wire.get("import_identity"),
-        "size_bytes": wire.get("size_bytes"),
+        "size_bytes": wire.get("size_bytes"), "filename": wire.get("filename"),
         "scope": wire.get("scope"), "category": wire.get("category"), "description": wire.get("description"),
         "response_detail": wire.get("detail")})}
 
@@ -882,7 +884,7 @@ def _upload_attachments(wire: dict[str, Any], ctx: Context) -> Translated:
     save_evidence. The one case this call may fold in is an evidence destination, which reuses the
     save_evidence translator whole, so its receipt, replay and custody come from that route.
     """
-    for argument in ("expected_sha256", "size_bytes", "import_identity", "hold"):
+    for argument in ("expected_sha256", "size_bytes", "filename", "import_identity", "hold"):
         if wire.get(argument) is not None:
             raise Refusal(
                 "UPLOAD_FILES_USE_SAVE",
@@ -971,7 +973,7 @@ def _spell_download(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
 
 class QueryRecords(Wire):
     collection: str | None = None
-    title: str | None = Field(default=None, description="Exact work title. Use with collection, limit or more only.")
+    title: str | None = Field(default=None, description="The full title as stored. Use with collection, limit or more only.")
     filters: Filters = None
     columns: list[str] | None = Field(default=None, description="Columns to return; rows keep their id.")
     sort_by: str | None = None
@@ -1237,7 +1239,7 @@ class MemorySettings(Wire):
     context: Literal[prominence.CONTEXTS] | None = Field(
         default=None,
         description="conversation or coding: change only that context's involvement; without it the change applies everywhere.")
-    why: str | None = Field(default=None, description="Why the person wants it, in their words; kept with a notice change.")
+    why: str | None = Field(default=None, description="Why the person wants it; kept with a notice change.")
     detail: Detail | None = _DETAIL
 
 
@@ -1333,7 +1335,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           destructive=True,
           captures=True),
     _tool("save_source", "Save source",
-          "Keep original material exactly as it came. Attach files in files; never retype them.",
+          "Keep original material unchanged. Attach files in files; never retype them.",
           SaveSource, "write", _save_source,
           [Route("capture_source", inverse={"why_captured": "why", "response_detail": "detail"}, bag="options")],
           meta=_FILES_META,
@@ -1373,7 +1375,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("transfer_artifact", when={"operation": "cancel"}, inverse={"response_detail": "detail"})],
           claims=(("transfer_artifact", "cancel"),)),
     _tool("query_records", "Query records",
-          "Find an exact title across Records, query one collection, or list collections with no arguments. Check here before saying what the person owns or bought.",
+          "Find a stored title across Records, query one collection, or list collections with no arguments. Check here before saying what the person owns or bought.",
           QueryRecords, "read", _query_records,
           [Route("record_memory", when={"action": "query"}, inverse={"continuation": "more"}, bag="options"),
            Route("record_memory", when={"action": "find_title"}, inverse={"continuation": "more"}),
@@ -1381,7 +1383,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           example={"collection": "Workouts", "filters": [{"column": "type", "op": "eq", "value": "run"}], "sort_by": "date", "descending": True, "limit": 20},
           claims=(("record_memory", "query"), ("record_memory", "find_title"))),
     _tool("add_record", "Add record",
-          "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep the user's words, your proposals and outside claims in separate fields.",
+          "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields.",
           AddRecord, "write", _add_record,
           [Route("record_memory", when={"action": "append"}, inverse={"response_detail": "detail"}, bag="options")],
           claims=(("record_memory", "append"),),

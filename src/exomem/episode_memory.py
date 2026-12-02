@@ -201,7 +201,7 @@ def group_pages(
 
 def _source(revision_path: str, frontmatter: dict[str, Any]) -> dict[str, str]:
     return {
-        "ref": memory_refs.memory_ref(str(frontmatter.get("exomem_id") or "")),
+        "ref": memory_refs.memory_ref(memory_refs.read_identity(frontmatter).id or ""),
         "path": revision_path,
         "title": str(frontmatter.get("title") or ""),
     }
@@ -294,6 +294,7 @@ def revise_page(
         current, body, _raw = parse_frontmatter(before, strict=True)
     except FrontmatterError as error:
         raise _not_revisable("the episode page's frontmatter is not valid") from error
+    # The episode recorder writes its recap as `type: source`; this checks for that exact record.
     if (
         current.get("type") != "source"
         or current.get("source_type") != source_taxonomy.EPISODE_KIND

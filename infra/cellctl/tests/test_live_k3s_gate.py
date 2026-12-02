@@ -33,6 +33,8 @@ LIVE_PATHS = {
     "infra/helm/platform/Chart.lock",
     "infra/cellctl/src/cellctl/manifests.py",
     "infra/cellctl/src/cellctl/k8s_client.py",
+    # The cell namespace and key Secret names that the rendered policies and the live cases share.
+    "infra/key-custodian/src/keycustodian/cells.py",
     "infra/ansible/roles/k3s/files/audit-policy.yaml",
     "infra/cellctl/tests/test_k3s_integration.py",
     # The real-S3 export transport tests run only in the live job.

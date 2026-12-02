@@ -464,6 +464,7 @@ def build_runtime_readiness(
     cutover: Mapping[str, Any] | None = None,
     originals: Mapping[str, Any] | None = None,
     original_storage: Mapping[str, Any] | None = None,
+    matrix_warm: str | None = None,
 ) -> dict[str, Any]:
     """Build the public readiness payload from already-measured coordination state.
 
@@ -473,6 +474,9 @@ def build_runtime_readiness(
     ``original_storage`` is present only while this process holds a new archive's
     shared storage, and names the action. It never gates ``status`` either: the
     archive serves from ordinary storage meanwhile.
+
+    ``matrix_warm`` is where the embedding matrix warm stands (`running`, `finished`, `skipped` or `failed`);
+    it is absent before the runtime began activating. It never gates ``status``: recall serves while it runs.
 
     ``cutover`` is the standby/promotion component set (`seamless-managed-worker-handoff`
     D9).  It never gates the serving ``status``: a standby answers its own probe
@@ -578,6 +582,8 @@ def build_runtime_readiness(
         payload["originals"] = _public_originals(originals)
     if original_storage is not None:
         payload["original_storage"] = dict(original_storage)
+    if matrix_warm is not None:
+        payload["matrix_warm"] = {"state": matrix_warm}
     return payload
 
 
@@ -888,6 +894,7 @@ def runtime_readiness(
         cutover=service_standby.readiness_payload(),
         originals=_measure_originals(configured_vault),
         original_storage=original_pool.held_activation(),
+        matrix_warm=readiness.matrix_warm_state(),
     )
 
 

@@ -412,8 +412,10 @@ script reads that service's vault from the unit's own environment, never from th
 checkout's `.env`, and refuses to continue when the unit names none: pass `--vault`
 then. For a unit that is not the default one, `--cli-sync auto` leaves the uv-tool
 CLI alone, and the managed-install manifest keeps naming the service it already
-names. A CLI sync keeps an operator-owned launcher (a regular file where uv would
-put its symlink) in uv's bin directory.
+names. A CLI sync installs the CLI's entry points into
+`${XDG_DATA_HOME:-~/.local/share}/evermatter/cli-bin` and links them into uv's bin
+directory. It keeps an operator-owned launcher there (a regular file where uv would
+put its symlink), so a later uv reinstall or uninstall never deletes that launcher.
 
 ### Windows upgrade: legacy idempotency runtime DACL
 
@@ -1522,10 +1524,13 @@ The `task_context` block supplies bounded leads from admitted catalogue carriers
 including notes, episodes, collections and governed methods outside anchor
 neighborhoods. These leads require source reads before the client uses them as
 facts or ongoing intentions. A lead for an unrestricted caller also lists up to
-five outbound links (relation, target ref and title), typed relations first, with
-`links_omitted` counting the rest; the client chooses which to read. The retrieve
-hook renders each lead's links on one line under the lead, with titles quoted, and
-drops those lines before any lead or method line when its cap is tight. An incomplete
+five outbound links (relation, the edge's origin, target ref and title), typed
+relations first, with `links_omitted` counting the rest; the client chooses which
+to read. `links_truncated: true` says the lead has more connections derived from
+Entity names than the graph read, so `links_omitted` is a floor. The origin `name_mention` marks a connection derived from an Entity's
+name, not one that a page wrote. The retrieve hook renders each lead's links on
+one line under the lead, with titles quoted, and drops those lines before any lead
+or method line when its cap is tight. An incomplete
 discovery returns `partial` or `unavailable`; it does not establish that the
 knowledge is absent.
 
@@ -1983,7 +1988,7 @@ Source page. It does not accept `archive=members`. Evidence also accepts
 after its last part.
 
 For a large original on the personal HTTP listener, call `upload_files` with
-`lane="source"`, the file's `expected_sha256` and its exact `size_bytes`.
+`lane="source"`, the file's `expected_sha256`, its exact `size_bytes` and its `filename`.
 Above the one-shot limit, the reply describes a resumable Source upload.
 Save that reply privately as a handoff file and run `evermatter attach --handoff-file handoff.json original.bin`.
 The same command resumes from the server's offset after a dropped request.

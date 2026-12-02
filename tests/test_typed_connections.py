@@ -265,7 +265,63 @@ def test_graph_lane_surfaces_ranked_connections_as_pointers(vault: Path, monkeyp
     )
     assert [item.path for item in items] == [note]
     assert items[0].ref == note and items[0].why.startswith("refines (inbound)")
-    assert items[0].provenance == {"source": "graph"}
+    assert items[0].provenance == {"source": "graph", "origin": "semantic_relation"}
+
+
+def test_a_served_connection_names_the_origin_of_its_edge(vault: Path) -> None:
+    """A mention derived from an Entity's name and a relation a page wrote both reach the Entity.
+    Each served connection says which, so an agent never reads the mention as a written relation."""
+    entity = "Knowledge Base/Entities/Libraries/Harbour Crane Registry.md"
+    _write(vault, entity, (
+        "---\ntitle: Harbour Crane Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n\n"
+        "The registry of harbour cranes.\n"
+    ))
+    named = _page(vault, "crane-log", body="The Harbour Crane Registry lists the heavy lifts.\n")
+    written = _page(vault, "crane-note", body=f"{UNRELATED}\n- refines [[Harbour Crane Registry]]\n")
+    _built(vault).close()
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    role = context_roles.load_roles().roles["connections"]
+    resolved = type("Anchor", (), {"status": "resolved", "path": entity, "ref": entity})()
+    items = working_set._graph_lane(vault, role, anchors=[resolved])
+    assert {item.path: item.provenance.get("origin") for item in items} == {
+        named: "name_mention", written: "semantic_relation",
+    }
+
+
+def test_an_entity_named_in_many_pages_reads_a_bounded_share_of_its_mentions(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each page that names an Entity derives a mention, so an Entity's fan-in grows with the vault.
+    Its connections read fetched every mention to serve one, and counted the rest as if it had read them all."""
+    entity = "Knowledge Base/Entities/Libraries/Harbour Crane Registry.md"
+    _write(vault, entity, (
+        "---\ntitle: Harbour Crane Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n\n"
+        "The registry of harbour cranes.\n"
+    ))
+    for number in range(30):
+        _page(vault, f"crane-log-{number:02}", body="The Harbour Crane Registry lists the heavy lifts.\n")
+    catalogue = _built(vault)
+    by_path = {entry.path: entry for entry in catalogue.task_entries() if entry.path}
+    catalogue.close()
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    read: list[int] = []
+    neighbors_for = epistemic_graph.EpistemicGraphIndex.neighbors_for
+
+    def counted(self, *args, **kwargs):
+        neighbours = neighbors_for(self, *args, **kwargs)
+        read.append(len(neighbours))
+        return neighbours
+
+    monkeypatch.setattr(epistemic_graph.EpistemicGraphIndex, "neighbors_for", counted)
+
+    with request_scope(owner_principal(surface="library")):
+        served = working_set.read_connections(vault, [entity], by_path=by_path, visible=None, per_seed=1)
+        assert read == [epistemic_graph.EDGE_INSPECTION_MULTIPLIER]
+        listed, omitted = served[entity]
+        assert (len(listed), omitted) == (1, epistemic_graph.EDGE_INSPECTION_MULTIPLIER - 1)
+        truncated: set[str] = set()
+        working_set.read_connections(vault, [entity], by_path=by_path, visible=None, per_seed=1, truncated=truncated)
+    assert truncated == {entity}
 
 
 def test_recall_profile_neighbourhood_includes_plain_links(vault: Path) -> None:
@@ -488,6 +544,35 @@ def test_a_governed_caller_keeps_a_graph_pointer_without_a_quote(
         )
 
     assert [(item.path, item.why) for item in items] == [(report, "supersedes (inbound)")]
+
+
+def test_a_connection_to_an_ended_relation_is_a_pointer_marked_as_history(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed = "Knowledge Base/Entities/People/Calibration Coordinator.md"
+    former = _page(vault, "former-relative", body=UNRELATED)
+    current = _page(vault, "current-relative", body=UNRELATED)
+    _write(
+        vault, seed,
+        "---\ntype: entity\nentity_type: person\nstatus: active\n---\n\n# Calibration Coordinator\n\n" + LEAD_BODY
+        + f"\n## Claim\n\n- id: former\n- relations: kin_of: [[{former.removesuffix('.md')}]]\n- until: 2020-06-30\n\n"
+        "The coordinator was a relative of the former contact.\n"
+        + f"\n## Claim\n\n- id: current\n- relations: kin_of: [[{current.removesuffix('.md')}]]\n\n"
+        "The coordinator is a relative of the current contact.\n",
+    )
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    _warm_resolver(monkeypatch)
+
+    with request_scope(owner_principal(surface="library")):
+        packet = working_set_runtime.serve(
+            vault, turn="Tell me about the Calibration Coordinator", anchor=seed, max_chars=6000,
+        )
+
+    pointers = {pointer["ref"]: pointer for pointer in packet["pointers"]}
+    assert pointers[former]["history"] is True
+    assert "history" not in pointers[current]
 
 
 @pytest.fixture

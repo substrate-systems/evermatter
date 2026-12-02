@@ -22,6 +22,7 @@ byte is copied.
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import hashlib
 import hmac
@@ -240,6 +241,11 @@ def _hold_upload_room(vault_root: Path, *, device: int):
         raise HeldUploadError(error.code, error.message) from error
 
 
+def upload_filename(filename: str) -> str:
+    """The file name a multipart hold records."""
+    return Path(filename.replace("\\", "/")).name.strip()[:255]
+
+
 def hold(
     vault_root: Path,
     stream: BinaryIO,
@@ -263,7 +269,7 @@ def hold(
         )
     if lane not in LANE_COMMANDS:
         raise HeldUploadError("INVALID_UPLOAD", f"lane must be one of {sorted(LANE_COMMANDS)}")
-    name = Path(str(filename or "").replace("\\", "/")).name.strip()[:255]
+    name = upload_filename(str(filename or ""))
     kind = (content_type or "").split(";", 1)[0].strip()[:255] or None
 
     store = _store(vault_root)
@@ -319,25 +325,57 @@ def hold(
         except BaseException:
             _remove(part, store / f"{key}.bin")
             raise
+    return _handle(record, secret, key)
+
+
+def _handle(record: dict, secret: str, key: str) -> dict:
+    """The file handle that names a live hold; its `download_url` is the secret that redeems it."""
     expires_at = dt.datetime.fromtimestamp(record["expires"], tz=dt.UTC)
     return {
         "state": "held",
-        "lane": lane,
-        "redeem_with": LANE_COMMANDS[lane],
+        "lane": record["lane"],
+        "redeem_with": LANE_COMMANDS[record["lane"]],
         "expires_at": expires_at.isoformat(timespec="seconds").replace("+00:00", "Z"),
-        "size": size,
+        "size": record["size"],
         "hash": record["sha256"],
         "hash_algorithm": "sha256",
-        "content_type": kind,
+        "content_type": record["content_type"],
         "file": {
             "download_url": HELD_SCHEME + secret,
             # Echoed into results and receipts, so it names the hold without
             # carrying the secret that redeems it.
             "file_id": f"held-{key[:16]}",
-            "mime_type": kind or "application/octet-stream",
-            "file_name": name or f"held-{key[:16]}",
+            "mime_type": record["content_type"] or "application/octet-stream",
+            "file_name": record["filename"] or f"held-{key[:16]}",
         },
     }
+
+
+def session_secret(session_id: str) -> str:
+    """The secret of the hold that one upload session becomes, derived so a repeated commit names the same hold."""
+    digest = hashlib.sha256(f"exomem-session-hold:{session_id}".encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def existing(vault_root: Path, secret: str) -> dict | None:
+    """The handle of the live hold that `secret` names for the calling session, or None.
+
+    A commit that a stop interrupted runs again, and its hold must not count against the session's quota twice.
+    """
+    binding = _binding()
+    store = _store(vault_root)
+    key = _key(secret)
+    with FileLock(store / ".lock"):
+        _sweep(store, _now())
+        try:
+            record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
+            owned = binding is not None and hmac.compare_digest(
+                str(record["binding"]).encode("utf-8"), binding.encode("utf-8"))
+            if not owned or not (store / f"{key}.bin").is_file():
+                return None
+            return _handle(record, secret, key)
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
 
 
 def is_cancellable_reference(value: object) -> bool:

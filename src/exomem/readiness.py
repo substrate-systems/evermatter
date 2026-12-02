@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 COMPONENTS = (
@@ -46,9 +47,14 @@ COMPONENTS = (
     "clip",
 )
 
+#: The name of the thread that runs an `after_ready` callback, for a caller that must see one finish.
+AFTER_READY_THREAD = "readiness-after-ready"
+
 _lock = threading.Lock()
 _events: dict[str, threading.Event] = {c: threading.Event() for c in COMPONENTS}
 _deferred: dict[str, list] = {c: [] for c in COMPONENTS}
+#: One-shot callbacks that wait for a component to report ready, by component. See `after_ready`.
+_after_ready: dict[str, list] = {c: [] for c in COMPONENTS}
 _warm_active = False
 _warm_finished = False
 #: The warm's required stages (catalogue, graph handoff, semantic corpus,
@@ -67,6 +73,10 @@ _runtime_managed = False
 _retrieval_proven = False
 _started_at: float | None = None
 _retrieval_generation = 0
+#: The managed runtime's embedding matrix warm, one of `MATRIX_WARM_STATES`, or None before any activation
+#: began. A reader that finds none knows the process has not begun activating, or predates the field.
+MATRIX_WARM_STATES = ("running", "finished", "skipped", "failed")  # nosemgrep: ep-word-set -- the readiness contract's own closed state set, not text to interpret
+_matrix_warm: str | None = None
 
 
 def manage_runtime() -> None:
@@ -85,6 +95,21 @@ def unmanage_runtime() -> None:
         _runtime_managed = False
         _retrieval_proven = False
         _retrieval_generation += 1
+
+
+def set_matrix_warm(state: str) -> None:
+    """Record where the embedding matrix warm stands; `runtime_readiness` publishes it."""
+    global _matrix_warm
+    # nosemgrep: ep-word-membership -- the closed protocol of this process's own warm states, not vault vocabulary.
+    if state not in MATRIX_WARM_STATES:
+        raise ValueError(f"unknown matrix warm state: {state!r}")
+    with _lock:
+        _matrix_warm = state
+
+
+def matrix_warm_state() -> str | None:
+    with _lock:
+        return _matrix_warm
 
 
 def runtime_managed() -> bool:
@@ -114,7 +139,9 @@ def admit_retrieval_proof(generation: int) -> bool:
         _events["retrieval_catalog"].set()
         _record_proof_locked()
         _retrieval_generation += 1
-        return True
+        callbacks = _take_after_ready_locked("retrieval_catalog")
+    _start_after_ready(callbacks)
+    return True
 
 
 def begin_warm() -> None:
@@ -125,6 +152,8 @@ def begin_warm() -> None:
         for c in COMPONENTS:
             _events[c].clear()
             _deferred[c].clear()
+            # A new warm epoch repeats whatever a waiting callback was to retry.
+            _after_ready[c].clear()
         _warm_active = True
         _warm_finished = False
         _required_finished = False
@@ -175,7 +204,35 @@ def mark_ready(component: str) -> list:
             _retrieval_generation += 1
         drained = _deferred[component]
         _deferred[component] = []
-        return drained
+        callbacks = _take_after_ready_locked(component)
+    _start_after_ready(callbacks)
+    return drained
+
+
+def after_ready(component: str, callback: Callable[[], None]) -> None:
+    """Run `callback` once, on a thread of its own, the next time `component` reports ready.
+
+    For a step that failed because its component was not ready and need only repeat once it is. A report of
+    readiness is any `mark_ready` or proof that sets the event, including one that finds it set, so a
+    callback registered while the component reads ready still waits for the next report. The callback runs
+    outside `_lock` and off the reporting thread, since the reporter is a request or a proof that must not
+    wait for catalogue work. It runs once; one that must run again registers itself again. `begin_warm` and
+    `reset` drop the callbacks that wait.
+    """
+    _check(component)
+    with _lock:
+        _after_ready[component].append(callback)
+
+
+def _take_after_ready_locked(component: str) -> list:
+    callbacks = _after_ready[component]
+    _after_ready[component] = []
+    return callbacks
+
+
+def _start_after_ready(callbacks: list) -> None:
+    for callback in callbacks:
+        threading.Thread(target=callback, name=AFTER_READY_THREAD, daemon=True).start()
 
 
 def mark_unready(component: str) -> None:
@@ -258,6 +315,7 @@ def retrieval_admission(vault_root: Path | None = None) -> dict[str, object]:
     proof_current = _shared_catalog_proof(
         vault_root, proof_generation, admitted=bool(admission["admitted"])
     )
+    callbacks: list = []
     with _lock:
         if proof_generation != _retrieval_generation:
             # A watcher, warm transition, or another proof changed admission
@@ -272,10 +330,13 @@ def retrieval_admission(vault_root: Path | None = None) -> dict[str, object]:
             _events["retrieval_catalog"].set()
             _record_proof_locked()
             _retrieval_generation += 1
+            callbacks = _take_after_ready_locked("retrieval_catalog")
         elif not proof_current and admission["admitted"]:
             _events["retrieval_catalog"].clear()
             _retrieval_generation += 1
-        return _retrieval_admission_locked()
+        admitted_now = _retrieval_admission_locked()
+    _start_after_ready(callbacks)
+    return admitted_now
 
 
 class _ProofFlight:
@@ -423,11 +484,13 @@ def snapshot() -> dict:
 def reset() -> None:
     """Test hook: return to the never-warmed state (mirrors find.clear_cache)."""
     global _retrieval_generation, _runtime_managed, _warm_active, _warm_finished, _started_at
-    global _required_finished, _retrieval_proven
+    global _required_finished, _retrieval_proven, _matrix_warm
     with _lock:
+        _matrix_warm = None
         for c in COMPONENTS:
             _events[c].clear()
             _deferred[c].clear()
+            _after_ready[c].clear()
         _warm_active = False
         _warm_finished = False
         _required_finished = False

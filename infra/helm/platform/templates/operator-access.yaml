@@ -31,21 +31,42 @@ rules:
     resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
     verbs: ["get", "list", "watch"]
 ---
-# D4: break-glass. No standing credential carries this group; a one-hour
-# client certificate minted on demand through an audited, approved CSR does.
-# Client certificates cannot be revoked, so short expiry is the control.
+# D6 amendment (task 4.8): break-glass reaches one cell per opening, for exec only.
+# No binding grants the group {{ .Values.breakGlass.group }} anything: an opening's certificate keeps
+# the group because the connect guard below admits exec in a cell for it, and a per-opening
+# RoleBinding in the cell's own namespaces binds the certificate's one user to this role. `kubectl
+# exec` reads the pod first, so the role gets that one read. It reads no Secret: a cell's Secret
+# holds its backup password and object-store key, which outlive the opening, and a scratch namespace
+# holds copies. Every other read and every write runs as the node's admin kubeconfig. The role grants
+# no write, attach, port-forward, ephemeral container, RBAC, admission, certificate, impersonation or
+# namespace right.
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: ClusterRole
+metadata:
+  name: {{ .Values.breakGlass.role }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+---
+# D6 amendment (task 4.8): what an opening's mint needs, from the same breakGlass values as the role
+# above and the policies below. infra/scripts/cloud_break_glass.sh reads it with the node's admin
+# kubeconfig, so the script holds no copy and follows a deployed override. maxTtlSeconds is the
+# bound the reaper and cellctl's overdue check get, in the same unit.
+apiVersion: v1
+kind: ConfigMap
 metadata:
   name: exomem-break-glass
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: cluster-admin
-subjects:
-  - kind: Group
-    name: exomem:break-glass
-    apiGroup: rbac.authorization.k8s.io
+  namespace: exomem-platform
+data:
+  group: {{ .Values.breakGlass.group | quote }}
+  role: {{ .Values.breakGlass.role | quote }}
+  ttlLabel: {{ .Values.breakGlass.ttlLabel | quote }}
+  commonNamePrefix: {{ .Values.breakGlass.commonNamePrefix | quote }}
+  maxTtlSeconds: {{ mul (int .Values.breakGlass.maxTtlMinutes) 60 | quote }}
 ---
 # D5: exec, attach, port-forward and ephemeral containers in a cell namespace,
 # or in an export scratch namespace (exo-scratch-<cell id>-<8 hex>, which
@@ -75,8 +96,8 @@ spec:
         resources: ["pods/ephemeralcontainers"]
   validations:
     - expression: >-
-        !request.namespace.matches('^exo-(cell-[a-z2-7]{16}|scratch-[a-z2-7]{16}-[0-9a-f]{8})$') ||
-        (has(request.userInfo.groups) && 'exomem:break-glass' in request.userInfo.groups)
+        !request.namespace.matches('{{ include "exomem.breakGlass.cellOrScratchNamespacePattern" . }}') ||
+        (has(request.userInfo.groups) && '{{ .Values.breakGlass.group }}' in request.userInfo.groups)
       message: exec, attach, port-forward and ephemeral containers in a cell or export scratch namespace need the break-glass identity (docs/runbooks/cloud-operator-access.md).
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -85,4 +106,146 @@ metadata:
   name: exomem-cell-connect-guard
 spec:
   policyName: exomem-cell-connect-guard
+  validationActions: [Deny]
+---
+# D6 amendment: what a break-glass binding may be, and who may end one. A binding is an
+# opening's binding when it names the role above. A binding that names a break-glass user is
+# inside this policy whatever its role, and binds the role above or nothing: the mint reads its
+# role from the ConfigMap, and the reaper ends only bindings of this role, so a binding of any
+# wider role would outlive its opening. Admission applies to system:masters too, so
+# an operator's own cluster-admin cannot widen, extend or remove an opening by hand. Masters can
+# still delete this policy, which the audit log records. The reaper (break-glass-reaper.yaml)
+# deletes expired bindings and nobody else does, except the namespace controller while a
+# namespace is terminating: deleting a namespace removes every pod in it, so no session survives.
+# The binding policy and the reaper's own scope policy are evaluated separately, so each message
+# below names the one rule that refused.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: exomem-break-glass-binding
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["rolebindings", "clusterrolebindings"]
+        scope: "*"
+  matchConditions:
+    # Every other binding is outside this policy. A binding of any role that names the group or a
+    # break-glass user is inside it, so neither can reach another role.
+    - name: names-the-role-the-group-or-a-break-glass-user
+      expression: >-
+        (request.operation == 'DELETE' ? dyn(oldObject) : dyn(object)).roleRef.name == '{{ .Values.breakGlass.role }}' ||
+        (request.operation != 'DELETE' && has(object.subjects) &&
+          object.subjects.exists(s, (s.kind == 'Group' && s.name == '{{ .Values.breakGlass.group }}') ||
+            (s.kind == 'User' && s.name.startsWith('{{ .Values.breakGlass.commonNamePrefix }}:'))))
+  variables:
+    - name: binding
+      expression: >-
+        request.operation == 'DELETE' ? dyn(oldObject) : dyn(object)
+    # The API server leaves `namespace` out of a cluster-scoped request, and CEL errors on a missing field.
+    - name: bindingNamespace
+      expression: >-
+        has(request.namespace) ? request.namespace : ''
+    - name: isOpening
+      expression: >-
+        variables.binding.roleRef.name == '{{ .Values.breakGlass.role }}'
+    - name: subjects
+      expression: >-
+        has(variables.binding.subjects) ? variables.binding.subjects : []
+    - name: user
+      expression: >-
+        size(variables.subjects) == 1 && variables.subjects[0].kind == 'User' ? variables.subjects[0].name : ''
+    - name: userFormatOk
+      expression: >-
+        variables.user.matches('{{ include "exomem.breakGlass.commonNamePattern" . }}')
+    - name: cellId
+      expression: >-
+        variables.userFormatOk ? variables.user.split(':')[1] : ''
+    - name: labels
+      expression: >-
+        has(variables.binding.metadata.labels) ? variables.binding.metadata.labels : {}
+    - name: ttl
+      expression: >-
+        '{{ .Values.breakGlass.ttlLabel }}' in variables.labels ? variables.labels['{{ .Values.breakGlass.ttlLabel }}'] : ''
+    - name: ttlFormatOk
+      expression: >-
+        variables.ttl.matches('{{ include "exomem.breakGlass.ttlPattern" . }}')
+    - name: oldLabels
+      expression: >-
+        has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}
+    - name: oldTtl
+      expression: >-
+        '{{ .Values.breakGlass.ttlLabel }}' in variables.oldLabels ? variables.oldLabels['{{ .Values.breakGlass.ttlLabel }}'] : ''
+    - name: oldTtlFormatOk
+      expression: >-
+        variables.oldTtl.matches('{{ include "exomem.breakGlass.ttlPattern" . }}')
+    # The parts of an UPDATE that must stay as they were: everything but the TTL label's value.
+    - name: unchangedExceptTtl
+      expression: >-
+        object.roleRef == oldObject.roleRef &&
+        (has(object.subjects) ? object.subjects : []) == (has(oldObject.subjects) ? oldObject.subjects : []) &&
+        (has(object.metadata.annotations) ? object.metadata.annotations : {}) ==
+          (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) &&
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []) ==
+          (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []) &&
+        (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
+          (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []) &&
+        size(variables.labels) == size(variables.oldLabels) &&
+        variables.oldLabels.all(k, k == '{{ .Values.breakGlass.ttlLabel }}' || (k in variables.labels && variables.labels[k] == variables.oldLabels[k]))
+  validations:
+    - expression: >-
+        request.operation != 'DELETE' || !variables.isOpening ||
+        request.userInfo.username == '{{ include "exomem.breakGlass.reaperUser" . }}' ||
+        (variables.bindingNamespace != '' && has(namespaceObject.metadata.deletionTimestamp))
+      message: only the break-glass reaper deletes an opening's binding, unless its namespace is terminating. To end an opening early, set its {{ .Values.breakGlass.ttlLabel }} label to a shorter value such as 0s; the reaper ends it on its next pass.
+    - expression: >-
+        request.operation == 'DELETE' ||
+        !variables.subjects.exists(s, s.kind == 'User' && s.name.startsWith('{{ .Values.breakGlass.commonNamePrefix }}:')) ||
+        (variables.binding.roleRef.kind == 'ClusterRole' && variables.binding.roleRef.name == '{{ .Values.breakGlass.role }}')
+      message: a binding whose subject is a break-glass user, {{ .Values.breakGlass.commonNamePrefix }}:<cell id>:<opening id>, binds the ClusterRole {{ .Values.breakGlass.role }} and no other role. The mint reads its role from the ConfigMap exomem-break-glass in exomem-platform; reinstall the platform chart when that ConfigMap names another.
+    - expression: >-
+        request.operation == 'DELETE' ||
+        !variables.subjects.exists(s, s.kind == 'Group' && s.name == '{{ .Values.breakGlass.group }}')
+      message: no binding may name the group {{ .Values.breakGlass.group }}. The group only admits exec through the connect guard; bind the opening's one user, in its cell's namespace.
+    - expression: >-
+        request.operation == 'DELETE' || !variables.isOpening || variables.user != ''
+      message: a binding of {{ .Values.breakGlass.role }} names exactly one subject, and that subject is a User, never a group or a service account.
+    - expression: >-
+        request.operation == 'DELETE' || !variables.isOpening || variables.user == '' || variables.userFormatOk
+      message: a binding of {{ .Values.breakGlass.role }} binds one user named {{ .Values.breakGlass.commonNamePrefix }}:<cell id>:<opening id>, the common name of an opening's certificate.
+    - expression: >-
+        request.operation == 'DELETE' || !variables.isOpening || !variables.userFormatOk ||
+        variables.bindingNamespace == 'exo-cell-' + variables.cellId ||
+        (variables.bindingNamespace.startsWith('exo-scratch-' + variables.cellId + '-') &&
+          variables.bindingNamespace.matches('{{ include "exomem.breakGlass.cellOrScratchNamespacePattern" . }}'))
+      message: a binding of {{ .Values.breakGlass.role }} belongs in the namespace of the cell that its user's name names, or in one of that cell's scratch namespaces, never in another cell's or a cluster-wide binding.
+    - expression: >-
+        request.operation == 'DELETE' || !variables.isOpening || variables.ttlFormatOk
+      message: a binding of {{ .Values.breakGlass.role }} carries the label {{ .Values.breakGlass.ttlLabel }}, a whole number and one unit of s, m or h, such as 45m.
+    - expression: >-
+        request.operation == 'DELETE' || !variables.isOpening || !variables.ttlFormatOk ||
+        duration(variables.ttl) <= duration('{{ .Values.breakGlass.maxTtlMinutes }}m')
+      message: the label {{ .Values.breakGlass.ttlLabel }} allows at most {{ .Values.breakGlass.maxTtlMinutes }} minutes.
+    # A finalizer would keep a binding in force after the reaper deletes it, and an UPDATE cannot
+    # remove one (below). An owner reference would tie the binding's end to another object.
+    - expression: >-
+        request.operation != 'CREATE' || !variables.isOpening ||
+        ((!has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0) &&
+          (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0))
+      message: an opening's binding is created with no finalizer and no owner reference, so that the reaper alone ends it. Mint the opening with infra/scripts/cloud_break_glass.sh.
+    - expression: >-
+        request.operation != 'UPDATE' || !variables.isOpening ||
+        (variables.unchangedExceptTtl && variables.ttlFormatOk && variables.oldTtlFormatOk &&
+          duration(variables.ttl) <= duration(variables.oldTtl))
+      message: an opening's binding changes in one way only, a shorter {{ .Values.breakGlass.ttlLabel }} label. Mint a new opening to widen one.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: exomem-break-glass-binding
+spec:
+  policyName: exomem-break-glass-binding
   validationActions: [Deny]

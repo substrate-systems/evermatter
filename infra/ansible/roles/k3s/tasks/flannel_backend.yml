@@ -1,0 +1,59 @@
+---
+# What the flannel backend needs, checked before a node's firewall or K3s
+# configuration changes (encrypt-cloud-pod-traffic D2 and D3). site.yml runs
+# this on every node before its first change, so a node that fails leaves no
+# other node's firewall on the new backend. inter_node.yml and validate.yml
+# import it again for the playbooks that enter the role elsewhere.
+
+# Prevents: a mistyped backend that leaves pod traffic on VXLAN, in the clear,
+# under a commit that reads as encrypted. Fires wrongly: never for a name in
+# k3s_flannel_backends.
+- name: Validate the flannel backend
+  ansible.builtin.assert:
+    that:
+      - k3s_flannel_backend is string
+      - k3s_flannel_backend in k3s_flannel_backends
+    fail_msg: >-
+      k3s_flannel_backend must be one of {{ k3s_flannel_backends | join(', ') }}.
+      It is {{ k3s_flannel_backend | to_json }}.
+
+# Prevents: flannel and the private-link WireGuard binding one UDP port, where
+# the second to start fails, and K3s starting WireGuard with no flannel
+# configuration, on flannel's default port and its interface's MTU. Fires
+# wrongly: never for an MTU and a port of its own.
+- name: Validate the flannel WireGuard port and MTU
+  ansible.builtin.assert:
+    that:
+      - k3s_flannel_mtu is not none
+      - k3s_flannel_wireguard_port is integer
+      - k3s_flannel_wireguard_port >= 1024 and k3s_flannel_wireguard_port <= 65535
+      - k3s_flannel_wireguard_port != k3s_wireguard_port | int
+    fail_msg: >-
+      wireguard-native needs k3s_flannel_mtu set and k3s_flannel_wireguard_port as an
+      integer from 1024 to 65535 that differs from k3s_wireguard_port
+      ({{ k3s_wireguard_port }}), the private-link WireGuard port. The port is
+      {{ k3s_flannel_wireguard_port | to_json }} and the MTU {{ k3s_flannel_mtu | to_json }}.
+  when: k3s_flannel_backend == 'wireguard-native'
+
+- name: Load the WireGuard kernel module
+  ansible.builtin.command:
+    argv: "{{ k3s_flannel_wireguard_modprobe }}"
+  register: k3s_flannel_wireguard_module
+  changed_when: false
+  failed_when: false
+  when: k3s_flannel_backend == 'wireguard-native'
+
+# Prevents: K3s restarting on a kernel that cannot create flannel's WireGuard
+# device, which leaves the node without a pod network. Fires wrongly: never
+# where the module loads; it is part of the stock kernel packages.
+- name: Refuse a node whose kernel cannot load the WireGuard module
+  ansible.builtin.assert:
+    that:
+      - k3s_flannel_wireguard_module.rc == 0
+    fail_msg: >-
+      {{ inventory_hostname }} cannot load the wireguard kernel module, which the
+      wireguard-native flannel backend needs:
+      {{ k3s_flannel_wireguard_module.stderr | default('', true) | trim
+         or k3s_flannel_wireguard_module.msg | default('no output', true) }}.
+      Nothing was changed on this node. Install the module for the running kernel, then run again.
+  when: k3s_flannel_backend == 'wireguard-native'

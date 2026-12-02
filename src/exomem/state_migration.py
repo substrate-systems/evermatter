@@ -1641,6 +1641,7 @@ def _is_hex32(value: object) -> bool:
 
 
 def _valid_backup_reference(value: object) -> bool:
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     prefix = "exomem-governance-v3-backup://sha256/"
     return isinstance(value, str) and value.startswith(prefix) and _is_hex64(value[len(prefix):])
 

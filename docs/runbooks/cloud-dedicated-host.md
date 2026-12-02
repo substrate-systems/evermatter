@@ -165,9 +165,9 @@ VXLAN's 50 bytes.
    done
    ```
 
-Expected result: each run reports "Require flannel.1 and new pods at the
-configured MTU" as passed, and step 6 prints `1350` and `FLANNEL_MTU=1350` on
-every node. A pod that started before its node's run keeps the old MTU until it
+Expected result: each run reports "Require the flannel device and new pods at
+the configured MTU" as passed, and step 6 prints `1350` and `FLANNEL_MTU=1350`
+on every node. A pod that started before its node's run keeps the old MTU until it
 restarts, which matters only for traffic to a pod on another node. With the
 server as the only node, which is production until an agent token is
 selected, no pod traffic crosses nodes, so skip step 7.
@@ -184,6 +184,97 @@ Cloud network's MTU, in a reviewed commit, and repeat steps 4 to 7. Flannel
 then sends 1450-byte packets again, as it did with the value unset. The role
 refuses 1450 once a vSwitch or WireGuard host is in the inventory, and it
 refuses to unset the value once it has applied one.
+
+## Switch the flannel backend
+
+Run this once per cluster, in an operator window, after
+[Roll out the flannel MTU](#roll-out-the-flannel-mtu). It moves pod traffic
+between nodes from VXLAN, which carries it in clear, to flannel's
+`wireguard-native` backend, which encrypts it. Switch while the server is the
+only node, before the first agent joins. Then only the server restarts, and no
+pod traffic crosses a wire during the switch. A later agent joins with the
+backend already in force.
+
+The switch is a reviewed commit that sets `k3s_flannel_backend:
+wireguard-native` in `infra/ansible/roles/k3s/defaults/main.yml`. The same
+window sets the certificate cap, `k3s_cluster_signing_duration: 1h`, in the
+inventory's `infra/ansible/group_vars/hosted_nodes.yml`. The cap limits every
+certificate that the CSR API signs to one hour. The role's default stays empty,
+because the first run that renders the cap restarts the server. Setting it in
+this window makes the switch and the cap share one restart.
+
+A node's run with the commit refuses a node whose kernel cannot load the
+`wireguard` module, before it changes anything there. It admits UDP 51830 from
+each other node, deletes the rules for VXLAN's UDP 8472 and installs
+`wireguard-tools`. It writes the flannel configuration with `Type: wireguard`,
+and `flannel-backend` on the server. It then recreates the flannel device: it
+stops K3s, deletes `flannel.1` and `flannel-wg`, and starts K3s. Cell pods keep
+running while K3s is stopped. The run fails unless `flannel-wg` and
+`FLANNEL_MTU` both read 1320, which is 1400 less WireGuard's 80 bytes, and no
+`flannel.1` is left.
+
+A step marked *Rehearsed* runs on the pinned K3s version in the `Cloud k3s-link
+rehearsal` workflow. The number is the check in
+[the rehearsal's README](../../infra/cloud-rehearsal/README.md#private-link-rehearsal-k3s-link).
+The rehearsal runs the steps of the role's handler, not Ansible, and has no
+firewall and no cells. The role's contract tests cover the run and the firewall
+rules.
+
+1. On each node, check that flannel runs at the MTU rollout's 1350: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu'`. If it does not, finish the MTU rollout first.
+2. Do not start a platform deploy or a cell image release until the last step is done.
+3. Merge the reviewed commit only now: after the merge, every `site.yml` run switches each node it reaches.
+4. Add `k3s_cluster_signing_duration: 1h` to `infra/ansible/group_vars/hosted_nodes.yml`.
+5. Converge the server, with the command of step 4 of the MTU rollout: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit exomem-alpha`. *Rehearsed: k3s-link check 13.*
+6. If the cluster has agents, run the same command without `--limit`. `site.yml` converges every node's firewall first, then the server, then each agent one at a time. Do not converge an agent with `--limit`: its join check reads every node's firewall, and a node outside the limit still admits only the old backend's port. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 13.*
+7. Read every node's flannel backend: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
+8. On each node, read flannel's WireGuard device and its peers: `ssh exomem-admin@<node> 'sudo wg show flannel-wg listen-port; sudo wg show flannel-wg endpoints; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
+9. On each node, list the inter-node UDP rules: `ssh exomem-admin@<node> 'sudo ufw show added' | grep 'Exomem K3s inter-node' | grep udp`.
+10. List the cell pods: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell`. For a pod that is not `Running` and `1/1` ready, follow [Cell unavailable](#cell-unavailable).
+11. Only if the cluster has agents, and outside the 02:00–05:00 UTC backup window, restart the platform workloads on the pod network with the loop of step 7 of the MTU rollout. *Rehearsed: k3s-link check 14.*
+
+Expected result: each run reports "Require the flannel device and new pods at
+the configured MTU" as passed. Step 7 prints `wireguard` for every node. Step 8
+prints `51830`, one endpoint for each other node at its private address and
+port 51830, `1320` and `FLANNEL_MTU=1320`, and no `flannel.1` in the device
+list. With the server as the only node, step 8 prints no endpoint. Step 9
+prints one rule on port 51830 for each other node, and no rule on 8472. Step 10
+shows every cell pod running and ready.
+
+The rehearsal also shows what the live checks cannot. A capture on the link
+during a cross-node HTTP request holds only flannel's WireGuard UDP and
+host-network traffic, with no HTTP in clear (check 15). Inside a WireGuard
+private link, a pod packet at the pod MTU crosses unfragmented (check 16).
+
+Cells take the new MTU when cellctl next recreates their pods, as after the
+MTU rollout. Do not delete a cell's pod by hand.
+
+If a run fails at the device check, run the same command again. Every run reads
+each node's flannel device, and recreates it while it differs from the
+configuration or a device of the other backend is left.
+
+### Roll the backend back
+
+Roll back in an operator window when the switch fails its checks, or pod
+traffic between nodes fails after it. The rollback is a reviewed commit that
+sets `k3s_flannel_backend` back to `vxlan` and keeps `k3s_flannel_mtu` set.
+Keep `k3s_cluster_signing_duration: 1h` in the inventory. A run then writes the
+flannel configuration with `Type: vxlan`, admits UDP 8472 from each other node
+and deletes the rules for 51830. It recreates the device: it deletes
+`flannel-wg` and `flannel.1`, and K3s creates `flannel.1` again.
+
+1. Do not start a platform deploy or a cell image release until the last step is done.
+2. Merge the rollback commit only now.
+3. Converge the server with the command of step 5 above, then, if the cluster has agents, run it without `--limit` as in step 6 above. *Rehearsed: k3s-link check 17.*
+4. Read every node's flannel backend with the command of step 7 above. *Rehearsed: k3s-link check 17.*
+5. On each node, read the device: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 17.*
+6. Check the UDP rules and the cell pods with the commands of steps 9 and 10 above.
+7. Only if the cluster has agents, and outside the backup window, restart the pod-network workloads as in step 11 above. *Rehearsed: k3s-link check 17.*
+8. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
+
+Expected result: step 4 prints `vxlan` for every node. Step 5 prints `1350`
+and `FLANNEL_MTU=1350`, and no `flannel-wg` in the device list. Step 6 shows
+one rule on 8472 for each other node and none on 51830, and every cell pod
+running and ready.
 
 ## Add the host
 
@@ -501,6 +592,29 @@ Expected result: after the cell's next fixity pass, up to one hour, the cell's
 readiness shows `originals.unresolved` `0`. A `RESOLVED: cell-originals-damaged`
 email follows within a few minutes of that pass.
 
+## Break-glass overdue
+
+cellctl emails `break-glass-overdue` while a break-glass binding stays more than
+`breakGlass.overdueAfterMinutes` (5 by default) past its TTL. A working reaper
+deletes each binding within one of its periods (`breakGlass.reaperPeriodSeconds`),
+so the alert means that the reaper has stopped, crashes or is refused. Until it
+runs again, every session that the opening started in that namespace stays open.
+The email names no binding. cellctl's log names each one as `<namespace>/<name>`.
+[cloud-operator-access.md](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)
+says how an opening ends.
+
+1. List the bindings: `kubectl -n exomem-cloud logs deployment/cellctl --since=1h | grep 'past their TTL'`.
+2. Check the reaper: `kubectl -n exomem-cloud get deployment exomem-break-glass-reaper`.
+3. Read why it does not end them: `kubectl -n exomem-cloud logs deployment/exomem-break-glass-reaper --since=1h`.
+4. If the Deployment shows no ready pod, fix the reason that `kubectl -n exomem-cloud describe deployment exomem-break-glass-reaper` shows.
+5. If the reaper runs and logs `was not fully ended`, fix the API error that the line names.
+6. If the reaper cannot run soon, end each listed opening's sessions as the admin: `kubectl -n <namespace> delete pods --all`.
+   Admission lets only the reaper delete the binding, so it stays until the reaper runs.
+   Its certificate expires within the hour after its mint, and grants no new exec after that.
+
+Expected result: the reaper logs `deleted <n> binding(s)`, step 1 lists nothing
+new, and a `RESOLVED: break-glass-overdue` email follows within a few minutes.
+
 ## Move a cell to a new claim
 
 A planned move takes a serving cell off its volume without losing a write.
@@ -640,6 +754,156 @@ Expected result: the cell starts on its old volume, on the uncordoned node
 that holds it. Its row records the old volume's ID, its namespace has no
 `exomem.io/move-volume` mark, and no new move starts. It passes the acceptance in step 5 of the move. The new volume
 stays retained until you delete its PV.
+
+## Move a cell to its own volume key
+
+A cell created before the per-cell class sits on the shared volume key: one passphrase opens every such volume.
+A volume's key cannot change in place, so this is a planned move to the per-cell Hetzner class
+(`cloudStorage.perCellClassName`, `exomem-cloud-cell-key` by default).
+cellctl stops the cell and takes a fresh stopped backup. It retains the old volume and restores the backup into a new claim of the per-cell class.
+It starts the cell only after the restore succeeds. Only the passphrase in the cell's own `cell-credentials`
+Secret opens the new volume. cellctl derives that passphrase from the cell's root key.
+The cell is down from the stop until it is ready again.
+
+Move the owner's cell first, then the rest one at a time, each accepted before the next. The shared passphrase stays in
+the chart (Secret `exomem-cloud-volume-encryption`) until no volume uses it. A later change removes it; this procedure does not.
+
+Preconditions:
+
+- The per-cell class exists: `kubectl get storageclass exomem-cloud-cell-key`, or the name set in `cloudStorage.perCellClassName`.
+- The cell's row reads `legacy-shared-key`, as the control database owner:
+
+  ```sql
+  SELECT custody_observation->>'volume' AS volume, custody_observation->>'compliance' AS compliance, custody_observation->'retained_volumes' AS retained FROM exomem_cloud_cells WHERE cell_id = '<cell id>';
+  ```
+
+  A cell that reads `per-cell-key` has its own key already. A cell that reads `unsupported-local` is out of scope: it
+  needs the per-volume layer of OpenSpec task 1.6 first.
+- No other hold runs on the cell. A move waits until an upgrade, backup or restore on it ends.
+
+Steps, with `CELL_ID` set to the cell's ID:
+
+1. Agree the window with the cell's owner. For the owner's cell, agree it before the move.
+2. Run step 2 of [Move a cell to a new claim](#move-a-cell-to-a-new-claim). It sets `NS` and `VOLUME` and saves the governance status before the move.
+3. Set the class that the cell moves to, record the old volume's PV for a rollback, and prove the shared-key test on the old volume. Run this step and step 9 from the admin tier: the test reads a Secret in `exomem-platform`, which the routine tier cannot read. Set `NODE_LOGIN` to your administrator login on the node that runs the cell (`kubectl -n "$NS" get pod cell-0 --output wide`):
+
+   ```bash
+   set -o pipefail
+   CLASS=exomem-cloud-cell-key
+   OLD_PV=$(kubectl get persistentvolume -o json | jq -r --arg volume "$VOLUME" '.items[] | select(.spec.csi.volumeHandle == $volume) | .metadata.name')
+   shared_key_test() {
+     kubectl -n exomem-platform get secret exomem-cloud-volume-encryption -o jsonpath='{.data.encryption-passphrase}' | grep -q . || { echo "stop: cannot read the shared passphrase"; return 90; }
+     device="/dev/disk/by-id/scsi-0HC_Volume_$1"
+     ssh "$NODE_LOGIN" test -b "$device" || { echo "stop: volume $1 is not attached to this node"; return 91; }
+     kubectl -n exomem-platform get secret exomem-cloud-volume-encryption -o jsonpath='{.data.encryption-passphrase}' | base64 -d | ssh "$NODE_LOGIN" sudo -n cryptsetup open --test-passphrase "$device"
+     echo "cryptsetup exit status: $?"
+   }
+   shared_key_test "$VOLUME"
+   ```
+
+   Expect one PV name in `$OLD_PV` and `cryptsetup exit status: 0`: the shared passphrase opens the old volume, so the test can tell an open from a refusal. The function feeds the passphrase on standard input without `--key-file`, as the CSI driver does, so no file holds it. Any other result means that step 9 cannot prove the new key: stop and find why before the move.
+4. Mark the cell with both annotations in one command. A cell marked only with `exomem.io/move-volume` moves to the local class when local storage is enabled, and a local cell has no per-cell volume key.
+
+   ```bash
+   kubectl annotate namespace "$NS" "exomem.io/move-volume=$VOLUME" "exomem.io/move-storage-class=$CLASS"
+   ```
+
+5. Watch the row, as in step 4 of the move. Record the time from the mark to `ready` and the volume's size in GiB.
+6. Check the retained inventory, as the control database owner:
+
+   ```sql
+   SELECT volume_id, relocation_old_volume_id, relocation_accepted_at, custody_observation->>'volume' AS volume, custody_observation->>'compliance' AS compliance, custody_observation->'retained_volumes' AS retained FROM exomem_cloud_cells WHERE cell_id = '<cell id>';
+   ```
+
+   Expect `volume_id` to be the new volume, `volume` `per-cell-key`, `compliance` `unmet`, and one retained entry with the old volume's ID and its class `exomem-cloud-encrypted`.
+7. Check the volume key. Read the new volume, and the node that runs the cell:
+
+   ```bash
+   NEW_VOLUME=$(kubectl get pv "$(kubectl -n "$NS" get persistentvolumeclaim cell-data -o jsonpath='{.spec.volumeName}')" -o jsonpath='{.spec.csi.volumeHandle}')
+   kubectl -n "$NS" get pod cell-0 --output wide
+   ```
+
+8. Confirm that the cell's own passphrase opens the new volume. The CSI driver opened the volume with the passphrase in the cell's `cell-credentials` Secret, so a cell that reached `ready` in step 5 proves it. Do not read that passphrase yourself.
+9. Test the shared passphrase against the new volume, in the shell of step 3. If that shell is gone, run `set -o pipefail` and the `shared_key_test` definition from step 3 again, not the whole step: the old volume is no longer attached. Set `NODE_LOGIN` to the node that step 7 showed, then run `shared_key_test "$NEW_VOLUME"`.
+
+   Expect `cryptsetup exit status: 2`: cryptsetup refused the passphrase. If it prints 0, stop: the volume is not under the cell's own key. Roll the cell back, below, and find why before another move. Any other status, or a line that starts with `stop:`, proves nothing: fix its cause and run the step again.
+10. Accept the cell as in step 5 of the move. Its governance status must match the first file, and recall must answer for an older note. One governed write must read back.
+11. Remove both marks:
+
+    ```bash
+    kubectl annotate namespace "$NS" exomem.io/move-volume- exomem.io/move-storage-class-
+    ```
+
+12. Check the old volume's PV that step 3 recorded, the rollback copy until you destroy it. Expect its status `Released` and its reclaim policy `Retain`: `kubectl get persistentvolume "$OLD_PV"`.
+
+13. Run the cell on the new volume for the soak. Its length is yours to set: cellctl has no timer for it. The old volume still opens with the shared passphrase until you destroy it.
+
+Expected result: the cell serves from a new volume that only its own passphrase opens. Its old volume stays retained,
+so `compliance` stays `unmet`. After you destroy the retained volume, `compliance` reads `unknown`, not `met`.
+It stays `unmet` while the cell's node reports swap on or no core-dump control.
+The volume key is one of several controls, and cellctl holds no proof of the others here. Keep the measured downtime and the
+volume's size in your private migration record. Never commit them.
+
+For the owner's cell, check the restart against cellctl's readiness deadline, as the move above describes.
+If the move fails, follow "If the move fails" in the move above. Where it says to remove the mark, remove both marks (step 11).
+
+### Accept the old volume's destruction
+
+Run this only when the soak is over and the cell is accepted. It cannot be undone: the old volume and its data are gone,
+so rollback is no longer possible.
+
+1. Check that the cell serves from the new volume. The row's `volume_id` must be `$NEW_VOLUME`, not `$VOLUME`. If the shell of the move is gone, set the variables again from the row before the move is accepted: `VOLUME` is its `relocation_old_volume_id`, `NEW_VOLUME` its `volume_id`, `NS` is `exo-cell-<cell id>`, and `OLD_PV` comes from the command in step 3.
+2. Delete the old volume at the provider:
+
+   ```bash
+   hcloud volume delete "$VOLUME"
+   ```
+
+   If the provider refuses because a server holds the volume, stop. After an accepted move the CSI driver has detached the old volume, so something still holds it. Detach it only when both checks hold:
+
+   - Nothing on the server that holds it uses its device. Set `HOLDER_LOGIN` to your administrator login on the server that `hcloud volume describe "$VOLUME"` names, then list the volume's disk:
+
+     ```bash
+     ssh "$HOLDER_LOGIN" lsblk --output NAME,TYPE,MOUNTPOINTS "/dev/disk/by-id/scsi-0HC_Volume_$VOLUME"
+     ```
+
+     Expect only the disk's own line: no `crypt` child and no mount point.
+   - No PV other than `$OLD_PV` names it: the command that set `OLD_PV` in step 3 prints only that name.
+
+   Then run `hcloud volume detach "$VOLUME"` and the delete again. If either check fails, find what holds the volume. Do not detach it.
+3. Check the provider no longer lists it: `hcloud volume describe "$VOLUME"`. Expect "not found".
+4. Delete the retained PV object that you recorded in step 3: `kubectl delete persistentvolume "$OLD_PV"`.
+5. Name the old volume to cellctl:
+
+   ```bash
+   kubectl annotate namespace "$NS" "exomem.io/move-accepted-volume=$VOLUME"
+   ```
+
+6. Read the row, as in step 6 above. Expect `retained` to list no entry for `$VOLUME`, `relocation_old_volume_id` empty and `relocation_accepted_at` set.
+7. Remove the mark: `kubectl annotate namespace "$NS" exomem.io/move-accepted-volume-`.
+
+cellctl removes an entry only when all of these hold:
+
+- the mark names the volume exactly, and one entry has that ID;
+- the entry's class is a Hetzner class;
+- the cell serves from another volume;
+- the provider reports the volume absent.
+
+A mark that names another volume, or a volume that the provider still lists, changes nothing. An entry with no recorded
+class stays, and so does the cell's `unmet` state. Report that entry; do not edit the row.
+
+### Roll a moved cell back to the shared key
+
+Until you destroy the old volume, the cell can go back to it. It then serves the old volume as it was when the move
+stopped it: writes accepted since then are lost. Run this only when the moved cell cannot be accepted.
+
+1. Follow [Roll a moved cell back](#roll-a-moved-cell-back). The old volume is a Hetzner volume, so `OLD_NODE` stays empty and nothing is uncordoned.
+2. In its step 1, remove both marks: `kubectl annotate namespace "$NS" exomem.io/move-volume- exomem.io/move-storage-class-`.
+3. Once the cell serves from the old volume, check that the row's `volume_id` is `$VOLUME`, not `$NEW_VOLUME`. Then delete the abandoned new volume and its PV. Use steps 2 to 4 of "Accept the old volume's destruction", with `$NEW_VOLUME` in place of `$VOLUME`, and `$NEW_PV` of the rollback in place of `$OLD_PV`.
+
+cellctl does not record the abandoned new volume in `retained_volumes`, and it keeps the old volume's entry while the cell
+serves from it. The row therefore reads `unmet` after a rollback, which is true: the cell is on the shared key again.
+Never mark `exomem.io/move-accepted-volume` with the volume the cell serves from: cellctl ignores it.
 
 ## Remove the host
 

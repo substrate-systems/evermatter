@@ -2,5 +2,10 @@
 - name: Resolve the K3s private network interface
   ansible.builtin.import_tasks: interface.yml
 
+# The firewall admits the port of the configured flannel backend and closes
+# the other backend's, so the backend is checked first.
+- name: Check what the flannel backend needs
+  ansible.builtin.import_tasks: flannel_backend.yml
+
 - name: Converge the K3s inter-node firewall
   ansible.builtin.import_tasks: firewall.yml

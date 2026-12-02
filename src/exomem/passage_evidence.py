@@ -254,7 +254,8 @@ def search_memory(vault_root: Path, request: Mapping[str, Any]) -> dict:
         for field in fields(structured_filters.FilterShortcuts)
         if field.name in request
     }
-    with declared_purpose_scope(request.get("purpose")):
+    # As `commands.op_find`: the search's catalogue reads end at the request's deadline.
+    with declared_purpose_scope(request.get("purpose")), find_module.reading_within_budget():
         return find_module.find(
             vault_root,
             query=request["query"],
@@ -477,7 +478,7 @@ def _verified_sources(
             _VERIFIED_SOURCES.forget(key)
             continue
         chunks = source_chunks(page, entries.get(path))
-        exomem_id = page.frontmatter.get("exomem_id")
+        exomem_id = memory_refs.read_identity(page.frontmatter).id
         identity = page.frontmatter.get("source_identity")
         identity_json = _identity_json(identity)
         source = sources[path] = _VerifiedSource(

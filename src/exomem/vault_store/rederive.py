@@ -27,8 +27,9 @@ from pathlib import Path
 from sqlite3 import Connection
 
 from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
+from ..governance import scope_sets
 from ..kbdir import managed_join
-from . import block_names, derive, mode, referrer_review
+from . import block_names, derive, mode, name_mention_pass, referrer_review
 
 _log = logging.getLogger(__name__)
 
@@ -38,6 +39,8 @@ _log = logging.getLogger(__name__)
 OVERLAY_REVISION = "vault_store_overlay_revision"
 REGISTRY_REVISION = "vault_store_registry_revision"
 PASS = "vault_store_registry_pass"
+#: The scope-set pass's own cursor (``scope_pass``): its epoch, phase and watermark. Rollback clears it with the rest.
+SCOPE_PASS = "vault_store_scope_pass"
 #: The version of the owners' objects (tables and indexes outside the collection schema) whose rows
 #: the store holds, and this build's version. A store that an older build set up lacks an object
 #: that this build derives; its pass creates the objects and derives every page, and only then
@@ -45,7 +48,9 @@ PASS = "vault_store_registry_pass"
 #: version 3 adds payload hashes for legacy Evidence pages; version 4 adds lineage prior paths;
 #: version 5 adds authored unit row keys and title contact, version 6 adds unit links,
 #: version 7 adds deferred unit anchors and aliases, version 8 indexes block names,
-#: and version 9 retains referrers that lose a binding or use a moved unit alias.
+#: version 9 retains referrers that lose a binding or use a moved unit alias, version 10 keeps block-name
+#: conflicts, version 11 adds the stored scope sets of page visibility, and version 12 adds the durable
+#: name-mention walks.
 OWNER_SCHEMA = "vault_store_owner_schema"
 # These generations are the closed introduction versions of the owners' derived projections.
 INBOUND_LINKS_OWNER_VERSION = 1
@@ -62,10 +67,15 @@ UNIT_ANCHORS_OWNER_VERSION = 7
 BLOCK_NAMES_OWNER_VERSION = 8
 REFERRER_REVIEW_OWNER_VERSION = 9
 BLOCK_CONFLICTS_OWNER_VERSION = 10
-OWNER_SCHEMA_VERSION = BLOCK_CONFLICTS_OWNER_VERSION
+SCOPE_SETS_OWNER_VERSION = 11
+NAME_MENTIONS_OWNER_VERSION = 12
+OWNER_SCHEMA_VERSION = NAME_MENTIONS_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
-KEYS = (OVERLAY_REVISION, REGISTRY_REVISION, PASS, OWNER_SCHEMA, PARSER_VERSION)
+KEYS = (
+    OVERLAY_REVISION, REGISTRY_REVISION, PASS, SCOPE_PASS, OWNER_SCHEMA, PARSER_VERSION,
+    name_mention_pass.ENTITY_NAMES,
+)
 
 #: The states that status reports: the closed set of this module's own states. ``unknown`` is
 #: ``mode.UNKNOWN``.
@@ -158,8 +168,12 @@ def changes_overlay(root: Path, paths: Iterable[str]) -> bool:
 
 
 def record_overlay_change(tx: Connection, revision: int) -> None:
-    """Record, inside the commit's transaction, that this revision changed an overlay source."""
+    """Record, inside the commit's transaction, that this revision changed an overlay source.
+
+    The overlay holds the Entity types, so the Entity names may change with it.
+    """
     _set(tx, OVERLAY_REVISION, str(revision))
+    name_mention_pass.bump_entity_generation(tx)
 
 
 def record_derived_from_files(tx: Connection, revision: int) -> None:
@@ -170,6 +184,7 @@ def record_derived_from_files(tx: Connection, revision: int) -> None:
     _set(tx, OWNER_SCHEMA, str(OWNER_SCHEMA_VERSION))
     _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
     epistemic_graph.stamp_unit_links_generation(tx)
+    name_mention_pass.bump_entity_generation(tx)
     tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
 
 
@@ -344,7 +359,7 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     # These are schema tables an earlier pass may not have created.
     if created.keys() & {
         "page_admission", "prior_paths", "graph_unit_links",
-        block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE,
+        block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, *scope_sets.TABLES,
     }:
         # Earlier batches wrote no rows for a new table, so the cursor cannot skip those pages.
         tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))

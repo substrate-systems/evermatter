@@ -249,10 +249,13 @@ class Basis:
                 frontmatter = page.frontmatter
             scope = instances.page_scope(self.root, path, dict(frontmatter or {})) if path is not None else None
             spec = instances.select(self.root, SPEC, scope)
-            if admission_refusal(self.root, spec) is not None:
-                raise registry.RegistryError("REGISTRY_UNAVAILABLE")
-            snapshot = registry.load(spec, self.root)
-            self._snapshots[(spec.instance_id, spec.binding_revision)] = snapshot
+            denied = admission_refusal(self.root, spec) is not None
+            # A caller who cannot admit the overlay classifies against the shipped pack:
+            # a label the pack does not know stays opaquely unclassified, so a denied
+            # absent overlay answers exactly like a denied present one.
+            snapshot = registry.load(SPEC, None) if denied else registry.load(spec, self.root)
+            if not denied:
+                self._snapshots[(spec.instance_id, spec.binding_revision)] = snapshot
         except (ValueError, OSError):
             self._unavailable = True
             return Classification(None)
@@ -273,7 +276,9 @@ class Basis:
             None,
         )
         if entry is None:
-            return Classification("live", unregistered=True)
+            # An admitted caller sees pack-only debt; a denied caller cannot learn that a
+            # label is unregistered, so a pack miss stays opaquely unclassified.
+            return Classification(None) if denied else Classification("live", unregistered=True)
         while entry.status == "deprecated":
             entry = snapshot.entries[entry.replaced_by]
         return Classification(str(entry.attributes["class"]))

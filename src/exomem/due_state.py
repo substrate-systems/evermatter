@@ -95,7 +95,7 @@ from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import call_spans, page_ids, published_admission
+from . import call_spans, owner_relation_review, page_ids, published_admission
 from . import promotions as promotions_module
 from . import review_state as review_state_module
 from .collection_store.preview import (
@@ -119,7 +119,8 @@ log = logging.getLogger(__name__)
 # 6 adds `note_cohesion`, for the same reason as 3.
 # 7 adds `ownership_review`, for the same reason as 3.
 # 8 adds `name_drift`, for the same reason as 3.
-SCHEMA_VERSION = 8
+# 9 adds `owner_relation_missing`, for the same reason as 3.
+SCHEMA_VERSION = 9
 STATE_FILENAME = ".due-state.json"
 
 #: The family persisted beside the projection rather than in it. Only `reconcile`
@@ -151,6 +152,16 @@ EPISODE_BACKLOG = review_state_module.EPISODE_BACKLOG
 #: questions, because a stale name is housekeeping and a page's home is not.
 NAME_DRIFT = "name_drift"
 
+#: The person pages that name their relationship to the owner and hold no relation to the owner's page.
+#: It is recompute-only like `NAME_DRIFT`: a write cannot settle it, because the answer is a graph read
+#: that the page's own save has not reached yet. `reconcile` rebuilds it, and the review listing audits
+#: the family live. It follows name drift: a missing link is housekeeping, as a stale name is.
+OWNER_RELATION_MISSING = owner_relation_review.CATEGORY
+
+#: The families served to the owner only, because each count or row moves with a page that a restricted
+#: caller may not see. Such a caller gets the item from its own audit, which reads the page as absent.
+OWNER_QUEUES: tuple[str, ...] = (EPISODE_BACKLOG, NAME_DRIFT, OWNER_RELATION_MISSING)
+
 #: The four due-state categories, in the tiebreak preference the attention surface
 #: already uses. `prediction_window` leads because it fires on a date a human wrote
 #: down; `supersession_integrity` follows because it is the only defect among them;
@@ -172,6 +183,7 @@ PROJECTION_CATEGORIES: tuple[str, ...] = (
     "ownership_review",
     "note_cohesion",
     NAME_DRIFT,
+    OWNER_RELATION_MISSING,
     SOURCE_BACKLOG,
     EPISODE_BACKLOG,
 )
@@ -187,6 +199,7 @@ BACKLOG_CATEGORIES: tuple[str, ...] = (
     "ownership_review",
     "note_cohesion",
     NAME_DRIFT,
+    OWNER_RELATION_MISSING,
     SOURCE_BACKLOG,
     EPISODE_BACKLOG,
 )
@@ -1472,14 +1485,23 @@ def routing_targets(
     authorize_path: Any = None,
     principal: Any = None,
     purpose: str | None = None,
+    projected: bool = False,
 ) -> list[Any]:
-    """Recompose routing targets after filtering every supporting item."""
+    """Recompose routing targets after filtering every supporting item.
+
+    A read bound to a store rebuilds the claims from the canonical rows, so an inspection never trails
+    the projection. `projected` reads the maintained projection there instead, for the advisory route
+    of a save: its deltas keep each collection's row, where a rebuild rereads every collection on every
+    save. A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
+    """
     from . import structured_collections as collections_module
     from .collection_store import ownership
 
     root = Path(vault_root)
-    writer = bound_writer(root)
-    state = {"claims": _recompute_claims(root)} if writer is not None else payload or _load_shared(root)
+    bound = bound_writer(root) is not None
+    state = None if bound and not projected else payload or _load_shared(root)
+    if bound and not isinstance((state or {}).get("claims"), Mapping):
+        state = {"claims": _recompute_claims(root)}
     rows = (state or {}).get("claims")
     if not isinstance(rows, Mapping):
         return []
@@ -1535,14 +1557,15 @@ def _routing_targets(
         stored_items = row.get("items")
         if not isinstance(stored_items, list):
             continue
-        visible = [
-            dict(item)
-            for item in stored_items
-            if isinstance(item, Mapping)
-            and type(item.get("path")) is str
-            and (writer._allows_item(manifest.collection_id, str(item.get("key") or ""))
-                 if writer is not None else keep(str(item["path"])))
-        ]
+        items = [item for item in stored_items if isinstance(item, Mapping) and type(item.get("path")) is str]
+        if writer is not None:
+            allowed = writer._allowed_item_keys(
+                manifest.collection_id, [str(item.get("key") or "") for item in items]
+            )
+            items = [item for item in items if str(item.get("key") or "") in allowed]
+        else:
+            items = [item for item in items if keep(str(item["path"]))]
+        visible = [dict(item) for item in items]
         claims = record_governance.effective_claims(
             manifest,
             _observed_claim_counts(manifest, visible) if row.get("complete") is True else None,
@@ -2438,13 +2461,16 @@ def apply_write_deltas(
         categories = dict(current.get("categories") or {})
         role_index = current.get("role_state")
         if isinstance(role_index, dict):
-            from . import artifact_role_review, artifact_role_state
+            from . import artifact_role_review, artifact_role_state, note_types
             enabled = set(PAGE_DELTA_CATEGORIES) & set(artifact_role_review.FAMILIES)
             if enabled:
+                trial_basis = note_types.Basis(vault_root, owner_local=True)
                 for rel, page in page_of.items():
                     try:
                         artifact_role_state.apply_delta(vault_root, rel, page, families=enabled)
-                        if page is not None and page.page_type == "experiment":
+                        if page is not None and trial_basis.selects(
+                            page.page_type, note_types.trial
+                        ):
                             role_index = {**role_index, "has_origins": True}
                     except Exception:  # noqa: BLE001 - committed mutation retains its receipt
                         log.debug("artifact role delta unavailable", exc_info=True)
@@ -4872,13 +4898,14 @@ def _served_entries_uncached(
     # owner's view of the citing pages, so a count served to a restricted caller would move with a
     # page withheld from it. That caller gets the family from its own audit, which reads the page as absent.
     owner_queue = (
-        not (categories.get(EPISODE_BACKLOG) or categories.get(NAME_DRIFT))
+        not any(categories.get(family) for family in OWNER_QUEUES)
         or egress_module.owner_only_aggregate(vault_root, principal=principal) is None
     )
     for category in PROJECTION_CATEGORIES:
         # Name drift counts every page of the vault, so a count served to a restricted caller would
         # move with a page withheld from it. That caller gets the item from its own audit instead.
-        if category in (EPISODE_BACKLOG, NAME_DRIFT) and not owner_queue:
+        # The owner-relation family names the owner's page, which that caller may not see.
+        if category in OWNER_QUEUES and not owner_queue:
             continue
         if category in excluded:
             # A count of things the user asked not to hear about is a nag by

@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Final, NoReturn
 
-from . import capabilities, held_fs, trash_metadata, vault
+from . import capabilities, context_refs, held_fs, note_types, trash_metadata, vault
 from .collection_profiles import PLANNING_PROFILE
 from .kbdir import managed_root, managed_split
 from .vault import (
@@ -656,6 +656,7 @@ def run_id(plan: Mapping[str, Any], *, today: dt.date | None = None) -> str:
 def operation_id(plan_identity: str, ordinal: int, step_id: str) -> str:
     if not _HEX64.fullmatch(str(plan_identity)) or type(ordinal) is not int or ordinal < 0:
         raise _error("INVALID_OPERATION_ID", "operation identity inputs are invalid")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     encoded = canonical_json_bytes(
         ["exomem-curation-operation-v1", plan_identity, ordinal, step_id]
     )
@@ -1025,7 +1026,10 @@ def _validate_entity_candidate_binding(raw: Any) -> dict[str, Any]:
     if missing:
         raise _error("INVALID_CURATION_PLAN", f"entity_candidate misses {missing}")
     review_ref = _require_string(value.get("review_ref"), "entity_candidate.review_ref")
-    if not re.fullmatch(r"exomem://review/[0-9a-f]{24}", review_ref.casefold()):
+    from . import review_state as review_state_module
+
+    review_id = context_refs.parse_ref(review_ref, review_state_module.REVIEW_NAMESPACE)
+    if review_id is None or not _HEX24.fullmatch(review_id.casefold()):
         raise _error("INVALID_CURATION_PLAN", "entity_candidate.review_ref is invalid")
     review_fingerprint = _require_string(
         value.get("review_fingerprint"), "entity_candidate.review_fingerprint"
@@ -2164,9 +2168,6 @@ def _prepare_step(
     )
     from . import move_file as move_module
     from . import (
-        note as note_module,
-    )
-    from . import (
         recover_from_trash as recover_module,
     )
     from .collection_store import curation_step
@@ -2270,7 +2271,7 @@ def _prepare_step(
 
             frontmatter, _body, _raw = parse_frontmatter(preimage, strict=True)
             # Compensation replays through the typed writer, which places only its own types.
-            if str(frontmatter.get("type") or "") not in note_module.NOTE_TYPES:
+            if not note_types.Basis(vault_root).selects(frontmatter.get("type"), note_types.compiled):
                 raise _error(
                     "CURATION_COMPENSATION_UNAVAILABLE",
                     "edit target has no history-preserving compensation leaf",
@@ -5184,6 +5185,7 @@ def _valid_no_effect(receipt: Mapping, *, run: str, plan_identity: str, step: Ma
     attempt = receipt.get("episode_attempt")
     if evidence is None or type(attempt) is not int or attempt < 1 or receipt.get("plan_id") != plan_identity or receipt.get("prepared_effect_digest") != _digest(binding):
         return False
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     identity = episode_model._hash(  # noqa: SLF001
         "exomem-episode-invocation-v1", episode_model.episode_id(metadata["key"]), metadata["leaf_id"], metadata["effect_digest"], operation, attempt
     )
@@ -6961,16 +6963,15 @@ def compensation_descriptors(
 
 
 def _compensation_supersession_args(
-    *, current_path: str, preimage: str, step_id: str
+    vault_root: Path, *, current_path: str, preimage: str, step_id: str
 ) -> dict[str, Any]:
-    from . import note as note_module
     from .vault import parse_frontmatter
 
     frontmatter, body, _raw = parse_frontmatter(preimage, strict=True)
     note_type = str(frontmatter.get("type") or "")
     title = str(frontmatter.get("title") or "").strip()
     # `replace_memory` replays through the typed writer, which places only its own types.
-    if note_type not in note_module.NOTE_TYPES or not title:
+    if not note_types.Basis(vault_root).selects(note_type, note_types.compiled) or not title:
         raise _error(
             "CURATION_COMPENSATION_UNAVAILABLE",
             "sealed preimage cannot be restored through replace_memory",
@@ -7011,6 +7012,7 @@ def _compensation_supersession_args(
 
 
 def _compensation_args(
+    vault_root: Path,
     forward_step: Mapping[str, Any],
     binding: Mapping[str, Any],
     receipt: Mapping[str, Any],
@@ -7112,6 +7114,7 @@ def _compensation_args(
             "CURATION_COMPENSATION_UNAVAILABLE", "authored-content step lacks a sealed preimage"
         )
     return inverse, _compensation_supersession_args(
+        vault_root,
         current_path=current_path,
         preimage=preimage,
         step_id=str(forward_step["step_id"]),
@@ -7199,7 +7202,7 @@ def _propose_compensation(root: Path, *, run_id: str) -> dict[str, Any]:
             },
             drift="CURATION_BINDING_STALE",
         )
-        derived = _compensation_args(forward_step, binding, receipt, operation_identity)
+        derived = _compensation_args(root, forward_step, binding, receipt, operation_identity)
         if derived is None:
             continue
         inverse, args = derived

@@ -8,14 +8,15 @@ the two outcomes a user cannot tell apart from the hits alone.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
 
-from exomem.governance.principal import library_scope
-
-from exomem import commands, request_budget
+from exomem import commands, lexstore, request_budget
 from exomem import context_pack as context_pack_module
+from exomem import find as find_module
+from exomem.governance.principal import library_scope
 
 
 @pytest.fixture
@@ -71,6 +72,9 @@ def _pack(result) -> dict:
 
 
 QUERY = "metabolism"
+#: Time for the search itself but for no heavy stage's reserve. A budget that has already run out
+#: would also cut the search's own lanes at their deadline, which `test_request_paths_budget` covers.
+TIGHT = min(request_budget.RERANK_RESERVE_SECONDS, request_budget.PACK_RESERVE_SECONDS) - 1.0
 
 
 def test_the_reranker_reorders_when_it_is_afforded(
@@ -89,7 +93,7 @@ def test_rerank_is_skipped_under_a_tight_budget(
 ) -> None:
     unreranked = _paths(commands.op_find(vault, query=QUERY, rerank=False, limit=5))
 
-    budget = bind_budget(0.001)
+    budget = bind_budget(TIGHT)
     result = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
 
     assert budget.skipped == ["rerank"]
@@ -135,7 +139,7 @@ def test_skipped_rerank_does_not_cache_an_incomplete_result(
         return score(query, passages)
 
     monkeypatch.setattr(embeddings, "rerank_pairs", counted_scores)
-    budget = bind_budget(0.001)
+    budget = bind_budget(TIGHT)
     skipped = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
     assert budget.skipped == ["rerank"]
     assert calls == []
@@ -149,6 +153,188 @@ def test_skipped_rerank_does_not_cache_an_incomplete_result(
     cached = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
     assert calls == [QUERY]
     assert _paths(cached) == _paths(completed)
+
+
+@library_scope()
+@pytest.mark.parametrize("result_level", ["page", "unit"])  # Each level stores its results at its own site.
+def test_a_search_cut_at_the_deadline_does_not_cache_its_shorter_result(
+    vault: Path, bind_budget, result_level: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search whose deadline passes once its lexical reads are done leaves out the stages it has no time
+    for and still answers. The hot cache kept that answer, so the next caller, with time for every stage,
+    was served it with nothing said."""
+    search = {"query": QUERY, "limit": 10, "result_level": result_level, "include_timings": True}
+    uncut = commands.op_find(vault, **search)
+    find_module.clear_cache()
+
+    budget = bind_budget(3600.0)
+    began = request_budget.skipped_at_deadline
+    ranked_units = lexstore.search_semantic_units
+
+    def deadline_as_the_optional_stages_begin(stage: str) -> bool:
+        budget.deadline = time.monotonic()
+        return began(stage)
+
+    def deadline_after_the_unit_ranking(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        try:
+            return ranked_units(*args, **kwargs)
+        finally:
+            budget.deadline = time.monotonic()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(request_budget, "skipped_at_deadline", deadline_as_the_optional_stages_begin)
+        patch.setattr(lexstore, "search_semantic_units", deadline_after_the_unit_ranking)
+        cut = commands.op_find(vault, **search)
+    assert budget.yielded() and cut["budget"]
+
+    bind_budget(3600.0)
+    full = commands.op_find(vault, **search)
+    assert full["timings"]["cache"] == {"enabled": True, "hit": False}
+    assert "budget" not in full and full["hits"] == uncut["hits"]
+
+
+@library_scope()
+def test_a_search_that_loses_its_widening_to_the_deadline_names_it_and_is_not_cached(
+    vault: Path, warm_managed_cell, bind_budget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The managed widening outside the knowledge base is optional: when the deadline stops the read that
+    finds its pages, the search answers without it. It left no word of that on its budget, so the reply
+    looked whole and the cache kept it for the next caller, who has the time to widen."""
+    outside = vault / "Reference" / "widen-outside.md"
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text("# Widen\n\nwideningbudgetmarker\n", encoding="utf-8")
+    warm_managed_cell(vault)
+    search = {"query": "wideningbudgetmarker", "widen_outside_kb": True, "include_timings": True}
+    # A different limit keeps this call's cached answer from serving the budgeted calls below.
+    uncut = commands.op_find(vault, limit=11, **search)
+    assert _paths(uncut) == ["Reference/widen-outside.md"]
+
+    budget = bind_budget(3600.0)
+    eligible = lexstore.LexicalStore.search_eligible_parent_paths_result
+
+    def at_the_deadline(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        budget.deadline = time.monotonic()
+        return eligible(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lexstore.LexicalStore, "search_eligible_parent_paths_result", at_the_deadline)
+        cut = commands.op_find(vault, **search)
+
+    assert find_module._OUTSIDE_KB_STAGE in budget.truncated
+    assert _paths(cut) == [] and cut["budget"]
+    bind_budget(3600.0)
+    full = commands.op_find(vault, **search)
+    assert full["timings"]["cache"] == {"enabled": True, "hit": False}
+    assert _paths(full) == _paths(uncut) and "budget" not in full
+
+
+@library_scope()
+def test_a_filtered_widening_cut_by_the_deadline_names_only_the_widening(
+    vault: Path, warm_managed_cell, bind_budget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filtered widening resolves its eligible pages through the search's own read path, whose deadline
+    refusal names `search`. The search answered without the widening, so its budget now names only the
+    widening, and the reply still carries the knowledge-base hit."""
+    inside = vault / "Knowledge Base" / "Notes" / "widen-inside.md"
+    inside.parent.mkdir(parents=True, exist_ok=True)
+    inside.write_text(
+        "---\ntype: insight\nupdated: 2026-01-01\n---\n\n# Inside\n\nwideningfilterbudgetmarker\n", encoding="utf-8"
+    )
+    outside = vault / "Reference" / "widen-outside.md"
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text(
+        "---\ntype: reference\nupdated: 2026-01-01\n---\n\n# Widen\n\nwideningfilterbudgetmarker\n", encoding="utf-8"
+    )
+    warm_managed_cell(vault)
+    search = {
+        "query": "wideningfilterbudgetmarker", "widen_outside_kb": True,
+        "filters": {"page.updated": {"$gte": "2000-01-01"}},
+    }
+    uncut = commands.op_find(vault, limit=11, **search)
+    assert _paths(uncut) == ["Knowledge Base/Notes/widen-inside.md", "Reference/widen-outside.md"]
+
+    budget = bind_budget(3600.0)
+    eligible = lexstore.LexicalStore.search_eligible_parent_paths_result
+
+    def at_the_deadline(self, eligibility, scope, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if scope == "vault":  # the widening's read; the knowledge-base read has run
+            budget.deadline = time.monotonic()
+        return eligible(self, eligibility, scope, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lexstore.LexicalStore, "search_eligible_parent_paths_result", at_the_deadline)
+        cut = commands.op_find(vault, **search)
+
+    assert _paths(cut) == ["Knowledge Base/Notes/widen-inside.md"]
+    assert budget.truncated == [find_module._OUTSIDE_KB_STAGE]
+
+
+@library_scope()
+def test_a_mixed_search_whose_widening_ranking_read_is_cut_names_the_widening(
+    vault: Path, warm_managed_cell, bind_budget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mixed search ranks the widening's candidates on a catalogue read of their own. The deadline there
+    drops the widening and the search goes on; its budget named `search` and left the widening out."""
+    inside = vault / "Knowledge Base" / "Notes" / "widen-inside.md"
+    inside.parent.mkdir(parents=True, exist_ok=True)
+    inside.write_text(
+        "---\ntype: insight\nupdated: 2026-01-01\n---\n\n# Inside\n\nwideningmixedbudgetmarker\n", encoding="utf-8"
+    )
+    outside = vault / "Reference" / "widen-outside.md"
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text(
+        "---\ntype: reference\nupdated: 2026-01-01\n---\n\n# Widen\n\nwideningmixedbudgetmarker\n", encoding="utf-8"
+    )
+    warm_managed_cell(vault)
+    search = {"query": "wideningmixedbudgetmarker", "widen_outside_kb": True, "result_level": "mixed"}
+    budget = bind_budget(3600.0)
+    ranked = lexstore.eligibility_metadata_result
+
+    def at_the_deadline(vault_root, paths, *, scope, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        if scope == "vault" and kwargs.get("include_ranking"):  # the widening's read
+            budget.deadline = time.monotonic()
+        return ranked(vault_root, paths, scope=scope, **kwargs)
+
+    monkeypatch.setattr(lexstore, "eligibility_metadata_result", at_the_deadline)
+    cut = commands.op_find(vault, **search)
+
+    assert "Knowledge Base/Notes/widen-inside.md" in _paths(cut)
+    assert budget.truncated == [find_module._OUTSIDE_KB_STAGE]
+
+
+@library_scope()
+def test_a_mixed_search_whose_unit_window_proof_is_cut_names_that_proof(
+    vault: Path, warm_managed_cell, bind_budget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mixed search proves its unit candidate window with one structure read of the pages it kept. The
+    deadline there only withdraws the proof: the search answers and says the window is unproven. Its budget
+    named `search`, as if a needed read had ended the call, though the call did not end."""
+    notes = vault / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    for name, units in (("dominant", 170), ("trailing", 1)):
+        body = "\n".join(f"- [config] windowproofmarker reading {index} ^reading-{index}" for index in range(units))
+        (notes / f"{name}.md").write_text(
+            f"---\ntype: insight\nupdated: 2026-07-16\n---\n\n# {name}\n\n{body}\n", encoding="utf-8"
+        )
+    warm_managed_cell(vault)
+    search = {
+        "query": "windowproofmarker", "mode": "keyword", "scope": "kb-only", "graph": False,
+        "result_level": "mixed", "limit": 4,
+    }
+    budget = bind_budget(3600.0)
+    read = lexstore.eligibility_metadata_result
+
+    def at_the_deadline(vault_root, paths, *, scope, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        if kwargs.get("include_structure"):  # the window proof's read
+            budget.deadline = time.monotonic()
+        return read(vault_root, paths, scope=scope, **kwargs)
+
+    monkeypatch.setattr(lexstore, "eligibility_metadata_result", at_the_deadline)
+    cut = commands.op_find(vault, **search)
+
+    assert cut["hits"]
+    assert "semantic_units_candidate_window" in cut.get("degraded", [])
+    assert budget.truncated == ["semantic_units_candidate_window"]
 
 
 def test_a_warm_reranker_runs_inside_the_same_budget(
@@ -189,7 +375,7 @@ def test_graph_enrich_is_skipped_when_only_the_pack_fits(
 def test_the_deep_pack_is_skipped_when_it_cannot_be_afforded(
     vault: Path, bind_budget
 ) -> None:
-    budget = bind_budget(0.001)
+    budget = bind_budget(TIGHT)
 
     result = commands.op_find(vault, query=QUERY, pack=True, limit=5)
 
@@ -280,7 +466,7 @@ def test_a_tight_budget_with_nothing_to_skip_carries_no_budget_key(
     """The block is advisory, so a call that lost nothing must not carry it."""
     unbudgeted = commands.op_find(vault, query=QUERY, limit=5)
 
-    budget = bind_budget(0.001)
+    budget = bind_budget(TIGHT)
     budgeted = commands.op_find(vault, query=QUERY, limit=5)
 
     assert budget.skipped == []
@@ -292,7 +478,7 @@ def test_a_tight_budget_with_nothing_to_skip_carries_no_budget_key(
 def test_the_compact_recall_product_says_a_skipped_stage_in_one_notice(
     vault: Path, bind_budget, reversing_reranker
 ) -> None:
-    budget = bind_budget(0.001)
+    budget = bind_budget(TIGHT)
 
     result = commands.op_ask_memory(
         vault, query=QUERY, rerank=True, detail="compact", limit=5

@@ -13,6 +13,7 @@ from . import (
     automatic_collection,
     collection_refs,
     kbdir,
+    memory_refs,
     operation_entries,
     query_data,
     record_governance,
@@ -837,6 +838,8 @@ def _timeline_contract() -> dict[str, Any]:
             "QUERY_FIELD_UNKNOWN": "the field is not one the caller may read, alike for absent and withheld",
             "TIMELINE_WARMING": "the field's index is building: retry after details.retry_after_ms, or select "
                                 "fewer rows",
+            "TIMELINE_INDEX_LIMIT": "the collection keeps its most field indexes, so only its owner starts "
+                                    "another: ask the owner",
             "TIMELINE_UNAVAILABLE": "the collection keeps no timeline",
         },
         "example": [
@@ -1226,5 +1229,5 @@ def _is_direct_legacy_tracker_selector(collection: str) -> bool:
     return (
         raw.lower().endswith(".md")
         and Path(raw.replace("\\", "/")).name != "_collection.md"
-        and not raw.lower().startswith("exomem://")
+        and not memory_refs.names_reference(raw)
     )

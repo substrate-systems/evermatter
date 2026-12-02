@@ -17,21 +17,24 @@
     state: restarted
   when: not ((k3s_flannel_conf | default({})) is changed or (k3s_flannel_drift | default({})) is changed)
 
-# A new flannel MTU (task 6.5). A restart alone keeps the old one: flannel
-# reads its configuration only at start, and reuses an existing flannel.1
-# because its compatibility check ignores MTU. KillMode=process keeps the
-# cell pods running while K3s is stopped.
+# A new flannel MTU (task 6.5) or backend (encrypt-cloud-pod-traffic D4). A
+# restart alone applies neither: flannel reads its configuration only at start,
+# its VXLAN backend reuses an existing flannel.1 because its compatibility
+# check ignores MTU, and a device left by the other backend keeps routes to
+# every other node's pods. KillMode=process keeps the cell pods running while
+# K3s is stopped.
 - name: Stop K3s to recreate the flannel device
   listen: Recreate the flannel device
   ansible.builtin.systemd_service:
     name: "{{ k3s_service_name }}"
     state: stopped
 
-- name: Delete the flannel device
+- name: Delete the flannel device of every backend
   listen: Recreate the flannel device
   ansible.builtin.command:
-    argv: [/usr/sbin/ip, link, delete, flannel.1]
-    removes: /sys/class/net/flannel.1
+    argv: [/usr/sbin/ip, link, delete, "{{ item }}"]
+    removes: "/sys/class/net/{{ item }}"
+  loop: "{{ [k3s_flannel_device] + k3s_flannel_other_devices }}"
 
 - name: Start K3s with the new flannel configuration
   listen: Recreate the flannel device
@@ -42,7 +45,7 @@
 - name: Wait until flannel runs at the configured MTU
   listen: Recreate the flannel device
   ansible.builtin.command:
-    argv: [/usr/bin/cat, /sys/class/net/flannel.1/mtu, /run/flannel/subnet.env]
+    argv: [/usr/bin/cat, "/sys/class/net/{{ k3s_flannel_device }}/mtu", /run/flannel/subnet.env]
   register: k3s_flannel_observed
   changed_when: false
   failed_when: false
@@ -53,21 +56,35 @@
     and k3s_flannel_observed.stdout_lines[0] == k3s_flannel_pod_mtu | string
     and ('FLANNEL_MTU=' ~ k3s_flannel_pod_mtu) in k3s_flannel_observed.stdout_lines
 
-# Prevents: a node whose device or pods kept the old MTU while the run reports
-# success, so VXLAN packets overflow the private link. Fires wrongly: never for
-# a node at the configured MTU; the wait above covers a slow flannel start.
-- name: Require flannel.1 and new pods at the configured MTU
+- name: Look for a device the other flannel backend left
+  listen: Recreate the flannel device
+  ansible.builtin.stat:
+    path: "/sys/class/net/{{ item }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop: "{{ k3s_flannel_other_devices }}"
+  register: k3s_flannel_observed_leftover
+
+# Prevents: a node whose device or pods kept the old MTU, or that still runs
+# the other backend, while the run reports success: its packets overflow the
+# private link or leave in the clear. Fires wrongly: never for a node on the
+# configured backend and MTU; the wait above covers a slow flannel start.
+- name: Require the flannel device and new pods at the configured MTU
   listen: Recreate the flannel device
   ansible.builtin.assert:
     that:
       - k3s_flannel_observed.rc == 0
       - k3s_flannel_observed.stdout_lines[0] == k3s_flannel_pod_mtu | string
       - ('FLANNEL_MTU=' ~ k3s_flannel_pod_mtu) in k3s_flannel_observed.stdout_lines
+      - k3s_flannel_observed_leftover.results | selectattr('stat.exists') | list | length == 0
     fail_msg: >-
-      flannel did not take k3s_flannel_mtu {{ k3s_flannel_mtu }} on {{ inventory_hostname }}:
-      expected {{ k3s_flannel_pod_mtu }} on flannel.1 and in /run/flannel/subnet.env, read
+      flannel did not take the {{ k3s_flannel_backend }} backend at k3s_flannel_mtu
+      {{ k3s_flannel_mtu }} on {{ inventory_hostname }}: expected {{ k3s_flannel_pod_mtu }} on
+      {{ k3s_flannel_device }} and in /run/flannel/subnet.env, and no
+      {{ k3s_flannel_other_devices | join(' or ') }}; read
       {{ k3s_flannel_observed.stdout_lines | default([]) | join(', ') or k3s_flannel_observed.stderr | default('nothing') }}.
-      Run site.yml again: each run recreates a device left at another MTU.
+      Run site.yml again: each run recreates a device that differs from the configuration.
 
 - name: Restart WireGuard
   ansible.builtin.systemd_service:

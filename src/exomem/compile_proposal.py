@@ -18,7 +18,14 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import corpus_aware, memory_refs, source_corrections, source_coverage, source_result_attribution
+from . import (
+    corpus_aware,
+    memory_refs,
+    note_types,
+    source_corrections,
+    source_coverage,
+    source_result_attribution,
+)
 from . import find as find_module
 from .governance import egress
 from .vault import normalize_wikilink
@@ -27,7 +34,7 @@ log = logging.getLogger(__name__)
 
 
 def _page_ref(page: find_module.ParsedPage) -> str | None:
-    identity = memory_refs.normalize_id(page.frontmatter.get(memory_refs.ID_FIELD))
+    identity = memory_refs.read_identity(page.frontmatter).id
     return memory_refs.memory_ref(identity) if identity is not None else None
 
 
@@ -102,7 +109,10 @@ def propose_compilation(
         limit=6,
         scope="kb",
     )
-    connections = [s.path for s in suggestions if s.type != "source"][:5]
+    type_basis = note_types.Basis(vault_root)
+    connections = [
+        s.path for s in suggestions if not type_basis.selects(s.type, note_types.captured_source)
+    ][:5]
 
     out = {
         "suggested_note_type": note_type,
@@ -111,7 +121,7 @@ def propose_compilation(
         "suggested_connections": connections,
         "outline_scope": "optional_single_destination",
         "candidate_status": "unreviewed",
-        "outline_markdown": _render_outline(note_type, title),
+        "outline_markdown": _render_outline(vault_root, note_type, title),
         "semantic_compilation": source_coverage.compilation_guidance(
             vault_root, resolved, source_refs={page.rel_path: (_page_ref(page),) for page in pages},
         ),
@@ -186,20 +196,15 @@ def _suggest_note_type(source_types: list[str]) -> str:
     return "insight"
 
 
-_SECTIONS: dict[str, list[str]] = {
-    "research-note": ["Question", "Findings", "Relations"],
-    "insight": ["Claim", "Why it holds", "Relations"],
-    "failure": ["What happened", "Mechanism", "Detection", "Mitigation", "Relations"],
-    "pattern": ["Problem", "Solution", "When to use", "When NOT to use", "Relations"],
-}
-
-
-def _render_outline(note_type: str, title: str) -> str:
-    sections = _SECTIONS.get(note_type, _SECTIONS["insight"])
+def _render_outline(vault_root: Path, note_type: str, title: str) -> str:
+    # The suggested type is a shipped one, so its entry always resolves; `outline` is the
+    # type's draft headings and `partition: project` marks a type that files by project.
+    definition = note_types.Basis(vault_root).resolve(note_type).require()
+    assert definition is not None  # the suggestion above names a shipped type
     lines = [f"# {title}", ""]
-    if note_type == "research-note":
+    if definition.partition == "project":
         lines += [
-            "> Draft scaffold from propose_compilation. research-note requires a "
+            f"> Draft scaffold from propose_compilation. {note_type} requires a "
             "`project:` — pass it to note(). Replace every unresolved placeholder "
             "before calling note(); untouched placeholders cannot be committed.",
             "> Satisfy semantic authoring by replacing the observation fill-in row, "
@@ -223,7 +228,7 @@ def _render_outline(note_type: str, title: str) -> str:
         "- [ ] Replace this row with `- [category] content #tags (context) ^anchor`.",
         "",
     ]
-    for sec in sections:
+    for sec in definition.outline:
         lines.append(f"## {sec}")
         lines.append("")
         lines.append("")

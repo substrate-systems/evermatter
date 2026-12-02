@@ -156,8 +156,15 @@ cellctl:
   accessRecord:
     enabled: false
     readerSecretName: ""
-  # Observed deployed retention policies; missing windows remain unknown.
+  # The deployed backup stores' retention windows, written by infra/scripts/render_key_retention_sources.py
+  # and passed after the private values file; missing windows remain unknown. Each window already includes
+  # the provider's delay. `starts` is `last_live_key` for a provider-enforced window and `observed_hide` for the
+  # locked bucket's, which counts from the hide that cellctl's listing observed.
   keyRetentionSources: []
+  # Whole seconds above zero: the longest a source may have been read back before a deleted cell's last live
+  # key. cellctl checks it once, at that moment. Keep it longer than the usual time between platform upgrades,
+  # each of which renders the sources again.
+  keyRetentionMaxAge: 2592000
   enabled: false
   # Operator-selected cells reserve agents carrying their own cell ID.
   dedicatedCellIds: []
@@ -311,11 +318,17 @@ cellData:
   stagingBucketName: ""
   endpoint: ""
 
-# D9: the key custodian, the one workload that creates object-store keys. It runs the cellctl image
+# D9: the key custodian, the one workload that creates object-store keys. It runs its own image
 # from its own namespace and credential, so a compromise of cellctl reaches no key-creating
 # credential. Off until the cell-data account exists; with it off, a new cell has no backup key.
 keyCustodian:
   enabled: false
+  # ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest>, built from
+  # infra/key-custodian/Dockerfile on each release tag (release-please.yml). Take the
+  # digest from the release's key custodian attestation asset
+  # (docs/runbooks/cloud-key-custody.md). Always a digest, never a tag; the schema
+  # refuses to render the custodian without one.
+  image: ""
   namespace: exomem-key-custody
   # Holds the keys keyId and applicationKey of the custodian's own account-scoped B2 key.
   secretName: exomem-key-custodian-b2
@@ -335,6 +348,16 @@ cellDeletion:
   # The hold list: the cell IDs that neither executor purges. Add a cell during its grace to stop a wrong
   # deletion; take it off to resume the purge on its existing grant.
   holdCells: []
+
+# contain-cloud-controller-compromise D4: a cell moves its data only on an operation grant that the control
+# plane signed.
+cellOperations:
+  # The public half of the control plane's operation-grant key, one Ed25519 PEM string. The control plane signs
+  # grants with the private half, which never reaches the cluster. cellctl gives this key to the export and
+  # import Jobs, and each Job verifies its grant with it. An empty list renders no key, so every cell's
+  # operation check reports grant_unconfigured. The list holds at most one key until a cell can verify against
+  # a current-plus-next set. This key is not cellDeletion.grantPublicKeys, which verifies deletion grants.
+  grantPublicKeys: []
 
 # D9: capacity is observed from the cluster (CSINode allocatable + live
 # VolumeAttachments), never a chart constant or a Hetzner server id. The old
@@ -378,8 +401,10 @@ artifactBroker:
   endpoint: ""
   cellIds: []
   allCells: false
-  # The public half of the gateway's artifact signing pair. The broker verifies grants
-  # with it, and cellctl gives it to the cells cloudGateway.uploadCellIds selects.
+  # The public half of the gateway's artifact signing pair. The broker verifies grants with it.
+  # cellctl holds it whenever the gateway signs (cloudGateway.artifactTransportEnabled or a
+  # non-empty cloudGateway.uploadCellIds), gives every cell it as the proof key, and gives the
+  # cells cloudGateway.uploadCellIds selects it as the upload key too.
   publicKeySecretName: exomem-artifact-broker-public-key
   publicKeySecretKey: public-key
   resources:
@@ -470,12 +495,15 @@ cloudGateway:
   # Cells that serve the exact-byte upload handoff (docs/runbooks/cloud-upload-handoff.md).
   # This one list selects them for the gateway (EXOMEM_CLOUD_UPLOAD_CELL_IDS) and for
   # cellctl, which gives exactly these cells the public half of the signing pair
-  # (artifactBroker.publicKeySecretName), so the two selections cannot differ. The
-  # gateway has no all-cells switch for uploads. Empty is off and renders as before.
+  # (artifactBroker.publicKeySecretName) as their upload key, so the two selections cannot
+  # differ. Every cell gets that public half as its proof key, whenever the gateway holds
+  # the private half: with this list or with artifactTransportEnabled. The gateway has no
+  # all-cells switch for uploads, and an empty list selects no cell for them.
   # A non-empty list needs cloudGateway.enabled, cellctl.enabled, the signing key
   # Secret above, and traefik.ports.websecure.transport.respondingTimeouts.readTimeout
   # of at least 900s: Traefik reads a whole request body within that time, 60s by default.
-  # The chart checks the timeout only when cloudIngress.enabled; it never checks the Secrets.
+  # The chart checks the timeout only when cloudIngress.enabled; it never checks the Secrets,
+  # and cellctl does not start without the public-key Secret whenever the gateway signs.
   uploadCellIds: []
   # Enable only after the matched web/gateway release, reviewer schema/grants,
   # and dedicated complimentary sample account are verified. Ordinary Cloud
@@ -744,6 +772,29 @@ cert-manager:
     image:
       digest: sha256:20bc1106514032737873e8d46afacfbcc61d6ffe0e29f47b9d914b28e18ad521
 
+# make-cloud-cells-operator-resistant D6 amendment (task 4.8): break-glass reaches
+# one cell per opening, and the cluster ends it. Each value below is the one place
+# the chart, the reaper and cellctl's overdue check read it. The mint script reads
+# them from the ConfigMap exomem-break-glass (operator-access.yaml); the access
+# runbook's audit search names the group and the common name's prefix by hand.
+breakGlass:
+  # Held by the opening's certificate only, because the connect guard admits exec in a
+  # cell for it. No binding may name it (operator-access.yaml).
+  group: exomem:break-glass
+  # The ClusterRole an opening's per-namespace RoleBinding names.
+  role: exomem-break-glass-cell
+  # The RoleBinding label that holds the opening's TTL, such as 45m or 3000s.
+  ttlLabel: exomem.io/break-glass-ttl
+  # An opening's certificate has the common name <prefix>:<cell id>:<opening id>.
+  commonNamePrefix: exomem-break-glass
+  # The longest TTL admission accepts. 55 leaves the reaper's period and the pods'
+  # termination grace inside the certificate's one hour. The mint ends every binding
+  # of an opening this long after its certificate began.
+  maxTtlMinutes: 55
+  # cellctl alerts when a binding stays this long past its TTL, because the reaper stopped.
+  overdueAfterMinutes: 5
+  reaperPeriodSeconds: 30
+
 # Enable only after receipt, publisher and repository custody prerequisites pass.
 operatorDeploy:
   enabled: false
@@ -758,6 +809,10 @@ operatorDeploy:
   # Family comes from the release build plan; gateway has a different producer.
   workloads:
     - name: cellctl
+      namespace: exomem-cloud
+      family: cellctl
+    # The break-glass reaper runs the cellctl image, so a release that rolls cellctl rolls it too.
+    - name: exomem-break-glass-reaper
       namespace: exomem-cloud
       family: cellctl
 kyverno:

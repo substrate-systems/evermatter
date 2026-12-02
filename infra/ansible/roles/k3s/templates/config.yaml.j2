@@ -12,6 +12,11 @@ flannel-iface: {{ k3s_resolved_private_interface | to_json }}
 flannel-conf: {{ k3s_flannel_conf_path | to_json }}
 cluster-cidr: {{ k3s_cluster_cidr | to_json }}
 {% endif %}
+{% if k3s_flannel_backend != 'vxlan' %}
+# The backend the flannel-conf file configures (encrypt-cloud-pod-traffic D2).
+# Rendered only away from K3s's default, so the default adds no key.
+flannel-backend: {{ k3s_flannel_backend | to_json }}
+{% endif %}
 secrets-encryption: true
 # The admin kubeconfig is root-only (harden-exomem-cloud-operator-access D4):
 # the administrator reaches cluster-admin only through sudo, and everyday
@@ -31,6 +36,13 @@ kube-apiserver-arg:
   - audit-log-maxage=7
   - audit-log-maxbackup=3
   - audit-log-maxsize=100
+{% if k3s_cluster_signing_duration | length > 0 %}
+# No certificate that the CSR API signs outlives this
+# (make-cloud-cells-operator-resistant, amendment 2026-11-22). K3s signs node
+# and kubelet certificates itself, so the cap does not reach them.
+kube-controller-manager-arg:
+  - {{ ("cluster-signing-duration=" ~ k3s_cluster_signing_duration) | to_json }}
+{% endif %}
 kubelet-arg:
 {% for argument in k3s_kubelet_args %}
   - {{ argument | to_json }}

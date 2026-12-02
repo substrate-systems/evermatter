@@ -1,8 +1,8 @@
 name: Cloud images
 
-# Every release publishes the Evermatter Cloud cell and cellctl images for
-# linux/amd64 and linux/arm64 (release-please.yml, build-cloud-images). This
-# workflow builds both images natively on each architecture and runs them, so a
+# Every release publishes the Evermatter Cloud cell, cellctl and key custodian
+# images for linux/amd64 and linux/arm64 (release-please.yml, build-cloud-images).
+# This workflow builds each image natively on each architecture and runs it, so a
 # binary fetched for the wrong architecture, or a dependency with no build for
 # one of them, fails a pull request instead of a release or a tenant's backup.
 on:
@@ -17,6 +17,10 @@ on:
       - "infra/cellctl/pyproject.toml"
       - "infra/cellctl/uv.lock"
       - "infra/cellctl/src/**"
+      - "infra/key-custodian/Dockerfile"
+      - "infra/key-custodian/pyproject.toml"
+      - "infra/key-custodian/uv.lock"
+      - "infra/key-custodian/src/**"
       - "tests/test_cloud_image_container.py"
       - "scripts/check-image-licences.sh"
       - "scripts/ci-install-trivy.sh"
@@ -36,6 +40,10 @@ on:
       - "infra/cellctl/pyproject.toml"
       - "infra/cellctl/uv.lock"
       - "infra/cellctl/src/**"
+      - "infra/key-custodian/Dockerfile"
+      - "infra/key-custodian/pyproject.toml"
+      - "infra/key-custodian/uv.lock"
+      - "infra/key-custodian/src/**"
       - "tests/test_cloud_image_container.py"
       - "scripts/check-image-licences.sh"
       - "scripts/ci-install-trivy.sh"
@@ -124,3 +132,16 @@ jobs:
             -c "import asyncpg, cryptography.hazmat.bindings._rust, cellctl.main"
       - name: The cellctl image has no GPL-only or AGPL-only Python distribution
         run: scripts/check-image-licences.sh exomem-cellctl:smoke
+
+      - name: Build the key custodian image for this runner's architecture
+        run: |
+          docker build --build-context repository=. --target key-custodian --tag exomem-key-custodian:smoke infra/key-custodian
+          test "$(docker image inspect --format '{{.Architecture}}' exomem-key-custodian:smoke)" = "${{ matrix.arch }}"
+      # cryptography is the compiled extension the key custodian loads. The image holds no cellctl,
+      # so an import of cellctl from the key custodian fails here.
+      - name: The key custodian and its compiled dependency import in its image
+        run: |
+          docker run --rm --network=none --read-only --entrypoint python3 exomem-key-custodian:smoke \
+            -c "import cryptography.hazmat.bindings._rust, keycustodian.custodian"
+      - name: The key custodian image has no GPL-only or AGPL-only Python distribution
+        run: scripts/check-image-licences.sh exomem-key-custodian:smoke

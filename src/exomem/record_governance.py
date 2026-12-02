@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from math import isfinite
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast, get_args
 from urllib.parse import quote, unquote
 
@@ -21,6 +21,7 @@ from . import (
     call_spans,
     capabilities,
     collection_claims,
+    context_refs,
     find_corpus,
     freshness,
     memory_refs,
@@ -46,7 +47,7 @@ from .collection_store.preview import (
 )
 from .governance import egress
 from .governance.principal import OWNER_AUDIENCE, effective_principal
-from .kbdir import managed_split
+from .kbdir import managed_join, managed_split
 
 _PUBLIC_LINK_INDEX_RAW_CANDIDATES = 512
 _INTERNAL_LINK_INDEX_RAW_CANDIDATES = 4_096
@@ -907,7 +908,7 @@ def _inspection_coverage(value: Any) -> dict[str, Any] | None:
         or len(pending_refs) > pending
         or value.get("state") not in {"complete", "partial", "blocked", "unknown"}
         or not all(
-            isinstance(ref, str) and ref.startswith("exomem://") and len(ref) <= 256
+            context_refs.parse_ref(ref) is not None and len(ref) <= 256
             for ref in [*unreflected_refs, *pending_refs]
         )
     ):
@@ -1028,7 +1029,7 @@ egress.register_projector(
 #: Item entries a Records operation will enumerate before it refuses.
 _MAX_ITEM_ENTRIES = 2_000
 
-def full_release_filter(vault_root: Path) -> Callable[[str], bool]:
+def full_release_filter(vault_root: Path, *, items_under: str | None = None) -> Callable[[str], bool]:
     """Return the Records full-content gate without the normal L5 walk floor.
 
     The policy is loaded ONCE for the life of the filter and handed to every
@@ -1050,14 +1051,34 @@ def full_release_filter(vault_root: Path) -> Callable[[str], bool]:
     tombstones = egress.lifecycle.tombstoned_paths(root)
 
     def allowed(relative: str) -> bool:
-        return not _access_refused(root, relative) and (
-            egress.release_level_for_path_only(
-                root, relative, policy=policy, tombstones=tombstones
-            )
-            == egress.LEVEL_FULL
+        return not _access_refused(root, relative) and _file_mode_full(
+            root, relative, policy=policy, tombstones=tombstones, item=_within(relative, items_under)
         )
 
     return allowed
+
+
+def _file_mode_full(
+    root: Path, relative: str, *, policy: Any | None, tombstones: frozenset[str] | None,
+    receipt: bool = False, item: bool = False,
+) -> bool:
+    """Whether a vault without a bound store writer releases `relative` whole to the caller.
+
+    A Markdown page is placed by its bytes, as a read of it places it; this is the one place that
+    asks, so the full-content filter and the per-item authorizer cannot disagree. `item` marks a
+    Records item reader, the one caller for which the owner keeps an item whose bytes it refuses.
+    Debt: these item readers still decide with the plain verdict (`full_release_filter` without
+    `items_under`), so they skip such an item for its owner instead of reporting its error: the planning
+    add, update and triage validation snapshots, `plan_progress`, the `working_set_index` planning pages,
+    `agent_audit_history`, the audit-chain check and the inventory counts.
+    """
+    return (
+        egress.release_level_for_file(
+            root, relative, receipt_decision="release_authorized" if receipt else None,
+            policy=policy, tombstones=tombstones, keep_unreadable_for_owner=item,
+        )
+        == egress.LEVEL_FULL
+    )
 
 
 #: The policy and tombstone set one Records operation decided against, keyed by
@@ -1104,8 +1125,15 @@ def authorization_pass(vault_root: Path) -> Iterator[None]:
 
 
 def _authorize(
-    root: Path, relative: str, *, receipt: bool = False, policy: Any | None = None
+    root: Path, relative: str, *, receipt: bool = False, policy: Any | None = None,
+    items_under: str | None = None,
 ) -> bool:
+    """Whether the caller may read `relative` whole.
+
+    `items_under` is the item folder of the collection a Records item reader reads; a path inside it is
+    decided as that reader's item (`_file_mode_full`), and any other path, such as a link target the same
+    authorizer is handed, gets the plain verdict.
+    """
     writer = bound_writer(root)
     if writer is not None:
         with writer.read_snapshot():
@@ -1118,16 +1146,52 @@ def _authorize(
         if policy is None:
             policy = active[1]
         tombstones = active[2]
-    return (
-        egress.release_level_for_path_only(
-            root,
-            relative,
-            receipt_decision="release_authorized" if receipt else None,
-            policy=policy,
-            tombstones=tombstones,
-        )
-        == egress.LEVEL_FULL
-    )
+    return _file_mode_full(root, relative, policy=policy, tombstones=tombstones, receipt=receipt,
+                           item=_within(relative, items_under))
+
+
+def _items_under(manifest: collections.CollectionManifest) -> str | None:
+    """The item folder of a collection whose items are Markdown files, else None.
+
+    A markdown-log collection's source is its one log file, which every path check would match as "inside" it;
+    only a markdown-items collection has item files that the item reader may keep for their owner.
+    """
+    # "markdown-items" is a storage strategy the adapters implement, not a vocabulary entry.
+    return manifest.storage.source if manifest.storage.strategy == "markdown-items" else None
+
+
+def _within(relative: str, folder: str | None) -> bool:
+    """Whether vault-relative `relative` lies inside vault-relative `folder`.
+
+    A path that steps through `..` is outside: the text of `<folder>/../../Notes/X.md` starts in the folder,
+    but the file it names does not, and a path the reader would never build gets the plain verdict.
+    """
+    if folder is None:
+        return False
+    path = PurePosixPath(relative)
+    return ".." not in path.parts and path.is_relative_to(PurePosixPath(folder))
+
+
+def released_collection(vault_root: Path, path: str) -> collections.CollectionManifest | None:
+    """The manifest at ``path`` when the caller may read the collection, else None.
+
+    It makes the two checks `query_collection` makes first, so a caller learns nothing from a collection's
+    manifest (its title or its schema) beyond what its own query releases. A withheld collection, a missing one
+    and a path that is no collection are the same None. Call it inside `authorization_pass`.
+    """
+    root = Path(vault_root)
+    try:
+        manifest = _resolve_released_collection(root, path, receipt=False)
+    except collections.CollectionError as error:
+        if error.code == "COLLECTION_NOT_FOUND":
+            return None
+        raise
+    return manifest if _authorize(root, manifest.storage.source) else None
+
+
+def path_released(vault_root: Path, relative: str) -> bool:
+    """Whether the caller may read the file at ``relative``: the path-only check a query makes of each item file."""
+    return _authorize(Path(vault_root), relative)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1237,6 +1301,11 @@ class _LinkProjector:
     # one a row ref is withheld, as it was before rows resolved.
     row_label: Callable[[tuple[str, str, str]], Callable[[], str] | None] | None = None
     named_rows: dict[str, Callable[[], str]] = dataclass_field(default_factory=dict)
+    # `authorize_path` for many paths at once, giving its answers (`OperationAuthorization.allows_files`). Only a
+    # projector without `visible_path` takes one: `prime_links` then decides together the pages that links name.
+    authorize_paths: Callable[[Iterable[str]], Mapping[str, bool]] | None = None
+    # The link values `prime_links` has primed, so that projecting each row primes only what is new.
+    primed: set[str] = dataclass_field(default_factory=set)
 
     @classmethod
     def create(
@@ -1250,6 +1319,7 @@ class _LinkProjector:
         visible_path: Callable[[str], bool] | None = None,
         row_label: Callable[[tuple[str, str, str]], Callable[[], str] | None] | None = None,
         link_text: LinkText | None = None,
+        authorize_paths: Callable[[Iterable[str]], Mapping[str, bool]] | None = None,
     ) -> _LinkProjector:
         # Keep the common numeric/event query path independent of vault-wide
         # link lookup. Even link-bearing collections defer that lookup until a
@@ -1269,7 +1339,8 @@ class _LinkProjector:
         empty = vault.WikilinkResolver.from_entries(root, ())
         return cls(root, manifest, empty, {}, {}, None, {}, {}, policy, authorize_path,
                    visible_path, cold_index, row_label=row_label,
-                   link_text=LinkText(root) if link_text is None else link_text)
+                   link_text=LinkText(root) if link_text is None else link_text,
+                   authorize_paths=authorize_paths if visible_path is None else None)
 
     def _borrow_index(self) -> None:
         """Borrow the published generation, once. Without one, settle the index unless this projector walks for it."""
@@ -1328,6 +1399,22 @@ class _LinkProjector:
         """
         self._borrow_index()
         return self.corpus_coming
+
+    def holds_identity(self, identity: str, relative: str) -> bool:
+        """Whether `identity` names the page `relative` for this reader.
+
+        When a complete index can be had (a borrowed corpus, or a walk within this projector's bounds that finishes),
+        exactly that page must hold the identity, so a duplicate identity names no page. When none can (the walk
+        stopped short, or this projector may not walk) the page's own identity is accepted: a path names its page
+        by itself, and the check that could not run is not a finding.
+        """
+        if self._candidate_index_available():
+            return self._memory_target(identity) == relative
+        return True
+
+    def withheld_unchecked(self, value: str) -> bool:
+        """Whether `value` was withheld for want of an index, so that "it names no page" was never found."""
+        return value.strip() in self.unchecked_values
 
     def page_with_identity(self, identity: str) -> str | None:
         """The one page this reader may see holding the memory identity, else None.
@@ -1451,7 +1538,7 @@ class _LinkProjector:
                 display_title = vault.resolve_display_title(frontmatter, body, path)
                 title = display_title.lower() if display_title else None
                 if managed_split(relative) is not None:
-                    identity = memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD))
+                    identity = memory_refs.read_identity(frontmatter).id
             except (UnicodeDecodeError, vault.PathGuardError, vault.FrontmatterError):
                 complete = False
                 break
@@ -1495,37 +1582,91 @@ class _LinkProjector:
         return self._project_value(value, collections.FieldSpec("link", link_kind=column.link_kind), id(column))
 
     def prime(self, rows: Iterable[Mapping[str, Any]]) -> None:
-        """Resolve together the row refs that the link values of `rows` hold, before they are projected.
+        """Resolve together what the link values of `rows` name, before they are projected.
 
-        Only a row labeller that resolves many refs at once (`row_labels.RowLabels`) has anything to do here;
-        projecting a primed row then looks up no row. Each site that projects many rows primes them first
-        (`query_data.prime_rows`)."""
+        A row labeller that resolves many refs at once (`row_labels.RowLabels`) reads their rows, and
+        `prime_links` decides the pages they name; projecting a primed row then looks up no row and decides no
+        page alone. Each site that projects many rows primes them first (`query_data.prime_rows`)."""
         prime = getattr(self.row_label, "prime", None)
-        if prime is None or self.manifest is None:
+        if self.manifest is None or (prime is None and self.authorize_paths is None):
             return
-        refs: set[tuple[str, str, str]] = set()
-        for values in rows:
+        values: dict[str, None] = {}
+        for row in rows:
             for name, spec in self.manifest.schema.fields.items():
-                if name in values:
-                    self._row_refs(values[name], spec, refs)
+                if name in row:
+                    self._link_values(row[name], spec, values)
             for table in self.manifest.child_tables:
-                children = values.get(table.field)
+                children = row.get(table.field)
                 for child in children if isinstance(children, list) else ():
                     if isinstance(child, Mapping):
                         for column in table.columns:
-                            self._row_refs(child.get(column.field), collections.FieldSpec(column.type), refs)
-        if refs:
-            prime(refs)
+                            self._link_values(child.get(column.field), collections.FieldSpec(column.type), values)
+        if prime is not None:
+            refs = {ref for raw in values if (ref := collections.parse_row_ref(raw)) is not None
+                    and raw == collections._profile_item_ref(*ref)}  # noqa: SLF001
+            if refs:
+                prime(refs)
+        self.prime_links(values)
 
-    def _row_refs(self, value: Any, spec: collections.FieldSpec, refs: set[tuple[str, str, str]]) -> None:
-        """Add to `refs` each canonical row ref in a link value that this projector has not decided yet."""
+    def _link_values(self, value: Any, spec: collections.FieldSpec, values: dict[str, None]) -> None:
+        """Add to `values` each stripped link value in `value` that this projector has not decided yet."""
         if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
             for item in value:
-                self._row_refs(item, spec.items, refs)
+                self._link_values(item, spec.items, values)
         elif spec.type == "link" and type(value) is str and (raw := value.strip()) not in self.by_value:
-            row = collections.parse_row_ref(raw)
-            if row is not None and raw == collections._profile_item_ref(*row):  # noqa: SLF001
-                refs.add(row)
+            values[raw] = None
+
+    def prime_links(self, values: Iterable[str]) -> None:
+        """Decide together whether this reader may see the pages that the stripped link `values` name.
+
+        It asks `authorize_paths` about every page that holds a memory ref's identity in the borrowed index, and
+        about the page that a path-shaped link names as written or under the managed root, when the store holds
+        it. The answers are `authorize_path`'s, kept where `_visible` and `_decide` read them, so they decide
+        exactly as before: a page the links do not name, or that resolves another way, is decided alone. Only a
+        store-mode read primes; a bare title is decided alone.
+        """
+        if self.authorize_paths is None:
+            return
+        from .vault_store import read as store_read
+
+        fresh = [raw for raw in values if raw not in self.primed and raw not in self.by_value]
+        if not fresh or store_read.request_memo(self.root) is None:
+            return
+        self.primed.update(fresh)
+        pages: dict[str, None] = {}
+        for raw in fresh:
+            if collections.parse_row_ref(raw) is not None:
+                continue
+            if memory_refs.has_ref_prefix(raw):
+                identity = memory_refs.parse_memory_ref(raw)
+                if identity is None or not self._lent_index():
+                    continue
+                pages.update(dict.fromkeys(self.borrowed.reference_owners.get(identity, ())))
+            elif "/" in raw and not raw.startswith(("/", "\\")) and context_refs.parse_ref(raw) is None:
+                key = vault.wikilink_page_key(vault.split_wikilink_target(raw)[0])
+                if "/" in key:
+                    pages.update(dict.fromkeys((f"{key}.md", f"{managed_join(key)}.md")))
+        wanted = [path for path in pages if path not in self.admitted]
+        if not wanted:
+            return
+        store_read.prime_page_metadata(self.root, wanted)
+        held = []
+        for path in wanted:
+            try:
+                if store_read.owned_meta(self.root, path) is not None:
+                    held.append(path)
+            except FileNotFoundError:
+                continue
+        if held:
+            self.admitted.update(self.authorize_paths(held))
+
+    def _lent_index(self) -> bool:
+        """Whether this projector holds a borrowed link index, borrowing it now when no one has asked yet."""
+        try:
+            self._borrow_index()
+        except connection.RecordsSnapshotIneligible:
+            return False  # `_decide` meets the same refusal on the value
+        return self.borrowed is not None
 
     @staticmethod
     def carries_links(spec: collections.FieldSpec) -> bool:
@@ -1575,11 +1716,11 @@ class _LinkProjector:
 
     def _decide(self, raw: str) -> bool:
         try:
-            if raw.lower().startswith(memory_refs.REF_PREFIX):
+            if memory_refs.has_ref_prefix(raw):
                 if not self._candidate_index_available():
                     return self._unchecked(raw)
-                identity = memory_refs.parse_memory_ref(raw)
-                if identity is None or raw != memory_refs.memory_ref(identity):
+                identity = memory_refs.canonical_id(raw)
+                if identity is None:
                     return False
                 target = self._memory_target(identity)
                 if target is None:
@@ -1587,14 +1728,15 @@ class _LinkProjector:
             elif (row := collections.parse_row_ref(raw)) is not None:
                 # A canonical row ref names a row, not a page. It resolves under this reader's own visibility of
                 # that row, and a withheld row, a missing row and an unreadable collection answer alike.
-                if self.row_label is None or raw != collections._profile_item_ref(*row):  # noqa: SLF001
+                canonical = collections._profile_item_ref(*row)  # noqa: SLF001
+                if self.row_label is None or context_refs.stored(raw) != context_refs.stored(canonical):
                     return False
                 label = self.row_label(row)
                 if label is None:
                     return False
                 self.named_rows[raw] = label
                 return True
-            elif raw.lower().startswith(("exomem://vault/", "exomem://source/")):
+            elif context_refs.encoded_path(raw) is not None:
                 target = memory_refs.resolve_identifier_read_only(self.root, raw)
             elif (match := re.fullmatch(r"\[\[([^\[\]]+)\]\]", raw)) is not None:
                 inner = match.group(1).strip()
@@ -1869,9 +2011,13 @@ def query_collection_and_links(
                 def authorize_path(path: str) -> bool:
                     return _authorize(root, path, receipt=True, policy=policy)
 
+                def authorize_item(path: str) -> bool:
+                    return _authorize(root, path, receipt=True, policy=policy, items_under=_items_under(manifest))
+
                 def visible_path(path: str) -> bool:
                     # A page only consulted to resolve a link is not released by it.
                     return _authorize(root, path, policy=policy)
+                authorize_paths = None  # a receipt claims each page's release alone
                 row_label = None  # Without a store, no row ref names a row this read can find.
             else:
                 if (getattr(writer.handle, "query_snapshot", None) is not None
@@ -1880,6 +2026,7 @@ def query_collection_and_links(
                 manifest = writer._collection(collection, facade_profile=semantic_profile)[1]
                 policy = writer._operation.policy
                 authorize_path = writer._operation.allows_file
+                authorize_paths = writer._operation.allows_files
                 visible_path = None
                 # Imported here: `row_labels` loads the query engine, whose route imports this module.
                 from .collection_store.row_labels import RowLabels
@@ -1903,6 +2050,7 @@ def query_collection_and_links(
                 root, manifest, policy=policy,
                 cold_index="never" if late_link_projection else "unless_corpus_coming",
                 authorize_path=authorize_path, visible_path=visible_path, row_label=row_label,
+                authorize_paths=authorize_paths,
             )
             # Without a store there is no field plan: a collection released to the caller is read whole.
             plan = None if writer is None else writer._operation.field_plan(manifest)
@@ -1926,7 +2074,7 @@ def query_collection_and_links(
                     root,
                     manifest,
                     readable=readable,
-                    authorize_path=authorize_path,
+                    authorize_path=authorize_path if writer is not None else authorize_item,
                     project_values=links,
                     project_child_value=links.project_presentation_value,
                     late_link_projection=late_link_projection,
@@ -2257,7 +2405,7 @@ def inspect_collection(
         refused = [False]
 
         def authorize_path(path: str) -> bool:
-            allowed = _authorize(root, path, receipt=True)
+            allowed = _authorize(root, path, receipt=True, items_under=_items_under(manifest))
             if not allowed:
                 refused[0] = True
             return allowed
@@ -2292,7 +2440,7 @@ def inspect_collection(
             audit = records.inspect_audit_gap(
                 root,
                 manifest,
-                authorize_path=lambda path: _authorize(root, path, receipt=True),
+                authorize_path=lambda path: _authorize(root, path, receipt=True, items_under=_items_under(manifest)),
                 snapshot=shared,
                 snapshot_denied=read_refused,
             )
@@ -2307,7 +2455,9 @@ def inspect_collection(
                     else record_formats.load_adapter(
                         root,
                         manifest,
-                        authorize_path=lambda path: _authorize(root, path, receipt=True),
+                        authorize_path=lambda path: _authorize(
+                            root, path, receipt=True, items_under=_items_under(manifest)
+                        ),
                     ).read()
                 )
                 if not snapshot.diagnostics and all(
@@ -3679,13 +3829,9 @@ def _opaque_plan_reference(reference: object) -> str | None:
     """Validate a manifest-authored Planning descriptor without resolving it."""
     if type(reference) is not str or not 1 <= len(reference.encode("utf-8")) <= 2_048:
         return None
-    stable_id = memory_refs.parse_memory_ref(reference)
-    if reference.startswith(memory_refs.REF_PREFIX):
-        return reference if stable_id and reference == memory_refs.memory_ref(stable_id) else None
-    for prefix in ("exomem://vault/", "exomem://source/"):
-        if not reference.startswith(prefix):
-            continue
-        encoded = reference[len(prefix) :]
+    if memory_refs.has_ref_prefix(reference):
+        return reference if memory_refs.is_canonical_ref(reference) else None
+    if (encoded := context_refs.encoded_path(reference)) is not None:
         decoded = unquote(encoded)
         if (
             not encoded
@@ -3901,6 +4047,7 @@ def _require_mutation_visibility(
     census: Sequence[vault.DirectoryCensusGuard] | None,
 ) -> None:
     allowed = full_release_filter(root)
+    item_allowed = full_release_filter(root, items_under=_items_under(manifest))
     if not all(allowed(path) for path in (manifest.path, manifest.storage.source, *planned_paths)):
         raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
     if manifest.storage.strategy != "markdown-items":
@@ -3917,7 +4064,7 @@ def _require_mutation_visibility(
                     raise collections.CollectionError(
                         "RECORD_ITEM_LIMIT", "collection has too many item entries"
                     )
-                if not allowed(entry.relative_path):
+                if not item_allowed(entry.relative_path):
                     raise collections.CollectionError(
                         "COLLECTION_NOT_FOUND", "collection was not found"
                     )
@@ -3938,7 +4085,7 @@ def _require_mutation_visibility(
                 raise collections.CollectionError(
                     "RECORD_ITEM_LIMIT", "collection has too many item entries"
                 )
-            if not allowed(entry.relative_path):
+            if not item_allowed(entry.relative_path):
                 raise collections.CollectionError(
                     "COLLECTION_NOT_FOUND", "collection was not found"
                 )
@@ -3994,7 +4141,7 @@ def require_proposed_manifest_visibility(
     if any(
         (reference := _opaque_plan_reference(plan.reference)) is None
         or (
-            reference.lower().startswith(("exomem://vault/", "exomem://source/"))
+            context_refs.encoded_path(reference) is not None
             and not links._allowed(reference)
         )
         for plan in manifest.links.plans

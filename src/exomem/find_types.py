@@ -12,9 +12,12 @@ from datetime import date
 from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-from . import call_spans, recall_timing, temporal
+from . import call_spans, date_precision, recall_timing, temporal
+
+if TYPE_CHECKING:
+    from .note_types import Basis
 
 
 @dataclass(frozen=True)
@@ -31,13 +34,16 @@ class GraphProvenance:
     direction: str
     seed: str
     relation_label: str | None = None
+    #: The edge's authoring unit has ended: the hit is a former relation, not a current one.
+    history: bool = False
 
-    def as_dict(self) -> dict[str, str | None]:
+    def as_dict(self) -> dict[str, str | bool | None]:
         return {
             "relation_type": self.relation_type,
             "relation_label": self.relation_label,
             "direction": self.direction,
             "seed": self.seed,
+            **({"history": True} if self.history else {}),
         }
 
 
@@ -77,8 +83,10 @@ class ParsedPage:
         t = self.frontmatter.get("type")
         return str(t) if t else None
 
-    @property
-    def scope(self) -> str | None:
+    # A parsed page is shared across callers, and each admits the note-type overlay for itself, so
+    # every role-based reading takes the caller's basis. A graph build or a search request builds it
+    # once; the overlay loads once per basis, never once per page.
+    def scope_under(self, type_basis: Basis) -> str | None:
         """Per-type scope used by the public search result shape."""
         fm = self.frontmatter
         t = self.page_type
@@ -96,9 +104,11 @@ class ParsedPage:
             return str(fm["medium"]) if fm.get("medium") else None
         if t == "experiment":
             return str(fm["domain"]) if fm.get("domain") else None
-        if t == "entity":
+        from . import note_types
+
+        if type_basis.selects(t, note_types.entity_role):
             return str(fm["entity_type"]) if fm.get("entity_type") else None
-        if t == "source":
+        if type_basis.selects(t, note_types.captured_source):
             return str(fm["source_type"]) if fm.get("source_type") else None
         if t in ("research-note", "pattern", "insight", "failure"):
             return _project_or_projects()
@@ -150,14 +160,13 @@ class ParsedPage:
         ef = self.frontmatter.get("evidence_file")
         return str(ef) if ef else None
 
-    @property
-    def capture_date_source(self) -> str | None:
+    def capture_date_source_under(self, type_basis: Basis) -> str | None:
         """How this media sidecar's capture day was found, as a filter reads it; None for any other page."""
         if self.media_type is None:
             return None
         from . import structured_filters
 
-        source = structured_filters.page_view(self).get("capture_date_source")
+        source = structured_filters.page_view(self, type_basis).get("capture_date_source")
         return source if isinstance(source, str) else None
 
     @property
@@ -189,19 +198,19 @@ class ParsedPage:
         except (TypeError, ValueError):
             return None
 
-    @property
-    def is_dataset_card(self) -> bool:
+    def is_dataset_card_under(self, type_basis: Basis) -> bool:
         # The structured-source-preservation spec fixes this card shape: `data_file` on a
         # `dataset-export` source (the older `dataset` type has no source kind).
+        from . import note_types
+
         return self.page_type == "dataset" or (
-            self.page_type == "source"
+            type_basis.selects(self.page_type, note_types.captured_source)
             and self.frontmatter.get("source_type") == "dataset-export"
             and bool(self.frontmatter.get("data_file"))
         )
 
-    @property
-    def file_kind(self) -> str:
-        if self.is_dataset_card:
+    def file_kind_under(self, type_basis: Basis) -> str:
+        if self.is_dataset_card_under(type_basis):
             fmt = self.frontmatter.get("format")
             return str(fmt).lower() if fmt else "dataset"
         if self.media_type:
@@ -257,13 +266,38 @@ class ParsedPage:
     def title_norm(self) -> str:
         return self.title.lower()
 
+    @cached_property
+    def metadata_terms(self) -> str:
+        """A picture's album, folder, capture-day and camera words (`picture_terms.terms`); empty for any other page.
+
+        Every lexical token field and the embedding chunks read them. They are no claim or passage
+        anchor and `search_body` stays without them, but a picture's semantic excerpt may quote its
+        terms chunk: the words come from the picture's own frontmatter, so the quote reveals nothing new.
+        """
+        from . import picture_terms
+
+        return picture_terms.terms(self.frontmatter, self.rel_path)
+
+    @property
+    def picture_label(self) -> str | None:
+        """The label a picture's hit reads as (`picture_terms.label`); None for any other page. Never searched."""
+        from . import picture_terms
+
+        return picture_terms.label(self.frontmatter, self.rel_path)
+
+    @property
+    def lexical_text(self) -> str:
+        """The text every lexical token field reads: the title, the search body and the metadata terms."""
+        text = self.title + " " + self.search_body
+        return f"{text}\n{self.metadata_terms}" if self.metadata_terms else text
+
     @property
     def stem_set(self) -> frozenset[str]:
         from . import bm25
 
         if not self.__dict__.get("_byte_bounded_cache") and "stem_set" in self.__dict__:
             return self.__dict__["stem_set"]
-        words = frozenset(bm25.tokenize(self.title + " " + self.search_body))
+        words = frozenset(bm25.tokenize(self.lexical_text))
         if not self.__dict__.get("_byte_bounded_cache"):
             self.__dict__["stem_set"] = words
         return words
@@ -410,6 +444,13 @@ class Hit:
     #: A `capture-date-sources` key: how the page's capture day was found, so a caller can tell a stated
     #: date from the day the source entered the vault. Unset for a page that is no photo or video sidecar.
     capture_date_source: str | None = None
+    #: A picture hit's display label (`ParsedPage.picture_label`). Shown only: never searched or linked.
+    label: str | None = None
+    #: A note hit's pointers to the pictures its released prose links (`picture_pointers`), each with
+    #: `path`, `label`, `media_type` and `media_file`. Per reader, so never set on a cached candidate.
+    pictures: list[dict[str, str]] | None = None
+    #: True when the result page's pointer budget ran out before this note's linked pictures did.
+    pictures_truncated: bool = False
     clip_frame_ts: float | None = None
     scene_frame: str | None = field(default=None, metadata={"lent": LENT_FRAME})
     scene_frame_ts: float | None = field(default=None, metadata={"lent": LENT_FRAME})
@@ -512,6 +553,12 @@ class Hit:
             out["media_file"] = self.media_file
         if self.capture_date_source:
             out["capture_date_source"] = self.capture_date_source
+        if self.label:
+            out["label"] = self.label
+        if self.pictures:
+            out["pictures"] = [dict(pointer) for pointer in self.pictures]
+        if self.pictures_truncated:
+            out["pictures_truncated"] = True
         if self.clip_frame_ts is not None:
             out["clip_match_at"] = _format_timestamp(self.clip_frame_ts)
         if self.scene_frame:
@@ -588,6 +635,12 @@ class Hit:
             out["media_file"] = self.media_file
         if self.capture_date_source:
             out["capture_date_source"] = self.capture_date_source
+        if self.label:
+            out["label"] = self.label
+        if self.pictures:
+            out["pictures"] = [dict(pointer) for pointer in self.pictures]
+        if self.pictures_truncated:
+            out["pictures_truncated"] = True
         if self.clip_frame_ts is not None:
             out["clip_match_at"] = _format_timestamp(self.clip_frame_ts)
         if self.scene_frame:
@@ -649,6 +702,9 @@ class SemanticUnitHit:
     check_by: str | None = None
     as_of: str | None = None
     until: str | None = None
+    # The written precision of each date. Absent means the default, which `as_dict` states.
+    as_of_precision: str | None = None
+    until_precision: str | None = None
     # A belief's rows and the statement rows (`semantic_units.UNIT_ROW_KEYS`). Context reads
     # them; no serializer below emits them.
     credence: str | None = None
@@ -709,10 +765,8 @@ class SemanticUnitHit:
             out["verdict"] = self.verdict
         if self.check_by is not None:
             out["check_by"] = self.check_by
-        if self.as_of is not None:
-            out["as_of"] = self.as_of
-        if self.until is not None:
-            out["until"] = self.until
+        # A date always travels with its precision, so a reader never has to guess how much of it is known.
+        out.update(date_precision.stated(self))
         if self.parent_superseded_by:
             out["parent_superseded_by"] = self.parent_superseded_by
         if self.relation_match is not None:

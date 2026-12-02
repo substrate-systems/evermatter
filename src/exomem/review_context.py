@@ -39,7 +39,7 @@ _SAFE_FRONTMATTER = frozenset(
         "evidence_file",
         "supersedes",
         "superseded_by",
-        "exomem_id",
+        *memory_refs.IDENTITY_KEYS,
     }
 )
 _EVIDENCE_FIELDS = ("evidence", "evidences", "evidence_paths", "evidence_file")

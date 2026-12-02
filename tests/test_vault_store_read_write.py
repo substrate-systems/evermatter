@@ -15,6 +15,8 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextvars import copy_context
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from hard_kill import KILLED, kill_self
@@ -28,7 +30,14 @@ from test_vault_store_migration import (  # noqa: F401
     vault,
 )
 
-from exomem import reserved_paths, state_migration
+from exomem import (
+    commands,
+    epistemic_graph,
+    reserved_paths,
+    semantic_contract,
+    state_migration,
+    working_set,
+)
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection
@@ -68,6 +77,124 @@ def rows(root, sql, *arguments):
 
 def stored_body(root, rel):
     return rows(root, "SELECT body FROM store_pages WHERE path = ?", rel)[0][0]
+
+
+def test_store_drain_derives_a_labelled_mention_from_canonical_entity_metadata(stored, writer):
+    untyped = "Knowledge Base/Entities/Libraries/Unclassified.md"
+    write.commit(writer, put(untyped, b"# Unclassified\n\nA page without frontmatter.\n"))
+    assert rows(stored, "SELECT frontmatter_json FROM store_pages WHERE path = ?", untyped) == [(None,)]
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    write.commit(writer, put(entity, (
+        b"---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n"
+        b"aliases: [Flint Catalogue]\n---\n"
+    )))
+    note = "Knowledge Base/Notes/Registry use.md"
+    source = b"---\ntitle: Registry use\ntype: insight\n---\n\nFlint Catalogue logged the change.\n"
+    write.commit(writer, put(note, source))
+
+    assert rows(stored, "SELECT relation_type, dst_key FROM graph_edges WHERE source_path = ? AND origin = ?",
+                note, "name_mention") == [("mentions", f"file:{entity}")]
+    assert stored_body(stored, note) == source
+    mentions = commands.op_list_inbound_links(stored, target=entity)["derived_mentions"]
+    assert [(row["path"], row["origin"]) for row in mentions["mentions"]] == [(note, "name_mention")]
+
+
+def test_store_drain_relinks_earlier_prose_as_entity_names_change(stored, writer, tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    original = "Knowledge Base/Entities/Libraries/Amber Registry.md"
+    other = "Knowledge Base/Entities/Libraries/Quartz Archive.md"
+    notes = (
+        ("Knowledge Base/Notes/Amber use.md", b"Amber Registry replied."),
+        ("Knowledge Base/Notes/Service use.md", "™ Services replied.".encode()),
+    )
+    raw_notes = [(rel, b"---\ntype: insight\n---\n\n" + sentence + b"\n") for rel, sentence in notes]
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", puts=tuple(
+            write.PagePut(rel, raw) for rel, raw in raw_notes
+        ),
+    ))
+    semantic_contract.warm_corpus_context(stored)
+    published = semantic_contract.borrow_published_corpus(stored)
+    assert published is not None and published.store_revision is not None
+    files = tmp_path / "file-mode"
+    for rel, raw in raw_notes:
+        target = files / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+
+    def entity(title, aliases, status="active"):
+        return (f"---\ntitle: {title}\ntype: entity\nentity_type: library\n"
+                f"status: {status}\naliases: [{aliases}]\n---\n").encode()
+
+    def mentions():
+        return rows(stored, "SELECT source_path, dst_page_key FROM graph_edges WHERE origin = ? "
+                            "ORDER BY source_path", "name_mention")
+
+    def put_and_compare(path, raw, expected):
+        write.commit(writer, put(path, raw))
+        resident = semantic_contract.borrow_published_corpus(stored)
+        assert resident is not None
+        assert resident.store_revision == rows(stored, "SELECT revision FROM store_mode WHERE id = 1")[0][0]
+        target = files / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+        graph = epistemic_graph.EpistemicGraphIndex(files)
+        graph.rebuild_all()
+        file_mentions = sorted(
+            (edge["source_path"], edge["dst_key"]) for edge in graph.edges()
+            if edge["origin"] == "name_mention"
+        )
+        assert mentions() == file_mentions == expected
+
+    assert mentions() == []
+    put_and_compare(original, entity("Amber Registry", "TM Services"), [(rel, f"file:{original}") for rel, _ in notes])
+    put_and_compare(other, entity("Quartz Archive", "TM Services"), [(notes[0][0], f"file:{original}")])
+    put_and_compare(original, entity("Brass Registry", ""), [(notes[1][0], f"file:{other}")])
+    put_and_compare(other, entity("Quartz Archive", "TM Services", status="retired"), [])
+
+
+def test_a_store_an_older_build_set_up_serves_an_entitys_mentions_before_its_owner_pass(stored, writer):
+    """A store that an older build set up has no name-mention index until its owner pass creates it.
+    A connections read that named that index failed on every such store."""
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    note = "Knowledge Base/Notes/Registry use.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+        write.PagePut(entity, b"---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"),
+        write.PagePut(note, b"---\ntitle: Registry use\ntype: insight\n---\n\nFlint Registry logged the change.\n"),
+    )))
+    with writer.handle.transaction() as tx:
+        tx.execute("DROP INDEX idx_graph_name_mentions")
+    by_path = {path: SimpleNamespace(status="active", ref=path, title=path) for path in (entity, note)}
+
+    served = working_set.read_connections(stored, [entity], by_path=by_path, visible=None, per_seed=1)
+
+    assert {seed: [(item.target_path, item.origin) for item in listed] for seed, (listed, _omitted) in served.items()} == {
+        entity: [(note, "name_mention")],
+    }
+
+
+@pytest.mark.parametrize("related, linked", [
+    ("[[Flint Registry]]", "[[Flint Registry.md]]"),
+    ("[[Knowledge Base/Notes/target]]", "[[Knowledge Base/Notes/target.md]]"),
+])
+def test_store_drain_derives_a_page_whose_body_link_repeats_a_frontmatter_target(stored, writer, related, linked):
+    pages = [
+        (f"Knowledge Base/Entities/Libraries/{title}.md",
+         f"---\ntitle: {title}\ntype: entity\nentity_type: library\nstatus: active\n---\n".encode())
+        for title in ("Flint Registry", "Nacre Station")
+    ]
+    pages.append(("Knowledge Base/Notes/target.md", b"---\ntype: insight\n---\n\nA target note.\n"))
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", puts=tuple(write.PagePut(rel, raw) for rel, raw in pages),
+    ))
+    note = "Knowledge Base/Notes/Repeated link.md"
+    write.commit(writer, put(note, (
+        f"---\ntype: insight\nrelated: ['{related}']\n---\n\nSee {linked}. Nacre Station opened.\n"
+    ).encode()))
+
+    assert rows(stored, "SELECT path, failed_code FROM store_derivation_queue") == []
+    assert rows(stored, "SELECT dst_key FROM graph_edges WHERE source_path = ? AND origin = ?",
+                note, "name_mention") == [("file:Knowledge Base/Entities/Libraries/Nacre Station.md",)]
 
 
 @pytest.mark.parametrize("committed", [False, True])
