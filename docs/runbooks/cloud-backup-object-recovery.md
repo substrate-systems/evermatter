@@ -24,15 +24,18 @@ The version view selects the object name and version that applied at the chosen 
 2. Set `RCLONE_CONFIG_RECOVERY_TYPE` to `b2` and load its `ACCOUNT` and `KEY` settings from custody.
 3. Load `RESTIC_PASSWORD_FILE` through the repository's existing custody path.
 4. Set `recovered_repo` and `recovered_tree` to empty directories on operator-only encrypted scratch.
-5. Set `recovery_remote`, `recovery_at` and `snapshot_id` from the recovery record.
+5. Set `recovery_tmp` to a separate empty directory on the same encrypted scratch.
+6. Set `recovery_remote`, `recovery_at` and `snapshot_id` from the recovery record.
 
 The key loader supplies `RCLONE_CONFIG_RECOVERY_ACCOUNT` and `RCLONE_CONFIG_RECOVERY_KEY`. The commands use only this remote.
 Include the `recovery:` remote, bucket and complete repository prefix in `recovery_remote`.
 Keep file names, snapshot IDs and receipts in the private recovery record.
 
-1. Preview the encrypted repository size. Confirm that scratch and the approved download budget cover it.
+1. Preview the encrypted repository size. Confirm the approved download budget covers the copy.
 
    `rclone --config /dev/null size --json --b2-versions=false --b2-version-at "${recovery_at:?}" --exclude '/locks/**' "${recovery_remote:?}"`
+
+   Scratch must hold both the repository copy and the restored files. The preview measures only the copy.
 
 2. Copy the historical view into the empty repository directory. Expect a successful exit.
 
@@ -40,11 +43,11 @@ Keep file names, snapshot IDs and receipts in the private recovery record.
 
 3. Check all repository data in scratch. Expect a successful exit.
 
-   `restic --no-lock --repo "${recovered_repo:?}" check --read-data`
+   `TMPDIR="${recovery_tmp:?}" restic --no-cache --no-lock --repo "${recovered_repo:?}" check --read-data`
 
 4. Restore the recorded snapshot into the empty restore directory. Expect verification of the restored files.
 
-   `restic --no-lock --repo "${recovered_repo:?}" restore "${snapshot_id:?}" --target "${recovered_tree:?}" --verify`
+   `TMPDIR="${recovery_tmp:?}" restic --no-cache --no-lock --repo "${recovered_repo:?}" restore "${snapshot_id:?}" --target "${recovered_tree:?}" --verify`
 
 An incomplete listing or copy, a failed check, or an absent snapshot leaves recovery unverified. Keep the failed receipt.
 The cutoff, the verified snapshot ID and the restored data are inputs to any later recovery of the cell.
