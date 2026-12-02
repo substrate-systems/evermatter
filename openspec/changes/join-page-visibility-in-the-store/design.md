@@ -147,7 +147,7 @@ The store creates the TEMP views when a connection opens, before `PRAGMA query_o
 
 | View | Level | For |
 |---|---|---|
-| `named_pages` | 1 and up | identity resolution (`_visible_candidates` at `egress.py:2860`, test at `egress.py:2899`) |
+| `named_pages` | 1 and up | the pages a caller may know by name: `find` admission (D8). Identity resolution applies the same floor in egress (`_visible_candidates`) and reads its owners on trusted views (D9) |
 | `released_pages` | `RELEASE_FLOOR` and up | lists, graph, links, counts |
 | `full_pages` | `LEVEL_FULL` | dataset values and history |
 | `notice_pages` | 1 to 4 | notices that `find` shows in spare slots |
@@ -213,7 +213,7 @@ A mapped table becomes protected with the batch that converts its readers. `page
 |---|---|---|---|
 | `store_pages` | path, body, metadata | `named_pages`, `released_pages` and `full_pages`, which expose path, level and metadata and never `body`. The byte chokepoint reads a body through a trusted view | batch 2 |
 | `page_admission` | path, subject | read inside the inner views of every page view, for the stale route | batch 2 |
-| `identities`, `prior_paths` (`memory_refs.py`, `prior_claims.py`) | a path with its id; a prior path with the page that claims it | `named_pages`: a caller's identity resolution returns a path only for a named page. Writers, link resolution and the duplicate and malformed id checks read them on trusted views | batch 2 |
+| `identities`, `prior_paths` (`memory_refs.py`, `prior_claims.py`) | a path with its id; a prior path with the page that claims it | trusted views for every reader. A caller's identity resolution (`resolve_visible_identifier`) already drops each owner below `LEVEL_NOTICE` as if it were absent (`_visible_candidates`), at a cost bounded by the owners of one id, so a join to `named_pages` would repeat that filter | batch 2 |
 | `page_scope_set`, `scope_set`, `scope_set_queue` | path, scope ids | read inside the inner views for the currency proof. The derivation and the pass read trusted views | batch 2 |
 | `store_unit_ids` | `parent_path`, anchor | `released_units`: the parent page must be released | batch 4 |
 | `store_relationships` (`collection_store/schema.py:1341`), `store_relationship_history` | `target_page_path`; history reason text | `released_edges`: both ends and the authoring page must be released. A history row follows its relationship | batch 4 |
@@ -406,7 +406,7 @@ Failure modes:
 ## Batches
 
 1. **Scope-set table, epoch, pass, currency proof and the named-exception count.** Dark: no reader uses it. Risk: stored data. Revert: git revert.
-2. **Admitted view, binding, governed page views, the authorizer in CI record mode, and the equality and canary checks.** It also converts a caller's identity resolution to `named_pages`, and gives every other read of the batch-2 tables a trusted view. Risk: disclosure. Revert: git revert.
+2. **Admitted view, binding, governed page views, the authorizer in CI record mode, and the equality and canary checks.** It also gives every read of the batch-2 tables a governed or trusted source. Risk: disclosure. Revert: git revert.
 3. **D7, equivalence proof first.** Risk: stored data. Revert: git revert. If the equivalence fails, batch 4 keeps homonym-group re-resolution.
 4. **Every reader of the graph and inbound families,** then production deny for those families, then the deletions. The readers are `neighbors_for`, `graph_context`, relation participants, `read_connections`, `relation_census`, `topic_brief`, `unit_embeds`, `unit_moves`, `epistemic_dimensions`, `dreamer_families`, the viewer map, `list_inbound_links` and the move-or-delete inbound check. Risk: disclosure. Revert: git revert.
 5. **Admission for `find`, `ask_memory`, the working set and activation (D8).** It also adds each sidecar file that its readers use to the schema-walk check, with that file's inner views and binding (D9). Risk: recall behaviour. Revert: git revert. It depends only on batch 2.
