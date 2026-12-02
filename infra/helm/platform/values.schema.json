@@ -71,6 +71,19 @@
         "alertDeliverySecretKey": {"type": "string", "minLength": 1}
       }
     },
+    "breakGlass": {
+      "type": "object", "additionalProperties": false,
+      "required": ["group", "role", "ttlLabel", "commonNamePrefix", "maxTtlMinutes", "overdueAfterMinutes", "reaperPeriodSeconds"],
+      "properties": {
+        "group": {"type": "string", "pattern": "^[a-z][a-z0-9:.-]*$"},
+        "role": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+        "ttlLabel": {"type": "string", "pattern": "^([a-z0-9.-]+/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"},
+        "commonNamePrefix": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+        "maxTtlMinutes": {"type": "integer", "minimum": 1, "maximum": 55},
+        "overdueAfterMinutes": {"type": "integer", "minimum": 1},
+        "reaperPeriodSeconds": {"type": "integer", "minimum": 5, "maximum": 120}
+      }
+    },
     "operatorDeploy": {
       "type": "object", "additionalProperties": false,
       "required": ["enabled", "group", "sourceRepository", "workflow", "cellFamily", "registryReadSecretName", "workloads"],
