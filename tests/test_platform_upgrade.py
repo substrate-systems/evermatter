@@ -105,13 +105,11 @@ class Recorded:
     def __init__(self, tmp_path: Path, *, barriers=(), schema_check=True, secret_changed=False,
                  deployments=None, statuses=None, detail=None, live_tag=LIVE_TAG,
                  failures=(), cronjobs=None, storage_class=True,
-                 status_fails=None, manifest_exists=None, schema_exit=0,
-                 csi_image_override: str | None = None) -> None:
+                 status_fails=None, manifest_exists=None, schema_exit=0) -> None:
         self.checkout = tmp_path / "upgrade" / "checkout"
         self.barriers = list(barriers)
         self.schema_check = schema_check
         self.schema_exit = schema_exit
-        self.csi_image_override = csi_image_override
         self.cluster_schema_result = None
         self.secret_changed = secret_changed
         self.deployments = deployments if deployments is not None else [{"id": 9001, "ref": LIVE_TAG}]
@@ -149,19 +147,10 @@ class Recorded:
             json.dumps({"schema_version": 1, "barriers": self.barriers}))
         (self.checkout / "infra/helm/platform").mkdir(parents=True, exist_ok=True)
         (self.checkout / "infra/helm/platform/reservation-post-renderer.py").write_text("")
-        (self.checkout / "infra/helm/platform/values.yaml").write_text(json.dumps({
-            "hcloud-csi": {
-                component: {"image": {"hcloudCSIDriver": CSI_DRIVER}}
-                for component in ("controller", "node")
-            },
-        }))
 
     def _render_platform(self) -> str:
         manifest = NEW_MANIFEST
         for kind, component in (("Deployment", "controller"), ("DaemonSet", "node")):
-            tag = CSI_DRIVER["tag"]
-            if self.csi_image_override == component:
-                tag = "v1@sha256:" + "1" * 64
             manifest += "---\n" + json.dumps({
                 "kind": kind,
                 "metadata": {
@@ -170,7 +159,7 @@ class Recorded:
                 },
                 "spec": {"template": {"spec": {"containers": [{
                     "name": "hcloud-csi-driver",
-                    "image": f"{CSI_DRIVER['name']}:{tag}",
+                    "image": f"{CSI_DRIVER['name']}:{CSI_DRIVER['tag']}",
                 }]}}},
             }) + "\n"
         return manifest
@@ -210,6 +199,8 @@ class Recorded:
                 return pu.Completed(0, LIVE_MANIFEST)
             case "helm" if argv[1] == "template":
                 return pu.Completed(0, self._render_platform())
+            case "conftest":
+                return pu.Completed(0)
             case "helm" if argv[1] == "upgrade" and "--dry-run=server" in argv:
                 return pu.Completed(0, self._render_platform())
             case "helm" if argv[1] == "upgrade":
@@ -298,19 +289,10 @@ def test_an_upgrade_without_the_rendered_retention_sources_goes_ahead_and_says_o
 
 
 def test_a_review_failure_stops_before_any_change(tmp_path: Path) -> None:
-    for index, failure in enumerate(("infra/scripts/helm_dependencies.py", "--dry-run=server", "schema_check")):
+    for index, failure in enumerate(("infra/scripts/helm_dependencies.py", "conftest", "--dry-run=server", "schema_check")):
         result, runner, _ = run_upgrade(tmp_path / f"case{index}", failures=[failure])
         assert result == 1, failure
         assert runner.mutating() == [], (failure, runner.calls)
-
-
-@pytest.mark.parametrize("component", ["controller", "node"])
-def test_a_stale_csi_driver_override_stops_the_upgrade(tmp_path: Path, capsys, component: str) -> None:
-    result, runner, _ = run_upgrade(tmp_path, csi_image_override=component)
-
-    assert result == 1
-    assert runner.mutating() == []
-    assert f"Remove any hcloud-csi.{component} image override" in capsys.readouterr().err
 
 
 def test_the_schema_check_uses_the_local_dsn_when_set(tmp_path: Path) -> None:
@@ -484,6 +466,13 @@ def test_a_suspended_scheduler_cronjob_fails_the_verify(tmp_path: Path) -> None:
 
 def test_a_missing_storage_class_fails_the_verify(tmp_path: Path) -> None:
     result, runner, _ = run_upgrade(tmp_path, storage_class=False)
+    assert result == 1
+    assert any("state=failure" in " ".join(c) for c in runner.calls if "/statuses" in " ".join(c))
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+
+def test_an_incomplete_csi_rollout_never_records_a_success(tmp_path: Path) -> None:
+    result, runner, _ = run_upgrade(tmp_path, failures=["daemonset/exomem-platform-hcloud-csi-node"])
     assert result == 1
     assert any("state=failure" in " ".join(c) for c in runner.calls if "/statuses" in " ".join(c))
     assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)

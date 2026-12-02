@@ -34,7 +34,7 @@ test_privileged_init_container_beside_null_containers_is_denied if {
 test_named_hcloud_csi_driver_may_be_privileged if {
   doc := hcloud_node([{
     "name": "hcloud-csi-driver",
-    "image": approved_hcloud_csi_image,
+    "image": approved_hcloud_csi_image("node"),
     "securityContext": {"privileged": true},
   }])
   count(deny) == 0 with input as doc
@@ -49,7 +49,7 @@ test_the_hcloud_driver_name_elsewhere_cannot_be_privileged if {
   doc := {"kind": "Deployment", "metadata": {"name": "x", "namespace": "exomem-platform"}, "spec": {"template": {"spec": {
     "containers": [{
       "name": "hcloud-csi-driver",
-      "image": approved_hcloud_csi_image,
+      "image": approved_hcloud_csi_image("node"),
       "securityContext": {"privileged": true},
     }],
   }}}}
@@ -80,6 +80,30 @@ test_a_stale_hcloud_node_driver_cannot_be_privileged if {
     "securityContext": {"privileged": true},
   }])
   "DaemonSet/exomem-platform-hcloud-csi-node uses a privileged container" in deny with input as doc
+}
+
+test_a_stale_hcloud_controller_driver_is_denied if {
+  doc := object.union(
+    hcloud_node([{"name": "hcloud-csi-driver", "image": pinned}]),
+    {"kind": "Deployment", "metadata": {"name": "exomem-platform-hcloud-csi-controller"}},
+  )
+  "Deployment/exomem-platform-hcloud-csi-controller must use the release's CSI driver image; remove any hcloud-csi.controller image override" in deny with input as doc
+}
+
+test_the_hcloud_node_cannot_change_service_account if {
+  doc := object.union(
+    hcloud_node([{"name": "hcloud-csi-driver", "image": approved_hcloud_csi_image("node")}]),
+    {"spec": {"template": {"spec": {"serviceAccountName": "alternate"}}}},
+  )
+  "DaemonSet/exomem-platform-hcloud-csi-node must use the default CSI node service account" in deny with input as doc
+}
+
+test_the_hcloud_node_requires_rolling_updates if {
+  doc := object.union(
+    hcloud_node([{"name": "hcloud-csi-driver", "image": approved_hcloud_csi_image("node")}]),
+    {"spec": {"updateStrategy": {"type": "OnDelete"}}},
+  )
+  "DaemonSet/exomem-platform-hcloud-csi-node must use a rolling update" in deny with input as doc
 }
 
 topolvm_node(overrides) := object.union({

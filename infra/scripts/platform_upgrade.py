@@ -190,21 +190,27 @@ def pod_template(document: dict) -> dict | None:
     return template if isinstance(template, dict) else None
 
 
-def check_csi_driver_images(manifest: str, checkout: Path) -> None:
-    """Reject candidate images that differ from the target release's CSI pins."""
-    defaults = yaml.safe_load((helm_chart(checkout) / "values.yaml").read_text(encoding="utf-8"))
+def check_csi_manifest(runner: Runner, manifest: str, checkout: Path) -> None:
+    """Run the release's policy on the CSI workloads in the effective render."""
     objects = manifest_objects(manifest)
+    workloads = []
     for kind, component in (("Deployment", "controller"), ("DaemonSet", "node")):
-        image = defaults["hcloud-csi"][component]["image"]["hcloudCSIDriver"]
-        expected = f"{image['name']}:{image['tag']}"
         name = f"{RELEASE}-hcloud-csi-{component}"
-        document = objects.get((kind, PLATFORM_NAMESPACE, name), {})
-        pod_spec = pod_template(document) or {}
-        images = [container.get("image") for container in (pod_spec.get("containers") or [])
-                  if container.get("name") == "hcloud-csi-driver"]
-        if images != [expected]:
-            raise Stop("render", f"{kind}/{name} must use the release's CSI driver image. "
-                       f"Remove any hcloud-csi.{component} image override from the Helm values.")
+        document = objects.get((kind, PLATFORM_NAMESPACE, name))
+        if document is None:
+            raise Stop("render", f"{kind}/{name} is missing; restore the CSI workload in the Helm values")
+        workloads.append(document)
+    chart = helm_chart(checkout)
+    try:
+        run(runner, "render", [
+            "conftest", "test", "--parser", "yaml", "--no-color", "--show-builtin-errors",
+            "--policy", str(checkout / "infra/policy"),
+            "--data", str(chart / "Chart.yaml"),
+            "--data", str(chart / "values.yaml"), "-",
+        ], stdin=yaml.safe_dump_all(workloads))
+    except FileNotFoundError as error:
+        raise Stop("render", "install the Conftest version in infra/tool-versions.env "
+                   "on the upgrade machine") from error
 
 
 def diff_manifests(live: str, new: str) -> list[str]:
@@ -398,7 +404,7 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
 
     print("review: rendering the release")
     new_manifest = render(runner, "render", settings, checkout, ["--no-hooks"])
-    check_csi_driver_images(new_manifest, checkout)
+    check_csi_manifest(runner, new_manifest, checkout)
     (settings.upgrade_dir / "new.yaml").write_text(new_manifest, encoding="utf-8")
 
     print("review: diffing against the live release")
@@ -505,6 +511,10 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
     print(f"upgrade: {' '.join(upgrade_argv[:3])} ... ({'no --atomic: a one-way barrier was crossed' if one_way else '--atomic'})")
     try:
         run(runner, "upgrade", upgrade_argv)
+        print("verify: waiting for the CSI node driver rollout")
+        run(runner, "verify",
+            ["kubectl", "--namespace", PLATFORM_NAMESPACE, "rollout", "status",
+             f"daemonset/{RELEASE}-hcloud-csi-node", "--timeout", VERIFY_TIMEOUT])
         print("verify: waiting for cellctl and the gateway")
         run(runner, "verify",
             ["kubectl", "--namespace", CLOUD_NAMESPACE, "wait", "--for=condition=Available",
