@@ -1220,7 +1220,7 @@ def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
     # An append takes an empty key as no key, as its leaf does; an update refuses any key that is no UUID.
     if action not in {"append", "update"} or key is None or (action == "append" and not key):
         return None
-    if (error := records.item_key_refusal(key)) is None:
+    if (error := records.item_key_refusal(key, append=action == "append")) is None:
         return None
     return OpError(error.code, error.reason, collection_remediation(error),
                    details=_json_safe_details(error.details))

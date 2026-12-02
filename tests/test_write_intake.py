@@ -2809,6 +2809,7 @@ def test_a_natural_key_given_as_the_item_key_is_told_to_omit_it_whether_the_vaul
     for reply in (direct, busy):
         assert reply.structured_content["error"]["code"] == "INVALID_RECORD_ID"
         assert "internal UUID identity of an item" in _reply_text(reply)
+        assert "omit item_key" in _reply_text(reply)
 
 
 def test_a_revisit_save_with_relations_behind_a_backlog_is_told_only_the_exit_that_lands(

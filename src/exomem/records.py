@@ -114,9 +114,9 @@ _HELD_CLEANUP_WARNING = (
     "HELD_CLEANUP_FAILED: the item committed but its held file could not be removed; "
     "discard the held reference"
 )
-_ITEM_KEY_REMEDIATION = (
-    "item_key is the internal UUID identity of an item, not its natural key; "
-    "omit item_key on append and identity derives from the declared natural key"
+_ITEM_KEY_IDENTITY = "item_key is the internal UUID identity of an item, not its natural key"
+_APPEND_KEY_REMEDIATION = (
+    f"{_ITEM_KEY_IDENTITY}. To derive it from a declared natural key, omit item_key and supply that key's fields."
 )
 
 
@@ -5746,17 +5746,13 @@ def _normalized_item_key(key: Any) -> str | None:
     return collections.memory_refs.normalize_id(key) if isinstance(key, str) else None
 
 
-def item_key_refusal(
-    key: Any,
-    manifest: collections.CollectionManifest | None = None,
-    candidate: Mapping[str, Any] | None = None,
-) -> collections.CollectionError | None:
-    """The refusal for an item key that is not a UUID, or None: the leaves' test, which the busy intake applies too.
-
-    Whether a key is a UUID depends on the key alone. The natural-key hint needs the collection's `manifest`
-    and the `candidate` row, and a caller without them gets the refusal without the hint.
-    """
-    return None if _normalized_item_key(key) is not None else _invalid_item_key(key, manifest, candidate)
+def item_key_refusal(key: Any, *, append: bool) -> collections.CollectionError | None:
+    """Check the key before intake without claiming which natural key the collection declares."""
+    if _normalized_item_key(key) is not None:
+        return None
+    error = _invalid_item_key(key, None, None)
+    error.details["remediation"] = _APPEND_KEY_REMEDIATION if append else _ITEM_KEY_IDENTITY + "."
+    return error
 
 
 def _validate_update_item_key(
@@ -5797,7 +5793,7 @@ def _invalid_item_key(
     details: dict[str, Any] = {"argument": "item_key", "received": _received_item_key(key)}
     if manifest is not None and _reads_as_natural_key(manifest, candidate, key):
         details["natural_key"] = list(manifest.schema.natural_key)
-        details["remediation"] = _ITEM_KEY_REMEDIATION
+        details["remediation"] = _APPEND_KEY_REMEDIATION
     return collections.CollectionError("INVALID_RECORD_ID", "record ID must be a UUID", details)
 
 
