@@ -187,6 +187,22 @@ def _retention_sources() -> tuple[object, ...]:
     return tuple(parsed) if isinstance(parsed, list) else (parsed,)
 
 
+def _retention_max_age() -> int | None:
+    """The longest a retention source may have been observed before a cell's last live key, in whole seconds.
+    A value that is missing or not above zero leaves no source fresh, so a deleted cell's date stays unknown;
+    it never stops cellctl, because deleting a cell must not wait on a bad chart value."""
+    raw = os.environ.get("CELLCTL_KEY_RETENTION_MAX_AGE", "")
+    try:
+        seconds = int(raw)
+    except ValueError:
+        seconds = 0
+    if seconds <= 0:
+        logging.getLogger("cellctl").error("cellctl: CELLCTL_KEY_RETENTION_MAX_AGE is not whole seconds above zero; "
+                     "no retention source counts as fresh")
+        return None
+    return seconds
+
+
 def build_storage_config() -> StorageConfig:
     """Read the shared cap and optional local class; accept the earlier nested cap."""
 
@@ -380,6 +396,7 @@ def build_cluster_config() -> ClusterConfig:
         cell_data_staging_bucket=os.environ["CELLCTL_CELL_DATA_STAGING_BUCKET_NAME"],
         cell_data_endpoint=os.environ["CELLCTL_CELL_DATA_ENDPOINT"],
         key_retention_sources=_retention_sources(),
+        key_retention_max_age=_retention_max_age(),
         access_record_enabled=os.environ.get("CELLCTL_ACCESS_RECORD_ENABLED") == "true",
         resources=resources,
         model_env=model_env,

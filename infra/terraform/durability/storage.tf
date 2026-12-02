@@ -175,10 +175,13 @@ resource "b2_bucket" "etcd_snapshot" {
     algorithm = "AES256"
   }
 
+  # The cancel term bounds the parts of a snapshot upload that stopped halfway, which B2 otherwise keeps with no
+  # limit. The key-retention render refuses this bucket without it (make-cloud-cells-operator-resistant D2).
   lifecycle_rules {
-    file_name_prefix              = ""
-    days_from_uploading_to_hiding = 30
-    days_from_hiding_to_deleting  = 1
+    file_name_prefix                                       = ""
+    days_from_uploading_to_hiding                          = 30
+    days_from_hiding_to_deleting                           = 1
+    days_from_starting_to_canceling_unfinished_large_files = 1
   }
 
   lifecycle {
