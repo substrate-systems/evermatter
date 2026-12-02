@@ -378,12 +378,17 @@ class _Walk:
 
 def _resolve_subject(root: Path, subject: str) -> str:
     """Resolve the same titles within the request's remaining time."""
+    from .find import shared_resolver
+
     check = request_budget.current_checkpoint()
     if check is None and (budget := request_budget.current()) is not None:
         check = request_budget.ReadCheckpoint(budget)
     with request_budget.checking(check):
         request_budget.checkpoint()
-        path = page_names.resolve_page(root, subject, serve_stale=True)
+        path = page_names.resolve_page(
+            root, subject, serve_stale=True,
+            resolver_for=functools.partial(shared_resolver, root, bound_wait=True),
+        )
         request_budget.checkpoint()
         return path
 

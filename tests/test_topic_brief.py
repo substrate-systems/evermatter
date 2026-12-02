@@ -946,12 +946,12 @@ def test_a_topic_brief_reports_its_deadline_during_a_held_title_lookup(vault: Pa
             holder = threading.Thread(target=hold_lock, daemon=True)
             resolve = find_module.shared_resolver
 
-            def resolve_with_lock_held(root):
+            def resolve_with_lock_held(root, **options):
                 # Start the hold inside title resolution so it tests the lookup, rather than request setup.
                 if not holding.is_set():
                     holder.start()
                     assert holding.wait(2.0)
-                return resolve(root)
+                return resolve(root, **options)
 
             try:
                 with monkeypatch.context() as patch:

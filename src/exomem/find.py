@@ -656,12 +656,12 @@ class FreshnessSnapshot:
             self._kb = self._scope_key("kb")
         return self._kb
 
-    def vault(self) -> tuple[int, int, str]:
+    def vault(self, *, bound_wait: bool = False) -> tuple[int, int, str]:
         if self._vault is None:
-            self._vault = self._scope_key("vault")
+            self._vault = self._scope_key("vault", bound_wait=bound_wait)
         return self._vault
 
-    def _scope_key(self, scope: str) -> tuple[int, int, str]:
+    def _scope_key(self, scope: str, *, bound_wait: bool = False) -> tuple[int, int, str]:
         from . import lexstore
 
         # A store-mode vault's key is its snapshot's revision: no page has a file to stat.
@@ -670,7 +670,7 @@ class FreshnessSnapshot:
 
             return read.scope_triple(self._root, scope)
         live = (
-            None if find_corpus.store_serves(self._root) else freshness.triple(self._root, scope)
+            None if find_corpus.store_serves(self._root) else freshness.triple(self._root, scope, bound_wait=bound_wait)
         )
         return live if live is not None else _walk_freshness_key(_corpus_walk(self._root, scope))
 
@@ -9443,7 +9443,7 @@ def _evict_resolver(root: Path) -> None:
 
 
 def _get_query_resolver(
-    vault_root: Path, freshness: tuple | None = None, *, require_checkpoint: bool = False,
+    vault_root: Path, freshness: tuple | None = None, *, require_checkpoint: bool = False, bound_wait: bool = False,
 ):
     """Per-process WikilinkResolver cache, invalidated when the vault changes.
 
@@ -9470,14 +9470,14 @@ def _get_query_resolver(
     # keyed at R1 that listed the pages of R1+1 would show a reader still pinned at R1 a page it cannot see.
     with store_read.request_snapshot(root):
         if freshness is None:
-            freshness = FreshnessSnapshot(root).vault()
-        checkpoint = freshness_module.consumer_checkpoint(root, "vault")
+            freshness = FreshnessSnapshot(root).vault(bound_wait=bound_wait)
+        checkpoint = freshness_module.consumer_checkpoint(root, "vault", bound_wait=bound_wait)
         if checkpoint.triple != freshness:
             checkpoint = None
         cached = _RESOLVER_CACHE.get(root)
         if not require_checkpoint and cached and cached[0] == freshness:
             return cached[1]
-        with request_budget.locked(_RESOLVER_LOCK):
+        with request_budget.locked(_RESOLVER_LOCK) if bound_wait else _RESOLVER_LOCK:
             cached = _RESOLVER_CACHE.get(root)
             if require_checkpoint and checkpoint is None:
                 return None
@@ -9564,7 +9564,7 @@ def borrow_preview_resolver(vault_root: Path):
     return None
 
 
-def shared_resolver(vault_root: Path):
+def shared_resolver(vault_root: Path, *, bound_wait: bool = False):
     """The process-shared, freshness-checked WikilinkResolver — for WRITERS.
 
     The same instance the graph lane uses (`_get_query_resolver`), exposed
@@ -9581,8 +9581,10 @@ def shared_resolver(vault_root: Path):
     - A FAILED write must purge its pending registration via
       `on_resolver_files_changed(vault_root, [rel + ".md"], [])` — the file
       never landed, so the disk re-read drops the phantom entry.
+
+    A request that only resolves a title can opt into bounded waits.
     """
-    return _get_query_resolver(vault_root)
+    return _get_query_resolver(vault_root, bound_wait=bound_wait)
 
 
 @call_spans.timed("resolver.acquire")
