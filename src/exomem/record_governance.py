@@ -2898,18 +2898,24 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
     legacy_truncated = False
     if semantic_profile == "records":
         from .collection_store.views import owned_view_paths
+        from .query_engine.runtime import PROFILES
 
-        owned_views = frozenset()
         writer = bound_writer(root)
-        if writer is not None:
+
+        def find_owned_paths(candidates: tuple[str, ...]) -> frozenset[str]:
             with writer.read_snapshot():
-                records_prefix = (vault.kb_root(root) / "Records").relative_to(root).as_posix()
-                owned_views = owned_view_paths(writer._operation, records_prefix)
+                conn = writer.connection
+                owned = owned_view_paths(conn, candidates)
+                connection.track_inventory_views(conn, candidates, owned)
+                return owned
+
         with call_spans.span("records.inventory_legacy"):
             # The sweep runs after coverage so it can skip the files a collection's adapter
             # already read as items in this call; a non-item page beside them is still inspected.
             legacy, legacy_truncated = collections.discover_legacy_trackers(
-                root, authorize_path=authorize, accounted_paths=owned_views | accounted, listing=listing
+                root, authorize_path=authorize, accounted_paths=accounted, listing=listing,
+                owned_paths=find_owned_paths if writer is not None else None,
+                max_ownership_candidates=PROFILES["records"]["max_row_visits"] if writer is not None else None,
             )
     describe_route = capabilities.active_call_route("record_memory", {"action": "describe"})
     payload = {

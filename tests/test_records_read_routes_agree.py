@@ -174,6 +174,32 @@ def test_a_read_answers_the_same_on_both_routes(service, monkeypatch, shape):
     assert inside == ([shape.inside] if shape.inside else []), "the read names the ordinary path it took beside the store"
 
 
+def test_inventory_ignores_projection_paths_absent_from_its_listing(service, monkeypatch):
+    from exomem.collection_store.preview import bound_writer
+    from exomem.query_engine import runtime as query_runtime
+
+    root = service.root
+    server = runtime._server(root)
+    legacy = "Knowledge Base/Records/Legacy Log.md"
+    (root / legacy).write_text("---\ntype: tracker\n---\n\n| Date | Entry |\n|---|---|\n")
+    allowance = 32
+
+    def retain_projection_metadata():
+        with service.manager.mutation_guard(root), bound_writer(root).handle.transaction() as tx:
+            tx.executemany(
+                "INSERT INTO projection_state(path, kind, state) VALUES (?, 'history', 'current')",
+                ((f"Knowledge Base/Records/Old/Export {number}.md",) for number in range(allowance + 1)),
+            )
+
+    server.call(retain_projection_metadata, wake_maintenance=False)
+    monkeypatch.setitem(query_runtime.PROFILES["records"], "max_row_visits", allowance)
+    reply, route, _, _ = read_on(server, monkeypatch, "snapshot", lambda: call(root, "record_memory", action="inspect"))
+
+    assert route == "snapshot"
+    assert {row["path"] for row in reply["legacy_trackers"]} == {legacy}
+    assert not reply["truncated"]["legacy_trackers"]
+
+
 def test_a_curation_preview_status_and_episode_coverage_answer_the_same_on_both_routes(env, capsys, monkeypatch):  # noqa: F811
     monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)

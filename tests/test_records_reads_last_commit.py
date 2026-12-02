@@ -303,6 +303,46 @@ def test_title_ambiguity_withholds_its_count_when_policy_changes_at_receipt_admi
     assert list(receipts.event_records(root)) == before
 
 
+def test_title_ambiguity_withholds_its_candidates_when_the_writer_is_fenced_at_receipt_admission(service, monkeypatch):
+    from test_collection_field_admission import GUEST
+
+    from exomem.governance import receipts
+
+    root, manager = service.root, service.manager
+    before = receipts.event_records(root)
+    append_event, validate = receipts.append_event, manager.validate_fencing_token
+    receipt_thread, sampled = None, []
+
+    def append(vault_root, **event):
+        if (admit := event.get("admit_connection")) is not None:
+            def at_receipt(conn):
+                nonlocal receipt_thread
+                receipt_thread = threading.get_ident()
+                try:
+                    admit(conn)
+                finally:
+                    receipt_thread = None
+
+            event["admit_connection"] = at_receipt
+        return append_event(vault_root, **event)
+
+    def validate_at_cutoff(token):
+        if threading.get_ident() == receipt_thread:
+            sampled.append(token)
+            manager._raise_fenced(token)
+        validate(token)
+
+    monkeypatch.setattr(receipts, "append_event", append)
+    monkeypatch.setattr(manager, "validate_fencing_token", validate_at_cutoff)
+    with pytest.raises(OpError) as refused:
+        read_as(root, GUEST, {**QUERY, "collection": "Work"})
+
+    assert refused.value.code == "QUERY_RELEASE_CHANGED"
+    assert len(sampled) == 2
+    assert "candidates" not in refused.value.details
+    assert receipts.event_records(root) == before
+
+
 @pytest.mark.parametrize("arguments", [QUERY, {"action": "inspect"}], ids=["query", "inspect"])
 def test_title_ambiguity_withholds_its_candidates_when_the_login_ends_at_receipt_admission(
     service, monkeypatch, arguments,
@@ -527,6 +567,38 @@ def test_a_snapshot_read_borrows_nothing_that_a_sourced_append_needs(service, mo
     reply = call(root, "record_memory", **QUERY)
 
     assert reply["rows"] and borrowed == [False], "a store read in flight borrowed the store"
+
+
+def test_a_lease_move_during_release_retries_at_a_fresh_snapshot(service, monkeypatch):
+    from exomem import request_budget
+
+    root, manager, server = service.root, service.manager, runtime._server(service.root)
+    admit, snapshot_lease = server.runtime._admit, manager.admit_snapshot_read
+    caller, attempts = threading.get_ident(), []
+
+    def move_once(token, *, reads=False):
+        admit(token, reads=reads)
+        check = request_budget.store_read_checkpoint()
+        if threading.get_ident() == caller and len(attempts) == 1 and check and check.wait_for_store_read_slot:
+            with manager._lock:
+                manager._store_handoff = manager._store_lease_moving = True
+
+    def allow_fresh_snapshot(deadline):
+        with manager._lock:
+            attempts.append(manager._store_lease_moving)
+            if manager._store_lease_moving:
+                manager._store_handoff = manager._store_lease_moving = False
+        return snapshot_lease(deadline)
+
+    monkeypatch.setattr(server.runtime, "_admit", move_once)
+    monkeypatch.setattr(manager, "admit_snapshot_read", allow_fresh_snapshot)
+    try:
+        reply = call(root, "record_memory", **QUERY)
+    finally:
+        with manager._lock:
+            manager._store_handoff = manager._store_lease_moving = False
+    assert [row["title"] for row in reply["rows"]] == ["Canonical"]
+    assert attempts == [False, True]
 
 
 def test_a_move_of_the_lease_during_a_read_answers_retryable_busy(service, monkeypatch):
@@ -1206,6 +1278,7 @@ def test_a_unit_that_holds_the_store_thread_past_the_wal_limit_does_not_close_th
     root, server = service.root, runtime._server(service.root)
     with store_thread_held(server):
         server._wal_pending = runtime.CHECKPOINT_WAL_PAGES + 1000
+        server._wal_retry_at = time.monotonic()
         reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
     assert reply["rows"]
     assert next(span for span in spans if span["name"].startswith("store.read_beside"))["fields"]["served"] == 1
@@ -1324,3 +1397,45 @@ def test_a_truncating_attempt_that_leaves_frames_is_not_retried_before_a_lifetim
         _until(lambda: len(attempts) >= 3, seconds=15)
     open_for = [later[0] - earlier[1] for earlier, later in zip(attempts, attempts[1:], strict=False)]
     assert min(open_for) >= 0.3 + 0.05 - 0.02, f"the gate reopened for {min(open_for):.2f} s between attempts"
+
+
+def test_a_write_during_truncation_backoff_leaves_the_wal_due_for_truncation(service, monkeypatch):
+    """A passive copy can catch up after the reader closes while the WAL still needs to shrink."""
+    from exomem.collection_store import connection, reader_gate
+    from exomem.query_engine import runtime as query_runtime
+
+    root = service.root
+    store = connection.store_path(root)
+    wal = store.with_name(store.name + "-wal")
+    blocked, copied = threading.Event(), threading.Event()
+    checkpoint = connection.WriterConnection.checkpoint_frames
+
+    def observe(handle, *, passive=False):
+        result = checkpoint(handle, passive=passive)
+        if handle.path == store:
+            finished, pending = result
+            if not passive and not finished:
+                blocked.set()
+            elif passive and blocked.is_set() and pending == 0:
+                copied.set()
+        return result
+
+    monkeypatch.setattr(connection.WriterConnection, "checkpoint_frames", observe)
+    monkeypatch.setattr(runtime, "WAL_RETRY_SECONDS", 3.0)
+    monkeypatch.setattr(reader_gate, "default_lifetime", lambda: 0.1)
+    with query_runtime.query_snapshot(store, limits=query_runtime.QueryLimits()) as snapshot:
+        snapshot.connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 4)
+        for number in range(12):
+            call(root, "record_memory", action="append", collection=CID, item={"title": f"Row {number}"},
+                 why="grow the WAL behind the open snapshot")
+            if blocked.is_set():
+                break
+        assert blocked.wait(8), "the open snapshot held back the truncating copy"
+
+    reply = call(root, "record_memory", action="append", collection=CID, item={"title": "After the reader"},
+                 why="write during the truncation backoff")
+    assert reply["outcome"] == "committed"
+    assert copied.wait(2), "the write let a passive copy catch up during the backoff"
+    assert wal.stat().st_size > runtime.wal_limit_bytes(), "the passive copy left the oversized WAL in place"
+    _until(lambda: not wal.exists() or wal.stat().st_size <= runtime.wal_limit_bytes())

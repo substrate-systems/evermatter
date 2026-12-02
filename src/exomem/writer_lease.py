@@ -10094,8 +10094,9 @@ def invoke_command(
                         raise store_connection.RecordsSnapshotIneligible("lifecycle_markers")
                 if vault_store_mode.store_mode_for_reads(injected[0]):
                     if detached:
-                        snapshot_scope.enter_context(vault_store_read.records_page_snapshot(injected[0],
-                                                                                           detached.query_snapshot))
+                        snapshot_scope.enter_context(vault_store_read.page_snapshot_at_pin(
+                            injected[0], detached.path, detached.connection,
+                        ))
                     else:
                         snapshot_scope.enter_context(vault_store_read.request_snapshot(
                             injected[0], catch_up=True, holder=command.name))

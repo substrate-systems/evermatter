@@ -1886,10 +1886,8 @@ class OperationAuthorization:
     def _materialize_summary_release(self, cid, selection, memo):
         from ..query_engine import runtime
 
-        # Only a queued read bounds this count. On the snapshot route it is an index count of one collection,
-        # left uncharged so that a full collection still answers its filtered page; a release that decides per
-        # row charges its visits below (``charge_queued_record_visits``).
-        query = runtime.current_deadline() if runtime.current_queued_checkpoint() is not None else None
+        # A summary counts every row it visits, including on the ordinary snapshot route.
+        query = runtime.records_deadline()
         if selection.derived_rows is not None:
             rows = selection.derived_rows
         elif query is None:

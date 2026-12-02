@@ -568,15 +568,14 @@ class _ReleaseContributors:
     collections: set[str] = field(default_factory=set)
     held_collections: set[str] = field(default_factory=set)
     held_ids: dict[str, str] = field(default_factory=dict)
-    inventory_views: tuple[str, frozenset[str]] | None = None
+    inventory_views: list[tuple[tuple[str, ...], frozenset[str]]] = field(default_factory=list)
     whole_vault: bool = False
 
     def include(self, other: _ReleaseContributors) -> None:
         self.collections.update(other.collections)
         self.held_collections.update(other.held_collections)
         self.held_ids.update(other.held_ids)
-        if other.inventory_views is not None:
-            self.inventory_views = other.inventory_views
+        self.inventory_views.extend(other.inventory_views)
         self.whole_vault |= other.whole_vault
 
     def collections_moved(self, conn: sqlite3.Connection, pinned: int) -> bool:
@@ -593,12 +592,11 @@ class _ReleaseContributors:
         )
 
     def views_current(self, fresh: sqlite3.Connection) -> bool:
-        if self.inventory_views is None:
+        if not self.inventory_views:
             return True
-        from .views import bounded_projection_paths
+        from .views import owned_view_paths
 
-        prefix, paths = self.inventory_views
-        return bounded_projection_paths(fresh, prefix) == paths
+        return all(owned_view_paths(fresh, candidates) == owned for candidates, owned in self.inventory_views)
 
 
 _RELEASE_READERS: ContextVar[dict[sqlite3.Connection, _ReleaseContributors] | None] = ContextVar(
@@ -636,15 +634,12 @@ def track_release_held(conn: sqlite3.Connection, cid: str, held_id: str | None =
             witness.held_ids[held_id] = cid
 
 
-def track_inventory_views(conn: sqlite3.Connection, prefix: str) -> None:
-    """Track projection membership when it excludes paths from a detached inventory."""
+def track_inventory_views(conn: sqlite3.Connection, candidates: tuple[str, ...], owned: frozenset[str]) -> None:
+    """Track the ownership decisions for the paths a detached inventory considered."""
     readers = _RELEASE_READERS.get()
     witness = None if readers is None else readers.get(conn)
-    if witness is None:
-        return
-    from .views import bounded_projection_paths
-
-    witness.inventory_views = (prefix, bounded_projection_paths(conn, prefix))
+    if witness is not None:
+        witness.inventory_views.append((candidates, owned))
 
 
 @contextmanager

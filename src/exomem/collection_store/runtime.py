@@ -965,8 +965,8 @@ def wal_limit_bytes() -> int:
     return CHECKPOINT_WAL_PAGES * WAL_PAGE_BYTES
 
 
-#: While frames wait in the WAL past that limit: how soon the store thread tries to copy them again, and
-#: how often it renews its status record (``vault_store.wal_record``).
+#: How soon the store thread retries an owed WAL truncation, and how often it renews its record of
+#: frames it could not copy (``vault_store.wal_record``).
 WAL_RETRY_SECONDS = 1.0
 WAL_RECORD_SECONDS = 30.0
 _SERVERS: dict[Path, StoreServer] = {}
@@ -1583,7 +1583,7 @@ class StoreServer:
         self._derive_failing = False  # whether the last owed drain raised, so a repeat logs at debug
         self._checkpointed_changes = None  # the writer's change count at the last WAL copy
         self._wal_pending = 0  # the frames that the last WAL copy left, which a reader's snapshot holds
-        self._wal_retry_at = 0.0  # when frames pending past the limit are tried again
+        self._wal_retry_at = None  # when the next WAL truncation is due, if one is owed
         self._wal_recorded = None  # when the status record last said frames wait past the limit, else None
         self._wal_seen: object = None  # the writer handle whose stored record seeded ``_wal_recorded``
         self._derived_pass = None  # the running rebuild's bulk pass budget, across its steps
@@ -1988,6 +1988,8 @@ class StoreServer:
         from ..collection_refs import TitleAmbiguity
         from ..governance import connector_boundary, lifecycle, policy
         from ..governance.authorization_request import require_current_wire_origin
+        from ..vault_store import mode as vault_store_mode
+        from ..vault_store import read as vault_store_read
         from . import capability, derived_rows, ownership
         from .governance import _StaleQueryHistoryProjection
         from .preview import preview_store
@@ -1996,7 +1998,7 @@ class StoreServer:
             raise self.unserved()
         manager, runtime = self.manager, self.runtime
 
-        def ordinary(scope, reason, *, bounded_records=False, rules_changed=None, readers_full=False):
+        def ordinary(scope, reason, *, bounded_records=False, rules_changed=None):
             scope.close()
             if (slot := reader_gate.current()) is not None:
                 slot.release()  # a read that queues holds no reader while it waits for the store thread
@@ -2004,8 +2006,6 @@ class StoreServer:
                 # A rerun never queues, so each exit refuses for its own cause (design D8): no free reader, a change
                 # of the rules, or a collection that no longer suits this route. `COLLECTION_STORE_BUSY` stays with
                 # the lease.
-                if readers_full:
-                    raise connection.readers_busy("no snapshot reader was free for this read's next try; send the same read again")
                 raise connection.release_changed(
                     rules_changed or f"the collection changed so that this read could not stay on the last commit "
                                      f"({reason}); send the same read again")
@@ -2098,8 +2098,7 @@ class StoreServer:
                 if runtime is None:
                     raise self.unserved()
                 try:
-                    with request_budget.checking(None):
-                        self.call(lambda: None, wake_maintenance=False, read_only=True)
+                    self.call(lambda: None, wake_maintenance=False, read_only=True)
                 except OpError as error:
                     if error.code != "COLLECTION_STORE_BUSY":
                         raise
@@ -2137,10 +2136,12 @@ class StoreServer:
                 except sqlite3.OperationalError as error:
                     if query_runtime._sqlite_refusal(error).code != "QUERY_BUSY":
                         raise
-                    return ordinary(scope, "reader_busy", bounded_records=True, readers_full=True)
-                except query_runtime.QueryError:
-                    # The ordinary route resolves visibility before it asks for a capped query reader.
-                    return ordinary(scope, "query_reader_refused", bounded_records=True, readers_full=True)
+                    raise connection.readers_busy("no snapshot reader was free; send the same read again") from None
+                except query_runtime.QueryError as error:
+                    if error.code == "QUERY_BUSY":
+                        raise connection.readers_busy("no snapshot reader was free; send the same read again") from None
+                    refusal = query_runtime.records_refusal(error, deadline)
+                    raise OpError(refusal.code, refusal.reason, details=refusal.details) from None
                 if not qualified:
                     return ordinary(scope, connection.records_snapshot_exit(reader, entry["collection_id"])
                                     or "collection_not_served", bounded_records=True)
@@ -2163,15 +2164,10 @@ class StoreServer:
                     return (manager._fencing_token == token and not manager._stop.is_set()
                             and not manager._store_closed and not manager._store_lease_moving)
 
-            def lease_moved():
-                return connection.busy(
-                    "the store's writer lease moved while this read ran; send the same read again shortly")
-
             def verify_lease_held():
-                # A move of the lease ends the read as retryable busy, as the wait for admission does (design D8).
                 capability.require_not_disabled(self.root)
                 if not current_query_writer():
-                    raise lease_moved()
+                    raise authority_changed()
                 return True
 
             def verify_query_authority():
@@ -2181,10 +2177,8 @@ class StoreServer:
                 except OpError as error:
                     if error.code != "WRITER_FENCED":
                         raise
-                    raise lease_moved() from None
-                if not current_query_writer():
-                    raise lease_moved()
-                return True
+                    raise authority_changed() from None
+                return verify_lease_held()
 
             def verify_release_writer():
                 # The snapshot must be of the store this read was routed to, not of one that replaced it at the path.
@@ -2242,12 +2236,12 @@ class StoreServer:
                         fresh.execute("BEGIN")
                         if self._store_ids(fresh) != pinned_identity or not snapshot.release_contributors_current(fresh):
                             raise _StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
-                    admit_release(lease_moved)
+                    admit_release()
 
             @contextmanager
             def admit_owner_snapshot(read_scope):
                 nonlocal owner_released
-                with pin_release(lease_moved):
+                with pin_release():
                     request_budget.checkpoint()
                     read_scope.finish()
                     recheck_owner_snapshot()
@@ -2327,10 +2321,15 @@ class StoreServer:
             moved = stale = False
             ambiguous = None
             try:
-                answer = work()
-                if owner_snapshot and not owner_released:
-                    with admit_owner_snapshot(ownership_scope):
-                        pass
+                with ExitStack() as page_scope:
+                    if not borrow and page_scope.enter_context(vault_store_mode.read_mode_scope(self.root)):
+                        page_scope.enter_context(vault_store_read.page_snapshot_at_pin(self.root, runtime.path, reader))
+                    answer = work()
+                    if owner_snapshot and not owner_released:
+                        with admit_owner_snapshot(ownership_scope):
+                            pass
+                    if title_preflight:
+                        verify_lease_held()  # The routed request proves its own binding before it releases content.
             except TitleAmbiguity as error:
                 if not title_preflight:
                     raise
@@ -2358,18 +2357,21 @@ class StoreServer:
                 refreshed.append(True)
                 stale = True
             else:
-                if title_preflight:
-                    verify_lease_held()  # The routed request proves its own binding before it releases content.
                 return answer
             finally:
                 if reader.in_transaction:
                     reader.execute("ROLLBACK")
             if ambiguous is not None:
                 try:
-                    with pin_release(lease_moved):
+                    with pin_release():
                         ownership_scope.require_release_current()
-                        self._release_title_ambiguity(ambiguous, reader, title_preflight, lambda: admit_release(lease_moved))
+                        self._release_title_ambiguity(
+                            ambiguous, reader, title_preflight, admit_release, verify_query_authority,
+                        )
                         ownership_scope.finish()
+                except _StaleQueryHistoryProjection:
+                    refreshed.append(True)
+                    stale = True
                 except OpError as error:
                     if error.code != "QUERY_RELEASE_CHANGED" or refreshed:
                         raise
@@ -2387,7 +2389,7 @@ class StoreServer:
                                          refreshing=True, refreshed=refreshed, title_preflight=title_preflight)
             return ordinary(scope, "read_wrote_store")
 
-    def _release_title_ambiguity(self, error, reader, title_preflight, admit_release):
+    def _release_title_ambiguity(self, error, reader, title_preflight, admit_release, verify_writer):
         """Authorize one candidate list and commit its matching disclosure at the release cutoff."""
         from .. import access, record_governance
         from ..governance import connector_boundary, egress, lifecycle, policy
@@ -2433,8 +2435,11 @@ class StoreServer:
 
             def at_cutoff(receipt_connection=None):
                 recheck(receipt_connection)
-                if require_current_wire_origin():
-                    recheck(receipt_connection)
+                require_current_wire_origin()
+                # The receipt is prepared after the discovery lease check. Sample the live
+                # coordinator under the release pin after the login lookup.
+                verify_writer()
+                recheck(receipt_connection)
 
             if not egress.emit_boundary_receipt(disclosure, admit_connection=at_cutoff):
                 at_cutoff()
@@ -2627,17 +2632,16 @@ class StoreServer:
 
         One stat when the WAL is small. The copy never waits on a reader: a blocked one leaves the
         rest for the next turn. A reader on an older snapshot keeps every later commit in the WAL, and
-        no copy resets it past that reader. Frames left past the limit are tried again every
-        ``WAL_RETRY_SECONDS`` by a copy that also truncates the file, so the first try after the reader
-        closes empties the WAL, and ``wal_record`` says how many wait and whose snapshot is the oldest.
+        no copy resets it past that reader. Frames left past the limit start a truncation retry.
+        The retry stays due until the file shrinks, even if a passive copy catches up in the meantime.
+        ``wal_record`` says how many frames wait and whose snapshot is the oldest.
         """
         from ..vault_store import derivation
         from .preview import preview_store
 
         now = time.monotonic()
-        # A turn that is due to try the frames past the limit again moves the next try on first, so a
-        # turn that cannot reach the WAL never makes ``_idle_wait`` spin.
-        retry_due = self._wal_pending > CHECKPOINT_WAL_PAGES and now >= self._wal_retry_at
+        # Move the next try on first, so a turn that cannot reach the WAL never makes ``_idle_wait`` spin.
+        retry_due = self._wal_retry_at is not None and now >= self._wal_retry_at
         if retry_due:
             self._wal_retry_at = now + WAL_RETRY_SECONDS
         runtime = self.runtime
@@ -2648,12 +2652,14 @@ class StoreServer:
             self._seed_wal_record(handle, now)
             wal = runtime.path.with_name(runtime.path.name + "-wal")
             small = not wal.exists() or wal.stat().st_size <= wal_limit_bytes()
-            if small and self._wal_recorded is None:
-                return
+            if small:
+                self._wal_pending = 0
+                self._wal_retry_at = None
+                if self._wal_recorded is None:
+                    return
             changes = handle.connection.total_changes
             # SQLite reuses a checkpointed WAL without shrinking it, so its size alone would repeat a
-            # copy that has nothing left to do: only a turn with new changes looks at it, and a turn
-            # that is due to try the frames past the limit again.
+            # copy that has nothing left to do. Copy only with new changes or when a truncation is due.
             if not small and changes == self._checkpointed_changes and not retry_due:
                 return
             # Only a turn that attempts the truncating copy closes the gate to new snapshots, so a unit that holds
@@ -2662,21 +2668,23 @@ class StoreServer:
             # attempt closes the gate for up to one read lifetime, so it never repeats before its backoff.
             truncating = retry_due and not small
             with self._competing_maintenance(), preview_store(self.root, runtime) as writer, derivation.scope(self.root):
-                if small:
-                    self._wal_pending = 0  # a file this small holds no frames past the limit
-                else:
+                if not small:
                     # The gate is closed for the copy alone (design D7): the writer is bound and the record is
                     # written with it open. A truncating attempt follows the passive copy of the last turn, so it
                     # copies only the frames past the oldest snapshot's mark and the commits since.
                     with (reader_gate.gate_for(runtime.path).closed_for_copy(reader_gate.default_lifetime())
                           if truncating else nullcontext()):
-                        _, self._wal_pending = writer.handle.checkpoint_frames(passive=not truncating)
+                        finished, self._wal_pending = writer.handle.checkpoint_frames(passive=not truncating)
+                    if truncating:
+                        if finished:
+                            self._wal_retry_at = None
+                        else:
+                            # Leave the gate open for a read lifetime plus the backoff. A sooner retry
+                            # could close it again before a read it admitted could end (design D7).
+                            self._wal_retry_at = time.monotonic() + reader_gate.default_lifetime() + WAL_RETRY_SECONDS
+                    elif self._wal_retry_at is None and self._wal_pending > CHECKPOINT_WAL_PAGES:
+                        self._wal_retry_at = now
                 self._record_wal(writer.handle, runtime.path, now)
-            if truncating and self._wal_pending > CHECKPOINT_WAL_PAGES:
-                # Frames still wait, so a snapshot outlived the drain. Leave the gate open for one read lifetime plus
-                # the backoff, measured from here: a retry any sooner would close it again before a read it admitted
-                # could end, and every turn would shut readers out (design D7).
-                self._wal_retry_at = time.monotonic() + reader_gate.default_lifetime() + WAL_RETRY_SECONDS
             # Read after the record's own commit, which is no change that the next copy is owed for.
             self._checkpointed_changes = handle.connection.total_changes
         except Exception:  # noqa: BLE001 - the WAL keeps every commit; the next turn copies it
@@ -2859,7 +2867,7 @@ class StoreServer:
 
         owed = None if self._idle_released() else derivation.owed_in(self.root)
         wait = self._tick_wait(name, now)
-        if self._wal_pending > CHECKPOINT_WAL_PAGES:
+        if self._wal_retry_at is not None:
             wait = min(wait, max(0.0, self._wal_retry_at - now))
         return wait if owed is None else min(wait, owed)
 

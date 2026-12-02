@@ -148,6 +148,23 @@ def commit(root, **change):
     )
 
 
+def test_a_collection_snapshot_and_its_page_reads_share_the_same_commit(stored, service):
+    server = runtime._server(stored)
+    earlier = b"# Earlier page\n"
+    later = b"# Later page\n"
+    commit(stored, puts=(write.PagePut(ALPHA, earlier),))
+
+    def read_page_after_commit():
+        commit(stored, puts=(write.PagePut(ALPHA, later),))
+        with read.request_snapshot(stored, catch_up=True), read.snapshot(stored) as view:
+            return view.page(ALPHA).body
+
+    with request_scope(owner_principal(surface="mcp")):
+        assert server.read_beside(read_page_after_commit, initial=None, borrow=False, progress=False) == earlier
+    with read.snapshot(stored) as latest:
+        assert latest.page(ALPHA).body == later
+
+
 @pytest.mark.parametrize(("visible_name", "fragment", "hidden_body", "outcome"), [
     ("Beacon", "^signal", "- [rule] West signal. ^signal", "ambiguous"),
     ("Beacon Ledger", "signal", "## Signal\n\nWest signal.", "not_unit"),

@@ -12,7 +12,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import held_fs, memory_refs, record_formats, reserved_paths, vault
+from .. import held_fs, memory_refs, record_formats, request_budget, reserved_paths, vault
 from . import (
     authority,
     capability,
@@ -964,28 +964,17 @@ def manifest_view(text: str, view_stamp: Mapping[str, str | int]) -> str:
 OWNED_VIEW_PATHS = "SELECT path FROM projection_state UNION SELECT view_path FROM items WHERE view_path IS NOT NULL"
 
 
-def owned_view_paths(operation, records_prefix: str) -> frozenset[str]:
-    """The vault-relative files this store owns as views, read in the operation's snapshot."""
-    # Row transactions already witness item paths. Publication can change the projection registry alone.
-    connection.track_inventory_views(operation.conn, records_prefix)
-    return frozenset(path for (path,) in operation.conn.execute(OWNED_VIEW_PATHS))
-
-
-def bounded_projection_paths(conn, prefix: str) -> frozenset[str]:
-    from .. import request_budget
-    from ..query_engine.runtime import PROFILES
-
-    # The inventory only consults files below Records. '/' and '0' are adjacent in SQLite's binary ordering.
-    low, high = prefix + "/", prefix + "0"
-    limit = PROFILES["records"]["max_row_visits"]
-    with connection.checked_sql(conn, request_budget.current_checkpoint()):
-        paths = conn.execute(
-            "SELECT path FROM projection_state WHERE path >= ? AND path < ? LIMIT ?",
-            (low, high, limit + 1),
-        ).fetchall()
-    if len(paths) > limit:
-        raise connection.read_allowance_spent("the Records view inventory exceeded its read allowance")
-    return frozenset(path for (path,) in paths)
+def owned_view_paths(conn, candidates: tuple[str, ...]) -> frozenset[str]:
+    """Return the inventory batch's owned files using the reader's existing SQL budget."""
+    request_budget.checkpoint()
+    paths = frozenset(path for (path,) in conn.execute(
+        "SELECT value FROM json_each(?) AS candidate "
+        "WHERE EXISTS (SELECT 1 FROM projection_state WHERE path=candidate.value) "
+        "OR EXISTS (SELECT 1 FROM items WHERE view_path=candidate.value)",
+        (json.dumps(candidates),),
+    ))
+    request_budget.checkpoint()
+    return paths
 
 
 def presentation_wikilinks(operation, *, fresh=False):
