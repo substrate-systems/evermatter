@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any
 
+from .. import state_paths
 from ..kbdir import managed_root_rel
 from .registry import PUBLIC_INSTANCE, RegistryError, RegistrySpec, Snapshot
 
@@ -265,6 +266,12 @@ def revision(document: dict[str, Any]) -> str:
 
 def _legacy_storage(root: Path, spec: RegistrySpec) -> bool:
     """Whether an unassigned overlay or history for this subject exists at its default path."""
+    return state_paths.pinned_lookup(
+        "instances.legacy storage", (str(root), spec.stem), lambda: _legacy_storage_on_disk(root, spec)
+    )
+
+
+def _legacy_storage_on_disk(root: Path, spec: RegistrySpec) -> bool:
     from .. import registry_history
 
     return spec.overlay(root).exists() or registry_history.history_dir(root, spec.stem).exists()
@@ -366,6 +373,8 @@ def _bound_storage(
     from . import registry_specs
 
     memo = read.request_memo(root)
+    if memo is None:
+        memo = state_paths.pinned_memo()  # a worker thread of a request takes its admitted view's memo
     folder = managed_root_rel()
     if memo is not None:
         kept = memo.get((__name__, "bound storage"))

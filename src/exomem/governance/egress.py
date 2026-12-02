@@ -2787,10 +2787,12 @@ def _decide_path(
         st.st_mtime_ns,
         st.st_size,
         live_content_hash,
+        # A held download uses artifact policy and cannot prove Markdown admission.
+        artifact_copy is not None,
         scope_ids,
     )
     cached = _DECISION_MEMO.get(key)
-    if cached is not None and (raw is None or not bridges.maybe_bridge(raw)):
+    if cached is not None:
         _DECISION_MEMO.move_to_end(key)
         return _resolve_l4_bridge(
             vault_root,
@@ -2805,36 +2807,30 @@ def _decide_path(
         policy=policy,
         active_grants=active_grants,
     )
-    if raw is not None:
-        admission = bridges.admit(
-            vault_root,
-            rel_path,
-            raw,
-            policy=policy,
-            audience=audience,
-        )
-        if admission.is_bridge:
-            if not admission.allowed:
-                decision = replace(
-                    decision,
-                    level=LEVEL_NONE,
-                    options={},
-                    notice=None,
-                    bridge=None,
-                    release_reason=admission.reason,
-                )
-            else:
-                decision = replace(
-                    decision,
-                    release_grant_id=admission.grant.id if admission.grant else None,
-                    release_strip=admission.strip_identities,
-                    release_dependency_digest=admission.dependency_digest,
-                )
-
-    _DECISION_MEMO[key] = decision
-    _DECISION_MEMO.move_to_end(key)
-    while len(_DECISION_MEMO) > _DECISION_MEMO_MAX:
-        _DECISION_MEMO.popitem(last=False)
+    admission = bridges.admit(vault_root, rel_path, raw, policy=policy, audience=audience) if raw is not None else None
+    if admission is not None and admission.is_bridge:
+        if not admission.allowed:
+            decision = replace(
+                decision,
+                level=LEVEL_NONE,
+                options={},
+                notice=None,
+                bridge=None,
+                release_reason=admission.reason,
+            )
+        else:
+            decision = replace(
+                decision,
+                release_grant_id=admission.grant.id if admission.grant else None,
+                release_strip=admission.strip_identities,
+                release_dependency_digest=admission.dependency_digest,
+            )
+    else:
+        # A bridge depends on source state beyond this page's content hash.
+        _DECISION_MEMO[key] = decision
+        _DECISION_MEMO.move_to_end(key)
+        while len(_DECISION_MEMO) > _DECISION_MEMO_MAX:
+            _DECISION_MEMO.popitem(last=False)
     return _resolve_l4_bridge(
         vault_root,
         decision,
@@ -4257,8 +4253,9 @@ def _frozen_release_identity(identity: tuple | None) -> str | None:
     """Canonical serialization of a release-admission identity, for equality across time."""
     if identity is None:
         return None
+    # Earlier held reports classified pages with a different bridge check. Read their pages again.
     return json.dumps(
-        _freeze_identity_value(identity), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        _freeze_identity_value((*identity, 2)), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     )
 
 
@@ -9240,6 +9237,119 @@ def restricted_release_filter(
     if who is None:
         return None
     return release_walk_filter(vault_root, principal=who, purpose=purpose)
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseBasis:
+    """What a request's release levels are decided from, read once for the admitted view (OpenSpec
+    join-page-visibility-in-the-store, D5).
+
+    `filtering` is whether `restricted_release_filter` gives the caller a filter. `withheld` is the blocked
+    state: the policy is blocked, the principal is unresolved, the connector boundary cannot be read, the
+    caller's session purpose cannot be read, or a bound writer's operation is another caller's. A withheld
+    filtering caller gets no page at any level.
+    """
+
+    filtering: bool
+    withheld: bool
+    policy: Policy
+    who: RequestPrincipal
+    purpose: str | None
+    denied: frozenset[str]
+    tombstones: frozenset[str]
+    grants_hash: str
+
+
+def release_basis(vault_root: Path) -> ReleaseBasis:
+    """The basis for the caller bound to this context: the inputs `release_walk_filter` reads for it."""
+    root = Path(vault_root)
+    who = effective_principal()
+    compiled = policy_module.load(root)
+    tombstones = lifecycle.tombstoned_paths(root)
+    filtering = restricted_release_filter(root) is not None
+    withheld = compiled.blocked or not who.resolved
+    purpose: str | None = None
+    denied: frozenset[str] = frozenset()
+    if not withheld:
+        try:
+            purpose = _declared_purpose(root, who, None)
+            denied = connector_boundary.admission_identity(root, who, compiled)[0]
+        except (AuthorizationSessionDecisionUnavailable, connector_boundary.BoundaryUnavailable):
+            withheld = True
+    # `_decide_path` under a bound writer refuses another caller's operation, which a class decision would skip.
+    withheld = withheld or not _bound_operation_decides_as(root, compiled, who, purpose)
+    return ReleaseBasis(
+        filtering, withheld, compiled, who, purpose, denied, tombstones,
+        "" if withheld else _grants_hash(compiled),
+    )
+
+
+def session_grant_paths(vault_root: Path, basis: ReleaseBasis) -> frozenset[str] | None:
+    """The paths that an active session grant of the basis's caller names, or None when its grants cannot be read.
+
+    A session grant raises a page it names past the level of its scope set, so the per-path chain decides those
+    pages. A caller with no verified session has none. Grants that cannot be read leave any page possibly
+    named, as `_visible_candidates` treats them.
+    """
+    context = basis.who.verified_authorization_session
+    if context is None or basis.withheld:
+        return frozenset()
+    named: set[str] = set()
+
+    def collect(path: str) -> None:
+        named.add(path)  # a path resolved to nothing activates no grant and reads no bytes
+
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = store.open_authorization_session_read_connection(vault_root)
+        authorization_session_authority.active_session_grants_for_projection_resolver(
+            connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
+            resolve=collect, policy_fingerprint=basis.policy.fingerprint, now=int(time.time()),
+        )
+    except (
+        authorization_custody.AuthorizationCustodyUnavailable,
+        authorization_session_lifecycle.AuthorizationSessionUnavailable,
+        OSError,
+        sqlite3.Error,
+        store.UnsupportedGovernanceSchema,
+        ValueError,
+        TypeError,
+    ):
+        return None
+    finally:
+        if connection is not None:
+            connection.close()
+    return frozenset(named)
+
+
+def scope_set_level(basis: ReleaseBasis, scopes: frozenset[str]) -> int:
+    """The release level of a plain page whose scope set is `scopes`, decided as `_stored_admission_many` decides a class."""
+    if not connector_boundary.permits_scopes(basis.denied, scopes):
+        return DISCLOSURE_MIN
+    return _decision_from_scopes(
+        scopes, policy=basis.policy, audience=basis.who.audience_id, purpose=basis.purpose,
+        active_grants=basis.policy.grants,
+    ).level
+
+
+def path_levels(vault_root: Path, basis: ReleaseBasis, rel_paths: Iterable[str]) -> dict[str, int]:
+    """The per-path chain's release level of each page for the basis's caller, as `release_walk_filter` decides it.
+
+    A path that the chain withholds or cannot decide gets level 0. It records no receipt and no outcome:
+    it decides a view, and releases nothing.
+    """
+    root = Path(vault_root)
+    levels: dict[str, int] = {}
+    with release_decision_context(root):
+        for rel_path in rel_paths:
+            decision = _decide_path(
+                root, rel_path, policy=basis.policy, principal=basis.who, audience=basis.who.audience_id,
+                purpose=basis.purpose, grants_hash=basis.grants_hash,
+                authorization_session=basis.who.authorization_session_id,
+                authorization_context=basis.who.verified_authorization_session, tombstones=basis.tombstones,
+            )
+            levels[rel_path] = DISCLOSURE_MIN if decision is None else decision.level
+    return levels
 
 
 @contextmanager
