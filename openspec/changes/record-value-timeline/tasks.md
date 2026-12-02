@@ -10,7 +10,7 @@
   - edit by id with `effective_at`, with a past placement and with `corrects`;
   - the 5,000-row import with one indexed field;
   - the index build time for one field, each batch's boundary hold, and the index size in bytes;
-  - a restricted reader's link timeline over many distinct linked pages in a store-mode vault, with links written as memory refs and as paths (batched) and as bare titles (the control), on `main` just before batching (43c3af3ab6, the parent of the batching merge) and on the batching merge (930ad1a455), so the pair differs only by batching;
+  - a restricted reader's link timeline over many distinct linked pages in a store-mode vault, with links written as memory refs and as paths (batched) and as bare titles (the control). Use the same fixture on `main` just before batching (43c3af3ab6, the parent of the batching merge) and on the batching merge (930ad1a455);
   - edits and the import on a collection that already keeps the index limit.
   - Check: the script runs the existing cases on `main` unchanged, the restricted link-timeline case on 43c3af3ab6 and on 930ad1a455, and the other timeline cases on the change.
   - Evidence: the 2026-12-02 fixture runs verified the link-batching and index-limit cases. The larger benchmark uses typed rows because JSON history setup needs a slower file-backed seed.
@@ -103,7 +103,7 @@
 - [x] 7.3 Rehearse migration 22 on a byte copy of a production store.
   - Check: before and after, the integrity check, `foreign_key_check`, chain verification from the first transaction, `txns` identical in its existing columns, row-identical `item_versions` and `audit_effects`, per-collection current counts and the migration time are recorded.
   - Evidence: on 2026-11-30 a byte copy at schema 21 migrated to 22 with both integrity checks clean, no foreign-key violation, every table's rows (`txns`, `item_versions` and `audit_effects` among them) and every version's values unchanged, per-collection counts unchanged, and every collection's chain verified. The counts and timings stay in the operator's private record. The copy predates the derived span tables' prior columns, which start empty.
-- [x] 7.4 After the install, with a backup taken before the upgrade, record a late move with a date on one row of a live store collection, correct it, and read its timeline by natural key.
+- [ ] 7.4 After the install, with a backup taken before the upgrade, record a late move with a date on one row of a live store collection, correct it, and read its timeline by natural key.
   - Check: the stored `version_effective` and `timeline_points` rows match the replies, and the collection's history verifies.
   - Evidence: on 2026-12-02 the installed MCP journey confirmed the late move, correction, natural-key timeline and history audit. The pre-upgrade backup was verified. Direct comparison of the stored tables remains unverified.
 - [ ] 7.5 Archive this change with `openspec archive record-value-timeline` after 7.4.

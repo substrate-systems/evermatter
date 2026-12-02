@@ -30,8 +30,8 @@ Every case records wall time, the invoking thread's CPU time, the SQL statement 
 4. Per repeat, a 5,000-row `records.import` job into a new collection with no index, then one into a new
    collection with an indexed `location`, each batch with its boundary hold. The difference between the two
    is the index's share of the hold. A third arm imports into a new collection that already keeps as many
-   indexes as the tree allows (``timeline_index.FIELD_LIMIT``; every field the run can index on a tree
-   without that limit).
+   indexes as the tree allows (``timeline_index.FIELD_LIMIT``). A tree without a reachable limit skips
+   the at-limit cases.
 5. The edits of step 1 again, on the seeded collection once it holds that many indexes, so each edit
    maintains all of them. Its extra builds report as ``index_build/at_limit``.
 
@@ -544,6 +544,7 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
 #: How the link case writes each row's link, in report order. The memory ref and the path name their page
 #: exactly, so a reader decides them as a batch; a bare title is the control, which the reader looks up.
 LINK_FORMS = ("memory_ref", "path", "title")
+LINK_STATEMENT_COUNT = "records_connection_statements"
 
 LINK_CID = "6a0f3e9b-2c41-4d7a-8e55-1b9c7d3f0a26"
 LINK_TITLE = "Lent equipment"
@@ -772,7 +773,8 @@ def _link_child(args: argparse.Namespace) -> dict[str, object]:
                 finally:
                     handle.connection.set_trace_callback(None)
                 sample = {"wall_ms": round((time.perf_counter() - wall) * 1000, 1),
-                          "thread_cpu_ms": round((time.thread_time() - cpu) * 1000, 1), "statements": statements[0]}
+                          "thread_cpu_ms": round((time.thread_time() - cpu) * 1000, 1),
+                          LINK_STATEMENT_COUNT: statements[0]}
             if error is not None:
                 return {**sample, "outcome": getattr(error, "code", type(error).__name__), "message": str(error)[:200]}
             return {**sample, "outcome": "ok", "source": reply["timeline"]["source"],
@@ -806,12 +808,13 @@ def _holds(batches: list[dict]) -> dict[str, object]:
 
 def _summary(result: dict) -> dict[str, object]:
     found = {}
+    statement_count = LINK_STATEMENT_COUNT if "pages" in result else "statements"
     for name, samples in result["cases"].items():
         walls = sorted(sample["wall_ms"] for sample in samples)
         found[name] = {"wall_ms_median": walls[len(walls) // 2], "wall_ms_p95": _nearest_rank(walls, 0.95),
                        "wall_ms_max": walls[-1],
                        "thread_cpu_ms_max": max(sample["thread_cpu_ms"] for sample in samples),
-                       "statements_max": max(sample["statements"] for sample in samples),
+                       f"{statement_count}_max": max(sample[statement_count] for sample in samples),
                        "outcomes": sorted({sample["outcome"] for sample in samples})}
         if any("timeline" in sample for sample in samples):
             found[name]["placements"] = sorted({json.dumps((sample.get("timeline") or {}).get("placements"))

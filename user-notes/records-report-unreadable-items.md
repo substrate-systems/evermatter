@@ -1,4 +1,4 @@
 ---
 title: Records report unreadable items
 ---
-If an item in your own Records collection is too large to read, Records now report the error.
+Records now tell you when a file you have access to is too large and would otherwise be skipped in your own collection.
