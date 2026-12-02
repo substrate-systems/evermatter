@@ -974,8 +974,8 @@ def await_snapshot_derivation(root: Path, *, until: float, reader_slot) -> None:
     from ..cli_ops import OpError
     from . import derivation
 
-    if (mutation_lock.current_thread_holds_boundary() or not derivation.owed(root)
-            or not runtime.drains(root) or not mode.store_mode_for_reads(root)):
+    if (mutation_lock.current_thread_holds_boundary() or not runtime.drains(root, pending_only=True)
+            or not mode.store_mode_for_reads(root)):
         return
     now = time.monotonic()
     seconds = min(_derivation_wait_seconds(), until - now)

@@ -5294,7 +5294,9 @@ def test_a_projected_link_page_fits_the_records_load_target(service):
                 item={"title": "Lead", "related": [reference]}, why="row with a link")["outcome"] == "committed"
 
     def seed_empty_links():
-        with service.manager.mutation_guard(root):
+        phase = preview.source_metadata_phase(root)
+        # The fixture encoder seeds canonical typed rows against the serving writer's actual SQLite transaction.
+        with service.manager.mutation_guard(root), phase.source_metadata():
             writer = preview.bound_writer(root)
             seed(writer, ({"title": f"Row {number}", "related": []} for number in range(99_999)), cid=linked)
             return writer.connection.execute("SELECT COUNT(*) FROM items WHERE collection_id=?", (linked,)).fetchone()[0]

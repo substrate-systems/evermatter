@@ -1763,11 +1763,15 @@ class OperationAuthorization:
 
     def uniform_summary_snapshot(self, cid: str) -> str | None:
         """Return the complete summary's snapshot if its release needs no row census."""
+        selection = self._uniform_summary_release(cid)
+        return selection.container if selection is not None else None
+
+    def _uniform_summary_release(self, cid: str) -> _SummaryPolicyRelease | None:
         head = self.summary_manifest(cid)
         if head is not None:
             selection = self._summary_policy_release(cid, head)
             if selection.uniform_rows_complete and all(decision.level >= 6 for _s, decision in selection.held):
-                return selection.container
+                return selection
         return None
 
     def _summary_held_subjects(self, cid, record_visits):
@@ -2730,7 +2734,7 @@ class OperationAuthorization:
             self.root, conn=self.conn, private=not production_bound(self.root)
         )
 
-    def projection_subjects(self, path: str) -> tuple[CanonicalSubject, ...] | None:
+    def projection_subjects(self, path: str, *, name_only=False) -> tuple[CanonicalSubject, ...] | None:
         """None is an ordinary file; an empty tuple is an unbound owned path."""
         proof = self.projection_ownership()
         entry = proof.owner(self.root, path)
@@ -2758,6 +2762,13 @@ class OperationAuthorization:
         if projection is not None and projection[2] == "history":
             return (self.manifest_subject(cid),)
         if projection is not None and projection[2] == "summary":
+            if name_only:
+                from ..query_engine import runtime as query_runtime
+
+                # Resolving a link's candidate needs the owner subject, not the summary's row count.
+                if (query_runtime.records_deadline() is not None and self.permits_records_snapshot()
+                        and (summary := self._uniform_summary_release(cid)) is not None):
+                    return (summary.manifest,)
             release = self.summary_release(cid)
             return (release.manifest,) if release is not None else ()
         if path == manifest_path:
@@ -2854,7 +2865,7 @@ class OperationAuthorization:
 
     def _projection_decision(self, path, content, digest, manifest_for):
         """`(decision, keepable)`: keepable when the decision read only the store and its key's inputs."""
-        targets = self.projection_subjects(path)
+        targets = self.projection_subjects(path, name_only=content is None)
         if targets is None:
             return None, True
         if not targets:

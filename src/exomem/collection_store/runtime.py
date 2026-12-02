@@ -1463,7 +1463,7 @@ def on_store_thread(vault_root) -> bool:
     return server is not None and server.thread is threading.current_thread()
 
 
-def drains(vault_root) -> bool:
+def drains(vault_root, *, pending_only=False) -> bool:
     """Whether a store thread in this process derives ``vault_root``'s rows at once: it runs, its
     store is open, its lease is not idle-released, and it is deriving or between turns that derive first. It
     derives at the start of a turn, before it takes a queued request, so while it runs a request, a unit or a
@@ -1477,7 +1477,7 @@ def drains(vault_root) -> bool:
         and server.runtime is not None
         and not server._stopping()
         and not server._idle_released()
-        and server.derives_at_once()
+        and server.derives_at_once(pending_only=pending_only)
     )
 
 
@@ -2530,16 +2530,21 @@ class StoreServer:
         """The retryable refusal of a read that did not finish within its completion deadline."""
         return self._busy_refusal("the collection store did not finish this read within its completion deadline")
 
-    def derives_at_once(self):
+    def derives_at_once(self, *, pending_only=False):
         """Whether the thread derives owed rows before it starts anything that would outlast a read's wait.
 
         True while it derives (`_derive_owed`) and between turns, where a turn derives first and takes the queue
         after. False while it runs a request, a unit or a tick, and between two turns that serve the queue first
         (`_serves_queue_first`): the derivation then comes after the queued requests, which a read cannot outwait.
         """
+        from ..vault_store import derivation
+
         with self._condition:
-            return self._deriving or not (self._request_active or self._maintenance_running
-                                          or self._serves_queue_first())
+            if self._deriving:
+                return True
+            if pending_only and not derivation.owed(self.root):
+                return False
+            return not (self._request_active or self._maintenance_running or self._serves_queue_first())
 
     def _serves_queue_first(self):
         """Whether the next turn takes the queued requests before it derives the rows that are owed.
