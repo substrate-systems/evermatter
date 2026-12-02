@@ -170,8 +170,7 @@ the configured MTU" as passed, and step 6 prints `1350` and `FLANNEL_MTU=1350`
 on every node. A pod that started before its node's run keeps the old MTU until it
 restarts, which matters only for traffic to a pod on another node. With the
 server as the only node, which is production until an agent token is
-selected, no pod traffic crosses nodes, so skip step 7 and follow
-[Before the first agent joins](#before-the-first-agent-joins) later.
+selected, no pod traffic crosses nodes, so skip step 7.
 
 Cells take the new MTU when cellctl next recreates their pods, for example at
 the next cell image release. Do not delete a cell's pod by hand: that bypasses
@@ -228,7 +227,16 @@ rules.
 7. On each node, read flannel's WireGuard device and its peers: `ssh exomem-admin@<node> 'sudo wg show flannel-wg listen-port; sudo wg show flannel-wg endpoints; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
 8. On each node, list the inter-node UDP rules: `ssh exomem-admin@<node> 'sudo ufw show added' | grep 'Exomem K3s inter-node' | grep udp`.
 9. List the cell pods: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell`. For a pod that is not `Running` and `1/1` ready, follow [Cell unavailable](#cell-unavailable).
-10. Only if the cluster has agents, and outside the 02:00–05:00 UTC backup window, restart the platform workloads on the pod network with the loop of step 7 of the MTU rollout. *Rehearsed: k3s-link check 14.*
+10. Outside cellctl's backup window, `cells.backupWindow` in the platform chart's values, restart every workload on the pod network except the cells, then wait until each rollout reports success. A failed list stops the loop. *Rehearsed: k3s-link check 14.*
+
+    ```bash
+    set -euo pipefail
+    workloads="$(kubectl get deployments,daemonsets,statefulsets --all-namespaces \
+      --selector 'app.kubernetes.io/name!=exomem-cell' -o json \
+      | jq -r '.items[] | select(.spec.template.spec.hostNetwork != true) | "\(.metadata.namespace) \(.kind | ascii_downcase)/\(.metadata.name)"')"
+    while read -r namespace workload; do kubectl rollout restart --namespace "$namespace" "$workload"; done <<< "$workloads"
+    while read -r namespace workload; do kubectl rollout status --timeout=10m --namespace "$namespace" "$workload"; done <<< "$workloads"
+    ```
 
 Expected result: each run reports "Require the flannel device and new pods at
 the configured MTU" as passed. Step 6 prints `wireguard` for every node. Step 7
@@ -244,32 +252,14 @@ host-network traffic, with no HTTP in clear (check 15). Inside a WireGuard
 private link, a pod packet at the pod MTU crosses unfragmented (check 16).
 
 Cells take the new MTU when cellctl next recreates their pods, as after the
-MTU rollout. Do not delete a cell's pod by hand. With the server as the only
-node, skip step 10 and follow
-[Before the first agent joins](#before-the-first-agent-joins) later.
+MTU rollout. Do not delete a cell's pod by hand. Until then a cell keeps the
+VXLAN pod MTU. Its traffic is TCP to the platform pods, and TCP sends segments
+no larger than the smaller of the two ends' MTUs, so its connections to pods at
+the new MTU keep working. A pod that a later agent runs starts at the new MTU.
 
 If a run fails at the device check, run the same command again. Every run reads
 each node's flannel device, and recreates it while it differs from the
 configuration or a device of the other backend is left.
-
-### Before the first agent joins
-
-A pod keeps the MTU its sandbox started with. After an MTU rollout or a backend
-switch with the server as the only node, a pod that kept running can send
-packets larger than the new pod MTU. Nothing drops them while no pod traffic
-crosses nodes. Once an agent joins, the link drops each one that exceeds the new
-pod MTU. Run these steps after the server's own window ends and before the first
-agent's run. On a server installed with the role's current values, step 2 finds
-no other MTU.
-
-1. Read the server's pod MTU: `ssh exomem-admin@<server> 'grep FLANNEL_MTU /run/flannel/subnet.env'`. If it is not the role's pod MTU, 1320 on `wireguard-native` or 1350 on `vxlan`, stop and finish the server's window first.
-2. Count the pod sandboxes on the server by interface MTU: `ssh exomem-admin@<server> 'set -eu; list=$(sudo ip netns list); n=0; for ns in $(echo "$list" | cut -d" " -f1 | grep "^cni-" || true); do link=$(sudo ip -n "$ns" -o link show eth0); echo "$link" | grep -o "mtu [0-9]*"; n=$((n+1)); done; echo "scanned $n"' | sort | uniq -c`. containerd names each pod sandbox's network namespace `cni-<id>`; host-network pods have none. The scan stops at the first read that fails, and then prints no `scanned` line.
-3. If step 2 shows an MTU other than step 1's, restart the platform workloads on the pod network with the loop of step 7 of [Roll out the flannel MTU](#roll-out-the-flannel-mtu). Do it outside cellctl's backup window, `cells.backupWindow` in the platform chart's values. Then run the same loop with `kubectl rollout status --timeout=10m` in place of `kubectl rollout restart`, and wait until each rollout reports success.
-4. Run step 2 again. If it still shows another MTU, a pod that no rollout replaced kept it, such as a cell pod. Stop, and join the first agent only after cellctl has rolled each such cell to another image, which recreates its pod. Do not delete a cell's pod by hand.
-
-Expected result: step 2 prints two lines, `<n> mtu <step 1's MTU>` and
-`1 scanned <n>`, with the same `<n>` of at least 1. Any other output, or no
-`scanned` line, means the server is not ready for its first agent.
 
 ### Roll the backend back
 
@@ -313,9 +303,6 @@ Describe the host in a private JSON file. It is never committed:
   }
 }
 ```
-
-If the host is the cluster's first agent, follow
-[Before the first agent joins](#before-the-first-agent-joins) first.
 
 Then generate the inventory and converge every node. Never pass `--limit`:
 every node must learn the new peer, and the join checks that it did.

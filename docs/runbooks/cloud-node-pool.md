@@ -22,9 +22,6 @@ server with encrypted local cell storage), follow
   Straight after that run, save the bootstrap data again, as in steps 4 to 6 of
   [Rotate the agent token](cloud-dedicated-host.md#rotate-the-agent-token), with
   step 6's first-selection credentials.
-- Before the first agent's run, follow
-  [Before the first agent joins](cloud-dedicated-host.md#before-the-first-agent-joins),
-  so that no pod keeps an MTU larger than the link carries.
 - Pick an unused private address in the subnet (not the fleet server's
   `10.50.1.10`), and a type from the allow-list: `cpx42`, `ccx23`, `ccx33`
   or `ccx43`. A `cx33` (4 CPU / 8 GiB) is permitted only with a nonempty
