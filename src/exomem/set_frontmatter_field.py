@@ -159,14 +159,6 @@ def set_frontmatter_field(
                 reason += " " + route
         raise SetFrontmatterError(code="APPEND_ONLY", reason=reason)
 
-    if field == sensitivity_classes.FIELD and value is not None:
-        # The same registered keys that a capture and `files.classify` accept, so a plain edit
-        # never leaves a class that a policy would read as unclassified.
-        try:
-            value = list(sensitivity_classes.validated(vault_root, value))
-        except sensitivity_classes.SensitivityError as e:
-            raise SetFrontmatterError(code=e.code, reason=e.reason) from e
-
     curated = in_curated_tree(rel_path)
     if curated and not allow_curated:
         raise SetFrontmatterError(
@@ -198,6 +190,17 @@ def set_frontmatter_field(
         )
     fm_text = m.group(1)
     body = m.group(2)
+
+    if field == sensitivity_classes.FIELD and value is not None:
+        # The same registered keys that a capture and `files.classify` accept, so a plain edit
+        # never leaves a class that a policy would read as unclassified. The page may keep a
+        # deprecated class it already carries, and may not add one.
+        try:
+            value = list(sensitivity_classes.validated(
+                vault_root, value, sensitivity_classes.classes_of(parse_frontmatter(text)[0])
+            ))
+        except sensitivity_classes.SensitivityError as e:
+            raise SetFrontmatterError(code=e.code, reason=e.reason) from e
 
     now = today or temporal.now()
     try:

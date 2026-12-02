@@ -1365,7 +1365,7 @@ def _capture_classification(
     if correction is None:
         return sensitivity_classes.classify_capture(vault_root, declared, kind_default=kind.sensitivity)
     kept = sensitivity_classes.classes_of(parse_frontmatter(correction.old_source)[0])
-    if declared is not None and set(sensitivity_classes.validated(vault_root, declared)) != set(kept):
+    if declared is not None and set(sensitivity_classes.validated(vault_root, declared, kept)) != set(kept):
         from .set_frontmatter_field import owned_field_route
 
         raise AddError(

@@ -105,12 +105,17 @@ def row_metadata(schema: collections.ItemSchema, values: Mapping[str, Any], meta
                                     "classes": sorted({str(value).lower() for value in classes})}, sensitivity))
 
 
-def require_registered(vault_root: Path, schema: collections.ItemSchema, values: Mapping[str, Any]) -> None:
+def require_registered(
+    vault_root: Path, schema: collections.ItemSchema, values: Mapping[str, Any],
+    before: Mapping[str, Any] | None = None,
+) -> None:
     """Refuse a row that names a `sensitivity` class the registry does not hold. A revision does not call this:
-    a stored row keeps a class that the registry has since retired."""
+    a stored row keeps a class that the registry has since retired. An update passes the stored row as `before`,
+    so it keeps a deprecated class the row already carries and cannot add one."""
     if own := _own_classes(schema, values):
         try:
-            sensitivity_classes.validated(vault_root, own)
+            sensitivity_classes.validated(
+                vault_root, own, _own_classes(schema, before) if before is not None else ())
         except sensitivity_classes.SensitivityError as error:
             raise collections.CollectionError(error.code, error.reason) from error
 

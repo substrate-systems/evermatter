@@ -544,6 +544,11 @@ def replace(
     )
     if old_parsed is None:
         raise ReplaceError("UNREADABLE", ["old_path"], "old page is unreadable")
+    held = set(sensitivity_classes.held_keys(root))
+    carried_classes = list(dict.fromkeys(
+        key for key in map(registry.token, sensitivity_classes.classes_of(old_parsed.frontmatter))
+        if key in held
+    ))
     try:
         semantic_writes.refuse_profile_supersession(root, old_parsed.frontmatter.get("type"), note_type)
     except semantic_writes.SemanticWriteError as error:
@@ -641,12 +646,11 @@ def replace(
             relation_review_hash=relation_review_hash,
             relation_review_reason=relation_review_reason,
             vocabulary_decision=vocabulary_decision,
-            # A replacement holds the same material, so it keeps the registered classes of the page it
-            # supersedes. A class the registry no longer holds is not carried, and never stops the replacement.
-            sensitivity=list(dict.fromkeys(
-                key for key in map(registry.token, sensitivity_classes.classes_of(old_parsed.frontmatter))
-                if key in sensitivity_classes.active_keys(root)
-            )) or None,
+            # A replacement holds the same material, so it keeps every class of the page it supersedes that
+            # the registry holds, a deprecated one included: a revert never strips a label. A class the
+            # registry no longer holds is not carried, and never stops the replacement.
+            sensitivity=carried_classes or None,
+            _carried_sensitivity=carried_classes,
             _return_prepared=True,
             _supersedes_target=old_link_target,
             _preflight_operation="replacement",

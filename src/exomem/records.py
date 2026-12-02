@@ -264,13 +264,27 @@ def validate_new_row(
         _validate_body(body)
 
 
+def _stored_classes(root: Path, manifest: collections.CollectionManifest, item_key: str) -> list[str]:
+    """The `sensitivity` classes a stored file row carries; none when the row cannot be read, so the write's own
+    checks refuse it with their usual error."""
+    from .collection_store import governance
+
+    try:
+        target = _file_update_target(root, manifest, item_key, {}, (), None, None)
+    except collections.CollectionError:
+        return []
+    return governance._own_classes(manifest.schema, target.record.values)
+
+
 def _registered_classes(
-    root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any]
+    root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any],
+    item_key: str | None = None,
 ) -> Mapping[str, Any]:
     """The row with its own `sensitivity` classes in canonical form, or a refusal naming the registered keys.
 
     Every collection, file or store, takes the same check that a page capture applies, so a row never keeps a
-    class that a policy would read as unclassified.
+    class that a policy would read as unclassified. An update names its `item_key`, so the row keeps a deprecated
+    class it already carries and cannot add one.
     """
     from . import sensitivity_classes
     from .collection_store import governance
@@ -279,7 +293,8 @@ def _registered_classes(
     if not own:
         return values
     try:
-        canonical = sensitivity_classes.validated(root, own)
+        carried = _stored_classes(root, manifest, item_key) if item_key else ()
+        canonical = sensitivity_classes.validated(root, own, carried)
     except sensitivity_classes.SensitivityError as error:
         issue = {"field": governance.SENSITIVITY, "code": error.code, "reason": error.reason}
         raise collections.CollectionError(
@@ -1977,7 +1992,7 @@ def file_save_value_refusal(root, manifest, action, arguments):
                 and manifest.record_presentation is None and manifest.item_presentation is None):
             return None
         record_governance.require_mutation_visibility(root, manifest)
-        written = _registered_classes(root, manifest, changes)
+        written = _registered_classes(root, manifest, changes, key)
         target = _file_update_target(root, manifest, key, written, (),
                                      arguments.get("expected_container_hash"), arguments.get("expected_item_version"))
         values = target.values
@@ -2056,7 +2071,7 @@ def update_record(
                 "INVALID_RECORD_PRESENTATION", "collection has no presentation recipe"
             )
         record_governance.require_mutation_visibility(root, manifest)
-        changes = _registered_classes(root, manifest, changes)
+        changes = _registered_classes(root, manifest, changes, item_key)
         target = _file_update_target(
             root, manifest, item_key, changes, delete_fields, expected_container_hash, expected_item_version,
             validate_snapshot=validate_snapshot,

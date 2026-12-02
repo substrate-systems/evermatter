@@ -2533,7 +2533,7 @@ class CollectionWriter:
                 planning._require_same_area_side(before, values)
         values = records._validate_values(manifest, values, written=written)
         if operation != "revise":
-            governance.require_registered(self.root, manifest.schema, values)
+            governance.require_registered(self.root, manifest.schema, values, before)
         if declared.validators and validate_graph:
             validators = [types.named_validator(name) for name in declared.validators]
             plans = None

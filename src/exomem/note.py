@@ -2013,6 +2013,7 @@ def note(
     _preflight_operation: str = "create",
     _predecessor_path: str | None = None,
     _predecessor_content_hash: str | None = None,
+    _carried_sensitivity: Sequence[str] = (),
 ) -> NoteResult | semantic_writes.CreationPreflight | _PreparedNote:
     """Create or validate one compiled-note draft through the semantic boundary."""
     # Coarse per-stage wall-clock timings, logged (never returned) so a slow
@@ -2027,7 +2028,7 @@ def note(
         raise NoteError("INVALID_NOTE", ["summary"], "summary must be one line of at most 1024 characters")
     # Before anything is planned: an unknown class refuses the whole write.
     try:
-        classes = sensitivity_classes.validated(root, sensitivity)
+        classes = sensitivity_classes.validated(root, sensitivity, _carried_sensitivity)
     except sensitivity_classes.SensitivityError as error:
         raise NoteError(error.code, ["sensitivity"], error.reason) from error
     home_set = homes_module.load(root)
