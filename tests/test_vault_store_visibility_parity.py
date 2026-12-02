@@ -38,7 +38,11 @@ from test_vault_store_readers import EXTERNAL
 from exomem import memory_refs
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import authorization_session_authority, authorization_session_lifecycle, egress
+from exomem.governance import (
+    authorization_session_authority,
+    authorization_session_lifecycle,
+    egress,
+)
 from exomem.governance.principal import request_scope
 from exomem.vault_store import derivation, read, rederive, write
 
@@ -175,6 +179,26 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
         if "body FROM " in sql and "store_pages" in sql and any(path in sql for path in twins)
     ]
     assert body_reads == []
+
+    # A store with no current admission facts still uses exact release decisions. Its pending
+    # repair must not turn a bounded owner page into one metadata or body query per owner.
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as writer:
+        with writer.transaction() as tx:
+            tx.executemany("DELETE FROM page_admission WHERE path = ?", [(path,) for path in twins])
+    clear_reader_caches(vault)
+    statements.clear()
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(statements.append)
+        try:
+            page = answer(command, vault, {**arguments, "links": False}, source_schema, store=True)
+        finally:
+            snapshot.connection.set_trace_callback(None)
+    assert page.get("ref") == memory_refs.memory_ref(identity)
+    exceptional_body_reads = [
+        sql for sql in statements
+        if "body FROM " in sql and "store_pages" in sql and any(path in sql for path in twins)
+    ]
+    assert 0 < len(exceptional_body_reads) < len(twins), exceptional_body_reads
 
     def point_and_hit_refs():
         page = external_answer(command, vault, arguments, source_schema)

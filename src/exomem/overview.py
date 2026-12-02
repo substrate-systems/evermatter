@@ -98,8 +98,8 @@ class _DirStat:
     fm_total_rec: int = 0
     wl_rec: int = 0
     ml_rec: int = 0
-    # files the release walk removed, direct and recursive: a folder that held
-    # only those reads as absent, not as an empty folder
+    # Entries the release walk pruned, direct and recursive. A folder that only
+    # has pruned entries reads as absent.
     pruned_direct: int = 0
     pruned_rec: int = 0
 
@@ -266,6 +266,7 @@ def overview(
         root_rp = f"{rel}/{rp}" if rel and rp else (rel or rp)
 
         kept: list[str] = []
+        pruned_skipped = 0
         for d in dirnames:
             if d == GOVERNANCE_DIRNAME:
                 # Pruned SILENTLY — not even a `skipped.dirs` entry. Naming it
@@ -279,6 +280,9 @@ def overview(
                 # The contents of a skipped folder do not establish that the caller may see it.
                 if not restricted_store_read:
                     skipped_dirs.add(d)
+                elif d in stored_entries:
+                    # A skipped store folder cannot establish the presence of its parent either.
+                    pruned_skipped += 1
                 continue
             # Excluded subtrees are pruned silently — no skipped-dir entry, no
             # "hidden N" marker (either would itself leak the subtree's
@@ -304,6 +308,7 @@ def overview(
         depth = 0 if not rp else rp.count("/") + 1
         max_depth_seen = max(max_depth_seen, depth)
         st = dirstats.setdefault(rp, _DirStat(path=rp, depth=depth))
+        st.pruned_direct += pruned_skipped
         st.children = [f"{rp}/{d}" if rp else d for d in dirnames]
 
         kept_files = []
@@ -474,12 +479,27 @@ def overview(
             }
         )
 
+    kb_path = managed_root_rel()
+    kb_stat = dirstats.get(kb_path)
+    kb_files = kb_stat.files_rec if kb_stat is not None else 0
+    if not restricted_store_read:
+        kb_present = store_directory.is_dir(root, kb_path)
+    elif not rel:
+        kb_present = kb_files > 0
+    elif rel == kb_path or rel.startswith(kb_path + "/"):
+        # A scoped report inside this folder has already counted an admitted file.
+        kb_present = True
+    else:
+        with store_read.request_snapshot(root), store_read.snapshot(root) as snapshot:
+            kb_present = snapshot.governed().execute(
+                "SELECT 1 FROM released_pages WHERE path >= ? AND path < ? LIMIT 1",
+                (kb_path + "/", kb_path + "0"),
+            ).fetchone() is not None
     kb: dict = {"present": False}
-    if store_directory.is_dir(root, managed_root_rel()):
-        kb = {"present": True, "path": managed_root_rel()}
+    if kb_present:
+        kb = {"present": True, "path": kb_path}
         if not rel:
-            kb_stat = dirstats.get(managed_root_rel())
-            kb["files"] = kb_stat.files_rec if kb_stat else 0
+            kb["files"] = kb_files
 
     root_stat = dirstats[""]
     # Totals are counted after the release walk: a folder that held only
@@ -487,8 +507,7 @@ def overview(
     # counted nor measured for depth. (Nothing is pruned for a caller who may
     # see everything, so these are the unfiltered totals for them.)
     absent = {
-        rp for rp, st in dirstats.items()
-        if rp and st.files_rec == 0 and (restricted_store_read or st.pruned_rec > 0)
+        rp for rp, st in dirstats.items() if rp and st.files_rec == 0 and st.pruned_rec > 0
     }
     if absent:
         max_depth_seen = max(

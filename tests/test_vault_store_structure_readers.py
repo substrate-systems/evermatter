@@ -13,6 +13,7 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 
 from exomem import commands, find, overview, semantic_census
+from exomem.governance import trusted_views
 from exomem.governance.principal import request_scope
 from exomem.vault_store import read, write
 from exomem.writer_lease import invoke_command
@@ -140,6 +141,18 @@ def test_withheld_content_does_not_change_skipped_folder_diagnostics(stored, wri
     assert "_attachments" in report()["skipped"]["dirs"]
 
 
+def test_restricted_overview_reports_managed_root_from_admitted_pages(stored, writer):  # noqa: F811
+    restrict_external(stored, 'paths: ["**"]')
+    settle(stored, writer)
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+
+    with request_scope(EXTERNAL):
+        report = invoke_command(command, stored)
+        assert report["totals"]["files"] == 0
+        assert report["kb"] == {"present": False}
+    assert invoke_command(command, stored)["kb"]["present"] is True
+
+
 def test_semantic_census_batches_pages_and_keeps_file_and_byte_limits(
     stored, writer, monkeypatch, record_property,  # noqa: F811
 ):
@@ -154,6 +167,9 @@ def test_semantic_census_batches_pages_and_keeps_file_and_byte_limits(
     statements = []
     with record_store_reads(stored, monkeypatch) as events, read.request_snapshot(stored):
         with read.snapshot(stored) as snapshot:
+            page_sources = tuple(
+                trusted_views.source(snapshot.connection, name) for name in ("store_pages", "store_pages_meta")
+            )
             snapshot.connection.set_trace_callback(statements.append)
             try:
                 report = semantic_census.scan(stored, path=folder, max_files=16, max_bytes=len(body) * 16)
@@ -162,9 +178,9 @@ def test_semantic_census_batches_pages_and_keeps_file_and_byte_limits(
     assert report["coverage"]["markdown_files_scanned"] == 16
     assert report["coverage"]["bytes_scanned"] == len(body) * 16
     assert report["coverage"]["truncated"] is True
-    page_reads = [sql for sql in statements if "FROM store_pages" in sql]
+    page_reads = [sql for sql in statements if any(source in sql for source in page_sources)]
     record_property("page_reads", len(page_reads))
-    assert len(page_reads) <= 12, page_reads
+    assert 0 < len(page_reads) <= 12, page_reads
     assert events["page_io"] == []
     assert len(events["snapshots"]) == 1
     with read.request_snapshot(stored):
@@ -242,6 +258,7 @@ def test_undecodable_census_pages_do_not_trigger_a_query_per_later_page(
     ))
     statements = []
     with read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        pages = trusted_views.source(snapshot.connection, "store_pages")
         snapshot.connection.set_trace_callback(statements.append)
         try:
             report = semantic_census.scan(stored, path=folder, max_files=1)
@@ -249,6 +266,6 @@ def test_undecodable_census_pages_do_not_trigger_a_query_per_later_page(
             snapshot.connection.set_trace_callback(None)
     assert report["coverage"]["unreadable_files"] == 16
     assert report["coverage"]["markdown_files_scanned"] == 1
-    page_reads = [sql for sql in statements if "body FROM " in sql and "store_pages" in sql]
+    page_reads = [sql for sql in statements if "body FROM " in sql and pages in sql]
     record_property("body_reads", len(page_reads))
-    assert len(page_reads) <= 10, page_reads
+    assert 0 < len(page_reads) <= 10, page_reads

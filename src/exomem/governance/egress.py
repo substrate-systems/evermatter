@@ -2975,6 +2975,8 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
     levels: dict[frozenset[str], int] = {}
 
     def admit_owners(paths: Iterable[str]) -> Iterable[str]:
+        from ..vault_store import mode as store_mode
+        from ..vault_store import read as store_read
         from . import page_admission
 
         nonlocal basis, granted
@@ -3004,7 +3006,11 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
                     if levels[memberships] > LEVEL_NONE and _identity_path_accessible(vault_root, path):
                         visible.append(path)
             if exceptional:
-                visible.extend(_visible_candidates(vault_root, exceptional, principal=None, purpose=purpose))
+                with store_read.request_snapshot(vault_root), ExitStack() as reads, deciding(exceptional):
+                    if store_mode.store_mode_for_reads(vault_root):
+                        snapshot = reads.enter_context(store_read.snapshot(vault_root))
+                        reads.enter_context(snapshot.prefetch(exceptional))
+                    visible.extend(_visible_candidates(vault_root, exceptional, principal=None, purpose=purpose))
             return visible
 
     return memory_refs.ReferenceIndex(vault_root, admit_settled_owners=admit_owners)
