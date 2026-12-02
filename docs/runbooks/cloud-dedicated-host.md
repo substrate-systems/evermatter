@@ -285,10 +285,10 @@ stops it.
 4. Cancel each run that has not started: `gh run cancel <databaseId> -R substrate-systems/evermatter`. Wait for a run that is `in_progress` to end.
 5. Repeat step 3 until it prints nothing, and confirm that no host join or playbook of yours is running.
 6. Follow [Pause cell upgrades](#pause-cell-upgrades) and keep its record for thaw.
-7. Read cellctl's heartbeat after the pause:
+7. Read cellctl's heartbeat in a server admin session. Follow [Cloud operator access](cloud-operator-access.md).
 
    ```bash
-   kubectl --request-timeout=10s --namespace exomem-cloud exec deployment/cellctl -- python3 -c 'import os; print(os.stat(os.environ["CELLCTL_HEARTBEAT_PATH"]).st_mtime_ns)'
+   sudo k3s kubectl --request-timeout=10s --namespace exomem-cloud exec deployment/cellctl -- python3 -c 'import os; print(os.stat(os.environ["CELLCTL_HEARTBEAT_PATH"]).st_mtime_ns)'
    ```
 
 8. Repeat step 7 until the value changes. The pass that could have read the unpaused state has now ended.
@@ -302,9 +302,9 @@ stops it.
    SELECT cell_id FROM exomem_cloud_cells WHERE hold_kind = 'upgrade';
    ```
 
-If a heartbeat read or a hold check fails, stop before convergence. If a
-rollback follows a failed switch in the same window, keep the original freeze
-and its record through rollback.
+If a freeze step fails before convergence, stop and thaw using the saved
+state. If a rollback follows a failed switch in the same window, keep the
+original freeze and its record through rollback.
 
 To thaw:
 
