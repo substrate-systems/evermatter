@@ -151,18 +151,20 @@ def test_a_plain_browse_omits_declared_long_text_and_every_other_selection_keeps
     assert "exact_text" in sorted_["rows"][0]
 
 
-def test_a_row_that_fits_returns_whole_even_when_the_estimate_reserves_a_cursor(build) -> None:
-    entry = _entry("near-limit", "a " * 7300)
+@pytest.mark.parametrize("repetitions", [(7300,), (3425, 3425)])
+def test_rows_that_fit_share_a_whole_page_even_if_the_estimate_reserves_a_cursor(build, repetitions) -> None:
+    entries = [_entry(f"entry-{index}", "a " * count) for index, count in enumerate(repetitions)]
 
     async def scenario(client):
-        await _setup(client, [entry])
-        filters = [{"column": "slug", "op": "eq", "value": "near-limit"}]
+        await _setup(client, entries)
+        filters = [{"column": "slug", "op": "startswith", "value": "entry-"}]
         return await _query(client, {"filters": filters})
 
     reply, size = _session(build(), scenario)
 
     assert size <= BUDGET
-    assert reply["rows"][0]["exact_text"] == entry["exact_text"]
+    assert {row["slug"]: row["exact_text"] for row in reply["rows"]} == {
+        entry["slug"]: entry["exact_text"] for entry in entries}
     assert reply["continuation"] is None and "fragment" not in reply
 
 

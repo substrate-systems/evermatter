@@ -2636,8 +2636,7 @@ class _PageFill:
 
     A row is sized by its two copies in the final result, its `id` and the source versions it adds, so the
     page is cut before any envelope exists; the caller's check of the whole candidate remains the guard.
-    `take` stops at the first row that does not fit, so a feed that reads rows lazily reads one row past the
-    page and no more. `first` keeps that row for a fragment when it is also the first of the page.
+    `take` keeps one extra row when the estimate runs out of room. The exact check can still include that row.
     """
 
     def __init__(
@@ -2646,7 +2645,7 @@ class _PageFill:
         self.room_for, self.resume = room_for, resume
         self.rows: list[dict[str, Any]] = []
         self.parts: list[Any] = []  # what the feed paired with each taken row, for the caller to merge
-        self.first: tuple[dict[str, Any], Any] | None = None
+        self.lookahead: tuple[dict[str, Any], Any] | None = None
         # Set by the caller once the page's columns are known, before `take`.
         self.columns: list[str] = []
         self.omitted: tuple[str, ...] = ()
@@ -2657,23 +2656,22 @@ class _PageFill:
     def take(self, feed: Iterable[tuple[dict[str, Any], Sequence[collections.SourceVersion], Any]]) -> None:
         self._room = self.room_for(self.columns, self.omitted)
         for row, sources, part in feed:
-            if self.first is None:
-                self.first = (row, part)
-            if self.resume is not None:
-                return  # a fragment resumes inside this one row
-            fresh = [version for version in sources if version.path not in self._paths]
-            cost = (record_page.copy_cost(row) + record_page.ROW_OVERHEAD_BYTES
-                    + sum(record_page.copy_cost({"path": v.path, "hash": v.hash}) + 2 for v in fresh))
-            if self._used + cost > self._room:
-                return
-            self._used += cost
-            self._paths.update(version.path for version in fresh)
-            self.rows.append(row)
-            self.parts.append(part)
+            if self.resume is None:
+                fresh = [version for version in sources if version.path not in self._paths]
+                cost = (record_page.copy_cost(row) + record_page.ROW_OVERHEAD_BYTES
+                        + sum(record_page.copy_cost({"path": v.path, "hash": v.hash}) + 2 for v in fresh))
+                if self._used + cost <= self._room:
+                    self._used += cost
+                    self._paths.update(version.path for version in fresh)
+                    self.rows.append(row)
+                    self.parts.append(part)
+                    continue
+            self.lookahead = (row, part)
+            return
 
-    def kept_parts(self) -> list[Any]:
-        """The feed's parts for the rows that a page or its fragment can hold."""
-        return self.parts or ([self.first[1]] if self.first is not None else [])
+    def candidate_parts(self) -> list[Any]:
+        """The feed's parts for every row the exact check can include."""
+        return self.parts if self.lookahead is None else [*self.parts, self.lookahead[1]]
 
 
 def _selected_query(
@@ -2770,7 +2768,7 @@ def _selected_query(
 
                 with store.stream_records(selection.row_ids) as candidates:
                     fill.take(feed(candidates))
-                parts = fill.kept_parts()
+                parts = fill.candidate_parts()
                 parsed = rows_of(())[0] if not parts else replace(
                     parts[0],
                     records=tuple(part.records[0] for part in parts),
@@ -3040,13 +3038,13 @@ class _FlatPlan:
         def build(rows: list[dict[str, Any]], fragment: record_page.FragmentRequest | None) -> RecordQueryResult:
             return self._result(parsed, offset, result.total_matched, rows, fragment, item_id_property)
 
-        if fill.first is None:
+        candidates = fill.rows if fill.lookahead is None else [*fill.rows, fill.lookahead[0]]
+        if not candidates:
             return build([], None)
         if self.resume is not None:
-            return build([fill.first[0]], self.resume)
+            return build(candidates, self.resume)
         budget = record_page.BUDGET_BYTES - self.request.reserve
-        # The estimate reserves space for link notes and a cursor. The actual first row can fit without them.
-        kept = fill.rows or [fill.first[0]]
+        kept = candidates
         while True:
             response = build(kept, None)
             size = 0 if self.request.measure is None else self.request.measure(response)
@@ -3054,7 +3052,10 @@ class _FlatPlan:
                 return response
             if len(kept) == 1:
                 return build(kept, record_page.FragmentRequest())
-            kept = kept[: max(1, min(len(kept) - 1, len(kept) * budget // size))]
+            if kept is candidates and fill.lookahead is not None:
+                kept = fill.rows
+            else:
+                kept = kept[: max(1, min(len(kept) - 1, len(kept) * budget // size))]
 
 
 def query_collection(

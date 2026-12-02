@@ -128,9 +128,9 @@ Read `rows` in a standard `query_records` reply. To include an export, pass a su
 ### Read a collection within the reply budget
 
 A flat `query_records` read through MCP returns at most 32 KiB per reply, counting the structured result and its text copy.
-A reply stops at the last complete row that fits and carries `continuation`. Send the same query with `more` set to it for
-the next page. The reply names the query by a `fingerprint` instead of echoing it, and a different query with the same `more`
-is refused.
+Each page includes complete rows that fit or one oversized row fragment. A reply with more data carries `continuation`.
+Send the same query with `more` set to it for the next page. The reply names the query by a `fingerprint` instead of
+echoing it, and a different query with the same `more` is refused.
 
 A plain browse (no filters, sort, `columns`, `options.detail`, view, aggregate or export format)
 leaves out the long-text columns that its `item_presentation.long_text` declares, and `projection.omitted_columns` says
