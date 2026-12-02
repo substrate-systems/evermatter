@@ -742,9 +742,14 @@ async def test_an_upgrade_waits_while_an_export_packs_and_starts_once_the_export
             harness.cluster.observations[CELL] = _observed_from_applied(harness.cluster, CELL)
             await harness.run(NOW + timedelta(minutes=minute))
             assert (await harness.cell(CELL)).hold_kind is None, minute
+        # The wait has a reason on the rollout row, so the rollout does not look stalled for nothing.
+        rollout = await db.read_rollout(harness.cellctl)
+        assert (rollout.paused, rollout.error_code, rollout.held_cell_id) == (False, "CANARY_EXPORTING", CELL)
 
         await db.write_export(harness.cellctl, export_id, {"observed_state": "failed", "error_code": "EXPORT_INTERRUPTED"})
         harness.cluster.observations[CELL] = _observed_from_applied(harness.cluster, CELL)
         await harness.run(NOW + timedelta(minutes=4))
         assert (await harness.cell(CELL)).hold_kind == "upgrade"
+        rollout = await db.read_rollout(harness.cellctl)
+        assert (rollout.error_code, rollout.held_cell_id) == (None, None)
 

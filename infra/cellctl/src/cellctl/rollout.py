@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from .state import CellRow, ClusterObservation, RolloutRow
+from .state import CANARY_EXPORTING, CANARY_PARKED, CellRow, ClusterObservation, RolloutRow
 
 
 def current_image(row: CellRow, observation: ClusterObservation) -> str | None:
@@ -162,21 +162,25 @@ def owner_cell(rows: list[CellRow]) -> CellRow:
     return min(rows, key=lambda row: (row.rollout_priority, row.cell_id))
 
 
-def parked_canary(
+def waiting_canary(
     rows: list[CellRow],
     observations: dict[str, ClusterObservation],
     cell_image: str | None,
     refused: frozenset[str],
-) -> str | None:
-    """D6: the owner cell, when the rollout is waiting on it because its
-    last apply was refused, so the wait is visible on the rollout row."""
+    exporting: frozenset[str],
+) -> tuple[str, str] | None:
+    """D6: the owner cell and the code that says why the rollout waits on it, so the wait is visible on the
+    rollout row: its last apply was refused (CANARY_PARKED), or it has an export in `packing`, which ends by
+    itself (CANARY_EXPORTING). A refusal is named first, because only a fixed cause or a backoff clears it."""
 
     if not rows:
         return None
     owner = owner_cell(rows)
     owner_target = target_image(owner, cell_image)
-    if owner.cell_id not in refused or owner_target is None:
+    if owner_target is None or current_image(owner, observations[owner.cell_id]) == owner_target:
         return None
-    if current_image(owner, observations[owner.cell_id]) == owner_target:
-        return None
-    return owner.cell_id
+    if owner.cell_id in refused:
+        return CANARY_PARKED, owner.cell_id
+    if owner.cell_id in exporting:
+        return CANARY_EXPORTING, owner.cell_id
+    return None

@@ -101,6 +101,9 @@ UPGRADE_BACKWARD_CROSSING = "UPGRADE_BACKWARD_CROSSING"
 FORWARD_ONLY_HELD = "forward-only-held"
 # D4/D6: the rollout waits on an owner cell whose last apply was refused.
 CANARY_PARKED = "CANARY_PARKED"
+# The rollout waits on an owner cell that has an export in `packing`; the wait ends with the export.
+CANARY_EXPORTING = "CANARY_EXPORTING"
+CANARY_WAITS = (CANARY_PARKED, CANARY_EXPORTING)
 # move-cloud-cells-to-local-storage D4: a cell on a node confirmed stopped has
 # no backup to relocate from, so it stays where it is for the operator.
 RELOCATION_NO_BACKUP = "RELOCATION_NO_BACKUP"

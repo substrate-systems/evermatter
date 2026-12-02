@@ -3369,3 +3369,36 @@ async def test_a_prepare_job_the_deploy_tier_cannot_admit_never_stops_the_cells_
     finally:
         await connection.close()
 
+
+
+async def test_a_prepare_job_the_apiserver_fails_to_answer_stops_the_pass_creating_more_but_not_the_pass(
+    cell_db: CellDatabase,
+) -> None:
+    # Defect: while the Job image verifier is slow, every create waits the webhook's timeout, so one create per
+    # waiting node, on every pass, would hold the pass for minutes. The first 5xx stops the pass's prepare Jobs.
+    first, second = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    await _seed_cell(cell_db, first, "tenant-a")
+    await _seed_cell(cell_db, second, "tenant-b")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = _PrepareJobFailingGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge_all(connection, cluster, [first, second], now - timedelta(minutes=5), reconcile.LoopMemory())
+        owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+        try:
+            await owner.execute("UPDATE exomem_cloud_cells SET last_backup_at = $1", now)
+        finally:
+            await owner.close()
+        await _set_cell_image(cell_db, IMAGE_B)
+        for cell_id, node in ((first, "agent-1"), (second, "agent-2")):
+            cluster.observations[cell_id] = _observed_from_applied(
+                cluster, cell_id, pv_node=node, statefulset_upgrade_window=f"{now.hour} default"
+            )
+
+        await _pass(connection, cluster, now)
+
+        assert cluster.prepare_attempts == 1
+        rows = {row.cell_id: row for row in await db.select_all_rows(connection)}
+        assert rows[first].hold_kind == "upgrade"  # the pass went on to start the owner's upgrade
+    finally:
+        await connection.close()

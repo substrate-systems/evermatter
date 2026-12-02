@@ -154,16 +154,16 @@ from .rollout import (
     initial_image,
     is_candidate,
     owner_cell,
-    parked_canary,
     select_upgrade_candidates,
     target_image,
+    waiting_canary,
 )
 from .schema_check import SchemaGap, check_schema
 from .secrets import derive_cell_bearer, unwrap_secret, wrap_secret
 from .state import (
     BACKUP_FAILED,
     BACKUP_OUTCOME_FAILED,
-    CANARY_PARKED,
+    CANARY_WAITS,
     GROWTH_NO_ROOM,
     GROWTH_NOT_NEEDED,
     GROWTH_PLANNED,
@@ -1238,6 +1238,10 @@ def _run_prepare_jobs(
             # pre-pull is lost: it must not abort the pass, which still runs the other Jobs and the upgrades.
             logger.error("cellctl: the prepare Job for node %s failed admission: status=%s reason=%s",
                          node, error.status, error.reason)
+            if not _is_refusal(error):
+                # A slow or absent verifier makes every create wait the webhook's timeout (20 s) too, once per
+                # node and pass, so no more prepare Jobs are created in this pass. The next pass tries again.
+                return
 
 
 def _select_backup_candidates(
@@ -2240,7 +2244,9 @@ async def reconcile_once(
             exporting=frozenset(packing_cells),
         )
         _run_prepare_jobs(cluster, non_deleted_rows, observations, due, cell_image, now, config)
-        await _publish_parked_canary(connection, rollout, non_deleted_rows, observations, cell_image, refused)
+        await _publish_canary_wait(
+            connection, rollout, non_deleted_rows, observations, cell_image, refused, frozenset(packing_cells)
+        )
         render_digest_candidate = _select_render_digest_candidate(
             non_deleted_rows, observations, render_digests, now, config, parked, statefulset_blocked, due=due
         )
@@ -2887,34 +2893,36 @@ async def _write_observed(connection: asyncpg.Connection, row: CellRow, updates:
     return False
 
 
-async def _publish_parked_canary(
+async def _publish_canary_wait(
     connection: asyncpg.Connection,
     rollout,
     rows: list[CellRow],
     observations: dict[str, ClusterObservation],
     cell_image: str | None,
     refused: frozenset[str],
+    exporting: frozenset[str],
 ) -> None:
-    """D6: a rollout waiting on a refused owner cell says so on the rollout
-    row, without pausing. Written before the rows run, and cleared only
-    while it is still the error code, so it never overwrites a real pause."""
+    """D6: a rollout waiting on its owner cell says why on the rollout row, without pausing: the owner's last
+    apply was refused, or its export is packing. Written before the rows run, and cleared only while it is
+    still one of those codes, so it never overwrites a real pause."""
 
-    canary = parked_canary(rows, observations, cell_image, refused)
-    if canary is not None:
+    wait = waiting_canary(rows, observations, cell_image, refused, exporting)
+    if wait is not None:
+        code, canary = wait
         # Only a real pause is never overwritten. A resumed rollout may still
         # carry the earlier error code or held_cell_id; neither hides this.
-        if not rollout.paused and (rollout.error_code, rollout.held_cell_id) != (CANARY_PARKED, canary):
-            logger.warning("cellctl: the rollout is waiting on canary cell %s, whose last apply was refused", canary)
+        if not rollout.paused and (rollout.error_code, rollout.held_cell_id) != (code, canary):
+            logger.warning("cellctl: the rollout is waiting on canary cell %s: %s", canary, code)
             await db.write_rollout(
                 connection,
-                {"error_code": CANARY_PARKED, "held_cell_id": canary},
+                {"error_code": code, "held_cell_id": canary},
                 only_if={"paused": False, "error_code": rollout.error_code, "held_cell_id": rollout.held_cell_id},
             )
-    elif rollout.error_code == CANARY_PARKED:
+    elif rollout.error_code in CANARY_WAITS:
         await db.write_rollout(
             connection,
             {"error_code": None, "held_cell_id": None},
-            only_if={"paused": rollout.paused, "error_code": CANARY_PARKED, "held_cell_id": rollout.held_cell_id},
+            only_if={"paused": rollout.paused, "error_code": rollout.error_code, "held_cell_id": rollout.held_cell_id},
         )
 
 
