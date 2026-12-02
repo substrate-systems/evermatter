@@ -6924,13 +6924,10 @@ def op_list_inbound_links(
     # target's basename is unique among the pages the caller may see.
     visible = egress_module.visible_page_filter(vault_root)
     try:
-        if continuation is None:
-            result = list_inbound_links_module.list_inbound_links(vault_root, target=target, visible=visible)
-            payload = result.as_dict()
-        else:
-            payload = {"target": list_inbound_links_module.normalize_target(vault_root, target)}
+        target_norm = list_inbound_links_module.normalize_target(vault_root, target)
     except list_inbound_links_module.ListInboundLinksError as e:
         raise ValueError(f"{e.code}: {e.reason}") from e
+    payload = {"target": target_norm}
     # Release gate on the TARGET (finding N2). The dispatcher's entry filter
     # cannot reach this one: every inbound row's own `path` is the PERMITTED
     # source note, so nothing about the row looks withheld — while
@@ -6977,17 +6974,16 @@ def op_list_inbound_links(
     refused = unseen or (
         governed and not all(_link_target_released(vault_root, page) for page in pages)
     )
-    if refused and continuation is None:
-        payload["inbound"] = []
-        payload["count"] = 0
-    elif visible is not None and continuation is None:
-        # The count is the length of the list the caller receives: a link from
-        # a page it may not see is decided here, before counting, rather than
-        # left for the entry filter to drop beside a count that still includes it.
-        payload["inbound"] = [
-            row for row in payload["inbound"] if visible(str(row.get("path") or ""))
-        ]
-        payload["count"] = len(payload["inbound"])
+    if continuation is None:
+        if refused:
+            payload.update(inbound=[], count=0)
+        else:
+            result = list_inbound_links_module.list_for_target(vault_root, target_norm, visible=visible)
+            payload = result.as_dict()
+            if visible is not None:
+                # Decide the sources before counting, so the count agrees with the reply.
+                payload["inbound"] = [row for row in payload["inbound"] if visible(row["path"])]
+                payload["count"] = len(payload["inbound"])
     for row in payload.get("inbound", ()):
         row["origin"] = "wikilink"
     admitted = [] if refused else [page for page in pages if visible is None or visible(page)]

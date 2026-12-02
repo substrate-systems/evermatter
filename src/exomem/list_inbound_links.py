@@ -52,10 +52,16 @@ def list_inbound_links(
     target: str,
     visible: Callable[[str], bool] | None = None,
 ) -> ListInboundLinksResult:
-    target_norm = normalize_target(vault_root, target)
-    matches = find_inbound_wikilinks(vault_root, target_norm, visible=visible)
+    return list_for_target(vault_root, normalize_target(vault_root, target), visible=visible)
+
+
+def list_for_target(
+    vault_root: Path, target: str, *, visible: Callable[[str], bool] | None = None,
+) -> ListInboundLinksResult:
+    """List inbound links after the caller validates and admits the normalized target."""
+    matches = find_inbound_wikilinks(vault_root, target, visible=visible)
     return ListInboundLinksResult(
-        target=target_norm,
+        target=target,
         inbound=[m.as_dict() for m in matches],
         count=len(matches),
     )

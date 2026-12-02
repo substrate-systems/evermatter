@@ -593,6 +593,23 @@ def link_rows(root):
         )
 
 
+def test_inbound_target_refusal_does_not_depend_on_the_inbound_index(vault):  # noqa: F811
+    """An unavailable inbound index must affect only a target whose links the caller can see."""
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    drop_link_tables(vault)
+
+    with request_scope(EXTERNAL):
+        hidden = commands.op_list_inbound_links(vault, target=SECRET)
+        missing = commands.op_list_inbound_links(vault, target="Knowledge Base/Notes/Missing.md")
+        assert hidden == missing and hidden["inbound"] == [] and hidden["count"] == 0
+        with pytest.raises(OpError) as unavailable:
+            commands.op_list_inbound_links(vault, target=CLAIM)
+    assert unavailable.value.code == read.DERIVED_BEHIND
+
+
 @pytest.mark.timeout(500)
 def test_a_store_from_an_older_build_refuses_link_reads_until_its_pass_derives_them(
     vault, tmp_path  # noqa: F811
