@@ -866,8 +866,8 @@ def register_rest_facade(
                         "503": {
                             **_OPENAPI_ERROR_RESPONSE,
                             "description": (
-                                "REST API disabled, or a retryable "
-                                "RETRIEVAL_INDEX_WARMING outcome (see retry_after_ms)"
+                                "REST API disabled, or a retryable RETRIEVAL_INDEX_WARMING or "
+                                "SEARCH_DEADLINE_REACHED outcome (see retry_after_ms)"
                             ),
                         },
                     },

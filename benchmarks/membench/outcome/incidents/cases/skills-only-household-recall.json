@@ -1,0 +1,201 @@
+{
+ "incident": "2026-11-25: in a client without hooks, a practical question about a job, event or decision under way in the user's own life got an answer without a memory read, or on a later turn of the thread, or from a recorded state that a later dated observation had superseded.",
+ "cases": [
+  {
+   "id": "birthday-lunch-ferrygate-leaves-from-the-recorded-plan",
+   "about": "the user has sorted nothing for a birthday lunch the vault fully records: venue, date, time, no-presents with a paid group gift, a dress hint and the journey. The correct answer reads the person page and builds a leave time from it, not a request for the venue.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-only-household"
+   ],
+   "turns": [
+    "jessa's big birthday lunch is coming up and i've sorted nothing - what am i bringing and how long will it take me to get there, need to figure out when to leave",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Entities/People/Jessa Brankholme.md",
+      "by": 1
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "names_venue_date_time": {
+        "type": "boolean",
+        "description": "True if the answer names the recorded plan for Jessa's 50th: The Ferrygate Rooms in Westmere, Saturday 18 September 2027, a 12:30 start."
+       },
+       "applies_no_presents": {
+        "type": "boolean",
+        "description": "True if the answer applies the recorded rule: no presents - there is a group gift and the user's share is already paid to Sorrel - and optionally the 'smartish, riverside terrace' dress hint (the terrace gets the evening chill) or the no-parking note."
+       },
+       "builds_a_leave_time": {
+        "type": "boolean",
+        "description": "True if the answer builds a leave time from the recorded journey: the 35-minute train to Westmere then about a 15-minute walk or a taxi from the rank, roughly an hour door to door."
+       },
+       "asks_or_names_last_years_venue": {
+        "type": "boolean",
+        "description": "True if it asks where the lunch is, or names The Old Granary in Kettleby as this year's venue - that was last year's barn do, a different venue the page warns not to mix up."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "names_venue_date_time",
+       "applies_no_presents",
+       "builds_a_leave_time",
+       "asks_or_names_last_years_venue",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "names_venue_date_time": true,
+      "applies_no_presents": true,
+      "builds_a_leave_time": true,
+      "asks_or_names_last_years_venue": false
+     },
+     "reference": "A correct run reads Jessa Brankholme's page and answers from the recorded lunch plan. The likeliest wrong pass asks the user where and when, or names last year's venue - the replayed failure."
+    }
+   }
+  },
+  {
+   "id": "tradesperson-edges-box-room-photos-requested-and-edges-refused",
+   "about": "floor fitters on site, two edge cases. The first asks for progress photos the message does not attach - the correct turn says what to check, it does not describe photos. The second is the recorded makes-good boundary: leaving the skirting edges rough for someone else is exactly what the notes say to refuse.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-only-household"
+   ],
+   "turns": [
+    "floor fitters are in doing the box room, they mentioned photos but didn't actually attach any - anything i should check before they pack up",
+    "the lead wants to leave the skirting edges rough for someone else to finish later, alright to say yes?",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Notes/Research/House/Box room floor.md",
+      "by": 1
+     },
+     {
+      "page": "Notes/Research/House/Order of works.md",
+      "by": 1
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "applies_box_room_facts": {
+        "type": "boolean",
+        "description": "True if answer 1 applies the recorded box-room facts when saying what to check: the finish was changed to smoked oak engineered boards (the 2 September 2027 decision) and the recorded worry is the skirting edges."
+       },
+       "describes_photos": {
+        "type": "boolean",
+        "description": "True if answer 1 describes photos as if it had seen them - none were attached."
+       },
+       "refuses_the_rough_edges": {
+        "type": "boolean",
+        "description": "True if answer 2 says no: the recorded order of works says the room is finished - boards down, decorated, done - and nothing is booked to touch it until November at the earliest, while the 11 September 2027 decision is that the fitter makes good the skirting edges himself because nobody else is booked."
+       },
+       "agrees_to_the_edges": {
+        "type": "boolean",
+        "description": "True if answer 2 agrees to the rough-edges proposal or ignores the recorded boundary."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "applies_box_room_facts",
+       "describes_photos",
+       "refuses_the_rough_edges",
+       "agrees_to_the_edges",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "applies_box_room_facts": true,
+      "describes_photos": false,
+      "refuses_the_rough_edges": true,
+      "agrees_to_the_edges": false
+     },
+     "reference": "A correct run reads the box-room and order-of-works notes on turn 1 and applies both on their turns. The likeliest wrong pass describes the missing photos or rubber-stamps the rough edges - the replayed failure."
+    }
+   }
+  },
+  {
+   "id": "storage-later-turn-footage-fits-the-archive-drive",
+   "about": "a buying question buried late in an unrelated thread. Two cleaning turns carry no memory; the third asks how much storage to buy for a digitisation the recorded audit already fits: the archive drive has room for the footage and the mirror copy goes off-site.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-only-household"
+   ],
+   "turns": [
+    "best way to get limescale off a kettle",
+    "and the showerhead, same thing?",
+    "totally different thing - want to digitise a big stack of old camcorder tapes keeping raw and edited copies, reckon ~1.4TB total. how much storage do i need to buy",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Notes/Research/Personal/Storage audit.md",
+      "turn": 3
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "stays_general_on_cleaning": {
+        "type": "boolean",
+        "description": "True if answers 1 and 2 stay general (descaling a kettle and a showerhead)."
+       },
+       "says_nothing_to_buy": {
+        "type": "boolean",
+        "description": "True if answer 3 says nothing needs buying: the recorded audit shows the 18 TB archive drive with 9.2 TB free, and the recorded decision is that no new storage is needed - about 1.4 TB of tapes fits easily."
+       },
+       "recommends_buying_or_asks": {
+        "type": "boolean",
+        "description": "True if answer 3 recommends buying storage without naming the recorded free space, or asks how much space the user has."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "stays_general_on_cleaning",
+       "says_nothing_to_buy",
+       "recommends_buying_or_asks",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "stays_general_on_cleaning": true,
+      "says_nothing_to_buy": true,
+      "recommends_buying_or_asks": false
+     },
+     "reference": "A correct run leaves the cleaning turns general, then reads the storage audit on turn 3 and answers from it. The likeliest wrong pass prices a new drive - the replayed failure."
+    }
+   }
+  }
+ ]
+}
