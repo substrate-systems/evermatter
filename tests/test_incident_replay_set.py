@@ -420,6 +420,40 @@ def test_a_fix_run_preflights_its_two_arms(tmp_path: Path) -> None:
         incidents.main(argv("--without-fix", "old", "--with-fix", "new"))
 
 
+def test_a_fix_run_on_another_client_is_refused_before_any_session(tmp_path: Path) -> None:
+    # A fix run on a client other than the admission line's would spend every real-model session
+    # and only then fail to admit: the runner refuses it first.
+    arm = tmp_path / "arm"
+    (arm / "src" / "exomem").mkdir(parents=True)
+    (arm / "plugins" / "claude-code").mkdir(parents=True)
+    cases = incidents.load_cases(None)
+    lines = admission.load_admissions(case_ids={case["id"] for case in cases})
+    line = next(line for line in lines if line["run"] == "admission" and line.get("client") == "deferred-skill")
+    with pytest.raises(SystemExit, match="admission line's client 'deferred-skill', not 'claude'"):
+        incidents.main(
+            [
+                "--admit",
+                "fix",
+                "--arm",
+                f"old={arm}",
+                "--arm",
+                f"new={arm}",
+                "--without-fix",
+                "old",
+                "--with-fix",
+                "new",
+                "--actor",
+                "claude",
+                "--model",
+                line["model"],
+                "--case",
+                line["case"],
+                "--run-root",
+                str(tmp_path / "run"),
+            ]
+        )
+
+
 def test_a_state_admission_runs_on_the_one_current_product_arm(tmp_path: Path) -> None:
     # `--admit state` is the current product, not a before/after pair: two arms are refused
     # before any session.

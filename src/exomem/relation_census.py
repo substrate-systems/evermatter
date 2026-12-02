@@ -52,6 +52,7 @@ from . import (
     audit,
     capabilities,
     entity_types,
+    link_health,
     note_types,
     relation_registry,
     request_budget,
@@ -64,10 +65,7 @@ AUDIENCE_RESTRICTED = "audience_restricted"
 POLICY_BLOCKED = "policy_blocked"
 
 _AUTHORED_ORIGINS = relation_registry.AUTHORED_ORIGINS
-# The indexer mints a `derived_from` edge from every unit or block to its own
-# page. That is structure, not an authored relation, and it never connects a
-# page to anything else.
-_STRUCTURAL_ORIGINS = ("semantic_unit", "semantic_block")
+_STRUCTURAL_ORIGINS = relation_registry.STRUCTURAL_ORIGINS
 _BODY_LINK_ORIGINS = frozenset({"wikilink", "markdown_relation", "semantic_relation"})
 _STATUS_KEYS = (
     "core_specific",
@@ -641,7 +639,8 @@ def _new_edge_cohort(vault_root: Path, reader: Any) -> dict[str, Any]:
 
 def generic_share_review(vault_root: Path) -> tuple[list[audit.AuditFinding], dict[str, Any]]:
     """Expose the census's configured review signal through the existing audit surface."""
-    result = census(vault_root)
+    # The review reads the new-edge cohort only; the `links` section would cost a scan it never uses.
+    result = census(vault_root, links=False)
     if not result["available"]:
         return [], {"status": "unavailable", "reason": result["reason"]}
     cohort = result["new_edges"]
@@ -695,8 +694,12 @@ def census(
     detail: str = "counts",
     date_from: str | None = None,
     date_to: str | None = None,
+    links: bool = True,
 ) -> dict[str, Any]:
-    """Return the relation-quality census of the caller's view of the graph."""
+    """Return the relation-quality census of the caller's view of the graph.
+
+    `links=False` leaves out the `links` section, for a caller that never reads it.
+    """
     detail = _validate_detail(detail)
     start, end = _date_bounds(date_from, date_to)
     view = _resolve_view(vault_root, keep)
@@ -714,6 +717,7 @@ def census(
             end=end,
             date_from=date_from,
             date_to=date_to,
+            links=links,
         )
 
 
@@ -865,6 +869,47 @@ def summary_line(result: Mapping[str, Any]) -> str:
         f"{metrics['disconnected']['pages']} of {eligible} eligible pages disconnected, "
         f"{metrics['by_status']['unregistered']} unregistered authored edges."
     )
+
+
+def links_lines(result: Mapping[str, Any]) -> list[str]:
+    """The `links` section as short lines for the CLI; none when the census has no such section."""
+    links = result.get("links")
+    if not result.get("available") or not isinstance(links, dict):
+        return []
+    found = links["link_pairs"]
+    forward = links["forward_references"]
+    generation = result["graph_generation"]
+    lines = [
+        f"Link health (graph generation {generation if generation is not None else 'withheld'}): "
+        f"{found['total']} link pairs, {found['resolved']} resolved, {found['ambiguous']} ambiguous, "
+        f"{found['forward_reference']} forward references "
+        f"({forward['distinct_spellings']} distinct spellings), {found['unresolved']} unresolved."
+    ]
+    for dimension, label in (("note_type_role", "role"), ("anchor_kind", "anchor"), ("tree", "tree")):
+        classes = links["page_classes"][dimension]
+        if classes.get("state") == "unknown":
+            lines.append(f"  {label}: unknown ({classes['reason']})")
+            continue
+        for name, row in classes.items():
+            lines.append(
+                f"  {label} {name}: {row['pages']} pages, "
+                f"{row['resolved_link_pairs']['mean']} resolved link pairs each (median {row['resolved_link_pairs']['median']}), "
+                f"orphans {_percent(row['orphans']['share'])}, isolated {_percent(row['isolated']['share'])}"
+            )
+    entities = links["entity_pages"]
+    lines.append(
+        "  entity pages with an inbound link: "
+        + (
+            f"unknown ({entities['reason']})"
+            if entities.get("state") == "unknown"
+            else f"{entities['with_inbound']['count']} of {entities['pages']}"
+        )
+    )
+    manifests = links["collection_manifests"]
+    lines.append(
+        f"  collection manifests with an inbound link: {manifests['with_inbound']['count']} of {manifests['manifests']}"
+    )
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -1223,6 +1268,7 @@ def _census_payload(
     end: dt.date | None,
     date_from: str | None,
     date_to: str | None,
+    links: bool,
 ) -> dict[str, Any]:
     from .memory_schema import _normalize_indexed_relation
 
@@ -1459,6 +1505,19 @@ def _census_payload(
             "outside_scope": outside,
         },
         "metrics": metrics,
+        **(
+            {
+                "links": link_health.measure(
+                    vault_root,
+                    reader.connection,
+                    reader.pages,
+                    author_ok=reader.author_ok,
+                    detail=detail,
+                )
+            }
+            if links
+            else {}
+        ),
         "new_edges": _new_edge_cohort(vault_root, reader),
         "checks": {
             name: checks[name]

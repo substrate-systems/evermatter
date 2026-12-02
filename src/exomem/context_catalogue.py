@@ -123,6 +123,8 @@ class TaskEntry:
     ref: str | None
     title: str
     status: str
+    #: The entry's kind (`KIND_ANCHOR`, `KIND_COLLECTION`, ...), so a task lead's link can tell a collection.
+    kind: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -404,7 +406,7 @@ class ContextCatalogue:
         if conn is None:
             return ()
         return tuple(TaskEntry(*row) for row in conn.execute(
-            "SELECT entry_id, anchor_kind, path, ref, title, status FROM entries ORDER BY entry_id",
+            "SELECT entry_id, anchor_kind, path, ref, title, status, kind FROM entries ORDER BY entry_id",
         ))
 
     def stance_ids(self) -> list[str]:
