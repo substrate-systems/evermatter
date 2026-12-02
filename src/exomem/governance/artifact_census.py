@@ -22,6 +22,7 @@ import bisect
 import functools
 import os
 import re
+import sqlite3
 import threading
 import time
 from collections import OrderedDict
@@ -611,6 +612,7 @@ class _Feed:
     #: Changes with `added` and `base`, so a stale overlay snapshot is never stored.
     version: int = 0
     collecting: bool = False
+    rebuilding: bool = False
     demanded: bool = False
     demand_wake: threading.Event | None = None
     observing: Callable[[], bool] | None = None
@@ -635,6 +637,7 @@ def _withdraw_locked(feed: _Feed) -> None:
     feed.dirty.clear()
     feed.relist_all_after = 0
     feed.collecting = False
+    feed.rebuilding = False
     feed.epoch += 1
     feed.version += 1
 
@@ -745,40 +748,50 @@ def rebuild_published(
         feed = _feed_locked(key)
         if not (eager or feed.demanded or feed.base is not None):
             return False
+        if feed.rebuilding:
+            return feed.base is not None
         started, epoch = feed.sequence, feed.epoch
         feed.collecting = True
+        feed.rebuilding = True
         relist = frozenset(feed.dirty)
         forget = feed.relist_all_after > 0
         observing = feed.observing
-    if not _observation_current(feed, observing):
-        return False
     try:
+        if not _observation_current(feed, observing):
+            return False
         store_paths = _store_page_paths(vault_root)
         census = _walk_census(
             vault_root, relist=relist, forget=forget, between=between, store_paths=store_paths,
         )
-    except BaseException:
-        with _CENSUS_LOCK:
-            if feed.base is None:
-                feed.collecting = False
-        raise
-    if not _observation_current(feed, observing):
-        return False
-    with _CENSUS_LOCK:
-        if feed.epoch != epoch or (stop is not None and stop.is_set()):
+        if not _observation_current(feed, observing):
             return False
-        feed.base = census
-        feed.added = {rel: seq for rel, seq in feed.added.items() if seq > started}
-        feed.dirty = {rel: seq for rel, seq in feed.dirty.items() if seq > started}
-        if feed.relist_all_after <= started:
-            feed.relist_all_after = 0
-        feed.overlay = None
-        feed.version += 1
-    return True
+        with _CENSUS_LOCK:
+            if feed.epoch != epoch or (stop is not None and stop.is_set()):
+                return False
+            feed.base = census
+            feed.added = {rel: seq for rel, seq in feed.added.items() if seq > started}
+            feed.dirty = {rel: seq for rel, seq in feed.dirty.items() if seq > started}
+            if feed.relist_all_after <= started:
+                feed.relist_all_after = 0
+            feed.overlay = None
+            feed.version += 1
+        return True
+    finally:
+        with _CENSUS_LOCK:
+            if feed.epoch == epoch:
+                feed.rebuilding = False
+                if feed.base is None:
+                    feed.collecting = False
+
+
+class _PendingPageCheckpoint(request_budget.ReadCheckpoint):
+    # A busy store can still answer within the release check's time allowance.
+    waits_for_store_locks = True
 
 
 def _store_page_paths(vault_root: Path) -> Collection[str]:
     """Keep acknowledged page names even while their Markdown projection is pending."""
+    from ..collection_store import connection
     from ..vault_store import mode, read
 
     if not mode.store_mode_for_reads(vault_root):
@@ -786,13 +799,23 @@ def _store_page_paths(vault_root: Path) -> Collection[str]:
     # A projection leaves the queue only after the file exists. Read the queue
     # before the walk. The gate needs committed names even if its request
     # snapshot predates a write.
-    request_budget.checkpoint()
-    with read.snapshot(vault_root, join_request=False, holder="artifact-census") as view:
-        paths = []
-        for path in view.page_paths_pending_projection():
-            foreground_priority.check_cancelled()
-            paths.append(path)
-        return paths
+    check = request_budget.current_checkpoint()
+    if check is not None and not check.bound_store_reads:
+        check = _PendingPageCheckpoint(check.budget, bound_store_reads=True)
+    with request_budget.checking(check):
+        try:
+            with read.snapshot(vault_root, join_request=False, holder="artifact-census") as view:
+                paths = []
+                for path in view.page_paths_pending_projection():
+                    foreground_priority.check_cancelled()
+                    paths.append(path)
+                request_budget.checkpoint()
+                return paths
+        except sqlite3.OperationalError as error:
+            if check is not None:
+                check()
+                connection.refuse_locked_release(error)
+            raise
 
 
 def _relatives(vault_root: Path, paths: Iterable[os.PathLike[str] | str]) -> list[str]:
@@ -834,7 +857,9 @@ def _note(
             known = feed.base.by_path if feed.base is not None else {}
             for relative in relatives:
                 if created:
-                    if relative in known.get(relative.casefold(), ()):
+                    # The old base can know a name that this walk did not see.
+                    # Keep an acknowledged recreation across the pending swap.
+                    if not feed.rebuilding and relative in known.get(relative.casefold(), ()):
                         continue
                     if relative not in feed.added:
                         feed.version += 1

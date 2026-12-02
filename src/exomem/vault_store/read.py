@@ -21,7 +21,7 @@ from pathlib import Path
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, TypeVar
 
-from .. import find_corpus, reserved_paths, semantic_index, vault
+from .. import find_corpus, request_budget, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
 from ..kbdir import managed_root_rel
 from . import mode, ownership
@@ -286,12 +286,13 @@ class StoreSnapshot:
         """Page names that a directory walk might miss, in bounded key ranges."""
         after = ""
         while True:
+            request_budget.checkpoint()
             rows = self.connection.execute(
-                "SELECT q.path FROM store_projection_queue q JOIN store_pages p ON p.path = q.path "
+                "SELECT q.path, EXISTS(SELECT 1 FROM store_pages p WHERE p.path = q.path) FROM store_projection_queue q "
                 "WHERE q.path > ? ORDER BY q.path LIMIT ?",
                 (after, KEYS_PER_QUERY),
             ).fetchall()
-            yield from (path for path, in rows)
+            yield from (path for path, present in rows if present)
             if len(rows) < KEYS_PER_QUERY:
                 return
             after = rows[-1][0]

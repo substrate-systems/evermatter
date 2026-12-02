@@ -12,7 +12,8 @@ import io
 import os
 import sqlite3
 import sys
-from contextlib import closing
+import time
+from contextlib import closing, contextmanager
 
 import pytest
 from test_artifact_census_publication import _gate, _withhold_from_external
@@ -30,6 +31,7 @@ from exomem import (
     deferred_index,
     mode,
     note,
+    request_budget,
     workflow_contracts,
 )
 from exomem import vault as vault_module
@@ -255,6 +257,72 @@ def test_census_refresh_keeps_withheld_names_of_pages_still_awaiting_projection(
     assert _gate(served, text) == "See [withheld]."
     assert artifact_census.rebuild_published(served, eager=True)
     assert _gate(served, text) == "See [withheld]."
+
+
+def test_census_withholds_a_page_recreated_after_the_rebuild_walk(served, writer, monkeypatch):  # noqa: F811
+    _withhold_from_external(served, "Notes/**")
+    path = served / GAMMA
+    text = f"See {path.name}."
+
+    def create():
+        vault_module.batch_atomic_write(
+            [planned(served, GAMMA, GAMMA_TEXT, create_only=True)],
+            vault_root=served,
+            post_commit_fanout=False,
+        )
+
+    create()
+    assert artifact_census.rebuild_published(served, eager=True)
+    assert _gate(served, text) == "See [withheld]."
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", deletes=(write.PageDelete(GAMMA),),
+    ))
+    walk = artifact_census._walk_census
+
+    def recreate_after_walk(root, **options):
+        census = walk(root, **options)
+        assert GAMMA not in census.by_path.get(GAMMA.casefold(), ())
+        create()
+        assert not path.exists()
+        return census
+
+    with monkeypatch.context() as patch:
+        patch.setattr(artifact_census, "_walk_census", recreate_after_walk)
+        assert artifact_census.rebuild_published(served, eager=True)
+
+    assert _gate(served, text) == "See [withheld]."
+
+
+def test_a_busy_store_census_returns_a_typed_release_outcome_within_the_allowance(stored, monkeypatch):  # noqa: F811
+    _withhold_from_external(stored, "Notes/**")
+    artifact_census.withdraw(stored)
+    original = read.snapshot
+    budget = request_budget.RequestBudget(seconds=30.0)
+    entered = []
+
+    @contextmanager
+    def hold_during_census(root, **options):
+        if options.get("holder") != "artifact-census":
+            with original(root, **options) as view:
+                yield view
+            return
+        with closing(sqlite3.connect(connection.store_path(root), timeout=0)) as locker:
+            locker.execute("PRAGMA locking_mode=EXCLUSIVE")
+            locker.execute("BEGIN EXCLUSIVE")
+            entered.append(time.monotonic())
+            budget.deadline = entered[0] + 0.1
+            with original(root, **options) as view:
+                yield view
+
+    with monkeypatch.context() as patch:
+        patch.setattr(read, "snapshot", hold_during_census)
+        with request_budget.checking(request_budget.ReadCheckpoint(budget)):
+            with pytest.raises((request_budget.ReadBudgetExhausted, OpError)) as held:
+                _gate(stored, "See Alpha.md.")
+    assert entered and time.monotonic() - entered[0] < 1.0
+    if isinstance(held.value, OpError):
+        assert held.value.code == "COLLECTION_STORE_BUSY"
+    assert _gate(stored, "See Alpha.md.") == "See [withheld]."
 
 
 def test_a_batch_that_fails_after_its_commit_point_reports_each_stored_note_as_written(
