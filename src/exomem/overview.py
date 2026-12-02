@@ -393,19 +393,18 @@ def overview(
     # select shown folders: depth cap rolls deeper folders into ancestors,
     # breadth cap keeps the busiest children with an explicit omitted count
     shown: dict[str, int] = {}
+    filter_depth_counts = release_keep is not None and store_mode.store_mode_for_reads(root)
 
     def _select(rp: str) -> None:
         st = dirstats[rp]
+        children = st.children
+        if release_keep is not None and (st.depth < max_depth or filter_depth_counts):
+            # Use the same visible children for the tree and its omitted count.
+            children = [child for child in children if dirstats[child].files_rec > 0]
         if st.depth >= max_depth:
-            shown[rp] = len(st.children)
+            shown[rp] = len(children)
             return
-        ranked = sorted(st.children, key=lambda c: (-dirstats[c].files_rec, c))
-        if release_keep is not None:
-            # A folder whose every page was pruned must not appear as an
-            # empty node: "this folder exists and holds nothing you may see"
-            # is the same disclosure the counts were making. It reads as a
-            # folder that is not there.
-            ranked = [c for c in ranked if dirstats[c].files_rec > 0]
+        ranked = sorted(children, key=lambda c: (-dirstats[c].files_rec, c))
         keep = ranked[:BREADTH_CAP]
         shown[rp] = len(ranked) - len(keep)
         for child in sorted(keep):

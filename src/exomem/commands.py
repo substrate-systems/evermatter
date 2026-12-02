@@ -3413,7 +3413,7 @@ def op_find(
                 if not signals:
                     hit.pop("signals", None)
         if projection_runtime is None:
-            ref_index = memory_refs_module.ReferenceIndex(vault_root)
+            ref_index = egress_module.reply_reference_index(vault_root, purpose=purpose)
             # The recall serializer is the one caller the no-walk contract
             # governs: a cold sidecar here declines with the retryable warming
             # outcome and one background rebuild instead of scanning the corpus
@@ -3608,7 +3608,7 @@ def _snapshot_memory_ref(vault_root: Path, path: str, frontmatter: Mapping[str, 
     if normalized is None:
         return None
     expected = memory_refs_module.memory_ref(normalized)
-    indexed = memory_refs_module.ReferenceIndex(vault_root).ref_for_path(path)
+    indexed = egress_module.reply_reference_index(vault_root).ref_for_path(path)
     return expected if indexed == expected else None
 
 

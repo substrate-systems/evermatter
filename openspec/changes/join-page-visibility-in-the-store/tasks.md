@@ -73,6 +73,7 @@
   - Remove the expected ranking failure from the most-withheld `search` proof once the two result orders agree.
   - Done when: a `find` test with many better-ranked withheld pages returns the released hits that the vault without them returns, and no withheld page. A test shows a restricted caller's document-frequency statistics do not include withheld pages.
 - [ ] 5.2 Convert `ask_memory`, the working set and activation to the governed views. Protect the store-file tables that D9 lists for batch 5: the lexical page rows, `semantic_units` and its sibling tables. Add each sidecar file that these readers use (the embedding sidecar and the working-set index) to the schema-walk check, with its own registry entries, inner views and binding. The heat store and the context catalogue stay unguarded by this change, even though activation, `topic_brief` and `dreamer_families` read them.
+  - Include the stable references of recalled pages in the parity proof when a withheld page shares the same id.
   - Done when: each converted route has a recorded old-and-new comparison on the drill vault, and the parity checks and the registered-read run pass.
 - [ ] 5.3 Delete the per-path loop of `_stored_admission_many` for converted readers, and the published verdicts and `_page_signatures` walk of the lexical catalogue for `find` admission. Keep D13's map, `_decide_path` and the admitted statistics.
   - Done when: the deleted routes are gone, the terminal postfilter still decides each path that a result names, and the parity checks pass.

@@ -14,7 +14,13 @@ from contextlib import closing
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_graph_readers import CLAIM, LAMP, SECRET, TIDE, write_pages
-from test_vault_store_migration import ALPHA, BETA, migrate_apply, vault  # noqa: F401
+from test_vault_store_migration import (  # noqa: F401
+    ALPHA,
+    BETA,
+    build_indexes,
+    migrate_apply,
+    vault,
+)
 from test_vault_store_read_surface import (
     READ_INVOCATIONS,
     SAMPLES,
@@ -27,6 +33,7 @@ from test_vault_store_read_surface import (
 )
 from test_vault_store_readers import EXTERNAL
 
+from exomem import memory_refs
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance import egress
@@ -107,6 +114,36 @@ def external_answer(command, root, arguments, source_schema):
         return comparable(answer(command, root, arguments, source_schema, store=True))
 
 
+def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkeypatch, request):  # noqa: F811
+    """A stored duplicate of a visible page's id must have no effect when the caller cannot see it."""
+    command, arguments, source_schema = prepare_sample(vault, monkeypatch, request, "get")
+    twin = "Knowledge Base/Notes/Hidden/Twin.md"
+    write_pages(vault, {twin: "---\ntitle: Twin\ntype: note\ntags: [secret]\n---\n\nHidden twin.\n"})
+    identity = memory_refs.new_id()
+    for path in (CLAIM, twin):
+        page = vault / path
+        updated, _ = memory_refs.add_id_to_markdown(page.read_text(), identity)
+        page.write_text(updated)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    _, named = page_titles(vault)
+    assert CLAIM in named and twin not in named
+    assert memory_refs.ReferenceIndex(vault).ref_for_path(CLAIM) is None
+
+    def point_and_hit_refs():
+        page = external_answer(command, vault, arguments, source_schema)
+        assert page["path"] == CLAIM
+        result = external_answer(READ_INVOCATIONS["find"], vault, SAMPLES["find"], source_schema)
+        hits = result if isinstance(result, list) else result["hits"]
+        hit = next(hit for hit in hits if hit["path"] == CLAIM)
+        return page.get("ref"), hit.get("ref")
+
+    with_twin = point_and_hit_refs()
+    delete_pages(vault, {twin})
+    expected = memory_refs.memory_ref(identity)
+    assert with_twin == point_and_hit_refs() == (expected, expected)
+
+
 @pytest.mark.parametrize("sample", sorted(READ_INVOCATIONS))
 @pytest.mark.parametrize("layout", ["few-withheld", "most-withheld"])
 def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault, monkeypatch, request, sample, layout):  # noqa: F811
@@ -124,6 +161,9 @@ def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault
         }
         write_pages(vault, hidden)
     command, arguments, source_schema = prepare_sample(vault, monkeypatch, request, sample)
+    if sample == "overview":
+        # A depth cap still counts the visible child folders it omits.
+        arguments["max_depth"] = 0
     assert migrate_apply(vault) == 0
     titles, named = page_titles(vault)
     withheld = {path: title for path, title in titles.items() if path not in named}
