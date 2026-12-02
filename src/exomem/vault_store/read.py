@@ -282,6 +282,20 @@ class StoreSnapshot:
         """The path of every page that the store holds, in one query over the key."""
         return frozenset(path for path, in self.connection.execute("SELECT path FROM store_pages"))
 
+    def page_paths_pending_projection(self) -> Iterator[str]:
+        """Page names that a directory walk might miss, in bounded key ranges."""
+        after = ""
+        while True:
+            rows = self.connection.execute(
+                "SELECT q.path FROM store_projection_queue q JOIN store_pages p ON p.path = q.path "
+                "WHERE q.path > ? ORDER BY q.path LIMIT ?",
+                (after, KEYS_PER_QUERY),
+            ).fetchall()
+            yield from (path for path, in rows)
+            if len(rows) < KEYS_PER_QUERY:
+                return
+            after = rows[-1][0]
+
     def page_hashes(self, rels: Iterable[str]) -> dict[str, str]:
         """The SHA-256 of each page in ``rels`` that the store holds, read from the metadata index."""
         return dict(self._each(rels, "path, sha256", source=_META_FROM))

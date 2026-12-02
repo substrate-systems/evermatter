@@ -35,7 +35,7 @@ from re._casefix import _EXTRA_CASES as _SRE_EXTRA_CASES
 from types import MappingProxyType
 from urllib.parse import unquote
 
-from .. import context_refs, held_fs, originals, request_budget, vault
+from .. import context_refs, foreground_priority, held_fs, originals, request_budget, vault
 from ..kbdir import managed_join, managed_root_rel, managed_split, managed_splitter
 
 #: A literal alias starts and ends where the text does not continue a path.
@@ -292,6 +292,8 @@ class ArtifactCensus:
     #: The same aliases of the originals that pages named like companions may bind (`_Tables.add_file`). Their
     #: literal aliases are in `literals`.
     filings: ArtifactCensus | None = None
+    #: Store pages whose projection was absent from the walk.
+    unprojected: frozenset[str] = frozenset()
 
     @classmethod
     def empty(cls) -> ArtifactCensus:
@@ -381,14 +383,18 @@ class _Tables:
         )
 
 
-def _census_from(listings: Mapping[str, _Listing]) -> ArtifactCensus:
+def _census_from(
+    listings: Mapping[str, _Listing], unprojected: frozenset[str],
+) -> ArtifactCensus:
     tables = _Tables()
     for directory, listing in listings.items():
         request_budget.checkpoint()
         for name in listing.files:
             request_budget.checkpoint()
             tables.add_file(f"{directory}/{name}" if directory else name)
-    return tables.census(listings)
+    for path in sorted(unprojected):
+        tables.add_file(path)
+    return replace(tables.census(listings), unprojected=unprojected)
 
 
 def _census_from_rels(rels: Iterable[str]) -> ArtifactCensus:
@@ -413,12 +419,22 @@ def _vault_key(vault_root: Path | str) -> tuple[str, str]:
     return (_resolved_root(os.fspath(vault_root)), managed_root_rel())
 
 
+def _listed_file(listings: Mapping[str, _Listing], path: str) -> bool:
+    directory, _, name = path.rpartition("/")
+    listing = listings.get(directory)
+    if listing is None:
+        return False
+    index = bisect.bisect_left(listing.files, name)
+    return index < len(listing.files) and listing.files[index] == name
+
+
 def _walk_census(
     vault_root: Path,
     *,
     relist: Collection[str] = (),
     forget: bool = False,
     between: Callable[[], object] | None = None,
+    store_paths: Collection[str] = (),
 ) -> ArtifactCensus:
     key = _vault_key(vault_root)
     with _CENSUS_LOCK:
@@ -433,10 +449,11 @@ def _walk_census(
         relist=relist,
         between=between,
     )
-    if previous is not None and previous.same_names(listings):
+    unprojected = frozenset(path for path in store_paths if not _listed_file(listings, path))
+    if previous is not None and previous.unprojected == unprojected and previous.same_names(listings):
         census = replace(previous, listings=MappingProxyType(listings))
     else:
-        census = _census_from(listings)
+        census = _census_from(listings, unprojected)
     with _CENSUS_LOCK:
         _CENSUSES.pop(key, None)
         _CENSUSES[key] = census
@@ -572,8 +589,8 @@ _DIRTY_LIMIT = 4096
 class _Feed:
     """One vault's published census and the changes noted since its walk began.
 
-    `sequence` orders the notes. A walk that began at sequence N holds every
-    file noted at or before N, so publishing it drops those notes.
+    `sequence` orders the notes. A rebuild that began at sequence N reads the
+    store and files after N, so publishing it drops notes at or before N.
     """
 
     base: ArtifactCensus | None = None
@@ -589,6 +606,7 @@ class _Feed:
     version: int = 0
     collecting: bool = False
     demanded: bool = False
+    demand_wake: threading.Event | None = None
 
 
 _FEEDS: OrderedDict[tuple[str, str], _Feed] = OrderedDict()
@@ -622,19 +640,32 @@ def withdraw(vault_root: Path) -> None:
             _withdraw_locked(feed)
 
 
-def published_view(vault_root: Path) -> CensusView | None:
-    """The published base and overlay, or `None` while the vault has none.
-
-    Asking marks the vault as wanted: the background owner publishes only for
-    a vault that a request needed, so an idle vault costs nothing.
-    """
+def register_demand_wake(vault_root: Path, wake: threading.Event) -> None:
+    """Wake the observing watcher for the first demand, including earlier requests."""
     key = _vault_key(vault_root)
     with _CENSUS_LOCK:
         feed = _feed_locked(key)
-        feed.demanded = True
-        base = feed.base
-        if base is None:
+        feed.demand_wake = wake
+        if feed.demanded:
+            wake.set()
+
+
+def unregister_demand_wake(vault_root: Path, wake: threading.Event) -> None:
+    key = _vault_key(vault_root)
+    with _CENSUS_LOCK:
+        feed = _FEEDS.get(key)
+        if feed is not None and feed.demand_wake is wake:
+            feed.demand_wake = None
+
+
+def published_view(vault_root: Path) -> CensusView | None:
+    """The published base and overlay, or `None` while the vault has none."""
+    key = _vault_key(vault_root)
+    with _CENSUS_LOCK:
+        feed = _FEEDS.get(key)
+        if feed is None or feed.base is None:
             return None
+        base = feed.base
         overlay = feed.overlay
         rels = tuple(feed.added) if overlay is None else ()
         version = feed.version
@@ -648,7 +679,21 @@ def published_view(vault_root: Path) -> CensusView | None:
 
 def request_census(vault_root: Path) -> CensusView:
     """What a request resolves against: the published census, else a walk of the vault."""
-    return published_view(vault_root) or CensusView(vault_census(vault_root))
+    published = published_view(vault_root)
+    if published is not None:
+        return published
+    try:
+        return CensusView(vault_census(vault_root))
+    finally:
+        # Wake the publisher after the first fallback. It can reuse the walk's
+        # listings and aliases, and it cannot compete with that first walk.
+        key = _vault_key(vault_root)
+        with _CENSUS_LOCK:
+            feed = _feed_locked(key)
+            if not feed.demanded:
+                feed.demanded = True
+                if feed.demand_wake is not None:
+                    feed.demand_wake.set()
 
 
 def rebuild_published(
@@ -656,6 +701,7 @@ def rebuild_published(
     *,
     eager: bool = False,
     between: Callable[[], object] | None = None,
+    stop: threading.Event | None = None,
 ) -> bool:
     """Walk the vault and publish the census as the base; the background owner's one call.
 
@@ -668,22 +714,27 @@ def rebuild_published(
         return False
     key = _vault_key(vault_root)
     with _CENSUS_LOCK:
+        if stop is not None and stop.is_set():
+            return False
         feed = _feed_locked(key)
-        if not (eager or feed.demanded):
-            return feed.base is not None
+        if not (eager or feed.demanded or feed.base is not None):
+            return False
         started, epoch = feed.sequence, feed.epoch
         feed.collecting = True
         relist = frozenset(feed.dirty)
         forget = feed.relist_all_after > 0
     try:
-        census = _walk_census(vault_root, relist=relist, forget=forget, between=between)
+        store_paths = _store_page_paths(vault_root)
+        census = _walk_census(
+            vault_root, relist=relist, forget=forget, between=between, store_paths=store_paths,
+        )
     except BaseException:
         with _CENSUS_LOCK:
             if feed.base is None:
                 feed.collecting = False
         raise
     with _CENSUS_LOCK:
-        if feed.epoch != epoch:
+        if feed.epoch != epoch or (stop is not None and stop.is_set()):
             return False
         feed.base = census
         feed.added = {rel: seq for rel, seq in feed.added.items() if seq > started}
@@ -693,6 +744,22 @@ def rebuild_published(
         feed.overlay = None
         feed.version += 1
     return True
+
+
+def _store_page_paths(vault_root: Path) -> Collection[str]:
+    """Keep acknowledged page names even while their Markdown projection is pending."""
+    from ..vault_store import mode, read
+
+    if not mode.store_mode_for_reads(vault_root):
+        return ()
+    # A projection leaves the queue only after the file exists. Read the queue
+    # before the walk, with collection already active for concurrent commits.
+    with read.snapshot(vault_root, join_request=False, holder="artifact-census") as view:
+        paths = []
+        for path in view.page_paths_pending_projection():
+            foreground_priority.check_cancelled()
+            paths.append(path)
+        return paths
 
 
 def _relatives(vault_root: Path, paths: Iterable[os.PathLike[str] | str]) -> list[str]:

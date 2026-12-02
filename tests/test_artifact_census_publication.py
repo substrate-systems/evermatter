@@ -8,6 +8,8 @@ directory walks that the request makes.
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,7 @@ from exomem import create_file, move_file, preserve, reserved_paths
 from exomem.file_watcher import FileWatcher
 from exomem.governance import artifact_census, egress, lifecycle, membership, policy
 from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+from exomem.vault_store.importer import Importer, ImportReport
 
 KB = "Knowledge Base"
 WITHHELD_DIR = f"{KB}/Notes/Patterns"
@@ -63,7 +66,7 @@ def _write(vault: Path, rel: str, data: bytes = b"data") -> Path:
 
 def _publish(vault: Path) -> None:
     """What the running service does: a request wants the census, then the owner builds it."""
-    assert artifact_census.published_view(vault) is None
+    assert not artifact_census.request_census(vault).published
     watcher = FileWatcher(vault)
     watcher.arm_optional_recovery()
     watcher._publish_census_if_needed()
@@ -218,6 +221,40 @@ def test_an_unpublished_census_takes_the_walk_and_is_never_empty(
     assert egress.WITHHELD_REFERENCE in released
     assert "_walk_listings" in walks, "no census was published, yet the request did not walk"
     assert artifact_census.published_view(vault) is None
+
+
+def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(
+    vault: Path, walks: list[str],
+) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/orchid-pending-import.txt")
+    entered, finish = threading.Event(), threading.Event()
+
+    class HeldImporter(Importer):
+        def sweep(self) -> ImportReport:
+            entered.set()
+            assert finish.wait(30)
+            return ImportReport()
+
+    watcher = FileWatcher(vault, importer=HeldImporter(vault))
+    assert watcher.start()
+    try:
+        assert entered.wait(10)
+        assert walks == []
+        text = "See orchid-pending-import.txt."
+        assert _gate(vault, text) == "See [withheld]."
+
+        until = time.monotonic() + 10
+        while artifact_census.published_view(vault) is None and time.monotonic() < until:
+            time.sleep(0.01)
+        assert artifact_census.published_view(vault) is not None
+        assert not finish.is_set()
+        walks.clear()
+        assert _gate(vault, text) == "See [withheld]."
+        assert walks == []
+    finally:
+        finish.set()
+        watcher.stop()
 
 
 def test_an_unpublished_census_redacts_a_withheld_path_that_ends_a_sentence(vault: Path) -> None:

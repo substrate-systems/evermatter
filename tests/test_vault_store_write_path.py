@@ -15,6 +15,7 @@ import sys
 from contextlib import closing
 
 import pytest
+from test_artifact_census_publication import _gate, _withhold_from_external
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_media_store import selected_store as selected_store
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, vault  # noqa: F401
@@ -231,6 +232,28 @@ def test_create_note_is_searchable_and_linked_when_it_returns_and_writes_no_mark
     assert tree(served) == before, "a store-mode write must change no Markdown byte on disk"
     assert not (served / created).exists()
     assert deferred_index.snapshot(served) == receipts, "the drain follows audit rows, not receipts"
+
+
+def test_census_refresh_keeps_withheld_names_of_pages_still_awaiting_projection(served):
+    _withhold_from_external(served, "Notes/**")
+    assert artifact_census.rebuild_published(served, eager=True)
+    created = commands.op_remember(
+        served,
+        title="Quokka transit schedule",
+        status="draft",
+        content="## Observations\n\n- [finding] The quokka visits the depot before sunrise.\n",
+        summary="A synthetic finding for the field test.",
+    )["path"]
+    text = f"See {os.path.basename(created)}."
+    assert not (served / created).exists()
+    assert _gate(served, text) == "See [withheld]."
+
+    assert artifact_census.rebuild_published(served, eager=True)
+    assert _gate(served, text) == "See [withheld]."
+
+    artifact_census.withdraw(served)
+    assert artifact_census.rebuild_published(served, eager=True)
+    assert _gate(served, text) == "See [withheld]."
 
 
 def test_a_batch_that_fails_after_its_commit_point_reports_each_stored_note_as_written(
