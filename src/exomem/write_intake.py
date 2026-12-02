@@ -1658,6 +1658,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
     in a recorded outcome and the row never stays applying behind the queue.
     """
     from . import auth_sessions, cli_ops
+    from .writer_lease import StoredRefusal
 
     replay = _Replay(vault_root, claim, commit_reached=claim.commit_reached, stop=stop)
     token = _REPLAY.set(replay)
@@ -1736,7 +1737,10 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             # The stop ended a wait the save needed, such as episode reference re-planning: the
             # refusal proves nothing committed, so the save stays queued for the next process.
             return (QUEUED, code)
-        rolled_back = not claim.commit_reached and replay.rolled_back_error is error
+        # A stored refusal states what its first attempt left: that attempt refused before any commit.
+        rolled_back = isinstance(error, StoredRefusal) or (
+            not claim.commit_reached and replay.rolled_back_error is error
+        )
         reported_commit = write_intake_access.failure_commit_status(refusal) is True
         cleanup_failure = code == write_intake_access.COMMITTED_FAILURE_CODE
         commit_proved = reported_commit and (not cleanup_failure or replay.requested_commit_confirmed)

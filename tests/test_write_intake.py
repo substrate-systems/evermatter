@@ -20,6 +20,7 @@ import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
+from functools import wraps
 from pathlib import Path
 
 import pytest
@@ -5651,3 +5652,67 @@ def test_an_uncertain_replay_marks_its_identity_and_waits_for_proof_before_anoth
     assert failed["error"]["committed"] is None
     assert failed["arguments"]["title"] == "Queued save 32"
     assert not _pages_titled(vault, "Queued save 32")
+
+
+def test_a_clean_refusal_after_a_slow_first_attempt_is_what_the_retry_reports(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the store thread kept running a save whose first attempt overran its wait, then refused it
+    with nothing committed. That refusal was never stored, so the retry ended as `MUTATION_OUTCOME_UNKNOWN`."""
+    _writer, holder = managers
+    observation = {
+        "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+        "operation": "add", "category": "operating_constraint", "content": "A refused save reports its refusal",
+    }
+    page = vault / observation["path"]
+    before = page.read_bytes()
+    real_invoke = write_intake.invoke_in_background
+    leaf_running, release, attempts = threading.Event(), threading.Event(), []
+
+    def overrun_the_first_attempt(principal, descriptor, command, *args, **kwargs):
+        if command.name != "observe_memory":
+            return real_invoke(principal, descriptor, command, *args, **kwargs)
+        attempts.append(kwargs["idempotency_key"])
+        if len(attempts) > 1:
+            return real_invoke(principal, descriptor, command, *args, **kwargs)
+
+        @wraps(command.leaf)
+        def leaf_that_refuses_once_released(*_leaf_args, **_leaf_kwargs):
+            leaf_running.set()
+            assert release.wait(_LAND_SECONDS)
+            # What the commit raises inside its lock, before it writes anything.
+            raise ValueError("LIFECYCLE_TRANSITION_STALE: the page's review record matches neither of its sides")
+
+        def continue_as_the_store_thread() -> None:
+            with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
+                real_invoke(principal, descriptor, replace(command, leaf=leaf_that_refuses_once_released),
+                            *args, **kwargs)
+
+        # The leaf goes on, on another thread, after the request thread's wait for it has ended.
+        threading.Thread(target=contextvars.copy_context().run, args=(continue_as_the_store_thread,)).start()
+        assert leaf_running.wait(_LAND_SECONDS)
+        raise OpError("MUTATION_ACKNOWLEDGEMENT_PENDING", "still running", "retry",
+                      details={"status": "uncertain", "committed": None})
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", overrun_the_first_attempt)
+    with _Hold(holder, vault):
+        ref = _send(_command("observe_memory"), vault, observation)["queued_write"]["ref"]
+    deadline = time.monotonic() + _LAND_SECONDS
+    while not leaf_running.is_set() or not _commit_marked_for(vault, ref):
+        assert time.monotonic() < deadline, "the first attempt never overran its wait"
+        time.sleep(0.05)
+    release.set()
+
+    failed = _wait_for_state(vault, ref, "failed")
+
+    assert (failed["error"]["code"], failed["error"]["committed"]) == ("LIFECYCLE_TRANSITION_STALE", False)
+    assert len(attempts) == 2
+    assert page.read_bytes() == before
+
+
+def _commit_marked_for(vault: Path, ref: str) -> bool:
+    with write_intake._store(vault, mode="read") as reader:
+        row = reader.execute(
+            "SELECT commit_reached FROM intake WHERE id = ?", (ref.removeprefix(write_intake.REF_PREFIX),)
+        ).fetchone()
+    return bool(row and row[0])

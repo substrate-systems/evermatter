@@ -201,6 +201,8 @@ _IDEMPOTENCY_LEGACY_OWNER_GRACE_SECONDS = 600.0
 _IDEMPOTENCY_START_SWEEP_LIMIT = 64
 _OUTCOME_UNKNOWN_TERMINAL = ("exomem.outcome-unknown", 1)
 _OUTCOME_UNKNOWN_PAYLOAD = pickle.dumps(_OUTCOME_UNKNOWN_TERMINAL)
+#: Tag of a stored definite refusal: `(tag, 1, public refusal)`. See `IdempotencyStore._keep_refusal`.
+_REFUSED_TERMINAL_TAG = "exomem.definite-refusal"
 _WINDOWS_DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
 _WINDOWS_SECRET_ENVELOPE_MAGIC = b"EXID"
 _WINDOWS_SECRET_ENVELOPE_VERSION = 1
@@ -2125,6 +2127,17 @@ class _ReceiptOnlyCleanupFailure(OpError):
         super().__init__(
             _COMMITTED_FAILURE_CODE, _COMMITTED_FAILURE_MESSAGE, _COMMITTED_FAILURE_REMEDIATION,
             details={"outcome": {"committed": True}},
+        )
+
+
+class StoredRefusal(OpError):
+    """A leaf's refusal, replayed from the idempotency store to the retry of an identity whose
+    first attempt outran its caller's wait. It proves that nothing committed."""
+
+    def __init__(self, refusal: Mapping[str, Any]) -> None:
+        super().__init__(
+            str(refusal["code"]), str(refusal.get("message") or ""), refusal.get("remediation"),
+            details={key: value for key, value in refusal.items() if key not in ("code", "message", "remediation")},
         )
 
 
@@ -4166,7 +4179,8 @@ class IdempotencyStore:
                 and isinstance(error, Exception)
                 and (commit_observed is None or not commit_observed())
             ):
-                self._delete_executing(key, digest, attempt)
+                if not (existing_only is not None and existing_only() and self._keep_refusal(key, digest, error)):
+                    self._delete_executing(key, digest, attempt)
                 if commit_observed is not None and on_rollback is not None:
                     on_rollback(error)
             elif not leaf_started and not attempt.reconciling:
@@ -4551,6 +4565,8 @@ class IdempotencyStore:
                 return "committed_failure", failure
             if completed == _OUTCOME_UNKNOWN_TERMINAL:
                 return "outcome_unknown", None
+            if isinstance(completed, tuple) and completed[:1] == (_REFUSED_TERMINAL_TAG,):
+                return "refused", StoredRefusal(completed[2])
             return "completed", completed
         if state == "committed_failure":
             try:
@@ -4683,7 +4699,7 @@ class IdempotencyStore:
             return as_replay(stored)
         if disposition == "committed_failure":
             raise stored
-        if disposition == "committed_uncertain":
+        if disposition in ("committed_uncertain", "refused"):
             raise stored
         raise self._reconciliation_error("cached mutation state")
 
@@ -4840,6 +4856,34 @@ class IdempotencyStore:
                     "pending idempotency marker changed before committed failure update"
                 )
         _log_mutation_event("terminal", receipt=_receipt_tag(key))
+
+    def _keep_refusal(self, key: str, digest: str, error: Exception) -> bool:
+        """Store a leaf's definite refusal as the identity's terminal, and say whether it was stored.
+
+        Only a retry of an identity that an intake marked uncertain asks for this (`existing_only`):
+        its first attempt outran the caller's wait and the leaf refused afterwards. Deleting the row
+        then left the retry nothing to replay, and it may not run the leaf again, so it ended as
+        `MUTATION_OUTCOME_UNKNOWN`. The refusal was raised before any commit, so replaying it is exact.
+        A retryable refusal (busy, warming) is not an outcome and an uncertain or committed one is no
+        refusal, so those keep the row's deletion. A Source result keeps its own custody row.
+        """
+        from . import source_result_custody
+        from .cli_ops import public_refusal
+
+        refusal = public_refusal(error)
+        if (
+            refusal is None
+            or refusal.get("status") == "retryable"
+            or refusal.get("committed", False) is not False
+            or source_result_custody.current(self) is not None
+        ):
+            return False
+        try:
+            self._persist_completed(key, digest, (_REFUSED_TERMINAL_TAG, 1, {**refusal, "committed": False}))
+        except Exception:  # noqa: BLE001 - the unstored refusal is today's outcome: the row goes
+            return False
+        self._notify_waiters()
+        return True
 
     def _delete_pending(self, key: str, digest: str) -> None:
         with self._connect() as conn:
