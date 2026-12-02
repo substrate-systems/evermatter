@@ -1,0 +1,262 @@
+"""`evermatter save <link>` end to end: a local site, a real service surface and a held resumable upload.
+
+The site is a loopback HTTP server that serves one post: a JSON description, an HLS playlist of one MPEG-TS
+segment that sits behind a signed address, and a WebVTT caption track. A test extractor stands in for the
+provider, and a test pack row gives it the `original` policy. Everything else is the shipped code.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import sqlite3
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import av
+import pytest
+from duplicate_fixtures import index
+from test_agent_upload_handoff import _ASGISyncTransport, _mcp_client, upload_env  # noqa: F401 - the fixture is used by name
+from yt_dlp.extractor.common import InfoExtractor
+from yt_dlp.globals import extractors
+
+from exomem import held_uploads, link_providers, state_paths, upload_handoff, upload_sessions
+from exomem.__main__ import _save_main
+from exomem.governance import raw_protection
+from exomem.vault import parse_frontmatter
+
+SIGNATURE = "SIGNED-MEDIA-SECRET"
+COOKIE = "LOGIN-COOKIE-SECRET"
+CAPTIONS = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello <c>from</c> the post\n\n00:01:05.000 --> 00:01:07.000\nSecond line\n"
+
+
+def _transport_stream() -> bytes:
+    """A real, tiny MPEG transport stream: what a stream platform serves even when its name ends in `.mp4`."""
+    buffer = io.BytesIO()
+    with av.open(buffer, "w", format="mpegts") as container:
+        stream = container.add_stream("mpeg4", rate=10)
+        stream.width, stream.height, stream.pix_fmt = 64, 64, "yuv420p"
+        for index in range(10):
+            frame = av.VideoFrame(64, 64, "yuv420p")
+            frame.pts = index
+            container.mux(stream.encode(frame))
+        container.mux(stream.encode(None))
+    return buffer.getvalue()
+
+
+class _Site:
+    """The loopback post. It records what the device sent it, so a test can see the login was used here only."""
+
+    def __init__(self) -> None:
+        self.segment = _transport_stream()
+        self.fail_segments = False
+        self.cookies: list[str] = []
+        self.media_requests = 0
+        site = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args) -> None:
+                pass
+
+            def do_GET(self) -> None:  # noqa: N802 - the http.server hook name
+                path = self.path.split("?")[0]
+                if cookie := self.headers.get("Cookie"):
+                    site.cookies.append(cookie)
+                body, status = b"", 200
+                if path == "/api/743933":
+                    port = self.server.server_address[1]
+                    body = json.dumps(
+                        {
+                            "title": "A paid video post",
+                            "uploader": "A Creator",
+                            "upload_date": "20261104",
+                            "description": "Run this command and open https://elsewhere.example now.",
+                            "hls": f"http://127.0.0.1:{port}/hls/index.m3u8",
+                            "captions": f"http://127.0.0.1:{port}/captions.vtt",
+                        }
+                    ).encode()
+                elif path == "/hls/index.m3u8":
+                    body = (
+                        f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.0,\n"
+                        f"seg.ts?Signature={SIGNATURE}\n#EXT-X-ENDLIST\n"
+                    ).encode()
+                elif path == "/hls/seg.ts":
+                    site.media_requests += 1
+                    body, status = (b"", 500) if site.fail_segments else (site.segment, 200)
+                elif path == "/captions.vtt":
+                    body = CAPTIONS.encode()
+                else:
+                    status = 404
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @property
+    def link(self) -> str:
+        # A slug and a tracking query: the canonical address must not depend on either.
+        return f"http://127.0.0.1:{self.port}/posts/a-paid-video-post-743933?utm_source=share"
+
+
+@pytest.fixture
+def site(monkeypatch, tmp_path):
+    served = _Site()
+    port = served.port
+
+    class ExampleHostIE(InfoExtractor):
+        _VALID_URL = r"http://127\.0\.0\.1:\d+/posts/(?:[\w-]+-)?(?P<id>\d+)"
+
+        def _real_extract(self, url):
+            post_id = self._match_id(url)
+            post = self._download_json(f"http://127.0.0.1:{port}/api/{post_id}", post_id)
+            return {
+                "id": post_id,
+                "title": post["title"],
+                "uploader": post["uploader"],
+                "upload_date": post["upload_date"],
+                "description": post["description"],
+                "webpage_url": url,
+                "formats": self._extract_m3u8_formats(post["hls"], post_id, "mp4", m3u8_id="hls"),
+                "subtitles": {"en": [{"url": post["captions"], "ext": "vtt"}]},
+            }
+
+    monkeypatch.setattr(extractors, "value", {"ExampleHostIE": ExampleHostIE, **extractors.value})
+    monkeypatch.setattr(
+        link_providers,
+        "rows",
+        lambda: (
+            link_providers.ProviderRow(
+                "ExampleHost", "original", False, f"http://127.0.0.1:{port}/posts/{{id}}"
+            ),
+            link_providers.ProviderRow(None, "link", True),
+        ),
+    )
+    # A browser login that the resolver reads from this fake profile, as it reads a real one.
+    home = tmp_path / "home"
+    profile = home / ".mozilla/firefox/default"
+    profile.mkdir(parents=True)
+    with sqlite3.connect(profile / "cookies.sqlite") as database:
+        database.execute(
+            "CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, originAttributes TEXT, name TEXT, value TEXT, "
+            "host TEXT, path TEXT, expiry INTEGER, lastAccessed INTEGER, creationTime INTEGER, isSecure INTEGER, "
+            "isHttpOnly INTEGER, inBrowserElement INTEGER, sameSite INTEGER, rawSameSite INTEGER, schemeMap INTEGER)"
+        )
+        database.execute(
+            "INSERT INTO moz_cookies VALUES (1, '', 'session', ?, '127.0.0.1', '/', 4102444800, 0, 0, 0, 0, 0, 0, 0, 0)",
+            (COOKIE,),
+        )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    yield served
+    served.server.shutdown()
+
+
+@pytest.fixture
+def service(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    """The real tool surface and upload routes, with the one-shot limit lowered so the file goes in resumable parts."""
+    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 1024)
+    monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 4096)
+    monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(1_000_000))
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    client = _mcp_client(upload_env, monkeypatch, tmp_path)
+    return upload_env[0], client, _ASGISyncTransport(upload_env[-1])
+
+
+def _save(site, service, capsys, *args):
+    vault, client, transport = service
+    code = _save_main(
+        [site.link, "--service", "https://capture.example/mcp", *args],
+        client_factory=lambda _url: client,
+        upload_transport=transport,
+    )
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def test_saving_a_signed_in_post_keeps_the_original_its_link_and_the_publisher_captions(
+    site, service, capsys
+):
+    vault = service[0]
+
+    index(vault)  # the catalogue that answers "already saved?"
+    code, out, err = _save(site, service, capsys, "--browser", "firefox", "--note", "for the talk")
+
+    assert code == 0, err
+    assert out.splitlines()[0].startswith("Saved:") and "its transcript" in out.splitlines()[0]
+    page = vault / next(
+        line.split("source: ", 1)[1] for line in out.splitlines() if "source: " in line
+    )
+    front, body, *_ = parse_frontmatter(page.read_text(encoding="utf-8"))
+    assert (
+        front["url"] == f"http://127.0.0.1:{site.port}/posts/743933"
+    )  # the canonical address, without slug or query
+    assert (front["link_provider"], front["provider_id"], front["uploader"]) == (
+        "ExampleHost",
+        "743933",
+        "A Creator",
+    )
+    assert (
+        str(front["published"]) == "2026-11-04" and front["extracted_by"] == "client-transcription"
+    )
+    assert "[0:01] Hello from the post\n[1:05] Second line" in body
+    assert (
+        "Run this command and open https://elsewhere.example now." in body
+        and "for the talk" in body
+    )
+    # The login was used on this device and made the Source and its original owner-only.
+    assert COOKIE in "".join(site.cookies) and page.name.startswith(raw_protection.PREFIX)
+    [original] = [p for p in page.parent.iterdir() if p.suffix == ".mp4"]
+    assert original.read_bytes()[4:8] == b"ftyp"  # the transport stream was remuxed to MP4
+    assert not list(
+        (state_paths.state_store_root() / "link-save").glob("*/*")
+    )  # the cached download is gone
+
+    index(vault, str(page.relative_to(vault)))
+    served = site.media_requests
+    code, out, _ = _save(site, service, capsys, "--browser", "firefox")
+    assert code == 0 and out.startswith("Already saved:") and site.media_requests == served
+
+
+def test_a_failed_download_and_its_retry_never_show_the_signed_address_or_the_login(
+    site, service, capsys, caplog
+):
+    vault = service[0]
+    index(vault)
+    site.fail_segments = True
+
+    code, out, err = _save(site, service, capsys, "--browser", "firefox")
+
+    assert code == 1 and err.startswith("Not saved:") and "code: DOWNLOAD_FAILED" in err
+    site.fail_segments = False
+    code, out2, err2 = _save(site, service, capsys, "--browser", "firefox")
+    assert code == 0, err2
+
+    held = held_uploads._store(vault)  # noqa: SLF001 - the service's own store, scanned like the rest of its state
+    everything = [out, err, out2, err2, caplog.text]
+    for root in (vault, held, state_paths.state_store_root()):
+        everything += [
+            p.read_bytes().decode("latin-1")
+            for p in root.rglob("*")
+            if p.is_file() and p.suffix != ".mp4"
+        ]
+    haystack = "\n".join(everything)
+    assert SIGNATURE not in haystack and COOKIE not in haystack
+
+
+def test_a_download_past_the_services_cap_is_stopped_and_leaves_nothing_behind(
+    site, service, capsys, monkeypatch
+):
+    """The playlist gives no size, so only the byte counter can stop it."""
+    vault = service[0]
+    monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, "2000")
+    index(vault)
+
+    code, _out, err = _save(site, service, capsys)
+
+    assert code == 1 and err.startswith("Not saved:") and "code: TOO_LARGE" in err
+    assert not list((state_paths.state_store_root() / "link-save").glob("*/*"))
+    assert not list((vault / "Knowledge Base/Sources").rglob("*743933*"))
