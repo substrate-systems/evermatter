@@ -1531,7 +1531,11 @@ def routing_targets(
                 path for path in (manifest_path, manifest.storage.source, *item_paths)
                 if ownership.relevant(path)
             )
-    with published_admission.deciding(named):
+    from .governance import egress
+
+    # One store snapshot, authorization and path resolution for every collection: each collection's
+    # item decision otherwise opened and authorized its own, once per collection on every save.
+    with published_admission.deciding(named), egress.release_decision_context(root):
         return _routing_targets(root, rows, manifests, keep)
 
 

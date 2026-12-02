@@ -227,6 +227,8 @@ def _page_batch(root: Path, paths: Iterable[str]):
 
 def _visible_rows(vault_root: Path, keep: Any) -> list[tuple[str, frozenset[str]]] | None:
     """Catalogued tags of pages outside owned trees that ``keep`` releases."""
+    from .governance import egress
+    from .published_admission import admission_of
     from .vault_store import mode, read
 
     stored = mode.store_mode_for_reads(vault_root)
@@ -235,6 +237,14 @@ def _visible_rows(vault_root: Path, keep: Any) -> list[tuple[str, frozenset[str]
         if rows is None:
             return None
         rows = [(path, members) for path, members in rows if not _owned_elsewhere(path)]
+        if keep is not None and admission_of(keep) is not None:
+            # A store-mode vault gives every caller, the owner included, this filter. Asking it once per
+            # tagged page cost one store decision per page on every save; one set decision answers alike.
+            admitted = egress.admitted(keep, (path for path, _ in rows), kept=True)
+            return [
+                (path, found) for path, members in rows
+                if path in admitted and (found := _spellings(members))
+            ]
         batch, metadata = (
             _page_batch(vault_root, (path for path, _ in rows))
             if stored and keep is not None else (None, {})
