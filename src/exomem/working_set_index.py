@@ -1052,8 +1052,8 @@ def _strings(value: object) -> tuple[str, ...]:
 def _page_ref(frontmatter: Mapping[str, Any]) -> str | None:
     from . import memory_refs
 
-    exomem_id = str(frontmatter.get("exomem_id") or "").strip()
-    return memory_refs.memory_ref(exomem_id) if exomem_id else None
+    identity = memory_refs.read_identity(frontmatter).id
+    return memory_refs.memory_ref(identity) if identity else None
 
 
 # --------------------------------------------------------------------------- #

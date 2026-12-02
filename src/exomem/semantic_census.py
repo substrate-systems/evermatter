@@ -18,7 +18,7 @@ from . import (
     vault,
 )
 from .kbdir import managed_root_rel, managed_split
-from .memory_refs import ID_FIELD, normalize_id
+from .memory_refs import read_identity
 from .vault_store import directory as store_directory
 from .vault_store import mode as store_mode
 
@@ -386,10 +386,7 @@ def _governance_report(
         # Reference lookup can use a path when an ID is malformed; a governance
         # audit must still report that raw identity error, without another scan.
         for state in kb_states:
-            raw_identity = state.frontmatter.get(ID_FIELD)
-            if raw_identity is not None and (
-                not isinstance(raw_identity, str) or normalize_id(raw_identity) is None
-            ):
+            if read_identity(state.frontmatter).invalid:
                 raise ValueError(f"stable identity is invalid at {state.path}")
         identity_census = semantic_contract.StableIdentityCensus.from_states(kb_states)
     except ValueError as error:

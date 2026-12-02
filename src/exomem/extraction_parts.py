@@ -157,7 +157,7 @@ def render_part(
     listed_tags = inherited.get("tags")
     tags = [tag for tag in listed_tags if isinstance(tag, str)] if isinstance(listed_tags, list) else []
     lines += [
-        f"exomem_id: {exomem_id}",
+        ": ".join(memory_refs.identity_entry(exomem_id)),
         f"title: {yaml_scalar(title)}",
         f"captured: {date_iso}",
         f"updated: {date_iso}",
@@ -272,7 +272,7 @@ def plan(
         exomem_id = memory_refs.new_id()
         if number in existing:
             before, _guard = read_guarded_text(vault_root, existing[number])
-            exomem_id = parse_frontmatter(before)[0].get("exomem_id") or exomem_id
+            exomem_id = memory_refs.read_identity(parse_frontmatter(before)[0]).id or exomem_id
         writes.append(
             PlannedWrite(
                 part_path(page, number),

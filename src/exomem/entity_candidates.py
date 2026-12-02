@@ -232,8 +232,8 @@ def resolve_entity_candidate(
                 "entity_family": registry.family_of(registered.id) or registered.id,
                 "matched_by": "title" if title_matches else "alias",
             }
-            if exomem_id := str(frontmatter.get("exomem_id") or "").strip():
-                candidate["ref"] = memory_refs.memory_ref(exomem_id)
+            if (identity := memory_refs.read_identity(frontmatter).id) is not None:
+                candidate["ref"] = memory_refs.memory_ref(identity)
             matches.append(candidate)
 
     bounded_limit = max(1, min(int(limit), 16))

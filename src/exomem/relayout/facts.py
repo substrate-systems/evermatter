@@ -130,7 +130,7 @@ def read_fact(path: str, data: bytes | None) -> PageFact:
         vault.resolve_display_title(frontmatter, body, path) or None,
         tuple(pointers),
         tuple(fold_leaf.ingested_entries(frontmatter.get(INGESTED_INTO))),
-        memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD)),
+        memory_refs.read_identity(frontmatter).id,
         subject,
         PART_OF in frontmatter,
         parsed.parent_media,

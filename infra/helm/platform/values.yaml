@@ -311,11 +311,17 @@ cellData:
   stagingBucketName: ""
   endpoint: ""
 
-# D9: the key custodian, the one workload that creates object-store keys. It runs the cellctl image
+# D9: the key custodian, the one workload that creates object-store keys. It runs its own image
 # from its own namespace and credential, so a compromise of cellctl reaches no key-creating
 # credential. Off until the cell-data account exists; with it off, a new cell has no backup key.
 keyCustodian:
   enabled: false
+  # ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest>, built from
+  # infra/key-custodian/Dockerfile on each release tag (release-please.yml). Take the
+  # digest from the release's key custodian attestation asset
+  # (docs/runbooks/cloud-key-custody.md). Always a digest, never a tag; the schema
+  # refuses to render the custodian without one.
+  image: ""
   namespace: exomem-key-custody
   # Holds the keys keyId and applicationKey of the custodian's own account-scoped B2 key.
   secretName: exomem-key-custodian-b2

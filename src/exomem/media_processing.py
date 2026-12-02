@@ -1063,7 +1063,7 @@ def _capture_owned_shape_is_valid(frontmatter: dict[str, object]) -> bool:
     return (
         # The media capture writes its page as `type: source`; this checks that record.
         frontmatter.get("type") == "source"
-        and memory_refs.normalize_id(frontmatter.get("exomem_id")) is not None
+        and memory_refs.read_identity(frontmatter).id is not None
         and isinstance(title, str)
         and bool(title.strip())
         and isinstance(source_type, str)
@@ -1884,7 +1884,7 @@ def _render_pending_sidecar(
     sensitivity: list[str] = []
     if original is not None:
         frontmatter, body, raw_frontmatter = parse_frontmatter(original)
-        existing_id = memory_refs.normalize_id(frontmatter.get("exomem_id"))
+        existing_id = memory_refs.read_identity(frontmatter).id
         container_binding = frontmatter.get("container_member")
         # The capture's classes survive a re-render: only the classify operation changes them.
         sensitivity = list(sensitivity_classes.classes_of(frontmatter))
@@ -1930,7 +1930,7 @@ def _render_pending_sidecar(
     if isinstance(container_binding, Mapping):
         rendered = document_containers.annotate(rendered, "container_member", container_binding)
     if existing_id is not None:
-        rendered = preserve._set_frontmatter_field(rendered, "exomem_id", existing_id)
+        rendered = preserve._set_frontmatter_field(rendered, *memory_refs.identity_entry(existing_id))
     if original is not None:
         rendered = preserve.set_diarize_pin(rendered, preserve.diarize_pin(original))
         # The tracks are a declaration, not an extraction fact: new bytes keep them, as an upload does.

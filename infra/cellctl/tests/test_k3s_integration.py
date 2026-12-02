@@ -31,8 +31,8 @@ report:
   (written under the real key custodian service account, not by cellctl),
   the cell's backup key -- MinIO plays the network protocol, not B2's
   per-key security model. The custodian's own B2 key calls are covered by
-  test_custodian.py; cellctl's one B2 call, the locked bucket's listing, is
-  not made here.
+  infra/key-custodian/tests/test_custodian.py; cellctl's one B2 call, the
+  locked bucket's listing, is not made here.
 - Hetzner volumes: the already-tested in-process FakeHetznerVolumeProvider
   (no real Hetzner account is ever contacted).
 - StorageClass: the platform chart's rendered `exomem-cloud-encrypted`
@@ -107,6 +107,7 @@ from cellctl.reconcile import ClusterConfig, SecretsConfig, reconcile_once
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
 
 from .conftest import CellDatabase
+from .test_key_custodian_chart import CUSTODIAN
 
 CELLCTL_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = CELLCTL_ROOT.parents[1]
@@ -1136,7 +1137,7 @@ def test_cellctl_against_a_real_k3s_cluster(k3s: K3sCluster, cell_db: CellDataba
     # exclusions stay, because the custodian template refuses to render without them.
     custodian_documents = [
         document for document in _render_platform("templates/key-custodian.yaml",
-                                                  settings=("--set", "keyCustodian.enabled=true"))
+                                                  settings=CUSTODIAN)
         if document["kind"] not in {"Deployment", "NetworkPolicy"}
     ]
     assert {"Namespace", "ServiceAccount", "ClusterRole", "ClusterRoleBinding", "Role", "RoleBinding",

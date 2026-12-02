@@ -23,6 +23,7 @@ class CollectionProfile:
     tool: str
 
 
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 RECORDS_PROFILE = CollectionProfile(
     name="records",
     placement_layer="Records",

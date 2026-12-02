@@ -80,8 +80,11 @@ launch() {
   work="$STATE/$run_id"
   install -d -m 700 "$STATE" "$work"
   # A frozen copy: a later change to the checkout cannot reach a running unit.
-  (cd -- "$release" && cp --parents -r -- "${RELEASE_FILES[@]}" infra/cellctl/src/cellctl "$work/")
-  (cd -- "$work" && sha256sum "${RELEASE_FILES[@]}" infra/cellctl/src/cellctl/*.py) > "$work/release.sha256"
+  # The renderer is cellctl's, and cellctl takes the cell names from the key custodian package.
+  (cd -- "$release" && cp --parents -r -- "${RELEASE_FILES[@]}" infra/cellctl/src/cellctl \
+    infra/key-custodian/src/keycustodian "$work/")
+  (cd -- "$work" && sha256sum "${RELEASE_FILES[@]}" infra/cellctl/src/cellctl/*.py \
+    infra/key-custodian/src/keycustodian/*.py) > "$work/release.sha256"
   local limits=(--property=RuntimeMaxSec=3000 --property=TimeoutStopSec=1200)
   # A restore's worst case: about 40 minutes of scratch work, then 70 of
   # downtime. Stopping it runs the recovery, which may start the cell again.
@@ -593,7 +596,8 @@ run() {
   BG_DIR="/dev/shm/exomem-break-glass-$RUN_ID"
   DIGEST_SOURCE=$(cat -- "$DIGEST")
   echo "run=$RUN_ID mode=$MODE started at $(date -u +%FT%TZ)"
-  sha256sum "$HERE/cloud_restore.sh" "$MANIFESTS" "$DIGEST" "$VOLUME" "$HERE/../cellctl/src/cellctl/manifests.py"
+  sha256sum "$HERE/cloud_restore.sh" "$MANIFESTS" "$DIGEST" "$VOLUME" "$HERE/../cellctl/src/cellctl/manifests.py" \
+    "$HERE/../key-custodian/src/keycustodian/cells.py"
   mkdir -m 700 "$HASH_DIR"
   export KUBECONFIG="$BG_DIR/kubeconfig" PATH="$BG_DIR/bin:$PATH"
   trap on_exit EXIT

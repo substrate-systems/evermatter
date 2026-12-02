@@ -137,8 +137,9 @@ are candidates (`info`) for a human call; nothing merges them.
 
 ## Skills
 
-`skill_findings` (run by default, owner only) reports the owner's skills that are not served as written. It reads the
-catalogue's skill pages, so it is quick, and it reports only: no finding blocks a write, a turn or the catalogue.
+`skill_findings` (run by default, owner only) reports the owner's skills that are not served as written. It lists the
+catalogue's skill pages and opens only the live skills' pages, and it reports only: no finding blocks a write, a turn or
+the catalogue.
 Each kind has `meta.class`, and a kind lists at most 50 findings, then one `omitted` finding with the count.
 
 - `broken_link` (`warn`): a live skill's text links a page whose last path segment is `SKILL`, and that page does not
@@ -147,7 +148,10 @@ Each kind has `meta.class`, and a kind lists at most 50 findings, then one `omit
 - `duplicate_name` (`warn`): two or more live skills share a `name`. Propose: give each its own name.
 - `missing_fields` (`warn`): a `SKILL.md` page outside Sources and Evidence has no text `name` and text
   `description`, so it is no skill. A write that leaves a page like that says so on its receipt.
-- `hidden` (`info`): skills whose status class is not live, with their count. They are switched off on purpose.
 - `not_checked` (`info`): skill pages that changed since the catalogue last read them. Run the audit again later.
+
+Skills whose status class is not live are switched off, usually on purpose, so they are no finding and add no work. The
+audit reports their count and up to five paths under `metadata.switched_off_skills`, as information; check the list
+for a skill that an imported status switched off by mistake.
 
 When `meta.coverage.skill_findings` is `unknown`, the catalogue is not built yet, so no skill was checked.

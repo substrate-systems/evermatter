@@ -72,6 +72,7 @@ _SPOOL_AUDIT_EVENTS = "INSERT INTO history(transition,parent,collection,original
 _MAX_AGENT_AUDIT_HISTORY = 50
 _LIFECYCLE_EVENT_VERSION = 2
 _LIFECYCLE_RECEIPT_VERSION = 2
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _LIFECYCLE_REQUEST_DOMAIN = b"exomem-record-lifecycle-request:v2\0"
 _LIFECYCLE_GAP_DOMAIN = b"exomem-record-gap:v2\0"
 _LIFECYCLE_CHECKPOINT_DOMAIN = b"exomem-record-checkpoint:v2\0"

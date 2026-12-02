@@ -1600,9 +1600,12 @@ def follow_until(vault: Path, *, lag: int = 0, rounds: int | None = None) -> Fol
 
 def _pages(
     vault: Path, *, join_request: bool = False, headers_only: bool = False,
-    changed: Callable[[str, str], None] | None = None,
+    changed: Callable[[str, str], None] | None = None, name_suffix: str | None = None,
 ):
     """Every canonical page under the managed root. A census reads a fresh snapshot; a request may join its own.
+
+    `name_suffix` limits the walk to pages whose path ends with it: a store-mode vault selects them by path
+    and a file-mode walk reads only their bytes, so a caller that wants one family of pages reads no other.
 
     A disk walk refuses a tree that changes while it reads it, unless the caller passes `changed`: then
     a page added or removed elsewhere is no failure, and a page that is replaced, removed or edited while
@@ -1625,14 +1628,16 @@ def _pages(
             # Authoritative store pages include companions not projected to disk yet.
             # One streaming query avoids a body lookup per companion in a large archive.
             prefix = managed_join("")
+            # `substr` with a negative start reads the path's tail, so the body of a page that is not wanted is never read.
+            tail = "" if name_suffix is None else " AND substr(path, ?) = ?"
+            parameters = (prefix, prefix + "\U0010ffff", *(() if name_suffix is None else (-len(name_suffix), name_suffix)))
             yield from view.connection.execute(
-                "SELECT path, body FROM store_pages WHERE path >= ? AND path < ? ORDER BY path",
-                (prefix, prefix + "\U0010ffff"))
+                f"SELECT path, body FROM store_pages WHERE path >= ? AND path < ?{tail} ORDER BY path", parameters)
             return  # Every ordinary companion is a store-owned page; disk is only its projection.
         flagged: dict[str, str] = {}  # each entry the walk saw change, with its kind, in walk order
 
         def is_page(rel: str) -> bool:
-            return rel.lower().endswith(".md")
+            return rel.lower().endswith(".md") and (name_suffix is None or rel.endswith(name_suffix))
 
         with reserved_paths.open_generic_tree(
             vault, managed_root_rel(), require_complete=True,

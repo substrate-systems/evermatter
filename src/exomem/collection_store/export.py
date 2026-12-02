@@ -54,6 +54,7 @@ from .connection import CollectionStoreError
 #: The tombstone suffix: an export renames, never deletes, what no host may adopt again.
 EXPORTED = ".exported-"
 MARKER_LEAF = "mode.json"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _PLAN_DOMAIN = b"exomem.collection-store-export-plan:v1\0"
 _TRANSITION_DOMAIN = b"exomem.collection-store-export-transition:v1\0"
 #: The checkpoint's one gap code names the store transitions it summarizes.

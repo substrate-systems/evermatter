@@ -1,7 +1,7 @@
 """An in-memory fake of B2 object-version bookkeeping for tests.
 
 It holds object versions only. Application keys belong to the key
-custodian's fake (`fake_b2_keys.py`); cellctl never creates one.
+custodian's fake (`keycustodian.storage.fake_b2_keys`); cellctl never creates one.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 
-from .interface import ObjectVersion
+from keycustodian.storage.interface import ObjectVersion
 
 
 class FakeB2:

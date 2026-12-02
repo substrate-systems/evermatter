@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import capabilities, curation, promotion_proof, promotions
+from . import capabilities, context_refs, curation, promotion_proof, promotions
 
 
 def _error_code(error: BaseException) -> str:
@@ -287,7 +287,8 @@ def build(vault_root: Path, ref: str) -> RevertPlan:
     for step, path in zip(trash_steps, trash, strict=True):
         source, _guard = read_guarded_text(vault_root, Path(vault_root) / path)
         expected_ref = next(subject["ref"] for subject in holding if subject["path"] == path)
-        if memory_refs.ref_from_markdown(source) != expected_ref:
+        page_ref = memory_refs.ref_from_markdown(source)
+        if context_refs.stored(page_ref) != context_refs.stored(expected_ref):
             raise ValueError("PROMOTION_SUBJECT_CHANGED: the promoted entity changed during its preview")
         trash_manifest.append({
             **step,

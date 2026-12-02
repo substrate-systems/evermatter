@@ -128,6 +128,7 @@ from . import (
     access,
     call_spans,
     capabilities,
+    context_refs,
     contradiction_stance,
     episode_coverage,
     foreground_priority,
@@ -871,9 +872,11 @@ def audit(
         if run:
             from . import skill_findings
 
-            found, coverage = skill_findings.check(vault_root)
+            found, coverage, switched_off = skill_findings.check(vault_root)
             findings.extend(found)
             metadata.setdefault("coverage", {})[skill_findings.CATEGORY] = coverage
+            if switched_off is not None:
+                metadata[skill_findings.SWITCHED_OFF] = switched_off
     duplicate_categories = selected & set(DUPLICATE_CATEGORIES)
     with stage(duplicate_categories) as run:
         if run:
@@ -1003,7 +1006,7 @@ def _check_source_identity_conflicts(
         except source_corrections.SourceCorrectionUnavailable:
             # An unreadable receipt is the correction chain's own finding; it says nothing about this Source's identity.
             continue
-        identity = memory_refs.normalize_id(page.frontmatter.get(memory_refs.ID_FIELD))
+        identity = memory_refs.read_identity(page.frontmatter).id
         reference = memory_refs.memory_ref(identity) if identity else page.rel_path
         findings.append(
             AuditFinding(
@@ -3209,7 +3212,7 @@ def _check_unresolved_source_citations(
     pages: list[find_module.ParsedPage],
 ) -> list[AuditFinding]:
     """Report explicit compiled source claims through the writer's validator."""
-    from . import record_governance
+    from . import memory_refs, record_governance
 
     root = Path(vault_root)
     authorize = record_governance.full_release_filter(root)
@@ -3235,7 +3238,7 @@ def _check_unresolved_source_citations(
         if inspection.closed:
             continue
         details = inspection.public_details()
-        identity = str(page.frontmatter.get("exomem_id") or page.rel_path)
+        identity = memory_refs.read_identity(page.frontmatter).id or page.rel_path
         finding_material = json.dumps(
             [identity, *inspection.unresolved_values],
             ensure_ascii=False,
@@ -3501,7 +3504,7 @@ def _check_unprocessed_sources(
         if custody:
             from . import memory_refs
 
-            identity = memory_refs.normalize_id(page.frontmatter.get(memory_refs.ID_FIELD))
+            identity = memory_refs.read_identity(page.frontmatter).id
             reference = memory_refs.memory_ref(identity) if identity else page.rel_path
             rows.append(
                 (
@@ -4053,14 +4056,22 @@ def _check_reference_identity(vault_root: Path) -> list[AuditFinding]:
         request_budget.checkpoint()
         kind = item["kind"]
         value = item["value"]
+        conflict = kind == "conflict"
         findings.append(
             AuditFinding(
             category="reference_identity",
             severity="error",
             path=item["path"],
-            detail=f"{kind} exomem_id: {value}",
+            detail=(
+                f"the note holds two different identities, so it resolves under neither: {value}"
+                if conflict
+                else f"{kind} exomem_id: {value}"
+            ),
             proposed_fix=(
-                "Assign a unique UUID in `exomem_id` and run `maintain_memory` "
+                f"Keep one value: delete {' or '.join(f'`{key}`' for key in memory_refs.IDENTITY_KEYS)} "
+                "from the note, so one identity remains."
+                if conflict
+                else "Assign a unique UUID in `exomem_id` and run `maintain_memory` "
                 "with mode `reconcile`."
             ),
             meta=item,
@@ -5599,7 +5610,7 @@ def declared_bindings(vault_root: Path, manifest: Any) -> list[dict[str, Any]]:
                 paths = []
             if len(paths) == 1:
                 target = str(paths[0])
-        elif str(link.reference).lower().startswith(("exomem://vault/", "exomem://source/")):
+        elif context_refs.encoded_path(str(link.reference)) is not None:
             try:
                 target = str(
                     memory_refs.resolve_identifier_read_only(vault_root, str(link.reference))
@@ -6085,7 +6096,7 @@ def _link_targets_observation(
     path_keys = {
         _relevance_canon(alias)
         for alias in aliases
-        if not alias.startswith("exomem://")
+        if context_refs.parse_ref(alias) is None
     }
     for raw in values:
         text = str(raw or "").strip()
@@ -6243,8 +6254,8 @@ def _check_unreflected_observations(
             or not status_basis.classify(page.frontmatter.get("status"), path=page.rel_path, frontmatter=page.frontmatter).live
         ):
             continue
-        exomem_id = str(page.frontmatter.get("exomem_id") or "")
-        observation_ref = memory_refs.memory_ref(exomem_id) if exomem_id else ""
+        identity = memory_refs.read_identity(page.frontmatter).id
+        observation_ref = memory_refs.memory_ref(identity) if identity else ""
         if not observation_ref:
             continue
         companion = page.frontmatter.get("governance_companion")
@@ -6518,8 +6529,8 @@ def _check_collection_candidate(
         moment = temporal.parse(page.frontmatter.get("created") or page.frontmatter.get("updated"))
         if moment is None:
             continue
-        exomem_id = str(page.frontmatter.get("exomem_id") or "")
-        parent_ref = memory_refs.memory_ref(exomem_id) if exomem_id else None
+        identity = memory_refs.read_identity(page.frontmatter).id
+        parent_ref = memory_refs.memory_ref(identity) if identity else None
         document = semantic_units.parse_semantic_units(
             page.body,
             path=page.rel_path,
@@ -6754,13 +6765,8 @@ def _page_ref(frontmatter: Mapping[str, Any] | None) -> str | None:
     """The linked page's stable reference, when it carries one."""
     from . import memory_refs
 
-    exomem_id = str((frontmatter or {}).get("exomem_id") or "")
-    if not exomem_id:
-        return None
-    try:
-        return memory_refs.memory_ref(exomem_id)
-    except ValueError:
-        return None
+    identity = memory_refs.read_identity(frontmatter).id
+    return memory_refs.memory_ref(identity) if identity else None
 
 
 def _link_needs_resolver(vault_root: Path, value: str) -> bool:
@@ -6772,11 +6778,11 @@ def _link_needs_resolver(vault_root: Path, value: str) -> bool:
     family untouched rather than count the row unlinked (determinism: the
     same row reads the same way in every context).
     """
-    from . import vault
+    from . import memory_refs, vault
 
     page, _anchor = vault.split_wikilink_target(str(value or ""))
     raw = page.strip()
-    if not raw or raw.lower().startswith("exomem://"):
+    if not raw or memory_refs.names_reference(raw):
         return False
     return "/" not in raw and not raw.endswith(".md")
 

@@ -2,7 +2,8 @@
 
 `prepare` writes every answer into one shuffled file of items under opaque ids and the private map that binds each id to
 its run and to the sha256 of its prompt. An item holds the turn, the reference, the reply and the criteria of the
-scenario, and nothing that names the arm, the model or the stage. A seeded fraction of the items appears twice under two
+scenario, and nothing that names the arm, the model or the stage. A stage-C item holds every reply and the trace of the
+agent's calls (`session_score.reply_view`), because a reply's step report can be checked only against what the agent did. A seeded fraction of the items appears twice under two
 ids. `import_judgments` reads the judgments back by id, against the runs and scenarios as they are then: a run whose
 prompt no longer has the prepared sha256 (the answer was rerun, or its reference or criteria changed) is `unknown`, as
 `session_score.native_answers` does. When fewer than `AGREEMENT_FLOOR` of the doubled items get the same pass or fail
@@ -38,19 +39,17 @@ JUDGMENTS_FILE = "judgments.jsonl"
 JUDGE_ATTEMPTS = 2
 
 
-def answers_of(stage_b: Sequence[Path], stage_c: Sequence[Path]) -> list[tuple[dict, str, str]]:
-    """`(run, scenario id, reply)` for each run that has a reply. A run that ended in an error, or has no reply, has
+def answers_of(stage_b: Sequence[Path], stage_c: Sequence[Path]) -> list[tuple[dict, str, dict]]:
+    """`(run, scenario id, row)` for each run that has a reply. A run that ended in an error, or has no reply, has
     nothing to judge: the reports count it as unknown."""
     found = []
     for row in read_rows(stage_b)[0]:
         if row["error"] is None and row.get("final_text"):
-            found.append(({"stage": "B", **{k: row[k] for k in ("scenario", "arm", "model", "repeat")}}, row["scenario"], row["final_text"]))
+            found.append(({"stage": "B", **{k: row[k] for k in ("scenario", "arm", "model", "repeat")}}, row["scenario"], row))
     for row in read_rows(stage_c, identity=session_score.run_identity)[0]:
         replies = row.get("replies") or []
         if row["error"] is None and replies and replies[-1]:
-            # The recorded runtime directory encodes the arm; keep it out of the blind view.
-            reply = session_score.blind_text(row, replies[-1])
-            found.append(({"stage": "C", "client_mode": row.get("client_mode"), **{k: row[k] for k in ("scenario", "arm", "model", "repeat")}}, row["scenario"], reply))
+            found.append(({"stage": "C", "client_mode": row.get("client_mode"), **{k: row[k] for k in ("scenario", "arm", "model", "repeat")}}, row["scenario"], row))
     return found
 
 
@@ -58,12 +57,18 @@ def blind_items(stage_b: Sequence[Path], stage_c: Sequence[Path], scenarios: Seq
     """`(run, criteria, prompt)` for each run with a reply: the blind prompt that the judge reads for it."""
     by_id = {s.id: s for s in scenarios}
     entries = []
-    for run, scenario_id, reply in answers_of(stage_b, stage_c):
+    for run, scenario_id, row in answers_of(stage_b, stage_c):
         if scenario_id not in by_id:
             raise SystemExit(f"a run names the case {scenario_id!r}, which has no scenario in the scenario folder")
         scenario = by_id[scenario_id]
-        view = judge.render_answer_view(scenario.prompt, scenario.reference, reply)
-        entries.append((run, scenario.criteria, judge.judge_prompt(view, scenario.criteria, answer_view=True)))
+        if run["stage"] == "C":
+            # A session reply is read with every reply and the call trace, as `session-score` reads it; both blind the
+            # recorded runtime directory, which encodes the arm.
+            prompt = session_score.judge_prompt(session_score.reply_view(scenario.prompt, scenario.reference, row), scenario.criteria)
+        else:
+            view = judge.render_answer_view(scenario.prompt, scenario.reference, row["final_text"])
+            prompt = judge.judge_prompt(view, scenario.criteria, answer_view=True)
+        entries.append((run, scenario.criteria, prompt))
     return entries
 
 

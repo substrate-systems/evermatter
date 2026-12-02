@@ -7,7 +7,15 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from . import artifact_recovery, originals, provenance, query_data, reserved_paths, retained_inputs
+from . import (
+    artifact_recovery,
+    context_refs,
+    originals,
+    provenance,
+    query_data,
+    reserved_paths,
+    retained_inputs,
+)
 from . import episode_model as model
 from .governance import egress, policy
 from .governance.principal import effective_principal
@@ -272,7 +280,10 @@ def _read_current(vault_root: Path, item: dict, *, max_bytes: int) -> tuple[dict
             return {"status": "stale"}, (snapshot, "")
         if unit_ref is not None:
             snapshot = retained_inputs._release_snapshot(vault_root, replace(snapshot, unit_ref=unit_ref))  # noqa: SLF001
-        if _reading(snapshot) != reading:
+        current = _reading(snapshot)
+        # The recorded reading keeps the scheme it was written in.
+        current["reference"] = context_refs.stored(current["reference"])
+        if current != {**reading, "reference": context_refs.stored(reading["reference"])}:
             return {"status": "stale"}, (snapshot, "")
         value = snapshot.unit.span.text if snapshot.unit is not None else snapshot.page.body
         if len(value.encode("utf-8")) > max_bytes or not retained_inputs.exact_text_visible(vault_root, value):

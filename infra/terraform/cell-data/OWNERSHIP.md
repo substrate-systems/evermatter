@@ -19,8 +19,9 @@ so it can mint any capability within this account. The out-of-cluster key watche
 settings, and every per-cell key shape. A change to a key capability or a bucket
 setting here needs a matching change to the watcher's pinned set. The `cellctl`
 keys cannot create keys: one reaches only the staging bucket, and one only lists
-backup files. The watcher's backup key holds only `listFiles` on the backup bucket.
-The watcher lists each deleted cell's backup prefix with it, and no in-cluster
+backup files. The watcher's backup key holds only `listFiles` and
+`readFileRetentions` on the backup bucket. The watcher lists each deleted cell's
+backup prefix and reads each current version's lock with it, and no in-cluster
 component holds it.
 
 Keys are created here only for the four roles above. The watcher's account-level
