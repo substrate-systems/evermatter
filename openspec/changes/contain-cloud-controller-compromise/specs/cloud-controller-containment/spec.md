@@ -86,7 +86,7 @@ No cell workload SHALL run a shell command string that the controller assembles.
 #### Scenario: Repository verification runs
 
 - **WHEN** a cell's repository verification runs
-- **THEN** admission accepts only its pinned read-only check with the expected arguments. The Job mounts no cell data. After migration, it derives the repository from trusted generation evidence.
+- **THEN** admission accepts only its pinned read-only check with the expected arguments and Secret mapping. The Job mounts no cell data. After migration, it uses trusted generation evidence and opens the repository with the cell-owned password, which stays outside controller custody.
 
 ### Requirement: Data moves only to destinations that a signed grant names
 

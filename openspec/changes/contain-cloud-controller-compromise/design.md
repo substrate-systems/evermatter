@@ -103,7 +103,7 @@ The admission policy therefore accepts a cell StatefulSet or Job only when its w
 - there is no `lifecycle`, and probes are `httpGet` on the cell's own fixed ports and paths;
 - `volumeMounts` are exactly the known (name, mountPath) pairs for that subcommand, with no `subPath` and no `volumeDevices`;
 - `workingDir` is unset;
-- there is no `envFrom`. Every environment entry's name is on the allowlist for that subcommand. A `valueFrom` names only an allowlisted key of `cell-credentials`, or, for `cell-backup`, `cell-restore` and `cell-backup-migrate`, of `cell-object-store-key` (D9). A trust anchor is always a literal `value` (D2). The one exception is `cell-export-verify`: it may also read the URL key of the Secret named for its own export ID, which stays per export so that cleanup removes only that export's Secret.
+- there is no `envFrom`. Every environment name is on the allowlist for its workload. A `valueFrom` names an allowlisted key of `cell-credentials`. Backup, restore, migration and repository verification Jobs may also use allowlisted keys of `cell-object-store-key` (D9). A trust anchor is a literal `value` (D2). Export verification may also read the URL key of the Secret named for its own export ID. Cleanup removes only that export's Secret.
 
 Pod Security `restricted` does not cover every security field, so admission also pins these on every container:
 - `readOnlyRootFilesystem: true` and the full container security context;
@@ -133,7 +133,9 @@ The subcommands:
 - `cell-export-verify`
 - `cell-backup-migrate`, which runs once per existing cell (D5)
 
-The `restic-verify` Job keeps a separate closed command and argument shape for its read-only check. It uses per-cell credentials and mounts no cell data volume. Task 4.2 must admit this shape and refuse a different verification command. Before moving it to generation-based repositories, task 6.1 must verify a record of the generation from cell-owned storage. The controller must be unable to substitute that evidence.
+The `restic-verify` Job keeps a separate closed command and argument shape for its read-only check. It mounts no cell data volume. Pin its AWS credential entries to `b2-key-id` and `b2-key-secret` in `cell-credentials` for stored-key cells, or `keyId` and `applicationKey` in `cell-object-store-key` for custodian-key cells. Its current restic password comes from `cell-credentials`. Prove both credential variants in task 4.2, and refuse a different verification command or a different Secret mapping.
+
+Before moving verification to a generation-based repository, task 6.1 must verify a record of the generation from cell-owned storage. Task 6.1 also defines how the Job opens that repository with the cell-owned restic password. Keep the password out of controller custody and keep the Job free of cell data mounts. Prove a successful check of a migrated repository. The controller must be unable to substitute the generation evidence or obtain the password.
 
 **Backup and restore move off shell strings.**
 - `exomem cell-backup --retention <token> --captured-at <hold start>` runs the vault check, `restic init` if needed, `restic backup`, the snapshot-ID capture, `forget`/`prune`, the media steps and the termination message. Every step that the joined shell string runs today moves inside the subcommand. `--captured-at` only labels a census or storage record that the Job could not read; it never reaches restic.
