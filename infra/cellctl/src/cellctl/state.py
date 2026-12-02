@@ -212,6 +212,15 @@ class CellRow:
 
         return self.b2_key_id is not None and self.b2_key_wrapped is not None
 
+    @property
+    def backs_up_to_founder_bucket(self) -> bool:
+        """An old cell, whose backups sit in the founder-account bucket, before and after its deletion. A live
+        old cell holds its stored key (`has_stored_object_store_key`). Its deletion drops the wrapped key and
+        keeps only the key ID as the mark (`decide`), so that test turns false while the backups stay. The
+        key-expiry forecast and the listing evidence it records route on this one test (D2)."""
+
+        return self.b2_key_id is not None
+
     def is_dirty(self, *, refusal_parked: bool = False) -> bool:
         # D4: a refused row (MANIFEST_IMMUTABLE) is dirty unless cellctl holds
         # it parked in memory, so a restarted cellctl retries it once.

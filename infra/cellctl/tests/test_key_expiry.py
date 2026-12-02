@@ -265,6 +265,7 @@ async def test_a_cell_that_keeps_a_stored_b2_key_records_no_listing_evidence_and
     """Defect: cellctl lists the locked bucket for a cell whose backups sit in the founder bucket, sees nothing,
     and records absence and a date for backups that it never read."""
     async with Deletion(cell_db) as deletion:
+        # What decide leaves on a deleted old cell: the key ID as its mark, and no wrapped key.
         await db.write_observed(deletion.connection, CELL, {"b2_key_id": "old-key-id", "keys_expire_at": None})
         row = await deletion.run(PURGE_AFTER)
 

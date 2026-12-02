@@ -2857,7 +2857,7 @@ async def _record_backup_evidence(connection: asyncpg.Connection, evidence: dict
 
     for cell_id, found in evidence.items():
         row = await db.select_row(connection, cell_id)
-        if row is None or row.desired_state != "deleted" or row.b2_key_id:
+        if row is None or row.desired_state != "deleted" or row.backs_up_to_founder_bucket:
             continue
         updates: dict[str, object] = {}
         if found.hidden_at is not None and (row.backup_hidden_at is None or found.hidden_at > row.backup_hidden_at):
@@ -3320,7 +3320,7 @@ async def _reconcile_row(
                 updates = {"last_live_key_destroyed_at": now,
                            "key_retention_sources": json.dumps(inventory, sort_keys=True),
                            "keys_expire_at": key_expiry(
-                               inventory, last_live_key=now, legacy_store=bool(row.b2_key_id),
+                               inventory, last_live_key=now, legacy_store=row.backs_up_to_founder_bucket,
                                hidden_at=row.backup_hidden_at, absent_at=row.backup_absent_at)}
                 await db.write_observed(connection, row.cell_id, updates)
                 row = dataclass_replace(row, **updates)
