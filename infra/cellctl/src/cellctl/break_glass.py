@@ -23,15 +23,22 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from fractions import Fraction
 from typing import Protocol
 
 logger = logging.getLogger("cellctl.break_glass")
 
 # Admission reads a label that passes the chart's pattern with CEL's duration(), which takes Go's
-# duration syntax. These are Go's units (time.ParseDuration) that a label value can hold, a closed
-# set that Go's specification fixes (a label value is ASCII, so the micro sign is out); the
+# duration syntax (time.ParseDuration). The units, both micro signs and the term shape are a closed
+# grammar that Go's specification fixes, so a regex over it checks format, not meaning. The chart's
 # pattern picks which of them a label may use.
-_GO_DURATION_SECONDS = {"ns": 1e-9, "us": 1e-6, "ms": 1e-3, "s": 1, "m": 60, "h": 3600}
+_GO_DURATION_SECONDS = {
+    "ns": Fraction(1, 10**9), "us": Fraction(1, 10**6), "\u00b5s": Fraction(1, 10**6), "\u03bcs": Fraction(1, 10**6),
+    "ms": Fraction(1, 10**3), "s": Fraction(1), "m": Fraction(60), "h": Fraction(3600),
+}
+_GO_DURATION_TERM = re.compile(r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h)")
+# Go refuses a total above its 64-bit nanosecond count, and admission with it.
+_GO_DURATION_LIMIT = Fraction(2**63 - 1, 10**9)
 
 
 @dataclass(frozen=True)
@@ -69,13 +76,21 @@ class ReapReport:
     failed_namespaces: list[str] = field(default_factory=list)
 
 
-def _one_duration(value: str) -> float | None:
-    """Seconds in a Go duration of one term, a whole number and a unit, or None for any other value."""
+def _go_duration_seconds(value: str) -> float | None:
+    """Seconds in a Go duration, a sequence of terms that each hold a decimal number and a unit, or None
+    for any other value: no sign, no space, no bare number, no total above Go's limit."""
 
-    digits = len(value) - len(value.lstrip("0123456789"))
-    if digits == 0 or value[digits:] not in _GO_DURATION_SECONDS:
+    total = Fraction(0)
+    position = 0
+    while position < len(value):
+        term = _GO_DURATION_TERM.match(value, position)
+        if term is None:
+            return None
+        total += Fraction(term[1]) * _GO_DURATION_SECONDS[term[2]]
+        position = term.end()
+    if position == 0 or total > _GO_DURATION_LIMIT:
         return None
-    return int(value[:digits]) * _GO_DURATION_SECONDS[value[digits:]]
+    return float(total)
 
 
 def ttl_of(binding: OpeningBinding, settings: BreakGlassSettings) -> timedelta:
@@ -85,7 +100,7 @@ def ttl_of(binding: OpeningBinding, settings: BreakGlassSettings) -> timedelta:
 
     if binding.ttl is None or not settings.ttl_pattern.fullmatch(binding.ttl):
         return timedelta(0)
-    seconds = _one_duration(binding.ttl)
+    seconds = _go_duration_seconds(binding.ttl)
     if seconds is None:
         return timedelta(0)
     return min(timedelta(seconds=seconds), settings.max_ttl)

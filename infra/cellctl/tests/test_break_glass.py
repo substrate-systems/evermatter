@@ -77,6 +77,40 @@ def test_a_missing_or_unreadable_ttl_ends_the_opening_at_once(ttl: str | None) -
     assert expires_at(opening, SETTINGS) == opening.created_at
 
 
+# A deployment whose pattern admits every Go duration: the reader, not the pattern, decides what each means.
+ANY_GO_TEXT = BreakGlassSettings(
+    role=SETTINGS.role, ttl_label=SETTINGS.ttl_label, ttl_pattern=re.compile(r"\S*"), max_ttl=timedelta(days=1),
+)
+
+
+@pytest.mark.parametrize(
+    ("ttl", "seconds"),
+    [
+        ("1h30m", 5400), ("90m", 5400), ("1m30s", 90),
+        ("1.5h", 5400), (".5m", 30), ("1.m", 60), ("1.25s", 1.25),
+        ("1500ms", 1.5), ("250us", 0.00025), ("250\u00b5s", 0.00025), ("250\u03bcs", 0.00025), ("2000000000ns", 2),
+    ],
+    ids=["two terms", "one term", "minutes and seconds", "fraction", "no integer part", "no fraction digits",
+         "fraction of a second", "milliseconds", "microseconds", "micro sign", "Greek mu", "nanoseconds"],
+)
+def test_a_ttl_of_several_terms_or_a_fraction_reads_as_go_reads_it(ttl: str, seconds: float) -> None:
+    assert ttl_of(binding("ns", "b", age=timedelta(0), ttl=ttl), ANY_GO_TEXT) == timedelta(seconds=seconds)
+
+
+@pytest.mark.parametrize(
+    "ttl",
+    ["5", "m", ".m", "1.2.3h", "5x", "1h 30m", "1h-30m", "30mh", "1h30", "+5m", "-5m", "\u0663m",
+     "9999999999999h"],
+    ids=["no unit", "no number", "no digit at all", "two dots", "unknown unit", "space between terms",
+         "sign inside", "unit with no number", "trailing number", "plus sign", "minus sign", "Arabic digit",
+         "above Go's limit"],
+)
+def test_a_ttl_outside_go_syntax_ends_the_opening_at_once_even_where_the_pattern_admits_it(ttl: str) -> None:
+    # Go's duration() errors on each, so admission refuses the value; the last one is also valid text that
+    # a clamp to the bound would have kept alive for an hour.
+    assert ttl_of(binding("ns", "b", age=timedelta(0), ttl=ttl), ANY_GO_TEXT) == timedelta(0)
+
+
 def test_the_reaper_reads_a_ttl_only_in_the_format_the_chart_passes() -> None:
     # A deployment whose pattern allows minutes only: a value in seconds is a valid duration, but
     # admission would refuse it, so it ends the opening at once.
