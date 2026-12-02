@@ -39,7 +39,6 @@ from . import (
     cli_sign_in,
     client_artifacts,
     guards,
-    held_uploads,
     link_providers,
     link_record,
     private_json,
@@ -62,6 +61,8 @@ _CUE_CLOCK_HZ = 90_000
 _TICKET_MAX_AGE_SECONDS = upload_sessions.TTL_SECONDS
 #: A saved handle is reused only with this much of its hold left, so the save has time to redeem it.
 _HOLD_MARGIN_SECONDS = 120
+#: The file in a link's cache folder that says a browser login fetched its bytes.
+_LOGIN_MARKER = "fetched-with-login"
 
 _FIXES = {
     "LINK_INVALID": "give one http or https link",
@@ -568,6 +569,10 @@ async def _save_original(
                 raise
             except Exception:  # noqa: BLE001 - extractors raise many types and their messages can embed signed addresses
                 raise LinkSaveError("RESOLVE_FAILED") from None
+            if cookies is not None:
+                # Written before the download, so a later run that reuses these bytes knows a login fetched them,
+                # whatever happened to record.json. The marker goes with the cache folder.
+                (directory / _LOGIN_MARKER).touch()
             downloaded, language = await asyncio.to_thread(_download, raw, directory, cap, cookies)
             media = Path(downloaded["requested_downloads"][0]["filepath"])
             subtitle = (
@@ -585,8 +590,8 @@ async def _save_original(
             meta = {
                 "title": downloaded.get("title"),
                 "source_kind": link_providers.source_kind(key),
-                # Kept with the download: a rerun that reuses it must protect the Source as this run's login asks.
-                "used_login": cookies is not None,
+                # Any run that fetched these cached bytes with a login protects the Source that keeps them.
+                "used_login": (directory / _LOGIN_MARKER).exists(),
                 "record": _link_record(
                     raw, key, provider_id or str(raw.get("id")), canonical, notes
                 ),
@@ -666,18 +671,20 @@ async def _upload(
         descriptor_file.unlink(missing_ok=True)
         if code == 0 and received:
             held = received[0]
-            private_json.write_object(directory / "handle.json", {**held, "held_at": time.time()})
+            private_json.write_object(directory / "handle.json", held)
             return held
     raise LinkSaveError("UPLOAD_FAILED")
 
 
 def _still_held(handle: dict[str, Any]) -> bool:
-    """Whether the service still holds a saved handle: the receipt names no expiry, so count from its arrival."""
-    held_at = handle.get("held_at")
-    return (
-        isinstance(held_at, int | float)
-        and time.time() < held_at + held_uploads.HOLD_TTL_SECONDS - _HOLD_MARGIN_SECONDS
-    )
+    """Whether the service still holds a saved handle, by the expiry its receipt names, with time left to redeem it."""
+    try:
+        expires = dt.datetime.fromisoformat(
+            str(handle["expires_at"]).replace("Z", "+00:00")
+        ).timestamp()
+    except (KeyError, ValueError):
+        return False
+    return time.time() < expires - _HOLD_MARGIN_SECONDS
 
 
 async def _save_held(
@@ -693,7 +700,7 @@ async def _save_held(
     file = handle["file"]
     record = dict(meta["record"])
     # A login used by this run or by the run that downloaded the file protects the Source and its original.
-    protect = login or bool(meta.get("used_login"))
+    protect = login or bool(meta.get("used_login")) or (directory / _LOGIN_MARKER).exists()
     options: dict[str, Any] = {"link": record}
     if meta.get("transcript"):
         options["transcriptions"] = [{"file_id": file["file_id"], "text": meta["transcript"]}]

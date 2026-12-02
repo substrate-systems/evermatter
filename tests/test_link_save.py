@@ -11,6 +11,7 @@ import io
 import json
 import sqlite3
 import threading
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
@@ -296,10 +297,10 @@ def test_a_download_past_the_services_cap_is_stopped_and_leaves_nothing_behind(
 
 
 class _FailsFirstSave:
-    """The service's client, except that the first `save_source` is lost on the way, as when the connection drops."""
+    """The service's client, except that the first `save_source` fails: lost on the way, or refused by the service."""
 
-    def __init__(self, client) -> None:
-        self.client, self.dropped = client, False
+    def __init__(self, client, refuse: bool = False) -> None:
+        self.client, self.dropped, self.refuse = client, False, refuse
 
     async def __aenter__(self):
         await self.client.__aenter__()
@@ -311,19 +312,29 @@ class _FailsFirstSave:
     async def call_tool(self, name, arguments, **options):
         if name == "save_source" and not self.dropped:
             self.dropped = True
-            raise httpx.ConnectError("the connection dropped")
+            if not self.refuse:
+                raise httpx.ConnectError("the connection dropped")
+            # The service answers with a refusal, as when it no longer holds the file.
+            refusal = types.SimpleNamespace(text="the held file is gone")
+            return types.SimpleNamespace(is_error=True, content=[refusal], structured_content=None)
         return await self.client.call_tool(name, arguments, **options)
 
 
+@pytest.mark.parametrize("refuse", [False, True], ids=["connection-dropped", "service-refused"])
 def test_a_rerun_without_the_login_still_protects_a_source_downloaded_with_it(
-    site, service, capsys
+    site, service, capsys, refuse
 ):
-    """The first run fetches with the login and fails before the save; the rerun reuses the held file and must not publish it."""
+    """The first run fetches with the login and its save fails; the rerun reuses the cached bytes and must not publish them."""
     vault = service[0]
     index(vault)
 
     code, _out, _err = _save(
-        site, service, capsys, "--browser", "firefox", client=_FailsFirstSave(service[1])
+        site,
+        service,
+        capsys,
+        "--browser",
+        "firefox",
+        client=_FailsFirstSave(service[1], refuse=refuse),
     )
     assert code == 1
     code, out, err = _save(site, service, capsys)  # no --browser this time

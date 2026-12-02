@@ -82,7 +82,7 @@ async def _revocation_endpoint(http: httpx.AsyncClient, mcp_url: str) -> str:
     """The service's own `revocation_endpoint`, read from its OAuth metadata. A refusal names why none can be used."""
     parts = urlsplit(mcp_url)
     metadata_url = urlunsplit((parts.scheme, parts.netloc, METADATA_PATH, "", ""))
-    kept = "your sign-in file is kept; the token stays valid until it expires"
+    kept = "your sign-in file is kept; the token stays valid until it is revoked"
     response = await http.get(metadata_url)
     try:
         endpoint = (
