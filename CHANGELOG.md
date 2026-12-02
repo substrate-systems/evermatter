@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.220.0](https://github.com/substrate-systems/evermatter/compare/v0.219.0...v0.220.0) (2026-12-02)
+
+
+### Features
+
+* **store:** build the admitted view, governed page views and store reader guard ([#3561](https://github.com/substrate-systems/evermatter/issues/3561)) ([ff69632](https://github.com/substrate-systems/evermatter/commit/ff696320053031efa1dc296ff5e4954a7567e181))
+
+
+### Bug Fixes
+
+* **governance:** recognise page headers in custody and bridge checks ([#3598](https://github.com/substrate-systems/evermatter/issues/3598)) ([4b6a7c4](https://github.com/substrate-systems/evermatter/commit/4b6a7c4530a866d149fceb3e644929edd0dc04ba))
+* **uploads:** check the media allowance before sending a file ([#3384](https://github.com/substrate-systems/evermatter/issues/3384)) ([6092b57](https://github.com/substrate-systems/evermatter/commit/6092b57d5b609495609584a8f8d0340bddea5268))
+
 ## [0.219.0](https://github.com/substrate-systems/evermatter/compare/v0.218.0...v0.219.0) (2026-12-02)
 
 
