@@ -1985,7 +1985,7 @@ Source page. It does not accept `archive=members`. Evidence also accepts
 after its last part.
 
 For a large original on the personal HTTP listener, call `upload_files` with
-`lane="source"`, the file's `expected_sha256` and its exact `size_bytes`.
+`lane="source"`, the file's `expected_sha256`, its exact `size_bytes` and its `filename`.
 Above the one-shot limit, the reply describes a resumable Source upload.
 Save that reply privately as a handoff file and run `evermatter attach --handoff-file handoff.json original.bin`.
 The same command resumes from the server's offset after a dropped request.

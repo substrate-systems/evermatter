@@ -884,7 +884,7 @@ def _upload_attachments(wire: dict[str, Any], ctx: Context) -> Translated:
     save_evidence. The one case this call may fold in is an evidence destination, which reuses the
     save_evidence translator whole, so its receipt, replay and custody come from that route.
     """
-    for argument in ("expected_sha256", "size_bytes", "import_identity", "hold"):
+    for argument in ("expected_sha256", "size_bytes", "filename", "import_identity", "hold"):
         if wire.get(argument) is not None:
             raise Refusal(
                 "UPLOAD_FILES_USE_SAVE",
