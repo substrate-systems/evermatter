@@ -69,7 +69,7 @@ What each mechanism stops:
 
 A **content key** is a key that decrypts the cell's content without any other tenant-held key. A per-cell **infrastructure key** decrypts only the ciphertext of a tenant-held inner layer, so it alone opens no content. Only a tenant-locked cell has an infrastructure key (D3).
 
-cellctl mints a 256-bit cell root key for each cell. Every content key is derived from it or wrapped by it:
+cellctl mints a 256-bit cell root key in standard mode. In tenant-locked mode the tenant's client mints the root as D3 specifies. Every content key is derived from the active root or wrapped by it:
 
 - the volume passphrase, in standard mode;
 - the inner-layer key, in tenant-locked mode;
@@ -664,9 +664,9 @@ Task 7 checks the Scaleway row on a rented host. The other rows stay as read, wi
 ## Risks / Trade-offs
 
 - **Lock-out.** A tenant-locked cell stops serving after a crash until its tenant returns. Mitigation: the lock is opt-in, the warning comes first, planned restarts hand over, and the gateway answers with a coded route.
-- **Lost keys.** A lost recovery code and passkey lose the vault. Mitigation: the recovery code is mandatory, and the client verifies that it was saved before the platform copy is destroyed.
+- **Lost keys.** Losing every enrolled unlock method loses access to the vault. The client verifies the saved recovery code before provisioning or converting a locked cell.
 - **Locked cells cost density.** A tenant-locked cell never sleeps, so it holds its idle memory permanently.
-- **Retention windows.** Deletion and lock conversion complete only after platform backup retention. Mitigation: the date is shown; master-key epoch rotation can shorten it later.
+- **Retention windows.** Old copies can outlast the live keys. Status reports the date from observed retirement evidence and confirms expiry after the absence checks in D2.
 - **Shipper outage.** The record shows a gap that is not an attack. Mitigation: a gap is labelled as a gap, never as an access, and an operator alert fires on a missing heartbeat. A late upload never blocks service.
 - **Presence friction.** Full chart upgrades, break-glass, Terraform runs and escrow decryption need the operator. Mitigation: attested image rollouts are touch-free, and routine checks need no node login.
 - **Migration downtime.** Each existing cell stops for one backup and one restore. Mitigation: one cell at a time, owner first, with the old volume kept until the soak ends.

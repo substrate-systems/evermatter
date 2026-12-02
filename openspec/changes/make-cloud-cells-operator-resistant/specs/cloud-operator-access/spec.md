@@ -176,7 +176,7 @@ Once the per-cell key hierarchy, its content-scratch rule, the access record, th
 - the cell's data is encrypted under keys for that cell alone;
 - deleting the cell destroys the live copies of those keys; the date shown is when the platform backups taken before then expire, and the status says the copies expired only once the platform has also confirmed that none of the cell's encrypted data remains.
 
-For a cell in tenant-locked mode, this becomes claimable from `lock_complete_at`: stored data and backups cannot be decrypted without the tenant's key.
+For a cell in tenant-locked mode, the active volume and its backups use the tenant's key. Claims about expiry of old platform-readable copies require `lock_complete_at` and the retirement checks in `cloud-cell-key-custody`. Owner exports retain the disclosure below.
 
 The descriptions SHALL also disclose that:
 - the edge and the gateway see requests and responses in transit;
