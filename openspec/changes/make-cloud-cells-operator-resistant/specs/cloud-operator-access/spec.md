@@ -86,9 +86,9 @@ The inventory of admin-tier credentials SHALL record each exemption with its per
 
 The provider account owner can still regain control of a server through the provider console. Descriptions SHALL state that limit, not claim to gate it.
 
-The break-glass credential SHALL be issued on demand, through an audited certificate request, only inside a presence-checked node session. It SHALL expire within about one hour, and SHALL NOT be the default in any operator procedure.
+The break-glass credential SHALL be issued on demand, through an audited certificate request, only inside a presence-checked node session or by a unit that such a session started, until that unit stops. It SHALL expire within about one hour, and SHALL NOT be the default in any operator procedure.
 
-Break-glass SHALL reach one cell per opening: only the namespaces the opening names, each that cell's namespace or one of its scratch namespaces. No standing binding SHALL grant the break-glass group any role. Each opening SHALL bind only its own certificate user, which names the cell, to a role that grants exec on pods, reads of pods, volume claims, Jobs and StatefulSets, and Secret reads there. That role SHALL grant no write, attach, port-forward, ephemeral container, RBAC, admission, certificate, impersonation or namespace right. Within one hour of a namespace's last opening, the cluster SHALL delete its bindings and restart the pods that ran there, so that no session or process of an opening survives. No identity SHALL change a break-glass binding except to shorten its lifetime, and no identity other than the reaper SHALL delete one, except by deleting its namespace. Admission SHALL refuse a binding of that role outside the namespaces of the cell its user names, to a group or to more than one subject, or with a lifetime over 55 minutes. Admission SHALL also refuse any binding whose subjects name the break-glass group. The CSR API SHALL sign no client certificate for longer than one hour.
+Break-glass SHALL reach one cell per opening: only the namespaces the opening names, each that cell's namespace or one of its scratch namespaces. No standing binding SHALL grant the break-glass group any role. Each opening SHALL bind only its own certificate user, which names the cell, to a role that grants exec on pods and the pod read that exec needs, and nothing else. That role SHALL grant no read of Secrets, volume claims, Jobs or StatefulSets, and no write, attach, port-forward, ephemeral container, RBAC, admission, certificate, impersonation or namespace right. Within one hour of a namespace's last opening, the cluster SHALL delete its bindings and restart the pods that ran there, so that no session or process of an opening survives. No identity SHALL change a break-glass binding except to shorten its lifetime, and no identity other than the reaper SHALL delete one, except by deleting its namespace. Admission SHALL refuse a binding whose subject is a break-glass user unless it binds that role, and a binding of that role outside the namespaces of the cell its user names, to a group or to more than one subject, or with a lifetime over 55 minutes, or created with a finalizer or an owner reference. Admission SHALL also refuse any binding whose subjects name the break-glass group. The CSR API SHALL sign no client certificate for longer than one hour.
 
 The issuing request, the approval, every API request made with the credential, and every node session SHALL be submitted to the access record. Each entry carries user or key identity, verb or command class, resource, namespace and time. No entry SHALL record Secret values or vault content. Request URIs SHALL lose their query parameters before they leave the node. Request and response bodies are recorded only for namespaces, PersistentVolumeClaims and StatefulSets, and the shipped fields SHALL be checked to carry no Secret values or content.
 
@@ -126,7 +126,7 @@ Where the cluster can enforce it at admission, exec, attach, port-forward and ep
 
 #### Scenario: A forged break-glass binding
 
-- **WHEN** anyone creates a binding of the break-glass role to a group, in the namespace of a cell other than the one its user names, or with a lifetime over 55 minutes, or any binding that names the break-glass group
+- **WHEN** anyone creates a binding of the break-glass role to a group, in the namespace of a cell other than the one its user names, or with a lifetime over 55 minutes, or created with a finalizer or an owner reference, or any binding that names the break-glass group
 - **THEN** admission denies it
 
 #### Scenario: A long certificate request
@@ -174,7 +174,7 @@ Once the per-cell key hierarchy, its content-scratch rule, the access record, th
 - reaching content needs the operator's physical presence;
 - access through the cluster API and node logins is recorded off the server, where received events cannot be erased, and is shown to the tenant;
 - the cell's data is encrypted under keys for that cell alone;
-- deleting the cell destroys those keys, and copies in platform backups expire by the date shown.
+- deleting the cell destroys the live copies of those keys; the date shown is when the platform backups taken before then expire, and the status says the copies expired only once the platform has also confirmed that none of the cell's encrypted data remains.
 
 For a cell in tenant-locked mode, this becomes claimable from `lock_complete_at`: stored data and backups cannot be decrypted without the tenant's key.
 
@@ -186,6 +186,7 @@ The descriptions SHALL also disclose that:
 - in tenant-locked mode, while the cell is unlocked, a deliberate attack on the node that runs it can still reach its content;
 - in tenant-locked mode, losing both the recovery code and every passkey loses the vault;
 - code merged to the repository can reach a release, so anyone with merge rights could ship code that reads content, through a path that is public and permanent;
+- leftover bytes of a deleted cell's wrapped keys can sit in platform backups taken after deletion until their space is reused; they open nothing once the cell's encrypted data is gone, and the date does not bound them;
 - an owner export's archive sits in platform storage, readable by the operator, until the export expires (its configured retention, 24 hours by default) or a newer export replaces it.
 
 They SHALL NOT claim:
@@ -220,7 +221,7 @@ The record proves that a received event exists and when the shipper went silent.
 
 #### Scenario: Break-glass use is recorded off the node
 
-- **WHEN** the break-glass identity reads a Secret
+- **WHEN** the break-glass identity opens an exec session in a cell
 - **THEN** the event is in the access record within five minutes
 
 #### Scenario: Erasing the record

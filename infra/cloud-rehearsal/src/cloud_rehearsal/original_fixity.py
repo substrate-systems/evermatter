@@ -21,7 +21,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import yaml
 from cellctl.cell_readiness import (
     CELL_HEALTH_PORT,
     CELL_READINESS_PATH,
@@ -52,15 +51,15 @@ RUNBOOK_SECTION = "## Restore one original"
 # The lines the runbook's two blocks print when they succeed.
 HASH_MATCHES = "hash matches the binding"
 ORIGINAL_RESTORED = "original restored"
-BREAK_GLASS = "break-glass"  # the kubectl context name the runbook's blocks pass
 # The runbook's DIGEST takes the fixity kinds; a preserved original's sidecar binds a `file`.
 KIND = "file"
 DEVIATIONS = (
     "the scratch restore renders cellctl's manifests as rehearsal step 11 does, not with "
     "`cloud_restore_manifests.py scratch`, which gained custodian-key support after this rehearsal "
     "was written",
-    "the break-glass identity is the disposable cluster's admin kubeconfig with its context renamed "
-    "`break-glass`, run with the runner's kubectl",
+    "the break-glass opening is the disposable cluster's admin kubeconfig, run with the runner's kubectl, "
+    "because that cluster has no connect guard; `opening` and `ADMIN_KUBECONFIG` are set as the import "
+    "runbook's step 5 sets them",
     "the blocks run from the checkout root with `CELLCTL_PYTHON` set to this interpreter, which imports cellctl",
     "the rehearsal stops between the blocks unless the first exits 0, as the operator stops without "
     "`hash matches the binding`",
@@ -317,30 +316,21 @@ def _verdict(originals: dict | None) -> bool | None:
     return originals_verdict(json.dumps({"originals": originals}).encode())
 
 
-def _kubeconfig(ctx: Context) -> Path:
-    """The disposable cluster's admin kubeconfig, its current context renamed `break-glass`."""
-
-    document = yaml.safe_load(ctx.stack.k3s.kubeconfig.read_text())
-    for entry in document["contexts"]:
-        if entry["name"] == document["current-context"]:
-            entry["name"] = BREAK_GLASS
-    document["current-context"] = BREAK_GLASS
-    path = ctx.stack.workdir / "break-glass-kubeconfig.yaml"
-    path.touch(mode=0o600)
-    path.write_text(yaml.safe_dump(document))
-    return path
-
-
 def runbook_env(variables: dict[str, str], kubeconfig: Path) -> dict[str, str]:
     """The environment an operator sets before the blocks: the runbook's variables and the reviewed cellctl Python."""
 
-    return {**os.environ, **variables, "KUBECONFIG": str(kubeconfig), "CELLCTL_PYTHON": sys.executable}
+    return {**os.environ, **variables, "KUBECONFIG": str(kubeconfig), "ADMIN_KUBECONFIG": str(kubeconfig),
+            "CELLCTL_PYTHON": sys.executable}
+
+
+# The import runbook's step 5 defines `opening`, the exec-only identity. This cluster has no connect guard.
+OPENING = 'opening() { kubectl "$@"; }\n'
 
 
 def runbook_script(blocks: list[str]) -> str:
     """Both blocks in one bash, stopping between them unless the first exits 0, as the operator stops."""
 
-    return blocks[0] + '[ "$?" = 0 ] || exit 3\n' + blocks[1]
+    return OPENING + blocks[0] + '[ "$?" = 0 ] || exit 3\n' + blocks[1]
 
 
 def _run_runbook(ctx: Context, variables: dict[str, str]) -> dict:
@@ -349,7 +339,7 @@ def _run_runbook(ctx: Context, variables: dict[str, str]) -> dict:
     blocks = runbook_blocks(RUNBOOK.read_text())
     if shutil.which("kubectl") is None:
         raise StepFailure("the runbook's blocks need kubectl on the runner")
-    env = runbook_env(variables, _kubeconfig(ctx))
+    env = runbook_env(variables, ctx.stack.k3s.kubeconfig)
     versions = run(["kubectl", "version", "--output=json"], env=env, check=False, timeout=60)
     try:
         version = json.loads(versions.stdout)

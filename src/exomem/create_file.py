@@ -280,7 +280,9 @@ def create_file(
     if is_markdown:
         parsed_frontmatter, _, _ = vault_module.parse_frontmatter(full_text)
         excluded = first_excluded_field(parsed_frontmatter)
-        if excluded is None and parsed_frontmatter.get("type") == "collection":
+        if excluded is None and note_types.Basis(vault_root).selects(
+            parsed_frontmatter.get("type"), note_types.collection_manifest
+        ):
             excluded = vault_module.excluded_field_in_collection_frontmatter(
                 parsed_frontmatter
             )

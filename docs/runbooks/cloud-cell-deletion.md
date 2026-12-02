@@ -52,6 +52,57 @@ Do not delete a fleet's shared Secret for one cell.
 `key_retention_sources` records each source, retention window and observation time from deployed policy.
 `keys_expire_at` stays unknown if any required window or absence proof is missing.
 Past deleted rows receive no invented destruction date.
+"When the platform copies of a deleted cell's keys expire" below states the rule.
+
+### When the platform copies of a deleted cell's keys expire
+
+`keys_expire_at` is a forecast, not a measurement. `cellctl` writes it, and no one sets it by hand.
+It is the latest end among the windows below. Each window already includes the provider's two-day delay.
+
+| Source | The window starts at | Window | Where `cellctl` gets it |
+| --- | --- | --- | --- |
+| Control-database backups | `last_live_key_destroyed_at` | The bucket's age rule plus its delete-after-hide days, or its unfinished-upload cancel days if longer | The key-retention render reads the bucket's lifecycle rules back from the provider |
+| Datastore snapshot bucket | `last_live_key_destroyed_at` | The same terms | The same render, from the durability root's bucket |
+| Locked cell-data bucket | `backup_hidden_at` | The lock period plus the delete-after-hide days, or the unfinished-upload cancel days if longer | The same render, from the cell-data root's bucket and its lock |
+
+B2 keeps the parts of an unfinished upload until a lifecycle rule cancels it, so the render refuses a bucket whose rule
+does not cancel unfinished uploads after a number of days.
+
+`cellctl` records `backup_hidden_at` and `backup_absent_at` from its own list-only views of the backup and
+media buckets, while its deletion relay lists the cell's prefixes after `purge_after`. The relay lists a few
+cells a pass, so a date can appear a few passes after the purge.
+
+- `backup_hidden_at` is the newest hide marker. `cellctl` records it at the first listing that shows no current file
+  in either bucket. A held or crashed purge leaves current files, so it records no hide.
+- `backup_absent_at` is the first listing that shows no upload and no unfinished upload in either bucket.
+  A cell with a hidden version still in the bucket keeps it unset. A cell deleted before its first backup
+  has no hide at all; its absence meets the locked bucket's window.
+- `node_snapshots_cleared_at` is the time `cellctl` first saw that no node-local etcd snapshot record
+  (`etcdsnapshotfiles.k3s.cattle.io` with no `spec.s3`) was created before the cell's last live key.
+  A failed list records nothing.
+
+The date stays unknown (empty) when:
+
+1. The purge has not hidden the cell's backups yet, and no listing has shown them absent. Wait for the purge,
+   or triage it as "Triage an anomaly" says.
+2. The cell has a stored B2 key ID. Its backups sit in the old bucket, which has no source, so the date stays unknown for good.
+3. A source was older than `cellctl.keyRetentionMaxAge` at the cell's last live key, or the chart held no source
+   for a bucket the date needs. The cell's date stays unknown for good, because `cellctl` checks the age once, at that moment.
+   Render and upgrade before a cell's last live key, so each deleted cell starts with fresh sources.
+
+Read the evidence with this read-only query on the control database:
+
+`SELECT cell_id, last_live_key_destroyed_at, backup_hidden_at, backup_absent_at, node_snapshots_cleared_at, keys_expire_at FROM exomem_cloud_cells WHERE cell_id = '<cell_id>';`
+
+Report the status as "the copies expired" once `keys_expire_at` has passed and both `backup_absent_at` and
+`node_snapshots_cleared_at` are set. By then the platform backups taken before the last live key have expired, the
+backup and media buckets hold no version of the cell's encrypted data, and no node-local snapshot from before the last
+live key remains. Never report the keys as destroyed. A row update leaves the old bytes in database pages
+until the space is reused, and etcd keeps freed pages until a defragmentation. A backup taken after the last live key can
+copy those bytes. The date bounds the copies made before the last live key, not that residue.
+
+A planned retention change updates the Terraform and the key watcher's pinned set together. It raises no drift alert.
+Render the sources again and upgrade the platform, as [Cloud platform deploy](cloud-platform-deploy.md#render-the-key-retention-sources) says.
 
 ### Retained access log
 
@@ -81,9 +132,8 @@ encrypted copy of a deleted cell's Secret until snapshot retention expires.
 The controller's `deleted` state proves the live-resource and key-removal checks
 above; it does not prove that every historical snapshot has expired.
 
-Record the applicable retention bound from the deployed local and remote
-snapshot policies, including storage lifecycle or retention settings, when
-reporting deletion. Do not infer a time bound from a snapshot count alone or
+The remote snapshot bucket is a source of `keys_expire_at`, and `node_snapshots_cleared_at` covers the
+node-local snapshots. Both are in the section above. Do not infer a time bound from a snapshot count alone or
 claim immediate erasure of snapshot copies. Handle snapshot restoration as a
 separate operator recovery: keep the restored cluster quarantined, check its
 cell resources against the authoritative control database, and separately

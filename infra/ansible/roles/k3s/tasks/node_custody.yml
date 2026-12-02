@@ -1,0 +1,37 @@
+---
+# make-cloud-cells-operator-resistant task 1.7. Whether this node writes memory
+# to swap or to a core dump is visible only on the node, so the role reads it
+# here and node_custody_labels.yml turns it into labels that cellctl reports for
+# each cell on the node. These read the node as it runs now, after the handlers
+# that apply the kernel settings and restart K3s have run.
+- name: Read the node's active swap areas
+  ansible.builtin.command:
+    argv: [/usr/bin/cat, /proc/swaps]
+  register: k3s_custody_swaps
+  changed_when: false
+  failed_when: false
+
+- name: Read the node's live core dump pattern
+  ansible.builtin.command:
+    argv: [/usr/sbin/sysctl, -n, kernel.core_pattern]
+  register: k3s_custody_pattern
+  changed_when: false
+  failed_when: false
+
+- name: Read the process id of the K3s service
+  ansible.builtin.command:
+    argv: [/usr/bin/systemctl, show, --property=MainPID, --value, "{{ k3s_service_name }}"]
+  register: k3s_custody_pid
+  changed_when: false
+  failed_when: false
+
+# LimitCORE=0 in the unit file proves nothing until the running process carries it.
+- name: Read the core size limit of the running K3s process
+  ansible.builtin.command:
+    argv: [/usr/bin/prlimit, "--pid={{ k3s_custody_pid.stdout }}", --core, --noheadings, --raw, "--output=SOFT,HARD"]
+  register: k3s_custody_core_limit
+  changed_when: false
+  failed_when: false
+  when:
+    - k3s_custody_pid.rc == 0
+    - k3s_custody_pid.stdout is match('^[1-9][0-9]*$')

@@ -16,31 +16,48 @@ The incident runner's case files SHALL be the only home of a real-model replay c
 
 ### Requirement: Every case has a committed admission line
 
-A committed admission record SHALL hold one line per admitted case: its id and digest, its kind (positive, guard or legacy), the arms' commits, the client class, the model, the repeats and the per-arm passed, failed and unknown counts. The runner SHALL refuse a case whose digest has no admission line, except in an admission run, which writes the line.
+The admission record SHALL key on the case digest: one line of kind regression, open or legacy per admitted digest, and a fix PR adds a `fix` line for the same digest. A line records the arms' commits, client class, model, repeats and per-arm counts, and a non-legacy line also its run id and `results.jsonl` SHA-256. Lines with a dirty counted arm are refused. The runner refuses a case whose digest has no line, except an admission run, which writes it.
 
 #### Scenario: A changed case needs a new admission
 
 - **WHEN** a case's turns, seed or checks change after it was admitted
 - **THEN** its digest changes, and the runner refuses it until a new admission line names the new digest
 
+#### Scenario: A second state line for one digest is refused
+
+- **WHEN** an author appends a new regression, open or legacy line for a digest that already has one
+- **THEN** loading the record fails, so the case keeps one current state
+
 #### Scenario: A fix PR shows its replays
 
 - **WHEN** a PR fixes a production failure that has a case
 - **THEN** the PR's diff adds the admission line that records the case's counts on the arm without the fix and on the fix arm
 
-### Requirement: Positive cases reproduce and guard cases name what they protect
+#### Scenario: A fix line replays its admission line's run
 
-A positive case SHALL be admitted only when it fails on at least two of three repeats on an arm without the fix. A fix PR's line SHALL show the targeted checks passing on at least two of three repeats on the fix arm. A guard case SHALL name the positive case that it protects, and SHALL be admitted when it passes on at least two of three repeats on both arms. An existing case SHALL get a legacy line that names the commit that added it.
+- **WHEN** a fix line names a model or client that differs from its admission line's
+- **THEN** the record refuses the line, and a fix run refuses that model or client before any session starts
 
-#### Scenario: A rewrite that does not reproduce is refused
+### Requirement: Cases are admitted on the current product
 
-- **WHEN** a new positive case passes on the arm without the fix
-- **THEN** the case is not admitted, and its author rewrites it or records why the failure cannot be replayed
+A case SHALL be admitted from three repeats on the current product: a `regression` line when it passes on at least two, an `open` line when it fails on at least two, and nothing when two or more units are unknown. A fix PR's line SHALL record the open case failing on at least two of three repeats without the fix and passing on at least two with it. Results on the version live at the incident are notes, not a gate. An existing case SHALL get a legacy line that names the commit that added it.
 
-#### Scenario: A guard against over-recall is kept
+#### Scenario: A passing case becomes a regression guard
 
-- **WHEN** a guard case checks that a general question gets no memory lookup and passes on both arms
-- **THEN** it is admitted beside the positive case that it names
+- **WHEN** a case passes on at least two of three repeats on the current product
+- **THEN** it is admitted as `regression`, and a change that breaks it later fails its line
+- **AND** the line records the current state only: it does not show that the case reproduced the incident
+
+#### Scenario: An open case flips with its fix
+
+- **WHEN** a case fails on at least two of three repeats on the current product, and a fix PR later shows it failing without the fix and passing with it
+- **THEN** it is admitted as `open`, and the PR adds a `fix` line for the same digest
+- **AND** the fix line is evidence at three repeats, not proof: a fix line with only two of three on either arm is close, and a decision that rests on it reruns the case with more repeats
+
+#### Scenario: A general-question guard is an ordinary regression case
+
+- **WHEN** a case checks that a general question gets no memory lookup and passes on the current product
+- **THEN** it is admitted as `regression` like any other case
 
 ### Requirement: Cases are fresh rewrites that keep only the mechanism
 
@@ -53,16 +70,16 @@ Each case file SHALL carry an `incident` line with the failure's date and its me
 
 ### Requirement: The runner plays the client class a failure happened on
 
-The incident runner SHALL offer the two skills-only client classes: the uploaded core skill, and the plugin's skills without hooks. In both, the server serves no instructions over either transport, the tools are deferred behind a tool search, and the served surface is claude.ai. A case SHALL name its client class.
+The incident runner SHALL offer the two skills-only client classes: the uploaded core skill, and the plugin's skills without hooks. In both, the server serves no instructions over either transport, the tools are deferred behind a tool search, and the served surface is claude.ai. A skills-only session SHALL get no project `CLAUDE.md` and no learning instruction. A case names its client class; a case that names none runs on the `claude` actor.
 
 #### Scenario: A claude.ai incident replays on its own client class
 
 - **WHEN** a case from a claude.ai conversation runs on the uploaded-skill client class over HTTP
-- **THEN** the agent sees the core skill and a deferred tool list, no server instructions, and the claude.ai surface
+- **THEN** the agent sees the core skill and a deferred tool list, no server instructions, and the claude.ai surface, with no project `CLAUDE.md` in its working directory
 
 ### Requirement: Checks read what was surfaced, when, and what changed
 
-A case SHALL be able to require that a named page is surfaced by a read before a named turn's answer or before a write; that a named turn makes no read whose result surfaces a page or row of the vault; that named pages change, stay unchanged or are created; and that a named turn calls a named tool or door operation.
+A case SHALL require that a named page is surfaced by a read during a named turn, on any turn up to it, or before the first write; that a named turn's reads surface no knowledge-base-relative path or id of a page, nor id of a row, of the unit's vault; that named pages change, stay unchanged or are created; and that a named turn calls a named tool or door operation.
 
 #### Scenario: A recall that misses the page fails
 
@@ -73,6 +90,25 @@ A case SHALL be able to require that a named page is surfaced by a read before a
 
 - **WHEN** a case requires a read on turn 3 and the agent reads only on turn 1
 - **THEN** the turn 3 check fails
+
+#### Scenario: A read on an earlier turn counts for a by-turn check
+
+- **WHEN** a case requires a named page by turn 3 and the agent's only read surfaces it on turn 1
+- **THEN** the check passes, and the same read would fail a turn-3 check
+
+#### Scenario: Reading instructions never fails a no-read turn
+
+- **WHEN** a turn's only read is `read_instructions`, whose result names no page or row of the vault
+- **THEN** a no-read check on that turn passes
+
+### Requirement: A case declares its retrieval condition
+
+A case that needs semantic search SHALL declare it, and without the declaration the server serves none. The case digest SHALL cover that declaration.
+
+#### Scenario: A semantic-search case builds its index
+
+- **WHEN** a case declares that the server serves semantic search
+- **THEN** the unit's server serves it and changing the declaration changes the case digest
 
 ### Requirement: Tool classes, refusals and answers are read without word lists
 

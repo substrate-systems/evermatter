@@ -90,6 +90,16 @@ def deletion_grant_test_sql(fixtures: Path) -> str:
     return (fixtures / "exomem_cloud_deletion_grants.sql").read_text(encoding="utf-8")
 
 
+def key_expiry_test_sql(fixtures: Path) -> str:
+    """The key-expiry evidence columns and cellctl's grant on them, run after the pinned grants.
+
+    Substrate migration 0100 comes from its own commit. Its grants stanza is a mirror until the pin reaches
+    that commit, and the rehearsal's control database runs this after Substrate's runner for the same reason.
+    """
+    return (_committed_sql(fixtures, "key_expiry_migration") + "\n"
+            + (fixtures / "exomem_cloud_key_expiry_grants.sql").read_text(encoding="utf-8"))
+
+
 def access_record_test_sql(fixtures: Path) -> str:
     """The canonical access migration and additive grants, after the existing grant fixtures."""
     return _committed_sql(fixtures, "access_migration") + "\n" + _committed_sql(fixtures, "access_grants")
@@ -112,4 +122,5 @@ def control_database_sql(fixtures: Path) -> list[str]:
         access_record_test_sql(fixtures),
         deletion_grant_test_sql(fixtures),
         media_usage_test_sql(fixtures),
+        key_expiry_test_sql(fixtures),
     ]

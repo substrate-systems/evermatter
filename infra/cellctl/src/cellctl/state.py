@@ -101,6 +101,9 @@ UPGRADE_BACKWARD_CROSSING = "UPGRADE_BACKWARD_CROSSING"
 FORWARD_ONLY_HELD = "forward-only-held"
 # D4/D6: the rollout waits on an owner cell whose last apply was refused.
 CANARY_PARKED = "CANARY_PARKED"
+# The rollout waits on an owner cell that has an export in `packing`; the wait ends with the export.
+CANARY_EXPORTING = "CANARY_EXPORTING"
+CANARY_WAITS = (CANARY_PARKED, CANARY_EXPORTING)
 # move-cloud-cells-to-local-storage D4: a cell on a node confirmed stopped has
 # no backup to relocate from, so it stays where it is for the operator.
 RELOCATION_NO_BACKUP = "RELOCATION_NO_BACKUP"
@@ -157,6 +160,9 @@ class CellRow:
     last_live_key_destroyed_at: datetime | None = None
     key_retention_sources: str | None = None
     keys_expire_at: datetime | None = None
+    backup_hidden_at: datetime | None = None
+    backup_absent_at: datetime | None = None
+    node_snapshots_cleared_at: datetime | None = None
     custody_observation: str | None = None
     relocation_target_storage_class: str | None = None
     relocation_old_volume_id: str | None = None
@@ -209,6 +215,15 @@ class CellRow:
 
         return self.b2_key_id is not None and self.b2_key_wrapped is not None
 
+    @property
+    def backs_up_to_founder_bucket(self) -> bool:
+        """An old cell, whose backups sit in the founder-account bucket, before and after its deletion. A live
+        old cell holds its stored key (`has_stored_object_store_key`). Its deletion drops the wrapped key and
+        keeps only the key ID as the mark (`decide`), so that test turns false while the backups stay. The
+        key-expiry forecast and the listing evidence it records route on this one test (D2)."""
+
+        return self.b2_key_id is not None
+
     def is_dirty(self, *, refusal_parked: bool = False) -> bool:
         # D4: a refused row (MANIFEST_IMMUTABLE) is dirty unless cellctl holds
         # it parked in memory, so a restarted cellctl retries it once.
@@ -254,6 +269,33 @@ class ResticVerificationJob:
     outcome: Literal["success", "failed", "unknown"] | None = None
     pod_uid: str | None = None
     finished_at: datetime | None = None
+
+
+# make-cloud-cells-operator-resistant task 1.7: what a cell's node says about swap and core dumps.
+# The k3s role converges these two Node labels from the node's own checks and removes a label whose
+# check it cannot read; the role defaults k3s_custody_* repeat the keys and values, and
+# test_node_custody.py checks they agree. The prefix is one the kubelet cannot set on its own Node,
+# so the kubelet's credential alone cannot write them. The evidence is still the node's own: root on
+# the node runs the role's checks, so these labels report a node's configuration and do not prove
+# it against that node's root. The values are the custody observation's
+# statuses too: "unknown" is the only status no label carries.
+NODE_CUSTODY_UNKNOWN = "unknown"
+NODE_SWAP_LABEL = "node-restriction.kubernetes.io/exomem-node-swap"
+NODE_SWAP_INACTIVE = "inactive"
+NODE_SWAP_ACTIVE = "active"
+NODE_CORE_LABEL = "node-restriction.kubernetes.io/exomem-core-policy"
+NODE_CORE_CONTROLLED = "controlled"
+NODE_CORE_ABSENT = "absent"
+
+
+@dataclass(frozen=True)
+class NodeCustody:
+    """The swap and core dump state of the node that runs a cell's pod, as that node's role last
+    converged it. Both are "unknown" when the pod is unscheduled, its node is gone, or the node
+    carries no recognised label: no label never reads as a safe node."""
+
+    swap: str = NODE_CUSTODY_UNKNOWN
+    core_policy: str = NODE_CUSTODY_UNKNOWN
 
 
 @dataclass(frozen=True)
@@ -348,6 +390,8 @@ class ClusterObservation:
     pod_terminating: bool = False
     pod_uses_volume: bool = False
     pod_node: str | None = None
+    # Task 1.7: that node's swap and core dump state; both "unknown" with no node or no evidence.
+    pod_node_custody: NodeCustody = field(default_factory=NodeCustody)
     pod_created_at: datetime | None = None
     # D4: whether the current pod's cell-init init container has terminated
     # with exit code 0. The init deadline applies only while it has not.

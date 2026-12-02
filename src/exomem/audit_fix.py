@@ -60,7 +60,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import access, find_corpus, foreground_priority, indexes, semantic_units, temporal
+from . import (
+    access,
+    find_corpus,
+    foreground_priority,
+    indexes,
+    note_types,
+    semantic_units,
+    temporal,
+)
 from . import audit as audit_module
 from . import find as find_module
 from .vault import (
@@ -243,7 +251,11 @@ def _as_iso_date(value: object) -> str | None:
 
 
 def _backfill_value(
-    page_type: str, field: str, fm: dict, today_iso: str
+    page_type: str,
+    definition: note_types.NoteType | None,
+    field: str,
+    fm: dict,
+    today_iso: str,
 ) -> tuple[object | None, str | None]:
     """Return (inferred_value, why) or (None, None) if not safely inferable.
 
@@ -290,7 +302,7 @@ def _backfill_value(
                             f"computed from started:{started} to concluded:{concluded}",
                         )
             return None, None
-    if page_type == "source":
+    if definition is not None and note_types.captured_source(definition):
         if field == "captured":
             created = _as_iso_date(fm.get("created"))
             if created:
@@ -545,6 +557,7 @@ def _plan_content(vault_root: Path, report: AuditFixReport, today_iso: str) -> l
 
     # ---- Pass 1: canonicalize wikilinks across all compiled material ----
     resolver = find_module.shared_resolver(vault_root)
+    type_basis = note_types.Basis(vault_root)
     rewrites: list[_Rewrite] = []
 
     for md in foreground_priority.yielding_in_bulk(_walk_compiled_pages(vault_root, kb)):
@@ -579,11 +592,12 @@ def _plan_content(vault_root: Path, report: AuditFixReport, today_iso: str) -> l
         # ---- Pass 2: frontmatter backfill (only on this file's parsed fm) ----
         page_type = fm.get("type") if isinstance(fm, dict) else None
         if page_type and new_fm_text is not None:
-            required = audit_module._REQUIRED_FIELDS_BY_TYPE.get(page_type, ())
+            definition = type_basis.resolve(page_type).note_type
+            required = definition.required_frontmatter if definition is not None else ()
             for req_field in required:
                 if fm.get(req_field):
                     continue
-                inferred, why = _backfill_value(page_type, req_field, fm, today_iso)
+                inferred, why = _backfill_value(page_type, definition, req_field, fm, today_iso)
                 if inferred is None:
                     continue
                 new_fm_text, changed = _apply_frontmatter_fix(
@@ -599,7 +613,12 @@ def _plan_content(vault_root: Path, report: AuditFixReport, today_iso: str) -> l
                     ))
 
             # Pattern with singular project → plural projects.
-            if page_type == "pattern" and fm.get("project") and not fm.get("projects"):
+            if (
+                definition is not None
+                and definition.projects_only
+                and fm.get("project")
+                and not fm.get("projects")
+            ):
                 new_fm_text2, old_value = _convert_singular_project_to_plural(new_fm_text)
                 if old_value is not None and new_fm_text2 != new_fm_text:
                     new_fm_text = new_fm_text2
@@ -607,7 +626,7 @@ def _plan_content(vault_root: Path, report: AuditFixReport, today_iso: str) -> l
                     report.fixed.append(FixedFinding(
                         category="frontmatter_compliance",
                         path=rel,
-                        detail="pattern uses singular `project:` instead of plural `projects:`",
+                        detail=f"{page_type} uses singular `project:` instead of plural `projects:`",
                         action=f"converted to `projects: [{old_value}]`",
                     ))
 
