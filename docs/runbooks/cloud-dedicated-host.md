@@ -262,13 +262,13 @@ pod MTU. Run these steps before the first agent's run. On a server installed
 with the role's current values, step 2 finds no other MTU.
 
 1. Read the server's pod MTU: `ssh exomem-admin@<server> 'grep FLANNEL_MTU /run/flannel/subnet.env'`.
-2. Count the pod sandboxes on the server by interface MTU: `ssh exomem-admin@<server> 'set -o pipefail; sudo ip netns list | cut -d" " -f1 | while read -r ns; do sudo ip -n "$ns" -o link show eth0; done' | grep -o 'mtu [0-9]*' | sort | uniq -c`.
-3. If step 2 shows an MTU other than step 1's, restart the platform workloads on the pod network with the loop of step 7 of [Roll out the flannel MTU](#roll-out-the-flannel-mtu). Do it outside cellctl's backup window, `cells.backupWindow` in the platform chart's values.
-4. Run step 2 again. If it still shows another MTU, a cell pod kept it. Stop, and join the first agent only after cellctl has rolled that cell to another image, which recreates its pod. Do not delete a cell's pod by hand.
+2. Count the pod sandboxes on the server by interface MTU: `ssh exomem-admin@<server> 'set -eu; list=$(sudo ip netns list); n=0; for ns in $(echo "$list" | cut -d" " -f1); do link=$(sudo ip -n "$ns" -o link show eth0); echo "$link" | grep -o "mtu [0-9]*"; n=$((n+1)); done; echo "scanned $n"' | sort | uniq -c`. The scan stops at the first read that fails, and then prints no `scanned` line.
+3. If step 2 shows an MTU other than step 1's, restart the platform workloads on the pod network with the loop of step 7 of [Roll out the flannel MTU](#roll-out-the-flannel-mtu). Do it outside cellctl's backup window, `cells.backupWindow` in the platform chart's values. Then run the same loop with `kubectl rollout status --timeout=10m` in place of `kubectl rollout restart`, and wait until each rollout reports success.
+4. Run step 2 again. If it still shows another MTU, a pod that no rollout replaced kept it, such as a cell pod. Stop, and join the first agent only after cellctl has rolled each such cell to another image, which recreates its pod. Do not delete a cell's pod by hand.
 
-Expected result: step 2 prints one line, with step 1's MTU and a count of at
-least 1. No output, an error, or a second line means the server is not ready
-for its first agent.
+Expected result: step 2 prints two lines, `<n> mtu <step 1's MTU>` and
+`1 scanned <n>`, with the same `<n>` of at least 1. Any other output, or no
+`scanned` line, means the server is not ready for its first agent.
 
 ### Roll the backend back
 
