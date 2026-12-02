@@ -818,26 +818,50 @@ def store_read_slots_held(root, keys):
         yield gate
 
 
-def test_a_read_waiting_for_a_lease_move_leaves_the_reader_slot_free(service, monkeypatch):
+@pytest.mark.parametrize("when", ["before-admission", "during-slot-admission"])
+def test_a_read_waiting_for_a_lease_move_leaves_the_reader_slot_free(service, monkeypatch, when):
+    from contextlib import contextmanager
+
     root, manager = service.root, service.manager
-    waiting = threading.Event()
-    admit = manager.admit_snapshot_read
+    server = runtime._server(root)
+    waiting, slot_entered, release_slot = (threading.Event() for _ in range(3))
+    admit, read_slot = manager.admit_snapshot_read, server._read_slot
 
     def wait_for_lease(deadline):
-        waiting.set()
+        if manager._store_lease_moving and deadline > time.monotonic():
+            waiting.set()
         return admit(deadline)
 
-    monkeypatch.setattr(manager, "admit_snapshot_read", wait_for_lease)
-    with ThreadPoolExecutor(max_workers=1) as pool, store_read_slots_held(root, [a_client("cli")[1]]) as gate:
+    @contextmanager
+    def pause_at_slot(*args, **kwargs):
+        with read_slot(*args, **kwargs):
+            if not slot_entered.is_set():
+                slot_entered.set()
+                assert release_slot.wait(5)
+            yield
+
+    def move_lease():
         with manager._store_condition:
             manager._store_handoff = manager._store_lease_moving = True
+
+    monkeypatch.setattr(manager, "admit_snapshot_read", wait_for_lease)
+    if when == "during-slot-admission":
+        monkeypatch.setattr(server, "_read_slot", pause_at_slot)
+    with ThreadPoolExecutor(max_workers=1) as pool, store_read_slots_held(root, [a_client("cli")[1]]) as gate:
+        if when == "before-admission":
+            move_lease()
         answer = pool.submit(call, root, "record_memory", **QUERY)
         try:
+            if when == "during-slot-admission":
+                assert slot_entered.wait(2)
+                move_lease()
+                release_slot.set()
             assert waiting.wait(2)
             probe = gate.take_store_read(client=a_client("rest")[1], until=time.monotonic() + 0.1)
             assert probe is not None
             probe.release()
         finally:
+            release_slot.set()
             with manager._store_condition:
                 manager._store_handoff = manager._store_lease_moving = False
                 manager._store_condition.notify_all()
@@ -1572,3 +1596,55 @@ def test_a_write_during_truncation_backoff_leaves_the_wal_due_for_truncation(ser
     assert copied.wait(2), "the write let a passive copy catch up during the backoff"
     assert wal.stat().st_size > runtime.wal_limit_bytes(), "the passive copy left the oversized WAL in place"
     _until(lambda: not wal.exists() or wal.stat().st_size <= runtime.wal_limit_bytes())
+
+
+@pytest.mark.parametrize("policy_changes", [False, True], ids=["stable", "changed-at-receipt"])
+def test_title_ambiguity_proves_a_large_legacy_policy_while_the_store_thread_is_held(service, monkeypatch, policy_changes):
+    from test_collection_field_admission import GUEST
+    from test_collection_store_s1_gate import A_PATH
+    from test_collection_store_writer import manifest_path
+
+    from exomem.governance import policy, receipts
+
+    root = service.root
+    scopes = policy.governance_root(root) / "scopes"
+    scopes.mkdir(parents=True)
+    for number in range(257):
+        (scopes / f"scope-{number}.yaml").write_text(
+            f'governance_version: 1\nid: "{number:026d}"\nname: Fixture scope {number}\n'
+            f'paths: ["Notes/Fixture/{number}/**"]\n', encoding="utf-8",
+        )
+    before = receipts.event_records(root)
+    moves = []
+    if policy_changes:
+        append_event = receipts.append_event
+        scope = scopes / "scope-0.yaml"
+        original = scope.read_text(encoding="utf-8")
+
+        def append(vault_root, **event):
+            if (admit := event.get("admit_connection")) is not None:
+                def change_policy(conn):
+                    moves.append(True)
+                    scope.write_text(f"{original}# Revision {len(moves)}\n", encoding="utf-8")
+                    admit(conn)
+
+                event["admit_connection"] = change_policy
+            return append_event(vault_root, **event)
+
+        monkeypatch.setattr(receipts, "append_event", append)
+
+    with store_thread_held(runtime._server(root)) as (holder, _release):
+        with pytest.raises(OpError) as answer:
+            read_as(root, GUEST, {**QUERY, "collection": "Work"})
+        assert not holder.done()
+
+    if policy_changes:
+        assert len(moves) == 2
+        assert answer.value.code == "QUERY_RELEASE_CHANGED"
+        assert "candidates" not in answer.value.details and "collections are titled" not in answer.value.message
+        assert receipts.event_records(root) == before
+    else:
+        assert answer.value.code == "AMBIGUOUS_COLLECTION"
+        assert set(answer.value.details["candidates"]) == {A_PATH, manifest_path()}
+        assert "2 collections are titled" in answer.value.message
+        assert [event["event_type"] for event in receipts.event_records(root)[len(before):]] == ["disclosure"]

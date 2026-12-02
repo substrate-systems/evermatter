@@ -1818,13 +1818,12 @@ class _LinkProjector:
         if allowed:
             # A cold resolver can cache candidate admission before we know which link it serves.
             # Bind the actual target to its store contributor at the egress cutoff.
-            from .collection_store import connection
-
             writer = bound_writer(self.root)
-            if writer is not None and connection.tracks_release(writer.connection):
-                entry = writer._operation.projection_ownership().owner(self.root, relative)
+            if writer is not None and connection.tracks_release(conn := writer.connection):
+                with writer.read_snapshot():
+                    entry = writer._operation.projection_ownership().owner(self.root, relative)
                 if entry is not None:
-                    connection.track_release_held(writer.connection, entry["collection_id"])
+                    connection.track_release_held(conn, entry["collection_id"])
             self.named_pages[raw] = relative
         return allowed
 

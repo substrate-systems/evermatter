@@ -968,32 +968,61 @@ def _caught_up(root: Path, scope: ExitStack, catch_up: bool) -> tuple[StoreSnaps
     return view, not caught_up and derivation.holds_back(view.connection, target)
 
 
-def await_snapshot_derivation(root: Path, *, until: float) -> None:
-    """Let acknowledged writes derive before the collection read takes a reader slot and pins its answer."""
-    from .. import mutation_lock
+def await_snapshot_derivation(root: Path, *, until: float, reader_slot) -> None:
+    """Let acknowledged writes derive before the collection read pins its answer."""
+    from .. import mutation_lock, request_budget
+    from ..cli_ops import OpError
     from . import derivation
 
-    if mutation_lock.current_thread_holds_boundary() or not runtime.drains(root) or not mode.store_mode_for_reads(root):
+    if (mutation_lock.current_thread_holds_boundary() or not derivation.owed(root)
+            or not runtime.drains(root) or not mode.store_mode_for_reads(root)):
         return
-    with snapshot(root, join_request=False) as view:
-        target = view.revision
-        if not derivation.holds_back(view.connection, target):
-            return
-    _wait_for_derivation(root, target, until=until)
+    now = time.monotonic()
+    seconds = min(_derivation_wait_seconds(), until - now)
+    if seconds <= 0:
+        return
+    probe = request_budget.ReadCheckpoint(
+        request_budget.RequestBudget(seconds=seconds, entry=now), bound_store_reads=True,
+    )
+
+    @contextmanager
+    def sample():
+        with reader_slot(until=probe.budget.deadline), snapshot(root, join_request=False) as view:
+            yield view
+
+    try:
+        with request_budget.checking(probe):
+            with sample() as view:
+                target = view.revision
+                if not derivation.holds_back(view.connection, target):
+                    return
+            _wait_for_derivation(root, target, until=probe.budget.deadline, sample=sample)
+    except request_budget.ReadBudgetExhausted:
+        return  # The pinned read reports any rows still owed when the wait ends.
+    except OpError as error:
+        if error.code != "QUERY_BUSY":
+            raise
 
 
-def _wait_for_derivation(root: Path, target: int, *, until: float | None = None) -> bool:
+def _derivation_wait_seconds() -> float:
     from .. import request_budget
     from . import derivation
-
-    def held_back() -> bool:
-        with snapshot(root, join_request=False) as look:
-            return derivation.holds_back(look.connection, target)
 
     budget = request_budget.current()
     seconds = derivation.READ_WAIT_SECONDS
     if budget is not None:
         seconds = min(seconds, derivation.READ_WAIT_BUDGET_SHARE * budget.remaining())
+    return seconds
+
+
+def _wait_for_derivation(root: Path, target: int, *, until: float | None = None, sample=None) -> bool:
+    from . import derivation
+
+    def held_back() -> bool:
+        with (sample() if sample is not None else snapshot(root, join_request=False)) as look:
+            return derivation.holds_back(look.connection, target)
+
+    seconds = _derivation_wait_seconds()
     if until is not None:
         seconds = min(seconds, max(0.0, until - time.monotonic()))
     return derivation.caught_up(held_back, seconds, may_progress=lambda: runtime.drains(root))

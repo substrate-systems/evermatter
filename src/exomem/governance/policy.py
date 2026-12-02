@@ -1478,8 +1478,8 @@ def _bounded_empty_policy_tree(root: Path) -> bool | None:
     return True
 
 
-def _bounded_policy_signature(root: Path) -> _Signature | None:
-    """Prove legacy policy inputs without an unbounded walk inside receipt admission."""
+def _bounded_policy_signature(root: Path, *, full_scan: bool = False) -> _Signature | None:
+    """Prove legacy policy inputs within the entry cap or the title read's deadline."""
     from .. import request_budget
 
     try:
@@ -1489,7 +1489,8 @@ def _bounded_policy_signature(root: Path) -> _Signature | None:
     pending = [root]
     scanned = {}
     signature = []
-    remaining = _RELEASE_POLICY_ENTRY_LIMIT
+    check = request_budget.current_checkpoint()
+    remaining = None if full_scan and check is not None and check.bound_disclosure else _RELEASE_POLICY_ENTRY_LIMIT
     pruned = _OPERATIONAL_DIRECTORIES | {_CURATION_DIRECTORY}
     while pending:
         directory = pending.pop()
@@ -1500,9 +1501,10 @@ def _bounded_policy_signature(root: Path) -> _Signature | None:
         with os.scandir(directory) as entries:
             for entry in entries:
                 request_budget.checkpoint()
-                if remaining == 0:
-                    return None
-                remaining -= 1
+                if remaining is not None:
+                    if remaining == 0:
+                        return None
+                    remaining -= 1
                 if directory == root and entry.name in pruned:
                     continue
                 if directory == root and entry.name in _DOCUMENT_KINDS and entry.is_symlink():
@@ -1517,7 +1519,9 @@ def _bounded_policy_signature(root: Path) -> _Signature | None:
         request_budget.checkpoint()
         if _directory_stamp(directory) != stamp:
             return None
-    return tuple(sorted(signature))
+    witness = tuple(sorted(signature))
+    request_budget.checkpoint()
+    return witness
 
 
 @contextmanager
@@ -1560,11 +1564,14 @@ def load(vault_root: Path) -> Policy:
     return policy
 
 
-def disclosure_authority_stamp(vault_root: Path, who, *, connection: sqlite3.Connection | None = None):
+def disclosure_authority_stamp(
+    vault_root: Path, who, *, connection: sqlite3.Connection | None = None, full_legacy_scan: bool = False,
+):
     """Name the active policy and session dependencies at a restricted disclosure cutoff.
 
     The receipt passes its own transaction so the witness never reopens a store it holds.
     Legacy receipt bootstrap can create a sidecar without changing any policy input.
+    A title read can use its disclosure deadline to cover a larger legacy workspace.
     """
     from . import authorization_custody, authorization_session_authority, schema_v4
 
@@ -1584,7 +1591,7 @@ def disclosure_authority_stamp(vault_root: Path, who, *, connection: sqlite3.Con
                    if custody_configured else None)
 
         def legacy_stamp():
-            signature = _bounded_policy_signature(policy_root)
+            signature = _bounded_policy_signature(policy_root, full_scan=full_legacy_scan)
             return (signature, control) if signature is not None else None
 
         def from_connection(conn):

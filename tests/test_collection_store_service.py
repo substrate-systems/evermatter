@@ -5274,6 +5274,44 @@ def test_a_query_that_projects_links_answers_beside_a_held_store_thread(service,
             holder.result(timeout=5)
 
 
+def test_a_projected_link_page_fits_the_records_load_target(service):
+    """The ordinary snapshot can select one linked row without counting every row twice."""
+    from test_query_engine_analytics import seed
+    from test_records_reads_last_commit import with_spans
+
+    from exomem.collection_store import preview
+
+    root = service.root
+    linked = memory_refs.new_id()
+    text = sqlite_text(manifest_text().replace(CID, linked).replace("title: Work", "title: Linked").replace(
+        "    count: {type: integer}\n", "    related: {type: array, items: {type: link}}\n"))
+    call(root, "record_memory", action="create", manifest_path=manifest_path().replace("Work", "Linked"),
+         manifest_text=text, why="rows with links")
+    page = call(root, "remember", title="Lead source", slug="lead-source", suggestions=False,
+                content="# Lead source\n\n- [operating constraint] Leads arrive weekly.\n")["path"]
+    reference = call(root, "read_memory", path=page)["ref"]
+    assert call(root, "record_memory", action="append", collection=linked, item_key=LATER,
+                item={"title": "Lead", "related": [reference]}, why="row with a link")["outcome"] == "committed"
+
+    def seed_empty_links():
+        with service.manager.mutation_guard(root):
+            writer = preview.bound_writer(root)
+            seed(writer, ({"title": f"Row {number}", "related": []} for number in range(99_999)), cid=linked)
+            return writer.connection.execute("SELECT COUNT(*) FROM items WHERE collection_id=?", (linked,)).fetchone()[0]
+
+    server = runtime._server(root)
+    with request_scope(OWNER):
+        assert server.call(seed_empty_links, wake_maintenance=False) == 100_000
+
+    result, spans = with_spans(lambda: call(root, "record_memory", action="query", collection=linked,
+        columns=["title", "related"], filters=[{"column": "title", "op": "eq", "value": "Lead"}], limit=1))
+    assert result["total_matched"] == result["returned"] == 1
+    assert [(row["title"], row["related"]) for row in result["rows"]] == [("Lead", [reference])]
+    names = {span["name"].split("@", 1)[0]: span for span in spans}
+    assert names["store.read_beside"]["fields"]["served"] == 1
+    assert "store.read_inside.projected_links" in names
+
+
 def test_a_link_filter_after_a_page_write_answers_once_the_warm_its_refusal_started_is_done(service, monkeypatch):
     """A page write leaves the published link index behind the vault, and nothing else may catch it up.
 

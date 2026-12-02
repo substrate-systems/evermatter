@@ -166,12 +166,21 @@ def test_a_collection_snapshot_and_its_page_reads_share_the_same_commit(stored, 
 
 
 def test_a_collection_snapshot_allows_derivation_before_it_pins_the_page_rows(stored, service, monkeypatch):
+    from contextlib import contextmanager
+
+    from exomem import request_budget
+    from exomem.collection_store import reader_gate
+
     server = runtime._server(stored)
     derivation_allowed = threading.Event()
     deriving = threading.Event()
+    snapshot = read.snapshot
+    probe_threads = []
+    worker = threading.current_thread()
     wait, derive_one_batch = derivation.caught_up, derivation._derive
 
     def wait_for_derived_rows(*args, **kwargs):
+        assert reader_gate.current() is None
         derivation_allowed.set()
         return wait(*args, **kwargs)
 
@@ -180,7 +189,17 @@ def test_a_collection_snapshot_allows_derivation_before_it_pins_the_page_rows(st
         assert derivation_allowed.wait(5)
         return derive_one_batch(root, writer, batch, result)
 
+    @contextmanager
+    def probe_snapshot(*args, **kwargs):
+        if threading.current_thread() is worker and kwargs.get("join_request") is False:
+            assert reader_gate.current() is not None
+            assert request_budget.store_read_checkpoint() is not None
+            probe_threads.append(worker)
+        with snapshot(*args, **kwargs) as view:
+            yield view
+
     derived(stored)
+    monkeypatch.setattr(read, "snapshot", probe_snapshot)
     monkeypatch.setattr(derivation, "caught_up", wait_for_derived_rows)
     monkeypatch.setattr(derivation, "_derive", derive_when_read_waits)
     monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 3)
@@ -196,7 +215,7 @@ def test_a_collection_snapshot_allows_derivation_before_it_pins_the_page_rows(st
 
         with request_scope(owner_principal(surface="mcp")):
             assert b"The quokka population grew" in server.read_beside(read_current_page, initial=None, borrow=False)
-        assert derivation_allowed.is_set()
+        assert derivation_allowed.is_set() and probe_threads
     finally:
         derivation_allowed.set()
 

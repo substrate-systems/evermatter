@@ -59,6 +59,7 @@ class _StaleSnapshot(NamedTuple):
 
 class _WriterAdmission(NamedTuple):
     records_query: bool
+    open_writer: bool = True
 
 
 # Producer-bound runtimes by vault: the export flush and the in-service owner route find them.
@@ -1951,11 +1952,12 @@ class StoreServer:
                         connection.note_read_again("commit_moved")
                     try:
                         if reopen:
-                            if opening_writer:
-                                raise self._snapshot_writer_opening()
-                            opening_writer = True
                             acceptance = min(acceptance, until)
-                            self._open_snapshot_writer(acceptance)
+                            if answer.open_writer:
+                                if opening_writer:
+                                    raise self._snapshot_writer_opening()
+                                opening_writer = True
+                                self._open_snapshot_writer(acceptance)
                         else:
                             acceptance = min(until, self._deadlines(
                                 time.monotonic(), request_budget.current_checkpoint(),
@@ -2004,7 +2006,7 @@ class StoreServer:
         if derive:
             from ..vault_store.read import await_snapshot_derivation
 
-            await_snapshot_derivation(self.root, until=until)
+            await_snapshot_derivation(self.root, until=until, reader_slot=self._read_slot)
 
     @staticmethod
     def _snapshot_writer_opening():
@@ -2153,7 +2155,13 @@ class StoreServer:
                     with request_budget.store_read_lock(manager._lock):
                         token = manager._fencing_token
                 else:
-                    token = manager.admit_snapshot_read(time.monotonic())
+                    try:
+                        token = manager.admit_snapshot_read(time.monotonic())
+                    except OpError as error:
+                        if error.code == "COLLECTION_STORE_BUSY":
+                            # Leave the slot before waiting for a lease that started moving during admission.
+                            return _WriterAdmission(records_query, open_writer=False)
+                        raise
                     capability.require_not_disabled(self.root)
                 handle = admitted_handle(token)
             if handle is None and borrow:
@@ -2447,7 +2455,7 @@ class StoreServer:
               policy.outside_request_policy_snapshot(), policy.request_policy_snapshot(),
               egress.disclosure_boundary(root, "record_inspection") as disclosure):
             access_state = access.bounded_policy_state(root)
-            policy_state = policy.disclosure_authority_stamp(root, who)
+            policy_state = policy.disclosure_authority_stamp(root, who, full_legacy_scan=True)
             connector = connector_boundary.release_stamp(root)
             tombstones = lifecycle.tombstone_snapshot(root)
             if (access_state is None or policy_state is None or tombstones.marker_revision is None
@@ -2468,7 +2476,9 @@ class StoreServer:
                             or connector_boundary.release_stamp(root) != connector
                             or lifecycle.tombstone_marker_revision(root) != tombstones.marker_revision
                             or not record_governance.title_candidate_manifests_current(root, reader, candidates)
-                            or policy.disclosure_authority_stamp(root, who, connection=receipt_connection) != policy_state):
+                            or policy.disclosure_authority_stamp(
+                                root, who, connection=receipt_connection, full_legacy_scan=True,
+                            ) != policy_state):
                         raise proof_changed()
                     admit_release()
 

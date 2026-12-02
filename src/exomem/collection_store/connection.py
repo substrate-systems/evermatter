@@ -620,19 +620,32 @@ def preparing_link_index():
         _RELEASE_READERS.reset(token)
 
 
-def tracks_release(conn: sqlite3.Connection) -> bool:
+def _release_witness(conn) -> _ReleaseContributors | None:
+    """Find this request's witness through a live checkout or the connection it wraps."""
     readers = _RELEASE_READERS.get()
-    return readers is not None and conn in readers
+    if readers is None:
+        return None
+    if not isinstance(conn, sqlite3.Connection):
+        from .runtime import _Borrowed
+
+        if isinstance(conn, _Borrowed):
+            conn._scope.check()
+            conn = conn._value
+    return readers.get(conn)
+
+
+def tracks_release(conn: sqlite3.Connection) -> bool:
+    return _release_witness(conn) is not None
 
 
 def track_release_collection(conn: sqlite3.Connection, cid: str) -> None:
-    if (readers := _RELEASE_READERS.get()) is not None and (witness := readers.get(conn)) is not None:
+    if (witness := _release_witness(conn)) is not None:
         witness.collections.add(cid)
 
 
 def track_release_held(conn: sqlite3.Connection, cid: str, held_id: str | None = None) -> None:
     """Track a hold by key, or the held membership of a collection whose release enumerates it."""
-    if (readers := _RELEASE_READERS.get()) is not None and (witness := readers.get(conn)) is not None:
+    if (witness := _release_witness(conn)) is not None:
         witness.collections.add(cid)
         if held_id is None:
             witness.held_collections.add(cid)
@@ -642,9 +655,7 @@ def track_release_held(conn: sqlite3.Connection, cid: str, held_id: str | None =
 
 def track_inventory_views(conn: sqlite3.Connection, candidates: tuple[str, ...], owned: frozenset[str]) -> None:
     """Track the ownership decisions for the paths a detached inventory considered."""
-    readers = _RELEASE_READERS.get()
-    witness = None if readers is None else readers.get(conn)
-    if witness is not None:
+    if (witness := _release_witness(conn)) is not None:
         witness.inventory_views.append((candidates, owned))
 
 

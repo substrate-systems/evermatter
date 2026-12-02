@@ -42,7 +42,7 @@ from test_records_reads_last_commit import (
     with_spans,
 )
 
-from exomem import episode_workflow, memory_refs
+from exomem import context_refs, episode_workflow, memory_refs
 from exomem.governance import receipts
 
 
@@ -76,14 +76,16 @@ def a_plan_with_an_item(root):
 LINKED = "88888888-8888-4888-8888-888888888888"
 
 
-def a_collection_with_a_link(root):
+def a_collection_with_a_link(root, *, reference=None):
     """A Records collection whose rows declare a link field, with one committed row that holds a link."""
     text = sqlite_text(manifest_text().replace(CID, LINKED).replace("title: Work", "title: Linked").replace(
         "    count: {type: integer}\n", "    related: {type: array, items: {type: link}}\n"))
     call(root, "record_memory", action="create", manifest_path=manifest_path().replace("Work", "Linked"),
          manifest_text=text, why="rows with links")
+    if reference is None:
+        reference = memory_refs.memory_ref(memory_refs.new_id())
     call(root, "record_memory", action="append", collection=LINKED, why="a row with a link", item={
-        "title": "Lead", "related": [memory_refs.memory_ref(memory_refs.new_id())]})
+        "title": "Lead", "related": [reference]})
 
 
 QUERY = dict(action="query", collection=CID, columns=["title"], limit=10)
@@ -206,6 +208,65 @@ def test_inventory_reaches_a_tracker_after_retained_projection_paths(service, mo
     assert route == "snapshot"
     assert {row["path"] for row in reply["legacy_trackers"]} == {legacy}
     assert not reply["truncated"]["legacy_trackers"]
+
+
+def change_before_disclosure(monkeypatch, change):
+    from exomem.governance import egress
+
+    emit = egress.emit_boundary_receipt
+    attempts = []
+
+    def emit_after_change(collector, **kwargs):
+        if kwargs.get("admit") is not None:
+            attempts.append(1)
+            if len(attempts) == 1:
+                change()
+        return emit(collector, **kwargs)
+
+    monkeypatch.setattr(egress, "emit_boundary_receipt", emit_after_change)
+    return attempts
+
+
+def test_inventory_rechecks_view_ownership_at_release(service, monkeypatch):
+    from exomem.collection_store.preview import bound_writer
+
+    root = service.root
+    server = runtime._server(root)
+    path = "Knowledge Base/Records/Legacy Log.md"
+    (root / path).write_text("---\ntype: tracker\n---\n\n| Date | Entry |\n|---|---|\n")
+    assert {row["path"] for row in call(root, "record_memory", action="inspect")["legacy_trackers"]} == {path}
+
+    def claim_tracker():
+        with service.manager.mutation_guard(root), bound_writer(root).handle.transaction() as tx:
+            tx.execute("INSERT INTO projection_state(path, kind, state) VALUES (?, 'history', 'current')", (path,))
+
+    attempts = change_before_disclosure(monkeypatch, lambda: server.call(claim_tracker, wake_maintenance=False))
+    reply = call(root, "record_memory", action="inspect")
+
+    assert len(attempts) == 2
+    assert reply["legacy_trackers"] == []
+
+
+def test_a_projected_link_rechecks_its_target_holds_at_release(service, monkeypatch):
+    from exomem.collection_store.preview import bound_writer
+
+    root = service.root
+    server = runtime._server(root)
+    a_collection_with_a_link(root, reference=context_refs.vault_ref(manifest_path()))
+    hold_a_candidate(root)
+
+    def change_target_hold():
+        with service.manager.mutation_guard(root), bound_writer(root).handle.transaction() as tx:
+            changed = tx.execute("UPDATE held_candidates SET updated_at=? WHERE collection_id=?",
+                                 ("2026-01-01T00:00:00Z", CID))
+            assert changed.rowcount == 1
+
+    attempts = change_before_disclosure(monkeypatch, lambda: server.call(change_target_hold, wake_maintenance=False))
+    reply = call(root, "record_memory", action="query", collection=LINKED, columns=["related"])
+
+    assert len(attempts) == 2
+    assert reply["rows"][0]["related"]
+    assert not reply.get("links_without_page")
 
 
 def test_a_curation_preview_status_and_episode_coverage_answer_the_same_on_both_routes(env, capsys, monkeypatch):  # noqa: F811

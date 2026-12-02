@@ -148,7 +148,8 @@ class StoreAdapter:
             if manifest.derived or not operation.field_plan(manifest).owner:
                 yield None
                 return
-            query_snapshot = getattr(self.writer.handle, "query_snapshot", None)
+            handle = self.writer.handle
+            query_snapshot = getattr(handle, "query_snapshot", None)
             queued = query_snapshot is None and runtime.current_queued_checkpoint() is not None
             if queued:
                 # A whole read handles partial and non-summary snapshots under the same allowance. It runs on the
@@ -162,14 +163,20 @@ class StoreAdapter:
                 # of this collection lands in the little that runs between the pin and here (design D6). The release
                 # work below runs on the pinned reader and no longer widens that window.
                 with connection.session_at_pin(
-                    self.writer.handle, self.writer.root, limits=runtime.QueryLimits(profile="records"),
+                    handle, self.writer.root, limits=runtime.QueryLimits(profile="records"),
                     deadline=runtime.current_deadline(), snapshot=query_snapshot,
                     collections=(manifest.collection_id,),
                 ) as session:
                     if query_snapshot is not None:
                         snapshot = self._uniform_snapshot(manifest)
                     elif not queued:
-                        snapshot = operation.row_release(manifest.collection_id)[1]
+                        snapshot = None
+                        if (runtime.records_deadline() is not None
+                                and isinstance(handle, connection.SnapshotHandle) and handle.own_reader):
+                            # A complete summary has the same token without counting all rows before admission.
+                            snapshot = operation.uniform_summary_snapshot(manifest.collection_id)
+                        if snapshot is None:
+                            snapshot = operation.row_release(manifest.collection_id)[1]
                     admitted = session.admit(manifest.collection_id)
                     if admitted.layout is None or admitted.layout.encoding == typed_storage.TYPED_V2:
                         yield _Selecting(self, manifest, snapshot, admitted)
