@@ -852,7 +852,7 @@ class UploadFiles(Wire):
     lane: Literal["source", "evidence", "import"] = Field(
         description="source, evidence or import.")
     expected_sha256: str | None = Field(default=None, description="The file's expected digest.")
-    size_bytes: int | None = Field(default=None, strict=True, ge=0, description="Exact file bytes.")
+    size_bytes: int | None = Field(default=None, strict=True, ge=0, description="File size in bytes.")
     filename: str | None = Field(default=None, description="File name. Give it with size_bytes.")
     import_identity: str | None = Field(default=None, description="The import id of a file sent earlier.")
     hold: bool | None = Field(default=None, description="Wait for a later save instead of saving on arrival.")

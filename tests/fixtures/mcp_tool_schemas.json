@@ -1802,7 +1802,7 @@
         "size_bytes": {
           "minimum": 0,
           "type": "integer",
-          "description": "Exact file bytes."
+          "description": "File size in bytes."
         },
         "filename": {
           "type": "string",
