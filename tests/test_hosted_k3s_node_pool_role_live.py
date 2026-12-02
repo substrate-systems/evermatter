@@ -310,7 +310,9 @@ def test_node_pool_join_rerun_second_agent_preflight_removal_and_rejoin_refusal(
     code, stats, stderr = _playbook(two_agents, "site.yml")
     assert code == 0, stderr
     assert _node_ready(AGENT_2) == "True"
-    assert f"from {IPS[AGENT_2]} to any port 8472 proto udp" in _ufw_added(AGENT_1)
+    # The role's default backend, wireguard-native: flannel's WireGuard port, and no VXLAN port.
+    assert f"from {IPS[AGENT_2]} to any port 51830 proto udp" in _ufw_added(AGENT_1)
+    assert "port 8472 proto udp" not in _ufw_added(AGENT_1)
     assert f"from {IPS[AGENT_2]} to any port 6443 proto tcp" in _ufw_added(SERVER)
     assert f"from {IPS[AGENT_2]} to any port 6443 proto tcp" not in _ufw_added(AGENT_1)
     code, stats, stderr = _playbook(two_agents, "site.yml")

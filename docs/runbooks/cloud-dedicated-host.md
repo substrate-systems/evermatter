@@ -231,13 +231,18 @@ rules.
 
     ```bash
     set -euo pipefail
+    since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     workloads="$(sudo k3s kubectl get deployments,daemonsets,statefulsets --all-namespaces \
       --selector 'app.kubernetes.io/name!=exomem-cell' \
       -o go-template='{{range .items}}{{if not .spec.template.spec.hostNetwork}}{{.metadata.namespace}} {{.kind}}/{{.metadata.name}}{{"\n"}}{{end}}{{end}}')"
     test -n "$workloads"
     while read -r namespace workload; do sudo k3s kubectl rollout restart --namespace "$namespace" "$workload"; done <<< "$workloads"
     while read -r namespace workload; do sudo k3s kubectl rollout status --timeout=10m --namespace "$namespace" "$workload"; done <<< "$workloads"
+    sudo k3s kubectl get pods --all-namespaces --selector 'app.kubernetes.io/name!=exomem-cell' \
+      -o go-template='{{range .items}}{{if and (not .spec.hostNetwork) (eq .status.phase "Running") (lt .metadata.creationTimestamp "'"$since"'")}}{{.metadata.namespace}}/{{.metadata.name}}{{"\n"}}{{end}}{{end}}'
     ```
+
+    The last command lists each running pod on the pod network, other than a cell's, that started before the restarts. A workload whose update strategy keeps a pod, such as `OnDelete` or a partition, leaves one there. Expected result: it lists nothing.
 
 Expected result: each run reports "Require the flannel device and new pods at
 the configured MTU" as passed. Step 6 prints `wireguard` for every node. Step 7
@@ -278,7 +283,7 @@ and deletes the rules for 51830. It recreates the device: it deletes
 4. Read every node's flannel backend with the command of step 6 above. *Rehearsed: k3s-link check 17.*
 5. On each node, read the device: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 17.*
 6. Check the UDP rules and the cell pods with the commands of steps 8 and 9 above.
-7. Only if the cluster has agents, and outside the backup window, restart the pod-network workloads as in step 10 above. *Rehearsed: k3s-link check 17.*
+7. Restart the pod-network workloads with the block of step 10 above. *The rehearsal recreates pods and checks their MTU (k3s-link check 17); it does not run that block.*
 8. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
 
 Expected result: step 4 prints `vxlan` for every node. Step 5 prints `1350`
