@@ -298,22 +298,24 @@ within about 40 days. Otherwise an operator deletes them by hand after deletion 
 
 **What it proves.** The cell row records when its live keys were retired and destroyed. Its
 `keys_expire_at` is a forecast: the latest end among the control-database backup, datastore snapshot and
-locked-bucket windows (`key_expiry` in [key_expiry.py](../infra/cellctl/src/cellctl/key_expiry.py)).
-The deployment renders each window from the provider's own settings, with the time of the readback.
+locked-bucket windows. The deployment renders each window from the provider's own settings, with the time of
+the readback.
 The date stays empty while any window is unknown, and until `cellctl`'s own listing shows the purge's hide
 or no backup version. It stays empty for a cell in the legacy bucket. It stays empty for good when a source
 was older than the configured maximum age at the cell's last live key.
 The status reports the copies expired only after the date has passed, `cellctl`'s listings find no version in
 the cell's backup and media buckets, and no node-local snapshot from before the last live key remains. It never
 says that the keys are destroyed. Bytes of an updated database row or a freed etcd page can outlive the date
-until their space is reused.
+until their space is reused. The date, the render and the status are the operator's statement: `cellctl`, the
+render and Substrate sit outside the trust set, and no public policy limits them.
 
 **Check.** Read the grant contract. Run the tests that check each verifier against it:
 `infra/key-custodian/tests/test_custodian_purge.py` and `tests/test_media_edge_purge.py`.
 
-**Limits.**
+**Limits.** These are also the operator's statements. No public policy limits the bucket rules or the
+key watcher; the key custodian limits the locked backups.
 - etcd snapshots keep encrypted copies of cell Secrets in object storage for up to 31 days, plus the
-  provider's delay ([storage.tf](../infra/terraform/durability/storage.tf#L169-L189)).
+  provider's delay.
 - Control-database backups keep the wrapped keys until the backup bucket's age rule ends them. The render
   reads that rule back from the provider. The age rule needs the nightly backup to run, so the key watcher
   alerts when the newest finished backup set is older than 36 hours, and when the bucket's rules change.
