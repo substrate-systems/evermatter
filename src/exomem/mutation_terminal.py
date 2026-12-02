@@ -1211,7 +1211,8 @@ def _review_identity(value: Mapping[str, Any]) -> tuple[str, str] | None:
         ref = review_state.review_ref(review_state.parse_review_ref(given))
     except ValueError:
         return None
-    # The caller's own input is echoed unchanged (design D4).
+    # A suggestion that names its review item in the stored spelling keeps it; the writer
+    # switch moves this replay to the emitter (rename-stored-identifiers task 4.1).
     if context_refs.stored(given) == given:
         ref = context_refs.stored(ref)
     fingerprint = value.get("fingerprint")
