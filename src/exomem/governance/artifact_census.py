@@ -607,6 +607,7 @@ class _Feed:
     collecting: bool = False
     demanded: bool = False
     demand_wake: threading.Event | None = None
+    observing: Callable[[], bool] | None = None
 
 
 _FEEDS: OrderedDict[tuple[str, str], _Feed] = OrderedDict()
@@ -640,12 +641,15 @@ def withdraw(vault_root: Path) -> None:
             _withdraw_locked(feed)
 
 
-def register_demand_wake(vault_root: Path, wake: threading.Event) -> None:
+def register_demand_wake(
+    vault_root: Path, wake: threading.Event, observing: Callable[[], bool],
+) -> None:
     """Wake the observing watcher for the first demand, including earlier requests."""
     key = _vault_key(vault_root)
     with _CENSUS_LOCK:
         feed = _feed_locked(key)
         feed.demand_wake = wake
+        feed.observing = observing
         if feed.demanded:
             wake.set()
 
@@ -656,6 +660,19 @@ def unregister_demand_wake(vault_root: Path, wake: threading.Event) -> None:
         feed = _FEEDS.get(key)
         if feed is not None and feed.demand_wake is wake:
             feed.demand_wake = None
+            feed.observing = None
+            _withdraw_locked(feed)
+
+
+def _observation_current(feed: _Feed, observing: Callable[[], bool] | None) -> bool:
+    if observing is None or observing():
+        return True
+    with _CENSUS_LOCK:
+        if feed.observing is observing:
+            _withdraw_locked(feed)
+            if feed.demand_wake is not None:
+                feed.demand_wake.set()
+    return False
 
 
 def published_view(vault_root: Path) -> CensusView | None:
@@ -666,9 +683,12 @@ def published_view(vault_root: Path) -> CensusView | None:
         if feed is None or feed.base is None:
             return None
         base = feed.base
+        observing = feed.observing
         overlay = feed.overlay
         rels = tuple(feed.added) if overlay is None else ()
         version = feed.version
+    if not _observation_current(feed, observing):
+        return None
     if rels:
         overlay = _census_from_rels(rels)
         with _CENSUS_LOCK:
@@ -683,7 +703,7 @@ def request_census(vault_root: Path) -> CensusView:
     if published is not None:
         return published
     try:
-        return CensusView(vault_census(vault_root))
+        return CensusView(_walk_census(vault_root, store_paths=_store_page_paths(vault_root)))
     finally:
         # Wake the publisher after the first fallback. It can reuse the walk's
         # listings and aliases, and it cannot compete with that first walk.
@@ -723,6 +743,9 @@ def rebuild_published(
         feed.collecting = True
         relist = frozenset(feed.dirty)
         forget = feed.relist_all_after > 0
+        observing = feed.observing
+    if not _observation_current(feed, observing):
+        return False
     try:
         store_paths = _store_page_paths(vault_root)
         census = _walk_census(
@@ -733,6 +756,8 @@ def rebuild_published(
             if feed.base is None:
                 feed.collecting = False
         raise
+    if not _observation_current(feed, observing):
+        return False
     with _CENSUS_LOCK:
         if feed.epoch != epoch or (stop is not None and stop.is_set()):
             return False
@@ -753,7 +778,8 @@ def _store_page_paths(vault_root: Path) -> Collection[str]:
     if not mode.store_mode_for_reads(vault_root):
         return ()
     # A projection leaves the queue only after the file exists. Read the queue
-    # before the walk, with collection already active for concurrent commits.
+    # before the walk. The gate needs committed names even if its request
+    # snapshot predates a write.
     with read.snapshot(vault_root, join_request=False, holder="artifact-census") as view:
         paths = []
         for path in view.page_paths_pending_projection():

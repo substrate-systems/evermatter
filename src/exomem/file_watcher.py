@@ -2172,12 +2172,9 @@ class FileWatcher:
         from .governance import artifact_census
 
         with self._lifecycle_lock:
-            observer = self._observer
             if (
                 self._importer is None
-                or observer is None
-                or not observer.is_alive()
-                or self._stop.is_set()
+                or not self._census_observer_live()
                 or (self._census_thread is not None and self._census_thread.is_alive())
             ):
                 return
@@ -2190,7 +2187,7 @@ class FileWatcher:
                 name="artifact-census",
                 daemon=True,
             )
-            artifact_census.register_demand_wake(self._vault_root, wake)
+            artifact_census.register_demand_wake(self._vault_root, wake, self._census_observer_live)
             try:
                 thread.start()
             except RuntimeError:
@@ -2200,15 +2197,23 @@ class FileWatcher:
             self._census_wake = wake
             self._census_thread = thread
 
+    def _census_observer_live(self) -> bool:
+        return self.promotion_observation_stamp() is not None
+
     def _run_census_publisher(self, wake: threading.Event, stop: threading.Event) -> None:
+        from .governance import artifact_census
         from .governance.principal import library_scope
 
-        with library_scope():
-            while not stop.is_set():
-                wake.wait(self._reconcile_interval_seconds())
-                wake.clear()
-                if not stop.is_set():
+        try:
+            with library_scope():
+                while not stop.is_set():
+                    wake.wait(self._reconcile_interval_seconds())
+                    wake.clear()
+                    if stop.is_set() or not self._census_observer_live():
+                        return
                     self._rebuild_census(stop)
+        finally:
+            artifact_census.unregister_demand_wake(self._vault_root, wake)
 
     def finish_startup_recovery(self) -> None:
         """Drain deferred whole-index work after required admission.

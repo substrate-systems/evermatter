@@ -254,6 +254,20 @@ def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(
         walks.clear()
         assert _gate(vault, text) == "See [withheld]."
         assert walks == []
+
+        observer = watcher._observer
+        assert observer is not None
+        emitters = tuple(observer.emitters)
+        assert emitters
+        for emitter in emitters:
+            emitter.stop()
+            emitter.join(timeout=10)
+        assert observer.is_alive() and watcher.promotion_observation_stamp() is None
+
+        _write(vault, f"{WITHHELD_DIR}/orchid-after-observer-loss.txt")
+        assert _gate(vault, "See orchid-after-observer-loss.txt.") == "See [withheld]."
+        assert artifact_census.published_view(vault) is None
+        assert "_walk_listings" in walks
     finally:
         finish.set()
         watcher.stop()

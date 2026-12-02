@@ -252,6 +252,7 @@ def test_census_refresh_keeps_withheld_names_of_pages_still_awaiting_projection(
     assert _gate(served, text) == "See [withheld]."
 
     artifact_census.withdraw(served)
+    assert _gate(served, text) == "See [withheld]."
     assert artifact_census.rebuild_published(served, eager=True)
     assert _gate(served, text) == "See [withheld]."
 
