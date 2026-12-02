@@ -170,6 +170,36 @@ def test_a_unit_search_whose_statistics_fill_meets_the_deadline_is_refused(
     assert "semantic_units" in budget.truncated
 
 
+def test_a_slow_unit_lexical_query_on_the_legacy_path_stops_at_the_deadline(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A unit search with no category or kind reads its lexical lane through the legacy synchronous
+    query, which checked no deadline: a cold disk held the call for as long as the query took. It now
+    stops at the deadline as the maintained path's queries do, and the search ends with a retry."""
+    _ask(managed_vault, None, result_level="unit")
+    unit_query = lexstore.LexicalStore._semantic_unit_query
+    serve = lexstore.LexicalStore._serve_synced_live_catalog
+    served: list[bool] = []
+
+    def cold_unit_query(self, conn, *args, **kwargs):  # noqa: ANN001, ANN202
+        _hold(conn)
+        return unit_query(self, conn, *args, **kwargs)
+
+    def counted(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        served.append(True)
+        return serve(self, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_semantic_unit_query", cold_unit_query)
+    monkeypatch.setattr(lexstore.LexicalStore, "_serve_synced_live_catalog", counted)
+
+    refusal, budget, elapsed = _refused(managed_vault, BUDGET_SECONDS, result_level="unit")
+
+    assert served, "the unit search took another path"
+    _ends_within(budget, elapsed)
+    assert refusal.code == "SEARCH_DEADLINE_REACHED"
+    assert "semantic_units" in budget.truncated
+
+
 def test_a_request_waiting_for_another_requests_catalogue_fill_stops_at_its_deadline(
     managed_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
