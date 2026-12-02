@@ -355,6 +355,9 @@ key custodian image on a release tag. It attests each image, and publishes the b
 `exomem-image-*.sigstore.json` release assets. The key custodian has an image of its own from the first
 release whose tag contains `infra/key-custodian/`. An earlier release ran the key custodian from the cellctl
 image. The workflow attests the cellctl image the same way today.
+The cell image's FFmpeg and PyAV layers may come from the build cache of an earlier release. The workflow
+accepts that cache only from its own run on a release tag, at that tag's commit, so the `v*` tag ruleset
+protects it as it protects the release itself.
 
 **Public code.**
 - `exomem-cellctl-scope` in [cellctl.yaml](../infra/helm/platform/templates/cellctl.yaml) lets cellctl run

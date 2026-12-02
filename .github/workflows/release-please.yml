@@ -849,6 +849,8 @@ jobs:
             org.opencontainers.image.revision=${{ steps.meta.outputs.source_commit }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          # A dry run exports no cache, so the stage build above may leave its imported layers unread.
+          cache-from: ${{ steps.av-cache-download.outcome == 'success' && format('type=local,src={0}/av-lgpl-cache-from', runner.temp) || '' }}
 
       - name: Build and push native cellctl image
         id: cellctl-build

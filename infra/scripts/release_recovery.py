@@ -98,6 +98,28 @@ def run(*args: str) -> str:
     return subprocess.check_output(args, text=True).strip()
 
 
+RELEASE_WORKFLOW = ".github/workflows/release-please.yml"
+# Release tags use the fixed SemVer spelling that the release workflow declares.
+RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?")
+
+
+def is_release_run(workflow_run: dict, repository: str, tag: str, commit: str) -> bool:
+    """Whether a workflow run is this repository's release workflow dispatched on `tag` at `commit`.
+
+    Only such a run publishes a release, so only its evidence and its build cache are trusted.
+    """
+
+    return (
+        RELEASE_TAG.fullmatch(tag) is not None
+        and re.fullmatch(r"[0-9a-f]{40}", commit) is not None
+        and workflow_run.get("path") == RELEASE_WORKFLOW
+        and workflow_run.get("event") == "workflow_dispatch"
+        and workflow_run.get("head_branch") == tag
+        and workflow_run.get("head_sha") == commit
+        and (workflow_run.get("head_repository") or {}).get("full_name") == repository
+    )
+
+
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -294,19 +316,11 @@ def qualify_python(
         identity = json.loads(
             run("gh", "api", f"repos/{repository}/actions/runs/{run_id}/attempts/{selected_attempt}")
         )
-        # These fields bind the fixed publisher workflow and tag invocation protocol.
-        expected = {
-            "id": int(run_id),
-            "run_attempt": int(selected_attempt),
-            "head_sha": source,
-            "head_branch": tag,
-            "event": "workflow_dispatch",
-            "path": ".github/workflows/release-please.yml",
-        }
         if (
-            any(identity.get(key) != value for key, value in expected.items())
+            identity.get("id") != int(run_id)
+            or identity.get("run_attempt") != int(selected_attempt)
             or identity.get("repository", {}).get("full_name") != repository
-            or identity.get("head_repository", {}).get("full_name") != repository
+            or not is_release_run(identity, repository, tag, source)
         ):
             raise ValueError("publisher producer identity differs from the requested release")
         identities[selected_attempt] = identity
@@ -472,16 +486,12 @@ def producer_artifacts(
             "api",
             "--paginate",
             "--slurp",
-            f"repos/{repository}/actions/workflows/release-please.yml/runs?head_sha={commit}&per_page=100",
+            f"repos/{repository}/actions/workflows/{Path(RELEASE_WORKFLOW).name}/runs?head_sha={commit}&per_page=100",
         )
     )
     for page in pages:
         for producer in page["workflow_runs"]:
-            if (
-                producer["head_sha"] != commit
-                or producer["head_branch"] != tag
-                or producer["event"] != "workflow_dispatch"
-            ):
+            if not is_release_run(producer, repository, tag, commit):
                 continue
             artifacts = json.loads(
                 run(
@@ -758,10 +768,6 @@ def verify_build_target(image: str, name: str) -> None:
 
 
 RELEASE_CUTS = Path(__file__).resolve().parents[2] / ".github" / "release-cuts"
-# Release tags use the fixed SemVer spelling that the release workflow declares.
-RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?")
-
-
 def gh_json(path: str) -> dict[str, Any]:
     return cast(dict[str, Any], json.loads(run("gh", "api", path)))
 
@@ -788,19 +794,14 @@ def build_cache_run(
         try:
             producer = api(f"repos/{repository}/actions/runs/{run_id}")
             tag = producer.get("head_branch") or ""
-            if (
-                not RELEASE_TAG.fullmatch(tag)
-                or producer.get("path") != ".github/workflows/release-please.yml"
-                or producer.get("event") != "workflow_dispatch"
-                or (producer.get("head_repository") or {}).get("full_name") != repository
-            ):
+            if not RELEASE_TAG.fullmatch(tag):
                 continue
             target = api(f"repos/{repository}/git/ref/tags/{tag}")["object"]
             if target["type"] == "tag":
                 target = api(f"repos/{repository}/git/tags/{target['sha']}")["object"]
         except (subprocess.CalledProcessError, KeyError, TypeError):
             continue
-        if target.get("type") == "commit" and target.get("sha") == producer.get("head_sha"):
+        if target.get("type") == "commit" and is_release_run(producer, repository, tag, target.get("sha") or ""):
             return run_id
     return None
 
@@ -850,7 +851,7 @@ def verify_image_bundle(bundle: Path, tag: str, commit: str, repository: str, na
             "--repo",
             builder,
             "--signer-workflow",
-            f"{builder}/.github/workflows/release-please.yml",
+            f"{builder}/{RELEASE_WORKFLOW}",
             "--signer-digest",
             commit,
             "--source-digest",

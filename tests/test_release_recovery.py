@@ -639,7 +639,14 @@ def test_partial_distributions_select_original_publication_and_exclude_dry_run(
     (tmp_path / wheel).write_bytes(original[wheel])
     monkeypatch.setenv("GITHUB_REPOSITORY", "example/runtime")
     producers = [
-        {"id": run_id, "head_sha": commit, "head_branch": "v1.2.3", "event": "workflow_dispatch"}
+        {
+            "id": run_id,
+            "path": ".github/workflows/release-please.yml",
+            "head_sha": commit,
+            "head_branch": "v1.2.3",
+            "event": "workflow_dispatch",
+            "head_repository": {"full_name": "example/runtime"},
+        }
         for run_id in (200, 100)
     ]
 
