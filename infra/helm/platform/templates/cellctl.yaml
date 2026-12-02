@@ -57,6 +57,9 @@ int64 keeps Helm from printing a large JSON number as 1.073741824e+09.
 {{- $operationAnchors := dict }}
 {{- $nextProofName := "EXOMEM_CLOUD_PROOF_NEXT_PUBLIC_KEY" }}
 {{- $nextGrantName := "EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY" }}
+{{- /* The command prefixes are the fixed cell process wrapper. */ -}}
+{{- $cellScratchCommand := list "sh" "-c" `ulimit -c 0 && mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export && exec "$@"` "cell-process" }}
+{{- $cellDirectCommand := list "sh" "-c" `ulimit -c 0 && exec "$@"` "cell-process" }}
 {{- if $closedWorkload }}
 {{- $_ := set $servingAnchors "EXOMEM_CLOUD_PROOF_PUBLIC_KEY" (first $proofKeys) }}
 {{- $_ := set $operationAnchors "EXOMEM_CLOUD_GRANT_PUBLIC_KEY" (first $grantKeys) }}
@@ -917,6 +920,27 @@ spec:
     - name: servingContainer
       expression: >-
         variables.podSpec.containers[0]
+    # These are the credential field names consumed by the fixed cell and restic entry points.
+    - name: cellBearerFields
+      expression: >-
+        {'EXOMEM_CLOUD_CELL_TOKEN': 'cell-token', 'EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS': 'cell-token-previous'}
+    - name: legacyObjectFields
+      expression: >-
+        {'AWS_ACCESS_KEY_ID': 'b2-key-id', 'AWS_SECRET_ACCESS_KEY': 'b2-key-secret'}
+    - name: custodiedObjectFields
+      expression: >-
+        {'AWS_ACCESS_KEY_ID': 'keyId', 'AWS_SECRET_ACCESS_KEY': 'applicationKey'}
+    # Limit the runtime's environment names and bind the platform's model overrides as literals.
+    - name: modelEnvironment
+      expression: >-
+        {{ .Values.cellctl.modelEnvironment | toJson }}
+    - name: servingEnvironment
+      expression: >-
+        ['EXOMEM_CLOUD_CELL', 'EXOMEM_CLOUD_CELL_ID', 'EXOMEM_CLOUD_HEALTH_PORT', 'EXOMEM_CLOUD_READ_ONLY',
+         'EXOMEM_CLOUD_ARTIFACT_BROKER_URL', 'EXOMEM_CLOUD_MEDIA_SLOT_URL', 'EXOMEM_MEDIA_STORE_CONFIG',
+         'EXOMEM_MEDIA_EDGE_URL', 'EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE', 'EXOMEM_MEDIA_ENGINES',
+         'EXOMEM_VAULT_PATH', 'TMPDIR', 'EXOMEM_LOG_DIR', 'EXOMEM_PASSAGE_MATRIX_BYTES',
+         'EXOMEM_SOURCE_ERASURE_POLICY', 'EXOMEM_FACES_HOSTED'] + variables.publicAnchorNames
     {{- end }}
     # add-cloud-media-store D8: the media keys of the cell Secret, and the ones each pod
     # template may name. The runtime holds the store keys, the export's pack the two it reads
@@ -1039,6 +1063,18 @@ spec:
           : !has(variables.servingContainer.readinessProbe) && !has(variables.servingContainer.livenessProbe) &&
             !has(variables.servingContainer.startupProbe))
       message: A cell may use only the serving container's fixed HTTP health probes.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (request.resource.resource == 'statefulsets'
+          ? variables.servingContainer.command == {{ concat $cellScratchCommand (list "exomem" "--transport" "http" "--host" "0.0.0.0" "--port" (toString $cellPort)) | toJson }} &&
+            !has(variables.servingContainer.args) && variables.podSpec.initContainers[0].name == 'cell-init' &&
+            variables.podSpec.initContainers[0].command == {{ concat $cellScratchCommand (list "exomem" "cell-init") | toJson }} &&
+            variables.podSpec.initContainers[0].args == ['--vault', '/data/vault', '--json']
+          : !has(variables.servingContainer.args) &&
+            (variables.servingContainer.name != 'prepare' || variables.servingContainer.command == ['true']) &&
+            (variables.servingContainer.name != 'catalogue-build' ||
+              variables.servingContainer.command == {{ concat $cellDirectCommand (list "python" "-m" "exomem.catalogue_prewarm" "--vault" "/data/vault") | toJson }}))
+      message: A cell may run only the fixed startup, serving, preparation and catalogue commands.
     # These are the cell's fixed proof and operation anchor environment names. Checking both presence and
     # exact value prevents a controller from substituting a key, reading one from its Secret, or omitting it.
     - expression: >-
@@ -1057,6 +1093,40 @@ spec:
           c.?env.orValue([]).all(e, e.name != 'EXOMEM_CLOUD_CELL_ID' ||
             (!has(e.valueFrom) && e.value == variables.namespaceName.substring(9))))
       message: A cell workload's cell ID must match its namespace.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (variables.podSpec.containers +
+          (has(variables.podSpec.initContainers) ? variables.podSpec.initContainers : [])).all(c,
+          c.?env.orValue([]).all(e,
+            (!has(e.valueFrom) && !(e.name in variables.cellBearerFields || e.name in variables.custodiedObjectFields ||
+              e.name in ['EXOMEM_CLOUD_CELL_BACKED_UP', 'RESTIC_PASSWORD', 'EXOMEM_EXPORT_VERIFY_URL'])) ||
+            (has(e.valueFrom) && has(e.valueFrom.secretKeyRef) &&
+            ((e.valueFrom.secretKeyRef.name == 'cell-credentials' &&
+              ((request.resource.resource == 'statefulsets' && c.name == 'exomem' &&
+                e.name in variables.cellBearerFields && e.valueFrom.secretKeyRef.key == variables.cellBearerFields[e.name]) ||
+               (e.name == 'EXOMEM_CLOUD_CELL_BACKED_UP' && e.valueFrom.secretKeyRef.key == 'backed-up'))) ||
+             (request.resource.resource == 'jobs' && c.name in ['backup', 'restore', 'restic-verify'] &&
+              ((e.valueFrom.secretKeyRef.name == 'cell-credentials' &&
+                ((e.name == 'RESTIC_PASSWORD' && e.valueFrom.secretKeyRef.key == 'backup-password') ||
+                 (e.name in variables.legacyObjectFields && e.valueFrom.secretKeyRef.key == variables.legacyObjectFields[e.name]))) ||
+               (e.valueFrom.secretKeyRef.name == 'cell-object-store-key' &&
+                e.name in variables.custodiedObjectFields && e.valueFrom.secretKeyRef.key == variables.custodiedObjectFields[e.name]))) ||
+             (request.resource.resource == 'jobs' && c.name == 'export' && e.name == 'EXOMEM_EXPORT_VERIFY_URL' &&
+              variables.target.metadata.name.matches('^export-[a-f0-9]{32}-verify$') &&
+              e.valueFrom.secretKeyRef.name == variables.target.metadata.name + '-get' &&
+              e.valueFrom.secretKeyRef.key == 'get-url')))))
+      message: A cell workload may read only the named Secret fields for its own operation.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'statefulsets' ||
+        (variables.servingContainer.env.all(e,
+          e.name in variables.servingEnvironment || e.name in variables.cellBearerFields || e.name in variables.modelEnvironment) &&
+        variables.modelEnvironment.all(name, variables.servingContainer.env.exists(e,
+          e.name == name && !has(e.valueFrom) && e.value == variables.modelEnvironment[name])) &&
+        variables.servingContainer.env.all(e, !(e.name in variables.modelEnvironment) ||
+          (!has(e.valueFrom) && e.value == variables.modelEnvironment[e.name])) &&
+        variables.podSpec.initContainers[0].env.all(e,
+          e.name in ['EXOMEM_CLOUD_CELL', 'EXOMEM_CLOUD_CELL_ID', 'TMPDIR', 'EXOMEM_CLOUD_CELL_BACKED_UP']))
+      message: A cell StatefulSet may use only the serving and init environment and the model settings supplied by the platform.
     {{- end }}
     # 4b. ...and none of them may mount a credential through a volume
     # instead, which automountServiceAccountToken does not cover. Volume
@@ -1285,6 +1355,15 @@ spec:
           (!has(variables.target.type) || variables.target.type == 'Opaque')){{ if and $local $storage.local.reservations }} ||
         {{ include "exomem.familySecretScope" . | nindent 8 }}{{ end }}
       message: cellctl may write only Opaque cell credentials or an export verification capability.
+    {{- if $closedWorkload }}
+    - expression: >-
+        request.resource.resource != 'secrets' || request.operation == 'DELETE' ||
+        variables.target.metadata.name != 'cell-credentials' ||
+        [variables.target.?data.orValue({}), variables.target.?stringData.orValue({})].all(fields, fields.all(key,
+          key in ['cell-token', 'cell-token-previous', 'encryption-passphrase', 'backup-password',
+                  'b2-key-id', 'b2-key-secret', 'backed-up', 'media-store.json'] + variables.mediaKeys))
+      message: cellctl may write only the declared fields of the cell credentials Secret.
+    {{- end }}
     # 8. The PVC is the cell's one volume, provisioned fresh on a configured
     # cell class: no data source and no pre-bound volume. An export's staging
     # claim takes the same terms; every cell class deletes its volume on
