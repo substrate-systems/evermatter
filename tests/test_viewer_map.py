@@ -683,6 +683,36 @@ def test_restricted_viewer_deadline_refuses_the_store_reply(tmp_path: Path, vaul
         request_budget.reset_current(token)
 
 
+def test_graph_neighbourhood_refuses_a_deadline_cut_only_for_a_filtering_store_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vault_backend: str,
+) -> None:
+    root = tmp_path / "vault"
+    _small(root)
+    budget = request_budget.RequestBudget(seconds=30)
+    original = epistemic_graph.GraphView.edge
+
+    def finish_budget(view, row):
+        result = original(view, row)
+        budget.deadline = 0
+        return result
+
+    monkeypatch.setattr(epistemic_graph.GraphView, "edge", finish_budget)
+    token = request_budget.set_current(budget)
+    try:
+        with request_scope(_external()):
+            if vault_backend == "store":
+                with pytest.raises(OpError) as refused:
+                    commands.op_graph_context(root, path=f"{NOTES}/source.md")
+                assert refused.value.code == "GRAPH_READ_DEADLINE_REACHED"
+                assert "Retry once" in refused.value.remediation and "max_nodes" in refused.value.remediation
+            else:
+                assert commands.op_graph_context(root, path=f"{NOTES}/source.md")["edges"]
+        with library_scope():
+            assert commands.op_graph_context(root, path=f"{NOTES}/source.md")["edges"]
+    finally:
+        request_budget.reset_current(token)
+
+
 @pytest.mark.parametrize("failure", ["missing", "incompatible", "unproven", "stale"])
 def test_unavailable_snapshot_is_not_an_empty_vault(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, vault_backend,

@@ -25,7 +25,6 @@ from . import (
     state_paths,
     traversal_profiles,
 )
-from .cli_ops import OpError
 from .governance import egress, trusted_views
 from .governance.principal import effective_principal
 from .retrieval_models import ToolFailureEnvelope
@@ -145,13 +144,6 @@ def _viewer_map(
     stored = store_mode.store_mode_for_reads(vault_root)
     restricted_store_read = stored and egress.caller_restricted(vault_root, purpose=purpose)
 
-    def deadline_refusal() -> OpError:
-        return OpError(
-            "GRAPH_READ_DEADLINE_REACHED",
-            "The viewer map exceeded its read deadline.",
-            "Retry once. If it reaches the deadline again, lower max_nodes.",
-        )
-
     refusals: list[str] = []
     outcomes: list[str] = []
     index = graph.EpistemicGraphIndex(vault_root, prove_cold_snapshots=False)
@@ -160,7 +152,7 @@ def _viewer_map(
     )
     if conn is None:
         if restricted_store_read and not budget.can_afford(_DELIVERY_SECONDS):
-            raise deadline_refusal()
+            raise graph.graph_deadline_error()
         result["reason"] = next(iter(outcomes or refusals), "graph_snapshot_unavailable")
         return result
 
@@ -516,7 +508,7 @@ def _viewer_map(
         conn.set_progress_handler(None, 0)
         conn.close()
     if restricted_store_read and any(item["reason"] == "deadline" for item in result["truncation"]):
-        raise deadline_refusal()
+        raise graph.graph_deadline_error()
     if not result["ranking_complete"]:
         result["counts"]["eligible_nodes"] = None
         result["counts"]["eligible_edges"] = None

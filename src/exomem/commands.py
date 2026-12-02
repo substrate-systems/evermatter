@@ -4042,6 +4042,8 @@ def op_graph_context(
         {available, reason, seeds, nodes, edges, truncation}. Nodes and edges
         carry source path/anchor/hash provenance and relation metadata.
     """
+    from .vault_store.mode import store_mode_for_reads
+
     if path:
         # A memory ref is resolved over the pages this caller may see for the purpose it declares.
         with principal_module.declared_purpose_scope(purpose):
@@ -4062,6 +4064,10 @@ def op_graph_context(
         registry_scope=registry_scope,
         keep=egress_module.restricted_release_filter(vault_root, purpose=purpose),
         seed_keep=egress_module.unit_seed_parent_filter(vault_root, purpose=purpose),
+        refuse_deadline=(
+            store_mode_for_reads(vault_root)
+            and egress_module.caller_restricted(vault_root, purpose=purpose)
+        ),
     )
     # A neighborhood is provenance: a sub-notice page must not appear as a
     # seed, a node, or an edge endpoint (design D4 / graph-find-ranking).

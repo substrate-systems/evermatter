@@ -13540,6 +13540,14 @@ def _matched_rows(
     return [row for _priority, _position, row in matched]
 
 
+def graph_deadline_error() -> OpError:
+    return OpError(
+        "GRAPH_READ_DEADLINE_REACHED",
+        "The graph read exceeded its deadline.",
+        "Retry once. If it reaches the deadline again, lower max_nodes.",
+    )
+
+
 def graph_context(
     vault_root: Path,
     *,
@@ -13559,6 +13567,7 @@ def graph_context(
     seed_keep: Callable[[str], bool] | None = None,
     registry_scope: str | None = None,
     include_lag: bool = True,
+    refuse_deadline: bool = False,
 ) -> dict[str, Any]:
     """Return a bounded, read-only graph neighborhood for a path or query.
 
@@ -13572,14 +13581,23 @@ def graph_context(
     owner paths can report drift without admitting their stored summaries.
     `include_lag` controls the unavailable-graph explanation; activation does
     not consume it and must not wait for its queue reads.
+    `refuse_deadline` makes a budget cut discard the result for a filtering store caller.
     """
 
     def _allowed(rel_path: str) -> bool:
         return _recall_path_allowed(vault_root, rel_path) and (keep is None or keep(rel_path))
 
+    budget = request_budget.current() if refuse_deadline else None
+
+    def check_deadline() -> None:
+        if budget is not None and budget.remaining() <= 0:
+            raise graph_deadline_error()
+
+    check_deadline()
     idx = EpistemicGraphIndex(vault_root)
     conn = idx._open_read_snapshot()
     if conn is None:
+        check_deadline()
         unavailable: dict[str, Any] = {
             "available": False,
             "reason": "graph sidecar unavailable",
@@ -13610,12 +13628,15 @@ def graph_context(
     try:
         from .vault_store import mode as store_mode
 
+        if budget is not None:
+            conn.set_progress_handler(lambda: int(budget.remaining() <= 0), 1000)
         parent_records = (
             semantic_index.StoredParentRecords(vault_root)
             if store_mode.store_mode_for_reads(Path(vault_root)) else None
         )
         view = GraphView(
             vault_root, conn, keep=keep, seed_keep=seed_keep, parent_records=parent_records,
+            check=check_deadline if budget is not None else None,
         )
         query_instance, query_definitions = _query_meaning(
             view, registry_scope=registry_scope, path=path, unit_ref=unit_ref
@@ -14068,7 +14089,12 @@ def graph_context(
             result["unit_status"] = unit_status
         if unit_filter_status is not None:
             result["unit_filter_status"] = unit_filter_status
+        check_deadline()
         return result
+    except sqlite3.OperationalError as error:
+        if budget is not None and error.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT:
+            raise graph_deadline_error() from error
+        raise
     finally:
         conn.close()
 
