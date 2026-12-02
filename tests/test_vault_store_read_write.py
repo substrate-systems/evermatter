@@ -79,6 +79,25 @@ def stored_body(root, rel):
     return rows(root, "SELECT body FROM store_pages WHERE path = ?", rel)[0][0]
 
 
+def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored):
+    from exomem import deferred_index, index_sync, lexstore
+
+    file_catalogue = lexstore.lexical_path(stored)
+    with closing(sqlite3.connect(file_catalogue)) as old, old:
+        old.execute(
+            "UPDATE meta SET value = ? WHERE key = 'schema_version'",
+            (str(lexstore.SCHEMA_VERSION - 1),),
+        )
+    assert lexstore.store_rows_serve(stored)
+    assert deferred_index.add_full(stored, [ALPHA]) == 1
+
+    index_sync.drain_deferred_work(stored)
+
+    assert lexstore.repair_progress(stored) is None
+    assert deferred_index.snapshot_full(stored, paths={ALPHA}) == []
+    assert lexstore.search_bm25(stored, "lighthouse", 3, scope="kb")
+
+
 def test_store_drain_derives_a_labelled_mention_from_canonical_entity_metadata(stored, writer):
     untyped = "Knowledge Base/Entities/Libraries/Unclassified.md"
     write.commit(writer, put(untyped, b"# Unclassified\n\nA page without frontmatter.\n"))

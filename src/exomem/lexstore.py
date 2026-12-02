@@ -6218,12 +6218,13 @@ def upsert_after_write(vault_root: Path, written_paths: list[Path]) -> bool:
     the lexical lanes run on lean installs. Best-effort: a lexical miss must
     never fail a write; sync-on-first-use heals whatever a miss leaves behind.
     No-ops (beyond its own gates) when the sidecar doesn't exist yet — the
-    first search builds it whole.
+    first search builds it whole. The database owns the lexical rows in store
+    mode, even when startup replays a receipt created in file mode.
     """
     if not _catalog_usable():
         return True
     md = _lexical_markdown(written_paths)
-    if not md or not lexical_path(vault_root).exists():
+    if not md or not lexical_path(vault_root).exists() or _file_repair_is_moot(vault_root):
         return True
     try:
         get_store(vault_root).upsert_paths(md)
