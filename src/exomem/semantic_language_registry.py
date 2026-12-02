@@ -1697,12 +1697,8 @@ def _validate_replacements(
         definition = definitions[key]
         span = f"{namespace}.{key}.replaced_by"
         replacement = definition.replaced_by
+        # A revert deprecates a kind or category with no replacement; pages keep reading it under its own key.
         if definition.status == "deprecated" and not replacement:
-            findings.append(
-                _finding(
-                    "missing_replacement", span, "deprecated definitions require a replacement"
-                )
-            )
             continue
         if definition.status != "deprecated" and replacement:
             findings.append(
@@ -2169,6 +2165,7 @@ CATEGORY_SPEC = vocabulary_registry.RegistrySpec(
     adapter=_CategoryAdapter(),
     fields=frozenset({"description", "aliases", "status", "replaced_by", "attributes"}),
     attributes=frozenset({"scope", "traits"}),
+    root_revert=lambda entry: True,  # a category or kind has no parent to fall back on
     cap=512,
     usage=_category_usage,
 )
@@ -2313,6 +2310,7 @@ KIND_SPEC = vocabulary_registry.RegistrySpec(
     adapter=_KindAdapter(),
     fields=frozenset({"description", "aliases", "status", "replaced_by", "attributes"}),
     attributes=frozenset({"traits", "heading_aliases", "labels", "scope"}),
+    root_revert=lambda entry: True,  # a category or kind has no parent to fall back on
     cap=512,
     summarize_keys=False,
 )

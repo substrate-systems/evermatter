@@ -191,7 +191,7 @@ def test_a_used_relation_is_deprecated_to_its_parent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault, call = _served(tmp_path, monkeypatch)
-    proposal = {"upsert": {"vault.hosts": {"parent": "relates_to", "description": "A host."}}}
+    proposal = {"upsert": {"vault.hosts": {"parent": "supports", "description": "A host."}}}
     _save(call, "relations", proposal, "promote a relation")
     hall, pier = _venue_page_pair(call, vault)
     _author_edge(vault, hall, f"- vault.hosts [[{pier.removesuffix('.md')}]]")
@@ -201,8 +201,88 @@ def test_a_used_relation_is_deprecated_to_its_parent(
 
     outcome = removed["removal"]["vault.hosts"]
     assert outcome["action"] == "deprecated"
-    assert outcome["replaced_by"] == "relates_to"
+    assert outcome["replaced_by"] == "supports"
     assert outcome["dependants"]["pages"] == [hall]
+
+
+def test_a_used_relation_under_the_generic_one_is_deprecated_with_no_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a revert that names the generic relation as the replacement, which would turn
+    the relation's typed edges into plain links."""
+    vault, call = _served(tmp_path, monkeypatch)
+    proposal = {"upsert": {"vault.mentors": {"parent": "relates_to", "description": "A mentor."}}}
+    _save(call, "relations", proposal, "promote a relation")
+    hall, pier = _venue_page_pair(call, vault)
+    _author_edge(vault, hall, f"- vault.mentors [[{pier.removesuffix('.md')}]]")
+    assert graph_sync.drain_active_rebuilds(timeout=60)
+
+    removed = _save(call, "relations", {"remove": ["vault.mentors"]}, "the user undid it")
+
+    assert removed["valid"] is True, removed.get("findings")
+    outcome = removed["removal"]["vault.mentors"]
+    assert outcome["action"] == "deprecated"
+    assert outcome["replaced_by"] is None
+    assert outcome["dependants"]["pages"] == [hall]
+    entries = call("schema_memory", {"subject": "relations", "operation": "inspect", "limit": 64})["entries"]
+    assert {entry["key"]: entry["status"] for entry in entries}["vault.mentors"] == "deprecated"
+
+
+def test_the_deprecate_verb_still_needs_a_replacement_for_a_root_relation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches the revert's relaxation leaking into the verb an agent calls by hand."""
+    _vault, call = _served(tmp_path, monkeypatch)
+    proposal = {"upsert": {"vault.mentors": {"parent": "relates_to", "description": "A mentor."}}}
+    _save(call, "relations", proposal, "promote a relation")
+
+    refused = _save(call, "relations", {"deprecate": {"vault.mentors": None}}, "retire it")
+
+    assert refused["error"]["code"] == "MISSING_REPLACEMENT"
+
+
+def test_a_used_category_is_deprecated_with_no_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches the stored-registry validator refusing a deprecated category that names no replacement."""
+    from exomem.vocabulary import usage
+
+    _vault, call = _served(tmp_path, monkeypatch)
+    _save(
+        call, "categories", {"upsert": {"field_note": {"description": "A note made in the field."}}},
+        "promote a category",
+    )
+    counted = usage.Usage(available=True, counts={"field_note": 4}, source="test")
+    monkeypatch.setattr(usage, "categories", lambda *_args: counted)
+
+    removed = _save(call, "categories", {"remove": ["field_note"]}, "the user undid it")
+
+    assert removed["valid"] is True, removed.get("findings")
+    assert removed["removal"]["field_note"]["action"] == "deprecated"
+    assert removed["removal"]["field_note"]["replaced_by"] is None
+    entries = call("schema_memory", {"subject": "categories", "operation": "inspect", "limit": 64})["entries"]
+    assert {entry["key"]: entry["status"] for entry in entries}["field_note"] == "deprecated"
+
+
+def test_a_saved_kind_deprecated_with_no_replacement_loads_clean(tmp_path: Path) -> None:
+    """Catches the stored-registry validator reporting a reverted kind as an error, so a read of
+    the saved file would refuse it."""
+    from exomem import semantic_language_registry as slr
+    from exomem.vocabulary import registry as vocabulary_registry
+
+    overlay = slr.registry_path(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(
+        "schema_version: 1\ncategories: {}\nkinds:\n  protocol:\n"
+        "    description: A written procedure.\n    status: deprecated\n",
+        encoding="utf-8",
+    )
+
+    kinds = vocabulary_registry.load(slr.KIND_SPEC, tmp_path)
+
+    assert [item for item in kinds.findings if item["severity"] == "error"] == []
+    assert kinds.entries["protocol"].status == "deprecated"
+    assert kinds.entries["protocol"].replaced_by is None
 
 
 def _venue_page_pair(call, vault: Path) -> tuple[str, str]:
@@ -210,27 +290,41 @@ def _venue_page_pair(call, vault: Path) -> tuple[str, str]:
     return _venue_page(call, "Harbour Hall"), _venue_page(call, "Pier Stage")
 
 
-def test_a_registry_without_a_usage_check_refuses_removal(
+def test_a_promoted_status_reverts_to_its_classs_shipped_status(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    vault, call = _served(tmp_path, monkeypatch)
+    from exomem.lifecycle_statuses import pack_status_for_class
+
+    _vault, call = _served(tmp_path, monkeypatch)
     _save(
         call, "statuses", {"upsert": {"awaiting-review": {"attributes": {"class": "pending"}}}},
         "add a status",
     )
-    overlay_before = {
-        path.name: path.read_bytes()
-        for path in (vault / "Knowledge Base" / "_Schema").glob("*.yaml")
-    }
 
-    refused = _save(call, "statuses", {"remove": ["awaiting-review"]}, "undo")
+    removed = _save(call, "statuses", {"remove": ["awaiting-review"]}, "undo")
 
-    assert refused["error"]["code"] == "REMOVE_UNSUPPORTED"
+    assert removed["valid"] is True, removed.get("findings")
+    outcome = removed["removal"]["awaiting-review"]
+    assert outcome["action"] == "deprecated"
+    assert outcome["replaced_by"] == pack_status_for_class("pending")
+    assert "dependants" not in outcome, "a registry without a usage check counts nothing"
+    entries = call("schema_memory", {"subject": "statuses", "operation": "inspect", "limit": 64})["entries"]
+    assert {entry["key"]: entry["status"] for entry in entries}["awaiting-review"] == "deprecated"
 
-    assert {
-        path.name: path.read_bytes()
-        for path in (vault / "Knowledge Base" / "_Schema").glob("*.yaml")
-    } == overlay_before
+
+def test_a_reverted_document_form_is_deprecated_with_no_dependants_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault, call = _served(tmp_path, monkeypatch)
+    _save(call, "document-forms", {"upsert": {"field-log": {"label": "Field log"}}}, "add a form")
+
+    removed = _save(call, "document-forms", {"remove": ["field-log"]}, "undo")
+
+    assert removed["valid"] is True, removed.get("findings")
+    assert removed["removal"]["field-log"] == {"action": "deprecated", "replaced_by": None}
+    assert "dependants" not in removed["vocabulary_receipt"][0]
+    entries = call("schema_memory", {"subject": "document-forms", "operation": "inspect", "limit": 64})["entries"]
+    assert {entry["key"]: entry["status"] for entry in entries}["field-log"] == "deprecated"
 
 
 def test_a_key_that_ships_with_exomem_cannot_be_removed(

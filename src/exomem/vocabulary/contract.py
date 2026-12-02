@@ -554,15 +554,21 @@ _RECEIPT_PAGES = 3
 
 
 def _removal_report(
-    after_entries: Mapping[str, Entry], delta: object, usage: Any
+    spec: RegistrySpec, after_entries: Mapping[str, Entry], delta: object, usage: Any
 ) -> dict[str, dict[str, Any]]:
-    """What a `remove` delta did to each key it named: removed, or deprecated with its pages."""
+    """What a `remove` delta did to each key it named: removed, or deprecated with its pages.
+
+    A registry without a usage check counts nothing, so its deprecations list no dependants.
+    """
     names = delta.get("remove") if isinstance(delta, Mapping) else None
     report: dict[str, dict[str, Any]] = {}
     for key in names or ():
         entry = after_entries.get(key)
         if entry is None:
             report[key] = {"action": "removed"}
+            continue
+        if spec.usage is None:
+            report[key] = {"action": "deprecated", "replaced_by": entry.replaced_by}
             continue
         pages = usage.holders(key, DEPENDANT_PAGES) if usage.holders is not None else None
         report[key] = {
@@ -588,7 +594,7 @@ def _candidate(
     after_entries = spec.adapter.entries(candidate)
     registry.validate_replacements(spec, after_entries)
     blocking = registry.new_findings(snapshot.findings, spec.adapter.findings(candidate))
-    removal = _removal_report(after_entries, delta, usage) if removing else {}
+    removal = _removal_report(spec, after_entries, delta, usage) if removing else {}
     continuity = getattr(spec.adapter, "continuity", None)
     if continuity is not None:
         # A key the delta removed after counting it unused is no continuity break.
@@ -692,9 +698,11 @@ def _removal_line(spec: RegistrySpec, key: str, outcome: Mapping[str, Any], rout
     """The receipt line for a removed or deprecated key; a pages list that is too long drops."""
     if outcome["action"] == "removed":
         return f"{spec.name}: removed {key}, which nothing used. Revert: {route}"
-    dependants = outcome["dependants"]
-    pages = dependants["pages"] or []
     successor = f" in favour of {outcome['replaced_by']}" if outcome["replaced_by"] else ""
+    dependants = outcome.get("dependants")
+    if dependants is None:
+        return f"{spec.name}: deprecated {key}{successor}. Revert: {route}"
+    pages = dependants["pages"] or []
     shown = ", ".join(pages[:_RECEIPT_PAGES])
     more = f" and {len(pages) - _RECEIPT_PAGES} more" if len(pages) > _RECEIPT_PAGES else ""
     uses = f"; {dependants['count']} {dependants['source']} still use it"
