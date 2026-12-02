@@ -12,7 +12,7 @@ An unfiltered query over a synthetic collection with long text fields can return
 
 Use the flat query's governed selection, ordering and snapshot checks before the legacy response caps. Bind the continuation to a fixed-length fingerprint of the complete normalized query, including its projection and resolved collection. The caller resends the same query. Keep the fingerprint in the reply in place of the raw query echo. The transport projection can then fit even when the caller supplies a long valid predicate.
 
-Select the bounded page from one admitted read. On the store selection path, use one ordered cursor for the selected row payloads. Decode completed rows and at most one lookahead row, with the rows for default column inference read in their existing batch. A short byte page advances by the rows it delivers. Keep the existing fallback for store query shapes that require the whole read.
+Select the bounded page from one admitted read. On the store selection path, use one ordered cursor for the selected row payloads. Decode completed rows and at most one lookahead row. Read default column inference rows in their existing batch. When the result includes links, read just those fields from the candidate window and resolve their targets together before sizing the released rows. A short byte page advances by the rows it delivers. Keep the existing fallback for query shapes that require the whole read.
 
 ## A row larger than a page
 

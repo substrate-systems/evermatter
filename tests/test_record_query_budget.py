@@ -275,6 +275,75 @@ def test_a_store_collection_page_stops_at_the_last_row_that_fits_and_reads_no_fu
     assert len(rows) <= sum(hydrated) <= delivered + len(replies), (hydrated, delivered)
 
 
+@pytest.mark.parametrize("encoding", ["json", "typed", "typed-residual"])
+def test_linked_store_rows_release_their_distinct_targets_in_one_batch(store, monkeypatch, encoding) -> None:
+    import sqlite3
+
+    from test_collection_link_values import LOG, log_text
+    from test_collection_row_references import path
+    from test_collection_store_summary import summary_text
+    from test_collection_store_writer import CID, manifest_path, manifest_text
+    from test_governance_egress import _through_dispatcher
+
+    from exomem import context_refs, structured_collections as collections
+    from exomem.collection_store import reader, tokens
+    from exomem.collection_store.row_labels import RowLabels
+
+    original = manifest_text() if encoding == "json" else summary_text()
+    source = original.replace("    count: {type: integer}",
+                              "    count: {type: integer}\n    links: {type: array, items: {type: link}}\n"
+                              "    detail: {type: string}")
+    if encoding == "typed-residual":
+        created = store.create_collection(manifest_path(), original, why="Track items")
+        store.revise_collection(CID, manifest_text=source, expected_manifest_hash=tokens.manifest_hash(original),
+                                expected_container_hash=created["after_container_hash"], why="Track links")
+    else:
+        store.create_collection(manifest_path(), source, why="Track linked items")
+    store.create_collection(path("Log"), log_text(), why="Track targets")
+    expected = {}
+    for number in range(12):
+        key = f"00000000-0000-4000-8000-{number:012x}"
+        store.append_record(LOG, item={"label": f"Target {number}"}, item_key=key, why="Record target")
+        ref = context_refs.spellings(collections.record_ref(LOG, key))[number % 2]
+        links = [ref, "Notes/Unwritten"]
+        title = f"Source {number}"
+        # A packed read of the unselected details can exceed SQLite's result cap and split to single rows.
+        store.append_record(CID, item={"title": title, "links": links, "detail": "Details " * 3_000}, why="Record links")
+        expected[title] = links
+
+    release = RowLabels._release
+    batches = []
+
+    def observe(self, target, refs):
+        batches.append((target, len(refs)))
+        return release(self, target, refs)
+
+    original_init = reader._Selecting.__init__
+    statements = []
+
+    def trace(self, adapter, manifest, snapshot, admitted):
+        original_init(self, adapter, manifest, snapshot, admitted)
+        admitted.session.connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 40_000)
+        admitted.session.connection.set_trace_callback(statements.append)
+
+    monkeypatch.setattr(RowLabels, "_release", observe)
+    monkeypatch.setattr(reader._Selecting, "__init__", trace)
+
+    counts = []
+    for limit in (1, len(expected)):
+        statements.clear()
+        batches.clear()
+        with preview_store(store.root, store.handle), request_scope(owner_principal(surface="mcp")), \
+                command_surface.rendering_scope("query_records"):
+            reply = _through_dispatcher(store.root, "record_memory", action="query", collection=CID,
+                                        columns=["title", "links"], limit=limit)
+        assert batches == [(LOG, limit)]
+        counts.append(sum(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in statements))
+
+    assert {row["title"]: row["links"] for row in reply["rows"]} == expected
+    assert 0 < counts[1] <= counts[0] + 2, counts
+
+
 # What a caller may not read, and a credential block that a fragment boundary could cut in half.
 HIDDEN = 7777777
 KEY_BLOCK = ("-----BEGIN RSA PRIVATE KEY-----\n"

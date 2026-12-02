@@ -2753,6 +2753,11 @@ def _selected_query(
             if fill is not None:
                 fill.omitted = tuple(name for name in drop if name in (cols or ()))
                 fill.columns = list(columns) if columns else [name for name in cols or [] if name not in fill.omitted]
+                if staged_projector is not None:
+                    link_fields = {link.path[0] for link in collections.declared_links(manifest.schema)}
+                    if columns:
+                        link_fields.intersection_update(name.split(".", 1)[0] for name in columns)
+                    query_data.prime_rows(staged_projector, store.link_values(selection.row_ids, link_fields))
 
                 def feed(candidates):
                     for position, part in enumerate(candidates):

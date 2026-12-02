@@ -1581,10 +1581,15 @@ class _LinkProjector:
                             self._link_values(child.get(column.field), collections.FieldSpec(column.type), values)
         if prime is not None:
             refs = {ref for raw in values if (ref := collections.parse_row_ref(raw)) is not None
-                    and raw == collections._profile_item_ref(*ref)}  # noqa: SLF001
+                    and self._names_row(raw, ref)}
             if refs:
                 prime(refs)
         self.prime_links(values)
+
+    @staticmethod
+    def _names_row(raw: str, ref: tuple[str, str, str]) -> bool:
+        canonical = collections._profile_item_ref(*ref)  # noqa: SLF001
+        return context_refs.stored(raw) == context_refs.stored(canonical)
 
     def _link_values(self, value: Any, spec: collections.FieldSpec, values: dict[str, None]) -> None:
         """Add to `values` each stripped link value in `value` that this projector has not decided yet."""
@@ -1706,8 +1711,7 @@ class _LinkProjector:
             elif (row := collections.parse_row_ref(raw)) is not None:
                 # A canonical row ref names a row, not a page. It resolves under this reader's own visibility of
                 # that row, and a withheld row, a missing row and an unreadable collection answer alike.
-                canonical = collections._profile_item_ref(*row)  # noqa: SLF001
-                if self.row_label is None or context_refs.stored(raw) != context_refs.stored(canonical):
+                if self.row_label is None or not self._names_row(raw, row):
                     return False
                 label = self.row_label(row)
                 if label is None:
