@@ -44,7 +44,7 @@ hcloud-csi:
         key: token
     hcloudVolumeDefaultLocation: fsn1
     image:
-      hcloudCSIDriver:
+      hcloudCSIDriver: &hcloud_csi_driver
         name: docker.io/hetznercloud/hcloud-csi-driver
         tag: v2.24.2@sha256:c231060c9d24d485c8ac25eeb3dd445994ce1abb7417c5a49b88301931a9fe29
         pullPolicy: IfNotPresent
@@ -59,10 +59,7 @@ hcloud-csi:
         tag: v2.18.0@sha256:c4cc074199c045dd73ab85f28897e2a32f4d6f38ffdba4f3b13b8007ccbd3570
   node:
     image:
-      hcloudCSIDriver:
-        name: docker.io/hetznercloud/hcloud-csi-driver
-        tag: v2.24.2@sha256:c231060c9d24d485c8ac25eeb3dd445994ce1abb7417c5a49b88301931a9fe29
-        pullPolicy: IfNotPresent
+      hcloudCSIDriver: *hcloud_csi_driver
       csiNodeDriverRegistrar:
         tag: v2.16.0@sha256:ab482308a4921e28a6df09a16ab99a457e9af9641ff44fb1be1a690d07ce8b70
       livenessProbe:

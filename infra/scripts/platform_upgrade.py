@@ -190,6 +190,23 @@ def pod_template(document: dict) -> dict | None:
     return template if isinstance(template, dict) else None
 
 
+def check_csi_driver_images(manifest: str, checkout: Path) -> None:
+    """Reject candidate images that differ from the target release's CSI pins."""
+    defaults = yaml.safe_load((helm_chart(checkout) / "values.yaml").read_text(encoding="utf-8"))
+    objects = manifest_objects(manifest)
+    for kind, component in (("Deployment", "controller"), ("DaemonSet", "node")):
+        image = defaults["hcloud-csi"][component]["image"]["hcloudCSIDriver"]
+        expected = f"{image['name']}:{image['tag']}"
+        name = f"{RELEASE}-hcloud-csi-{component}"
+        document = objects.get((kind, PLATFORM_NAMESPACE, name), {})
+        pod_spec = pod_template(document) or {}
+        images = [container.get("image") for container in (pod_spec.get("containers") or [])
+                  if container.get("name") == "hcloud-csi-driver"]
+        if images != [expected]:
+            raise Stop("render", f"{kind}/{name} must use the release's CSI driver image. "
+                       f"Remove any hcloud-csi.{component} image override from the Helm values.")
+
+
 def diff_manifests(live: str, new: str) -> list[str]:
     """The added, removed and changed objects, and every workload whose pod
     template changed, for the operator's eyes."""
@@ -381,6 +398,7 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
 
     print("review: rendering the release")
     new_manifest = render(runner, "render", settings, checkout, ["--no-hooks"])
+    check_csi_driver_images(new_manifest, checkout)
     (settings.upgrade_dir / "new.yaml").write_text(new_manifest, encoding="utf-8")
 
     print("review: diffing against the live release")

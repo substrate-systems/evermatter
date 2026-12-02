@@ -27,6 +27,10 @@ spec.loader.exec_module(pu)
 LIVE_TAG = "v0.171.0"
 TAG = "v0.175.0"
 REPOSITORY = "example-owner/example-repo"
+CSI_DRIVER = {
+    "name": "registry.example/csi",
+    "tag": "v2@sha256:" + "2" * 64,
+}
 
 LIVE_MANIFEST = """\
 apiVersion: apps/v1
@@ -101,11 +105,13 @@ class Recorded:
     def __init__(self, tmp_path: Path, *, barriers=(), schema_check=True, secret_changed=False,
                  deployments=None, statuses=None, detail=None, live_tag=LIVE_TAG,
                  failures=(), cronjobs=None, storage_class=True,
-                 status_fails=None, manifest_exists=None, schema_exit=0) -> None:
+                 status_fails=None, manifest_exists=None, schema_exit=0,
+                 csi_image_override: str | None = None) -> None:
         self.checkout = tmp_path / "upgrade" / "checkout"
         self.barriers = list(barriers)
         self.schema_check = schema_check
         self.schema_exit = schema_exit
+        self.csi_image_override = csi_image_override
         self.cluster_schema_result = None
         self.secret_changed = secret_changed
         self.deployments = deployments if deployments is not None else [{"id": 9001, "ref": LIVE_TAG}]
@@ -143,6 +149,31 @@ class Recorded:
             json.dumps({"schema_version": 1, "barriers": self.barriers}))
         (self.checkout / "infra/helm/platform").mkdir(parents=True, exist_ok=True)
         (self.checkout / "infra/helm/platform/reservation-post-renderer.py").write_text("")
+        (self.checkout / "infra/helm/platform/values.yaml").write_text(json.dumps({
+            "hcloud-csi": {
+                component: {"image": {"hcloudCSIDriver": CSI_DRIVER}}
+                for component in ("controller", "node")
+            },
+        }))
+
+    def _render_platform(self) -> str:
+        manifest = NEW_MANIFEST
+        for kind, component in (("Deployment", "controller"), ("DaemonSet", "node")):
+            tag = CSI_DRIVER["tag"]
+            if self.csi_image_override == component:
+                tag = "v1@sha256:" + "1" * 64
+            manifest += "---\n" + json.dumps({
+                "kind": kind,
+                "metadata": {
+                    "namespace": "exomem-platform",
+                    "name": f"exomem-platform-hcloud-csi-{component}",
+                },
+                "spec": {"template": {"spec": {"containers": [{
+                    "name": "hcloud-csi-driver",
+                    "image": f"{CSI_DRIVER['name']}:{tag}",
+                }]}}},
+            }) + "\n"
+        return manifest
 
     def __call__(self, argv, cwd, stdin):
         argv = [str(a) for a in argv]
@@ -178,9 +209,9 @@ class Recorded:
                     return pu.Completed(1, "", "release: not found")
                 return pu.Completed(0, LIVE_MANIFEST)
             case "helm" if argv[1] == "template":
-                return pu.Completed(0, NEW_MANIFEST)
+                return pu.Completed(0, self._render_platform())
             case "helm" if argv[1] == "upgrade" and "--dry-run=server" in argv:
-                return pu.Completed(0, NEW_MANIFEST)
+                return pu.Completed(0, self._render_platform())
             case "helm" if argv[1] == "upgrade":
                 return pu.Completed(0, "Release has been upgraded.")
             case "kubectl" if "exec" in argv:
@@ -271,6 +302,15 @@ def test_a_review_failure_stops_before_any_change(tmp_path: Path) -> None:
         result, runner, _ = run_upgrade(tmp_path / f"case{index}", failures=[failure])
         assert result == 1, failure
         assert runner.mutating() == [], (failure, runner.calls)
+
+
+@pytest.mark.parametrize("component", ["controller", "node"])
+def test_a_stale_csi_driver_override_stops_the_upgrade(tmp_path: Path, capsys, component: str) -> None:
+    result, runner, _ = run_upgrade(tmp_path, csi_image_override=component)
+
+    assert result == 1
+    assert runner.mutating() == []
+    assert f"Remove any hcloud-csi.{component} image override" in capsys.readouterr().err
 
 
 def test_the_schema_check_uses_the_local_dsn_when_set(tmp_path: Path) -> None:

@@ -109,9 +109,10 @@ def test_platform_dependencies_and_first_party_images_are_immutable() -> None:
         "^ghcr\\.io/(substrate-systems/evermatter|artexis10/exomem)@sha256:[0-9a-f]{64}$"
     )
     assert "platformJobs" in platform_schema["required"]
-    assert "@sha256:c231060c9d24d485c8ac25eeb3dd445994ce1abb7417c5a49b88301931a9fe29" in json.dumps(
-        values["hcloud-csi"]
-    )
+    controller = values["hcloud-csi"]["controller"]["image"]["hcloudCSIDriver"]
+    node = values["hcloud-csi"]["node"]["image"]["hcloudCSIDriver"]
+    assert node == controller
+    assert node["tag"].startswith(f"v{dependencies['hcloud-csi']['version']}@sha256:")
     provenance = (PLATFORM / "HCLOUD_CSI_PROVENANCE.md").read_text(encoding="utf-8")
     assert "28d7071bdc4c5f5deba1a09da6aa10bc2af32004" in provenance
     assert "encryption-passphrase" in provenance

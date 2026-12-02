@@ -119,10 +119,14 @@ deny contains message if {
 
 # The hcloud CSI node plugin's driver container mounts volumes for kubelet and must be
 # privileged. No other container of that DaemonSet, and no other workload, is exempted.
+approved_hcloud_csi_image := sprintf("%s:%s", [driver.name, driver.tag]) if {
+  driver := data["hcloud-csi"].node.image.hcloudCSIDriver
+}
+
 approved_hcloud_csi_privileged(container) if {
   approved_hcloud_csi_node
   container.name == "hcloud-csi-driver"
-  startswith(container.image, "docker.io/hetznercloud/hcloud-csi-driver:")
+  container.image == approved_hcloud_csi_image
 }
 
 deny contains message if {
