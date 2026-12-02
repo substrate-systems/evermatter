@@ -329,13 +329,27 @@ EOF
 )
 LOCATE=$(cat <<'EOF'
 # Arguments: vault root, kind, original path, expected SHA-256. Prints pooled=<pool object> or filed=<file>.
+set -eu
 file="$1/$3"
-object="$1/${3%%/*}/_Originals/sha256/$(printf %.2s "$4")/$4.blob"
-if [ "$2" = file ] && [ ! -e "$file" ] && [ -f "$object" ]; then
-  printf 'pooled=%s\n' "$object"
-else
-  printf 'filed=%s\n' "$file"
+if [ "$2" = file ] && [ ! -e "$file" ]; then
+  object=$(python3 -I - "$1" "$4" <<'PY'
+import sys
+from importlib.util import find_spec
+from pathlib import Path
+
+# Older images without the original pool keep bytes at the filing path.
+if find_spec("exomem.original_pool") is not None:
+    from exomem.original_pool import object_path
+
+    print(object_path(Path(sys.argv[1]), sys.argv[2]))
+PY
+  )
+  if [ -f "$object" ]; then
+    printf 'pooled=%s\n' "$object"
+    exit 0
+  fi
 fi
+printf 'filed=%s\n' "$file"
 EOF
 )
 manifests() { "$CELLCTL_PYTHON" -I infra/scripts/cloud_restore_manifests.py "$@"; }

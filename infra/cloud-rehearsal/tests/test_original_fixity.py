@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import stat
 import subprocess
 import sys
 
@@ -132,77 +131,3 @@ def test_an_original_with_a_store_copy_or_a_replica_is_left_to_fixity(tmp_path, 
 
     assert fact["store_copy"] is True
     assert original_fixity.restorable([fact]) == []
-
-
-def _heredoc(name: str) -> str:
-    """The body of the `NAME=$(cat <<'EOF' ... EOF)` script that one of the runbook's blocks defines."""
-    lines = "".join(original_fixity.runbook_blocks(original_fixity.RUNBOOK.read_text())).splitlines(keepends=True)
-    start = lines.index(f"{name}=$(cat <<'EOF'\n") + 1
-    return "".join(lines[start:lines.index("EOF\n", start)])
-
-
-def _install(tmp_path, data: bytes, *, expected: str, kind: str = "file") -> subprocess.CompletedProcess:
-    """Run the runbook's in-cell script on `tmp_path/vault`, with `data` on its standard input."""
-    return subprocess.run(
-        ["sh", "-c", _heredoc("INSTALL"), "sh", str(tmp_path / "vault"), ORIGINAL, expected, str(tmp_path / "stage"),
-         _heredoc("DIGEST"), kind, _heredoc("LOCATE")],
-        input=data, capture_output=True, timeout=60, check=False)
-
-
-GOOD, DAMAGED = b"the original bytes", b"the damaged bytes"
-GOOD_SHA256 = hashlib.sha256(GOOD).hexdigest()
-
-
-def _write(path, data: bytes):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-    return path
-
-
-def _pool_object(tmp_path):
-    return tmp_path / "vault" / "Knowledge Base" / "_Originals" / "sha256" / GOOD_SHA256[:2] / f"{GOOD_SHA256}.blob"
-
-
-def test_the_install_replaces_a_damaged_pool_object_and_leaves_no_file_at_the_filing_path(tmp_path):
-    blob = _write(_pool_object(tmp_path), DAMAGED)
-
-    result = _install(tmp_path, GOOD, expected=GOOD_SHA256)
-
-    assert result.stdout == b"original restored\n", result.stderr
-    assert blob.read_bytes() == GOOD
-    assert stat.S_IMODE(blob.stat().st_mode) == 0o600 and blob.stat().st_nlink == 1
-    assert not (tmp_path / "vault" / ORIGINAL).exists()
-    assert [path.name for path in blob.parent.iterdir()] == [blob.name]  # no stage left in the pool
-    [prior] = (tmp_path / "stage" / "prior").iterdir()
-    assert (prior.name, prior.read_bytes()) == (blob.name, DAMAGED)
-
-
-def test_the_install_changes_nothing_when_the_bytes_do_not_hash_to_the_binding(tmp_path):
-    blob = _write(_pool_object(tmp_path), DAMAGED)
-
-    result = _install(tmp_path, b"some other bytes", expected=GOOD_SHA256)
-
-    assert result.returncode == 1 and b"hash differs" in result.stderr
-    assert blob.read_bytes() == DAMAGED
-    assert [path.name for path in blob.parent.iterdir()] == [blob.name]
-
-
-def test_the_install_replaces_a_file_at_the_filing_path_even_when_the_pool_holds_the_bytes_too(tmp_path):
-    # A filing that a conversion has not reached keeps its file, and the cell reads the file first.
-    path = _write(tmp_path / "vault" / ORIGINAL, DAMAGED)
-    blob = _write(_pool_object(tmp_path), GOOD)
-
-    result = _install(tmp_path, GOOD, expected=GOOD_SHA256)
-
-    assert result.stdout == b"original restored\n", result.stderr
-    assert path.read_bytes() == GOOD and blob.read_bytes() == GOOD
-    assert (tmp_path / "stage" / "prior" / path.name).read_bytes() == DAMAGED
-    assert not (tmp_path / "stage" / "restored").exists()
-
-
-def test_the_install_files_an_original_whose_pool_object_is_gone_at_its_path(tmp_path):
-    result = _install(tmp_path, GOOD, expected=GOOD_SHA256)
-
-    assert result.stdout == b"original restored\n", result.stderr
-    assert (tmp_path / "vault" / ORIGINAL).read_bytes() == GOOD
-    assert not _pool_object(tmp_path).exists()

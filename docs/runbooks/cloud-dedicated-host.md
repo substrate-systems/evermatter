@@ -604,17 +604,28 @@ so a log read can show nothing while the alert stands. Step 1 lists them through
 [cloud-operator-access.md](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)
 says how an opening ends.
 
-1. List the bindings that carry the TTL label (`breakGlass.ttlLabel`): `kubectl get rolebindings --all-namespaces --selector=exomem.io/break-glass-ttl --label-columns=exomem.io/break-glass-ttl`.
-   A binding is overdue when its `AGE` exceeds its TTL by more than `breakGlass.overdueAfterMinutes`.
+1. List the deployed break-glass bindings with their creation times and TTLs.
+
+   ```bash
+   settings=$(kubectl -n exomem-platform get configmap exomem-break-glass -o json) &&
+   ttl_label=$(jq -er '.data.ttlLabel | select(length > 0)' <<< "$settings") &&
+   role=$(jq -er '.data.role | select(length > 0)' <<< "$settings") &&
+   bindings=$(kubectl get rolebindings --all-namespaces --selector="$ttl_label" -o json) &&
+   jq -r --arg label "$ttl_label" --arg role "$role" '
+     .items[] | select(.roleRef.kind == "ClusterRole" and .roleRef.name == $role) |
+     [.metadata.namespace, .metadata.name, .metadata.creationTimestamp, .metadata.labels[$label]] | @tsv
+   ' <<< "$bindings"
+   ```
+
+   A binding is overdue when its age exceeds its TTL by more than `breakGlass.overdueAfterMinutes`.
 2. Check the reaper: `kubectl -n exomem-cloud get deployment exomem-break-glass-reaper`.
 3. Read why it does not end them: `kubectl -n exomem-cloud logs deployment/exomem-break-glass-reaper --since=1h`.
 4. If the Deployment shows no ready pod, fix the reason that `kubectl -n exomem-cloud describe deployment exomem-break-glass-reaper` shows.
 5. If the reaper runs and logs `was not fully ended`, fix the API error that the line names.
-6. If the reaper cannot run soon, end each listed opening's sessions as the admin: `kubectl -n <namespace> delete pods --all`.
+6. If the reaper cannot run soon, end the overdue sessions in each affected namespace: `kubectl -n <namespace> delete pods --all`.
    Admission lets only the reaper delete the binding, so it stays until the reaper runs.
-   Its certificate expires within the hour after its mint, and grants no new exec after that.
-   When the deployed bound (`breakGlass.maxTtlMinutes`) is under 55 minutes, the certificate can outlive the alert.
-   Then delete the pods again once the opening's certificate has expired, to end any session that it opened since.
+7. If an overdue binding remains, repeat pod deletion after the last affected certificate in that namespace expires.
+   Use the `notAfter` time printed by the mint for each opening. If the time is unavailable, wait 61 minutes from that binding's creation time. The mint checks the certificate's maximum lifetime before creating its bindings.
 
 Expected result: the reaper logs `deleted <n> binding(s)`, step 1 lists no overdue binding,
 and a `RESOLVED: break-glass-overdue` email follows within a few minutes.

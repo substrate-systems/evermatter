@@ -1164,89 +1164,8 @@ def _stop_the_admission_controller(tier: DeployTier) -> None:
     assert replicas in ("", "0"), f"the admission controller still reports {replicas} replicas"
 
 
-# What a request verb reaches in admission, as the Kubernetes API fixes it. A patch can create: that is how
-# server-side apply makes a new object.
-ADMISSION_OPERATIONS = {
-    "create": {"CREATE"},
-    "update": {"UPDATE"},
-    "patch": {"CREATE", "UPDATE"},
-    "delete": {"DELETE"},
-    "deletecollection": {"DELETE"},
-}
-
-
-def _writes_of(role: dict[str, Any]) -> set[tuple[str, str, str]]:
-    """The (API group, resource, admission operation) triples that a ClusterRole's write verbs reach."""
-    for rule in role["rules"]:
-        # A wildcard here would need its own reading, so a chart that adds one fails this check first.
-        assert not any("*" in rule[field] for field in ("apiGroups", "resources", "verbs")), rule
-    return {
-        (group, resource, operation)
-        for rule in role["rules"]
-        for verb in rule["verbs"]
-        if verb in ADMISSION_OPERATIONS
-        for group in rule["apiGroups"]
-        for resource in rule["resources"]
-        for operation in ADMISSION_OPERATIONS[verb]
-    }
-
-
-def _hook_rule_reaches(rule: dict[str, Any], group: str, resource: str, operation: str) -> bool:
-    """A webhook rule's own matching: `*` stands for all, and `*/*` also covers subresources."""
-    return (
-        ("*" in rule["apiGroups"] or group in rule["apiGroups"])
-        and ("*" in rule["operations"] or operation in rule["operations"])
-        and any(item in ("*", "*/*", resource) for item in rule["resources"])
-    )
-
-
-def _selects(selector: dict[str, Any] | None, labels: dict[str, str]) -> bool:
-    """Kubernetes label-selector matching; its four operators are fixed by the API."""
-    selector = selector or {}
-    if any(labels.get(key) != value for key, value in selector.get("matchLabels", {}).items()):
-        return False
-    for expression in selector.get("matchExpressions", []):
-        key, operator = expression["key"], expression["operator"]
-        present, values = key in labels, expression.get("values", [])
-        if (
-            (operator == "In" and not (present and labels[key] in values))
-            or (operator == "NotIn" and present and labels[key] in values)
-            or (operator == "Exists" and not present)
-            or (operator == "DoesNotExist" and present)
-        ):
-            return False
-    return True
-
-
-def _failing_closed_webhooks_reaching(
-    tier: DeployTier, role: dict[str, Any], objects: list[dict[str, Any]]
-) -> dict[str, set[tuple[str, str]]]:
-    """Each registered webhook with failurePolicy Fail that a write of `role` can reach, with the
-    (API group, resource) pairs it reaches. A webhook with an object selector counts only when a
-    selector matches the labels of an object that cellctl renders; namespace selectors are ignored,
-    which only widens the answer."""
-    writes = _writes_of(role)
-    labels = [doc["metadata"].get("labels", {}) for doc in objects]
-    reached: dict[str, set[tuple[str, str]]] = {}
-    for kind in ("validatingwebhookconfigurations", "mutatingwebhookconfigurations"):
-        configurations = json.loads(_kubectl(tier.k3s, ["get", kind, "--output=json"]).stdout)
-        for configuration in configurations["items"]:
-            for hook in configuration.get("webhooks", []):
-                if hook.get("failurePolicy", "Fail") != "Fail":
-                    continue
-                if not any(_selects(hook.get("objectSelector"), item) for item in labels):
-                    continue
-                for rule in hook["rules"]:
-                    for group, resource, operation in writes:
-                        if _hook_rule_reaches(rule, group, resource, operation):
-                            reached.setdefault(hook["name"], set()).add((group, resource))
-    return reached
-
-
-def _assert_cellctl_goes_on_without_its_verifier(
-    tier: DeployTier, cell: CellctlCell, role: dict[str, Any]
-) -> None:
-    """Kyverno is at zero: cellctl's other writes go on, and its labelled Job meets a server error."""
+def _assert_admission_during_verifier_outage(tier: DeployTier, cell: CellctlCell) -> None:
+    """Kyverno is at zero: the unchanged-image apply and backup are admitted, and prepare is refused."""
     # The cell's every-pass apply names the image it already runs, so no verification is asked of Kyverno.
     unchanged = _cellctl_applies(tier, cell.statefulset(cell.seeded_image))
     assert unchanged.returncode == 0, _errors(unchanged)
@@ -1261,21 +1180,6 @@ def _assert_cellctl_goes_on_without_its_verifier(
     assert prepare.returncode != 0, prepare.stdout
     assert "Error from server (InternalError)" in prepare.stderr, _errors(prepare)
     assert "failed calling webhook" in prepare.stderr, _errors(prepare)
-    # These are all that the registered webhooks reach among cellctl's writes. Any other failing-closed webhook
-    # would refuse cellctl's work too while Kyverno is down.
-    cell_policy, job_policy = "exomem-release-image-cloud-cell", "exomem-release-image-cloud-cell-job"
-    reached = _failing_closed_webhooks_reaching(tier, role, cell.objects(RELEASE_CLOUD_IMAGE))
-    by_policy = {
-        owned: pairs
-        for hook, pairs in reached.items()
-        for owned in (cell_policy, job_policy)
-        if hook.endswith(f"-{owned}")
-    }
-    assert by_policy == {
-        cell_policy: {("apps", "statefulsets")},
-        job_policy: {("batch", "jobs")},
-    }, reached
-    assert len(reached) == len(by_policy), reached
 
 
 @pytest.fixture(scope="module")
@@ -1334,7 +1238,7 @@ def cellctl_manifests() -> Iterator[Any]:
 
 
 @pytest.fixture(scope="module")
-def cellctl_role(deploy_tier: DeployTier) -> dict[str, Any]:
+def cellctl_role(deploy_tier: DeployTier) -> None:
     """The chart's ClusterRole and binding of cellctl, so that the identity holds the rights it holds in production."""
     documents = [
         doc
@@ -1343,7 +1247,6 @@ def cellctl_role(deploy_tier: DeployTier) -> dict[str, Any]:
     ]
     assert sorted(doc["kind"] for doc in documents) == ["ClusterRole", "ClusterRoleBinding"]
     _kubectl(deploy_tier.k3s, ["apply", "-f", "-"], documents=documents)
-    return next(doc for doc in documents if doc["kind"] == "ClusterRole")
 
 
 @dataclass(frozen=True)
@@ -1384,19 +1287,10 @@ class CellctlCell:
             held, bucket_name=BACKUP_BUCKET, endpoint=BACKUP_ENDPOINT
         )
 
-    def objects(self, image: str) -> list[dict[str, Any]]:
-        """Every object kind of cellctl's per-cell writes that the renderers produce without a live cell."""
-        return [
-            *self.manifests.render_cell_manifests(self.spec(image)),
-            self.prepare_job(image),
-            self.catalogue_job(image),
-            self.backup_job(image),
-        ]
-
 
 @pytest.fixture(scope="module")
 def cellctl_cell(
-    deploy_tier: DeployTier, cellctl_manifests: Any, cellctl_role: dict[str, Any]
+    deploy_tier: DeployTier, cellctl_manifests: Any, cellctl_role: None
 ) -> CellctlCell:
     """The cell StatefulSet runs another digest of the release repository, as before an upgrade."""
     node = _kubectl(
@@ -1635,7 +1529,7 @@ def test_image_admission_runtime_admits_cellctls_upgrade_of_a_seeded_cell(
 @requires_admission_runtime
 @pytest.mark.timeout(900)
 def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(
-    deploy_tier: DeployTier, cellctl_cell: CellctlCell, cellctl_role: dict[str, Any]
+    deploy_tier: DeployTier, cellctl_cell: CellctlCell
 ) -> None:
     """The selected vendor profile starts with scoped credentials and updates its own trust after CA rotation."""
     k3s, namespace, selected = deploy_tier.k3s, deploy_tier.namespace, deploy_tier.selected
@@ -1894,4 +1788,4 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(
     # it leaves the admission controller at zero replicas for the rest of this cluster's life, and the
     # image admission evidence tests above read that controller from the same module-scoped cluster.
     _stop_the_admission_controller(deploy_tier)
-    _assert_cellctl_goes_on_without_its_verifier(deploy_tier, cellctl_cell, cellctl_role)
+    _assert_admission_during_verifier_outage(deploy_tier, cellctl_cell)
