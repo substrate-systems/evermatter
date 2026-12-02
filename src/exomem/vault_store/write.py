@@ -31,6 +31,7 @@ from . import (
     derive,
     lineage_pending,
     mode,
+    name_mention_pass,
     ownership,
     page_lifetimes,
     page_sensitivity,
@@ -1123,6 +1124,8 @@ def _commit_planned(
         _degrade_moves(tx, change.paths)
         now = timestamp()
         audit = _Trail(tx, revision, change, now)
+        entities = name_mention_pass.entity_paths(change.page_paths)
+        prior_names = name_mention_pass.canonical_name_spellings(tx, writer.root, entities)
         for put in change.puts:
             expected = change.expect.get(put.rel) if change.relationship_change is not None else None
             _put_page(
@@ -1202,6 +1205,9 @@ def _commit_planned(
             page_sensitivity.drop_unbound_tombstones(tx, [target for (target,) in tx.execute(
                 "SELECT DISTINCT target FROM lineage_bindings WHERE retired = ? AND target IS NOT NULL", (generation,),
             )])
+        name_mention_pass.retain(
+            tx, entities, prior_names, name_mention_pass.canonical_name_spellings(tx, writer.root, entities),
+        )
         for held in change.resolves_held:
             _drop_held(tx, held)
         for seen in change.files_seen:

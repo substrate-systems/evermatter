@@ -48,6 +48,7 @@ from . import (
     lineage_receipts,
     marker,
     mode,
+    name_mention_pass,
     ownership,
     page_lifetimes,
     page_sensitivity,
@@ -158,6 +159,7 @@ def create_owner_schema(
     vault.create_inbound_schema(conn)
     page_admission.create_schema(conn)
     dependency_pass.create_schema(conn)
+    name_mention_pass.create_schema(conn)
     unit_anchors.create_schema(conn)
     block_names.create_schema(conn)
     referrer_review.create_schema(conn)

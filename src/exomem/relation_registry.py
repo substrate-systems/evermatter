@@ -29,6 +29,7 @@ _KEY_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$")
 _LABEL_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _STATUSES = {"active", "deprecated"}
 _DIRECTIONS = {"directed", "symmetric"}
+NAME_MENTION_ORIGIN = "name_mention"
 _ORIGINS = {
     "semantic_relation",
     "markdown_relation",
@@ -36,6 +37,7 @@ _ORIGINS = {
     "semantic_unit",
     "frontmatter",
     "wikilink",
+    NAME_MENTION_ORIGIN,
     # A Records or Planning `link` field declares the relation its values carry
     # (`structured-collections`).
     "collection_link",
@@ -45,6 +47,9 @@ COLLECTION_LINK_ORIGIN = "collection_link"
 #: The origins that carry an edge a writer authored, as against one a reader derives from
 #: structure (`frontmatter`, `wikilink`, `semantic_block`, `semantic_unit`).
 AUTHORED_ORIGINS = frozenset({"semantic_relation", "markdown_relation"})
+#: The origins of edges that a reader derives from the vault's Entity names: the page wrote no
+#: link, so a reader of what a page links (aliases, upkeep, sensing) skips them.
+DERIVED_ORIGINS = frozenset({NAME_MENTION_ORIGIN})
 #: The origins whose edge a person typed into note text or a Records link field: a relation line, a
 #: body link, a frontmatter field. Any other non-structural origin is derived by the system.
 WRITTEN_ORIGINS = AUTHORED_ORIGINS | {"wikilink", "frontmatter", COLLECTION_LINK_ORIGIN}
@@ -270,6 +275,15 @@ class RelationRegistry:
         """The key of the plain link: the one core relation a body `[[wikilink]]` mints."""
         return next(
             key for key, definition in self.core.items() if "wikilink" in definition.origins
+        )
+
+    @cached_property
+    def name_mention_key(self) -> str:
+        """The core relation that derives from an Entity name in prose."""
+        return next(
+            key
+            for key, definition in self.core.items()
+            if NAME_MENTION_ORIGIN in definition.origins
         )
 
     @cached_property

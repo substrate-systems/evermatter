@@ -40,7 +40,7 @@ relations:
   made_by: {direction: directed, inverse: produces, origins: [semantic_relation]}
   manages: {direction: directed, inverse: reports_to, origins: [semantic_relation]}
   member_of: {direction: directed, origins: [semantic_relation]}
-  mentions: {direction: directed, origins: [semantic_relation]}
+  mentions: {direction: directed, origins: [name_mention, semantic_relation]}
   mitigates: {direction: directed, origins: [semantic_relation]}
   observed_in: {direction: directed, origins: [semantic_relation]}
   operates: {direction: directed, origins: [semantic_relation]}

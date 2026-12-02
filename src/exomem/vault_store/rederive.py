@@ -29,7 +29,15 @@ from sqlite3 import Connection
 from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
 from ..governance import scope_sets
 from ..kbdir import managed_join
-from . import block_names, derive, mode, page_lifetimes, page_sensitivity, referrer_review
+from . import (
+    block_names,
+    derive,
+    mode,
+    name_mention_pass,
+    page_lifetimes,
+    page_sensitivity,
+    referrer_review,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -49,8 +57,8 @@ SCOPE_PASS = "vault_store_scope_pass"
 #: version 5 adds authored unit row keys and title contact, version 6 adds unit links,
 #: version 7 adds deferred unit anchors and aliases, version 8 indexes block names,
 #: version 9 retains referrers that lose a binding or use a moved unit alias, version 10 keeps block-name
-#: conflicts, version 11 adds the stored scope sets of page visibility, version 12 adds page lifetimes,
-#: and version 13 adds each page's effective sensitivity classes.
+#: conflicts, version 11 adds the stored scope sets of page visibility, version 12 adds durable name-mention
+#: walks, version 13 adds page lifetimes, and version 14 adds each page's effective sensitivity classes.
 OWNER_SCHEMA = "vault_store_owner_schema"
 # These generations are the closed introduction versions of the owners' derived projections.
 INBOUND_LINKS_OWNER_VERSION = 1
@@ -68,12 +76,16 @@ BLOCK_NAMES_OWNER_VERSION = 8
 REFERRER_REVIEW_OWNER_VERSION = 9
 BLOCK_CONFLICTS_OWNER_VERSION = 10
 SCOPE_SETS_OWNER_VERSION = 11
-PAGE_LIFETIME_OWNER_VERSION = 12
-PAGE_SENSITIVITY_OWNER_VERSION = 13
+NAME_MENTIONS_OWNER_VERSION = 12
+PAGE_LIFETIME_OWNER_VERSION = 13
+PAGE_SENSITIVITY_OWNER_VERSION = 14
 OWNER_SCHEMA_VERSION = PAGE_SENSITIVITY_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
-KEYS = (OVERLAY_REVISION, REGISTRY_REVISION, PASS, SCOPE_PASS, OWNER_SCHEMA, PARSER_VERSION)
+KEYS = (
+    OVERLAY_REVISION, REGISTRY_REVISION, PASS, SCOPE_PASS, OWNER_SCHEMA, PARSER_VERSION,
+    name_mention_pass.ENTITY_NAMES,
+)
 
 #: The states that status reports: the closed set of this module's own states. ``unknown`` is
 #: ``mode.UNKNOWN``.
@@ -166,8 +178,12 @@ def changes_overlay(root: Path, paths: Iterable[str]) -> bool:
 
 
 def record_overlay_change(tx: Connection, revision: int) -> None:
-    """Record, inside the commit's transaction, that this revision changed an overlay source."""
+    """Record, inside the commit's transaction, that this revision changed an overlay source.
+
+    The overlay holds the Entity types, so the Entity names may change with it.
+    """
     _set(tx, OVERLAY_REVISION, str(revision))
+    name_mention_pass.bump_entity_generation(tx)
 
 
 def record_derived_from_files(tx: Connection, revision: int) -> None:
@@ -178,6 +194,7 @@ def record_derived_from_files(tx: Connection, revision: int) -> None:
     _set(tx, OWNER_SCHEMA, str(OWNER_SCHEMA_VERSION))
     _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
     epistemic_graph.stamp_unit_links_generation(tx)
+    name_mention_pass.bump_entity_generation(tx)
     tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
 
 
