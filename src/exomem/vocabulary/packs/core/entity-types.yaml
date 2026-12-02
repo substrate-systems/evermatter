@@ -1,5 +1,13 @@
 # The core entity types Evermatter ships. A vault extends or deprecates them in
 # `_Schema/entity-types.yaml`; it never edits this pack.
+#
+# Beyond `folder`, `optional_frontmatter` and `cue_nouns`, an entry may carry three behaviour
+# attributes, and a vault type inherits all three from its parent:
+# `claim_sections` names the H2 sections that carry a page's conclusion, lower-cased, in priority
+# order; `frontmatter_values` maps an `optional_frontmatter` field to its allowed values, which a
+# write refuses to leave; `traits` lists closed behaviours that code implements (`person`: the
+# type's pages are people, for the relation census and for name resolution). Only this pack sets
+# `traits`.
 schema_version: 1
 registry: entity-types
 entries:
@@ -10,6 +18,7 @@ entries:
     attributes:
       folder: People
       optional_frontmatter: [affiliation, relationship]
+      traits: [person]
       cue_nouns: [person, people, individual, individuals, human, humans]
       self_identity: true
   organization:
@@ -43,4 +52,7 @@ entries:
     attributes:
       folder: Decisions
       optional_frontmatter: [decided, project, decision_status]
+      claim_sections: [decision, summary]
+      frontmatter_values:
+        decision_status: [proposed, accepted, superseded]
       cue_nouns: [decision, decisions, adr, adrs]

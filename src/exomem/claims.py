@@ -53,6 +53,7 @@ import numpy as np
 
 from . import (
     embeddings,
+    entity_types,
     index_paths,
     note_types,
     recall_space,
@@ -108,8 +109,7 @@ _HEADER_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 # preferred section, falls back to the union scan + H1/lead-paragraph in `extract_claim_text`,
 # so extraction NEVER requires a particular section to be present.
 # A `type: entity, entity_type: decision` page is a lightweight ADR whose conclusion lives under
-# `## Decision`; task 2.1 of `promote-vocabulary-with-domain-registers` moves that into entity-type data.
-_DECISION_CLAIM_SECTIONS: tuple[str, ...] = ("decision", "summary")
+# `## Decision`: an entity type's `claim_sections` carry that, as a note type's do.
 
 # The union of every claim-bearing header, used when the page's kind is unknown
 # (e.g. a draft at write time, where only title+body are in hand). Priority order.
@@ -123,8 +123,11 @@ def _claim_sections(
     page_type: str | None, entity_type: str | None, basis: note_types.Basis
 ) -> tuple[str, ...]:
     """The H2 sections that carry a page's conclusion, from its type's registry entry."""
-    if note_types.entity_hub(page_type) and (entity_type or "").lower() == "decision":
-        return _DECISION_CLAIM_SECTIONS
+    if note_types.entity_hub(page_type) and entity_type:
+        registry = entity_types.load_entity_types(basis.root)
+        sections = registry.claim_sections_of(entity_type)
+        if sections:
+            return sections
     definition = basis.resolve(page_type).note_type
     return definition.claim_sections if definition is not None else ()
 
@@ -337,13 +340,15 @@ def claim_identity(vault_root: Path) -> tuple[str, str]:
 
     The note-type registry's effective digest rides inside the access fingerprint, so a
     registry save or restore changes claim scope at the next claim read with no page
-    write or rebuild: the owner's producer basis records the digest it actually read.
+    write or rebuild: the owner's producer basis records the digest it actually read. The
+    entity-type overlay's hash rides there too, because its `claim_sections` pick the claim.
     """
     from . import recall_policy
 
     version, fingerprint = recall_policy.recall_policy_identity(vault_root)
     _, digest = producer_basis(vault_root).loaded_dependency()
-    return version, f"{fingerprint}|note-types:{digest}"
+    entity_hash = entity_types.load_entity_types(vault_root).extension_hash
+    return version, f"{fingerprint}|note-types:{digest}|entity-types:{entity_hash}"
 
 
 # Only compiled CONCLUSIONS carry a claim worth comparing (`ranks_as_compiled`): a raw source never

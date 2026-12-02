@@ -568,7 +568,8 @@ def _refuse_episode_kind(current_kind: str, target_kind: str | None) -> None:
     of `Sources/Episodes/`, so a moved recap is one that listing no longer
     sees, and the next record would leave two live revisions.
     """
-    if source_taxonomy.EPISODE_KIND in (current_kind, target_kind):
+    # The reserved kinds are pack data (`reserved_path`); this text names the recap kind, the only one shipped.
+    if source_taxonomy.reserved_path_kinds() & {current_kind, target_kind}:
         raise ReclassifyError(
             "EPISODE_KIND_RESERVED",
             f"the {source_taxonomy.EPISODE_KIND!r} kind is reserved for conversation "

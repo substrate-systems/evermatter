@@ -293,54 +293,6 @@ def _unicode_tokens(text: str) -> tuple[str, ...]:
     return tuple(tokens)
 
 
-#: Section/tag names that structurally imply a semantic-unit category. The map
-#: is the shipped core category vocabulary plus its plural section spellings; it
-#: is a lookup, not an inference, so the same page always yields the same set.
-# Debt (category registry, out of scope for the kind-trait change): the shipped category spellings.
-_CATEGORY_BY_LABEL: Mapping[str, str] = {
-    "decision": "decision",
-    "decisions": "decision",
-    "fact": "fact",
-    "facts": "fact",
-    "finding": "finding",
-    "findings": "finding",
-    "insight": "insight",
-    "insights": "insight",
-    "constraint": "constraint",
-    "constraints": "constraint",
-    "requirement": "requirement",
-    "requirements": "requirement",
-    "assumption": "assumption",
-    "assumptions": "assumption",
-    "risk": "risk",
-    "risks": "risk",
-    "problem": "problem",
-    "problems": "problem",
-    "question": "question",
-    "questions": "question",
-    "open question": "question",
-    "open questions": "question",
-    "action": "action",
-    "actions": "action",
-    "next steps": "action",
-    "technique": "technique",
-    "techniques": "technique",
-    "method": "technique",
-    "methods": "technique",
-    "preference": "preference",
-    "preferences": "preference",
-    "code": "code",
-    "design": "design",
-    "designs": "design",
-    "config": "config",
-    "configs": "config",
-    "configuration": "config",
-    "current state": "fact",
-    "status": "fact",
-    "summary": "fact",
-}
-
-
 def disabled() -> bool:
     """True when the kill switch forbids opening or creating the sidecar."""
     return os.environ.get(DISABLE_ENV, "").strip().casefold() in _TRUE
@@ -1006,12 +958,11 @@ def _signature(title: str, body: str, *, owner_path: str = "", extra: Iterable[s
 def _categories(
     sections: Iterable[str], tags: Iterable[str], *, semantic_registry: Any = None
 ) -> tuple[str, ...]:
-    """A section/tag label's category: the semantic-language registry first,
-    the built-in `_CATEGORY_BY_LABEL` map second.
+    """A section/tag label's category, from the semantic-language registry.
 
-    The product already owns this vocabulary, vault-overridably, in the
-    semantic-language registry's `category_aliases`; consulting it first
-    means a vault that heads its sections in another language earns
+    The product owns this vocabulary, vault-overridably, in the registry's
+    categories and their aliases (the shipped ones are the `categories.yaml`
+    pack, whose `heading_labels` add heading-only spellings): a vault that heads its sections in another language earns
     categories once its owner adds the aliases there, in the registry they
     already use for semantic units. The registry's result is taken only
     when its status names a genuine match (`core`, `alias`, `extension` or
@@ -1019,10 +970,8 @@ def _categories(
     `scope_violation`, each of which sets `resolved` to the raw label's own
     key rather than to nothing, and would otherwise inject that key as a
     fabricated "category" the moment a vault's own semantic-language
-    override happened to be broken. An excluded label falls through to the
-    built-in map rather than earning nothing, so a heading such as "Next
-    Steps" (which the shipped semantic-language registry does not itself
-    know) still maps to `action`. `semantic_registry` defaults to the
+    override happened to be broken. An excluded label still earns its category
+    through a core `heading_labels` spelling. `semantic_registry` defaults to the
     shipped registry with no vault override; the real build passes the
     vault's own effective registry, loaded once per build.
     """
@@ -1038,9 +987,9 @@ def _categories(
         if resolution.status not in excluded_statuses and resolution.resolved:
             found.setdefault(resolution.resolved, None)
             continue
-        category = _CATEGORY_BY_LABEL.get(normalize(label))
-        if category is not None:
-            found.setdefault(category, None)
+        heading_category = semantic_language_registry.core_heading_category(label)
+        if heading_category is not None:
+            found.setdefault(heading_category, None)
     return tuple(sorted(found))
 
 

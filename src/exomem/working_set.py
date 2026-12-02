@@ -46,6 +46,7 @@ from . import (
     chance_band,
     context_intents,
     context_roles,
+    entity_types,
     lifecycle_statuses,
     published_admission,
     recap_folder,
@@ -5344,6 +5345,7 @@ def _compile_packet(
             if visible is None
             else None
         )
+        entity_type_registry = entity_types.load_entity_types(root)
 
         # This is a whole-index count, so only the owner may see it; one
         # rejected name on a withheld page must look like no such page.
@@ -5384,7 +5386,9 @@ def _compile_packet(
             # caller asked about a sense that does not exist here. It abstains,
             # and `op_activate_context` turns that into the one refusal an
             # unknown and a withheld ref share.
-            resolution = working_set_resolve.resolve(chosen, turn_tokens=analysis.tokens)
+            resolution = working_set_resolve.resolve(
+                chosen, turn_tokens=analysis.tokens, entity_registry=entity_type_registry
+            )
         else:
 
             term_counts = index.term_anchor_counts()
@@ -5471,6 +5475,7 @@ def _compile_packet(
                 turn_tokens=analysis.tokens,
                 referential=analysis.referential,
                 property_scopes=working_set_resolve.possessive_scopes(analysis),
+                entity_registry=entity_type_registry,
             )
         if _intent_resolution is not None:
             _intent_resolution["status"] = human_resolution.status
@@ -5550,6 +5555,7 @@ def _compile_packet(
                 ),
                 referential=analysis.referential,
                 property_scopes=working_set_resolve.possessive_scopes(analysis),
+                entity_registry=entity_type_registry,
             )
         if passed:
             # `applied` only when a ref qualified something: an anchor this

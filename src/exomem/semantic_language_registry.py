@@ -72,6 +72,8 @@ class CategoryDefinition:
     replaced_by: str | None = None
     # Members of the closed trait set (`semantic_kinds.KIND_TRAITS`) that units of this category have.
     traits: frozenset[str] = frozenset()
+    # Pack-only: spellings a working-set heading may use for this category, never a claim marker.
+    heading_labels: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         out = _definition_dict(self)
@@ -1903,54 +1905,39 @@ def _valid_label(label: str) -> bool:
     return all(char.isalpha() or char.isdigit() or char == "_" for char in label)
 
 
-# The sixteen code-owned core categories, their exact built-in alias table and their traits.
-# Descriptions are deliberately generic and public-safe; no vault identifiers.
-# Known debt: these categories are vocabulary kept in code rather than in a shipped pack.
-_CORE_CATEGORY_DEFINITIONS: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
-    ("decision", "A choice that was made together with its rationale.", ("decisions",), ()),
-    ("fact", "A verified statement taken to be true.", ("facts",), ()),
-    ("finding", "Something learned from investigation or observation.", ("findings",), ()),
-    ("insight", "A non-obvious realization or interpretation.", ("insights",), ()),
-    ("constraint", "A limit or boundary that must be respected.", ("constraints",), ()),
-    ("requirement", "Something that must be satisfied.", ("requirements",), ()),
-    ("assumption", "Something taken as given without proof.", ("assumptions",), ()),
-    ("risk", "A possible future problem and its potential impact.", ("risks",), ()),
-    ("problem", "A described issue that needs resolution.", ("problems",), ()),
-    (
-        "question",
-        "An open question awaiting an answer.",
-        ("questions", "open_question", "open_questions"),
-        (),
-    ),
-    ("action", "A task or next step to carry out.", ("actions",), ()),
-    ("technique", "A reusable method or approach.", ("techniques",), ()),
-    # Only `preference` records the person's own view in every vault. `decision` and `constraint`
-    # also hold project choices and technical limits, so they carry no `position` trait.
-    ("preference", "A stated inclination or choice of style.", ("preferences",), ("position",)),
-    ("code", "A code snippet or code-level detail.", (), ()),
-    ("design", "A design description, plan, or approach.", ("designs",), ()),
-    (
-        "config",
-        "A configuration value or setting.",
-        ("configs", "configuration", "configurations"),
-        (),
-    ),
-)
-
-
 def _core_label_entries() -> dict[str, dict[str, LabelDefinition]]:
     return {labels.section: semantic_labels.pack(labels) for labels in semantic_labels.REGISTRIES}
 
 
 @lru_cache(maxsize=1)
 def _core_categories() -> dict[str, CategoryDefinition]:
+    """The core categories, their alias table and traits, from the shipped `categories.yaml` pack."""
     return {
-        key: CategoryDefinition(
-            key=key, description=description, aliases=aliases,
-            traits=frozenset(semantic_kinds.require_trait(trait) for trait in traits),
+        entry.key: CategoryDefinition(
+            key=entry.key,
+            description=entry.description,
+            aliases=entry.aliases,
+            traits=frozenset(
+                semantic_kinds.require_trait(trait) for trait in entry.attributes.get("traits") or ()
+            ),
+            heading_labels=tuple(entry.attributes.get("heading_labels") or ()),
         )
-        for key, description, aliases, traits in _CORE_CATEGORY_DEFINITIONS
+        for entry in vocabulary_registry.pack_entries("categories.yaml")
     }
+
+
+@lru_cache(maxsize=1)
+def _core_heading_categories() -> dict[str, str]:
+    return {
+        label: key
+        for key, definition in _core_categories().items()
+        for label in definition.heading_labels
+    }
+
+
+def core_heading_category(raw: str) -> str | None:
+    """The core category a working-set heading spelling names, from the pack's `heading_labels`."""
+    return _core_heading_categories().get(normalize_label(raw))
 
 
 @lru_cache(maxsize=1)

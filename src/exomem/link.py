@@ -15,7 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -68,9 +68,6 @@ from .vault import (
 )
 
 log = logging.getLogger(__name__)
-
-
-DECISION_STATUS_VALUES = ("proposed", "accepted", "superseded")
 
 
 @dataclass
@@ -297,9 +294,7 @@ class _Err:
     reason: str
 
 
-def _validate(
-    *, entity_type: str, name: str, summary: str, decision_status: str | None
-) -> _Err | None:
+def _validate(*, name: str, summary: str) -> _Err | None:
     missing: list[str] = []
     reasons: list[str] = []
     if not name or not name.strip():
@@ -308,18 +303,33 @@ def _validate(
     if not summary or not summary.strip():
         missing.append("summary")
         reasons.append("summary is empty")
-    if entity_type == "decision" and decision_status is not None:
-        if decision_status not in DECISION_STATUS_VALUES:
-            return _Err(
-                code="INVALID_LINK",
-                missing=["decision_status"],
-                reason=(
-                    f"decision_status {decision_status!r} not valid. "
-                    f"Valid: {list(DECISION_STATUS_VALUES)}"
-                ),
-            )
     if missing:
         return _Err(code="INVALID_LINK", missing=missing, reason="; ".join(reasons))
+    return None
+
+
+def _validate_field_values(
+    registry: EntityTypeRegistry,
+    definition: EntityTypeDefinition,
+    optional_values: Mapping[str, str | list[str] | None],
+) -> _Err | None:
+    """Refuse a value that the type's `frontmatter_values` does not allow for a field it takes.
+
+    Only a field the type declares in `optional_frontmatter` is read into the page, so only
+    that field is checked.
+    """
+    for field_name in definition.optional_frontmatter:
+        value = optional_values.get(field_name)
+        allowed = registry.allowed_values(definition.id, field_name)
+        if value is None or allowed is None:
+            continue
+        for item in value if isinstance(value, list) else [value]:
+            if item not in allowed:
+                return _Err(
+                    code="INVALID_LINK",
+                    missing=[field_name],
+                    reason=f"{field_name} {item!r} not valid. Valid: {list(allowed)}",
+                )
     return None
 
 
@@ -633,14 +643,15 @@ def _activity_summary(
     rel_entity_no_ext: str,
     name: str,
     entity_type: str,
+    fields: Collection[str],
     domain: str | None,
     project: str | None,
 ) -> str:
     path_part = managed_relative(rel_entity_no_ext)
     modifier_parts: list[str] = [entity_type]
-    if entity_type == "concept" and domain:
+    if "domain" in fields and domain:
         modifier_parts.append(domain)
-    if entity_type == "decision" and project:
+    if "project" in fields and project:
         modifier_parts.append(project)
     modifier = ", ".join(modifier_parts)
     return (
@@ -651,6 +662,7 @@ def _activity_summary(
 def _log_entry_body(
     *,
     entity_type: str,
+    fields: Collection[str],
     name: str,
     domain: str | None,
     project: str | None,
@@ -662,13 +674,12 @@ def _log_entry_body(
     parts.append(
         f"Mobile link via exomem. entity_type={entity_type}. \"{name}\"."
     )
-    if entity_type == "concept" and domain:
+    if "domain" in fields and domain:
         parts.append(f"domain={domain}.")
-    if entity_type == "decision":
-        if project:
-            parts.append(f"project={project}.")
-        if decision_status:
-            parts.append(f"decision_status={decision_status}.")
+    if "project" in fields and project:
+        parts.append(f"project={project}.")
+    if "decision_status" in fields and decision_status:
+        parts.append(f"decision_status={decision_status}.")
     if tags:
         parts.append(f"tags: {tags}.")
     if origin is not None:
@@ -798,11 +809,21 @@ def link(
             summary, origin_block = origin_bindings.extract_origin_metadata(summary)
         except provenance.OriginError as error:
             raise LinkError(error.code, [], error.reason) from error
-    err = _validate(
-        entity_type=entity_type,
-        name=name,
-        summary=summary,
-        decision_status=decision_status,
+    err = _validate(name=name, summary=summary) or _validate_field_values(
+        registry,
+        definition,
+        _entity_writer_optional_values(
+            affiliation=affiliation,
+            relationship=relationship,
+            domain=domain,
+            language=language,
+            repo=repo,
+            license=license,
+            used_in=used_in,
+            decided=decided,
+            project=project,
+            decision_status=decision_status,
+        ),
     )
     if err is not None:
         raise LinkError(err.code, err.missing, err.reason)
@@ -814,7 +835,7 @@ def link(
     try:
         key_plan = project_keys_module.plan_project_keys(
             vault_root,
-            [project] if entity_type == "decision" and project else [],
+            [project] if "project" in definition.optional_frontmatter and project else [],
         )
     except project_keys_module.ProjectKeyTypoError as error:
         raise LinkError("PROJECT_KEY_TYPO", ["project"], str(error)) from error
@@ -1073,6 +1094,7 @@ def link(
         rel_entity_no_ext=rel_entity_no_ext,
         name=display_name,
         entity_type=entity_type,
+        fields=definition.optional_frontmatter,
         domain=domain,
         project=project,
     )
@@ -1106,6 +1128,7 @@ def link(
             rel_path_no_ext=rel_entity_no_ext,
             body=_log_entry_body(
                 entity_type=entity_type,
+                fields=definition.optional_frontmatter,
                 name=display_name,
                 domain=domain,
                 project=project,

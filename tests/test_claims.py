@@ -23,6 +23,8 @@ from exomem import (
     claims,
     corpus_aware,
     embeddings,
+    entity_types,
+    note_types,
     recall_space,
     sidecar_store,
 )
@@ -87,6 +89,38 @@ def test_extract_decision_uses_decision_section() -> None:
     )
     assert "Use bge-base for retrieval." in out
     assert "Needed a model." not in out
+
+
+def test_extract_child_of_decision_keeps_its_conclusion_under_decision(vault: Path) -> None:
+    """A promoted child of `decision` inherits its claim sections, so the conclusion stays under `## Decision`."""
+    entity_types.save_registry(
+        vault,
+        {
+            "schema_version": 1,
+            "entity_types": {
+                "design-decision": {
+                    "folder": "DesignDecisions",
+                    "label": "Design decision",
+                    "aliases": [],
+                    "capture_guidance": "A design decision.",
+                    "parent": "decision",
+                }
+            },
+        },
+        expected_hash=None,
+        observed_ids=(),
+    )
+    # `## Conclusion` outranks `## Decision` in the type-agnostic scan, so only the inherited sections pick Decision.
+    body = "# Adopt bge\n\n## Conclusion\n\nA side remark.\n\n## Decision\n\nUse bge-base for retrieval.\n"
+    out = claims.extract_claim_text(
+        "Adopt bge",
+        body,
+        page_type="entity",
+        entity_type="design-decision",
+        basis=note_types.Basis(vault),
+    )
+    assert "Use bge-base for retrieval." in out
+    assert "A side remark." not in out
 
 
 def test_extract_type_agnostic_scan_finds_claim_when_type_unknown() -> None:

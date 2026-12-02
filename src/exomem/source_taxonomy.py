@@ -101,7 +101,6 @@ SOURCES_ROOT = "Sources"
 #: may claim the folder, because recent-context detection of a recap is a pure
 #: path test (`working_set._recent_reason_for`) that must never need a read.
 EPISODE_KIND = "episode"
-EPISODE_PATH_LABEL = "Episodes"
 
 _REGISTRY_FILENAME = "source-taxonomy.yaml"
 _KIND_SECTION = "source_kinds"
@@ -187,6 +186,11 @@ class Definition:
     replaced_by: str | None = None
     builtin: bool = False
     requires_url: bool = False
+    #: Pack-only (kinds): only the server files this kind, so its `path_label` folder is its alone
+    #: and no capture, move or reclassification enters or leaves it.
+    reserved_path: bool = False
+    #: Pack-only (kinds): pages of this kind are the agent's own working record, not captured material.
+    working_context: bool = False
     #: Sensitivity class keys (kinds only) that a Source or Evidence capture of this kind takes when
     #: it declares none. A vault declares them; the shipped kinds declare none. A capture applies
     #: only the keys that the `sensitivity-classes` registry holds, and skips the rest.
@@ -245,6 +249,10 @@ class Resolution:
         return bool(self.definition and self.definition.requires_url)
 
     @property
+    def reserved_path(self) -> bool:
+        return bool(self.definition and self.definition.reserved_path)
+
+    @property
     def sensitivity(self) -> tuple[str, ...]:
         """The sensitivity class keys this kind gives a capture that declares none."""
         return self.definition.sensitivity if self.definition else ()
@@ -282,6 +290,8 @@ def _pack_definitions(name: str) -> tuple[Definition, ...]:
             status=entry.status,
             builtin=True,
             requires_url=bool(entry.attributes.get("requires_url", False)),
+            reserved_path=bool(entry.attributes.get("reserved_path", False)),
+            working_context=bool(entry.attributes.get("working_context", False)),
             parent=entry.parent,
         )
         for entry in vocabulary_registry.pack_entries(name)
@@ -296,6 +306,25 @@ def builtin_kinds() -> Mapping[str, Definition]:
 @lru_cache(maxsize=1)
 def builtin_domains() -> Mapping[str, Definition]:
     return MappingProxyType({item.key: item for item in _pack_definitions("domains.yaml")})
+
+
+def reserved_path_kinds() -> frozenset[str]:
+    """The keys of the shipped kinds with `reserved_path`: only the server files them."""
+    return frozenset(item.key for item in builtin_kinds().values() if item.reserved_path)
+
+
+def reserved_path_labels() -> frozenset[str]:
+    """The casefolded `Sources/` folder names that shipped kinds with `reserved_path` own."""
+    return frozenset(item.path_label.casefold() for item in builtin_kinds().values() if item.reserved_path)
+
+
+def working_context_path_labels() -> frozenset[str]:
+    """The `Sources/` folder names of the shipped kinds whose pages are working context."""
+    return frozenset(item.path_label for item in builtin_kinds().values() if item.working_context)
+
+
+#: The folder of the kind a conversation recap is filed under (`EPISODE_KIND`), from its pack entry.
+EPISODE_PATH_LABEL = builtin_kinds()[EPISODE_KIND].path_label
 
 
 def _alias_table(definitions: Iterable[Definition]) -> dict[str, str]:
@@ -727,13 +756,22 @@ def _definition_from_entry(
         path_label = existing.path_label
     else:
         path_label = derive_path_label(key)
-    if axis == "source_kind" and (key == EPISODE_KIND) != (
-        path_label.casefold() == EPISODE_PATH_LABEL.casefold()
-    ):
-        raise TaxonomyError(
-            f"{axis} {key!r} cannot use path_label {path_label!r}: "
-            f"Sources/{EPISODE_PATH_LABEL}/ is reserved for the {EPISODE_KIND!r} kind"
+    if axis == "source_kind":
+        reserved_owner = next(
+            (
+                item.key
+                for item in builtin_kinds().values()
+                if item.reserved_path and item.path_label.casefold() == path_label.casefold()
+            ),
+            None,
         )
+        shipped = builtin_kinds().get(key)
+        if reserved_owner != key and (reserved_owner is not None or (shipped and shipped.reserved_path)):
+            owner = builtin_kinds()[reserved_owner or key]
+            raise TaxonomyError(
+                f"{axis} {key!r} cannot use path_label {path_label!r}: "
+                f"Sources/{owner.path_label}/ is reserved for the {owner.key!r} kind"
+            )
     status = str(entry.get("status") or "active").strip().casefold()
     if status not in _STATUSES:
         findings.append(f"{axis} {key!r} has unknown status {status!r}; using active")
@@ -774,6 +812,8 @@ def _definition_from_entry(
         else (existing.replaced_by if existing else None),
         builtin=bool(existing.builtin) if existing else False,
         requires_url=bool(requires_url),
+        reserved_path=bool(existing.reserved_path) if existing else False,
+        working_context=bool(existing.working_context) if existing else False,
         sensitivity=sensitivity,
         parent=parent,
     )
@@ -1179,6 +1219,10 @@ class _Adapter:
             attributes: dict[str, Any] = {"path_label": definition.path_label}
             if definition.requires_url:
                 attributes["requires_url"] = True
+            if definition.reserved_path:
+                attributes["reserved_path"] = True
+            if definition.working_context:
+                attributes["working_context"] = True
             if definition.sensitivity:
                 attributes["sensitivity"] = list(definition.sensitivity)
             out[key] = vocabulary_registry.Entry(

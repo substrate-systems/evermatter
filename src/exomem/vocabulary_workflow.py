@@ -494,7 +494,7 @@ def _choice(family: str, outcome: str, value: Any, *, registry_spec: Any = None)
                 raise ValueError(
                     "VOCABULARY_DECISION_INVALID: canonical choice must equal entity proposal name"
                 )
-            findings = link._validate(**definition, decision_status=None)
+            findings = link._validate(name=definition["name"], summary=definition["summary"])
         findings = [
             finding
             for finding in (findings or [])

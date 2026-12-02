@@ -1646,7 +1646,7 @@ def known_kind_counts(
         definition
         for key, definition in taxonomy.kinds.items()
         if key not in source_taxonomy.UNCHOSEN_KINDS
-        and key != source_taxonomy.EPISODE_KIND
+        and not definition.reserved_path
         and definition.status != "deprecated"
     ]
     rows = [
