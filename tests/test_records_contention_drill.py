@@ -228,7 +228,12 @@ class Cell:
             access.access_config_path(self.root).unlink(missing_ok=True)
 
     def summary(self):
-        filtered = [read["ms"] for read in self.reads if read["outcome"] == "ok"]
+        def latency(kind):
+            """Percentiles over the reads of one kind that answered."""
+            times = [read["ms"] for read in self.reads if read["outcome"] == "ok" and read["kind"] == kind]
+            return {"p50": percentile(times, 0.5), "p95": percentile(times, 0.95),
+                    "max": max(times, default=None), "samples": len(times)}
+
         exits = Counter(exit for read in self.reads if read["route"] == "queue" for exit in read["exits"] or ["none"])
         return {
             "rows": self.rows, "cell": "contended" if self.contended else "idle",
@@ -258,8 +263,9 @@ class Cell:
                 for group in [[read for read in self.reads if read["kind"] == kind]]},
             "query_busy": sum(read["outcome"] == "QUERY_BUSY" for read in self.reads),
             "refusal_examples": self.refusal_examples,
-            "filtered_page_ms": {"p50": percentile(filtered, 0.5), "p95": percentile(filtered, 0.95),
-                                 "max": max(filtered, default=None), "samples": len(filtered)},
+            # The page reads alone: a title or inspect read has its own cost and would blur the page's bar.
+            "filtered_page_ms": latency("page"),
+            "read_ms_by_kind": {kind: latency(kind) for kind in sorted({read["kind"] for read in self.reads})},
             "saves": len(self.saves), "saves_by_outcome": dict(Counter(save["outcome"] for save in self.saves)),
             "save_ms": {"p50": percentile([s["ms"] for s in self.saves], 0.5),
                         "p95": percentile([s["ms"] for s in self.saves], 0.95)},
