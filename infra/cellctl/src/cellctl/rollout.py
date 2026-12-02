@@ -68,8 +68,13 @@ def should_attempt_upgrade(
     *,
     now: datetime,
     refused: bool = False,
+    exporting: bool = False,
 ) -> bool:
     if rollout.paused:
+        return False
+    # An export's transfer Jobs run the image its pause ran, and the deploy tier admits no other image for
+    # them. So an upgrade waits until the export leaves `packing`, which is bounded by its deadline.
+    if exporting:
         return False
     if observation.statefulset_hold_kind or row.hold_kind:
         return False
@@ -100,12 +105,14 @@ def select_upgrade_candidates(
     concurrency_per_node: int = 1,
     refused: frozenset[str] = frozenset(),
     due: frozenset[str] | None = None,
+    exporting: frozenset[str] = frozenset(),
 ) -> set[str]:
     """automate-cloud-releases D4: the cells that start an attempt this pass.
     Only the canary may start while its image differs from its target. An
     ineligible canary blocks the fleet. After the canary, eligible cells fill
     each PV node's quota in rollout-priority order, or oldest candidate first
-    when windows supply a due set. A restore hold blocks every start."""
+    when windows supply a due set. A restore hold blocks every start. A cell
+    in `exporting` starts nothing, and when it is the canary the fleet waits."""
 
     if restore_active or rollout.paused or not rows:
         return set()
@@ -117,7 +124,8 @@ def select_upgrade_candidates(
         if (upgrading_per_node or {}).get(observations[owner.cell_id].pv_node, 0) >= concurrency_per_node:
             return set()
         if should_attempt_upgrade(
-            owner, rollout, observations[owner.cell_id], cell_image, now=now, refused=owner.cell_id in refused
+            owner, rollout, observations[owner.cell_id], cell_image, now=now, refused=owner.cell_id in refused,
+            exporting=owner.cell_id in exporting,
         ):
             return {owner.cell_id}
         return set()
@@ -127,7 +135,8 @@ def select_upgrade_candidates(
         for row in rows
         if _is_candidate(row, observations[row.cell_id], cell_image)
         and should_attempt_upgrade(
-            row, rollout, observations[row.cell_id], cell_image, now=now, refused=row.cell_id in refused
+            row, rollout, observations[row.cell_id], cell_image, now=now, refused=row.cell_id in refused,
+            exporting=row.cell_id in exporting,
         )
         and (due is None or row.cell_id in due)
     ]

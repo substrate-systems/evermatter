@@ -1233,9 +1233,11 @@ def _run_prepare_jobs(
         try:
             cluster.run_job(render_prepare_job(spec, node=node, image=target))
         except ApiException as error:
-            if not _is_refusal(error):
-                raise
-            logger.error("cellctl: the prepare Job for node %s was refused: %s", node, error.reason)
+            # The prepare Job carries the release label, so the deploy tier's Job policy verifies its image and
+            # can refuse it, or fail on a Kyverno or registry outage (a 5xx). Whatever the status, only this
+            # pre-pull is lost: it must not abort the pass, which still runs the other Jobs and the upgrades.
+            logger.error("cellctl: the prepare Job for node %s failed admission: status=%s reason=%s",
+                         node, error.status, error.reason)
 
 
 def _select_backup_candidates(
@@ -2193,6 +2195,10 @@ async def reconcile_once(
     statefulset_blocked = frozenset(cell_id for cell_id in parked if refusal_records[cell_id].statefulset_blocked)
 
     upgrade_candidates: set[str] = set()
+    # add-cloud-media-store D8: an export in `packing` holds its node's export slot, counted from the exports
+    # at the pass start. Read here so that an upgrade also waits for it: the export's transfer Jobs run the
+    # image its pause ran, and the deploy tier admits no other image for them.
+    packing_cells = await db.read_packing_export_cells(connection)
     # Like an upgrade, no relocation starts while a row is unobserved: it may
     # be the owner's, which must relocate first. Started ones continue.
     relocation_candidates = (
@@ -2231,6 +2237,7 @@ async def reconcile_once(
             concurrency_per_node=config.upgrade_concurrency_per_node,
             refused=refused,
             due=due,
+            exporting=frozenset(packing_cells),
         )
         _run_prepare_jobs(cluster, non_deleted_rows, observations, due, cell_image, now, config)
         await _publish_parked_canary(connection, rollout, non_deleted_rows, observations, cell_image, refused)
@@ -2294,7 +2301,6 @@ async def reconcile_once(
     # add-cloud-media-store D8: each node runs a bounded number of exports at
     # once, counted from the exports that hold a slot (packing) at the pass start.
     canary_id = owner_cell(non_deleted_rows).cell_id if non_deleted_rows else None
-    packing_cells = await db.read_packing_export_cells(connection)
     export_slots = ExportSlots(config.export_concurrency_per_node, [
         _export_node(row, observations[row.cell_id]) for row in rows if row.cell_id in packing_cells])
     managed_work: set[str] = set()
