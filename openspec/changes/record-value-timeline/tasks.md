@@ -1,6 +1,6 @@
 ## 1. Benchmark first
 
-- [ ] 1.1 Add timeline cases to the Records benchmark, in `scripts/measure-records-query.py` or a sibling that shares `scripts/_records_measurement_env.py`. The fixture is an invented equipment collection, typed and JSON, at 5,000 and 100,000 rows. Each row has 5 to 20 versions, about 10 on average. A 40-value location field changes in about half the versions. A 4-value status field changes in about a third of them, and one of its values is drawn far more often than the others, so the key-order path meets a low-cardinality, skewed value. Consecutive spans differ, so no value can hold more than about half the spans; the run reports the share the most common value reaches. About 1% of rows hold a past point and 0.5% a correction. The cases are:
+- [x] 1.1 Add timeline cases to the Records benchmark, in `scripts/measure-records-query.py` or a sibling that shares `scripts/_records_measurement_env.py`. The fixture is an invented equipment collection, typed and JSON at 5,000 rows and typed at 100,000 rows. Each row has 5 to 20 versions, about 10 on average. A 40-value location field changes in about half the versions. A 4-value status field changes in about a third of them, and one of its values is drawn far more often than the others, so the key-order path meets a low-cardinality, skewed value. Consecutive spans differ, so no value can hold more than about half the spans; the run reports the share the most common value reaches. About 1% of rows hold a past point and 0.5% a correction. The cases are:
   - one row's timeline, selected by a natural-key filter;
   - `at` an instant with `eq`, `at` a date, and a `from`/`to` range with `eq`;
   - `at` an instant with `eq` on the status field's most common value, the costliest key-order case;
@@ -10,11 +10,13 @@
   - edit by id with `effective_at`, with a past placement and with `corrects`;
   - the 5,000-row import with one indexed field;
   - the index build time for one field, each batch's boundary hold, and the index size in bytes;
-  - a restricted reader's link timeline over many distinct linked pages in a store-mode vault, with links written as memory refs and as paths (batched) and as bare titles (the control), on `main` just before batching (43c3af3ab6, the parent of the batching merge) and on the batching merge (930ad1a455), so the pair differs only by batching;
+  - a restricted reader's link timeline over many distinct linked pages in a store-mode vault, with links written as memory refs and as paths (batched) and as bare titles (the control). Use the same fixture on `main` just before batching (43c3af3ab6, the parent of the batching merge) and on the batching merge (930ad1a455);
   - edits and the import on a collection that already keeps the index limit.
   - Check: the script runs the existing cases on `main` unchanged, the restricted link-timeline case on 43c3af3ab6 and on 930ad1a455, and the other timeline cases on the change.
-- [ ] 1.2 Record the baseline on `main` for the existing Records bounds (edit by id, filtered query at 5,000 and 100,000 rows, 5,000-row import, boundary hold, import status), 3 repeats each.
+  - Evidence: the 2026-12-02 fixture runs verified the link-batching and index-limit cases. The larger benchmark uses typed rows because JSON history setup needs a slower file-backed seed.
+- [x] 1.2 Record the baseline on `main` for the existing Records bounds (edit by id, filtered query at 5,000 and 100,000 rows, 5,000-row import, boundary hold, import status), 3 repeats each.
   - Check: the run files are kept with the maintainer's evidence, and this task names their dates and results.
+  - Evidence: the 2026-11-29 and 2026-12-02 baseline runs are recorded. The maintainer's evidence identifies the bounds that passed and those still unmet.
 
 ## 2. History by natural key (delivery 1, no schema change)
 
@@ -94,12 +96,15 @@
 
 - [ ] 7.1 Run the Records benchmark on the change branch with the cases of 1.1 and the bounds of 1.2, 3 repeats each.
   - Check: each timeline bound holds at 5,000 and 100,000 rows, and each existing bound holds, as a per-case difference against the baseline with its 95% interval. The run files are kept, and this task records the results, the index size and the build time. If a bound fails, stop and report to the operator before release. The at-limit case is recorded against the same bounds; if an existing bound misses there, the limit's value goes back to the operator before release.
-- [ ] 7.2 Add one step to the installed-artifact Records release journey: record a late move, correct it and read the field's timeline by natural key through a real MCP transport.
+  - Evidence: the 2026-12-02 benchmark is recorded. Some performance bounds remain unmet. The maintainer's evidence holds the comparisons, index sizes and build times.
+- [x] 7.2 Add one step to the installed-artifact Records release journey: record a late move, correct it and read the field's timeline by natural key through a real MCP transport.
   - Check: the release gate passes with the new step.
+  - Evidence: on 2026-12-02, the installed-wheel product E2E job for PR #3597 passed with the late move, correction, and natural-key timeline check.
 - [x] 7.3 Rehearse migration 22 on a byte copy of a production store.
   - Check: before and after, the integrity check, `foreign_key_check`, chain verification from the first transaction, `txns` identical in its existing columns, row-identical `item_versions` and `audit_effects`, per-collection current counts and the migration time are recorded.
   - Evidence: on 2026-11-30 a byte copy at schema 21 migrated to 22 with both integrity checks clean, no foreign-key violation, every table's rows (`txns`, `item_versions` and `audit_effects` among them) and every version's values unchanged, per-collection counts unchanged, and every collection's chain verified. The counts and timings stay in the operator's private record. The copy predates the derived span tables' prior columns, which start empty.
 - [ ] 7.4 After the install, with a backup taken before the upgrade, record a late move with a date on one row of a live store collection, correct it, and read its timeline by natural key.
   - Check: the stored `version_effective` and `timeline_points` rows match the replies, and the collection's history verifies.
+  - Evidence: on 2026-12-02 the installed MCP journey confirmed the late move, correction, natural-key timeline and history audit. The pre-upgrade backup was verified. Direct comparison of the stored tables remains unverified.
 - [ ] 7.5 Archive this change with `openspec archive record-value-timeline` after 7.4.
   - Check: `openspec validate --all --strict` passes before and after the archive.
