@@ -6397,8 +6397,9 @@ def op_overview(
     tree (per-folder file counts, frontmatter coverage %, wikilink/md-link
     counts, dominant filename patterns, sample names), junk candidates
     (zero-byte files, sync-conflict duplicates like `note 2.md`), largest and
-    oldest-unmodified files, and exactly what was skipped. Lists are capped;
-    counts are always exact. Works on vaults with no initialized
+    oldest-unmodified files, and skipped items. Restricted store readers see
+    counts from admitted files and no skipped directory names. Lists are capped.
+    Works on vaults with no initialized
     `Knowledge Base/` (`kb.present` false).
 
     Args:

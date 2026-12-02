@@ -530,9 +530,8 @@ def underived_parsed(
     attempts) stays here for as long as it fails, so it is parsed once while its bytes stay the
     same, whatever the number of checks that read it: the result is kept by the page's ``sha256``,
     so a page that changed is parsed anew, and it is dropped when the intent leaves the queue
-    (``_forget``). That saves the parse and the copy of its bytes, not the read of its row: SQLite
-    still reads the overflow pages of ``body``, which comes before ``sha256`` in the row. A page
-    that has not failed is parsed on every check, as it drains soon.
+    (``_forget``). The metadata index supplies the hash without fetching the body. A page that
+    has not failed is parsed on every check, as it drains soon.
     """
     pending = _pending_paths(conn, paths)
     found: dict[str, _Parsed | None] = dict.fromkeys(pending)

@@ -113,13 +113,15 @@ def _resolve_subtree(root: Path, path: str) -> tuple[Path, str]:
         rel = ""
     store_mode_read = store_mode.store_mode_for_reads(root)
 
-    def refuse_leaf() -> None:
+    def refuse_leaf(resolved_rel: str | None = None) -> None:
         if store_mode_read:
             from .governance import egress
 
             if egress.caller_restricted(root):
                 keep = egress.release_walk_filter(root)
-                if keep is not None and not keep(rel):
+                if keep is not None and (
+                    not keep(rel) or (resolved_rel is not None and not keep(resolved_rel))
+                ):
                     raise OverviewError("NOT_FOUND", f"no such vault path: {rel}")
         raise OverviewError("NOT_A_DIR", f"not a directory: {rel}")
 
@@ -161,12 +163,15 @@ def _resolve_subtree(root: Path, path: str) -> tuple[Path, str]:
     # `rel`, so the check above never fires, and `os.walk` follows the scan
     # root it is handed regardless of `followlinks=False` — that flag governs
     # descent, not the starting point.
+    resolved, resolved_rel = scan, rel
     try:
-        resolved = scan.resolve()
-        resolved_relative = str(resolved.relative_to(root.resolve()))
+        target = scan.resolve()
+        resolved_rel = target.relative_to(root.resolve()).as_posix()
+        if store_mode_read:
+            resolved = target
         if rel and (
-            is_governance_path(resolved_relative)
-            or reserved_paths.classify_logical(resolved_relative).blocked
+            is_governance_path(resolved_rel)
+            or reserved_paths.classify_logical(resolved_rel).blocked
         ):
             raise OverviewError("NOT_FOUND", f"no such vault path: {rel}")
     except (OSError, ValueError):
@@ -176,12 +181,15 @@ def _resolve_subtree(root: Path, path: str) -> tuple[Path, str]:
     # missing — byte-identical to the NOT_FOUND below — before `scan.exists()`
     # can let an excluded-but-present subtree succeed with an empty-but-valid
     # report, or `scan.is_dir()` can leak an excluded file via NOT_A_DIR.
-    if rel and access.refuse_if_excluded(root, rel):
+    if rel and (
+        access.refuse_if_excluded(root, rel)
+        or (store_mode_read and resolved_rel != rel and access.refuse_if_excluded(root, resolved_rel))
+    ):
         raise OverviewError("NOT_FOUND", f"no such vault path: {rel}")
-    if not scan.exists():
+    if not resolved.exists():
         raise OverviewError("NOT_FOUND", f"no such vault path: {rel or '.'}")
-    if not scan.is_dir():
-        refuse_leaf()
+    if not resolved.is_dir():
+        refuse_leaf(resolved_rel if resolved_rel != rel else None)
     return scan, rel
 
 
@@ -268,7 +276,9 @@ def overview(
             if d in _SKIP_ALWAYS or (
                 not include_hidden and (d.startswith(".") or d in _SKIP_DEFAULT)
             ):
-                skipped_dirs.add(d)
+                # The contents of a skipped folder do not establish that the caller may see it.
+                if not restricted_store_read:
+                    skipped_dirs.add(d)
                 continue
             # Excluded subtrees are pruned silently — no skipped-dir entry, no
             # "hidden N" marker (either would itself leak the subtree's
@@ -313,7 +323,6 @@ def overview(
                 st.pruned_direct += 1
                 continue
             kept_files.append(fn)
-        name_set = set(kept_files if restricted_store_read else filenames)
         if source is not None:
             source.prefetch(
                 [stored_entries[fn] for fn in kept_files
@@ -361,12 +370,7 @@ def overview(
             mtimes.append((fst_mtime, frel))
             if fst_size == 0:
                 zero_byte.append(frel)
-            m = _CONFLICT_NAME.match(fn)
             low = fn.lower()
-            if (m and (m["base"] + m["ext"]) in name_set) or any(
-                t in low for t in _CONFLICT_TOKENS
-            ):
-                conflicts.append(frel)
             if low.endswith(".md"):
                 st.md_direct += 1
                 if fst_size > CONTENT_READ_CAP:
@@ -381,6 +385,13 @@ def overview(
                 st.md_links += len(_MD_LINK.findall(text))
             else:
                 st.bin_direct += 1
+        name_set = set(st.names if restricted_store_read else filenames)
+        for fn in st.names:
+            m = _CONFLICT_NAME.match(fn)
+            if (m and (m["base"] + m["ext"]) in name_set) or any(
+                t in fn.lower() for t in _CONFLICT_TOKENS
+            ):
+                conflicts.append(f"{rp}/{fn}" if rp else fn)
 
     # roll direct stats up into recursive accumulators, deepest-first
     for rp in sorted(dirstats, key=lambda r: dirstats[r].depth, reverse=True):
@@ -476,7 +487,8 @@ def overview(
     # counted nor measured for depth. (Nothing is pruned for a caller who may
     # see everything, so these are the unfiltered totals for them.)
     absent = {
-        rp for rp, st in dirstats.items() if rp and st.files_rec == 0 and st.pruned_rec > 0
+        rp for rp, st in dirstats.items()
+        if rp and st.files_rec == 0 and (restricted_store_read or st.pruned_rec > 0)
     }
     if absent:
         max_depth_seen = max(

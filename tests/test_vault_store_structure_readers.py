@@ -91,6 +91,55 @@ def test_withheld_file_does_not_change_overview_conflicts_or_leaf_refusal(stored
     assert refusal(original).startswith("NOT_A_DIR:")
 
 
+def test_overview_alias_to_a_withheld_loose_file_reads_as_missing(stored):  # noqa: F811
+    folder = stored / "Loose"
+    folder.mkdir()
+    target = folder / "Private.txt"
+    alias = folder / "Shortcut.txt"
+    restrict_external(stored, 'paths: ["Loose/Private.txt"]')
+    (folder / "Shortcut 2.txt").write_text("A visible file", encoding="utf-8")
+    try:
+        alias.symlink_to(target.name)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+
+    def refusal():
+        with pytest.raises(ValueError) as error:
+            invoke_command(command, stored, path="Loose/Shortcut.txt")
+        return str(error.value)
+
+    with request_scope(EXTERNAL):
+        missing = refusal()
+        target.write_text("A withheld file", encoding="utf-8")
+        assert refusal() == missing
+        assert invoke_command(command, stored, path="Loose")["junk"]["sync_conflicts"] == []
+
+
+def test_withheld_content_does_not_change_skipped_folder_diagnostics(stored, writer):  # noqa: F811
+    folder = "Knowledge Base/Notes/Inventory"
+    restrict_external(stored, 'tags: ["secret"]')
+    write.commit(writer, put(f"{folder}/Open.md", b"# Open\n"))
+    settle(stored, writer)
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+
+    def report(include_hidden=False):
+        return invoke_command(command, stored, path=folder, include_hidden=include_hidden)
+
+    with request_scope(EXTERNAL):
+        before = report()
+        included_before = report(include_hidden=True)
+    hidden = f"{folder}/Storage/_attachments"
+    write.commit(writer, put(f"{hidden}/Withheld.md", b"---\ntags: [secret]\n---\n# Withheld\n"))
+    settle(stored, writer)
+    shutil.rmtree(stored / hidden, ignore_errors=True)
+
+    with request_scope(EXTERNAL):
+        assert report() == before
+        assert report(include_hidden=True) == included_before
+    assert "_attachments" in report()["skipped"]["dirs"]
+
+
 def test_semantic_census_batches_pages_and_keeps_file_and_byte_limits(
     stored, writer, monkeypatch, record_property,  # noqa: F811
 ):
