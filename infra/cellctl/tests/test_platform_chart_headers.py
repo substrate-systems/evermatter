@@ -1564,6 +1564,15 @@ def _public_key_pem() -> str:
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
 
 
+def _noncanonical_public_key_pem() -> str:
+    lines = _public_key_pem().splitlines(keepends=True)
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    line = lines[1]
+    with_nonzero_padding = alphabet[alphabet.index(line[-3]) + 1]
+    lines[1] = line[:-3] + with_nonzero_padding + line[-2:]
+    return "".join(lines)
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_cellctl_holds_the_proof_key_when_the_gateway_signs_artifacts_and_no_cell_serves_uploads() -> None:
     """Defect: the gateway signs proofs for every cell, but cellctl holds the key only for an upload list, so
@@ -1618,6 +1627,7 @@ def test_cellctl_gets_no_operation_grant_key_while_the_list_is_empty() -> None:
     pytest.param(lambda: [_public_key_pem(), _public_key_pem()], id="two keys"),
     pytest.param(lambda: ["not a key"], id="not a PEM"),
     pytest.param(lambda: [_ec_public_key_pem()], id="an EC key, which cellctl refuses at startup"),
+    pytest.param(lambda: [_noncanonical_public_key_pem()], id="noncanonical Base64 pad bits"),
 ])
 def test_the_operation_grant_key_list_refuses_what_cellctl_would_not_start_on(keys) -> None:
     """The cell verifies with one key until the current-plus-next set lands, and cellctl refuses to start on a

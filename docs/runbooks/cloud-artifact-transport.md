@@ -49,6 +49,16 @@ no vault, database or Kubernetes API access. Broker HTTPS egress reuses
 `cells.jobEgressExcept`; the standard private, carrier-grade NAT and metadata
 exclusions must remain present. Include any additional private cluster ranges.
 
+## Stage the operation-grant verification key
+
+The cell uses this key to verify operation grants from Substrate. The gateway's
+artifact signing key and the deletion-grant key have their own custody paths.
+
+1. Derive the public PEM from Substrate's operation-grant signing key in BWS. Keep the private key in custody.
+2. Set `cellOperations.grantPublicKeys` in private platform values to the list containing that public PEM.
+3. Render the reviewed platform chart with those values. Confirm that cellctl receives the configured public key.
+4. At rollout, check that a test operation with a valid grant logs a passing grant check.
+
 ## Stage, preflight, activate
 
 1. With `cloudGateway.artifactTransportEnabled=false`, deploy the compatible

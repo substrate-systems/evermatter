@@ -4,7 +4,11 @@
   "required": ["platformJobs", "scheduler", "observability"],
   "$defs": {
     "mediaEngineName": {"enum": ["documents", "ocr", "speech", "frames", "previews"]},
-    "ed25519PublicKeyPem": {"type": "string", "pattern": "^-----BEGIN PUBLIC KEY-----\\nMCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=\\n-----END PUBLIC KEY-----\\n?$"},
+    "ed25519PublicKeyPem": {
+      "type": "string",
+      "$comment": "RFC 8410 Ed25519 SubjectPublicKeyInfo in PEM. RFC 4648 requires zero unused Base64 bits.",
+      "pattern": "^-----BEGIN PUBLIC KEY-----\\nMCowBQYDK2VwAyEA[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=\\n-----END PUBLIC KEY-----\\n?$"
+    },
     "digestPinnedImage": {"type": "string", "pattern": "^[^\\s]+@sha256:[a-f0-9]{64}$"}
   },
   "allOf": [
