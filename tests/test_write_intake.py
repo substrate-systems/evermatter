@@ -1608,6 +1608,8 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint"},
      "INVALID_OBSERVE_INPUT"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "relation_disposition": "maybe"}, "INVALID_RELATION_REVIEW"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "verdict": "confirmed", "relation_disposition": "maybe"},
+     "COMPACT_METADATA_REQUIRES_RICH_KIND"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": "/etc/hosts"}, "INVALID_PATH"),
     ("record_memory", {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_RECORD_ID"),
@@ -1620,7 +1622,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
 ], ids=[
     "note-with-a-multiline-summary", "note-of-an-unsupported-type", "assess-without-a-target", "observation-without-content",
-    "observation-unknown-relation-disposition", "observation-outside-the-kb",
+    "observation-unknown-relation-disposition", "observation-compact-verdict-before-disposition", "observation-outside-the-kb",
     "record-append-item-key", "record-update-item-key", "plan-collection-outside-the-vault",
     "record-collection-outside-the-vault",
 ])
@@ -1640,13 +1642,32 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
     try:
         with pytest.raises((ValueError, OpError)) as refused:
             _send(_command(command), vault, call, scope="principal:session-b", injected=injected)
-        assert _code_and_message(refused.value) == _code_and_message(committed.value)
+        committed_code, committed_message = _code_and_message(committed.value)
+        refused_code, refused_message = _code_and_message(refused.value)
+        assert refused_code == committed_code
+        if code == "COMPACT_METADATA_REQUIRES_RICH_KIND":
+            # The live path can use the page's registered kinds when it writes the repair text.
+            assert refused_message.partition(" Remediation: ")[0] == committed_message.partition(" Remediation: ")[0]
+        else:
+            assert refused_message == committed_message
         if code == "INVALID_RECORD_ID":
-            assert "natural_key" not in refused.value.details
+            assert "natural_key" not in refused.value.details and "received" not in refused.value.details
         assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
+
+
+def test_a_malformed_record_key_keeps_the_missing_collection_refusal(vault: Path, managers):
+    record = _command("record_memory")
+    call = {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
+            "item": ledger_item(), "why": "record an entry"}
+
+    with pytest.raises(OpError) as direct:
+        _send(record, vault, call)
+    assert direct.value.code == "COLLECTION_NOT_FOUND"
+    assert commands.refusal_before_queueing(record, call) is None
+    assert commands.declared_refusal_before_queueing(record, call, vault) is None
 
 
 @pytest.mark.parametrize(("command", "operation", "parameter", "patched", "call"), [

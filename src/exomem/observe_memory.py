@@ -2183,8 +2183,7 @@ def request_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpErro
 
     The busy intake raises it instead of queueing a save that its replay would refuse, with the code
     and message that the commit gives for that mistake. It reads no page and no vault state.
-    `arguments` hold the call's defaults too (`commands._arguments_with_defaults`). A call with two
-    mistakes may be refused for either one: the commit can reach a state check first.
+    `arguments` hold the call's defaults too (`commands._arguments_with_defaults`).
     """
     op = str(arguments.get("operation") or "").strip().lower()
     unit_ref, unit, span = arguments.get("unit_ref"), arguments.get("unit"), arguments.get("span")
@@ -2201,7 +2200,6 @@ def request_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpErro
                 expected_hash=arguments.get("expected_hash"),
                 expected_fingerprint=arguments.get("expected_fingerprint"), **fields,
             )
-            _require_relation_disposition(arguments.get("relation_disposition"))
     except (ObserveMemoryError, OpError) as error:
         return error
     return None
@@ -2216,7 +2214,7 @@ def _require_relation_disposition(value: Any) -> None:
 def argument_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpError | None:
     """The refusal that a call's arguments alone decide, or None.
 
-    It is the request's refusal (`request_refusal`), else the compact metadata's.
+    It checks the request, then compact metadata, then the semantic relation disposition.
 
     The busy intake queues a save and replays it later, so a save that is certain to be
     refused would otherwise come back as a queued receipt and fail only at the replay. This
@@ -2227,14 +2225,18 @@ def argument_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpErr
     if (request := request_refusal(arguments)) is not None:
         return request
     passed = _compact_names_passed(arguments)
-    if not passed:
-        return None
-    return _compact_metadata_refusal(
-        passed=passed,
-        kinds=_core_kinds_remediation(),
-        with_relations=bool(arguments.get("relations")),
-        kind_named=arguments.get("kind") is not None,
-    )
+    if passed:
+        return _compact_metadata_refusal(
+            passed=passed,
+            kinds=_core_kinds_remediation(),
+            with_relations=bool(arguments.get("relations")),
+            kind_named=arguments.get("kind") is not None,
+        )
+    try:
+        _require_relation_disposition(arguments.get("relation_disposition"))
+    except ObserveMemoryError as error:
+        return error
+    return None
 
 
 def _compact_names_passed(arguments: Mapping[str, Any]) -> tuple[str, ...] | None:

@@ -1175,7 +1175,7 @@ def value_refusal(
     declaration first). It takes no lock and no store writer, and reads within `budget`. Whatever is not
     certain answers None, including a disabled route or a row whose guards the writer would refuse first.
     """
-    from .collection_store import preview
+    from .collection_store import preview, timeline
 
     action = arguments.get("action")
     values = arguments.get("item") if action == "append" else arguments.get("changes") if action == "update" else None
@@ -1185,18 +1185,28 @@ def value_refusal(
     if any(arguments.get(name) is not None for name in ("held", "item_id", "new_fields", "new_collection")):
         return None  # These facade modes prepare a different writer call.
     root = Path(vault_root)
+    key_error = supplied_item_key_refusal(arguments)
 
     def decide(selector, manifest):
         expected = records.supplied_value_refusal(record_governance.require_records_profile(manifest), values)
-        if expected is None:
+        if expected is None and key_error is None:
             return None
         if preview.selected_writer(root, manifest) is None:
-            first = records.file_save_value_refusal(root, manifest, action, arguments)
+            if timeline.given(arguments):
+                return None  # The facade's timeline refusal precedes every file-backed write.
+            try:
+                first = records.file_save_value_refusal(root, manifest, action, arguments)
+            except CollectionError as error:
+                first = error
         else:
             call = {**arguments, "collection": selector}
             del call["action"]
             first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
-        if first is None or (first.code, first.reason) != (expected.code, expected.reason):
+        if first is None:
+            return None
+        if key_error is not None:
+            return key_error if first.code == key_error.code else None
+        if expected is None or (first.code, first.reason) != (expected.code, expected.reason):
             return None
         return first if first.details.get("field") == expected.details.get("field") else None
 
@@ -1205,25 +1215,21 @@ def value_refusal(
     )
     if refusal is None:
         return None
-    return OpError(
-        refusal.code, refusal.reason, collection_refs.RESEND_WITH_A_DECLARED_VALUE,
-        details=_json_safe_details(refusal.details),
-    )
+    repair = collection_remediation(refusal) if refusal is key_error else collection_refs.RESEND_WITH_A_DECLARED_VALUE
+    return OpError(refusal.code, refusal.reason, repair, details=_json_safe_details(refusal.details))
+
+
+def supplied_item_key_refusal(arguments: Mapping[str, Any]) -> CollectionError | None:
+    """The safe spelling error that can be compared after the writer's earlier checks."""
+    action, key = arguments.get("action"), arguments.get("item_key")
+    if action not in ("append", "update") or key is None or (action == "append" and not key):
+        return None
+    return records.item_key_refusal(key, append=action == "append")
 
 
 def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
-    """Refuse an invalid collection path or item key without reading the manifest."""
-    if (path_error := collection_refs.unspellable_path_refusal(arguments.get("collection"))) is not None:
-        return path_error
-    action = arguments.get("action")
-    key = arguments.get("item_key")
-    # An append takes an empty key as no key, as its leaf does; an update refuses any key that is no UUID.
-    if action not in {"append", "update"} or key is None or (action == "append" and not key):
-        return None
-    if (error := records.item_key_refusal(key, append=action == "append")) is None:
-        return None
-    return OpError(error.code, error.reason, collection_remediation(error),
-                   details=_json_safe_details(error.details))
+    """Refuse an invalid collection path without reading the manifest."""
+    return collection_refs.unspellable_path_refusal(arguments.get("collection"))
 
 
 def refuse_arguments(detail: str) -> Never:

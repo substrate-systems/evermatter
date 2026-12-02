@@ -5751,6 +5751,7 @@ def item_key_refusal(key: Any, *, append: bool) -> collections.CollectionError |
     if _normalized_item_key(key) is not None:
         return None
     error = _invalid_item_key(key, None, None)
+    error.details.pop("received")  # The intake's certain refusal also has to be safe without egress.
     error.details["remediation"] = _APPEND_KEY_REMEDIATION if append else _ITEM_KEY_IDENTITY + "."
     return error
 
