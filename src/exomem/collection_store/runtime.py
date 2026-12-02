@@ -2018,6 +2018,10 @@ class StoreServer:
             self.call(lambda: None, wake_maintenance=False, read_only=True,
                       _execution="admit_read", _accept_until=until)
         except OpError as error:
+            if error.code == "WRITER_FENCED":
+                raise connection.busy(
+                    "the store's writer lease moved before the read could be released; send the same read again"
+                ) from None
             if error.code == "COLLECTION_STORE_BUSY":
                 raise self._snapshot_writer_opening() from None
             raise
