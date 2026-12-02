@@ -306,11 +306,15 @@ stops it.
    SELECT cell_id, hold_kind FROM exomem_cloud_cells WHERE hold_kind IN ('upgrade', 'restore');
    ```
 
-10. Wait for both checks to return no rows. For rollback, a cell may stay
-    stopped under a [forward-only hold](cloud-platform-deploy.md#end-a-forward-only-hold).
-    Proceed only if every remaining row shows `upgrade` and its StatefulSet
-    shows phase `forward-only-held`, both replica counts at zero, and the
-    generation check `true`. Keep that cell's pause through thaw.
+10. Before the switch, wait for both checks to return no rows.
+11. Before rollback, wait for active upgrades to finish. A stopped
+    [forward-only hold](cloud-platform-deploy.md#end-a-forward-only-hold) can
+    stay if its StatefulSet shows phase `forward-only-held`, both replica
+    counts at zero, and the generation check `true`. Record any forward-only
+    holds that stay and keep their rollout paused during thaw.
+12. For rollback, record any restore holds and leave them in place. A restore
+    may need the network that the rollback repairs. Check those holds again
+    after the network checks pass.
 
 If a freeze step fails before convergence, stop and thaw using the saved
 state. Do the same if the heartbeat or holds do not settle within the window.
@@ -319,8 +323,9 @@ freeze and its record through rollback.
 
 To thaw:
 
-1. Follow [Resume cell upgrades](#resume-cell-upgrades) using the saved record.
-2. If the workflow was active before the freeze, enable it: `gh workflow enable cloud-deploy.yml -R substrate-systems/evermatter`.
+1. If rollback recorded a forward-only hold that stayed, leave cell upgrades paused for separate recovery.
+2. Otherwise, follow [Resume cell upgrades](#resume-cell-upgrades) using the saved record.
+3. If the workflow was active before the freeze, enable it: `gh workflow enable cloud-deploy.yml -R substrate-systems/evermatter`.
 
 #### Pause cell upgrades
 
