@@ -16,22 +16,31 @@ The cluster SHALL carry all pod traffic between nodes through flannel's `wiregua
 
 ### Requirement: Every node can carry flannel's WireGuard
 
-Flannel's WireGuard port SHALL differ from the port of any WireGuard private link on the same host. The MTU that flannel gives a pod SHALL leave room for flannel's WireGuard overhead on the smallest link in use. A pod that started before a backend switch keeps its MTU until it next starts. Its TCP traffic with a pod started after the switch, and its packets no larger than the new pod MTU, SHALL still cross between nodes; a larger don't-fragment packet is refused with a fragmentation-needed reply to its sender. K3s SHALL NOT be configured on a node where the WireGuard kernel module cannot load.
+Flannel's WireGuard port SHALL differ from the port of any WireGuard private link on the same host. The MTU that flannel gives a pod SHALL leave room for flannel's WireGuard overhead on the smallest link in use. K3s SHALL NOT be configured on a node where the WireGuard kernel module cannot load.
 
 #### Scenario: A host whose private link is WireGuard
 
 - **WHEN** a node joins over a WireGuard private link
 - **THEN** flannel's WireGuard listens on a different port, and a don't-fragment packet at the pod MTU crosses both layers while a packet one byte larger is refused
 
+#### Scenario: A node without the WireGuard module
+
+- **WHEN** the platform run reaches a node whose kernel cannot load the WireGuard module
+- **THEN** the run stops before it configures K3s on that node, and names the missing module
+
+### Requirement: A pod keeps its MTU across a backend switch
+
+A pod keeps the MTU it started with until it next starts. After a switch to WireGuard, a pod that started on VXLAN SHALL still exchange TCP traffic, and packets no larger than the WireGuard pod MTU, with a pod on another node that started on WireGuard. A larger don't-fragment packet from it is refused. After a rollback, a pod that started on WireGuard has the smaller MTU, which fits the VXLAN path.
+
 #### Scenario: A pod from before the switch
 
 - **WHEN** a pod that started on VXLAN exchanges traffic with a pod on another node that started on WireGuard
 - **THEN** a don't-fragment packet at the WireGuard pod MTU and a TCP transfer cross between them both ways
 
-#### Scenario: A node without the WireGuard module
+#### Scenario: Pods kept across a rollback
 
-- **WHEN** the platform run reaches a node whose kernel cannot load the WireGuard module
-- **THEN** the run stops before it configures K3s on that node, and names the missing module
+- **WHEN** the backend rolls back to VXLAN and no pod restarts
+- **THEN** the same packet and transfer cross between those pods both ways
 
 ### Requirement: The pod network backend changes only in a rehearsed window
 

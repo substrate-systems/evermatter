@@ -273,9 +273,10 @@ and deletes the rules for 51830. It recreates the device: it deletes
 8. Restart nothing: a pod that started under WireGuard has the smaller pod MTU, 1320, which fits the VXLAN path.
 9. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
 
-If a run fails at the device check, recover that node as the switch section
-describes: restart `k3s` on the server or `k3s-agent` on an agent, not the run,
-then read the device again with step 5.
+If the run fails at a node's device check, it stops before the nodes after it,
+while every firewall already admits VXLAN. Restart K3s on that node (`k3s` on
+the server, `k3s-agent` on an agent) and read its device with step 5. Then run
+step 3 again for the whole fleet, and repeat steps 4 to 7 for every node.
 
 Expected result: step 4 prints `vxlan` for every node. Step 5 prints `1350`
 and `FLANNEL_MTU=1350`, and no `flannel-wg` in the device list. Step 6 shows

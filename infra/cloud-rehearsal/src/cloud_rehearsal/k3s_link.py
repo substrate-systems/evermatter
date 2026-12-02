@@ -635,8 +635,7 @@ def require_pod_traffic(link: Link, record: StepRecord, pod_mtu: int) -> None:
     """Each ping pod's eth0 is at `pod_mtu`, and a ping of that full size with
     fragmentation forbidden crosses between the nodes both ways."""
 
-    mtus = {pod: in_pod(link, pod, "cat", "/sys/class/net/eth0/mtu").stdout.strip()
-            for pod in ping_pods(link).values()}
+    mtus = {pod: pod_eth0_mtu(link, pod) for pod in ping_pods(link).values()}
     pings = pod_df_pings(link, pod_mtu)
     record.evidence.update({"pod_eth0_mtu": mtus, "df_ping_packet_bytes": pod_mtu, "df_ping_passed": pings})
     if set(mtus.values()) != {str(pod_mtu)} or not all(pings.values()):
@@ -1308,14 +1307,13 @@ async def check_switch_to_wireguard(link: Link, record: StepRecord) -> None:
     record.evidence["nodes"] = switch_backend(link, WIREGUARD)
     require_backend(link, record, WIREGUARD)
     kept = ping_pod_containers(link) == before
-    record.evidence.update({
-        "ping_pods_kept_their_containers": kept,
-        "ping_pod_eth0_mtu_before_the_workload_restart": {
-            pod: in_pod(link, pod, "cat", "/sys/class/net/eth0/mtu").stdout.strip() for pod in ping_pods(link).values()},
-    })
+    mtus = {pod: pod_eth0_mtu(link, pod) for pod in ping_pods(link).values()}
+    record.evidence.update({"ping_pods_kept_their_containers": kept, "kept_ping_pod_eth0_mtu": mtus})
     if not kept:
         raise StepFailure("the K3s restarts recreated the ping pods, so the rehearsal does not keep pods on "
                           "their old MTU as a host does")
+    if set(mtus.values()) != {str(link.flannel(VXLAN)["pod_mtu"])}:
+        raise StepFailure(f"the kept ping pods are not at the VXLAN pod MTU: {mtus}")
 
 
 async def check_wireguard_pods(link: Link, record: StepRecord) -> None:
