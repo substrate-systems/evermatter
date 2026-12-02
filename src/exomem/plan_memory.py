@@ -357,6 +357,8 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
 
 def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
     """Refuse a collection selector that cannot name a path inside the vault."""
+    if arguments.get("action") == "triage":
+        return None  # The file writer checks the transition before opening the collection.
     return collection_refs.unspellable_path_refusal(arguments.get("collection"))
 
 

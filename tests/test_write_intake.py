@@ -1609,6 +1609,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
      "INVALID_OBSERVE_INPUT"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "verdict": "confirmed", "relation_disposition": "maybe"},
      "COMPACT_METADATA_REQUIRES_RICH_KIND"),
+    ("observe_memory", {"path": "_Governance/control.md", "operation": "update"}, "RESERVED_PATH"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": "/etc/hosts"}, "INVALID_PATH"),
     ("plan_memory", {"action": "add", "collection": "../outside/_collection.md", "item": {"title": "Ship it"},
                      "why": "plan it"}, "INVALID_COLLECTION_PATH"),
@@ -1616,7 +1617,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
 ], ids=[
     "note-with-a-multiline-summary", "note-of-an-unsupported-type", "assess-without-a-target", "observation-without-content",
-    "observation-compact-verdict-before-disposition", "observation-outside-the-kb",
+    "observation-compact-verdict-before-disposition", "reserved-observation-path", "observation-outside-the-kb",
     "plan-collection-outside-the-vault",
     "record-collection-outside-the-vault",
 ])
@@ -1681,10 +1682,13 @@ def test_ambiguous_titles_get_the_same_argument_check_before_lookup_and_before_q
      "DRIFT_GUARDS_REQUIRED"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "expected_revision": 9, "relation_disposition": "maybe"},
      "STALE_PAGE_REVISION"),
+    ("plan_memory", {"action": "triage", "collection": "../outside/_collection.md", "transition": {},
+                     "plan_id": _A_RECORD_UUID, "expected_container_hash": "guard", "expected_item_version": "guard",
+                     "why": "triage this item"}, "INVALID_PLAN_ARGUMENTS"),
     ("record_memory", {"action": "update", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
                        "expected_container_hash": "guard", "expected_item_version": "guard",
                        "changes": {"status": "resolved"}, "why": "correct an entry"}, "INVALID_RECORD_ID"),
-], ids=["file-drift-guards-before-content", "page-revision-before-relations", "guarded-record-edit"])
+], ids=["file-drift-guards-before-content", "page-revision-before-relations", "plan-triage", "guarded-record-edit"])
 def test_a_busy_save_with_an_earlier_state_dependent_check_keeps_its_replay_refusal(
     vault, managers, drainer, monkeypatch, tool, call, code,
 ):
