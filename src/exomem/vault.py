@@ -9754,7 +9754,7 @@ def store_inbound_wikilinks(
     that must read waiting pages too, more than ``UNDERIVED_CAP`` such pages causes a refusal
     before the check reads any of their bytes.
     """
-    from .governance import egress
+    from .governance import egress, trusted_views
     from .vault_store import read as store_read
 
     wanted = list(dict.fromkeys(targets))
@@ -9772,11 +9772,13 @@ def store_inbound_wikilinks(
         visible = None  # The source rows and basename competitors have already been admitted.
     else:
         visible_pending = None
+        links = trusted_views.source(conn, "inbound_links")
+        names = trusted_views.source(conn, "inbound_sources")
         rows: list[tuple] = []
         for start in range(0, len(keys), store_read.KEYS_PER_QUERY):
             chunk = keys[start : start + store_read.KEYS_PER_QUERY]
             rows.extend(row for row in conn.execute(
-                "SELECT source_path, seq, line, context, raw_target, bucket_key FROM inbound_links "
+                f"SELECT source_path, seq, line, context, raw_target, bucket_key FROM {links} "
                 f"WHERE bucket_key IN ({', '.join('?' * len(chunk))})",
                 chunk,
             ) if row[0] not in underived)
@@ -9784,7 +9786,7 @@ def store_inbound_wikilinks(
         for start in range(0, len(stems), store_read.KEYS_PER_QUERY):
             chunk = stems[start : start + store_read.KEYS_PER_QUERY]
             sources.update((path, "") for path, in conn.execute(
-                f"SELECT path FROM inbound_sources WHERE stem IN ({', '.join('?' * len(chunk))})",
+                f"SELECT path FROM {names} WHERE stem IN ({', '.join('?' * len(chunk))})",
                 chunk,
             ) if path not in underived)
     wanted_keys, wanted_stems = set(keys), set(stems)
@@ -9889,16 +9891,18 @@ def store_inbound_sources(conn, rels: Iterable[str]) -> frozenset[str]:
 
     A page whose rows trail its stored bytes counts as its bytes give (``_underived_inbound``).
     """
+    from .governance import trusted_views
     from .vault_store import read as store_read
 
     wanted = list(dict.fromkeys(rels))
     # Only the pending state of ``wanted`` decides the answer, so the read is keyed to ``wanted``.
     underived = _underived_inbound(conn, wanted)
+    names = trusted_views.source(conn, "inbound_sources")
     found: set[str] = set()
     for start in range(0, len(wanted), store_read.KEYS_PER_QUERY):
         chunk = wanted[start : start + store_read.KEYS_PER_QUERY]
         found.update(path for path, in conn.execute(
-            f"SELECT path FROM inbound_sources WHERE path IN ({', '.join('?' * len(chunk))})",
+            f"SELECT path FROM {names} WHERE path IN ({', '.join('?' * len(chunk))})",
             chunk,
         ) if path not in underived)
     found.update(path for path, given in underived.items() if given is not None)
@@ -9952,13 +9956,15 @@ def store_pages_named(vault_root: Path, stem: str) -> list[str] | None:
     a bare ``[[stem]]`` can name. None when the vault reads files."""
 
     def named(conn) -> list[str]:
+        from .governance import trusted_views
         from .vault_store import read as store_read
 
         store_read.require_link_rows(conn)
         underived = _underived_inbound(conn)
+        names = trusted_views.source(conn, "inbound_sources")
         return sorted({
             *(path for path, in conn.execute(
-                "SELECT path FROM inbound_sources WHERE stem = ?", (stem,)
+                f"SELECT path FROM {names} WHERE stem = ?", (stem,)
             ) if path not in underived),
             *(path for path, given in underived.items() if given is not None and given[0] == stem),
         })

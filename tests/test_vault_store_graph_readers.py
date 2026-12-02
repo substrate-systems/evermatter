@@ -594,7 +594,7 @@ def link_rows(root):
         )
 
 
-def test_governed_inbound_keeps_unowned_lines_and_basename_competitors(vault):  # noqa: F811
+def test_governed_inbound_keeps_unowned_lines_and_basename_competitors(vault, monkeypatch):  # noqa: F811
     """The store keeps unowned sources and counts only released basename competitors."""
     target = "Knowledge Base/Notes/Beacon.md"
     source = "Notes/Guide.md"
@@ -617,12 +617,21 @@ def test_governed_inbound_keeps_unowned_lines_and_basename_competitors(vault):  
 
     before = replies()
     assert migrate_apply(vault) == 0
+    family = frozenset({"inbound_links", "inbound_sources"})
+    monkeypatch.setattr(store_guard, "PROTECTED", store_guard.PROTECTED | family)
+    monkeypatch.setattr(store_guard, "DENIED", store_guard.DENIED | family)
     owner, external = replies()
     assert (owner, external) == before
     assert {path for path, _line, _context, _target in owner[1]} == {source, hidden_source}
     assert {raw for _path, _line, _context, raw in external[1]} == {"Knowledge Base/Notes/Beacon", "Beacon"}
     assert {path for path, _line, _context, _target in external[1]} == {source}
     assert owner[0] == external[0] == 2
+    with request_scope(EXTERNAL):
+        integrity = targets.inbound_links(vault, [target])[target]
+        assert hidden_source in integrity.bound
+    with closing(connection.open_reader(connection.store_path(vault))) as reader:
+        with pytest.raises(sqlite3.DatabaseError, match="is prohibited"):
+            reader.execute("SELECT source_path FROM inbound_links").fetchall()
 
 
 def test_governed_inbound_omits_waiting_pages_and_recovers_failed_sources(vault):  # noqa: F811
@@ -653,6 +662,36 @@ def test_governed_inbound_omits_waiting_pages_and_recovers_failed_sources(vault)
         assert [(row[0], row[3]) for row in inbound(vault, target)[1]] == [(failed, target[:-3])]
     with library_scope():
         assert {row[0] for row in inbound(vault, target)[1]} == {waiting, failed, hidden}
+
+
+def test_governed_recursive_walk_stops_at_a_withheld_intermediary(vault):  # noqa: F811
+    start = "Knowledge Base/Notes/Launch.md"
+    middle = "Knowledge Base/Notes/Midpoint.md"
+    end = "Knowledge Base/Notes/Landing.md"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        start: f"# Launch\n\nSee [[{middle[:-3]}]].\n",
+        middle: f"---\ntags: [secret]\n---\nSee [[{end[:-3]}]].\n",
+        end: "# Landing\n",
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    def reachable():
+        with read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+            return {path for (path,) in snapshot.governed().execute("""
+                WITH RECURSIVE walk(node_key) AS (
+                    SELECT node_key FROM released_nodes WHERE path = ?
+                    UNION
+                    SELECT e.dst_key FROM walk JOIN released_edges AS e ON e.src_key = walk.node_key
+                )
+                SELECT n.path FROM walk JOIN released_nodes AS n ON n.node_key = walk.node_key
+            """, (start,))}
+
+    with library_scope():
+        assert reachable() == {start, middle, end}
+    with request_scope(EXTERNAL):
+        assert reachable() == {start}
 
 
 def test_inbound_target_refusal_does_not_depend_on_the_inbound_index(vault):  # noqa: F811

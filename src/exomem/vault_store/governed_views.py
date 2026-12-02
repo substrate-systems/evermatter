@@ -49,6 +49,13 @@ _DERIVED = {
         "AND NOT EXISTS (SELECT 1 FROM store_derivation_queue AS d "
         "WHERE d.path = n.path AND d.failed_code IS NULL))"
     ),
+    "released_edges": (
+        "SELECT e.edge_key, e.src_key, e.dst_key, e.source_path "
+        "FROM graph_edges AS e "
+        "JOIN released_nodes AS s ON s.node_key = e.src_key "
+        "JOIN released_nodes AS d ON d.node_key = e.dst_key "
+        "JOIN released_pages AS a ON a.path = e.source_path"
+    ),
     "released_inbound": (
         "SELECT l.source_path, l.seq, l.line, l.context, l.raw_target, l.bucket_key "
         "FROM inbound_links AS l JOIN released_pages AS p ON p.path = l.source_path"
