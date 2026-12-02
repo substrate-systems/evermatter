@@ -8,7 +8,6 @@ import json
 import os
 import re
 import unicodedata
-from codecs import BOM_UTF8
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -55,13 +54,6 @@ APPROVED_BRIDGE_ABSTRACTION = (
     "- [constraint] Do not assume unlimited evening capacity #planning ^capacity\n\n"
     "## Relations\n"
 )
-
-
-def test_bridge_cache_guard_recognises_frontmatter_after_a_byte_order_mark() -> None:
-    """A valid leading mark must not hide bridge metadata from the cache guard."""
-    raw = BOM_UTF8 + b"---\nbridge_scope: test\n---\n\nBody.\n"
-
-    assert bridges.maybe_bridge(raw)
 
 
 @pytest.fixture(autouse=True)
@@ -866,7 +858,7 @@ def test_empty_policy_bridge_fast_path_never_parses_or_creates_governance_state(
     def _boom(*_args, **_kwargs):
         raise AssertionError("bridge machinery must not run on an empty-policy route")
 
-    monkeypatch.setattr(bridges, "maybe_bridge", _boom)
+    monkeypatch.setattr(bridges, "parse_bridge_frontmatter", _boom)
     monkeypatch.setattr(bridges, "admit", _boom)
     monkeypatch.setattr(bridges, "strip_provenance", _boom)
     page = {"path": BRIDGE_PATH, "body": "ordinary bridge-shaped bytes", "frontmatter": {}}

@@ -1115,13 +1115,13 @@ def _record_held_row(
     if digest != guard.expected_content_hash:
         return
     # A bridge's release depends on its own text and on resolving its ref across the vault.
-    if bridges.maybe_bridge(raw) or any(
+    if any(
             rel == grant.path or any(rel == dependency.path for dependency in grant.bridge_of)
             for grant in sink.compiled.release_grants):
         return
     binding = document_containers.parent_binding_for_path(vault_root, rel, content=raw)
     page = find_corpus.parse_page(vault_root / rel, 0, vault_root, content=raw)
-    if page is None:
+    if page is None or any(bridges.parse_bridge_frontmatter(page.frontmatter)):
         return
     basis = membership.held_scope_basis(
         page, sink.compiled, content_hash=digest, parents=sink.parents,
