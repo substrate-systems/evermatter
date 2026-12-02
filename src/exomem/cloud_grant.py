@@ -289,6 +289,8 @@ def valid_token_shape(token: str) -> bool:
 
 
 def _repository_reason(env: Mapping[str, str], cell_id: str) -> Reason:
+    if not isinstance(cell_id, str) or not re.fullmatch(cloud_cell.CELL_ID_PATTERN, cell_id):
+        return Reason.DESTINATION_UNCONFIGURED
     endpoint, bucket = env.get(BACKUP_ENDPOINT_ENV, ""), env.get(BACKUP_BUCKET_ENV, "")
     destination = Destination.parse(endpoint, bucket)
     if destination is None:

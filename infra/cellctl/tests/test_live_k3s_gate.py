@@ -41,6 +41,8 @@ LIVE_PATHS = {
     "infra/cellctl/tests/test_export_storage.py",
     "infra/cellctl/src/cellctl/exports.py",
     "src/exomem/cloud_export.py",
+    "src/exomem/cell_backup.py",
+    "src/exomem/cloud_grant.py",
     # The export Jobs run this step module, which the real export test drives.
     "src/exomem/cloud_export_steps.py",
     ".github/actions/free-runner-disk/action.yml",
@@ -51,15 +53,14 @@ def _workflow() -> dict[str, Any]:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
 
-def test_the_live_suite_runs_on_pull_requests_that_touch_the_policy_templates() -> None:
+def test_the_live_suite_runs_on_changes_to_the_files_it_exercises() -> None:
     workflow = _workflow()
     triggers = workflow.get("on", workflow.get(True))
-    assert {"pull_request", "workflow_dispatch"} <= set(triggers)
-    # The workflow-level filter must admit every live path, or the scope job
-    # never sees the pull request.
-    workflow_paths = triggers["pull_request"]["paths"]
-    for path in LIVE_PATHS:
-        assert any(fnmatch(path, pattern) for pattern in workflow_paths), path
+    assert {"pull_request", "push", "workflow_dispatch"} <= set(triggers)
+    # Each workflow-level filter must admit every live path for the scope job to see it.
+    for event in ("pull_request", "push"):
+        for path in LIVE_PATHS:
+            assert any(fnmatch(path, pattern) for pattern in triggers[event]["paths"]), (event, path)
 
     jobs = workflow["jobs"]
     scope = jobs["live-k3s-scope"]

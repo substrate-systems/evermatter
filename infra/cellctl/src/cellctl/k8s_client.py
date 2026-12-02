@@ -25,7 +25,6 @@ from kubernetes.client.rest import ApiException
 from kubernetes.dynamic import DynamicClient
 
 from .backup_source import (
-    RESTORE_FAILURE_CODES,
     SNAPSHOT_ID_RE,
     parse_backup_failure,
     parse_media_census,
@@ -1075,7 +1074,7 @@ class ClusterClient:
         # different name until its TTL expires and is never read as this
         # hold's result. Outside a hold no decision reads Job state.
         backup_job = restore_job = None
-        backup_snapshot_id = backup_used_bytes = backup_total_bytes = backup_failure_code = restore_failure_code = None
+        backup_snapshot_id = backup_used_bytes = backup_total_bytes = backup_failure_code = None
         backup_media_census = backup_media_storage = backup_media_collection = None
         snapshot_steps: dict[str, bool] = {}
         if (
@@ -1099,11 +1098,6 @@ class ClusterClient:
             elif backup_job is not None and bool(backup_job.status.failed):
                 message = self._job_pod_termination_message(namespace, backup_name, succeeded=False)
                 backup_failure_code, backup_snapshot_id = parse_backup_failure(message)
-            if restore_job is not None and bool(restore_job.status.failed):
-                message = self._job_pod_termination_message(
-                    namespace, hold_job_name(RESTORE_JOB_NAME, started_raw), succeeded=False,
-                )
-                restore_failure_code = message if message in RESTORE_FAILURE_CODES else None
 
         secret_referenced = False
         if backup_family_request:
@@ -1189,7 +1183,6 @@ class ClusterClient:
             backup_job_media_collection=backup_media_collection,
             backup_job_failure_code=backup_failure_code,
             **_job_observation(restore_job, prefix="restore_job"),
-            restore_job_failure_code=restore_failure_code,
             **snapshot_steps,
         )
 

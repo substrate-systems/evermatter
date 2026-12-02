@@ -27,14 +27,13 @@ SOURCE_NOT_A_VAULT = "BACKUP_SOURCE_NOT_A_VAULT"
 # Any other failure: the check could not run (an import error, a crash, an
 # out-of-memory kill), which says nothing about the volume.
 VAULT_CHECK_FAILED = "BACKUP_VAULT_CHECK_FAILED"
-# The value-free codes the cell's backup and restore Jobs can report. The prune code alone carries a snapshot ID.
+# The value-free codes cellctl reads from a failed backup Job. The prune code alone carries a snapshot ID.
 PRUNE_FAILED = "BACKUP_PRUNE_FAILED"
 INVALID_ARGUMENT = "CELL_BACKUP_INVALID_ARGUMENT"
 FAILURE_CODES = frozenset({
     SOURCE_NOT_A_VAULT, VAULT_CHECK_FAILED, INVALID_ARGUMENT, "BACKUP_REPOSITORY_FAILED", "BACKUP_FAILED",
     "BACKUP_SNAPSHOT_ID_FAILED", PRUNE_FAILED,
 })
-RESTORE_FAILURE_CODES = frozenset({INVALID_ARGUMENT, "RESTORE_FAILED", "RESTORE_CLONE_COPY_FAILED"})
 SNAPSHOT_ID_RE = re.compile(r"[0-9a-f]{64}")  # Use fullmatch, including on an untrusted termination message.
 
 

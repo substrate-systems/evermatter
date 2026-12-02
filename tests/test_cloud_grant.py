@@ -353,6 +353,19 @@ def test_restic_repository_reports_the_exact_pinned_location(repository, anchor,
     assert set(event.fields) == {"operation", "cell_id", "reason", "verdict"}
 
 
+@pytest.mark.parametrize("cell_id", ["", "not-a-cell"])
+def test_a_repository_cannot_pass_without_a_valid_cell_id(cell_id, caplog):
+    caplog.set_level(logging.INFO)
+    env = {"RESTIC_REPOSITORY": f"s3:{ENDPOINT}/{BUCKET}/cells/{cell_id}",
+           "EXOMEM_CLOUD_BACKUP_ENDPOINT": ENDPOINT, "EXOMEM_CLOUD_BACKUP_BUCKET": BUCKET}
+    cloud_grant.check_repository(operation="backup", cell_id=cell_id, env=env)
+
+    event, = _events(caplog)
+    assert event.fields["reason"] == Reason.DESTINATION_UNCONFIGURED
+    assert event.fields["verdict"] == "would_refuse"
+    assert event.fields["cell_id"] == "invalid"
+
+
 def test_the_report_mode_repository_check_survives_an_exception_but_enforce_refuses(caplog, monkeypatch):
     def failed(*args):
         raise RuntimeError("an internal check failed with private data")

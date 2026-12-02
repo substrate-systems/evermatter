@@ -25,7 +25,7 @@ from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
 
 from . import alerts, cell_readiness, db
-from .backup_source import MEDIA_COLLECTION_COMPLETE, PRUNE_FAILED
+from .backup_source import MEDIA_COLLECTION_COMPLETE
 from .barriers import crosses_backward, crosses_forward, image_digest, needs_history, parse_release
 from .break_glass import BreakGlassSettings, OpeningBinding, overdue_bindings
 from .capacity import (
@@ -45,7 +45,7 @@ from .decide import (
     ReconcileConfig,
     StorageRoom,
     _identity_conflict,
-    can_relocate,
+    backup_restore_point,
     claim_missing,
     decide,
     hourly_backup_due,
@@ -1318,7 +1318,8 @@ def _select_relocation_candidates(
         )
 
     due = sorted(
-        (row for row in rows if relocation_volume(row, observations[row.cell_id], storage) and can_relocate(row)),
+        (row for row in rows if relocation_volume(row, observations[row.cell_id], storage)
+         and backup_restore_point(row, observations[row.cell_id]) is not None),
         key=lambda row: (row.rollout_priority, row.cell_id),
     )
     owner = owner_cell(rows)
@@ -3400,6 +3401,14 @@ async def _reconcile_row(
         crossing=crossing,
         canary=canary,
     )
+    prune_snapshot = decision.row_updates.get("last_backup_snapshot")
+    prune_snapshot_changed = (prune_snapshot is not None and "last_backup_at" not in decision.row_updates
+                              and prune_snapshot != row.last_backup_snapshot)
+    if prune_snapshot_changed:
+        # Record the failed prune's restore point before the Job or hold that reported it can go.
+        await _write_observed(connection, row, {"last_backup_snapshot": prune_snapshot}, now)
+        row = dataclass_replace(row, last_backup_snapshot=prune_snapshot, observed_at=now)
+
     if import_decision or export_decision or transfer_run or decision.apply_manifests:
         managed_work.add(row.cell_id)
     # Only an apply that stops or replaces the serving pod needs the builder's claim released.
@@ -3425,7 +3434,7 @@ async def _reconcile_row(
                                     upgrade_start_annotations(decision.hold_started_at.isoformat(),
                                                               decision.previous_image, decision.upgrade_target))
             return await _write_observed(connection, row, decision.row_updates, now)
-        return await _write_observed(connection, row, {}, now)
+        return await _write_observed(connection, row, {}, now) or prune_snapshot_changed
     local = cluster_config.storage.local
     guarded = local is not None and local.reservations and (
         cluster_config.storage.is_local(observation.pvc_storage_class or observation.pv_storage_class
@@ -3516,17 +3525,6 @@ async def _reconcile_row(
     if decision.row_updates.get("last_error_code") == BACKUP_FAILED and observation.backup_job_failure_code:
         # D5: the failed Job's own code, value-free; the Job goes a pass later.
         logger.warning("cellctl: cell %s's backup failed: %s", row.cell_id, observation.backup_job_failure_code)
-    if (observation.restore_job_failure_code and decision.row_updates.get("last_error_code") == RESTORE_FAILED
-            and row.last_error_code != RESTORE_FAILED):
-        logger.warning("cellctl: cell %s's restore failed: %s", row.cell_id, observation.restore_job_failure_code)
-
-    prune_snapshot = decision.row_updates.get("last_backup_snapshot")
-    prune_snapshot_changed = (observation.backup_job_failure_code == PRUNE_FAILED and prune_snapshot is not None
-                              and prune_snapshot != row.last_backup_snapshot)
-    if prune_snapshot_changed:
-        # The next operation can delete the Job or change its hold, losing this restore point's only report.
-        await _write_observed(connection, row, {"last_backup_snapshot": prune_snapshot}, now)
-        row = dataclass_replace(row, last_backup_snapshot=prune_snapshot, observed_at=now)
 
     collection = observation.backup_job_media_collection
     if collection is not None and "last_backup_at" in decision.row_updates:
@@ -3705,9 +3703,9 @@ async def _reconcile_row(
             placement=placement,
             storage_class=storage_class,
             local_volume=local_volume,
-            # D5: a backup this decision records counts at once, so the hold's
-            # own exit writes the key.
-            backed_up=row.last_backup_at is not None or "last_backup_at" in decision.row_updates,
+            # D5: an existing restore point prevents initialise-on-empty, even after a failed prune.
+            backed_up=(row.last_backup_at is not None or "last_backup_at" in decision.row_updates
+                       or SNAPSHOT_ID_RE.fullmatch(row.last_backup_snapshot or "") is not None),
             hold_kind=decision.hold_kind,
             hold_started_at=decision.hold_started_at.isoformat() if decision.hold_started_at else None,
             previous_image=decision.previous_image,

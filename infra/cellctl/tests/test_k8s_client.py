@@ -521,18 +521,22 @@ def test_claim_observation_reads_status_capacity_and_filesystem_resize_condition
     assert observed.pvc_resize_pending
 
 
-def test_a_finished_job_from_an_earlier_hold_is_not_this_holds_result() -> None:
+@pytest.mark.parametrize("failed_prune", [False, True])
+def test_a_finished_job_from_an_earlier_hold_is_not_this_holds_result(failed_prune) -> None:
     # The live 3.10 regression: the previous hold's succeeded backup and
     # restore Jobs were still inside their TTL and got read back as the new
     # hold's outcome, so an object-storage outage never showed BACKUP_FAILED.
     earlier_backup = hold_job_name("cell-backup", EARLIER_HOLD)
     jobs = {
-        earlier_backup: _job(succeeded=True),
+        earlier_backup: _job(succeeded=not failed_prune, failed=failed_prune),
         hold_job_name("cell-restore", EARLIER_HOLD): _job(succeeded=True),
     }
-    pods = [_job_pod(earlier_backup, snapshot_id="stale-snapshot")]
+    message = "BACKUP_PRUNE_FAILED " + "a" * 64 if failed_prune else "stale-snapshot"
+    pod = _job_pod(earlier_backup, snapshot_id=message)
+    pod.status.container_statuses[0].state.terminated.exit_code = int(failed_prune)
+    pods = [pod]
     observation = _client(hold_started_at=CURRENT_HOLD, jobs=jobs, pods=pods).observe(CELL_ID, NAMESPACE)
-    assert not observation.backup_job_succeeded
+    assert not observation.backup_job_succeeded and not observation.backup_job_failed
     assert observation.backup_job_snapshot_id is None
     assert not observation.restore_job_succeeded
 
@@ -579,17 +583,17 @@ def test_a_failed_backup_reports_only_its_code_and_a_prunes_snapshot(message, re
     assert (observation.backup_job_failure_code, observation.backup_job_snapshot_id) == (reported, snapshot)
 
 
-@pytest.mark.parametrize("message", ["RESTORE_FAILED", "RESTORE_CLONE_COPY_FAILED", "a vault note"])
-def test_a_failed_restore_reports_only_a_known_code(message) -> None:
+def test_a_failed_restore_uses_job_status_without_listing_its_pods() -> None:
     name = hold_job_name("cell-restore", CURRENT_HOLD)
-    pod = _job_pod(name, snapshot_id=message)
-    pod.status.container_statuses[0].state.terminated.exit_code = 1
+    client = _client(hold_started_at=CURRENT_HOLD, jobs={name: _job(failed=True)}, pods=[])
+    listed = Mock(wraps=client._core.list_namespaced_pod)
+    client._core.list_namespaced_pod = listed
 
-    observation = _client(hold_started_at=CURRENT_HOLD, jobs={name: _job(failed=True)},
-                          pods=[pod]).observe(CELL_ID, NAMESPACE)
+    observation = client.observe(CELL_ID, NAMESPACE)
 
-    assert observation.restore_job_failed
-    assert observation.restore_job_failure_code == (None if message == "a vault note" else message)
+    assert observation.restore_job_failed and not observation.restore_job_succeeded
+    assert all(call.kwargs.get("label_selector") != f"batch.kubernetes.io/job-name={name}"
+               for call in listed.call_args_list)
 
 
 @pytest.mark.parametrize("census", [

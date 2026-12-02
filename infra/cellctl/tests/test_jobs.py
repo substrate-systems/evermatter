@@ -261,7 +261,11 @@ def test_restore_places_its_source_after_the_preamble_and_omits_empty_anchors(fr
     assert container["command"][4:] == [
         "exomem", "cell-restore", *(["--from-clone"] if from_clone else ["--snapshot", SNAPSHOT_ID]),
     ]
-    assert container["command"][2].endswith('mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export && exec "$@"')
+    script = container["command"][2]
+    if from_clone:
+        assert "mkdir " not in script
+    else:
+        assert script.endswith('mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export && exec "$@"')
     env = {entry["name"]: entry for entry in container["env"]}
     assert env.keys() == {"EXOMEM_CLOUD_CELL_ID", "RESTIC_REPOSITORY", "RESTIC_PASSWORD", "RESTIC_CACHE_DIR",
                           "TMPDIR", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}

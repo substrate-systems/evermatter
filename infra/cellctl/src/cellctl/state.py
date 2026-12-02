@@ -448,7 +448,6 @@ class ClusterObservation:
     restore_job_running: bool = False
     restore_job_succeeded: bool = False
     restore_job_failed: bool = False
-    restore_job_failure_code: str | None = None
 
     namespace_absent_confirmed: bool = False
     pv_absent_confirmed: bool = False

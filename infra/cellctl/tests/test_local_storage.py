@@ -747,6 +747,28 @@ def test_a_cell_whose_node_is_confirmed_stopped_is_relocated_from_its_last_backu
     assert (decision.pre_upgrade_snapshot, decision.relocation_volume) == (LAST_BACKUP, "vol-old")
 
 
+@pytest.mark.parametrize("previous", [None, LAST_BACKUP], ids=["first-backup", "older-backup"])
+def test_a_lost_node_relocates_from_the_current_failed_prunes_snapshot(previous) -> None:
+    from cellctl.reconcile import _select_relocation_candidates
+
+    snapshot = "e" * 64
+    row = _row(volume_id="vol-old", last_backup_snapshot=previous,
+               last_backup_at=STARTED - timedelta(days=1) if previous else None)
+    observation = _in_hold(backup_job_failed=True, backup_job_snapshot_id=snapshot,
+                           backup_job_failure_code="BACKUP_PRUNE_FAILED", **LOST)
+
+    selected = _select_relocation_candidates([row], {row.cell_id: observation}, MIGRATING,
+                                            reconcile.DEFAULT_RECONCILE_CONFIG)
+    assert selected == {row.cell_id}
+    decision = decide(row, RolloutRow(), observation, now=NOW, cell_image=IMAGE_A, start_upgrade=False,
+                      start_relocation=row.cell_id in selected, storage=MIGRATING)
+
+    assert (decision.hold_kind, decision.replicas) == ("restore", 0)
+    assert (decision.pre_upgrade_snapshot, decision.relocation_volume) == (snapshot, "vol-old")
+    assert decision.row_updates["last_backup_snapshot"] == snapshot
+    assert "last_backup_at" not in decision.row_updates
+
+
 def test_a_cell_with_no_backup_is_not_relocated_onto_an_empty_volume() -> None:
     decision = _step(_local(**LOST), _row(volume_id="vol-old"))
 
@@ -974,11 +996,20 @@ def test_a_node_counts_as_stopped_only_when_tainted_out_of_service_and_not_ready
     assert _stop_confirmed(node) is confirmed
 
 
+@pytest.mark.parametrize(("recorded_backup", "failed_prune"), [
+    pytest.param(LAST_BACKUP, False, id="recorded-backup"),
+    pytest.param(LAST_BACKUP, True, id="failed-prune-with-prior-point"),
+    pytest.param(None, True, id="first-backup-with-failed-prune"),
+])
 async def test_a_relocation_through_the_controller_retains_the_old_volume_and_restores_into_a_local_claim(
-    cell_db: CellDatabase,
+    cell_db: CellDatabase, recorded_backup, failed_prune,
 ) -> None:
     from cellctl import db
-    from cellctl.manifests import HOLD_ANNOTATION, RELOCATION_ANNOTATION
+    from cellctl.manifests import (
+        HOLD_ANNOTATION,
+        PRE_UPGRADE_SNAPSHOT_ANNOTATION,
+        RELOCATION_ANNOTATION,
+    )
 
     from .test_reconcile import _observed_from_applied
 
@@ -996,15 +1027,20 @@ async def test_a_relocation_through_the_controller_retains_the_old_volume_and_re
     cell_id, namespace = "aaaaaaaaaaaaaaaa", namespace_name("aaaaaaaaaaaaaaaa")
     await _seed_cell(cell_db, cell_id, "tenant-a")
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    previous_backup_at = STARTED if recorded_backup else None
     await db.write_observed(connection, cell_id, {
         "observed_state": "running", "observed_generation": 1, "observed_image": IMAGE_A, "volume_id": "vol-old",
-        "node": "agent-1", "last_backup_at": STARTED, "last_backup_snapshot": LAST_BACKUP})
+        "node": "agent-1", "last_backup_at": previous_backup_at, "last_backup_snapshot": recorded_backup})
+    restore_point = "e" * 64 if failed_prune else LAST_BACKUP
     cluster = Gateway()
     # Hetzner volumes are still the domain; the relocated claim must be local anyway.
     config = ClusterConfig(object_storage_bucket="b", storage=MIGRATING)
     local = dict(pv_storage_class=LOCAL.class_name, pvc_storage_class=LOCAL.class_name, pv_node="agent-1")
-    cluster.observations[cell_id] = _bound(LOCAL.class_name, statefulset_row_generation=1, **LOST, pv_node="agent-1",
-                                           pv_reclaim_policy="Delete")
+    cluster.observations[cell_id] = _local(**LOST, pv_reclaim_policy="Delete")
+    if failed_prune:
+        cluster.observations[cell_id] = _in_hold(**LOST, pv_reclaim_policy="Delete", backup_job_failed=True,
+                                                backup_job_snapshot_id=restore_point,
+                                                backup_job_failure_code="BACKUP_PRUNE_FAILED")
 
     def observe(**overrides) -> None:
         annotations = cluster.applied[(namespace, "StatefulSet", "cell")]["metadata"]["annotations"]
@@ -1020,6 +1056,9 @@ async def test_a_relocation_through_the_controller_retains_the_old_volume_and_re
         await run(0)
         annotations = cluster.applied[(namespace, "StatefulSet", "cell")]["metadata"]["annotations"]
         assert (annotations[HOLD_ANNOTATION], annotations[RELOCATION_ANNOTATION]) == ("restore", "vol-old")
+        assert annotations[PRE_UPGRADE_SNAPSHOT_ANNOTATION] == restore_point
+        started = (await db.select_all_rows(connection))[0]
+        assert (started.last_backup_snapshot, started.last_backup_at) == (restore_point, previous_backup_at)
 
         observe(pv_reclaim_policy="Delete", pod_exists=False, pod_uses_volume=False, pod_ready=False)
         await run(1)
@@ -1034,7 +1073,20 @@ async def test_a_relocation_through_the_controller_retains_the_old_volume_and_re
         await run(3)
         claim = cluster.applied[(namespace, "PersistentVolumeClaim", "cell-data")]
         assert claim["spec"]["storageClassName"] == LOCAL.class_name
-        assert cluster.jobs[-1]["metadata"]["labels"]["exomem.io/cell-job"] == "restore"
+        job = cluster.jobs[-1]
+        assert job["metadata"]["labels"]["exomem.io/cell-job"] == "restore"
+        assert job["spec"]["template"]["spec"]["containers"][0]["command"][-2:] == ["--snapshot", restore_point]
+
+        # A fresh local claim must refuse to initialise empty after even the first failed prune.
+        credentials = cluster.applied[(namespace, "Secret", "cell-credentials")]["data"]
+        assert base64.b64decode(credentials["backed-up"]) == b"true"
+        statefulset = cluster.applied[(namespace, "StatefulSet", "cell")]
+        cell_init, = statefulset["spec"]["template"]["spec"]["initContainers"]
+        guard, = [entry["valueFrom"]["secretKeyRef"] for entry in cell_init["env"]
+                  if entry["name"] == "EXOMEM_CLOUD_CELL_BACKED_UP"]
+        assert (guard["name"], guard["key"]) == ("cell-credentials", "backed-up")
+        finished = (await db.select_all_rows(connection))[0]
+        assert (finished.last_backup_snapshot, finished.last_backup_at) == (restore_point, previous_backup_at)
     finally:
         await connection.close()
 

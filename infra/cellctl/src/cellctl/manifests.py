@@ -1693,7 +1693,8 @@ def _render_backup_restore_job(
     pod = _job_pod_spec(
         spec, job_kind=kind, data_read_only=backup, repo=repo, claim_name=claim_name,
         tolerate_cordon=backup and spec.local_volume, snapshot_claim=snapshot_claim,
-        command=_cell_command(["exomem", base, *arguments], scratch=not backup, fallback=" && ".join(legacy_commands)),
+        command=_cell_command(["exomem", base, *arguments], scratch=not backup and snapshot_claim is None,
+                              fallback=" && ".join(legacy_commands)),
     )
     env = pod["containers"][0]["env"]
     env.append({"name": "EXOMEM_CLOUD_CELL_ID", "value": spec.cell_id})
