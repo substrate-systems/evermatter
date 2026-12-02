@@ -72,20 +72,14 @@ class BackupEvidence:
 
 @dataclass(frozen=True)
 class _Listing:
-    """What one view showed of a cell. A `settled` listing stopped early (`_read_view`): the view holds an entry,
-    and the pass records no hide from it. Any other listing was read to its end and showed no current file."""
+    """What one view showed of a cell, kept as the answer needs it and not as its versions, which grow with the
+    cell. A `settled` listing stopped early (`_read_view`): the view holds an entry, and the pass records no hide
+    from it. Any other listing was read to its end and showed no current file. `newest_hide` is None when the view
+    showed no hide marker, or a marker with no time."""
 
-    versions: list[ObjectVersion]
-    settled: bool = False
-
-    @property
-    def holds_entry(self) -> bool:
-        return holds_stored_entry(self.versions)
-
-    @property
-    def newest_hide(self) -> datetime | None:
-        hides = [version.uploaded_at for version in self.versions if version.action == HIDE_ACTION]
-        return None if not hides or None in hides else max(hides)
+    holds_entry: bool
+    newest_hide: datetime | None
+    settled: bool
 
 
 def relay_target(token: object) -> tuple[str, int] | None:
@@ -138,11 +132,18 @@ def _read_view(view, cell_id: str, hide_recorded: bool) -> _Listing | None:
 
     if view is None:
         return None
-    read: list[ObjectVersion] = []
+    holds_entry = untimed_hide = False
+    newest_hide: datetime | None = None
 
     def versions() -> Iterator[ObjectVersion]:
+        nonlocal holds_entry, untimed_hide, newest_hide
         for version in view.iter_object_versions(cell_object_prefix(cell_id)):
-            read.append(version)
+            holds_entry = holds_entry or holds_stored_entry((version,))
+            if version.action == HIDE_ACTION:
+                if version.uploaded_at is None:
+                    untimed_hide = True
+                elif newest_hide is None or version.uploaded_at > newest_hide:
+                    newest_hide = version.uploaded_at
             yield version
 
     try:
@@ -151,7 +152,7 @@ def _read_view(view, cell_id: str, hide_recorded: bool) -> _Listing | None:
     except Exception as error:  # noqa: BLE001 - a failed listing proves nothing; the grant stays
         logger.warning("cellctl could not list cell %s for its deletion grant: %s", cell_id, describe_error(error))
         return None
-    return _Listing(read, settled=settled)
+    return _Listing(holds_entry, None if untimed_hide else newest_hide, settled)
 
 
 def _list_cell(cell_id: str, views: list, hide_recorded: bool) -> tuple[BackupEvidence | None, bool | None]:
