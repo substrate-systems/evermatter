@@ -16,10 +16,13 @@ from test_vault_store_served import call, store_thread
 from test_vault_store_write_path import served  # noqa: F401
 
 from exomem import (
+    activation_manifest,
     commands,
     context_refs,
     epistemic_graph,
     lexstore,
+    reconcile,
+    relation_review,
     semantic_index,
     semantic_writes,
     served_context,
@@ -1352,3 +1355,104 @@ def test_promoting_an_embedded_compact_unit_keeps_the_obsidian_name(served, writ
     assert [(link.fragment, link.resolution) for path, link in links if path == BETA and link.embed] == [
         ("^signal", "unit"),
     ]
+
+
+LIFECYCLE_PAGE = "Knowledge Base/Notes/Insights/Tide.md"
+LIFECYCLE_PAGE_ID = "00000000-0000-4000-8000-000000000321"
+
+
+def _page_with_a_lifecycle_record(served, writer, *, related):  # noqa: F811
+    """A page past the activation boundary whose observations left its lifecycle record.
+
+    A page with a link needs no relation review; one without records a reviewed-none decision.
+    """
+    activation_manifest.ensure_manifest(served)
+    page = (
+        f"---\ntitle: Tide\ntype: insight\nstatus: active\nexomem_id: {LIFECYCLE_PAGE_ID}\n"
+        "updated: 2026-07-15\n---\n\n# Tide\n\n"
+        + ("The dock is described in [[Dock]].\n\n" if related else "")
+        + "## Observations\n\n- [rule] Check the tide.\n- [rule] Inspect the dock.\n"
+    )
+    puts = [write.PagePut(LIFECYCLE_PAGE, page.encode())]
+    if related:
+        puts.append(write.PagePut(
+            "Knowledge Base/Notes/Insights/Dock.md",
+            b"---\ntitle: Dock\ntype: insight\nstatus: active\n"
+            b"exomem_id: 00000000-0000-4000-8000-000000000322\nupdated: 2026-07-15\n---\n\n# Dock\n",
+        ))
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Save a page with a lifecycle record.", puts=tuple(puts),
+    ))
+    _observe_with_its_review(served, "Moor the boat.", related=related)
+    with principal.library_scope():
+        commands.op_observe_memory(served, path=LIFECYCLE_PAGE, category="rule", content="Wash the deck.")
+    assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) is not None
+
+
+def _observe_with_its_review(served, content, *, related):  # noqa: F811
+    """An observation as a caller makes it: validated first, with the review that an unlinked page needs."""
+    proposal = {"path": LIFECYCLE_PAGE, "category": "rule", "content": content}
+    with principal.library_scope():
+        preview = commands.op_observe_memory(served, **proposal, operation="validate")["semantic"]
+        review = {} if related else {
+            "relation_disposition": "reviewed_none", "relation_review_hash": preview["transition_hash"],
+            "relation_review_reason": "No honest relation exists for this observation",
+        }
+        return commands.op_observe_memory(
+            served, **proposal, operation="add", transition_token=preview["transition_token"], **review,
+        )
+
+
+def _anchor_every_unit(served, writer, monkeypatch):  # noqa: F811
+    """Run the background anchor writer over the page's units, as the store thread does for a served page."""
+    from exomem.collection_store import edit_back
+
+    project = projector.Projector(served, run=lambda work: work(writer))
+    assert project.run_pass().held == 0
+    with principal.library_scope():
+        units = [unit for unit in semantic_index.selected_parent_index_state(
+            served, LIFECYCLE_PAGE).document.units if unit.anchor is None]
+    assert len(units) == 2, "the two seeded observations are the unanchored ones"
+    who = principal.owner_principal()
+    inbox = unit_anchors.AnchorInbox()
+    inbox.offer(tuple(unit_anchors.AnchorRequest(unit.unit_ref, who, time.time(), None) for unit in units))
+    assert unit_anchors.persist(inbox, writer)
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    for request in unit_anchors.pending(writer.connection, time.time()):
+        unit_anchors.run(writer, request, who)
+    return units
+
+
+@pytest.mark.parametrize("related", [True, False], ids=["a linked page", "a page with a standing review"])
+def test_an_observation_commits_on_a_page_whose_anchors_the_background_writer_added(served, writer, monkeypatch, related):  # noqa: F811
+    """Defect: the anchor writer rewrote the page without its lifecycle record, so every later observation
+    on that page was refused inside the commit."""
+    _page_with_a_lifecycle_record(served, writer, related=related)
+
+    units = _anchor_every_unit(served, writer, monkeypatch)
+
+    assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units)
+    with principal.library_scope():
+        commands.op_observe_memory(served, path=LIFECYCLE_PAGE, category="rule", content="Log the tide table.")
+    assert b"Log the tide table." in stored_body(served, LIFECYCLE_PAGE)
+
+
+@pytest.mark.parametrize("related", [True, False], ids=["a linked page", "a page with a standing review"])
+def test_reconcile_settles_a_page_that_the_anchor_writer_left_with_a_stale_record(served, writer, monkeypatch, related):  # noqa: F811
+    """The anchor writer once rewrote a page without its lifecycle record. Reconcile is the governed route that
+    settles such a page: it must clear the record, and the page must then take the caller's write."""
+    _page_with_a_lifecycle_record(served, writer, related=related)
+    # The writer as it was before it carried the record (the name is absent on a tree before that change).
+    monkeypatch.setattr(semantic_writes, "plan_anchor_lifecycle", lambda *_args: ((), ()), raising=False)
+    _anchor_every_unit(served, writer, monkeypatch)
+    # The projector writes the anchored page's file, as it does in the service, where reconcile reads it.
+    assert projector.Projector(served, run=lambda work: work(writer)).run_pass().projected == 1
+    with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
+        _observe_with_its_review(served, "Log the tide table.", related=related)
+
+    settled = reconcile.reconcile(served).as_dict()
+
+    slot = relation_review.lifecycle_prepared_path(served, LIFECYCLE_PAGE_ID).relative_to(served).as_posix()
+    assert settled["lifecycle_prepared_cleaned"] == [slot]
+    _observe_with_its_review(served, "Log the tide table.", related=related)
+    assert b"Log the tide table." in stored_body(served, LIFECYCLE_PAGE)

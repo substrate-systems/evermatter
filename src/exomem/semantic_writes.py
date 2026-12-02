@@ -4399,6 +4399,48 @@ def _plan_move_lifecycle(
     )
 
 
+def _carry_lifecycle(
+    root: Path,
+    *,
+    operation: str,
+    before: semantic_contract.SemanticPageState,
+    after: semantic_contract.SemanticPageState,
+    token: str,
+    decision: relation_review.LifecycleDecision | None,
+    carried_from: relation_review.LifecycleDecision | None,
+    auxiliary_hash: str,
+) -> relation_review.LifecycleTransitionPlan:
+    """Plan the lifecycle record that binds a page's next bytes, for a write that moves it on.
+
+    A pending or stale record for the page refuses, as it does for every write of that page.
+    """
+    try:
+        prepared = relation_review.build_lifecycle_prepared_transition(
+            transition_id=_existing_transition_id(token),
+            operation=operation,
+            page_identity=after.identity,
+            before_path=before.path,
+            before_source_hash=before.source_hash,
+            after_path=after.path,
+            after_source_hash=after.source_hash,
+            after_fingerprint=after.review_fingerprint,
+            decision=decision,
+            transition_token=token,
+            auxiliary_hash=auxiliary_hash,
+            carried_from=carried_from,
+        )
+        return relation_review.plan_lifecycle_transition(
+            root,
+            decision=decision,
+            prepared=prepared,
+            current=relation_review.LifecyclePrimaryBinding(
+                before.path, before.source_hash, before.review_fingerprint,
+            ),
+        )
+    except relation_review.RelationReviewError as error:
+        raise SemanticWriteError(error.code, error.reason) from error
+
+
 def _plan_relocation_lifecycle(
     root: Path,
     evaluations: tuple[MovePageEvaluation, ...],
@@ -4429,33 +4471,16 @@ def _plan_relocation_lifecycle(
         )
         if not stable_active:
             continue
-        try:
-            prepared = relation_review.build_lifecycle_prepared_transition(
-                transition_id=_existing_transition_id(item.transition_token),
-                operation="move",
-                page_identity=item.after.identity,
-                before_path=item.before.path,
-                before_source_hash=item.before.source_hash,
-                after_path=item.after.path,
-                after_source_hash=item.after.source_hash,
-                after_fingerprint=item.after.review_fingerprint,
-                decision=item.requested_decision,
-                transition_token=item.transition_token,
-                auxiliary_hash=auxiliary_hash,
-                carried_from=item.carried_from,
-            )
-            plan = relation_review.plan_lifecycle_transition(
-                root,
-                decision=item.requested_decision,
-                prepared=prepared,
-                current=relation_review.LifecyclePrimaryBinding(
-                    item.before.path,
-                    item.before.source_hash,
-                    item.before.review_fingerprint,
-                ),
-            )
-        except relation_review.RelationReviewError as error:
-            raise SemanticWriteError(error.code, error.reason) from error
+        plan = _carry_lifecycle(
+            root,
+            operation="move",
+            before=item.before,
+            after=item.after,
+            token=item.transition_token,
+            decision=item.requested_decision,
+            carried_from=item.carried_from,
+            auxiliary_hash=auxiliary_hash,
+        )
         writes.extend(plan.writes)
         guards.extend(plan.required_guards)
         states.append((item.after.identity, plan.state))
@@ -4770,6 +4795,60 @@ def require_lifecycle_settled(vault_root: Path, pages: Mapping[str, str]) -> Non
                 f"{rel!r} changed outside a governed write after its last lifecycle record: "
                 "run maintenance reconcile, then propose again",
             )
+
+
+def plan_anchor_lifecycle(
+    vault_root: Path, rel: str, before_text: str, after_text: str,
+) -> tuple[
+    tuple[vault.PlannedWrite, ...],
+    tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...],
+]:
+    """The lifecycle record that the anchor writer commits with a page's anchored bytes.
+
+    A block anchor changes the page's bytes, and with them the fingerprint that its lifecycle
+    record binds; it changes nothing the page says. The record then carries the page's review
+    forward as an edit that keeps it does. A page without a record has nothing to carry. A
+    pending record is an interrupted write that its own retry finishes first, and a stale one is
+    for reconcile to settle: both refuse here, and the caller leaves the page unanchored.
+    """
+    root = Path(vault_root)
+    registry = relation_registry.load_registry(root)
+    language = semantic_language_registry.load_registry(root)
+    status_basis = lifecycle_statuses.Basis(root)
+    before, after = (
+        semantic_contract.build_page_state(
+            root, rel, text,
+            relation_registry=registry, language_registry=language, status_basis=status_basis,
+        )
+        for text in (before_text, after_text)
+    )
+    if (
+        not before.eligible_compiled
+        or before.identity_kind != "exomem_id"
+        or before.review_fingerprint is None
+        or after.identity != before.identity
+        or after.review_fingerprint is None
+    ):
+        return (), ()
+    try:
+        if relation_review.load_lifecycle_prepared(root, before.identity) is None:
+            return (), ()
+        carried_from = relation_review.decision_in_force(root, before)
+    except relation_review.RelationReviewError as error:
+        raise SemanticWriteError(error.code, error.reason) from error
+    plan = _carry_lifecycle(
+        root,
+        operation="edit",
+        before=before,
+        after=after,
+        token=_existing_transition_token(
+            operation="edit", path=rel, before_hash=before.source_hash, after_hash=after.source_hash,
+        ),
+        decision=None,
+        carried_from=carried_from,
+        auxiliary_hash=relation_review.lifecycle_auxiliary_hash((), root),
+    )
+    return plan.writes, plan.required_guards
 
 
 def _corpus_with_recovery_states(

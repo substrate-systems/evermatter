@@ -367,7 +367,7 @@ def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrin
 def _apply(
     writer: CollectionWriter, request: PendingAnchor, who: RequestPrincipal, now: float,
 ) -> Outcome | tuple[AnchorLanding, ...]:
-    from .. import held_fs, memory_refs, request_budget, vault
+    from .. import held_fs, memory_refs, request_budget, semantic_writes, vault
     from ..collection_store.edit_back import SETTLE_SECONDS
     from ..governance import egress, policy
     from . import batch, ownership, projector, read, write
@@ -419,8 +419,18 @@ def _apply(
                     return failure
                 if projector.witness(filesystem, rel) != version:
                     return Outcome.RETRY
+                try:
+                    lifecycle_writes, lifecycle_guards = semantic_writes.plan_anchor_lifecycle(
+                        root, rel, page.body.decode("utf-8"), text,
+                    )
+                except semantic_writes.SemanticWriteError:
+                    # The page's lifecycle record is pending or stale, so anchored bytes would match neither
+                    # of its sides and fail every later write. Leave the page unanchored and try again later:
+                    # the pending write's retry or `maintenance reconcile` settles the record first.
+                    return Outcome.RETRY
                 batch.commit_batch(
-                    writer, [vault.PlannedWrite(root / rel, text)], vault_root=root,
+                    writer, [*lifecycle_writes, vault.PlannedWrite(root / rel, text)], vault_root=root,
+                    required_guards=lifecycle_guards,
                     lifecycle=batch.Lifecycle(expect={rel: expect}), anchor_landings=landings,
                     post_commit_fanout=False, commit_point=False,
                 )
