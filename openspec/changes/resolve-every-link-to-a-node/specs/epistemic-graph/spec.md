@@ -25,9 +25,9 @@ A write SHALL say that a `link` value names no page only when a complete index f
 
 ### Requirement: The relation census reports link health
 
-The relation census SHALL count link pairs in the caller's graph view. It counts resolved pairs by source and target page. For pairs without a resolved edge, it counts each source page and spelling once. A spelling that matches several pages is ambiguous. A spelling with no match is a forward reference, except that a Records or Planning path without a resolved edge is unresolved. A spelling can also be unresolved when it matches a page and the graph holds no edge.
+The census SHALL count resolved links by page pair in the caller's graph view. Other links count by source page and spelling. Several matches are ambiguous. A match without an edge or a Records or Planning path is unresolved. The rest are forward references.
 
-The census SHALL report resolved links per page, including written and derived counts that can overlap. It SHALL also report orphan and isolated rates, entity pages and collection manifests with inbound links, and forward references by target with referrer counts.
+It SHALL report resolved links per page, overlapping written and derived counts, orphan and isolated rates, inbound coverage for entity pages and collection manifests, and referrer counts per forward-reference target.
 
 #### Scenario: A repaired link moves the counts
 
