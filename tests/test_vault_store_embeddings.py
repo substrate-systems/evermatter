@@ -42,6 +42,7 @@ from exomem import (
     picture_terms,
     readiness,
     recall_space,
+    runtime_resources,
     semantic_drain,
     warmup,
 )
@@ -307,6 +308,34 @@ def test_a_page_whose_encode_fails_is_withheld_then_retried_once_the_encoder_rec
     catch_up(stored)
     assert not index_of(stored).store_stamps([ALPHA])[ALPHA].owed
     assert ALPHA in hit_paths(stored, "lighthouse keeper harbour pilot")
+
+
+def test_a_page_too_large_to_embed_is_not_retried_until_it_changes(stored, writer, encoder, monkeypatch):
+    """An owed page is retried on every idle turn, and each retry loads the model: a page that can
+    never fit the preparation budget would keep the model loaded and fail the same way for ever.
+    It must still read as failed, or the source inventory would show it as merely unknown."""
+    catch_up(stored)
+    real = embeddings.parent_rows_from_source
+    tried: list[str] = []
+
+    def over_budget(root, index, rel, body, **kwargs):
+        if b"harbour" in body:
+            tried.append(rel)
+            raise runtime_resources.PreparationBudgetExceeded("semantic preparation budget exceeded")
+        return real(root, index, rel, body, **kwargs)
+
+    monkeypatch.setattr(embeddings, "parent_rows_from_source", over_budget)
+    commit(writer, HARBOUR)
+
+    assert catch_up(stored).owed == 1
+    assert index_of(stored).store_stamps([ALPHA])[ALPHA].owed, "the failure stays visible"
+    assert index_of(stored).store_owed_paths(4) == [], "the retry turn skips it"
+    catch_up(stored)
+    assert tried == [ALPHA], "the same bytes are not tried again"
+
+    commit(writer, HARBOUR + b"\nA new line.\n")
+    catch_up(stored)
+    assert tried == [ALPHA, ALPHA], "changed bytes are tried again"
 
 
 def test_rows_that_a_foreign_writer_rewrote_are_withheld_even_though_the_cursor_passed_them(

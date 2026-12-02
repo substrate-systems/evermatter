@@ -109,6 +109,9 @@ class Settings:
     upgrade_dir: Path
     repository: str
     timeout: str
+    # Task 1.5 of make-cloud-cells-operator-resistant: the render of `cellctl.keyRetentionSources`,
+    # which Helm must read after the private values to replace the list.
+    retention_values: Path | None = None
 
     @classmethod
     def from_env(cls, env: dict[str, str], timeout: str) -> Settings:
@@ -120,6 +123,7 @@ class Settings:
             upgrade_dir=Path(env["EXOMEM_UPGRADE_DIR"]),
             repository=env.get("EXOMEM_REPOSITORY", DEFAULT_REPOSITORY),
             timeout=timeout,
+            retention_values=Path(env["EXOMEM_KEY_RETENTION_VALUES"]) if env.get("EXOMEM_KEY_RETENTION_VALUES") else None,
         )
 
 
@@ -157,8 +161,9 @@ def helm_chart(checkout: Path) -> Path:
 
 
 def helm_args(settings: Settings, checkout: Path) -> list[str]:
+    retention = ["--values", str(settings.retention_values)] if settings.retention_values else []
     return [RELEASE, str(helm_chart(checkout)), "--namespace", PLATFORM_NAMESPACE,
-            "--values", str(settings.values)]
+            "--values", str(settings.values), *retention]
 
 
 def render(runner: Runner, step: str, settings: Settings, checkout: Path,
@@ -357,6 +362,10 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
     if args.from_tag and parse_release(args.from_tag) is None:
         raise Stop("settings", f"--from {args.from_tag}: not a release tag")
     settings = Settings.from_env(env, args.timeout)
+    if settings.retention_values is None:
+        # Optional: an upgrade never waits on the render, but the operator learns what skipping it costs.
+        print("warning: EXOMEM_KEY_RETENTION_VALUES is unset, so a cell deleted before the next upgrade with the "
+              "rendered key retention sources gets no key-expiry date", file=sys.stderr)
     if settings.upgrade_dir.resolve().is_relative_to(ROOT):
         raise Stop("settings", "EXOMEM_UPGRADE_DIR must be outside the repository: "
                                "the renders it holds carry the private values")

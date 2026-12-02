@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import cloud_cell, runtime_resources, sensing, sensing_ledger
+from . import cloud_cell, private_json, runtime_resources, sensing, sensing_ledger
 
 log = logging.getLogger(__name__)
 
@@ -79,23 +79,6 @@ PEAK_FILE = "peak-rss.json"
 
 def _state_file(vault_root: Path, name: str) -> Path:
     return sensing_ledger.ledger_path(vault_root).with_name(name)
-
-
-def _write_json(path: Path, value: dict[str, Any]) -> None:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(value, sort_keys=True))
-    os.replace(tmp, path)
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return value if isinstance(value, dict) else None
 
 
 # ----------------------------------------------------------------------
@@ -162,14 +145,14 @@ class Supervisor:
         return child is not None and child.poll() is None
 
     def _reported(self, pid: int | None) -> dict[str, Any] | None:
-        spend = _read_json(_state_file(self.vault_root, SPEND_FILE))
+        spend = private_json.read_object(_state_file(self.vault_root, SPEND_FILE))
         if spend is None or pid is None or spend.get("pid") != pid:
             return None
         return spend
 
     def _recorded_peak(self, key: str) -> int | None:
         if not self._peak_loaded:
-            stored = _read_json(_state_file(self.vault_root, PEAK_FILE)) or {}
+            stored = private_json.read_object(_state_file(self.vault_root, PEAK_FILE)) or {}
             peak = _peak_value(stored.get("peak_rss_bytes"))
             stored_key = stored.get("key")
             self._peak = (stored_key, peak) if peak is not None and isinstance(stored_key, str) else None
@@ -200,7 +183,7 @@ class Supervisor:
             reported = max(reported, recorded)
         self._peak = (key, reported)
         with contextlib.suppress(OSError):
-            _write_json(
+            private_json.write_object(
                 _state_file(self.vault_root, PEAK_FILE), {"peak_rss_bytes": reported, "key": key}
             )
 
@@ -223,7 +206,7 @@ class Supervisor:
             cpu, judgements = self._allotment
             self._charge(cpu, judgements)
         if child.returncode == EXIT_REFUSED:
-            status = _read_json(_state_file(self.vault_root, STATUS_FILE)) or {}
+            status = private_json.read_object(_state_file(self.vault_root, STATUS_FILE)) or {}
             reason = str(status.get("refused") or "unknown")
             self._refusal = (reason, str(status.get("detail") or ""))
             self._refusal_key = _refusal_key()
@@ -536,7 +519,7 @@ def question_admission_evidence(vault_root: Path, question_type: str) -> list[An
     evidence.append([entry.fixture_set, repr(sensing.LABEL_MAPS.get(entry.label_map_version))])
     from . import sensed_model
 
-    recorded = _read_json(_state_file(vault_root, ADMISSION_FILE)) or {}
+    recorded = private_json.read_object(_state_file(vault_root, ADMISSION_FILE)) or {}
     for instrument_id in sorted(sensed_model._question_active(question_type)):
         evidence.append(
             [
@@ -566,7 +549,7 @@ def _question_refusal_key(vault_root: Path, question_type: str) -> str:
 
 
 def question_refused(vault_root: Path, question_type: str) -> bool:
-    status = _read_json(_state_file(vault_root, STATUS_FILE)) or {}
+    status = private_json.read_object(_state_file(vault_root, STATUS_FILE)) or {}
     refusal = (status.get("refusals") or {}).get(question_type)
     return isinstance(refusal, dict) and refusal.get("key") == _question_refusal_key(
         vault_root, question_type
@@ -613,7 +596,7 @@ def run_child(
     loaded = {} if instrument is None else {sensing.PAIR_RELATION: instrument}
     refused: set[str] = set()
     checked_refusals: set[str] = set()
-    status = _read_json(_state_file(vault_root, STATUS_FILE)) or {}
+    status = private_json.read_object(_state_file(vault_root, STATUS_FILE)) or {}
     refusals = status.get("refusals") or {}
 
     def report(final: bool) -> None:
@@ -630,10 +613,10 @@ def run_child(
         peak = runtime_resources.peak_rss_bytes()
         if peak is not None:
             spend["peak_rss_bytes"] = peak
-        _write_json(_state_file(vault_root, SPEND_FILE), spend)
+        private_json.write_object(_state_file(vault_root, SPEND_FILE), spend)
 
     def write_status() -> None:
-        _write_json(
+        private_json.write_object(
             _state_file(vault_root, STATUS_FILE),
             {"refused": None, "refusals": refusals, "pid": pid},
         )
@@ -711,7 +694,7 @@ def run_child(
                 try:
                     lconn = ledger.connect()
                 except sensing_ledger.LedgerUnavailable as error:
-                    _write_json(
+                    private_json.write_object(
                         _state_file(vault_root, STATUS_FILE),
                         {"refused": "ledger-unavailable", "detail": str(error)[:500], "pid": pid},
                     )

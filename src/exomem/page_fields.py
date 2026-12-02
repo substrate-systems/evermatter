@@ -38,13 +38,15 @@ PROVENANCE_ROLE = "provenance"
 #: The role of a field that marks the owner's own page: a boolean on the page, never a pointer or a record of origin.
 IDENTITY_ROLE = "identity"
 #: The closed `source` values of a provenance field: a key of the series file's origin envelope, the
-#: modification time of the staged member, or the created time that an item of an app export states for
-#: itself. An `envelope` entry names its key in `envelope`.
+#: modification time of the staged member, the created time that an item of an app export states for
+#: itself, or a key of the link record that `save_source` takes. An `envelope` entry names its key in
+#: `envelope`; a `link` entry names its key in `link`.
 SOURCE_ENVELOPE = "envelope"
 SOURCE_MEMBER_TIME = "member-time"
 SOURCE_ITEM_TIME = "item-time"
+SOURCE_LINK = "link"
 # nosemgrep: ep-word-set -- The closed attribute values that the registry schema fixes, not vocabulary.
-SOURCES = frozenset({SOURCE_ENVELOPE, SOURCE_MEMBER_TIME, SOURCE_ITEM_TIME})
+SOURCES = frozenset({SOURCE_ENVELOPE, SOURCE_MEMBER_TIME, SOURCE_ITEM_TIME, SOURCE_LINK})
 #: The closed `writer` values: the operation that alone writes a pointer field on a captured
 #: page, because it checks what a plain correction cannot (a relocation and its classification
 #: history, the raw file's identity, the citing page's `sources:`, or the registered sensitivity
@@ -69,7 +71,8 @@ PACK = "page-fields.yaml"
 #: The attribute names that every field takes, and the two that only a provenance field takes. The pointer-only
 #: names are what the schema's attribute set holds beyond these (`_POINTER_ONLY_ATTRIBUTES`, below `SPEC`).
 _COMMON_ATTRIBUTES = frozenset({"field", "role"})
-_PROVENANCE_ONLY_ATTRIBUTES = frozenset({"source", "envelope"})
+# nosemgrep: ep-word-set -- Closed attribute names that the registry schema fixes, not vocabulary.
+_PROVENANCE_ONLY_ATTRIBUTES = frozenset({"source", "envelope", "link"})
 _MAX_FIELD_CHARS = 128
 #: The keys that the write protocol itself maintains, so no registry source may give one a role:
 #: identity, lineage, note type and the write stamp.
@@ -134,6 +137,12 @@ def _check_role_attributes(attributes: Mapping[str, Any]) -> None:
                 raise registry.RegistryError("INVALID_PAGE_FIELD: an envelope field names its envelope key")
         elif key is not None:
             raise registry.RegistryError("INVALID_PAGE_FIELD: only an envelope field names an envelope key")
+        link_key = attributes.get("link")
+        if attributes["source"] == SOURCE_LINK:
+            if not isinstance(link_key, str) or not link_key or len(link_key) > _MAX_FIELD_CHARS:
+                raise registry.RegistryError("INVALID_PAGE_FIELD: a link field names its link record key")
+        elif link_key is not None:
+            raise registry.RegistryError("INVALID_PAGE_FIELD: only a link field names a link record key")
     elif _PROVENANCE_ONLY_ATTRIBUTES & attributes.keys():
         raise registry.RegistryError("INVALID_PAGE_FIELD: only a provenance field takes source or envelope")
 
@@ -186,11 +195,11 @@ SPEC = registry.RegistrySpec(
     adapter=_Adapter(PACK, lambda: SPEC, _check),
     fields=frozenset({"label", "description", "status", "attributes"}),
     # The page-fields schema fixes these attribute names.
-    attributes=frozenset({"field", "role", "writer", "carries", "shape", "source", "envelope"}),
+    attributes=frozenset({"field", "role", "writer", "carries", "shape", "source", "envelope", "link"}),
     immutable=frozenset(
         {
             "attributes.field", "attributes.role", "attributes.writer", "attributes.carries",
-            "attributes.shape", "attributes.source", "attributes.envelope",
+            "attributes.shape", "attributes.source", "attributes.envelope", "attributes.link",
         }
     ),
     # Agents meet pointer fields only through a pointer write's refusal, not the bootstrap.
@@ -238,12 +247,14 @@ def writers(vault_root: Path | None) -> dict[str, str]:
 class ProvenanceField:
     """One active provenance entry: the frontmatter key to write, and where its value comes from.
 
-    `envelope` is the origin envelope's key for a `source` of `envelope`, else None.
+    `envelope` is the origin envelope's key for a `source` of `envelope`, else None; `link` is the link
+    record's key for a `source` of `link`, else None.
     """
 
     field: str
     source: str
     envelope: str | None
+    link: str | None = None
 
 
 def provenance_fields(vault_root: Path | None) -> tuple[ProvenanceField, ...]:
@@ -251,7 +262,10 @@ def provenance_fields(vault_root: Path | None) -> tuple[ProvenanceField, ...]:
     snapshot = registry.load(SPEC, vault_root)
     return tuple(
         ProvenanceField(
-            entry.attributes["field"], entry.attributes["source"], entry.attributes.get("envelope")
+            entry.attributes["field"],
+            entry.attributes["source"],
+            entry.attributes.get("envelope"),
+            entry.attributes.get("link"),
         )
         for entry in snapshot.active
         if entry.attributes.get("role") == PROVENANCE_ROLE

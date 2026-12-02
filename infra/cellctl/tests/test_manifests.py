@@ -587,3 +587,37 @@ def test_dedicated_serving_and_maintenance_keep_the_same_pvc_and_exact_placement
         assert pod.pop("tolerations", None) == [{"key": "exomem.io/dedicated-cell", "operator": "Equal",
                                                 "value": selected.cell_id, "effect": "NoSchedule"}]
         assert pod == baseline
+
+
+def test_only_the_jobs_that_run_a_target_image_ask_for_the_release_image_check() -> None:
+    """The label sends a Job to the deploy tier's registry check. A Job on the cell's own image needs none,
+    and the pod template never carries it: the policy reads the Job's own labels."""
+    from cellctl.manifests import (
+        JOB_IMAGE_CHECK_LABEL,
+        JOB_IMAGE_CHECK_RELEASE,
+        render_backup_job,
+        render_catalogue_build_job,
+        render_prepare_job,
+        render_restore_job,
+    )
+
+    spec = _spec(hold_kind="backup", hold_started_at="2026-01-01T00:00:00+00:00",
+                 catalogue_build_resources=ResourceSettings("2", "2", "3Gi", "3Gi"))
+    item = ImportRow(str(uuid.uuid4()), spec.cell_id, "adopt", 23, 1, "uploaded", datetime(2026, 1, 1, tzinfo=UTC),
+                     ciphertext_sha256="a" * 64, ciphertext_bytes=256)
+    target_image = [
+        render_prepare_job(spec, node="agent-1", image=spec.image),
+        render_catalogue_build_job(spec, deadline_seconds=1800, node="agent-1"),
+    ]
+    cell_image = [
+        render_backup_job(spec, bucket_name="b", endpoint="https://s3.example"),
+        render_restore_job(spec, bucket_name="b", endpoint="https://s3.example", snapshot_id="a" * 64),
+        render_import_job(spec, item, "prepare", deadline_seconds=120),
+    ]
+
+    for job in target_image:
+        assert job["metadata"]["labels"][JOB_IMAGE_CHECK_LABEL] == JOB_IMAGE_CHECK_RELEASE
+        assert JOB_IMAGE_CHECK_LABEL not in job["spec"]["template"]["metadata"].get("labels", {})
+    for job in cell_image:
+        assert JOB_IMAGE_CHECK_LABEL not in job["metadata"]["labels"]
+
