@@ -117,14 +117,15 @@ link and Tang to the inventory, so a run over part of the fleet would remove
 the missing nodes' rules on every node it reaches. The shared control database
 is not in this inventory; substrate-infra converges it.
 
-A routine gate run restarts no K3s node for the flannel MTU: the k3s role
-leaves `k3s_flannel_mtu` unset, and then installs no flannel configuration. Its
-rollout is the reviewed commit that sets the value, merged and run in an
-operator window
-([cloud-dedicated-host.md](cloud-dedicated-host.md#roll-out-the-flannel-mtu)).
-Once the value is set, a gate run whose nodes already run at it changes
-nothing. Do not use the gate for the rollout itself: its output hides the
-MTU check's message.
+The flannel MTU and the flannel backend each change through a reviewed
+commit, merged and converged in an operator window
+([Roll out the flannel MTU](cloud-dedicated-host.md#roll-out-the-flannel-mtu),
+[Switch the flannel backend](cloud-dedicated-host.md#switch-the-flannel-backend)).
+A gate run on a node that does not yet run at the committed value stops and
+starts K3s there, before the window's own checks, and its output hides the
+role's message. So from that merge until the window's last step, do not run
+the gate. Once every node runs at the committed values, a gate run restarts
+no K3s node for them.
 
 ```bash
 set -euo pipefail
