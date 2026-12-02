@@ -56,6 +56,15 @@
     and k3s_flannel_observed.stdout_lines[0] == k3s_flannel_pod_mtu | string
     and ('FLANNEL_MTU=' ~ k3s_flannel_pod_mtu) in k3s_flannel_observed.stdout_lines
 
+- name: Look for the configured flannel device
+  listen: Recreate the flannel device
+  ansible.builtin.stat:
+    path: "/sys/class/net/{{ k3s_flannel_device }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: k3s_flannel_observed_device
+
 - name: Look for a device the other flannel backend left
   listen: Recreate the flannel device
   ansible.builtin.stat:
@@ -86,7 +95,7 @@
       {{ k3s_flannel_observed.stdout_lines | default([]) | join(', ') or k3s_flannel_observed.stderr | default('nothing') }}.
       {{ 'Neither device exists: restart k3s (k3s-agent on an agent) on this node, then run site.yml
       again; a run alone does not create a missing device.'
-      if (k3s_flannel_observed.rc != 0
+      if (not k3s_flannel_observed_device.stat.exists
           and k3s_flannel_observed_leftover.results | selectattr('stat.exists') | list | length == 0)
       else 'Run site.yml again: it recreates a device that differs from the configuration.' }}
 
