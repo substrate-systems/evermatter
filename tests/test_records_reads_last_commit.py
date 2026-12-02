@@ -7,6 +7,7 @@ the way MCP, REST and the CLI do. Invented names only.
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import threading
 import time
@@ -210,11 +211,8 @@ def test_a_restricted_caller_reads_a_file_collection_by_title_while_the_store_th
     assert "store.call" not in names
 
 
-@pytest.mark.parametrize(("change", "code"), [
-    ("lease", "COLLECTION_STORE_BUSY"),
-    ("policy", "QUERY_RELEASE_CHANGED"),
-])
-def test_a_change_during_title_resolution_withholds_ambiguous_candidates_and_receipt(service, monkeypatch, change, code):
+@pytest.mark.parametrize("change", ["lease", "policy"])
+def test_a_change_during_title_resolution_withholds_ambiguous_candidates_and_receipt(service, monkeypatch, change):
     from test_collection_field_admission import GUEST
     from test_collection_store_s1_gate import A_PATH
     from test_collection_store_writer import manifest_path
@@ -244,24 +242,130 @@ def test_a_change_during_title_resolution_withholds_ambiguous_candidates_and_rec
     before = disclosure_receipts()
     with monkeypatch.context() as moving:
         moving.setattr(record_governance, "released_manifest_paths", select_then_change)
-        try:
-            with pytest.raises(OpError) as refused:
-                read_as(root, GUEST, query)
-        finally:
-            if change == "lease":
+        if change == "lease":
+            try:
+                with pytest.raises(OpError) as refused:
+                    read_as(root, GUEST, query)
+            finally:
                 with manager._store_condition:
                     manager._store_handoff = manager._store_lease_moving = False
                     manager._store_condition.notify_all()
+        else:
+            reply = read_as(root, GUEST, query)
 
-    assert refused.value.code == code
-    assert "candidates" not in refused.value.details and "collections are titled" not in refused.value.message
-    assert disclosure_receipts() == before
     if change == "lease":
+        assert refused.value.code == "COLLECTION_STORE_BUSY"
+        assert "candidates" not in refused.value.details and "collections are titled" not in refused.value.message
+        assert disclosure_receipts() == before
         with pytest.raises(OpError) as ambiguous:
             read_as(root, GUEST, query)
         assert ambiguous.value.code == "AMBIGUOUS_COLLECTION"
         assert set(ambiguous.value.details["candidates"]) == {A_PATH, manifest_path()}
         assert len(disclosure_receipts()) == len(before) + 1
+    else:
+        assert not any(outcome.get("command") == "record_inspection"
+                       for event in disclosure_receipts()[len(before):] for outcome in event["outcomes"])
+        by_path = read_as(root, GUEST, {**QUERY, "collection": A_PATH})
+        assert (reply["collection_id"], reply["rows"]) == (by_path["collection_id"], by_path["rows"])
+
+
+def test_title_ambiguity_withholds_its_count_when_policy_changes_at_receipt_admission(service, monkeypatch):
+    from test_collection_field_admission import GUEST
+    from test_governance_egress import write_scope
+
+    from exomem.governance import receipts
+
+    root = service.root
+    append_event = receipts.append_event
+    before = list(receipts.event_records(root))
+    moves = []
+
+    def append(vault_root, **event):
+        admit = event.get("admit_connection")
+        if admit is not None:
+            def policy_moved(conn):
+                moves.append(True)
+                write_scope(root, paths="Notes/**", name=f"Scope move {len(moves)}")
+                admit(conn)
+
+            event["admit_connection"] = policy_moved
+        return append_event(vault_root, **event)
+
+    monkeypatch.setattr(receipts, "append_event", append)
+    with pytest.raises(OpError) as refused:
+        read_as(root, GUEST, {**QUERY, "collection": "Work"})
+
+    assert refused.value.code == "QUERY_RELEASE_CHANGED"
+    assert len(moves) == 2
+    assert "candidates" not in refused.value.details and "collections are titled" not in refused.value.message
+    assert list(receipts.event_records(root)) == before
+
+
+def test_title_ambiguity_withholds_its_candidates_when_the_login_ends_at_receipt_admission(service, monkeypatch):
+    from test_collection_field_admission import GUEST
+
+    from exomem.governance import authorization_request, receipts
+
+    root = service.root
+    append_event = receipts.append_event
+    before = list(receipts.event_records(root))
+    revoked = threading.Event()
+
+    def append(vault_root, **event):
+        admit = event.get("admit_connection")
+        if admit is not None:
+            def end_login(conn):
+                revoked.set()
+                admit(conn)
+
+            event["admit_connection"] = end_login
+        return append_event(vault_root, **event)
+
+    async def origin_active():
+        return not revoked.is_set()
+
+    async def read():
+        proof = authorization_request.RecordsRelease(asyncio.get_running_loop(), origin_active, lambda: ((), False),
+                                                     ((), False))
+        with authorization_request.records_release_scope(proof):
+            await asyncio.to_thread(read_as, root, GUEST, {**QUERY, "collection": "Work"})
+
+    monkeypatch.setattr(receipts, "append_event", append)
+    with pytest.raises(authorization_request.AuthorizationContextUnavailable):
+        asyncio.run(read())
+
+    assert revoked.is_set()
+    assert list(receipts.event_records(root)) == before
+
+
+def test_title_ambiguity_releases_its_candidates_with_an_active_v4_receipt(service, tmp_path, monkeypatch):
+    from test_authorization_standalone_provisioning import _enrolled_v4, _select_custody_paths
+    from test_collection_field_admission import GUEST
+    from test_collection_store_s1_gate import A_PATH
+    from test_collection_store_writer import manifest_path
+
+    from exomem.governance import authorization_custody, policy, receipts
+
+    root = service.root
+    _select_custody_paths(monkeypatch, tmp_path / "title-receipt-custody")
+    monkeypatch.setenv(authorization_custody.REPLICA_ID_ENV, "standalone")
+    monkeypatch.setattr(authorization_custody, "_standalone_host_control_root", lambda: tmp_path / "title-host-control")
+    _custody, active = _enrolled_v4(root, now=int(time.time()))
+    scopes = policy.governance_root(root) / "scopes"
+    scopes.mkdir(parents=True, exist_ok=True)
+    (scopes / "transfer.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\npaths:\n  - Notes/**\n", encoding="utf-8",
+    )
+    assert policy.load(root).fingerprint == active.policy_fingerprint
+    before = len([event for event in receipts.event_records(root) if event["event_type"] == "disclosure"])
+
+    with pytest.raises(OpError) as ambiguous:
+        read_as(root, GUEST, {**QUERY, "collection": "Work"})
+
+    assert ambiguous.value.code == "AMBIGUOUS_COLLECTION"
+    assert set(ambiguous.value.details["candidates"]) == {A_PATH, manifest_path()}
+    assert ambiguous.value.message.startswith("2 collections are titled")
+    assert len([event for event in receipts.event_records(root) if event["event_type"] == "disclosure"]) == before + 1
 
 
 def test_a_read_after_an_idle_release_sends_the_store_thread_one_empty_admission_unit(service, monkeypatch):

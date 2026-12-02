@@ -32,7 +32,7 @@ import sqlite3
 import stat
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1516,6 +1516,62 @@ def load(vault_root: Path) -> Policy:
     if policy is None:
         policy = snapshot[key] = _load_guarded(vault_root)
     return policy
+
+
+def disclosure_authority_stamp(vault_root: Path, who, *, connection: sqlite3.Connection | None = None):
+    """Name the active policy and session dependencies at a restricted disclosure cutoff.
+
+    The receipt passes its own transaction so the witness never reopens a store it holds.
+    Legacy receipt bootstrap can create a sidecar without changing any policy input.
+    """
+    from . import authorization_custody, authorization_session_authority, schema_v4
+
+    root = Path(vault_root)
+    custody_configured = (os.environ.get(authorization_custody.KEYRING_FILE_ENV)
+                          or os.environ.get(authorization_custody.CONTROL_FILE_ENV))
+    try:
+        marker, present = _marker_generation(root)
+        if present:
+            return None
+        signature = _signature(governance_root(root))
+        now = int(time.time())
+        control = (authorization_custody.load_authorization_custody(root, now=now).control
+                   if custody_configured else None)
+
+        def from_connection(conn):
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if version == 4:
+                pointer = schema_v4.load_active_tuple_pointer(conn)
+                if (control is None or not control.governance_enrolled
+                        or (control.logical_vault_id, control.activation_store_id, control.activation_epoch,
+                            control.activation_state_digest)
+                        != (pointer.logical_vault_id, pointer.activation_store_id, pointer.activation_epoch,
+                            pointer.activation_state_digest)):
+                    return None
+                session = who.verified_authorization_session
+                authority = authorization_session_authority.session_release_stamp(
+                    conn, context=session, audience=who.audience_id, now=now,
+                ) if session is not None else None
+                return signature, marker, control, pointer, authority
+            if control is not None and control.governance_enrolled:
+                return None
+            observed = store_module._guard_generation_observation(conn, version, require_clear=True)
+            return (signature, marker, control) if observed["state"] == "clear" else None
+
+        if connection is not None:
+            return from_connection(connection)
+        initial = store_module._initial_policy_read(root)
+        if initial.connection is not None:
+            with closing(initial.connection) as conn:
+                conn.execute("BEGIN")
+                return from_connection(conn)
+        if control is not None and control.governance_enrolled:
+            return None
+        if initial.observation is None or initial.observation["state"] == "clear":
+            return signature, marker, control
+    except (OSError, sqlite3.Error, RuntimeError, ValueError):
+        return None
+    return None
 
 
 def _load_guarded(vault_root: Path) -> Policy:

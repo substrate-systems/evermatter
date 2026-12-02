@@ -6,7 +6,7 @@ import json
 import re
 import stat
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
@@ -2726,15 +2726,19 @@ def released_manifest_paths(vault_root: Path, paths: Iterable[str]) -> tuple[str
 
 
 @canonical_read
-def require_current_title_candidates(vault_root: Path, paths: Sequence[str], *, selector: str, profile: str) -> None:
-    """Recheck the manifests and visibility that contribute to a title ambiguity."""
+def require_current_title_candidates(
+    vault_root: Path, paths: Sequence[str], *, selector: str, profile: str,
+) -> tuple[tuple[str, str | None, str], ...]:
+    """Record visible title candidates and name the exact manifests the receipt covers."""
     root = Path(vault_root)
     key = vault.title_key(selector)
-    with authorization_pass(root):
+    bound = bound_writer(root)
+    candidates = []
+    with authorization_pass(root), bound.read_snapshot() if bound is not None else nullcontext():
         try:
             for path in paths:
                 request_budget.checkpoint()
-                if not _authorize(root, path):
+                if not _authorize(root, path, receipt=True):
                     break
                 writer = selected_writer(root, path)
                 if writer is None:
@@ -2746,12 +2750,33 @@ def require_current_title_candidates(vault_root: Path, paths: Sequence[str], *, 
                     manifest = writer._operation.field_manifest(cid)
                 if manifest.path != path or manifest.semantic_profile != profile or vault.title_key(manifest.title) != key:
                     break
+                candidates.append((path, None if writer is None else manifest.collection_id,
+                                   manifest.manifest_version.hash))
             else:
                 if len(paths) > 1:
-                    return
+                    return tuple(candidates)
         except collections.CollectionError:
             pass
     raise connection.release_changed("the collection title candidates changed before the read could be released")
+
+
+def title_candidate_manifests_current(root: Path, conn, candidates: Sequence[tuple[str, str | None, str]]) -> bool:
+    """Check only the prepared manifest images, without reopening policy under the receipt transaction."""
+    stored = {path: (cid, digest) for path, cid, digest in candidates if cid is not None}
+    rows = conn.execute(
+        "SELECT c.manifest_path, c.collection_id, m.manifest_hash FROM collections AS c "
+        "JOIN collection_manifests AS m ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version "
+        "WHERE c.manifest_path IN (SELECT value FROM json_each(?))", (json.dumps([path for path, _cid, _ in candidates]),),
+    )
+    if stored != {path: (cid, digest) for path, cid, digest in rows}:
+        return False
+    try:
+        for path, cid, digest in candidates:
+            if cid is None:
+                vault.read_bounded_guarded_bytes(root, path, limit=collections._MAX_MANIFEST_BYTES, expected_hash=digest)
+    except (OSError, vault.PathGuardError):
+        return False
+    return True
 
 
 @canonical_read(receipt_boundary="record_inspection")

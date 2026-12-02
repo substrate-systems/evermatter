@@ -1119,7 +1119,7 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
         return collection_refs.resolve_collection(root, selector, profile=profile, unserved=unserved,
                                                   certain=certain)
 
-    title_preflight = (selector, profile)
+    title_preflight = (selector, profile, command, arguments)
     opened = server.runtime is not None
     if opened and not capability.records_summary_disabled(root):
         path = server.read_beside(resolve, initial=proof, progress=False, borrow=False, title_preflight=title_preflight)
@@ -1894,6 +1894,12 @@ class StoreServer:
                 # lifetime of its own (task 3.2): for an MCP read, its request budget less the delivery reserve.
                 until = (deadline.wall_until() if deadline is not None
                          else self._deadlines(time.monotonic(), request_budget.current_checkpoint())[1])
+                if title_preflight is not None:
+                    check = request_budget.ReadCheckpoint(
+                        request_budget.RequestBudget(seconds=until - time.monotonic()), bound_disclosure=True,
+                        bound_store_reads=True,
+                    )
+                    bounds.enter_context(request_budget.checking(check))
                 refreshed = []
                 kept_changing = "the collection kept changing until this read's deadline"
                 answer = self._read_beside(work, initial=initial, collection=collection, progress=progress,
@@ -1937,6 +1943,8 @@ class StoreServer:
                     error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
                     refusal = query_runtime.records_refusal(error, deadline)
                     raise OpError(refusal.code, refusal.reason, details=refusal.details) from None
+                if title_preflight is not None:
+                    raise connection.read_allowance_spent("the collection title could not be released within its allowance") from None
                 raise
             except BaseException:
                 fields["refused"] = 1
@@ -1971,6 +1979,7 @@ class StoreServer:
         one fresh snapshot (design D4): a second stale release ends the read, whichever route runs it.
         """
         from ..cli_ops import OpError
+        from ..collection_refs import TitleAmbiguity
         from ..governance import policy
         from . import capability, derived_rows, ownership
         from .preview import preview_store
@@ -2272,14 +2281,14 @@ class StoreServer:
             if title_preflight:
                 from ..governance import egress
 
-                # The candidate authorizer joins this boundary. Only the title reply can emit it.
-                title_disclosure = scope.enter_context(egress.disclosure_boundary(self.root, "record_inspection"))
+                # The first snapshot decides routing. Only the final candidate reply can disclose.
+                scope.enter_context(egress.decide_without_receipt(self.root))
             moved = stale = False
             ambiguous = None
             try:
                 answer = work()
-            except OpError as error:
-                if not title_preflight or error.code != "AMBIGUOUS_COLLECTION":
+            except TitleAmbiguity as error:
+                if not title_preflight:
                     raise
                 ambiguous = error
             except connection.CollectionStoreError as error:
@@ -2312,34 +2321,18 @@ class StoreServer:
                 if reader.in_transaction:
                     reader.execute("ROLLBACK")
             if ambiguous is not None:
-                from .. import access, record_governance
-
-                selector, profile = title_preflight
-
-                @contextmanager
-                def admit_title_disclosure():
-                    # The initial read transaction ended. Recheck only the candidates the error carries.
+                try:
                     with pin_release(lease_moved):
                         ownership_scope.require_release_current()
-                        access_state = access.bounded_policy_state(self.root)
-                        if access_state is None:
-                            raise connection.release_changed("Access could not be verified before the title release")
-                        with (access.bind_bounded_policy(self.root, access_state),
-                              policy.outside_request_policy_snapshot(), policy.request_policy_snapshot(),
-                              egress.decide_without_receipt(self.root)):
-                            record_governance.require_current_title_candidates(
-                                self.root, ambiguous.details["candidates"], selector=selector, profile=profile)
-                        current_access = access.publication_policy_snapshot(self.root)
-                        if current_access is None or current_access.fingerprint != access_state[0]:
-                            raise connection.release_changed("Access changed before the title release")
-                        admit_release(lease_moved)
+                        self._release_title_ambiguity(ambiguous, reader, title_preflight, lambda: admit_release(lease_moved))
                         ownership_scope.finish()
-                        yield
-
-                if not egress.emit_boundary_receipt(title_disclosure, admit=admit_title_disclosure):
-                    with admit_title_disclosure():
-                        pass  # The same proof releases a reply that needs no receipt.
-                raise ambiguous
+                except OpError as error:
+                    if error.code != "QUERY_RELEASE_CHANGED" or refreshed:
+                        raise
+                    refreshed.append(True)
+                    stale = True
+                else:
+                    raise ambiguous
             if moved:
                 scope.close()
                 return _COMMIT_MOVED
@@ -2349,6 +2342,56 @@ class StoreServer:
                                          queue=queue, records_query=False, exits=exits, borrow=False,
                                          refreshing=True, refreshed=refreshed, title_preflight=title_preflight)
             return ordinary(scope, "read_wrote_store")
+
+    def _release_title_ambiguity(self, error, reader, title_preflight, admit_release):
+        """Authorize one candidate list and commit its matching disclosure at the release cutoff."""
+        from .. import access, record_governance
+        from ..governance import connector_boundary, egress, lifecycle, policy
+        from ..governance.authorization_request import current_records_release
+        from ..governance.principal import effective_principal
+
+        root = self.root
+        selector, profile, command, arguments = title_preflight
+        paths = tuple(error.details["candidates"])
+        who = effective_principal()
+
+        def proof_changed():
+            return connection.release_changed("the collection title candidates changed before the read could be released")
+
+        wire = current_records_release()
+        with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
+              policy.outside_request_policy_snapshot(), policy.request_policy_snapshot(),
+              egress.disclosure_boundary(root, "record_inspection") as disclosure):
+            access_state = access.bounded_policy_state(root)
+            policy_state = policy.disclosure_authority_stamp(root, who)
+            connector = connector_boundary.release_stamp(root)
+            tombstones = lifecycle.tombstone_snapshot(root)
+            if (access_state is None or policy_state is None or tombstones.marker_revision is None
+                    or lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones.paths):
+                raise proof_changed()
+            with access.bind_bounded_policy(root, access_state):
+                candidates = record_governance.require_current_title_candidates(
+                    root, paths, selector=selector, profile=profile,
+                )
+                egress.postfilter_error(command, error, root, request_kwargs=arguments)
+            if tuple(error.details.get("candidates", ())) != paths:
+                raise proof_changed()
+
+            def at_cutoff(receipt_connection=None):
+                if wire is not None:
+                    wire.require_origin()
+                current_access = access.publication_policy_snapshot(root)
+                if (current_access is None or current_access.fingerprint != access_state[0]
+                        or connector_boundary.release_stamp(root) != connector
+                        or lifecycle.tombstone_marker_revision(root) != tombstones.marker_revision
+                        or not record_governance.title_candidate_manifests_current(root, reader, candidates)
+                        or policy.disclosure_authority_stamp(root, who, connection=receipt_connection) != policy_state):
+                    raise proof_changed()
+                admit_release()
+
+            if not egress.emit_boundary_receipt(disclosure, admit_connection=at_cutoff):
+                at_cutoff()
+        error.released = True
 
     def missed_read(self):
         """The retryable refusal of a read that did not finish within its completion deadline."""

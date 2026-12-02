@@ -89,7 +89,7 @@ The Records mode of `_read_beside` becomes the route for every store read:
 
 Because the reader does not belong to the writer handle and the read holds no checkout, nothing that retires or flushes the writer has to wait for the read. Its release checks only the lease token and whether the lease is moving (D15), so a writer retired under the same lease does not invalidate it either (inferred: task 2.3 confirms that a pooled reader closes with a retired writer, and that the protection class carries over).
 
-Inventory, `describe`, `inspect`, title lookup, Planning reads, curation preview, status and work items, episode coverage and the plan-progress review take this route too. They do not use the generic mode of `_read_beside`, which keeps the checkout for the whole body. The generic mode stays for its present short callers: import status, page decisions and background reads. Title resolution (`titled_arguments`) takes the snapshot route with admission only, so a name waits on neither a running batch nor a step that keeps the lease. It hands over a manifest path and no page, and the read that it routes passes its own release checks.
+Inventory, `describe`, `inspect`, title lookup, Planning reads, curation preview, status and work items, episode coverage and the plan-progress review take this route too. They do not use the generic mode of `_read_beside`, which keeps the checkout for the whole body. The generic mode stays for its present short callers: import status, page decisions and background reads. Title resolution (`titled_arguments`) takes the snapshot route with admission only, so a name waits on neither a running batch nor a step that keeps the lease. A unique match routes the request by its manifest path. The routed read passes its own release checks. An ambiguity releases its candidate paths and count together under D4.
 
 ### D3. The snapshot writer decides as the live writer
 
@@ -110,6 +110,8 @@ The read decides at C. Before it returns a page, as `admit_disclosure` in `invok
 4. commits the disclosure receipt (`emit_boundary_receipt`) while the pin holds.
 
 A restricted read rechecks the fingerprint that its decision used, not the owner's empty-policy proof. A change withholds the page. One fresh snapshot shares the original budget, and a second change answers `QUERY_RELEASE_CHANGED` (D8). Each read has one fresh snapshot, on every route: all its tries share a mark that records it as spent. A stale release on a route that reads from a pin of its own (title lookup, `links`, `inspect`) therefore gets one fresh snapshot, then `QUERY_RELEASE_CHANGED`. A commit that moves a collection the read reads is no stale release: it reads again under D6 and spends nothing.
+
+Title resolution ends its discovery snapshot before it prepares a filtered ambiguity and receipt under the lease pin. At the append cutoff, the transport rechecks the originating login and the receipt checks policy, delegated session, Access, lifecycle, host connector and contributing manifest proofs. Loss of the login before that cutoff yields a content-free refusal and commits no disclosure receipt. The dispatcher delivers the filtered ambiguity without a second filter. A withheld or changed candidate withholds the entire ambiguity, including its count.
 
 ### D5. Each exit class and how it moves
 
