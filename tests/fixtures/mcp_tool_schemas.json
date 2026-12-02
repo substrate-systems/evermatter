@@ -1806,7 +1806,7 @@
         },
         "filename": {
           "type": "string",
-          "description": "File name. Give it with Evidence size."
+          "description": "File name. Give it with size_bytes."
         },
         "import_identity": {
           "type": "string",

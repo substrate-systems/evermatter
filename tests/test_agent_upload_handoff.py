@@ -589,8 +589,8 @@ def test_cli_accepts_the_result_of_a_handoff_issued_after_a_write(upload_env, tm
     ) == 0
 
 
-def test_cli_sends_a_declared_name_with_quotes_literally(upload_env, tmp_path, capsys):
-    """The multipart header escapes quotes, but the file still matches its ticket."""
+def test_cli_sends_the_declared_name_literally_whatever_the_local_name(upload_env, tmp_path, capsys):
+    """A ticket that declared its name gets that name, quotes included, from a file saved under another name."""
     name = 'notes "spring".txt'
     payload = b"test"
     descriptor = _prepare(upload_env, payload, size_bytes=len(payload), filename=name)
@@ -599,7 +599,7 @@ def test_cli_sends_a_declared_name_with_quotes_literally(upload_env, tmp_path, c
     (tmp_path / "original.txt").write_bytes(payload)
 
     assert _attach_main(
-        ["--handoff-file", str(handoff), "--root", str(tmp_path), "--filename", name, "original.txt"],
+        ["--handoff-file", str(handoff), "--root", str(tmp_path), "original.txt"],
         transport=_ASGISyncTransport(upload_env[-1]),
     ) == 0
     receipt = json.loads(capsys.readouterr().out)

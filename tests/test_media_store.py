@@ -2488,7 +2488,9 @@ def test_cloud_upload_files_checks_the_declaration_before_issuing_a_ticket(
 
     async def scenario(client):
         origin = _mcp_origin(key, LOGIN_A)
-        source = await _tool(client, "upload_files", {**arguments, "lane": "source"}, origin)
+        unnamed = await _tool(client, "upload_files", {**arguments, "lane": "source"}, origin)
+        assert unnamed["error"]["code"] == "INVALID_UPLOAD_HANDOFF" and "token" not in unnamed
+        source = await _tool(client, "upload_files", {**arguments, "lane": "source", "filename": "talk.mp4"}, origin)
         evidence = await _tool(client, "upload_files", {
             **arguments, "lane": "evidence", "filename": "photo.jpg",
         }, origin)
@@ -2536,7 +2538,8 @@ def test_cloud_upload_files_on_an_old_census_answers_busy_and_its_retry_refuses_
     monkeypatch.setattr(media_allowance, "reference_usage", counted)
     key, app, _ = cell
     data = b"a" * 41
-    arguments = {"size_bytes": len(data), "expected_sha256": hashlib.sha256(data).hexdigest(), "lane": "source"}
+    arguments = {"size_bytes": len(data), "expected_sha256": hashlib.sha256(data).hexdigest(), "lane": "source",
+                 "filename": "talk.mp4"}
 
     async def scenario(client):
         origin = _mcp_origin(key, LOGIN_A)
@@ -5182,7 +5185,6 @@ def test_a_suffixless_upload_of_a_pooled_archive_is_not_charged_to_the_allowance
     original_pool.enable(vault)
 
     assert media_store.upload_refusal(vault, 5_000, "LICENSE", "source") is None
-    assert media_store.upload_refusal(vault, 5_000, None, "source") is None  # the name has yet to classify it
     assert media_store.upload_refusal(vault, 5_000, "scan.pdf", "source") is not None
 
 

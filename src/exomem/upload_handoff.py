@@ -401,10 +401,12 @@ def prepare_upload(
                                      or filename != held_uploads.upload_filename(filename)
                                      or filename.splitlines() != [filename] or "\0" in filename):
             raise ValueError("INVALID_UPLOAD_HANDOFF: give a file name without a folder and its size_bytes")
-        if lane == "evidence" and size_bytes is not None and filename is None:
-            raise ValueError("INVALID_UPLOAD_HANDOFF: give the filename with the Evidence size_bytes")
         large_source = lane == "source" and size_bytes is not None and size_bytes > limit
         resumable = large_source and not (cloud or import_key is not None)
+        # The name decides whether a one-shot upload charges the allowance; a resumable session names its file
+        # at creation, where the allowance is checked again before any byte.
+        if size_bytes is not None and filename is None and not resumable:
+            raise ValueError("INVALID_UPLOAD_HANDOFF: give the filename with size_bytes")
         # A held request may be resumable: its session ends as a held handle, which `save_source` redeems.
         resumable_hold = resumable and held_only
         if resumable:
@@ -496,7 +498,7 @@ def prepare_upload(
                 "expires": expires, "lane": lane,
                 "expected_sha256": expected, "max_bytes": limit,
                 **({"import_key": import_key} if import_key is not None else {}),
-                **({"size_bytes": size_bytes, "filename": filename} if resumable else {}),
+                **({"size_bytes": size_bytes} if resumable else {}),
                 **({"hold": True} if resumable_hold else {}),
                 **({"declared_file": {"size_bytes": size_bytes, "filename": filename}}
                    if size_bytes is not None and not resumable else {}),
@@ -560,8 +562,7 @@ def page_endpoint(upload_url: str) -> str:
 
 
 async def claim_upload(
-    vault_root: Path, token: str, *, resumable: bool = False, size_bytes: int | None = None,
-    sha256: str | None = None, filename: str | None = None,
+    vault_root: Path, token: str, *, resumable: bool = False, size_bytes: int | None = None, sha256: str | None = None,
     admit: Callable[[principal.RequestPrincipal, dict], Awaitable[None]] | None = None,
     admit_ticket: Callable[[str, dict | None], Awaitable[None]] | None = None,
 ) -> dict:
@@ -589,8 +590,7 @@ async def claim_upload(
             bound_size = record["max_bytes"]
             if resumable:
                 if (record["lane"] != "source" or record["size_bytes"] != bound_size or size_bytes != bound_size
-                        or sha256 != record["expected_sha256"] or not raw_protection.is_owner(who)
-                        or record.get("filename") not in (None, filename)):
+                        or sha256 != record["expected_sha256"] or not raw_protection.is_owner(who)):
                     raise _unavailable()
                 maximum = upload_sessions.max_bytes_from_env()
             else:

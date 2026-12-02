@@ -1906,7 +1906,8 @@ def _store_upload_decision(vault: Path, declared_bytes: int, allowance_bytes: ob
 #: A recorded census younger than this refuses an upload without a fresh walk: it is as current as the
 #: confirming census that a busy answer starts, which the client's retry then reads (D10, 2026-12-02).
 _CONFIRMED_CENSUS_SECONDS = 60.0
-#: The retry hint before this process has timed a confirming census: about one walk of a large vault.
+#: The retry hint before this process has timed a confirming census. A first guess only: each confirm's own
+#: time replaces it, and a retry that arrives early is answered busy again at the cost of one record read.
 _FIRST_CONFIRM_SECONDS = 5.0
 _confirms: dict[Path, threading.Thread] = {}
 _confirm_seconds: dict[Path, float] = {}
@@ -1953,8 +1954,9 @@ def upload_refusal(
 
     Only an upload that offload would store charges the allowance. Preserve keeps an Evidence note or dataset
     on the volume (design D1), as does a pooled archive for a suffix-less name (`originals.resident_suffixless`).
-    An Evidence upload whose name is unknown is admitted. A Source upload whose name is unknown is admitted
-    in a pooled archive, where it might stay resident. A size known only as a range, at least `declared_bytes` and at most
+    The Source lane files every other upload through `add` as an offloadable original, whatever its name, so
+    a Source upload whose name is not known yet is charged. An Evidence upload whose name is not known yet
+    (`filename` None) is admitted. A size known only as a range, at least `declared_bytes` and at most
     `most_bytes`, is refused only when every size in it is. An artifact too large to offload stays on the volume in either lane. The recorded
     census decides first. A record that says the upload does not fit refuses at once while it is younger than
     `_CONFIRMED_CENSUS_SECONDS`. An older one is confirmed by a census: after the body has arrived, read now; before
@@ -1968,15 +1970,13 @@ def upload_refusal(
     A projection too far behind to count now answers `UploadBusy`, which admits nothing, only for a check that
     runs before the body arrives (`before_body`). After the body has arrived, it admits the upload as unknown (D5).
     """
-    from . import held_uploads, media_bindings, original_pool, preserve, source_inspection
+    from . import held_uploads, media_bindings, preserve, source_inspection
 
     vault = Path(vault).resolve()
     try:
         config = originals.configuration(vault)
         if config is None or config.get("enabled") is not True:
             return None
-        if lane == "source" and filename is None and original_pool.enabled(vault):
-            return None  # An unnamed Source may be a suffix-less original that stays resident.
         bounds = media_capacity.bounds_for(config, vault)
         # An import archive is unpacked into a stage and released, so it is never an offloaded original. `evidence` is
         # the upload lane token (upload_tokens.UPLOAD_LANES) whose filing keeps notes and datasets.

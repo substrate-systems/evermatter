@@ -1874,7 +1874,7 @@ def register_transfer_routes(
                 try:
                     ticket = await upload_handoff.claim_upload(
                         vault_root, token, resumable=True, size_bytes=declared, sha256=sha256,
-                        filename=target["filename"], admit=admit_source,
+                        admit=admit_source,
                     )
                 except upload_handoff.SourceOriginBusy:
                     return _tus_refusal("UPLOAD_ORIGIN_BUSY", "the issuing login cannot be checked yet", 503)

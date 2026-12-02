@@ -10673,7 +10673,7 @@ def op_transfer_artifact(
         expected_sha256: Intended original SHA-256.
         hold: One-use upload bound to this session; requires expected_sha256.
         import_identity: Durable external ID for a held Source upload.
-        size_bytes: Exact file size for admission. For Evidence, give the filename too.
+        size_bytes: Exact file size for admission; give the filename too.
         filename: Name of the file to upload with the declared size.
         lane: Upload target: source (raw) or evidence (proof); token-bound.
             Ignored for downloads.
