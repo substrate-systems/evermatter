@@ -832,6 +832,8 @@ operatorDeploy:
   sourceRepository: ""
   workflow: .github/workflows/release-please.yml
   cellFamily: cloud
+  # Set after every running cell and supported restore and rollback image meet the floor.
+  minimumRelease: ""
   registryReadSecretName: ""
   # Family comes from the release build plan; gateway has a different producer.
   workloads:

@@ -648,6 +648,23 @@ def test_only_a_labelled_cell_job_may_run_another_image_and_the_job_policy_selec
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_cell_release_floor_applies_only_to_cell_images() -> None:
+    documents = _helm_template(
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+    )
+    with_floor = {
+        policy["metadata"]["name"]
+        for policy in documents
+        if policy.get("kind") == "ImageValidatingPolicy"
+        and any('semver("1.2.3")' in rule["expression"] for rule in policy["spec"]["validations"])
+    }
+    assert with_floor == {"exomem-release-image-cloud-cell", "exomem-release-image-cloud-cell-job"}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_every_deployment_on_the_cellctl_image_is_one_the_deploy_identity_updates() -> None:
     # Catches a release that rolls cellctl and leaves a second Deployment (the break-glass reaper) on the
     # old image: the deploy group can patch only the Deployments that operatorDeploy.workloads lists.

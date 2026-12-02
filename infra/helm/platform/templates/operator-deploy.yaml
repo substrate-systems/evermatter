@@ -150,6 +150,8 @@ The cell entry also checks the Jobs that carry the release label; its Job target
 {{- $inRepository := list }}
 {{- $signed := list }}
 {{- $built := list }}
+{{- $sourceRef := "extractPayload(image,attestations.family).predicate.source.ref" }}
+{{- $releasePrefix := "refs/tags/v" }}
 {{- range $index, $source := $policy.sources }}
 {{- $match := printf "image.startsWith(%s)" (printf "%s@sha256:" $source.repository | toJson) }}
 {{- $inRepository = append $inRepository $match }}
@@ -250,8 +252,16 @@ spec:
         images.workload.all(image,
           extractPayload(image,attestations.family).predicate.family == {{ $policy.family | toJson }} &&
           ({{ join " || " $built }}) &&
-          extractPayload(image,attestations.family).predicate.source.ref.startsWith('refs/tags/v'))
+          {{ $sourceRef }}.startsWith({{ $releasePrefix | toJson }}))
       message: The signed source and image family must match this workload.
+    {{- if and (eq $policy.kind "StatefulSet") $deploy.minimumRelease }}
+    - expression: >-
+        images.workload.all(image,
+          {{ $sourceRef }}.startsWith({{ $releasePrefix | toJson }}) &&
+          isSemver({{ $sourceRef }}.substring({{ len $releasePrefix }})) &&
+          semver({{ $sourceRef }}.substring({{ len $releasePrefix }})).compareTo(semver({{ $deploy.minimumRelease | toJson }})) >= 0)
+      message: The signed cell release must meet the configured minimum.
+    {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

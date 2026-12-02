@@ -93,6 +93,11 @@
         "enabled": {"type": "boolean"}, "group": {"type": "string", "minLength": 1},
         "sourceRepository": {"type": "string"}, "workflow": {"type": "string", "minLength": 1},
         "cellFamily": {"type": "string", "minLength": 1}, "registryReadSecretName": {"type": "string"},
+        "minimumRelease": {
+          "type": "string",
+          "pattern": "^(?:(?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*))?$",
+          "description": "Optional stable semantic version floor for signed cell images, without the v tag prefix."
+        },
         "workloads": {"type": "array", "items": {"type": "object", "additionalProperties": false,
           "required": ["name", "namespace", "family"], "properties": {
             "name": {"type": "string", "enum": ["cellctl", "exomem-break-glass-reaper"]}, "namespace": {"type": "string", "minLength": 1},
