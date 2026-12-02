@@ -111,7 +111,7 @@ def _is_cli_only_invocation(raw: list[str]) -> bool:
 # runtime: each bounds itself in seconds on one CPU.
 # nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
 _LEAN_COMMANDS: frozenset[str] = frozenset(
-    {"cell-media-census", "cell-media-storage", "cell-media-manifest", "cell-media-collect"}
+    {"cell-backup", "cell-restore", "cell-media-census", "cell-media-storage", "cell-media-manifest", "cell-media-collect"}
 )
 
 
@@ -5739,6 +5739,18 @@ def _media_replicas_main(argv: list[str]) -> int:
     return 0
 
 
+def _cell_backup_main(argv: list[str]) -> int:
+    from .cell_backup import backup_main
+
+    return backup_main(argv)
+
+
+def _cell_restore_main(argv: list[str]) -> int:
+    from .cell_backup import restore_main
+
+    return restore_main(argv)
+
+
 def _cell_media_census_main(argv: list[str]) -> int:
     # It reads one file, so it loads no CLI, server framework or native runtime.
     from .cell_media_census import main as census_main
@@ -5809,6 +5821,8 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "cell-import": _cell_import_main,
     "cell-export": _cell_export_main,
     "cell-init": _cell_init_main,
+    "cell-backup": _cell_backup_main,
+    "cell-restore": _cell_restore_main,
     "media-replicas": _media_replicas_main,
     "cell-media-census": _cell_media_census_main,
     "cell-media-storage": _cell_media_storage_main,
@@ -5829,6 +5843,8 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "cell-import",
         "cell-export",
         "cell-init",
+        "cell-backup",
+        "cell-restore",
         "cell-media-census",
         "cell-media-storage",
         "cell-media-manifest",

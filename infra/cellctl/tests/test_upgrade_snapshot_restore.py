@@ -16,7 +16,6 @@ from cellctl import reconcile
 from cellctl.decide import UPGRADE_FORWARD_ONLY, decide
 from cellctl.manifests import (
     BACKUP_JOB_NAME,
-    RETENTION_ARGS,
     SNAPSHOT_NAME,
     snapshot_backup_name,
 )
@@ -254,14 +253,14 @@ def test_the_stopped_upgrade_backup_skips_prune_only_on_a_hetzner_volume() -> No
                                storage_gib=10, storage_class="exomem-cloud-volume")
     upgrade = Decision(hold_kind="upgrade")
 
-    assert _backup_source(upgrade, hetzner)["retention"] is None
-    assert _backup_source(Decision(hold_kind=None), hetzner)["retention"] == RETENTION_ARGS
+    assert _backup_source(upgrade, hetzner)["retention"] == "none"
+    assert _backup_source(Decision(hold_kind=None), hetzner)["retention"] == "daily"
 
     local = CellManifestSpec(cell_id="aaaaaaaaaaaaaaaa", image=IMAGE_A, replicas=1, read_only=False,
                              storage_gib=10, storage_class=LOCAL.class_name, local_volume=True,
                              pre_upgrade_volume_snapshot=VOL_NAME)
     source = _backup_source(upgrade, local)
-    assert (source["retention"], source["claim_name"]) == (None, CLONE_NAME)
+    assert (source["retention"], source["claim_name"]) == ("none", CLONE_NAME)
 
 
 # --- reconcile-level: the clone-backed Jobs reach the cluster ---------------
@@ -341,9 +340,10 @@ async def test_the_clone_restore_job_mounts_the_clone_read_only_and_runs_as_the_
         assert volumes["snapshot"]["persistentVolumeClaim"]["readOnly"] is True
         mount = next(m for m in pod["containers"][0]["volumeMounts"] if m["name"] == "snapshot")
         assert mount["readOnly"] is True
-        command = pod["containers"][0]["command"][-1]
+        command = pod["containers"][0]["command"]
+        assert command[4:] == ["exomem", "cell-restore", "--from-clone"]
         for name in ("vault", "host"):
-            assert command.index(f"test -d /snapshot/{name}") < command.index("-delete")
+            assert command[2].index(f"test -d /snapshot/{name}") < command[2].index("-delete")
     finally:
         await connection.close()
 

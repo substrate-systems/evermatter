@@ -1136,8 +1136,10 @@ def restore_into_scratch(ctx: Context, cell_id: str, snapshot: str, scratch: str
     )
     scratch_key = {"apiVersion": "v1", "kind": "Secret", "type": object_store_key.get("type", "Opaque"),
                    "metadata": {"name": OBJECT_STORE_KEY_SECRET}, "data": object_store_key["data"]}
+    endpoint = ctx.stack.object_store.endpoint(from_host=False)
     documents = render_cell_manifests(spec) + [scratch_key] + [
-        render_restore_job(spec, bucket_name=BACKUP_BUCKET, endpoint=ctx.stack.object_store.endpoint(from_host=False), snapshot_id=snapshot)
+        render_restore_job(spec, bucket_name=BACKUP_BUCKET, endpoint=endpoint, snapshot_id=snapshot,
+                           backup_endpoint=endpoint, backup_bucket=BACKUP_BUCKET)
     ]
     for document in documents:
         if document["kind"] == "Namespace":
