@@ -437,7 +437,14 @@ def prepare_upload(
         if size_bytes is not None:
             from . import media_allowance, media_store
 
-            refusal = await asyncio.to_thread(media_store.upload_refusal, vault_root, size_bytes, filename, lane)
+            refusal = await asyncio.to_thread(
+                media_store.upload_refusal, vault_root, size_bytes, filename, lane, before_body=True)
+            if isinstance(refusal, media_store.UploadBusy):
+                from .cli_ops import OpError
+
+                raise OpError(media_store.STORE_BUSY_CODE, "The media allowance is still being counted.",
+                              f"Ask for the upload again in {refusal.retry_after} seconds.",
+                              details={"retry_after_ms": refusal.retry_after * 1000})
             if refusal is not None:
                 raise ValueError(f"{media_allowance.MEDIA_ALLOWANCE_EXCEEDED}: {refusal}")
         # Lowercase hex survives the terminal scrubber without reducing the ticket's 256-bit entropy.

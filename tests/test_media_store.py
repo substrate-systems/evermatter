@@ -2508,6 +2508,54 @@ def test_cloud_upload_files_checks_the_declaration_before_issuing_a_ticket(
     _run(app, scenario)
 
 
+def test_cloud_upload_files_on_an_old_census_answers_busy_and_its_retry_refuses_from_the_fresh_count(
+    vault: Path, selected_store, cell, monkeypatch,
+):
+    """Defect: each over-limit declaration on a file-mode cell walks every note on the request before refusing.
+
+    The first call answers busy with a retry hint and confirms the old figure in the background. The retry reads
+    that confirmed figure and refuses without walking again, so the walk never runs on a request.
+    """
+    import threading
+
+    from exomem import media_allowance, media_jobs, media_store
+
+    used = _recorded_by_a_batch(vault)
+    values, config = selected_store
+    config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": used + 40}}}))
+    with sqlite3.connect(media_jobs.MediaJobStore(vault).path) as connection:
+        connection.execute("UPDATE media_owner_census SET observed_at = ?",
+                           ((datetime.now(UTC) - timedelta(hours=1)).isoformat(),))
+    walked_on: list[str] = []
+    read = media_allowance.reference_usage
+
+    def counted(*args, **kwargs):
+        walked_on.append(threading.current_thread().name)
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(media_allowance, "reference_usage", counted)
+    key, app, _ = cell
+    data = b"a" * 41
+    arguments = {"size_bytes": len(data), "expected_sha256": hashlib.sha256(data).hexdigest(), "lane": "source"}
+
+    async def scenario(client):
+        origin = _mcp_origin(key, LOGIN_A)
+        busy = await _tool(client, "upload_files", arguments, origin)
+        assert busy["error"]["code"] == "MEDIA_STORE_BUSY"
+        assert busy["error"]["retry"]["after_s"] >= 1
+        assert "token" not in busy
+        confirm = media_store._confirms.get(vault.resolve())
+        if confirm is not None:
+            confirm.join(timeout=30)
+        refused = await _tool(client, "upload_files", arguments, origin)
+        assert refused["error"]["code"] == "MEDIA_ALLOWANCE_EXCEEDED"
+        assert "token" not in refused
+
+    _run(app, scenario)
+
+    assert walked_on == ["media-upload-census"]
+
+
 def test_a_prepared_ticket_checks_a_lower_allowance_before_reading_the_upload(vault, selected_store, upload_env):
     """A ticket issued earlier still refuses without reading bytes if the remaining space is now smaller."""
     import asyncio

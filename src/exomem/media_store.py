@@ -1856,11 +1856,12 @@ def _offload_admission(
 class UploadBusy:
     """Upload admission found the projection too far behind the store to count now (D5): retry after a while.
 
+    In file mode it means a confirming census of the owner's media is running instead, and `rows` is None.
     `retry_after` is in whole seconds; `rows` is the audit suffix that the projection has not followed yet.
     """
 
     retry_after: int
-    rows: int
+    rows: int | None
 
 
 #: The expected time to follow one round of audit rows, which sets an upload's retry hint (design, Cost).
@@ -1902,6 +1903,48 @@ def _store_upload_decision(vault: Path, declared_bytes: int, allowance_bytes: ob
                                   datetime.now(UTC).isoformat())
 
 
+#: A recorded census younger than this refuses an upload without a fresh walk: it is as current as the
+#: confirming census that a busy answer starts, which the client's retry then reads (D10, 2026-12-02).
+_CONFIRMED_CENSUS_SECONDS = 60.0
+#: The retry hint before this process has timed a confirming census: about one walk of a large vault.
+_FIRST_CONFIRM_SECONDS = 5.0
+_confirms: dict[Path, threading.Thread] = {}
+_confirm_seconds: dict[Path, float] = {}
+_confirm_ended: dict[Path, float] = {}
+_confirms_lock = threading.Lock()
+
+
+def _confirm_census_in_background(vault: Path) -> UploadBusy | None:
+    """Start one confirming census of `vault` unless one runs, and hint a retry after its expected time.
+
+    None when a confirm ended within the confirmed window yet left the record old: it could not record a census,
+    so the upload is admitted as unknown instead of answering busy for ever. Offload rechecks before publication.
+    """
+    with _confirms_lock:
+        running = _confirms.get(vault)
+        if running is None:
+            ended = _confirm_ended.get(vault)
+            if ended is not None and time.monotonic() - ended < _CONFIRMED_CENSUS_SECONDS:
+                return None
+
+            def confirm() -> None:
+                started = time.monotonic()
+                try:
+                    take_census(vault)
+                except Exception as error:  # noqa: BLE001 - the next answer after this admits as unknown
+                    log.warning("the upload allowance census failed: %s", type(error).__name__)
+                finally:
+                    with _confirms_lock:
+                        _confirm_ended[vault] = time.monotonic()
+                        _confirm_seconds[vault] = _confirm_ended[vault] - started
+                        del _confirms[vault]
+
+            running = _confirms[vault] = threading.Thread(target=confirm, name="media-upload-census", daemon=True)
+            running.start()
+        expected = _confirm_seconds.get(vault, _FIRST_CONFIRM_SECONDS)
+    return UploadBusy(math.ceil(max(1.0, expected)), None)
+
+
 def upload_refusal(
     vault: Path, declared_bytes: int, filename: str | None, lane: str, *, most_bytes: int | None = None,
     before_body: bool = False,
@@ -1913,8 +1956,10 @@ def upload_refusal(
     An Evidence upload whose name is unknown is admitted. A Source upload whose name is unknown is admitted
     in a pooled archive, where it might stay resident. A size known only as a range, at least `declared_bytes` and at most
     `most_bytes`, is refused only when every size in it is. An artifact too large to offload stays on the volume in either lane. The recorded
-    census decides first. Only a record that says the upload does not fit is confirmed by a census read now,
-    and only the confirmed figure refuses. No record, an unknown figure, or a configuration, volume or ledger
+    census decides first. A record that says the upload does not fit refuses at once while it is younger than
+    `_CONFIRMED_CENSUS_SECONDS`. An older one is confirmed by a census: after the body has arrived, read now; before
+    the body (`before_body`), read in the background behind an `UploadBusy` answer, so that the walk never holds
+    the request and its retry reads the fresh record. Only a confirmed figure refuses. No record, an unknown figure, or a configuration, volume or ledger
     that cannot be read admits the upload: its original stays local with retryable offload demand, and offload
     rechecks the allowance before publication. The declared size counts as a new version, because nothing
     shows a duplicate of a stored version before the bytes arrive.
@@ -1957,7 +2002,11 @@ def upload_refusal(
             if recorded is None:
                 return None
             decision = _upload_decision(recorded, declared_bytes, config.get("allowance_bytes"))
-            if decision.code == media_allowance.MEDIA_ALLOWANCE_EXCEEDED:
+            if (decision.code == media_allowance.MEDIA_ALLOWANCE_EXCEEDED
+                    and recorded.older_than(_CONFIRMED_CENSUS_SECONDS)):
+                if before_body:
+                    # Busy before the body keeps the walk off the request; the retry reads the confirm's record.
+                    return _confirm_census_in_background(vault)
                 decision = _upload_decision(take_census(vault), declared_bytes, config.get("allowance_bytes"))
     except (OSError, ValueError, TypeError, MediaStoreError, held_fs.HeldFsError) as error:  # An unreadable policy, volume, ledger or pool marker.
         log.warning("the upload allowance check admits an upload as unknown: %s", type(error).__name__)

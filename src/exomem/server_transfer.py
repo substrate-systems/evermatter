@@ -152,7 +152,7 @@ async def _allowance_refused(
         return _AllowanceAnswer(503, {
             "code": media_store.STORE_BUSY_CODE,
             "reason": f"the media allowance is still counting recent changes; retry after {reason.retry_after} seconds",
-            "diagnostics": {"audit_rows": reason.rows},
+            **({"diagnostics": {"audit_rows": reason.rows}} if reason.rows is not None else {}),
         }, {"Retry-After": str(reason.retry_after)})
     return _AllowanceAnswer(413, {"code": media_allowance.MEDIA_ALLOWANCE_EXCEEDED, "reason": reason}, {})
 
