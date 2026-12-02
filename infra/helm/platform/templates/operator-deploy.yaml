@@ -3,7 +3,8 @@
 {{- $profile := .Files.Get "files/image-admission-v1.json" | fromJson }}
 {{- /* Task 4.9 point 1: the Job label predicate and the producers it covers are rendered here once.
 The native rule below tests the label in CEL and the Job policy selects on the same key and value, so the
-two cannot disagree on which Jobs Kyverno sees. Only the Job's own labels count, never its pod template's. */}}
+two cannot disagree on which Jobs Kyverno sees. Both read the stored Job labels; Kubernetes copies the pod
+template's labels only to a Job that has none of its own. */}}
 {{- $check := $profile.jobImageCheck }}
 {{- $cellctlProducer := printf "request.userInfo.username == %s" (printf "system:serviceaccount:%s:cellctl" .Values.cellctl.namespace | toJson) }}
 {{- $deployProducer := printf "has(request.userInfo.groups) && %s in request.userInfo.groups" ($deploy.group | toJson) }}
