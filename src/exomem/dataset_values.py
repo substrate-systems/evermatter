@@ -39,7 +39,9 @@ from . import (
     find_results,
     freshness,
     media_store,
+    note_types,
     query_data,
+    request_budget,
     reserved_paths,
     source_inspection,
     state_paths,
@@ -145,7 +147,8 @@ class Lane:
 
     `warming` names the lane while datasets are still being indexed, or while a card or original
     read gave nothing before the private-identity inventory existed; `failed` names it when the
-    sidecar could not answer. Both are visible states, never an empty result.
+    sidecar could not answer. Both are visible states, never an empty result. A lane that the
+    request's deadline stopped carries neither: the request's budget names it as truncated.
     """
 
     hits: list[Hit] = field(default_factory=list)
@@ -302,7 +305,7 @@ def _store(conn: sqlite3.Connection, card: Card, rendering: source_inspection.Va
 # ------------------------------------------------------------------ the cards a request may see
 
 
-def _card_of(page: ParsedPage) -> Card | None:
+def _card_of(page: ParsedPage, type_basis: note_types.Basis) -> Card | None:
     """The card as a value-search candidate, or None when it does not qualify.
 
     A card qualifies when it is a dataset card, its inspection status is ready or limited, it
@@ -313,7 +316,7 @@ def _card_of(page: ParsedPage) -> Card | None:
     fm = page.frontmatter
     original, sha, size = fm.get("data_file"), fm.get("binary_sha256"), fm.get("binary_size")
     if (
-        not page.is_dataset_card
+        not page.is_dataset_card_under(type_basis)
         or fm.get("inspection_status") not in source_inspection.VALUE_STATUSES
         or not isinstance(original, str)
         or original != page.rel_path[: -len(".md")]
@@ -333,28 +336,47 @@ class _CardCache(NamedTuple):
     checkpoint: object  # the recall checkpoint of that key, where the next delta starts
     paths: frozenset[str]  # every card path of the projection at that key
     cards: tuple[Card, ...]
-    unread: tuple[str, ...]  # card paths that gave no page during start-up, read again on the next search
+    # card paths that gave no page during start-up, or that a request's deadline left unread: read again
+    # on the next search
+    unread: tuple[str, ...]
     missed: frozenset[str] = frozenset()  # card paths that gave no page after start-up, read again on a key move
 
 
 _CARDS: dict[tuple[str, str], _CardCache] = {}
 
 
-def _qualify(vault_root: Path, paths: Iterable[str]) -> tuple[list[Card], list[str]]:
-    """`(qualified cards, paths that gave no page)` for card paths of the recall projection."""
+def _cut_at_deadline() -> bool:
+    """Whether the request's deadline stopped this lane, which its budget then names as truncated.
+
+    A lane the deadline stopped is not warming: the reply says that time ran out, and the next search
+    with time left reads what this one left (`_CardCache.unread`, `_reconcile`).
+    """
+    budget = request_budget.current()
+    return budget is not None and LANE in budget.truncated
+
+
+def _qualify(vault_root: Path, paths: Iterable[str]) -> tuple[list[Card], list[str], list[str]]:
+    """`(qualified cards, paths that gave no page, paths the request's deadline left unread)` for card
+    paths of the recall projection."""
     from . import find as find_module
 
+    # Every caller shares the card cache, so a card qualifies under the owner's note types, as the
+    # catalogue classifies; each caller's admission applies when its request reads the cache.
+    type_basis = note_types.Basis(vault_root, owner_local=True)
     qualified: list[Card] = []
     unread: list[str] = []
-    for path in paths:
+    ordered = list(paths)
+    for index, path in enumerate(ordered):
+        if request_budget.cut_at_deadline(LANE):
+            return qualified, unread, ordered[index:]
         page = find_module._resolve_page(vault_root, path)
         if page is None:
             unread.append(path)
             continue
-        card = _card_of(page)
+        card = _card_of(page, type_basis)
         if card is not None and access.is_indexable(vault_root, card.original):
             qualified.append(card)
-    return qualified, unread
+    return qualified, unread, []
 
 
 def _cards_in_scope(
@@ -397,18 +419,20 @@ def _cards_in_scope(
         else:
             reread = (paths & touched) | (paths - known.paths) | (paths & (set(known.unread) | known.missed))
             kept = tuple(card for card in known.cards if card.card_path in paths and card.card_path not in reread)
-        found, unread = _qualify(vault_root, sorted(reread))
+        # A card the deadline left unread is read on the next search whatever `settled` says: no read of
+        # it explains its absence.
+        found, unread, cut = _qualify(vault_root, sorted(reread))
         cards = tuple(sorted(kept + tuple(found), key=lambda card: card.card_path))
         _CARDS[key] = known = _CardCache(
             version, checkpoint, paths, cards,
-            () if settled else tuple(unread), frozenset(unread) if settled else frozenset(),
+            (() if settled else tuple(unread)) + tuple(cut), frozenset(unread) if settled else frozenset(),
         )
     elif known.unread:
-        found, unread = _qualify(vault_root, known.unread)
+        found, unread, cut = _qualify(vault_root, known.unread)
         merged = tuple(sorted(known.cards + tuple(found), key=lambda card: card.card_path))
         _CARDS[key] = known = known._replace(
             cards=merged,
-            unread=() if settled else tuple(unread),
+            unread=(() if settled else tuple(unread)) + tuple(cut),
             missed=(known.missed | frozenset(unread)) if settled else known.missed,
         )
     cards = {
@@ -474,7 +498,7 @@ def _reconcile(
 
     Returns the originals whose row was built from the card's current bytes, the only rows a
     search may read, whether datasets are still unindexed, and whether an original read gave
-    no bytes this request.
+    no bytes this request. A build the request's deadline leaves for later is still unindexed.
     """
     stored = {
         original: (card_path, card_hash)
@@ -489,6 +513,8 @@ def _reconcile(
     pending = [card for original, card in cards.items() if original not in current]
     missed = False
     for card in pending[:MAX_BUILDS_PER_REQUEST]:
+        if request_budget.cut_at_deadline(LANE):
+            return frozenset(current), True, missed
         data = _read_original(vault_root, card)
         if data is None:
             missed = True
@@ -812,7 +838,9 @@ def _window(lines: list[str], shown: list[int]) -> str:
     return emit(ordered)
 
 
-def _hit(vault_root: Path, card: Card, match: _Match, needles: _Needles) -> Hit | None:
+def _hit(
+    vault_root: Path, card: Card, match: _Match, needles: _Needles, type_basis: note_types.Basis
+) -> Hit | None:
     from .find_types import Hit
 
     rendering = _rendering_of(vault_root, card)
@@ -834,7 +862,7 @@ def _hit(vault_root: Path, card: Card, match: _Match, needles: _Needles) -> Hit 
     return Hit(
         path=card.original,
         type=page.page_type,
-        scope=page.scope,
+        scope=page.scope_under(type_basis),
         title=page.title,
         updated=page.updated,
         excerpt=find_results.collapse("\n".join(lines[shown[0] :]))[: find_results.EXCERPT_MAX_LEN],
@@ -888,7 +916,7 @@ def search(
             finally:
                 conn.close()
         if not cards:
-            return Lane(warming=_loading(settled, unread))
+            return Lane(warming=() if _cut_at_deadline() else _loading(settled, unread))
     except (sqlite3.Error, OSError) as error:
         log.warning("dataset value search unavailable: %s", error)
         return Lane(failed=(LANE,))
@@ -906,11 +934,15 @@ def search(
     compact_only.sort(key=lambda entry: entry[0])
     compact_only.sort(key=lambda entry: updated(entry[0]), reverse=True)
     ordered = (word + compact_only)[: max(0, min(limit, MAX_VALUE_HITS))]
-    hits = [
-        hit
-        for original, match in ordered
-        if (hit := _hit(vault_root, cards[original], match, needles)) is not None
-    ]
+    type_basis = note_types.Basis(vault_root)
+    hits = []
+    for original, match in ordered:
+        if request_budget.cut_at_deadline(LANE):
+            break
+        if (hit := _hit(vault_root, cards[original], match, needles, type_basis)) is not None:
+            hits.append(hit)
+    if _cut_at_deadline():
+        return Lane(hits)
     # A hit drops when its original reads nothing at this point, as a build read can.
     loading = _loading(settled, unread or missed or len(hits) < len(ordered))
     return Lane(hits, warming=(LANE,) if unindexed else loading)

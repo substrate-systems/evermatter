@@ -78,6 +78,7 @@ SAMPLES = {
     "inspect_captured_sources": {"system": "archive"},
     "inspect_capture_erasure_policy": {"system": "archive"},
     "inspect_name_drift": {},
+    "inspect_source_url": {"url": "https://example.test/posts/1"},
     "bootstrap": {},
     "search": {"query": "lighthouse"},
     "fetch": {"id": CLAIM},
@@ -304,7 +305,7 @@ PATH_POLICY_SAMPLES = frozenset({
 # These protocol errors are legitimate local reads of unavailable media/control-plane state.
 # A test process serves no collection store and holds no verified authorization session, so
 # store-routed collections and the vocabulary authority answer with their refusal here.
-# The owner sees the CSV dataset collection, and structured-files refuses it as non-Markdown storage.
+# Every caller may see the untagged CSV dataset collection; structured-files refuses it as non-Markdown storage.
 OWNER_REFUSALS = {
     "get_video_frames": "NOT_A_VIDEO:",
     "read_media": "NOT_A_VIDEO:",

@@ -1251,8 +1251,11 @@ def test_the_fallback_never_widens_to_every_audit_category(vault: Path) -> None:
     from exomem import audit as audit_module
 
     triageable = set(attention_module._TRIAGEABLE_CATEGORIES)
-    assert triageable == set(attention_module.DEFAULT_ATTENTION_CATEGORIES) | set(
-        audit_module.EPISTEMIC_REVIEW_CATEGORIES
+    # The unmapped-relationship queue is opt-in and listed by name, so it is the one addition.
+    assert triageable == (
+        set(attention_module.DEFAULT_ATTENTION_CATEGORIES)
+        | set(audit_module.EPISTEMIC_REVIEW_CATEGORIES)
+        | {audit_module.RELATIONSHIP_ROLE_UNMAPPED}
     )
     assert triageable < set(audit_module.ALL_CATEGORIES) | set(audit_module.OPTIONAL_CATEGORIES)
     assert set(due_state_module.PROJECTION_CATEGORIES) <= triageable, (

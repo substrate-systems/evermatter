@@ -59,6 +59,7 @@ tests/test_incident_collection_checks.py
 tests/test_incident_interrupted_write.py
 tests/test_incident_openai_http.py
 tests/test_incident_regressions.py
+tests/test_incident_replay_set.py
 tests/test_incident_server_child.py
 tests/test_incident_source_checks.py
 tests/test_incident_structured_capture.py

@@ -24,7 +24,7 @@ def test_query_loads_release_policy_once_for_a_thousand_authorization_checks(
 
     manifest = SimpleNamespace(
         semantic_profile="records",
-        storage=SimpleNamespace(source="Knowledge Base/Records/Items"),
+        storage=SimpleNamespace(strategy="markdown-items", source="Knowledge Base/Records/Items"),
         schema=SimpleNamespace(fields={}),
         child_tables=(),
         record_presentation=None,

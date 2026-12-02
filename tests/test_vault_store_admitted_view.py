@@ -75,6 +75,16 @@ def read_as(root, principal, read_view):
         return read_view(snapshot)
 
 
+def oracle_levels(root, paths):
+    """The per-path chain's level for each path, checked first against the release filter that readers call today:
+    the levels reuse the views' basis, so a wrong input of that basis would otherwise pass in both."""
+    levels = egress.path_levels(root, egress.release_basis(root), paths)
+    keep = egress.restricted_release_filter(root)
+    if keep is not None:
+        assert {path for path, level in levels.items() if level >= egress.RELEASE_FLOOR} == set(filter(keep, paths))
+    return levels
+
+
 def all_paths(snapshot):
     return {path for (path,) in snapshot.connection.execute("SELECT path FROM store_pages")}
 
@@ -229,6 +239,18 @@ def test_a_governed_view_on_a_connection_with_no_binding_raises_and_never_answer
     assert OPEN in read_as(stored, OWNER, released)
 
 
+def test_a_request_that_changes_its_caller_refuses_the_first_callers_view(stored, writer):  # noqa: F811
+    """Defect: a request that reads as one caller and then as another answers the second with the first's levels."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {OPEN: page("title: Open\ntype: note\n"), SECRET: page("title: Secret\ntags: [secret]\n")})
+
+    with request_scope(OWNER), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        assert SECRET in named(snapshot)
+        with request_scope(EXTERNAL), pytest.raises(sqlite3.OperationalError):
+            named(snapshot)
+        assert SECRET in named(snapshot)  # the owner's own reads still answer
+
+
 def test_a_detached_records_command_reads_pages_and_links_through_the_governed_views(stored, writer):  # noqa: F811
     """Defect: a detached Records read whose snapshot is bound to no caller, so its page and link reads see every page."""
     restrict_external(stored, 'tags: ["secret"]')
@@ -302,11 +324,12 @@ def test_a_page_that_a_session_grant_names_is_decided_by_the_per_path_chain(stor
     granted["paths"] = set()
     assert SECRET not in read_as(stored, session, named)
     assert SECRET not in decided[-1]
-    # Grants that cannot be read leave any page possibly named: the chain decides every page and releases none extra.
+    # Grants that cannot be read count as none, as the per-path chain counts an unavailable grant store: no page
+    # leaves the class route and none is released extra.
     granted["readable"] = False
     unreadable = read_as(stored, session, named)
     assert SECRET not in unreadable and unreadable[OPEN] == egress.LEVEL_FULL
-    assert {SECRET, OPEN} <= decided[-1]
+    assert SECRET not in decided[-1] and OPEN not in decided[-1]
 
 
 def _levelled_policy(root):
@@ -340,7 +363,7 @@ def test_each_governed_view_answers_its_projection_to_a_filtering_and_an_unfilte
 
     def views(snapshot):
         conn = snapshot.governed()
-        chain = egress.path_levels(stored, egress.release_basis(stored), all_paths(snapshot))
+        chain = oracle_levels(stored, all_paths(snapshot))
         columns = {
             name: [column[0] for column in conn.execute(f"SELECT * FROM {name} LIMIT 0").description]
             for name in ("named_pages", "released_pages", "full_pages", "notice_pages")
@@ -422,7 +445,7 @@ def test_query_only_refuses_ddl_after_the_views_exist_and_each_predicate_runs_on
 
 def chain(root, snapshot):
     """What the per-path chain releases of every stored page for the bound caller: path to level, above none."""
-    levels = egress.path_levels(root, egress.release_basis(root), all_paths(snapshot))
+    levels = oracle_levels(root, all_paths(snapshot))
     return {path: level for path, level in levels.items() if level >= 1}
 
 

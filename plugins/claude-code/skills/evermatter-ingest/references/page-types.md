@@ -581,10 +581,18 @@ registry; [vocabulary](vocabulary.md) covers saving a new type.
 
 ### People
 
-Optional fields: `affiliation`, `relationship` (how this person relates to the user, for example
-colleague, public-figure, source-author) and `aliases` for reviewed alternate spellings or names. How
-this person relates to another person is a typed relation in `## Relations`, such as
-`- friend_of [[Other Person]]`, and does not go in `relationship`.
+Optional fields: `affiliation`, `relationship` (the user's own words for how this person relates to
+the user, for example "friend", "former colleague; now a collaborator" or "public figure") and
+`aliases` for reviewed alternate spellings or names. How this person relates to another person is a
+typed relation in `## Relations`, such as `- friend_of [[Other Person]]`, and does not go in
+`relationship`. How this person relates to the user is also a typed relation, on this page and
+pointing at the owner's own page: see [People and the owner's page](writing.md#people-and-the-owners-page).
+
+`relationship` is relative to the vault's owner: `relationship: mother` says that this person is the owner's
+mother. Write the role as the owner's relative, never as the person's role towards someone else. Recall reads
+a value that equals a role in the `relationship-roles` registry as a name for the person ("my mother"), so a
+wrong role makes recall resolve the wrong person. [Recall](recall.md#relatives-named-by-role) covers the phrases,
+and [vocabulary](vocabulary.md#relationship-roles) covers adding a role.
 
 ```markdown
 # Jordan Lee

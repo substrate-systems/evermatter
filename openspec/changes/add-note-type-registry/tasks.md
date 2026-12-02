@@ -47,37 +47,37 @@ The spec, the `semantic-write-contract` delta and the design now say that `folde
 - [x] 2.1 Record the S4b decisions for partition kinds, stem kinds, the `fields` shape, typed-field declaration and index entries in `design.md`. Verify `openspec validate --strict`.
   Recorded in design.md, "S4b decisions (2026-10-26)".
 - [ ] 2.2 Red first: add the programme task 4.3 proof. Promote `meeting-note` under `insight`, create one through `remember` in `Notes/Meetings` with compiled behaviour, then restore it away with page bytes kept.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.3 Add promotion under a parent that supplies role and flags; verify promotion, history and restore through `schema_memory`.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.4 Move folders, partitions, stems, required fields, statuses, sections, claim sections and typed fields onto the registry for the typed writer. Verify that the existing suites pass unchanged.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.5 Create the notes index entry and count for a new compiled folder; verify that a promoted type's pages appear in `Notes/index.md`.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.6 Deferred (2026-10-26) until a vault type declares typed fields; see design.md. Add the generic `fields` parameter to `remember` and `replace_memory` on the current local and Cloud surfaces. Verify the tool budgets and current descriptors.
-  Status 2026-11-25: open; deferred on 2026-10-26 until a vault type declares typed fields, and not approved scope after the 2026-11-25 programme close, no owner (PR C).
+  Status 2026-11-25: open; deferred on 2026-10-26 until a vault type declares typed fields, and not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.7 Replace the sink exemption of `entity` and `production-log` with a declared attribute; verify the episode sink report on both types.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.8 Replace the experiment-only lifecycle in audit, artifact-role state and due state with a declared attribute; verify unfinished-experiment findings and artifact-role origins unchanged.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.9 Move the experiment-owned `outcome` rule onto the registry's typed fields, and add its `note-type-contract` delta; verify every frontmatter write boundary.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.10 Derive the knowledge-pack primitives from the registry; verify that every shipped pack still loads.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.11 Move the singular `project` finding for `pattern` onto the registry's typed fields; verify the frontmatter compliance finding unchanged.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.12 Move each single-key comparison on `entity`, `source`, `evidence` and `collection` to a role or attribute predicate. Verify the affected suites.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.13 Unify type normalisation across every predicate site and add its requirement here; verify the deliberate result for a mixed-case type at each site.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.14 Bind the claim store to the note-type registry's effective digest, and remove the S4a exception from the requirement. Verify that a save and a restore change claim scope at the next claim read, without a page write or rebuild.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.15 Align statuses with the note-type admission rule: a caller who cannot admit the status overlay, and an unbound library call, classify against the shipped pack instead of refusing. Add the `lifecycle-status-registry` delta; verify the denied-caller indistinguishability tests.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.16 Turn the task 4.3 proof green and run the full suite at the completion boundary.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 - [ ] 2.17 Obtain an exact independent review; pass full CI, merge and verify the ordinary release.
-  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close, no owner (PR C, the S4b write side).
+  Status 2026-11-25: open; not approved scope after the 2026-11-25 programme close; owner since 2026-12-01: `promote-vocabulary-with-domain-registers` (its tasks 1.x).
 
 ## 3. Closure
 

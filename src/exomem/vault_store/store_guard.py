@@ -139,6 +139,9 @@ _PRAGMAS_BARE = frozenset({
     "freelist_count", "encoding", "journal_mode", "query_only", "foreign_keys", "busy_timeout", "compile_options",
     "recursive_triggers",
 })
+#: PRAGMAs that a reader may set: each changes only how long this connection waits, never what it may read or write.
+#: The catalogue's request budget sets `busy_timeout` to fail fast on contention and restores it afterwards.
+_PRAGMAS_SETTABLE = frozenset({"busy_timeout"})
 
 _RECORDING: list[tuple[str, str | None]] | None = None
 #: The live guarded connections, with their callbacks, so `recording()` can make each re-authorize its statements.
@@ -152,9 +155,9 @@ def _authorizer(inner_sources: frozenset[str], public: frozenset[str]) -> Callab
             # is a CTE of that name, which would stand in for the view.
             if source in public and dbname == "main":
                 return sqlite3.SQLITE_DENY
-            # An empty column name is SQLite's table-level probe for `count(*)`. It names neither a database nor a
-            # source, so a count over a governed view looks the same: it is no protected read.
-            if arg1 in PROTECTED and arg2 and source not in inner_sources:
+            # A count, an existence test or a constant filter reads a table with an empty column name. Each view
+            # reads a column, so such a read from inside a view names that view, and one with no view is direct.
+            if arg1 in PROTECTED and source not in inner_sources:
                 if arg1 in DENIED:
                     return sqlite3.SQLITE_DENY
                 if _RECORDING is not None:
@@ -164,7 +167,9 @@ def _authorizer(inner_sources: frozenset[str], public: frozenset[str]) -> Callab
             return sqlite3.SQLITE_OK
         if action == sqlite3.SQLITE_PRAGMA:
             name = (arg1 or "").lower()
-            allowed = name in _PRAGMAS_BY_ARGUMENT or (name in _PRAGMAS_BARE and arg2 is None)
+            allowed = (
+                name in _PRAGMAS_BY_ARGUMENT or name in _PRAGMAS_SETTABLE or (name in _PRAGMAS_BARE and arg2 is None)
+            )
             return sqlite3.SQLITE_OK if allowed else sqlite3.SQLITE_DENY
         return sqlite3.SQLITE_DENY
 

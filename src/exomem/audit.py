@@ -22,11 +22,16 @@ Checks (all read-only; no writes ever):
 - `unresolved_source_citation`: compiled page whose explicit `sources:` claim
   does not resolve to authorized governed Source or Evidence material
 - `index_drift`: top-level `index.md` Counts disagree with on-disk counts
+- `relationship_role_unmapped`: an entity page's `relationship` value that names no role of the
+  `relationship-roles` registry; one dismissible finding per distinct value, with a ready role proposal
 - `tag_inconsistency`: case/separator variants of the same tag
 - `frontmatter_compliance`: per-page-type required-field gaps,
   `tenant:` set on a page of a project the registry does not declare
   `tenant_scoped`, patterns using `project:` (singular)
   instead of `projects:` (plural list)
+- `owner_identity`: two or more live pages that carry the owner's self mark, and any page that carries it on an
+  entity type that cannot. Each is one finding for the vault at `warn`, naming every page; the check reads the
+  stored context catalogue and reports coverage `unknown` when it cannot say yet
 - `stale_review`: active compiled conclusion that is old AND rarely surfaced in
   `find` AND low inbound-link degree — a measurement-only review candidate.
   Surfaces it for the reader to judge (keep / supersede / archive); never
@@ -69,6 +74,11 @@ Checks (all read-only; no writes ever):
   listed with the backlog items after dated obligations. Its fingerprint changes with the drifted
   set. A page with no usable title, or whose rename this caller cannot plan, is counted, never
   proposed.
+- `owner_relation_missing`: a person page whose `relationship` field is set and that holds no specific
+  relation, in either direction, current or ended, with the owner's page. Reported at `info` as one item
+  per page, and kept out of the default attention union because a vault written before the owner's page
+  existed meets its whole backlog at once. Its fingerprint is the field's value, so a dismissal holds
+  until the words change. With no identified owner page it lists nothing.
 - `supersession_integrity`: a `supersedes`/`superseded_by` pointer that does not
   resolve, and a supersession component with more than one current head. Both
   are `warn` DEFECTS in authored state with no threshold anywhere, which is why
@@ -152,12 +162,21 @@ from . import entity_recurrence as entity_recurrence_module
 from . import entity_types as entity_types_module
 from . import find as find_module
 from . import provenance as provenance_module
+from . import relationship_roles as relationship_roles_module
 from . import review_state as review_state_module
 from . import vault as vault_module
 from .collection_store import ownership
 from .collection_store.aliases import link_target as retired_link_target
 from .collection_store.preview import canonical_read, selected_writer
-from .kbdir import managed_form, managed_join, managed_relative, managed_root, managed_split
+from .kbdir import (
+    managed_form,
+    managed_join,
+    managed_relative,
+    managed_root,
+    managed_root_rel,
+    managed_split,
+)
+from .owner_relation_review import CATEGORY as OWNER_RELATION_MISSING
 from .planning_values import PlanningValues
 from .structure_promotion import BREADTH_SLUG_SUFFIXES, BREADTH_TAGS
 from .vault import (
@@ -173,6 +192,10 @@ log = logging.getLogger(__name__)
 
 RELATION_GENERIC_SHARE_CATEGORY = "relation_generic_share"
 RELATIONSHIP_ORPHAN = "relationship_orphan"
+#: An entity page's `relationship` value that names no role of the `relationship-roles` registry.
+RELATIONSHIP_ROLE_UNMAPPED = "relationship_role_unmapped"
+# How many pages an unmapped-relationship item names as examples; `page_count` gives the whole number.
+_UNMAPPED_ROLE_EXAMPLES = 5
 #: A Source kept on purpose with no note expected (`custody_only: true`); the unprocessed pass emits it.
 CUSTODY_SOURCE = "custody_source"
 
@@ -206,6 +229,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "question_aging",
     "supersession_integrity",
     "entity_type_unregistered",
+    RELATIONSHIP_ROLE_UNMAPPED,
     "entity_facet_unaddressed",
     "unreflected_outcomes",
     "unreflected_observations",
@@ -223,6 +247,8 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "source_identity_conflict",
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
+    # Two pages that claim to be the owner's own leave every agent without one to read.
+    "owner_identity",
     # A skill that is broken or hidden still lists in the catalogue, so only the owner's audit says it is not served as written.
     "skill_findings",
 )
@@ -242,6 +268,9 @@ OPTIONAL_CATEGORIES: tuple[str, ...] = (
     # Every past recap with a Decided line is uncited after an upgrade, so a default
     # audit would list each one with a compile instruction. Run it only on request.
     review_state_module.EPISODE_BACKLOG,
+    # A vault written before the owner's page existed holds the owner's words on every person page and no
+    # relation to that page, so the whole backlog would arrive in the first default audit.
+    OWNER_RELATION_MISSING,
 )
 TYPED_SEMANTIC_CATEGORIES: tuple[str, ...] = (
     "semantic_malformed_unit",
@@ -301,6 +330,10 @@ EPISTEMIC_REVIEW_CATEGORIES: tuple[str, ...] = (
     # recap with a Decided line that no live page cites is a threshold the product
     # chose, and the family ships dark (`review_state.DEFAULT_DISPOSITIONS`).
     review_state_module.EPISODE_BACKLOG,
+    # A fourth, held back for the grandfathered POPULATION reason: every person page written before the
+    # owner's page existed is a candidate on the first run. Registered, selectable and triageable from it;
+    # due-state serves it as one count.
+    OWNER_RELATION_MISSING,
 )
 _SEMANTIC_AUDIT_CATEGORIES = frozenset({"semantic_contract_drift", *TYPED_SEMANTIC_CATEGORIES})
 _LEGACY_BACKLOG_CODE = "RELATION_DISPOSITION_MISSING"
@@ -607,7 +640,7 @@ def audit(
     kb = kb_root(vault_root)
     # These read the catalogue's columns and re-read their own members, so none parses the corpus first.
     projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {
-        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "skill_findings",
+        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "owner_identity", "skill_findings",
     } | set(DUPLICATE_CATEGORIES)
     sense_scope = None
     release = _AUDIT_RELEASE_DEFAULT
@@ -738,6 +771,9 @@ def audit(
     with stage('entity_type_unregistered') as run:
         if run:
             findings.extend(_check_unregistered_entity_types(vault_root, pages))
+    with stage(RELATIONSHIP_ROLE_UNMAPPED) as run:
+        if run:
+            findings.extend(_check_unmapped_relationship_roles(vault_root, pages))
     with stage('unregistered_project_key') as run:
         if run:
             findings.extend(_check_unregistered_project_keys(vault_root, pages))
@@ -819,6 +855,11 @@ def audit(
     with stage('name_drift') as run:
         if run:
             findings.extend(_check_name_drift(vault_root, pages))
+    with stage(OWNER_RELATION_MISSING) as run:
+        if run:
+            relation_findings, relation_coverage = _check_owner_relation_missing(vault_root, pages)
+            findings.extend(relation_findings)
+            metadata.setdefault("coverage", {})[OWNER_RELATION_MISSING] = relation_coverage
     with stage('entity_recurrence') as run:
         if run:
             findings.extend(
@@ -868,6 +909,11 @@ def audit(
     with stage('path_variants') as run:
         if run:
             findings.extend(_check_path_variants(vault_root))
+    with stage('owner_identity') as run:
+        if run:
+            owner_findings, owner_coverage = _check_owner_identity(vault_root)
+            findings.extend(owner_findings)
+            metadata.setdefault("coverage", {})["owner_identity"] = owner_coverage
     with stage('skill_findings') as run:
         if run:
             from . import skill_findings
@@ -1034,9 +1080,13 @@ def _check_source_pointers(
     from . import source_pointers
 
     inspector = source_pointers.Inspector(vault_root)
+    type_basis = note_types.Basis(vault_root)
     findings: list[AuditFinding] = []
     for page in pages:
-        if page.page_type != "source" or in_append_only_tree(page.rel_path) is None:
+        if (
+            not type_basis.selects(page.page_type, note_types.captured_source)
+            or in_append_only_tree(page.rel_path) is None
+        ):
             continue
         request_budget.checkpoint()
         card = str(page.rel_path)
@@ -1235,6 +1285,63 @@ def _check_path_variants(vault_root: Path) -> list[AuditFinding]:
                     )
                 )
     return findings
+
+
+@call_spans.timed("audit.owner_identity")
+def _check_owner_identity(vault_root: Path) -> tuple[list[AuditFinding], str]:
+    """Report the pages that disturb the owner's identity, and the coverage of the read.
+
+    Two or more live pages that carry the owner's self mark leave none of them the owner's page until the owner
+    says which one is. A mark on an entity type that cannot carry it claims nothing, and is reported too. The
+    rows are the context catalogue's stored ones, so a catalogue that cannot say yet leaves the check `unknown`,
+    never clean.
+    """
+    from . import owner_identity
+
+    resolved = owner_identity.resolve(vault_root)
+    if resolved.state == owner_identity.UNKNOWN and not resolved.misplaced:
+        return [], "unknown"
+    findings: list[AuditFinding] = []
+    if resolved.misplaced:
+        stray = resolved.misplaced
+        allowed = ", ".join(owner_identity.types_that_carry_the_mark(vault_root))
+        clear = owner_identity.mark_call(vault_root, "<path of one page above>", False)
+        findings.append(
+            AuditFinding(
+                category="owner_identity",
+                severity="warn",
+                path=stray[0].path,
+                detail=(
+                    f"{len(stray)} page(s) carry the owner's self mark on an entity type that cannot hold it, "
+                    "so none is the owner's page: " + ", ".join(f'{page.path} ("{page.title}")' for page in stray)
+                ),
+                proposed_fix=(
+                    f"For each page above, clear the mark with `{clear}`; or, when the owner says it is their "
+                    f"page, give it an entity type that can carry the mark (one of: {allowed})"
+                ),
+                paths=[page.path for page in stray],
+            )
+        )
+    if resolved.state == owner_identity.UNKNOWN:
+        return findings, "unknown"
+    if resolved.state == owner_identity.AMBIGUOUS:
+        pages = resolved.pages
+        named = ", ".join(f'{page.path} ("{page.title}")' for page in pages)
+        clear = owner_identity.mark_call(vault_root, "<path of a page the owner says is not theirs>", False)
+        findings.append(
+            AuditFinding(
+                category="owner_identity",
+                severity="warn",
+                path=pages[0].path,
+                detail=f"{len(pages)} live pages carry the owner's self mark, so none is the owner's page: {named}",
+                proposed_fix=(
+                    f"Ask the owner which of {', '.join(page.path for page in pages)} is theirs, "
+                    f"then clear the mark on each page they say is not theirs with `{clear}`"
+                ),
+                paths=[page.path for page in pages],
+            )
+        )
+    return findings, "complete"
 
 
 @call_spans.timed("audit.duplicated_sidecars")
@@ -3022,6 +3129,80 @@ def _check_unregistered_entity_types(
     return sorted(findings, key=lambda finding: (finding.path, finding.detail))
 
 
+# ---------------- check: relationship_role_unmapped ----------------
+
+
+def _check_unmapped_relationship_roles(
+    vault_root: Path,
+    pages: list[find_module.ParsedPage],
+) -> list[AuditFinding]:
+    """One finding per distinct `relationship` value that no role of the registry names.
+
+    A value that is deliberately not a family role (a colleague) is dismissed in attention; one that is a
+    relative or partner of the owner becomes a role or a form through the proposal the finding carries.
+    """
+    from .vocabulary import registry
+    from .working_set_index import is_entity_page, normalize
+
+    roles = relationship_roles_module.load(vault_root)
+    kb = managed_root_rel()
+    held: dict[str, tuple[str, list[str]]] = {}
+    for page in pages:
+        request_budget.checkpoint()
+        value = page.frontmatter.get("relationship")
+        # The index records `relationship` for the same pages, through the same predicate.
+        if (
+            not is_entity_page(page.rel_path, page.frontmatter, kb=kb)
+            or not isinstance(value, str)
+            or not value.strip()
+            or roles.role_of(value) is not None
+        ):
+            continue
+        held.setdefault(normalize(value), (value.strip(), []))[1].append(page.rel_path)
+    if not held:
+        return []
+    snapshot = registry.load(relationship_roles_module.SPEC, vault_root)
+    save = capabilities.active_call_text("schema_memory", {
+        "operation": "save", "subject": relationship_roles_module.SPEC.name, "proposal": "<meta.proposal>",
+        "why": "<reason>", "expected_hash": "<meta.expected_hash>",
+    })
+    findings: list[AuditFinding] = []
+    for folded, (spelling, paths) in sorted(held.items(), key=lambda item: (-len(item[1][1]), item[0])):
+        paths.sort()
+        # The item is the value's, not its pages': the signal version is the folded value and no page list joins the
+        # fingerprint, so a dismissal holds while pages with the value come and go. It anchors on the first page by
+        # path, which only a new page that sorts earlier, or the removal of that page, moves. `examples` is bounded.
+        meta: dict[str, Any] = {
+            "value": spelling,
+            "page_count": len(paths),
+            "examples": paths[:_UNMAPPED_ROLE_EXAMPLES],
+            "review_partition": folded,
+            "signal_version": content_hash(folded)[:16],
+        }
+        fix = (
+            "If this value is not a relative or partner of the vault owner (a colleague, a friend), dismiss this item: "
+            "recall leaves the value alone."
+        )
+        if (proposal := relationship_roles_module.role_proposal(spelling, snapshot.entries)) is not None:
+            meta["proposal"] = proposal
+            meta["expected_hash"] = snapshot.content_hash
+            fix = (
+                f"If it names a role of the owner, save `meta.proposal` via `{save}`, or add it as an alias of an "
+                "existing role with an `alias` delta. Otherwise dismiss this item: recall leaves the value alone."
+            )
+        findings.append(
+            AuditFinding(
+                category=RELATIONSHIP_ROLE_UNMAPPED,
+                severity="info",
+                path=paths[0],
+                detail=f"Unmapped relationship: {spelling}",
+                proposed_fix=fix,
+                meta=meta,
+            )
+        )
+    return findings
+
+
 # ---------------- checks: broken_wikilink / forward_reference ----------------
 
 
@@ -3647,7 +3828,9 @@ def _check_index_drift(vault_root: Path) -> list[AuditFinding]:
 
     # Actual counts.
     sources = indexes._count_sources(kb / "Sources")
-    notes = indexes._count_notes(kb / "Notes", home_set=homes.load(vault_root))
+    notes = indexes._count_notes(
+        kb / "Notes", home_set=homes.load(vault_root), vault_root=vault_root
+    )
     entities = indexes._count_entities(kb / "Entities")
     actual: dict[str, int] = {
         "sources": sum(sources.values()),
@@ -3795,19 +3978,9 @@ def _check_tag_inconsistency(
 # ---------------- check: frontmatter_compliance ----------------
 
 
-# Required fields per page-type (per `_Schema/references/page-types.md`).
-# Optional / per-type-conditional fields aren't enforced — those depend on
-# subtype and can't be validated without parser-level type intent.
-_REQUIRED_FIELDS_BY_TYPE: dict[str, tuple[str, ...]] = {
-    "source": ("type", "source_type", "captured"),
-    "research-note": ("type", "project", "status", "created", "updated"),
-    "insight": ("type", "status", "created", "updated"),
-    "failure": ("type", "status", "created", "updated"),
-    "pattern": ("type", "status", "created", "updated"),
-    "experiment": ("type", "domain", "status", "created", "updated", "started", "duration"),
-    "production-log": ("type", "medium", "status", "created", "updated"),
-    "entity": ("type", "entity_type", "status", "created", "updated"),
-}
+# Required fields per page-type (per `_Schema/references/page-types.md`) come from the
+# note-type registry's `required_frontmatter`. Optional / per-type-conditional fields aren't
+# enforced — those depend on subtype and can't be validated without parser-level type intent.
 
 
 @call_spans.timed("audit.frontmatter_compliance")
@@ -3853,7 +4026,7 @@ def _check_frontmatter_compliance(
         page_type = fm.get("type")
         if not isinstance(page_type, str):
             continue
-        if page_type == "collection":
+        if type_basis.selects(page_type, note_types.collection_manifest):
             nested_excluded = vault_module.excluded_field_in_collection_frontmatter(fm)
             if nested_excluded is not None:
                 field, _reason = nested_excluded
@@ -3918,7 +4091,8 @@ def _check_frontmatter_compliance(
                         meta={"code": "unregistered_status"},
                     )
                 )
-        required = _REQUIRED_FIELDS_BY_TYPE.get(page_type)
+        definition = note_type.note_type
+        required = definition.required_frontmatter if definition is not None else ()
         if required:
             missing = [k for k in required if not fm.get(k)]
             if missing:
@@ -3963,15 +4137,20 @@ def _check_frontmatter_compliance(
                     ),
                     )
                 )
-        # Patterns should use plural `projects:`, not singular `project:`.
-        if page_type == "pattern" and fm.get("project") and not fm.get("projects"):
+        # A type that stores plural `projects:` only (patterns) should not carry singular `project:`.
+        if (
+            definition is not None
+            and definition.projects_only
+            and fm.get("project")
+            and not fm.get("projects")
+        ):
             findings.append(
                 AuditFinding(
                 category="frontmatter_compliance",
                 severity="info",
                 path=page.rel_path,
                 detail=(
-                    "pattern page uses singular `project:` instead of plural "
+                    f"{page_type} page uses singular `project:` instead of plural "
                     "`projects:` (the convention for cross-project patterns)."
                 ),
                 proposed_fix=(
@@ -4653,10 +4832,10 @@ def _check_relationship_orphans(vault_root: Path) -> Iterator[AuditFinding]:
 # ---------------- check: missing_sources ----------------
 
 # A note type's `sources: required` attribute marks the pages that must cite
-# provenance. Deliberately NOT expressed through `_REQUIRED_FIELDS_BY_TYPE`:
-# that table is `warn` severity (overstating a chronic, often-honest condition),
-# it would swamp `frontmatter_compliance` — whose job is structural integrity —
-# with hundreds of findings, and `audit_fix` iterates it to backfill inferable
+# provenance. Deliberately NOT expressed through a type's `required_frontmatter`:
+# those fields are `warn` severity (overstating a chronic, often-honest condition),
+# they would swamp `frontmatter_compliance` — whose job is structural integrity —
+# with hundreds of findings, and `audit_fix` iterates them to backfill inferable
 # values. Provenance is exactly the field that must never be inferred.
 
 
@@ -5182,11 +5361,12 @@ def _check_unfinished_experiments(
     needed to write a result up decays with time.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
+    type_basis = note_types.Basis(vault_root)
     today = today or dt.date.today()
     rows: list[tuple[int, str, AuditFinding]] = []
     for page in pages:
         request_budget.checkpoint()
-        if page.page_type != "experiment":
+        if not type_basis.selects(page.page_type, note_types.trial):
             continue
         if page.path.name in ("index.md", "log.md"):
             continue
@@ -7310,6 +7490,24 @@ def _check_name_drift(
 
     found = name_drift.finding(vault_root, name_drift.scan(vault_root, pages))
     return [found] if found is not None else []
+
+
+# ---------------- check: owner_relation_missing ----------------
+
+
+@call_spans.timed("audit.owner_relation_missing")
+def _check_owner_relation_missing(
+    vault_root: Path,
+    pages: list[find_module.ParsedPage],
+) -> tuple[list[AuditFinding], str]:
+    """One finding per person page that names its relationship to the owner and holds no relation to their page.
+
+    The rule, the question and the graph read live in `owner_relation_review`. The coverage is `unknown`
+    while the owner's page or the relation graph cannot say, never a clean result.
+    """
+    from . import owner_relation_review
+
+    return owner_relation_review.check(vault_root, pages)
 
 
 # ---------------- check: supersession_integrity ----------------

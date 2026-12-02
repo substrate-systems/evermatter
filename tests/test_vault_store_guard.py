@@ -17,7 +17,7 @@ from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_scope_sets import OPEN, SECRET, commit, page
 
-from exomem import request_budget
+from exomem import lexstore, request_budget
 from exomem.collection_store import connection
 from exomem.governance import trusted_views
 from exomem.governance.principal import request_scope
@@ -73,6 +73,21 @@ class _Checkpoint(request_budget.ReadCheckpoint):
         super().__init__(request_budget.RequestBudget(seconds=60), bound_store_reads=True)
 
 
+def test_a_catalogue_query_under_a_request_budget_answers_on_a_guarded_reader(stored, writer):  # noqa: F811
+    """Defect: the guard refuses the lock-wait setting that a budgeted catalogue query makes, so the read answers stale."""
+    commit(writer, {OPEN: page("title: Open\ntype: note\n")})
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=50))
+    try:
+        with read.request_snapshot(stored), lexstore.stopping_at_budget():
+            result = lexstore.get_store(stored)._serve_store_catalog(  # noqa: SLF001 - the store-mode catalogue door
+                lambda conn: conn.execute("SELECT count(*) FROM pages").fetchone()[0], "catalogue count",
+            )
+    finally:
+        request_budget.reset_current(token)
+    assert result is not None and result.readiness.status == "available"
+    assert result.value >= 1
+
+
 def test_a_statement_over_the_governed_views_passes_and_a_cte_named_like_one_is_refused(stored, writer):  # noqa: F811
     """Defect: a guard that refuses counts and recursive walks over the views, or lets a CTE stand in for one."""
     restrict_external(stored, 'tags: ["secret"]')
@@ -97,7 +112,8 @@ def test_a_statement_over_the_governed_views_passes_and_a_cte_named_like_one_is_
 
 
 def test_a_protected_read_outside_a_governed_view_is_recorded_and_still_answers(stored, writer):  # noqa: F811
-    """Defect: a reader of a protected table that no run reports, so the list of readers to convert is wrong."""
+    """Defect: a reader of a protected table, or a count or existence test over one, that no run reports, so the
+    list of readers to convert is wrong."""
     commit(writer, {OPEN: page("title: Open\ntype: note\n")})
     settle(stored, writer)
 
@@ -106,18 +122,26 @@ def test_a_protected_read_outside_a_governed_view_is_recorded_and_still_answers(
         trusted = trusted_views.name(views, "store_pages")
         direct = "SELECT path FROM store_pages"
         views.execute(direct).fetchall()  # prepared before the recording starts, as a pooled reader keeps it
-        with store_guard.recording() as found:
-            answered = views.execute(direct).fetchall()
-            views.execute("SELECT path, level FROM named_pages").fetchall()
-            views.execute(f'SELECT path, body FROM "{trusted}"').fetchall()
-            views.execute("SELECT name FROM sqlite_master").fetchall()
 
-    assert (OPEN,) in answered
-    assert found == [("store_pages", None)]
+        def recorded(statement):
+            with store_guard.recording() as found:
+                rows = views.execute(statement).fetchall()
+            return found, rows
+
+        found, answered = recorded(direct)
+        assert (OPEN,) in answered
+        assert found == [("store_pages", None)]
+        for statement in ("SELECT count(*) FROM store_pages", "SELECT EXISTS (SELECT 1 FROM store_pages)"):
+            assert recorded(statement)[0] == [("store_pages", None)], statement
+        for statement in (
+            "SELECT path, level FROM named_pages", "SELECT count(*) FROM named_pages",
+            f'SELECT path, body FROM "{trusted}"', f'SELECT count(*) FROM "{trusted}"', "SELECT name FROM sqlite_master",
+        ):
+            assert recorded(statement)[0] == [], statement
 
 
 def test_a_denied_table_refuses_a_direct_read_and_the_views_still_read_it(stored, writer, monkeypatch):  # noqa: F811
-    """Defect: the production switch that does nothing, or that also refuses the views' own reads."""
+    """Defect: the production switch that does nothing, lets a count through, or also refuses the views' own reads."""
     commit(writer, {OPEN: page("title: Open\ntype: note\n")})
     settle(stored, writer)
 
@@ -127,8 +151,13 @@ def test_a_denied_table_refuses_a_direct_read_and_the_views_still_read_it(stored
         monkeypatch.setattr(store_guard, "DENIED", frozenset({"store_pages"}))
         with pytest.raises(sqlite3.DatabaseError, match="store_pages.path is prohibited"):
             views.execute("SELECT path FROM store_pages").fetchall()
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            views.execute("SELECT count(*) AS total FROM store_pages").fetchall()
+        trusted = trusted_views.name(views, "store_pages")
         assert (OPEN,) in views.execute("SELECT path FROM named_pages").fetchall()
-        assert (OPEN,) in views.execute(f'SELECT path FROM "{trusted_views.name(views, "store_pages")}"').fetchall()
+        assert (OPEN,) in views.execute(f'SELECT path FROM "{trusted}"').fetchall()
+        assert views.execute("SELECT count(*) FROM named_pages").fetchone()[0] >= 1
+        assert views.execute(f'SELECT count(*) FROM "{trusted}"').fetchone()[0] >= 1
 
 
 def test_no_trusted_view_exists_for_a_table_that_no_reader_needs_whole(empty_store):

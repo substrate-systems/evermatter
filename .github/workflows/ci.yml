@@ -533,8 +533,8 @@ jobs:
           EXOMEM_DISABLE_EMBEDDINGS: "1"
           EXOMEM_DISABLE_WARMUP: "1"
           EXOMEM_WRITER_LEASE_STATE_DIR: ${{ runner.temp }}\exomem-reserved-state
-          # The cross-volume tests take their second volume from RUNNER_TEMP.
-          RUNNER_TEMP: ${{ env.HELD_ALTERNATE_TEMP }}
+          # The cross-volume tests use this NTFS volume and fail when it is missing.
+          EXOMEM_HELD_ALTERNATE_DIR: ${{ env.HELD_ALTERNATE_TEMP }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: >-
           uv run --frozen --python 3.13 python -m pytest -q
@@ -604,6 +604,21 @@ jobs:
         # opts in. Goldens render only from the deterministic FakeBackend —
         # regenerate intentionally with `pytest tests/tui --snapshot-update`.
         run: uv run --frozen --extra tui --group tui-dev python -m pytest "$EXOMEM_TUI_TEST_DIRECTORY" tests/test_tui_entry.py -q
+
+  link-capture:
+    needs: scope
+    name: link capture (yt-dlp and PyAV, the link extra)
+    if: *not-release-pr
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *setup-uv-inputs
+      - name: Save a link end to end against a local site
+        # The lean matrix has no `link` extra, so tests/test_link_save.py skips there; this job opts in.
+        run: uv run --frozen --extra link python -m pytest tests/test_link_save.py -q
 
   product-e2e:
     needs: scope
@@ -1156,6 +1171,7 @@ jobs:
       - harness-tests
       - windows-held-filesystem
       - tui
+      - link-capture
       - product-e2e
       - frozen-verifier
       - cloud-cellctl

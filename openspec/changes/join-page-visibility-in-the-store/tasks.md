@@ -63,6 +63,8 @@
   - Done when: a recursive query over the two views breaks a path at a withheld page in a test, and the traversal change cites the views by name.
 - [ ] 4.6 Confirm the declared store-load budgets after this batch.
   - Done when: a drill dispatch at the load target passes every declared cell, with a statement-count check that the number of decisions follows the distinct scope sets.
+- [ ] 4.7 Before a reader that passes an explicit caller converts, let `governed()` take that principal and purpose and keep one admitted view for each identity on the request scope.
+  - Done when: a request that reads for two callers gets each caller's levels, and a statement for a caller with no view of its own is refused.
 
 ## 5. Admission for `find`, `ask_memory`, the working set and activation
 

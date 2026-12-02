@@ -407,6 +407,7 @@ def apply(
     term_anchor_counts: Mapping[str, int] | None = None,
     stopwords: frozenset[str] | None = None,
     rare_term_max_anchors: int | None = None,
+    kinship: Any | None = None,
 ) -> tuple[tuple[Any, ...], dict[str, str], Callable[[], tuple[tuple[Entry, Any, tuple[Any, ...]], ...]]]:
     """Fold `focus` and the earlier turns into the turn's candidates.
 
@@ -432,6 +433,8 @@ def apply(
         keywords["stopwords"] = stopwords
     if rare_term_max_anchors is not None:
         keywords["rare_term_max_anchors"] = rare_term_max_anchors
+    if kinship is not None:
+        keywords["kinship"] = kinship
 
     turn_reached = {
         item.anchor_id for item in candidates if item.evidence & resolve_module.CONTACT_KINDS
@@ -469,6 +472,8 @@ def apply(
                         "exact_alias" in worded and "exact_alias" not in existing.evidence
                     ),
                     exact_alias_phrases=existing.exact_alias_phrases | item.exact_alias_phrases,
+                    spelled_tokens=resolve_module.spelled_tokens_of(existing)
+                    | resolve_module.spelled_tokens_of(item),
                 )
                 origins[item.anchor_id] = (
                     ORIGIN_BOTH if item.anchor_id in turn_reached else ORIGIN_FOCUS
@@ -498,6 +503,7 @@ def apply(
             reached,
             row_lexicons=lexicons,
             vocabulary_rows=rows,
+            kinship=kinship,
             **({"stopwords": stopwords} if stopwords is not None else {}),
         )
     )

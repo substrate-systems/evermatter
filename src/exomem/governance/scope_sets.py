@@ -81,18 +81,20 @@ class Basis:
         return self.policy.blocked
 
 
-def current_basis(root: Path) -> Basis | None:
+def current_basis(root: Path, compiled: policy.Policy | None = None) -> Basis | None:
     """The basis for `root` now, or None when an input of the epoch cannot be read.
 
     The epoch digests only the inputs of a stored set (D2): the release, `VERSION`, `FACTS_VERSION`,
     the kernel's `subject_inputs` (which carry the policy fingerprint, `policy.BLOCKED_FINGERPRINT`
     while the policy is blocked, so a recovery moves the epoch). Recall exclusion is not stored: a later
     reader decides it from the access file at read time. A session grant, a caller's purpose and a
-    tombstone are applied per request and are not here.
+    tombstone are applied per request and are not here. A caller that holds the request's policy compile passes
+    it as `compiled`, so the epoch and the levels come from one compile.
     """
     from .. import __version__
 
-    compiled = policy.load(root)
+    if compiled is None:
+        compiled = policy.load(root)
     try:
         # The resolved root, as the store's state key uses: another spelling of the same vault
         # (a symlink, a relative path) must not move the epoch and re-derive every row.

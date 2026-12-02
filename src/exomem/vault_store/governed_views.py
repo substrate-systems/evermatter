@@ -43,14 +43,14 @@ PUBLIC_VIEWS = frozenset(_PUBLIC)
 #: view can serve needs it; each costs a statement at every connection open. `store_pages_meta` keeps the covering
 #: index that metadata reads use, so they never touch a body.
 TRUSTED_SOURCES = {
-    "store_pages": "SELECT * FROM store_pages",
-    "store_pages_meta": f"SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX}",
-    "page_admission": "SELECT * FROM page_admission",
-    "identities": "SELECT * FROM identities",
-    "prior_paths": "SELECT * FROM prior_paths",
-    "page_scope_set": "SELECT * FROM page_scope_set",
-    "scope_set": "SELECT * FROM scope_set",
-    "scope_set_queue": "SELECT * FROM scope_set_queue",
+    "store_pages": "SELECT * FROM store_pages WHERE path = path",
+    "store_pages_meta": f"SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX} WHERE path = path",
+    "page_admission": "SELECT * FROM page_admission WHERE path = path",
+    "identities": "SELECT * FROM identities WHERE path = path",
+    "prior_paths": "SELECT * FROM prior_paths WHERE path = path",
+    "page_scope_set": "SELECT * FROM page_scope_set WHERE path = path",
+    "scope_set": "SELECT * FROM scope_set WHERE scope_set_id = scope_set_id",
+    "scope_set_queue": "SELECT * FROM scope_set_queue WHERE path = path",
 }
 #: What a trusted name reads on a connection with no views, where a FROM clause names the table itself. A subquery
 #: keeps the index hint and still takes an alias, which SQLite refuses after `INDEXED BY`.
@@ -143,6 +143,9 @@ def install(conn: sqlite3.Connection) -> None:
     for name, (columns, cut) in _PUBLIC.items():
         conn.execute(f'CREATE TEMP VIEW {name} AS SELECT {columns} FROM "{inner}" WHERE {cut.format(**levels)}')
     for table, name in slot.trusted.items():
+        # Each source filters on a key column, so a count or an existence test over the view names the view to the
+        # store guard; with none, SQLite flattens the view and probes the table with no column and no view name. The
+        # filter must be one SQLite cannot drop: `path IS NOT NULL` folds away on a key it knows is never NULL.
         conn.execute(f'CREATE TEMP VIEW "{name}" AS {TRUSTED_SOURCES[table]}')
     conn.governed_slot = slot  # type: ignore[attr-defined] - a store connection class carries the slot
 

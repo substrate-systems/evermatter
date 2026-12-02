@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.216.0" # x-release-please-version
+version = "0.218.0" # x-release-please-version
 description = "Local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -100,6 +100,14 @@ frame-codecs = [
     # faster-whisper 1.2.1 decodes with av.open(metadata_errors=...), which PyAV 19
     # removed. All media readers share this decoder, so keep the compatible bound
     # until a faster-whisper release carries SYSTRAN/faster-whisper#1495.
+    "av>=11,<19",
+]
+# `evermatter save <link>`: resolves and downloads media on the person's own device. Plain
+# yt-dlp (Unlicense), never `yt-dlp[default]`, whose extra pulls a GPL library. Only a minimum
+# version, because extractor fixes ship upstream. PyAV remuxes a transport stream to MP4 with
+# no ffmpeg install; it shares the bound of `frame-codecs`.
+link = [
+    "yt-dlp>=2026.11.23",
     "av>=11,<19",
 ]
 embeddings = [

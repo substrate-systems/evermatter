@@ -15,7 +15,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Final, Literal, Protocol, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, TypeAlias, cast
 
 from . import (
     capture_dates,
@@ -27,6 +27,9 @@ from . import (
     temporal,
 )
 from .vocabulary.registry import PUBLIC_INSTANCE
+
+if TYPE_CHECKING:
+    from .note_types import Basis
 
 MAX_PLAN_BYTES = 16 * 1024
 MAX_POINTER_BYTES = 512
@@ -1572,12 +1575,16 @@ def page_matches(
     )
 
 
-def page_view(page: Any) -> dict[str, Any]:
-    """Adapt a find ``ParsedPage`` without changing YAML runtime types."""
+def page_view(page: Any, type_basis: Basis) -> dict[str, Any]:
+    """Adapt a find ``ParsedPage`` without changing YAML runtime types.
+
+    `type_basis` is the caller's note-type basis, built once per request or build.
+    """
     frontmatter = page.frontmatter
+    file_kind = page.file_kind_under(type_basis)
     out: dict[str, Any] = {
         "frontmatter": frontmatter,
-        "file_type": page.file_kind,
+        "file_type": file_kind,
     }
     rel_path = getattr(page, "rel_path", None)
     if rel_path is not None:
@@ -1646,7 +1653,7 @@ def page_view(page: Any) -> dict[str, Any]:
         captured = temporal.parse(frontmatter["capture_date"])
         out["capture_date"] = frontmatter["capture_date"] if captured is None else captured.day
         out["capture_date_source"] = capture_dates.recorded_source(frontmatter.get("capture_date_source"))
-    elif page.file_kind in capture_metadata.KINDS and page.emitted_parent is None and "captured" in frontmatter:
+    elif file_kind in capture_metadata.KINDS and page.emitted_parent is None and "captured" in frontmatter:
         # A photo or video whose file stated no date still has the day it entered the vault. That day
         # is derived here, labelled with the fallback source, and stored nowhere, so it can never be
         # mistaken for a date that the file stated. A scene frame or a part page is no media sidecar.
