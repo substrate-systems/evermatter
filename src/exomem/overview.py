@@ -210,6 +210,40 @@ def _walk(root: Path, scan: Path):
         pending.extend(directory / name for name in reversed(dirs))
 
 
+def _skips_directory(name: str, include_hidden: bool) -> bool:
+    return name in _SKIP_ALWAYS or (
+        not include_hidden and (name.startswith(".") or name in _SKIP_DEFAULT)
+    )
+
+
+def _admitted_kb_page(root: Path, kb_path: str, include_hidden: bool) -> bool:
+    """Whether an admitted managed page can enter the overview walk, without reading its body."""
+    if _skips_directory(kb_path, include_hidden):
+        return False
+    prefix = f"{kb_path}/"
+    _fingerprint, indexable = access.indexable_filter(root)
+    with store_read.request_snapshot(root), store_read.snapshot(root) as snapshot:
+        reader = snapshot.governed()
+        after = prefix
+        # "0" is the next code point after "/", so the seek covers this directory's descendants.
+        while True:
+            rows = reader.execute(
+                "SELECT path FROM released_pages WHERE path > ? AND path < ? ORDER BY path LIMIT ?",
+                (after, kb_path + "0", store_read.KEYS_PER_QUERY),
+            ).fetchall()
+            for path, in rows:
+                components = path[len(prefix):].split("/")
+                if any(_skips_directory(name, include_hidden) for name in components[:-1]):
+                    continue
+                if not include_hidden and components[-1].startswith("."):
+                    continue
+                if not reserved_paths.classify_logical(path).blocked and (indexable is None or indexable(path)):
+                    return True
+            if len(rows) < store_read.KEYS_PER_QUERY:
+                return False
+            after = rows[-1][0]
+
+
 @reader
 def overview(
     root: Path | str,
@@ -266,7 +300,6 @@ def overview(
         root_rp = f"{rel}/{rp}" if rel and rp else (rel or rp)
 
         kept: list[str] = []
-        pruned_skipped = 0
         for d in dirnames:
             if d == GOVERNANCE_DIRNAME:
                 # Pruned SILENTLY — not even a `skipped.dirs` entry. Naming it
@@ -274,15 +307,10 @@ def overview(
                 # exactly the fact the entry would carry, and it is the first
                 # thing a restricted audience wants to know.
                 continue
-            if d in _SKIP_ALWAYS or (
-                not include_hidden and (d.startswith(".") or d in _SKIP_DEFAULT)
-            ):
+            if _skips_directory(d, include_hidden):
                 # The contents of a skipped folder do not establish that the caller may see it.
                 if not restricted_store_read:
                     skipped_dirs.add(d)
-                elif d in stored_entries:
-                    # A skipped store folder cannot establish the presence of its parent either.
-                    pruned_skipped += 1
                 continue
             # Excluded subtrees are pruned silently — no skipped-dir entry, no
             # "hidden N" marker (either would itself leak the subtree's
@@ -308,7 +336,6 @@ def overview(
         depth = 0 if not rp else rp.count("/") + 1
         max_depth_seen = max(max_depth_seen, depth)
         st = dirstats.setdefault(rp, _DirStat(path=rp, depth=depth))
-        st.pruned_direct += pruned_skipped
         st.children = [f"{rp}/{d}" if rp else d for d in dirnames]
 
         kept_files = []
@@ -482,19 +509,10 @@ def overview(
     kb_path = managed_root_rel()
     kb_stat = dirstats.get(kb_path)
     kb_files = kb_stat.files_rec if kb_stat is not None else 0
-    if not restricted_store_read:
-        kb_present = store_directory.is_dir(root, kb_path)
-    elif not rel:
-        kb_present = kb_files > 0
-    elif rel == kb_path or rel.startswith(kb_path + "/"):
-        # A scoped report inside this folder has already counted an admitted file.
-        kb_present = True
-    else:
-        with store_read.request_snapshot(root), store_read.snapshot(root) as snapshot:
-            kb_present = snapshot.governed().execute(
-                "SELECT 1 FROM released_pages WHERE path >= ? AND path < ? LIMIT 1",
-                (kb_path + "/", kb_path + "0"),
-            ).fetchone() is not None
+    kb_present = (
+        _admitted_kb_page(root, kb_path, include_hidden)
+        if restricted_store_read else store_directory.is_dir(root, kb_path)
+    )
     kb: dict = {"present": False}
     if kb_present:
         kb = {"present": True, "path": kb_path}
@@ -507,7 +525,8 @@ def overview(
     # counted nor measured for depth. (Nothing is pruned for a caller who may
     # see everything, so these are the unfiltered totals for them.)
     absent = {
-        rp for rp, st in dirstats.items() if rp and st.files_rec == 0 and st.pruned_rec > 0
+        rp for rp, st in dirstats.items()
+        if rp and st.files_rec == 0 and (restricted_store_read or st.pruned_rec > 0)
     }
     if absent:
         max_depth_seen = max(

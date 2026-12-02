@@ -92,8 +92,8 @@ class Child:
 
 @dataclass
 class _PageBatch:
-    paths: list[str]
-    positions: dict[str, int]
+    chunks: list[list[str]]
+    chunk_for: dict[str, int]
     metadata: dict[str, PageMeta]
     current: int = -1
     bodies: dict[str, bytes] = field(default_factory=dict)
@@ -135,14 +135,15 @@ class StoreSnapshot:
         if rel in prefetched:
             return prefetched[rel]
         batch = self.memo.get("page_batch")
-        if batch is not None and rel in batch.positions:
+        if batch is not None and rel in batch.chunk_for:
             meta = batch.metadata.get(rel)
             if meta is None:
                 return None
-            chunk = batch.positions[rel] // KEYS_PER_QUERY
+            chunk = batch.chunk_for[rel]
             if batch.current != chunk:
                 # Only an actual byte read loads bodies; moving through a collision bucket releases the previous batch.
-                batch.bodies = self.bodies(batch.paths[chunk * KEYS_PER_QUERY:(chunk + 1) * KEYS_PER_QUERY])
+                batch.bodies.clear()
+                batch.bodies = self.bodies(batch.chunks[chunk])
                 batch.current = chunk
             return StoredPage(batch.bodies[rel], meta)
         row = self.connection.execute(
@@ -162,7 +163,7 @@ class StoreSnapshot:
             page = prefetched[rel]
             return None if page is None else page.meta
         batch = self.memo.get("page_batch")
-        if batch is not None and rel in batch.positions:
+        if batch is not None and rel in batch.chunk_for:
             return batch.metadata.get(rel)
         row = self.connection.execute(
             f"SELECT {_META_COLUMNS} FROM {self._trusted('store_pages_meta')} WHERE path = ?", (rel,)
@@ -207,12 +208,26 @@ class StoreSnapshot:
         return {rel: metadata[rel] for rel in wanted if metadata[rel] is not None}
 
     @contextmanager
-    def prefetch(self, rels: Iterable[str]) -> Iterator[None]:
-        """Batch existing page readers' requested metadata and lazily bound their body cache."""
+    def prefetch(self, rels: Iterable[str], *, max_bytes: int | None = None) -> Iterator[None]:
+        """Batch metadata and lazily hold one body chunk. A page above the byte limit reads alone."""
         paths = list(dict.fromkeys(rels))
         metadata = self.page_metas(paths)
+        chunks: list[list[str]] = [[]]
+        chunk_for: dict[str, int] = {}
+        used = 0
+        for path in paths:
+            page = metadata.get(path)
+            size = page.size if page is not None else 0
+            chunk = chunks[-1]
+            if len(chunk) == KEYS_PER_QUERY or (max_bytes is not None and chunk and used + size > max_bytes):
+                chunk = []
+                chunks.append(chunk)
+                used = 0
+            chunk.append(path)
+            chunk_for[path] = len(chunks) - 1
+            used += size
         previous = self.memo.get("page_batch")
-        self.memo["page_batch"] = _PageBatch(paths, {path: index for index, path in enumerate(paths)}, metadata)
+        self.memo["page_batch"] = _PageBatch(chunks, chunk_for, metadata)
         try:
             yield
         finally:

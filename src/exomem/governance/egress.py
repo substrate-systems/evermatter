@@ -2080,6 +2080,7 @@ def _active_grants_for_snapshot(
     content_hash: str | None,
     scope_ids: Iterable[str],
     authorization_context: authorization_session_lifecycle.AuthorizationSessionContext | None,
+    grant_index: authorization_session_authority.SessionGrantIndex | None = None,
 ) -> tuple[list[policy_module.StandingGrant], str]:
     """Resolve request-local grants against one exact content/membership snapshot."""
 
@@ -2090,10 +2091,17 @@ def _active_grants_for_snapshot(
     if authorization_context is None or content_hash is None:
         return active_grants, session_identity
 
-    connection: sqlite3.Connection | None = None
-    try:
-        connection = store.open_authorization_session_read_connection(vault_root)
-        session_grants, session_identity = authorization_session_authority.active_session_grants(
+    now = int(time.time())
+    if grant_index is not None:
+        session_grants, session_identity = grant_index.exact(
+            rel_path, content_hash, tuple(sorted(scope_ids)), context=authorization_context,
+            audience=audience, purpose=purpose, policy_fingerprint=policy.fingerprint, now=now,
+        )
+    else:
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = store.open_authorization_session_read_connection(vault_root)
+            session_grants, session_identity = authorization_session_authority.active_session_grants(
                 connection=connection,
                 context=authorization_context,
                 audience=audience,
@@ -2102,20 +2110,20 @@ def _active_grants_for_snapshot(
                 fingerprint=content_hash,
                 scope_ids=tuple(sorted(scope_ids)),
                 policy_fingerprint=policy.fingerprint,
-                now=int(__import__("time").time()),
+                now=now,
             )
-    except (
-        authorization_session_lifecycle.AuthorizationSessionUnavailable,
-        FileNotFoundError,
-        OSError,
-        sqlite3.Error,
-        store.UnsupportedGovernanceSchema,
-    ):
-        session_grants = ()
-        session_identity = "session-authority-unavailable"
-    finally:
-        if connection is not None:
-            connection.close()
+        except (
+            authorization_session_lifecycle.AuthorizationSessionUnavailable,
+            FileNotFoundError,
+            OSError,
+            sqlite3.Error,
+            store.UnsupportedGovernanceSchema,
+        ):
+            session_grants = ()
+            session_identity = "session-authority-unavailable"
+        finally:
+            if connection is not None:
+                connection.close()
     active_grants.extend(
         policy_module.StandingGrant(
             id=grant.grant_id,
@@ -2652,6 +2660,7 @@ def _decide_path(
     principal: RequestPrincipal | None = None,
     page_snapshot: bytes | None = None,
     on_unavailable: Callable[[], None] | None = None,
+    grant_index: authorization_session_authority.SessionGrantIndex | None = None,
 ) -> Decision | None:
     """Decide one path, memoized per request identity AND page identity.
 
@@ -2778,6 +2787,7 @@ def _decide_path(
         content_hash=live_content_hash,
         scope_ids=scope_ids,
         authorization_context=authorization_context,
+        grant_index=grant_index,
     )
 
     key = (
@@ -2927,6 +2937,7 @@ def _visible_candidates(
     *,
     principal: RequestPrincipal | None,
     purpose: str | None,
+    grant_index: authorization_session_authority.SessionGrantIndex | None = None,
 ) -> tuple[str, ...]:
     """The pages holding one id that the caller may see, as if the rest were absent."""
     candidates = tuple(
@@ -2957,6 +2968,7 @@ def _visible_candidates(
                 grants_hash=grants_hash,
                 authorization_session=who.authorization_session_id,
                 authorization_context=who.verified_authorization_session,
+                grant_index=grant_index,
             )
         )
         is not None
@@ -2975,28 +2987,30 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
         return memory_refs.ReferenceIndex(vault_root)
 
     basis: ReleaseBasis | None = None
-    granted: frozenset[str] = frozenset()
+    grant_index: authorization_session_authority.SessionGrantIndex | None = None
     levels: dict[frozenset[str], int] = {}
 
     def admit_owners(paths: Iterable[str]) -> Iterable[str]:
+        from .. import runtime_resources
         from ..vault_store import mode as store_mode
         from ..vault_store import read as store_read
         from . import page_admission
 
-        nonlocal basis, granted
+        nonlocal basis, grant_index
         with release_decision_context(vault_root):
             if basis is None:
                 basis = release_basis(vault_root, purpose=purpose)
                 # The admitted view also gives no extra access when grant authority is unavailable.
-                granted = session_grant_paths(vault_root, basis) or frozenset()
+                grant_index = _session_grant_index(vault_root, basis)
             if basis.withheld:
                 return ()
+            assert grant_index is not None
             wanted = [
                 path for path in paths
                 if not reserved_paths.classify_logical(path).blocked
                 and not lifecycle.is_tombstoned_in(basis.tombstones, path)
             ]
-            ordinary = [path for path in wanted if path not in granted]
+            ordinary = [path for path in wanted if path not in grant_index.by_path]
             scopes = page_admission.scopes_many(vault_root, ordinary, basis.policy)
             visible = []
             exceptional = []
@@ -3013,8 +3027,12 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
                 with store_read.request_snapshot(vault_root), ExitStack() as reads, deciding(exceptional):
                     if store_mode.store_mode_for_reads(vault_root):
                         snapshot = reads.enter_context(store_read.snapshot(vault_root))
-                        reads.enter_context(snapshot.prefetch(exceptional))
-                    visible.extend(_visible_candidates(vault_root, exceptional, principal=None, purpose=purpose))
+                        reads.enter_context(snapshot.prefetch(
+                            exceptional, max_bytes=runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES,
+                        ))
+                    visible.extend(_visible_candidates(
+                        vault_root, exceptional, principal=basis.who, purpose=basis.purpose, grant_index=grant_index,
+                    ))
             return visible
 
     return memory_refs.ReferenceIndex(vault_root, admit_settled_owners=admit_owners)
@@ -9345,20 +9363,22 @@ def session_grant_paths(vault_root: Path, basis: ReleaseBasis) -> frozenset[str]
     pages. A caller with no verified session has none. Grants that cannot be read leave any page possibly
     named, as `_visible_candidates` treats them.
     """
+    if basis.who.verified_authorization_session is None or basis.withheld:
+        return frozenset()
+    index = _session_grant_index(vault_root, basis)
+    return frozenset(index.by_path) if index.binding is not None else None
+
+
+def _session_grant_index(vault_root: Path, basis: ReleaseBasis) -> authorization_session_authority.SessionGrantIndex:
     context = basis.who.verified_authorization_session
     if context is None or basis.withheld:
-        return frozenset()
-    named: set[str] = set()
-
-    def collect(path: str) -> None:
-        named.add(path)  # a path resolved to nothing activates no grant and reads no bytes
-
+        return authorization_session_authority.SessionGrantIndex({})
     connection: sqlite3.Connection | None = None
     try:
         connection = store.open_authorization_session_read_connection(vault_root)
-        authorization_session_authority.active_session_grants_for_projection_resolver(
+        return authorization_session_authority.read_session_grant_index(
             connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
-            resolve=collect, policy_fingerprint=basis.policy.fingerprint, now=int(time.time()),
+            policy_fingerprint=basis.policy.fingerprint, now=int(time.time()),
         )
     except (
         authorization_custody.AuthorizationCustodyUnavailable,
@@ -9369,11 +9389,10 @@ def session_grant_paths(vault_root: Path, basis: ReleaseBasis) -> frozenset[str]
         ValueError,
         TypeError,
     ):
-        return None
+        return authorization_session_authority.SessionGrantIndex({})
     finally:
         if connection is not None:
             connection.close()
-    return frozenset(named)
 
 
 def scope_set_level(basis: ReleaseBasis, scopes: frozenset[str]) -> int:

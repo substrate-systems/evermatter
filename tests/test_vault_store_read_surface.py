@@ -713,6 +713,18 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
         expected["external"] = {"available": False, "reason": "audience_restricted"}
     elif sample == "adopt_vault:scan-only":
         expected["external"]["semantic_census"] = {"available": False, "reason": "audience_restricted"}
+    if sample in ("overview", "adopt_vault:scan-only"):
+        external = expected["external"]
+        structure = external if sample == "overview" else external["overview"]
+        # This fixture fits in the whole file-mode tree. Its displayed rows give
+        # the folders with admitted files, without counting empty directories.
+        assert all(row["children_omitted"] == 0 for row in structure["tree"])
+        shown = [row for row in structure["tree"] if row["files_recursive"]]
+        structure["skipped"]["dirs"] = []
+        structure["totals"]["dirs"] = sum(bool(row["path"]) for row in shown)
+        structure["totals"]["max_depth_seen"] = max((row["depth"] for row in shown), default=0)
+        if sample == "adopt_vault:scan-only":
+            external["summary"]["totals"] = copy.deepcopy(structure["totals"])
     if sample == "observe_memory:supersede":
         # The store preview binds a stored relationship to its transition token.
         for caller, scope in callers.items():

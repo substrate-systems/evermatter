@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 
 import pytest
@@ -122,6 +123,7 @@ def test_withheld_content_does_not_change_skipped_folder_diagnostics(stored, wri
     restrict_external(stored, 'tags: ["secret"]')
     write.commit(writer, put(f"{folder}/Open.md", b"# Open\n"))
     settle(stored, writer)
+    (stored / folder / "Empty").mkdir(parents=True)
     command = next(command for command in commands.COMMANDS if command.name == "overview")
 
     def report(include_hidden=False):
@@ -132,6 +134,7 @@ def test_withheld_content_does_not_change_skipped_folder_diagnostics(stored, wri
         included_before = report(include_hidden=True)
     hidden = f"{folder}/Storage/_attachments"
     write.commit(writer, put(f"{hidden}/Withheld.md", b"---\ntags: [secret]\n---\n# Withheld\n"))
+    write.commit(writer, put(f"{folder}/Empty/Withheld.md", b"---\ntags: [secret]\n---\n# Withheld\n"))
     settle(stored, writer)
     shutil.rmtree(stored / hidden, ignore_errors=True)
 
@@ -151,6 +154,36 @@ def test_restricted_overview_reports_managed_root_from_admitted_pages(stored, wr
         assert report["totals"]["files"] == 0
         assert report["kb"] == {"present": False}
     assert invoke_command(command, stored)["kb"]["present"] is True
+
+    managed = stored / "Knowledge Base"
+    (managed / "_Governance/rules/secret-external.yaml").unlink()
+    loose = stored / "Loose"
+    loose.mkdir()
+    (loose / "Visible.txt").write_text("A visible file", encoding="utf-8")
+    with read.snapshot(stored) as snapshot:
+        sections = sorted({
+            path.removeprefix("Knowledge Base/").split("/", 1)[0]
+            for path in snapshot.page_paths() if path.startswith("Knowledge Base/")
+        })
+    (managed / "_access.yaml").write_text(json.dumps({"excluded": sections}), encoding="utf-8")
+    settle(stored, writer)
+
+    with request_scope(EXTERNAL):
+        assert invoke_command(command, stored)["kb"] == {"present": False}
+        assert invoke_command(command, stored, path="Loose")["kb"] == {"present": False}
+
+
+def test_restricted_overview_respects_a_skipped_managed_root(stored, writer, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "_attachments")
+    write.commit(writer, put("_attachments/Notes/Visible.md", b"# Visible\n"))
+    settle(stored, writer)
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+
+    with request_scope(EXTERNAL):
+        assert invoke_command(command, stored)["kb"] == {"present": False}
+        assert invoke_command(command, stored, include_hidden=True)["kb"] == {
+            "present": True, "path": "_attachments", "files": 1,
+        }
 
 
 def test_semantic_census_batches_pages_and_keeps_file_and_byte_limits(

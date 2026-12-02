@@ -316,12 +316,12 @@ def test_a_page_that_a_session_grant_names_is_decided_by_the_per_path_chain(stor
     granted = {"paths": {SECRET}, "readable": True}
     monkeypatch.setattr(egress.store, "open_authorization_session_read_connection", lambda root: SimpleNamespace(close=lambda: None))
 
-    def resolver(connection, *, resolve, **_kwargs):
+    def grant_index(connection, *, context, audience, purpose, policy_fingerprint, **_kwargs):
         if not granted["readable"]:
             raise authorization_session_lifecycle.AuthorizationSessionUnavailable
-        for path in sorted(granted["paths"]):
-            resolve(path)
-        return ()
+        return authorization_session_authority.SessionGrantIndex(
+            {path: [] for path in granted["paths"]}, (context, audience, purpose, policy_fingerprint),
+        )
 
     def grants(**kwargs):
         path, digest = kwargs["path"], kwargs["fingerprint"]
@@ -337,7 +337,7 @@ def test_a_page_that_a_session_grant_names_is_decided_by_the_per_path_chain(stor
         )
         return (grant,), "with-grant"
 
-    monkeypatch.setattr(authorization_session_authority, "active_session_grants_for_projection_resolver", resolver)
+    monkeypatch.setattr(authorization_session_authority, "read_session_grant_index", grant_index)
     monkeypatch.setattr(authorization_session_authority, "active_session_grants", grants)
     decided = []
     path_levels = egress.path_levels

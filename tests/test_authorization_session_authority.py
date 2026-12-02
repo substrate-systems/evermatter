@@ -507,6 +507,37 @@ def test_fabricated_context_and_policy_or_membership_drift_fail_closed_without_b
     assert changed_policy == ()
 
 
+def test_session_grant_index_matches_only_reviewed_live_membership() -> None:
+    authority = _authority_module()
+    connection, activation_digest = _connection()
+    session = _open(connection, _custody(activation_digest))
+    path = "Notes/shared.md"
+    fingerprint = "4" * 64
+    scopes = ("scope-a", "scope-b")
+    grant = _mint_and_redeem(
+        authority, connection, session, purpose="support", path=path, fingerprint=fingerprint,
+        reviewed_scope_ids=("scope-a",), current_scope_ids=scopes,
+    )
+    binding = {
+        "context": session.context,
+        "audience": "principal:person-1",
+        "purpose": "support",
+        "policy_fingerprint": POLICY_FINGERPRINT,
+        "now": NOW + 3,
+    }
+    index = authority.read_session_grant_index(connection, **binding)
+    expected = authority.active_session_grants(
+        connection, path=path, fingerprint=fingerprint, scope_ids=scopes, **binding,
+    )
+    assert expected[0] == (grant,)
+    assert index.exact(path, fingerprint, scopes, **binding) == expected
+    assert not index.exact(path, "6" * 64, scopes, **binding)[0]
+    assert not index.exact(path, fingerprint, ("scope-a",), **binding)[0]
+    assert not index.exact(path, fingerprint, scopes, **{**binding, "purpose": "another"})[0]
+    assert not index.exact(path, fingerprint, scopes, **{**binding, "policy_fingerprint": "7" * 64})[0]
+    assert not index.exact(path, fingerprint, scopes, **{**binding, "now": grant.expires_at + 1})[0]
+
+
 def test_multi_item_token_preserves_each_path_fingerprint_pair() -> None:
     authority = _authority_module()
     connection, activation_digest = _connection()

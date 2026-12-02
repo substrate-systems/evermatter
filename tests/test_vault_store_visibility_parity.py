@@ -35,7 +35,7 @@ from test_vault_store_read_surface import (
 )
 from test_vault_store_readers import EXTERNAL
 
-from exomem import memory_refs
+from exomem import memory_refs, runtime_resources
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance import (
@@ -162,8 +162,7 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
         patch.setattr(egress.store, "open_authorization_session_read_connection",
                       lambda _root: SimpleNamespace(close=lambda: None))
         patch.setattr(authorization_session_authority, "active_session_grants", active_grants)
-        patch.setattr(authorization_session_authority, "active_session_grants_for_projection_resolver",
-                      grant_candidates)
+        patch.setattr(authorization_session_authority, "read_session_grant_index", grant_candidates)
         with request_scope(session), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
             snapshot.connection.set_trace_callback(statements.append)
             try:
@@ -185,20 +184,41 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
     with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as writer:
         with writer.transaction() as tx:
             tx.executemany("DELETE FROM page_admission WHERE path = ?", [(path,) for path in twins])
+    with read.snapshot(vault) as snapshot:
+        sizes = {path: meta.size for path, meta in snapshot.page_metas(twins).items()}
+    byte_limit = 2 * max(sizes.values())
     clear_reader_caches(vault)
     statements.clear()
-    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+    grant_reads.clear()
+
+    def no_grants(_connection, *, context, audience, purpose, policy_fingerprint, **_kwargs):
+        grant_reads.append(None)
+        return authorization_session_authority.SessionGrantIndex(
+            {}, (context, audience, purpose, policy_fingerprint),
+        )
+
+    with (
+        monkeypatch.context() as patch,
+        request_scope(session), read.request_snapshot(vault), read.snapshot(vault) as snapshot,
+    ):
+        patch.setattr(runtime_resources, "SEMANTIC_SMALL_RESERVE_BYTES", byte_limit)
+        patch.setattr(egress.store, "open_authorization_session_read_connection",
+                      lambda _root: SimpleNamespace(close=lambda: None))
+        patch.setattr(authorization_session_authority, "active_session_grants", active_grants)
+        patch.setattr(authorization_session_authority, "read_session_grant_index", no_grants)
         snapshot.connection.set_trace_callback(statements.append)
         try:
             page = answer(command, vault, {**arguments, "links": False}, source_schema, store=True)
         finally:
             snapshot.connection.set_trace_callback(None)
     assert page.get("ref") == memory_refs.memory_ref(identity)
+    assert grant_reads.count(None) == 1 and not (set(grant_reads) & twins), grant_reads
     exceptional_body_reads = [
         sql for sql in statements
         if "body FROM " in sql and "store_pages" in sql and any(path in sql for path in twins)
     ]
-    assert 0 < len(exceptional_body_reads) < len(twins), exceptional_body_reads
+    assert 1 < len(exceptional_body_reads) < len(twins), exceptional_body_reads
+    assert all(sum(size for path, size in sizes.items() if path in sql) <= byte_limit for sql in exceptional_body_reads)
 
     def point_and_hit_refs():
         page = external_answer(command, vault, arguments, source_schema)

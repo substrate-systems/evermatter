@@ -214,6 +214,13 @@ Every place that installs a request scope SHALL bind the admitted view. The snap
 
 Converted store readers SHALL use governed views where no trusted access rule applies. A governed view SHALL expose only identity and metadata. `released_inbound` SHALL expose the link line and `raw_target` if the source reaches the release floor. `named_pages` and `notice_pages` SHALL expose path and level only. An edge SHALL require release of both ends and its author page.
 
+#### Scenario: An overview reports the folders its filtering caller can see
+
+- **WHEN** a filtering caller requests a store overview
+- **THEN** folder counts and depth come from folders containing admitted files
+- **AND** skipped folders do not disclose names
+- **AND** the managed root marker uses admitted pages that the overview walk can count
+
 #### Scenario: A hub's visible inbound count is one statement
 
 - **WHEN** a restricted caller counts the visible inbound links of a page that thousands of pages link to
