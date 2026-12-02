@@ -6221,12 +6221,16 @@ def upsert_after_write(vault_root: Path, written_paths: list[Path]) -> bool:
     first search builds it whole. The database owns the lexical rows in store
     mode, even when startup replays a receipt created in file mode.
     """
+    from . import find_corpus
+
     if not _catalog_usable():
         return True
     md = _lexical_markdown(written_paths)
-    if not md or not lexical_path(vault_root).exists() or _file_repair_is_moot(vault_root):
+    if not md or not lexical_path(vault_root).exists():
         return True
     try:
+        if find_corpus.store_serves(vault_root):
+            return True
         get_store(vault_root).upsert_paths(md)
     except Exception as e:  # noqa: BLE001
         log.warning("lexical sidecar upsert skipped (%s)", e)

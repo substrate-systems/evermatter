@@ -98,6 +98,17 @@ def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored):
     assert lexstore.search_bm25(stored, "lighthouse", 3, scope="kb")
 
 
+def test_lexical_write_reports_incomplete_when_it_cannot_read_the_store_mode(vault, monkeypatch):
+    from exomem import find_corpus, lexstore
+
+    def unavailable(_vault):
+        raise OSError("temporary mode read failure")
+
+    monkeypatch.setattr(find_corpus, "store_serves", unavailable)
+
+    assert lexstore.upsert_after_write(vault, [vault / ALPHA]) is False
+
+
 def test_store_drain_derives_a_labelled_mention_from_canonical_entity_metadata(stored, writer):
     untyped = "Knowledge Base/Entities/Libraries/Unclassified.md"
     write.commit(writer, put(untyped, b"# Unclassified\n\nA page without frontmatter.\n"))
