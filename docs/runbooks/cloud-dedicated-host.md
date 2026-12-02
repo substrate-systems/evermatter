@@ -248,9 +248,10 @@ MTUs, so those connections keep working. The rehearsal keeps one pod at the
 VXLAN pod MTU and starts one at the WireGuard pod MTU, and a no-fragment ping
 and a 256 KiB TCP body cross between them both ways (check 14).
 
-If a run fails at the device check, run the same command again. Every run reads
-each node's flannel device, and recreates it while it differs from the
-configuration or a device of the other backend is left.
+If a run fails at the device check, do not run it again: a rerun skips the
+recreation when neither device exists. Restart K3s on that node, which creates
+the device from the configuration on disk: `ssh exomem-admin@<node> 'sudo systemctl restart k3s'`.
+Then read the device again with step 7. If it still fails, roll the backend back.
 
 ### Roll the backend back
 
@@ -268,7 +269,7 @@ and deletes the rules for 51830. It recreates the device: it deletes
 4. Read every node's flannel backend with the command of step 6 above. *Rehearsed: k3s-link check 17.*
 5. On each node, read the device: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 17.*
 6. On each node, list the firewall rules as in step 8 above, and list the cell pods as in step 9 above.
-7. If a cell runs on an agent, check pod traffic across the link from cellctl, which a cell's network policy admits to its health-only port. If none does, skip this step: no tenant's pod crosses the link, and cellctl raises `cell-unavailable` for a cell placed there later that it cannot reach. Read cellctl's node and the cell pods' IPs and nodes: `kubectl get pods --namespace exomem-cloud --selector app.kubernetes.io/name=cellctl --output wide` and `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell --output wide`. Pick a cell pod on another node than cellctl's, and read its readiness through cellctl: `kubectl --namespace exomem-cloud exec deployment/cellctl -- python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).status)' http://<pod IP>:8766/health/ready`. *The rehearsal keeps its pods and sends a no-fragment ping and a 256 KiB TCP body between them instead (k3s-link check 17).*
+7. If a cell runs on an agent, check pod traffic across the link. List the cells' serving pods, each named `cell-0`, and cellctl's pod, with their nodes and IPs: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell --field-selector metadata.name=cell-0 --output wide` and `kubectl get pods --namespace exomem-cloud --selector app.kubernetes.io/name=cellctl --output wide`. Pick a `cell-0` that has an IP, on another node than cellctl's. Read its readiness through cellctl, which the cell's network policy admits to its health-only port. The everyday kubeconfig cannot exec, so run it on the server with the admin kubeconfig, as the scripted procedures of [Cloud operator access](cloud-operator-access.md) do: `ssh exomem-admin@<server> "sudo k3s kubectl --namespace exomem-cloud exec deployment/cellctl -- python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).status)' http://<pod IP>:8766/health/ready"`. If no cell runs on an agent, skip this step: no tenant's pod crosses the link. *The rehearsal keeps its pods and sends a no-fragment ping and a 256 KiB TCP body between them instead (k3s-link check 17).*
 8. Restart nothing: a pod that started under WireGuard has the smaller pod MTU, 1320, which fits the VXLAN path.
 9. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
 

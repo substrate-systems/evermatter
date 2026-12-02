@@ -16,7 +16,7 @@ The cluster SHALL carry all pod traffic between nodes through flannel's `wiregua
 
 ### Requirement: Every node can carry flannel's WireGuard
 
-Flannel's WireGuard port SHALL differ from the port of any WireGuard private link on the same host. The MTU that flannel gives a pod SHALL leave room for flannel's WireGuard overhead on the smallest link in use. A pod that started before a backend switch keeps its MTU until it next starts, and its traffic with a pod started after the switch SHALL still cross between nodes. K3s SHALL NOT be configured on a node where the WireGuard kernel module cannot load.
+Flannel's WireGuard port SHALL differ from the port of any WireGuard private link on the same host. The MTU that flannel gives a pod SHALL leave room for flannel's WireGuard overhead on the smallest link in use. A pod that started before a backend switch keeps its MTU until it next starts. Its TCP traffic with a pod started after the switch, and its packets no larger than the new pod MTU, SHALL still cross between nodes; a larger don't-fragment packet is refused with a fragmentation-needed reply to its sender. K3s SHALL NOT be configured on a node where the WireGuard kernel module cannot load.
 
 #### Scenario: A host whose private link is WireGuard
 

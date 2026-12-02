@@ -524,8 +524,8 @@ CA was rotated:
     link when it ends.
 17. **1.2:** the rollback to VXLAN, by the same steps. Each node must run
     `flannel.1` at the VXLAN pod MTU with no `flannel-wg`, and every Node's
-    annotation must read `vxlan`. The ping pods are not recreated, as the
-    runbook restarts nothing, and the traffic of check 14 must cross both
+    annotation must read `vxlan`. The ping pods must keep their containers, as
+    the runbook restarts nothing, and the traffic of check 14 must cross both
     ways.
 
 The report (`exomem-k3s-link-rehearsal-report-v1`) records each check's

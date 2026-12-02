@@ -1084,30 +1084,36 @@ def ping_pod_containers(link: Link) -> dict[str, list[str | None]]:
             for pod in ping_pods(link).values()}
 
 
-def restart_ping_pods(link: Link, *nodes: str) -> None:
-    """Recreates the ping pods of `nodes`, or of both nodes when none is named."""
+def restart_ping_pod(link: Link, node: str) -> None:
+    """Recreates the ping pod of `node`, as a pod that starts after the switch."""
 
     assert link.server is not None
-    pods = ping_pods(link)
     link.server.k3s.kubectl("delete", "pod", "--namespace", "default", "--wait=true", "--timeout=120s",
-                            *(pods[node] for node in nodes or pods))
+                            ping_pods(link)[node])
     start_ping_pods(link)
 
 
 def pod_eth0_mtu(link: Link, pod: str, deadline_seconds: float = 60) -> str:
     """The pod's eth0 MTU. Right after a node's K3s restart, its kubelet can
-    refuse an exec for a while, so the read retries until `deadline_seconds`.
-    A read that never succeeds returns the last exec error, marked, never an
-    empty value that reads like a wrong MTU."""
+    refuse an exec for a while, so the read retries until `deadline_seconds`,
+    each call bounded by the time left. A read that never succeeds returns
+    the last error, marked, never an empty value that reads like a wrong MTU."""
 
+    assert link.server is not None
     end = time.monotonic() + deadline_seconds
-    while True:
-        read = in_pod(link, pod, "cat", "/sys/class/net/eth0/mtu")
+    error = "no read"
+    while (left := end - time.monotonic()) > 0:
+        try:
+            read = link.server.k3s.kubectl("exec", "--namespace", "default", pod, "--", "cat",
+                                           "/sys/class/net/eth0/mtu", check=False, timeout=max(left, 1))
+        except subprocess.TimeoutExpired:
+            error = f"timed out after {deadline_seconds:.0f} s"
+            break
         if read.returncode == 0 and read.stdout.strip():
             return read.stdout.strip()
-        if time.monotonic() >= end:
-            return f"unread (exit {read.returncode}): {read.stderr.strip()[-200:]}"
-        time.sleep(2)
+        error = f"exit {read.returncode}: {read.stderr.strip()[-200:]}"
+        time.sleep(min(2, max(end - time.monotonic(), 0)))
+    return f"unread ({error})"
 
 
 def require_mixed_mtu_traffic(link: Link, record: StepRecord, server_mtu: int, agent_mtu: int) -> None:
@@ -1319,7 +1325,7 @@ async def check_wireguard_pods(link: Link, record: StepRecord) -> None:
     a ping at the WireGuard pod MTU with fragmentation forbidden, and a TCP
     body of many segments. Catches pod traffic that the old MTU breaks."""
 
-    restart_ping_pods(link, AGENT_NAME)
+    restart_ping_pod(link, AGENT_NAME)
     require_mixed_mtu_traffic(link, record, link.flannel(VXLAN)["pod_mtu"], link.flannel(WIREGUARD)["pod_mtu"])
 
 
@@ -1446,8 +1452,13 @@ async def check_rollback(link: Link, record: StepRecord) -> None:
     Catches a rollback that leaves a node on WireGuard or on flannel-wg's
     routes, which would cut pod traffic between the nodes."""
 
+    before = ping_pod_containers(link)
     record.evidence["nodes"] = switch_backend(link, VXLAN)
     require_backend(link, record, VXLAN)
+    kept = ping_pod_containers(link) == before
+    record.evidence["ping_pods_kept_their_containers"] = kept
+    if not kept:
+        raise StepFailure("the rollback recreated a ping pod, so check 17 would not test the kept pods")
     require_mixed_mtu_traffic(link, record, link.flannel(VXLAN)["pod_mtu"], link.flannel(WIREGUARD)["pod_mtu"])
 
 
