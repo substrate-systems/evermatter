@@ -69,6 +69,7 @@ from . import corpus_aware as corpus_aware_module
 from . import create_directory as create_directory_module
 from . import create_file as create_file_module
 from . import dataset_values as dataset_values_module
+from . import date_precision as date_precision_module
 from . import deferred_write_advisory as deferred_write_advisory_module
 from . import delete_directory as delete_directory_module
 from . import delete_file as delete_file_module
@@ -1689,6 +1690,14 @@ def op_bootstrap(
                 "Last current date (YYYY-MM-DD); activation marks it expired afterward "
                 "and omits it from stance."
             ),
+            # The accepted values come from the shipped pack, so this line never drifts from it.
+            "date_precision": (
+                "`as_of_precision`/`until_precision`: how much of the date is known. "
+                f"as_of: {', '.join(date_precision_module.keys_for('as_of'))}; "
+                f"until: {', '.join(date_precision_module.keys_for('until'))}; "
+                f"default {date_precision_module.default().key}. "
+                "A month or year end expires from the period's first day; on_or_before from until."
+            ),
             # Names the list above rather than repeating it, so the rule costs no bytes per key.
             "metadata_form": (
                 "Each governed_unit_metadata key is a `- key: value` row in a rich `## Heading` "
@@ -2511,6 +2520,15 @@ def op_bootstrap(
             payload["due_state"] = due_block
     except Exception:  # noqa: BLE001 — a due-state count never breaks a bootstrap
         log.debug("due-state projection unavailable for bootstrap", exc_info=True)
+    try:
+        from . import owner_identity as owner_identity_module
+
+        # The owner's own page, read from stored rows; a caller that something could be withheld from gets none.
+        owner_block = owner_identity_module.block_for_caller(vault_root)
+        if owner_block is not None:
+            payload["owner_page"] = owner_block
+    except Exception:  # noqa: BLE001 — the owner's page never breaks a bootstrap
+        log.debug("owner page unavailable for bootstrap", exc_info=True)
     payload = capabilities_module.project_call_routes(payload)
     compact_payload = _filter_bootstrap_payload(payload, active_descriptor)
     # Behavioral instructions must survive ordinary head/tail tool-output
@@ -2573,6 +2591,19 @@ def op_bootstrap(
     return result
 
 
+def _attach_owner_page(vault_root: Path, packet: dict) -> None:
+    """Add the compact owner's page block to a recall packet for the owner audience. Never raises."""
+    try:
+        from . import owner_identity as owner_identity_module
+
+        block = owner_identity_module.block_for_caller(vault_root, compact=True)
+    except Exception:  # noqa: BLE001 — the owner's page never breaks a recall
+        log.debug("owner page unavailable for recall", exc_info=True)
+        return
+    if block is not None:
+        packet["owner_page"] = block
+
+
 def _bootstrap_latency_block(*, full: bool = False) -> list[dict] | None:
     """The calling client's recall-latency breaches, from the in-process watch only."""
     try:
@@ -2619,8 +2650,9 @@ def _session_bootstrap_projection(compact: dict) -> dict:
             if key in compact["authoring_contract"]["post_write"]
         }
     }
-    if "due_state" in compact:
-        session["due_state"] = compact["due_state"]
+    for key in ("due_state", "owner_page"):
+        if key in compact:
+            session[key] = compact[key]
     session["loaded_operating_rules_prerequisite"] = (
         "The installed skill operating rules are loaded and match skill_contract."
     )
@@ -4294,6 +4326,8 @@ def op_audit(
       `project:` instead of plural `projects:`.
     - `unregistered_project_key`: a `project`/`projects` value not in the
       registry (typo or genuinely new scope).
+    - `owner_identity`: two or more live pages carry the owner's self mark, so
+      none is the owner's page. The finding names every page.
     - `embedding_drift`: vector sidecar rows out of sync with disk (a file
       changed/added/removed since it was last embedded).
     - `relevance_pairs_pending`: real-usage (query -> cited_path) labels not
@@ -7650,6 +7684,9 @@ def op_activate_context(
 
                         # Guarded material supplies relevance; the agent decides whether to raise it.
                         due_state_module.for_activation(vault_root, packet, purpose=purpose)
+                        # The owner's own page, from stored rows, after the guard: a withheld or restricted caller gets none.
+                        if _abstention_reason(packet) != activation_result_module.WITHHELD:
+                            _attach_owner_page(vault_root, packet)
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
                         if carry_notices:
