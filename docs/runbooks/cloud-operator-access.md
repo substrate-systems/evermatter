@@ -36,8 +36,8 @@ Use the least identity that does the job.
   and the read of a pod that exec makes first, and nothing else. It reads no Secret,
   because a cell's Secret holds keys that outlive the opening. Run every other
   command of the task, every read, write and log included, as the admin kubeconfig
-  in the same node session. No file for the identity outlives the task,
-  and client certificates cannot be revoked, so the cluster ends the opening: its
+  in the same node session. No file for the identity outlives the task, and
+  client certificates cannot be revoked, so the cluster ends the opening: its
   certificate lasts an hour, and the reaper restarts the pods of a namespace once
   its last binding has lapsed.
 
@@ -339,9 +339,9 @@ gave no more. It then binds the one-cell role to the new user in each namespace
 you name. Each binding lapses once the bound (`breakGlass.maxTtlMinutes`, 55
 minutes by default) has passed since the certificate began. The script prints
 that time as `lapses=`. A mint that fails keeps nothing. The block below names
-the cell's own namespace. For a task that needs only a
-scratch namespace, create that namespace first and name it in the script's
-`mint` call instead, as the export runbook does.
+the cell's own namespace. For a task that needs only a scratch namespace,
+create that namespace first and name it in the script's `mint` call instead, as
+the export runbook does.
 
 <!-- rehearsed: mint-break-glass -->
 ```bash
