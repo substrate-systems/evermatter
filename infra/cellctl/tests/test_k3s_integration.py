@@ -1159,8 +1159,15 @@ def test_owner_export_packs_the_real_volume_and_serves_one_verified_archive(
         (tmp_path / "export.zip").unlink(missing_ok=True)
 
 
-@pytest.mark.parametrize("verification", [False, True], ids=["lifecycle", "restic_verification"])
-def test_cellctl_against_a_real_k3s_cluster(k3s: K3sCluster, cell_db: CellDatabase, verification: bool) -> None:
+@pytest.mark.parametrize(
+    ("verification", "verifier_outage"),
+    [(False, False), (True, False), (False, True)],
+    ids=["lifecycle", "restic_verification", "image_verifier_outage"],
+)
+def test_cellctl_against_a_real_k3s_cluster(
+    k3s: K3sCluster, cell_db: CellDatabase, monkeypatch: pytest.MonkeyPatch,
+    verification: bool, verifier_outage: bool,
+) -> None:
     # === setup: images, RBAC/VAP/StorageClass, the real cellctl identity ===
 
     print("[3.10] building and importing the stand-in cell images (good + never-ready)")
@@ -1481,6 +1488,20 @@ def test_cellctl_against_a_real_k3s_cluster(k3s: K3sCluster, cell_db: CellDataba
     # restic snapshot id recorded, and a desired-state flip to read_only
     # honored only once the hold ends. ===
 
+    if verifier_outage:
+        # Use the same Kyverno installation as the attestations suite. The cell above already serves
+        # its current image, as it would when enabling the tier on a cluster with existing cells.
+        monkeypatch.syspath_prepend(str(REPO_ROOT / "tests"))
+        from test_hosted_k3s_admission import install_deploy_tier, stop_image_admission
+
+        from cellctl.manifests import CellManifestSpec, render_prepare_job
+
+        assert HELM and broken_image
+        tier = install_deploy_tier(k3s.name, HELM, [{"repository": repository, "builder": "example/standin"}])
+        _wait_for_policies_to_type_check(k3s.name, "exomem-cell-job-image")
+        probe_spec = CellManifestSpec(cell_id=cell_id, image=broken_image, replicas=0, read_only=False)
+        stop_image_admission(tier, render_prepare_job(probe_spec, node=node_name, image=broken_image))
+
     print("[3.10] scenario: nightly backup hold begins; flip desired_state to read_only mid-hold")
     # Task 1.7: with swap active on the cell's node, the custody observation says so and
     # compliance reads unmet, never met.
@@ -1524,6 +1545,11 @@ def test_cellctl_against_a_real_k3s_cluster(k3s: K3sCluster, cell_db: CellDataba
         lambda: _reconciled_to("running"),
         timeout=60, interval=2, description="cell to resume running before the upgrade scenarios",
     )
+
+    if verifier_outage:
+        _wait_for(_converged, timeout=90, interval=2, description="serving readiness after backup with Kyverno down")
+        assert asyncio.run(_row())["last_backup_snapshot"] == snapshot_id
+        return
 
     if verification:
         from cellctl.restic_verification import VerificationConfig, VerificationReceipt
@@ -2963,8 +2989,7 @@ def _apply_server_side(k3s_name: str, documents: list[dict[str, Any]]) -> None:
 
 
 # Task 4.9: the native rules of the deploy tier, as the chart renders them with `operatorDeploy.enabled=true`.
-# Kyverno's policies, which verify the images that these rules let through, are left out: the admission suite
-# (tests/test_hosted_k3s_admission.py) is the one that runs Kyverno.
+# Export proof needs only the native rules. The outage case also installs Kyverno with the admission suite's fixture.
 DEPLOY_TIER_NATIVE_KINDS = ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding")
 
 
