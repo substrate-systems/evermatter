@@ -19,11 +19,16 @@ deny contains message if {
   message := sprintf("%s/%s uses hostPath", [input.kind, input.metadata.name])
 }
 
+approved_hcloud_csi_chart := sprintf("%s-%s", [chart.name, chart.version]) if {
+  some chart in data.dependencies
+  chart.name == "hcloud-csi"
+}
+
 approved_hcloud_csi_node if {
   input.kind == "DaemonSet"
   input.metadata.name == "exomem-platform-hcloud-csi-node"
   input.metadata.namespace == "exomem-platform"
-  input.metadata.labels["helm.sh/chart"] == "hcloud-csi-2.24.2"
+  input.metadata.labels["helm.sh/chart"] == approved_hcloud_csi_chart
 }
 
 approved_hcloud_csi_paths := {
@@ -121,6 +126,8 @@ deny contains message if {
 # privileged. No other container of that DaemonSet, and no other workload, is exempted.
 approved_hcloud_csi_image := sprintf("%s:%s", [driver.name, driver.tag]) if {
   driver := data["hcloud-csi"].node.image.hcloudCSIDriver
+  # Changing the chart values cannot extend host privileges to another publisher.
+  driver.name == "docker.io/hetznercloud/hcloud-csi-driver"
 }
 
 approved_hcloud_csi_privileged(container) if {

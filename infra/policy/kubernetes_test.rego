@@ -9,7 +9,7 @@ hcloud_node(containers) := {
   "metadata": {
     "name": "exomem-platform-hcloud-csi-node",
     "namespace": "exomem-platform",
-    "labels": {"helm.sh/chart": "hcloud-csi-2.24.2"},
+    "labels": {"helm.sh/chart": approved_hcloud_csi_chart},
   },
   "spec": {"template": {"spec": {"initContainers": null, "containers": containers}}},
 }
@@ -59,6 +59,18 @@ test_the_hcloud_driver_name_elsewhere_cannot_be_privileged if {
 test_the_hcloud_node_driver_from_another_image_cannot_be_privileged if {
   doc := hcloud_node([{"name": "hcloud-csi-driver", "image": pinned, "securityContext": {"privileged": true}}])
   "DaemonSet/exomem-platform-hcloud-csi-node uses a privileged container" in deny with input as doc
+}
+
+test_a_values_change_cannot_extend_privilege_to_another_publisher if {
+  driver := {"name": "registry.example/untrusted-csi", "tag": "v1@sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+  doc := hcloud_node([{
+    "name": "hcloud-csi-driver",
+    "image": sprintf("%s:%s", [driver.name, driver.tag]),
+    "securityContext": {"privileged": true},
+  }])
+  "DaemonSet/exomem-platform-hcloud-csi-node uses a privileged container" in deny
+    with input as doc
+    with data["hcloud-csi"].node.image.hcloudCSIDriver as driver
 }
 
 test_a_stale_hcloud_node_driver_cannot_be_privileged if {

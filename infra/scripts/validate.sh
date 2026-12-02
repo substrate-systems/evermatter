@@ -89,7 +89,11 @@ HELM_REPOSITORY_CACHE="${helm_repository_cache}" \
   --values "${infra_dir}/helm/platform/values.validation.yaml" \
   --include-crds > "${render_dir}/platform.yaml"
 "${kubeconform_bin}" -strict -summary -ignore-missing-schemas "${render_dir}/platform.yaml"
-policy_args=(--policy "${infra_dir}/policy" --data "${infra_dir}/helm/platform/values.yaml")
+policy_args=(
+  --policy "${infra_dir}/policy"
+  --data "${infra_dir}/helm/platform/Chart.yaml"
+  --data "${infra_dir}/helm/platform/values.yaml"
+)
 "${conftest_bin}" verify "${policy_args[@]}"
 "${conftest_bin}" test --show-builtin-errors "${policy_args[@]}" "${render_dir}/platform.yaml"
 

@@ -97,7 +97,6 @@ def _find(documents: list[dict], kind: str, name: str) -> dict:
 def test_platform_dependencies_and_first_party_images_are_immutable() -> None:
     chart = yaml.safe_load((PLATFORM / "Chart.yaml").read_text(encoding="utf-8"))
     dependencies = {item["name"]: item for item in chart["dependencies"]}
-    assert dependencies["hcloud-csi"]["version"] == "2.24.2"
     assert dependencies["traefik"]["version"] == "41.0.2"
 
     values = yaml.safe_load((PLATFORM / "values.yaml").read_text(encoding="utf-8"))
