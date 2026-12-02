@@ -35,11 +35,12 @@
   - Evidence: the blind review's APPROVE note on PR #3349 (https://github.com/substrate-systems/evermatter/pull/3349#issuecomment-7227709399), after two correction rounds; merged as 3a038b863. Task 2.4's APPROVE note on PR #3521 (https://github.com/substrate-systems/evermatter/pull/3521#issuecomment-7298281654); merged as bd651702c. The archive PR carries its own review note.
 - [x] 3.2 Real-model round (`eval-loop`, subscription models only): a turn that asks what a named person owes, and one that names the person without the tally. Record whether the agent answers from `subject_records`, reports an unknown amount as unknown, and stays silent on the tally when the turn does not ask.
   - Evidence: one round on an invented store vault, Sonnet 5.5 and Opus 5.5, one draw each, with and without `subject` declared. The server served the tally only on the owe turn with `subject` declared, and no unknown amount read as 0. The silence criterion failed: on the turn that did not ask, both agents queried the ledger themselves and put the debts in the answer. The block did not change the answers: on the owe turn, the declared and undeclared runs gave the same net amount, and both queried the rows. The sign meaning comes from the field `description`, which both arms carry.
-- [ ] 3.3 Operator vault step after release:
+- [x] 3.3 Operator vault step after release:
   1. Declare `subject` on the target Records collection.
   2. Check that its storage is a Markdown-items collection or a typed-v2 summary collection, since any other encoding reads `unavailable`.
   3. Check that the incident turns hold at least one term of the collection's effective `claims`.
   4. If a turn holds none, add its term to the manifest's `claims`.
   5. Run the real turn once, and check that the person's lead in `turn_slice.items` carries `exact_alias` in its `evidence`.
   6. If it does not, add the name that the turn uses to `aliases` on the person's entity page, and run the turn again.
-- [ ] 3.4 Sync the deltas into the canonical specs and archive this change with `openspec archive`, after the strict gate passes.
+  - Evidence: on the installed release, the subject declaration and effective claim matched the typed summary collection. The alias resolved without an edit. The ready entry included the method, and its totals by state, overall total and unknown counts matched the complete Records query.
+- [x] 3.4 Sync the deltas into the canonical specs and archive this change with `openspec archive`, after the strict gate passes.

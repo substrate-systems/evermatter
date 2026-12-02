@@ -264,11 +264,10 @@ def effective_claims(
     observed: Mapping[str, Mapping[Any, Any]] | None,
 ) -> frozenset[str]:
     """Return declared plus recurring observed claim terms from complete values."""
+    declared = declared_claims(manifest.claims)
     if observed is None:
-        return declared_claims(manifest.claims)
-    terms: set[str] = set()
-    for values in (manifest.claims or {}).values():
-        terms.update(collection_claims.normalize_terms(values))
+        return declared
+    terms = set(declared)
 
     for name, spec in manifest.schema.fields.items():
         counts = observed.get(name)

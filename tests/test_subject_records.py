@@ -171,6 +171,19 @@ def test_a_turn_naming_a_person_and_the_ledger_gets_their_sums_unknowns_and_newe
     assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
 
 
+def test_a_total_past_the_integer_range_refuses_the_pair(store, monkeypatch, corpus_cache_on):
+    build(store, monkeypatch, rows=(
+        ("r1", MARA_REF, 2**63 - 1, "settled", "2026-11-01", "largest integer"),
+        ("r2", MARA_REF, 1, "provisional", "2026-11-02", "one more"),
+    ))
+
+    packet = _activate(store.root, turn=TURN)
+    [entry] = blocks(packet)
+    assert entry["state"] == "unavailable" and entry["reason"]
+    assert "total" not in entry and "by_state" not in entry
+    assert "state" not in packet["subject_records"]
+
+
 @pytest.mark.parametrize("layout", ["sqlite", "markdown-items"], ids=["typed rows", "json rows"])
 @pytest.mark.parametrize(("settled", "settled_sum", "total", "sentence"), [
     ((0.1, 0.2, -4.15), -3.85, 8.5,

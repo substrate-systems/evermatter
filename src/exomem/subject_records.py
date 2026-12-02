@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 import threading
 from collections import OrderedDict
@@ -51,6 +52,7 @@ from . import (
 from .collection_store import (
     connection,
     index_migrations,
+    native_numbers,
     native_operands,
     reference_index,
     typed_storage,
@@ -313,9 +315,8 @@ class _Reader:
     def _declaring(self) -> list[str]:
         """The collections with a link field whose current manifest declares `subject` and a claim of the turn, in id order.
 
-        Only these are admitted, so a vault with no ledger, or a turn that touches no ledger's claims, pays one
-        statement here and admits nothing; a manifest is read and parsed once per hash. The claims are tested again
-        on the admitted manifest (`_candidate`): this test only spares the admission.
+        A turn with no matching claims admits nothing. The catalogue takes one statement, and each cache miss
+        reads and parses its manifest. The claims are tested again on the admitted manifest (`_candidate`).
         """
         connection_ = self.session.connection
         found = []
@@ -458,6 +459,8 @@ class _Reader:
                 rows = sum(group["rows"] for group in groups)
                 if not rows:
                     return None  # every row that cites the anchor is withheld: the anchor reads as one nothing cites
+                known = [group["sum"] for group in groups if group["sum"] is not None]
+                total = _exact(sum(known), max(group["places"] for group in groups)) if known else None
                 newest = self._newest(lookup, subject, cells, citing) if subject.recent else []
         # SQLite's own errors (an integer sum past int64, an interrupted statement) carry no query error code.
         except (QueryError, ValueError, OverflowError, sqlite3.Error) as error:
@@ -473,9 +476,7 @@ class _Reader:
         if subject.state is not None:
             entry["by_state"] = [{"state": group["state"], "sum": group["sum"], "rows": group["rows"]}
                                  for group in sorted(groups, key=_state_order)]
-        known = [group["sum"] for group in groups if group["sum"] is not None]
-        entry["total"] = {"sum": _exact(sum(known), max(group["places"] for group in groups)) if known else None,
-                          "rows": rows}
+        entry["total"] = {"sum": total, "rows": rows}
         entry["unknown"] = {"measure": sum(group["unknown_measure"] for group in groups),
                             **({"order": sum(group["unknown_order"] for group in groups)}
                                if subject.order is not None else {})}
@@ -510,7 +511,7 @@ class _Reader:
         for row in found:
             state = cells.state_value(row[:width])
             rows, total, places, summed, unknown_measure, unknown_order = row[width:]
-            if rows - summed - unknown_measure:
+            if rows - summed - unknown_measure or (summed and total is None):
                 return None  # a present measure that no SQL sum holds exactly
             # A null state and a missing one are one group; a boolean never merges with its number.
             group = merged.setdefault((type(state).__name__, state), {
@@ -568,7 +569,13 @@ def _exact(total: Any, places: int) -> Any:
     of the values never has more places than they do. Adding 0.0 turns the -0.0 that a sum such as -0.1 - 0.2 + 0.3
     rounds to into 0.0, so no sentence reads "-0.0".
     """
-    return round(total, places) + 0.0 if isinstance(total, float) else total
+    if isinstance(total, float):
+        if not math.isfinite(total):
+            raise OverflowError("the real sum is not finite")
+        return round(total, places) + 0.0
+    if not native_numbers.LOW <= total <= native_numbers.HIGH:
+        raise OverflowError("the integer sum is outside the SQLite integer range")
+    return total
 
 
 def _without_numbers(reason: str, head: Mapping[str, Any], state: str) -> dict[str, Any]:
