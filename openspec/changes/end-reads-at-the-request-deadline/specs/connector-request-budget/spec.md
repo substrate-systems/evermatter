@@ -24,7 +24,7 @@ A needed read is one whose incomplete answer already refuses a search whose cata
 
 - **WHEN** the deadline arrives while a search reads the ranking that its answer needs
 - **THEN** the call ends with the refusal `SEARCH_DEADLINE_REACHED`, which tells the caller to narrow the search or retry after the wait
-- **AND** the call's budget names the stopped stage as truncated
+- **AND** the call's budget names the stopped stage, and no other stage, as truncated
 
 #### Scenario: A governed vault returns the refusal whole
 
@@ -38,9 +38,16 @@ Every lane that is not a needed read is optional. When the deadline stops an opt
 
 #### Scenario: An optional lane that started is cut at the deadline
 
-- **WHEN** the deadline arrives while an optional lane reads, such as the dataset value lane between cards or the managed widening outside the knowledge base
+- **WHEN** the deadline arrives while an optional lane reads, such as the dataset value lane between cards or the widening outside the knowledge base, for a managed and an unmanaged reader alike
 - **THEN** the response keeps the results of the other lanes and says that it is partial
 - **AND** the call's budget names the cut lane as truncated
+
+#### Scenario: A cut search tells the agent that time ran out
+
+- **WHEN** an optional lane was cut at the deadline
+- **AND** the search also reports a fallback to another method as a failure
+- **THEN** the response's notice says that part of the search was skipped to stay within its time limit
+- **AND** it does not say that a search method failed
 
 ### Requirement: A Cut Search Result Is Never Cached
 

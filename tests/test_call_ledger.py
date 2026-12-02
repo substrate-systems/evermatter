@@ -788,7 +788,7 @@ def test_a_refused_search_row_names_the_read_the_deadline_stopped(
 
     budget = _rows(ledger_dir)[-1]["budget"]
     assert budget["skipped"] == []
-    assert "bm25" in budget["truncated"]
+    assert budget["truncated"] == ["bm25"]
 
 
 def test_every_budgeted_row_records_the_budget_even_when_nothing_was_skipped(

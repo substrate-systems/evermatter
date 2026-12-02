@@ -51,3 +51,25 @@ def test_inline_tags_are_read_from_prose_only(text: str, expected: tuple[str, ..
     from exomem.markdown_regions import inline_tags
 
     assert inline_tags(text) == expected
+
+
+@pytest.mark.parametrize("prefix", ["1. 1\n\nA ", "1. 1\n   "])
+def test_plain_list_item_equal_to_its_marker_keeps_the_next_link(prefix: str) -> None:
+    from exomem.markdown_regions import markup_regions
+
+    text = prefix + "[linked passage](https://example.test/path).\n"
+    regions = markup_regions(text)
+
+    assert [text[start:end] for start, end in regions.prose_exclusions] == [
+        "[linked passage](https://example.test/path)",
+    ]
+
+
+def test_local_links_reads_a_reference_link_whose_text_holds_no_inline_link() -> None:
+    from exomem.markdown_regions import local_links
+
+    text = "See [the guide] and ![the chart][fig].\n\n[the guide]: docs/guide.md#top\n[fig]: img/chart.png\n"
+    assert [(link.target, link.fragment, link.image) for link in local_links(text)] == [
+        ("docs/guide.md", "top", False), ("img/chart.png", None, True),
+    ]
+    assert local_links("Plain prose with <https://example.org/a> and a [[wikilink]].") == ()
