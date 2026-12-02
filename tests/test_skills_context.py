@@ -6,6 +6,7 @@ import base64
 import json
 import sqlite3
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,8 @@ from exomem import (
     context_catalogue,
     context_views,
     lexstore,
+    query_log,
+    served_context,
     skills_context,
     state_migration,
     vault_skills,
@@ -609,3 +612,82 @@ def test_names_fill_their_bound_exactly_across_both_kinds(skills_vault):
 
     assert filled["names"] == {"skill": ["mid", "zeta"], "collection": ["Pantry counts"]} and filled["omitted"] == 0
     assert short["names"] == {"skill": ["mid", "zeta"]} and short["omitted"] == 1
+
+
+# --------------------------------------------------------------------------- #
+# The served-context record keeps which catalogue each response carried, by reference
+# --------------------------------------------------------------------------- #
+
+
+def _catalogue_rows(root: Path) -> list[tuple[str | None, list[str]]]:
+    """Each retained row's recorded `(skills_generation, skills_turn_refs)`, oldest first."""
+    with closing(sqlite3.connect(served_context.sidecar_path(root))) as connection:
+        return [
+            (generation, json.loads(refs)) for generation, refs in
+            connection.execute("SELECT skills_generation, skills_turn_refs FROM served_context ORDER BY timestamp, rowid")
+        ]
+
+
+def _offered(root: Path) -> dict[str, list[str]]:
+    """The recorded offers: each generation's offered skill references."""
+    with closing(sqlite3.connect(served_context.sidecar_path(root))) as connection:
+        return {generation: json.loads(refs) for generation, refs in connection.execute("SELECT generation, refs FROM catalogue_offers")}
+
+
+def test_a_name_only_skill_is_recorded_as_offered_once_per_generation_and_a_collection_is_left_out(skills_vault):
+    _collection(skills_vault, "Pantry", "Pantry counts", "Counts of jars kept on each shelf.")
+    _refresh(skills_vault)
+    whole = _activate(skills_vault, turn=NO_SKILL_NAMED)["skills"]
+    _one_item_bound(skills_vault, whole["items"], names_chars=2000)
+
+    first = _activate(skills_vault, turn=NO_SKILL_NAMED)
+    second = _activate(skills_vault, turn=NO_SKILL_NAMED, continuity=first["continuity"])
+
+    generation = first["skills"]["generation"]
+    assert _named(first["skills"]) == [("skill", "mid"), ("skill", "zeta"), ("collection", "Pantry counts")]
+    assert second["skills"]["state"] == "unchanged"
+    # alpha is listed, mid and zeta are named without a line, and the collection is no skill.
+    assert _offered(skills_vault)[generation] == [ALPHA, MID, ZETA]
+    assert [rows[0] for rows in _catalogue_rows(skills_vault)][-2:] == [generation, generation]
+
+
+def test_an_unchanged_response_records_its_generation_and_turn_skills_and_no_second_copy_of_the_offers(skills_vault):
+    whole = _activate(skills_vault, turn=NO_SKILL_NAMED)["skills"]
+    _one_item_bound(skills_vault, whole["items"])
+    first = _activate(skills_vault, turn=NO_SKILL_NAMED)
+
+    second = _activate(skills_vault, turn=NO_SKILL_NAMED, continuity=first["continuity"])
+
+    generation = first["skills"]["generation"]
+    assert second["skills"]["state"] == "unchanged" and _turn(second["skills"]) == ["zeta"]
+    # zeta is chosen for the turn but is no offer of the catalogue, which lists alpha alone.
+    assert _catalogue_rows(skills_vault)[-1] == (generation, [ZETA])
+    assert _offered(skills_vault)[generation] == [ALPHA]
+
+
+def test_an_unchanged_response_fills_an_offers_row_that_was_never_written(skills_vault):
+    first = _activate(skills_vault)
+    with closing(sqlite3.connect(served_context.sidecar_path(skills_vault))) as connection, connection:
+        connection.execute("DELETE FROM catalogue_offers")
+
+    second = _activate(skills_vault, continuity=first["continuity"])
+
+    assert second["skills"]["state"] == "unchanged"
+    assert _offered(skills_vault) == {first["skills"]["generation"]: [ALPHA, MID, ZETA]}
+
+
+def test_a_catalogue_skill_read_after_a_recall_shows_as_opened_in_the_owner_readout(skills_vault, tmp_path, monkeypatch):
+    """The readout of a default install: a recall offers the catalogue, `read_memory` opens one skill, the owner sees it."""
+    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(query_log, "_disabled", lambda: False)  # the suite turns local logging off
+    _activate(skills_vault)
+
+    _read(skills_vault, ZETA)
+
+    command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "served_context")
+    with principal.request_scope(principal.owner_principal(surface="library")):
+        catalogue = invoke_command(command, skills_vault)["method_use"]["catalogue"]
+    skills = {entry["path"]: entry for entry in catalogue["skills"]}
+    assert catalogue["offers_unrecorded"] == 0
+    assert skills[ZETA]["offered"] == 1 and skills[ZETA]["opened"] == {"state": "observed", "count": 1}
+    assert skills[ALPHA]["opened"]["count"] == 0
