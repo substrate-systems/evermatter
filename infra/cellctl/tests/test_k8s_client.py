@@ -553,12 +553,21 @@ def test_the_current_holds_job_and_only_its_own_pod_answer() -> None:
 
 
 @pytest.mark.parametrize(
-    ("message", "reported"),
-    # The vault check's own code reaches the operator; any other message a
-    # failed Job leaves (restic's, a shell's) may name vault content, so none does.
-    [("BACKUP_SOURCE_NOT_A_VAULT", "BACKUP_SOURCE_NOT_A_VAULT"), ("open /data/vault/notes/private.md: denied", None)],
+    ("message", "reported", "snapshot"),
+    [
+        ("BACKUP_SOURCE_NOT_A_VAULT", "BACKUP_SOURCE_NOT_A_VAULT", None),
+        ("BACKUP_REPOSITORY_FAILED", "BACKUP_REPOSITORY_FAILED", None),
+        ("BACKUP_FAILED", "BACKUP_FAILED", None),
+        ("BACKUP_SNAPSHOT_ID_FAILED", "BACKUP_SNAPSHOT_ID_FAILED", None),
+        ("CELL_BACKUP_INVALID_ARGUMENT", "CELL_BACKUP_INVALID_ARGUMENT", None),
+        ("BACKUP_PRUNE_FAILED " + "a" * 64, "BACKUP_PRUNE_FAILED", "a" * 64),
+        ("BACKUP_PRUNE_FAILED", None, None),
+        ("BACKUP_PRUNE_FAILED " + "a" * 64 + " note.md", None, None),
+        ("BACKUP_PRUNE_FAILED " + "a" * 64 + "\n", None, None),
+        ("open /data/vault/notes/private.md: denied", None, None),
+    ],
 )
-def test_a_failed_backup_reports_only_its_value_free_code(message: str, reported: str | None) -> None:
+def test_a_failed_backup_reports_only_its_code_and_a_prunes_snapshot(message, reported, snapshot) -> None:
     current_backup = hold_job_name("cell-backup", CURRENT_HOLD)
     pod = _job_pod(current_backup, snapshot_id=message)
     pod.status.container_statuses[0].state.terminated.exit_code = 1
@@ -566,7 +575,21 @@ def test_a_failed_backup_reports_only_its_value_free_code(message: str, reported
     observation = _client(hold_started_at=CURRENT_HOLD, jobs={current_backup: _job(failed=True)},
                           pods=[pod]).observe(CELL_ID, NAMESPACE)
 
-    assert (observation.backup_job_failed, observation.backup_job_failure_code) == (True, reported)
+    assert observation.backup_job_failed and not observation.backup_job_succeeded
+    assert (observation.backup_job_failure_code, observation.backup_job_snapshot_id) == (reported, snapshot)
+
+
+@pytest.mark.parametrize("message", ["RESTORE_FAILED", "RESTORE_CLONE_COPY_FAILED", "a vault note"])
+def test_a_failed_restore_reports_only_a_known_code(message) -> None:
+    name = hold_job_name("cell-restore", CURRENT_HOLD)
+    pod = _job_pod(name, snapshot_id=message)
+    pod.status.container_statuses[0].state.terminated.exit_code = 1
+
+    observation = _client(hold_started_at=CURRENT_HOLD, jobs={name: _job(failed=True)},
+                          pods=[pod]).observe(CELL_ID, NAMESPACE)
+
+    assert observation.restore_job_failed
+    assert observation.restore_job_failure_code == (None if message == "a vault note" else message)
 
 
 @pytest.mark.parametrize("census", [

@@ -25,7 +25,7 @@ from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
 
 from . import alerts, cell_readiness, db
-from .backup_source import MEDIA_COLLECTION_COMPLETE
+from .backup_source import MEDIA_COLLECTION_COMPLETE, PRUNE_FAILED
 from .barriers import crosses_backward, crosses_forward, image_digest, needs_history, parse_release
 from .break_glass import BreakGlassSettings, OpeningBinding, overdue_bindings
 from .capacity import (
@@ -91,10 +91,8 @@ from .manifests import (
     CANDIDATE_SINCE_ANNOTATION,
     CLONE_CLAIM_NAME,
     GATEWAY_NAMESPACE,
-    HOURLY_RETENTION_ARGS,
     JOB_EGRESS_POLICY,
     RENDER_VERSION,
-    RETENTION_ARGS,
     SNAPSHOT_ID_RE,
     SNAPSHOT_NAME,
     STORAGE_CLASS,
@@ -102,6 +100,7 @@ from .manifests import (
     UPGRADE_WINDOW_AT_ANNOTATION,
     CellManifestSpec,
     ResourceSettings,
+    backup_job_store,
     backup_store,
     check_artifact_broker_url,
     check_grant_public_key,
@@ -3517,6 +3516,18 @@ async def _reconcile_row(
     if decision.row_updates.get("last_error_code") == BACKUP_FAILED and observation.backup_job_failure_code:
         # D5: the failed Job's own code, value-free; the Job goes a pass later.
         logger.warning("cellctl: cell %s's backup failed: %s", row.cell_id, observation.backup_job_failure_code)
+    if (observation.restore_job_failure_code and decision.row_updates.get("last_error_code") == RESTORE_FAILED
+            and row.last_error_code != RESTORE_FAILED):
+        logger.warning("cellctl: cell %s's restore failed: %s", row.cell_id, observation.restore_job_failure_code)
+
+    prune_snapshot = decision.row_updates.get("last_backup_snapshot")
+    prune_snapshot_changed = (observation.backup_job_failure_code == PRUNE_FAILED and prune_snapshot is not None
+                              and prune_snapshot != row.last_backup_snapshot)
+    if prune_snapshot_changed:
+        # The next operation can delete the Job or change its hold, losing this restore point's only report.
+        await _write_observed(connection, row, {"last_backup_snapshot": prune_snapshot}, now)
+        row = dataclass_replace(row, last_backup_snapshot=prune_snapshot, observed_at=now)
+
     collection = observation.backup_job_media_collection
     if collection is not None and "last_backup_at" in decision.row_updates:
         # collect-released-media D5: the pass that ends the hold reads the Job last, before its pod's TTL deletes it.
@@ -3875,7 +3886,7 @@ async def _reconcile_row(
                     row.cell_id,
                     render_backup_job(
                         spec,
-                        **backup_store(cluster_config, stored_key=bool(spec.b2_key_id)),
+                        **backup_job_store(cluster_config, stored_key=bool(spec.b2_key_id)),
                         **_backup_source(decision, spec),
                     ),
                     job_refused,
@@ -3886,7 +3897,7 @@ async def _reconcile_row(
                     row.cell_id,
                     render_restore_job(
                         spec,
-                        **backup_store(cluster_config, stored_key=bool(spec.b2_key_id)),
+                        **backup_job_store(cluster_config, stored_key=bool(spec.b2_key_id)),
                         snapshot_id=decision.run_restore_job_snapshot,
                     ),
                     job_refused,
@@ -3899,7 +3910,10 @@ async def _reconcile_row(
                 _run_cell_job(
                     cluster,
                     row.cell_id,
-                    render_clone_restore_job(spec, snapshot_claim=clone_name),
+                    render_clone_restore_job(
+                        spec, snapshot_claim=clone_name, backup_endpoint=cluster_config.cell_data_endpoint,
+                        backup_bucket=cluster_config.cell_data_backup_bucket,
+                    ),
                     job_refused,
                 )
         refused = refused + job_refused
@@ -3934,7 +3948,7 @@ async def _reconcile_row(
     # Bounded writes: a column whose value is unchanged is not written again.
     row_updates = {column: value for column, value in row_updates.items() if getattr(row, column) != value}
     changed = await _write_observed(connection, row, row_updates, now)
-    if cluster_config.media_usage_columns and "last_backup_snapshot" in decision.row_updates:
+    if cluster_config.media_usage_columns and "last_backup_at" in decision.row_updates:
         # Every recorded backup also publishes the storage figures its Job copied from the cell. They are written
         # apart from the observed columns: the row type does not carry them and nothing reads them back.
         edge = cluster_config.media_edge
@@ -3955,7 +3969,7 @@ async def _reconcile_row(
                                row.cell_id, _describe_error(error))
     if decision.rollout_updates and not pause_first:
         await db.write_rollout(connection, decision.rollout_updates)
-    return changed or decision.apply_manifests
+    return changed or prune_snapshot_changed or decision.apply_manifests
 
 
 def _staging_s3_client(cluster_config: ClusterConfig, key_id: str, key_secret: str):
@@ -4223,17 +4237,17 @@ def _backup_source(decision, spec: CellManifestSpec) -> dict[str, object]:
         return {
             "claim_name": snapshot_backup_name(CLONE_CLAIM_NAME, spec.cell_id, spec.hold_started_at,
                 FamilyRequest.parse(spec.backup_family_request) if spec.backup_family_request else None),
-            "retention": HOURLY_RETENTION_ARGS if decision.backup_prune else None,
+            "retention": "hourly" if decision.backup_prune else "none",
         }
     if decision.hold_kind == "upgrade":
         # Only a snapshot-backed attempt reads a clone. Old and reservation-backed
         # local attempts still run a stopped restic backup on the live claim.
         if spec.pre_upgrade_volume_snapshot is not None:
-            return {"claim_name": clone_claim_name(spec.pre_upgrade_volume_snapshot), "retention": None}
-        return {"retention": None}
+            return {"claim_name": clone_claim_name(spec.pre_upgrade_volume_snapshot), "retention": "none"}
+        return {"retention": "none"}
     if decision.hold_kind == MOVE:
-        return {"retention": None}
-    return {"retention": RETENTION_ARGS}
+        return {"retention": "none"}
+    return {"retention": "daily"}
 
 
 def _touch_heartbeat(path: str) -> None:

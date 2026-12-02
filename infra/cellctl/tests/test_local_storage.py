@@ -505,7 +505,7 @@ def test_the_backup_job_reads_the_clone_read_only_and_carries_no_node_selector()
     snapshot = render_volume_snapshot(spec, snapshot_name=snapshot_name, snapshot_class=LOCAL.snapshot_class)
     clone = render_clone_claim(spec, snapshot_name=snapshot_name, clone_name=clone_name, clone_class=LOCAL.clone_class)
     job = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example", claim_name=clone["metadata"]["name"],
-                            retention=None)
+                            retention="none")
 
     assert snapshot["spec"] == {"volumeSnapshotClassName": LOCAL.snapshot_class,
                                 "source": {"persistentVolumeClaimName": "cell-data"}}
@@ -1307,13 +1307,13 @@ def test_a_backup_refuses_a_volume_that_holds_no_vault_before_restic_reads_it(tm
     restic.chmod(0o755)
     spec = CellManifestSpec(cell_id=CELL_ID, image=IMAGE_A, replicas=1, read_only=False,
                             hold_kind="snapshot-backup", hold_started_at=CURRENT_HOLD)
-    shell, flag, script = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example",
-                                            retention=None)["spec"]["template"]["spec"]["containers"][0]["command"]
+    shell, flag, script, *positionals = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example",
+                                            retention="none")["spec"]["template"]["spec"]["containers"][0]["command"]
     for path, moved in (("/dev/termination-log", tmp_path / "termination-log"),
                         ("/tmp/backup.json", tmp_path / "backup.json"), ("/data", data)):
         script = script.replace(path, str(moved))
 
-    result = subprocess.run([shell, flag, script], env={
+    result = subprocess.run([shell, flag, script, *positionals], env={
         **os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "PYTHONPATH": str(stubs.parent)})
 
     assert result.returncode != 0
@@ -1346,13 +1346,13 @@ def test_a_vault_check_that_cannot_run_is_reported_apart_from_a_volume_with_no_v
     restic.chmod(0o755)
     spec = CellManifestSpec(cell_id=CELL_ID, image=IMAGE_A, replicas=1, read_only=False,
                             hold_kind="snapshot-backup", hold_started_at=CURRENT_HOLD)
-    shell, flag, script = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example",
-                                            retention=None)["spec"]["template"]["spec"]["containers"][0]["command"]
+    shell, flag, script, *positionals = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example",
+                                            retention="none")["spec"]["template"]["spec"]["containers"][0]["command"]
     for path, moved in (("/dev/termination-log", tmp_path / "termination-log"),
                         ("/tmp/backup.json", tmp_path / "backup.json"), ("/data", data)):
         script = script.replace(path, str(moved))
 
-    result = subprocess.run([shell, flag, script], env={
+    result = subprocess.run([shell, flag, script, *positionals], env={
         **os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "PYTHONPATH": str(stubs.parent)})
 
     assert result.returncode != 0
@@ -1360,7 +1360,7 @@ def test_a_vault_check_that_cannot_run_is_reported_apart_from_a_volume_with_no_v
     assert not calls.exists() or "backup" not in calls.read_text(encoding="utf-8").split()
 
 
-def _run_backup_job(tmp_path, exomem: str, *, retention: list[str] | None = None, **spec_overrides: object):
+def _run_backup_job(tmp_path, exomem: str, *, retention: str = "none", **spec_overrides: object):
     """Run the rendered backup command under sh and read its termination message back as ClusterClient.observe() does.
 
     restic and the cell image's `exomem` are stubs on PATH, and the Job's paths move under tmp_path.
@@ -1393,14 +1393,14 @@ def _run_backup_job(tmp_path, exomem: str, *, retention: list[str] | None = None
     (bin_dir / "exomem").chmod(0o755)
     spec = CellManifestSpec(cell_id=CELL_ID, image=IMAGE_A, replicas=1, read_only=False,
                             hold_kind="snapshot-backup", hold_started_at=CURRENT_HOLD, **spec_overrides)
-    shell, flag, script = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example",
+    shell, flag, script, *positionals = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example",
                                             retention=retention)["spec"]["template"]["spec"]["containers"][0]["command"]
     for path, moved in (("/dev/termination-log", tmp_path / "termination-log"),
                         ("/tmp/backup.json", tmp_path / "backup.json"),
                         ("/tmp/media-manifest.json", tmp_path / "media-manifest.json"), ("/data", data)):
         script = script.replace(path, str(moved))
 
-    subprocess.run([shell, flag, script], check=True, env={
+    subprocess.run([shell, flag, script, *positionals], check=True, env={
         **os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "PYTHONPATH": str(stubs.parent)})
 
     backup = hold_job_name("cell-backup", CURRENT_HOLD)

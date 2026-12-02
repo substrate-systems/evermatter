@@ -13,11 +13,10 @@ that decides which one currently owns the cell.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from .backup_source import MAX_FIGURE
+from .backup_source import MAX_FIGURE, PRUNE_FAILED, SNAPSHOT_ID_RE
 from .backup_window import DEFAULT_BACKUP_WINDOW, within_backup_window
 from .barriers import Barrier
 from .capacity import GIB, pool_takes
@@ -51,8 +50,6 @@ from .state import (
 )
 from .storage_config import DEFAULT_STORAGE, GROWTH_THRESHOLD_PERCENT, LEGACY_CLASS, StorageConfig
 from .upgrade_window import WindowConfig
-
-_SNAPSHOT_ID_RE = re.compile(r"[0-9a-f]{64}")  # always fullmatch: `$` accepts a trailing newline
 
 
 @dataclass(frozen=True)
@@ -343,8 +340,13 @@ def decide(
                 "hold_kind": row_hold_kind(active_hold),
                 "hold_started_at": observation.statefulset_hold_started_at,
             }
-    if "last_backup_snapshot" in decision.row_updates:
-        # Every recorded backup also records the use its Job measured, as of the backup.
+    if (decision.row_updates.get("last_error_code") in (BACKUP_FAILED, MOVE_BACKUP_FAILED)
+            and observation.backup_job_failed and observation.backup_job_failure_code == PRUNE_FAILED
+            and _valid_snapshot_id(observation.backup_job_snapshot_id)):
+        # Prune failed after restic stored this restore point. Backup freshness still follows the prior success.
+        decision.row_updates["last_backup_snapshot"] = observation.backup_job_snapshot_id
+    if "last_backup_at" in decision.row_updates:
+        # Every successful backup also records the use its Job measured, as of the backup.
         decision.row_updates = {**decision.row_updates, **usage_updates(
             observation.backup_job_used_bytes, observation.backup_job_total_bytes,
             decision.row_updates.get("last_backup_at"))}
@@ -454,7 +456,7 @@ def _next_backup_backoff(
 
 
 def _valid_snapshot_id(snapshot_id: str | None) -> bool:
-    return snapshot_id is not None and bool(_SNAPSHOT_ID_RE.fullmatch(snapshot_id))
+    return snapshot_id is not None and bool(SNAPSHOT_ID_RE.fullmatch(snapshot_id))
 
 
 def _observe_progress(

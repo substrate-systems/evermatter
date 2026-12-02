@@ -326,3 +326,43 @@ def test_a_cell_id_that_is_not_a_cell_id_cannot_forge_a_second_event_line(env, c
     lines = capsys.readouterr().err.splitlines()
     assert len(lines) == 2  # the missing grant and the foreign key, which the fake cell ID makes of the URL
     assert all(line.count("event=cloud_operation_check") == 1 and "cell_id=invalid" in line for line in lines)
+
+
+@pytest.mark.parametrize(("repository", "anchor", "reason"), [
+    (f"s3:{ENDPOINT}/{BUCKET}/cells/{CELL}", ENDPOINT, Reason.NONE),
+    (f"s3:{ENDPOINT}:443/{BUCKET}/cells/{CELL}", ENDPOINT, Reason.NONE),
+    (f"s3:{ENDPOINT}/{BUCKET}/cells/{CELL}", "", Reason.DESTINATION_UNCONFIGURED),
+    (f"s3:https://other.example/{BUCKET}/cells/{CELL}", ENDPOINT, Reason.URL_HOST),
+    (f"s3:{ENDPOINT}:8080/{BUCKET}/cells/{CELL}", ENDPOINT, Reason.URL_HOST),
+    (f"s3:http://objects.example/{BUCKET}/cells/{CELL}", ENDPOINT, Reason.URL_SCHEME),
+    (f"s3:https://user@objects.example/{BUCKET}/cells/{CELL}", ENDPOINT, Reason.URL_USERINFO),
+    (f"s3:{ENDPOINT}/another-bucket/cells/{CELL}", ENDPOINT, Reason.URL_PATH),
+    (f"s3:{ENDPOINT}/{BUCKET}/cells/{OTHER_CELL}", ENDPOINT, Reason.URL_PATH),
+    (f"s3:{ENDPOINT}/{BUCKET}/cells/{CELL}/", ENDPOINT, Reason.URL_PATH),
+    (f"s3:{ENDPOINT}/{BUCKET}/cells/{CELL}?", ENDPOINT, Reason.URL_QUERY),
+    (f"s3:{ENDPOINT}/{BUCKET}/cells/{CELL}#", ENDPOINT, Reason.URL_MALFORMED),
+])
+def test_restic_repository_reports_the_exact_pinned_location(repository, anchor, reason, caplog):
+    caplog.set_level(logging.INFO)
+    env = {"RESTIC_REPOSITORY": repository, "EXOMEM_CLOUD_BACKUP_ENDPOINT": anchor,
+           "EXOMEM_CLOUD_BACKUP_BUCKET": BUCKET}
+    cloud_grant.check_repository(operation="backup", cell_id=CELL, env=env)
+    event, = _events(caplog)
+    assert event.fields["reason"] == reason
+    assert event.fields["verdict"] == ("pass" if reason == Reason.NONE else "would_refuse")
+    assert set(event.fields) == {"operation", "cell_id", "reason", "verdict"}
+
+
+def test_the_report_mode_repository_check_survives_an_exception_but_enforce_refuses(caplog, monkeypatch):
+    def failed(*args):
+        raise RuntimeError("an internal check failed with private data")
+
+    monkeypatch.setattr(cloud_grant, "_repository_reason", failed)
+    cloud_grant.check_repository(operation="restore", cell_id=CELL, operation_id=OPERATION_ID)
+    event, = _events(caplog)
+    assert event.fields["reason"] == Reason.CHECK_FAILED
+    assert event.fields["operation_id"] == OPERATION_ID
+    assert "private data" not in caplog.text
+    with pytest.raises(OperationRefused) as refused:
+        cloud_grant.check_repository(operation="restore", cell_id=CELL, enforce=True)
+    assert refused.value.reason == Reason.CHECK_FAILED

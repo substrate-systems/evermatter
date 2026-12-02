@@ -418,6 +418,7 @@ class ClusterObservation:
     backup_job_started_at: datetime | None = None
     backup_job_succeeded: bool = False
     backup_job_failed: bool = False
+    # The restore point from a successful backup or from a backup that completed before its prune failed.
     backup_job_snapshot_id: str | None = None
     # D10: the backed-up filesystem's used and total bytes, as the finished
     # backup Job reported them. None when it reported none.
@@ -447,6 +448,7 @@ class ClusterObservation:
     restore_job_running: bool = False
     restore_job_succeeded: bool = False
     restore_job_failed: bool = False
+    restore_job_failure_code: str | None = None
 
     namespace_absent_confirmed: bool = False
     pv_absent_confirmed: bool = False
