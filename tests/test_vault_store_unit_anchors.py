@@ -1525,6 +1525,96 @@ def test_anchoring_rejects_an_admitted_history_alias_but_ignores_the_same_denied
     assert stored_body(served, alias) == b"{}\n"
 
 
+def test_stored_lifecycle_primary_authorization_does_not_grow_with_denied_history(
+    served, writer, monkeypatch, public_matter_writer,  # noqa: F811
+):
+    from exomem import vocabulary_auxiliaries
+    from exomem.governance import connector_boundary
+
+    _, authenticate = public_matter_writer
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    slot = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    directory = slot.reference.removesuffix("/prepared.json")
+    _deny_paths(served, f"{directory}/0*.json")
+    who = authenticate("limited")
+    checks = 0
+    real_require_write = connector_boundary.require_write
+
+    def count_primary(root, path, **kwargs):
+        nonlocal checks
+        if path == LIFECYCLE_PAGE:
+            checks += 1
+        return real_require_write(root, path, **kwargs)
+
+    monkeypatch.setattr(connector_boundary, "require_write", count_primary)
+    with principal.request_scope(who):
+        source, guard = vault_files.read_guarded_text(served, served / LIFECYCLE_PAGE)
+        admission = vocabulary_auxiliaries.lifecycle_admission(
+            served, primary_path=LIFECYCLE_PAGE, current_source=source, proposed_source=source,
+            primary_guard=guard,
+        )
+        before = checks
+        _, small_history, _ = relation_review._inspect_lifecycle_identity(served, LIFECYCLE_PAGE_ID, admission=admission)
+        small_checks = checks - before
+
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Restore withheld review history.",
+        puts=tuple(write.PagePut(f"{directory}/{index:064x}.json", b"{}\n") for index in range(64)),
+    ))
+    with principal.request_scope(who):
+        before = checks
+        _, large_history, _ = relation_review._inspect_lifecycle_identity(served, LIFECYCLE_PAGE_ID, admission=admission)
+        large_checks = checks - before
+
+    assert small_history == large_history == ("prepared.json",)
+    assert small_checks > 0
+    assert large_checks == small_checks
+
+
+@pytest.mark.parametrize("publication_check", [1, 2], ids=["entry", "completion"])
+def test_anchor_publication_refuses_a_lifecycle_alias_admitted_after_planning(
+    served, writer, monkeypatch, public_matter_writer, publication_check,  # noqa: F811
+):
+    _, authenticate = public_matter_writer
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    slot = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    page_before = stored_body(served, LIFECYCLE_PAGE)
+    slot_before = stored_body(served, slot.reference)
+    alias = slot.reference.removesuffix("prepared.json") + "not-a-decision.json"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Restore an unsafe review artifact.", puts=(write.PagePut(alias, b"{}\n"),),
+    ))
+    scope = served / "Knowledge Base/_Governance/scopes/private.yaml"
+    policy_before = scope.read_text(encoding="utf-8")
+    _deny_paths(served, alias)
+    who = authenticate("limited")
+    real_commit = batch.commit_batch
+    checked = 0
+
+    def admit_alias_during_publication(*args, **kwargs):
+        if not kwargs.get("anchor_landings"):
+            return real_commit(*args, **kwargs)
+        validate = kwargs["validate_prepared_bindings"]
+
+        def recheck():
+            nonlocal checked
+            checked += 1
+            if checked == publication_check:
+                scope.write_text(policy_before, encoding="utf-8")
+            validate()
+
+        kwargs["validate_prepared_bindings"] = recheck
+        return real_commit(*args, **kwargs)
+
+    monkeypatch.setattr(batch, "commit_batch", admit_alias_during_publication)
+    units = _anchor_every_unit(served, writer, monkeypatch, who=who)
+
+    assert checked == publication_check
+    assert all(unit_anchors.lookup(served, unit.unit_ref) is None for unit in units)
+    assert stored_body(served, LIFECYCLE_PAGE) == page_before
+    assert stored_body(served, slot.reference) == slot_before
+
+
 def test_a_withheld_note_type_does_not_bypass_anchor_admission(
     served, writer, monkeypatch, public_matter_writer,  # noqa: F811
 ):

@@ -2134,12 +2134,13 @@ class StoredRefusal(OpError):
     """A leaf's refusal, replayed from the idempotency store to the retry of an identity whose
     first attempt outran its caller's wait. It proves that nothing committed."""
 
-    def __init__(self, refusal: Mapping[str, Any]) -> None:
+    def __init__(self, refusal: Mapping[str, Any], *, retry_replay: bool = False) -> None:
         details = dict(refusal)
         code = str(details.pop("code"))
         message = str(details.pop("message", None) or "")
         remediation = details.pop("remediation", None)
         super().__init__(code, message, remediation, details=details)
+        self.retry_replay = retry_replay
 
 
 def _default_state_dir() -> Path:
@@ -3546,8 +3547,12 @@ class IdempotencyStore:
                         conn.execute("ALTER TABLE mutations ADD COLUMN commit_token TEXT")
                     if "commit_secret" not in columns:
                         conn.execute("ALTER TABLE mutations ADD COLUMN commit_secret BLOB")
+                    if "refusal_scope" not in columns:
+                        conn.execute("ALTER TABLE mutations ADD COLUMN refusal_scope TEXT")
+                    if "refusal_receipt" not in columns:
+                        conn.execute("ALTER TABLE mutations ADD COLUMN refusal_receipt TEXT")
                     conn.execute(
-                        "CREATE INDEX IF NOT EXISTS mutations_refused_expiry ON mutations (updated_at, key) "
+                        "CREATE INDEX IF NOT EXISTS mutations_refused_expiry ON mutations (refusal_scope, updated_at, key) "
                         "WHERE state = 'refused'"
                     )
                 if not path.exists():  # pragma: no cover - sqlite always creates the database
@@ -4210,9 +4215,11 @@ class IdempotencyStore:
         reconcile_abandoned: bool = False,
         existing_only: Callable[[], bool] | None = None,
     ) -> tuple[str, Any]:
-        from .write_intake import ACCEPTED_REFUSALS, replay_can_reclaim
+        from .write_intake import replay_can_reclaim
 
         now = self.clock()
+        if expires_after is not None:
+            self._prune_refusals(key, now - expires_after)
         retry_refused = False
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -4245,7 +4252,7 @@ class IdempotencyStore:
                         source_result.pin(conn, source_result_custody.mutation_pointer(key, row), row[1])
                     disposition = self._decode_disposition(row, digest, commit_evidence=commit_evidence)
                     retry_refused = (existing_only is not None and disposition[0] == "refused"
-                                     and disposition[1].code in ACCEPTED_REFUSALS and replay_can_reclaim())
+                                     and disposition[1].retry_replay and replay_can_reclaim())
                     if not retry_refused:
                         if disposition[0] != "outcome_unknown" or not reconcile_abandoned:
                             return disposition
@@ -4526,19 +4533,40 @@ class IdempotencyStore:
                     (expired_key,),
                 )
             close_rows(conn, kind="mutation", keys=tuple(closed_source_keys))
-            if namespace == "intake":
-                # Only intake replays leave refused rows. They share one expiry window and hold no Source custody.
-                conn.execute(
-                    "DELETE FROM mutations WHERE key IN ("
-                    "SELECT key FROM mutations WHERE state = 'refused' AND updated_at BETWEEN 0 AND ? "
-                    "ORDER BY updated_at LIMIT ?)",
-                    (cutoff, _IDEMPOTENCY_REFUSAL_PRUNE_LIMIT),
-                )
         # `outcome_unknown` deliberately remains retained: expiry would turn
         # an unprovable canonical cut into permission to replay the leaf.
 
+    def _prune_refusals(self, key: str, cutoff: float) -> None:
+        from .write_intake import refusal_receipt_binding, unsettled_refusal_receipts
+
+        binding = refusal_receipt_binding()
+        if binding is None and not key.startswith("intake:"):
+            return
+        scope = None if binding is None else binding[1]
+        with self._connect() as conn:
+            expired = conn.execute(
+                "SELECT key, updated_at, refusal_receipt FROM mutations WHERE state = 'refused' "
+                "AND refusal_scope IS ? AND updated_at BETWEEN 0 AND ? ORDER BY updated_at LIMIT ?",
+                (scope, cutoff, _IDEMPOTENCY_REFUSAL_PRUNE_LIMIT),
+            ).fetchall()
+            if not expired:
+                return
+            # Never hold the idempotency write lock while reading the intake store.
+            if binding is None:
+                open_receipts = frozenset()
+            else:
+                open_receipts = unsettled_refusal_receipts(binding[0], tuple(row[2] for row in expired if row[2]))
+                if open_receipts is None:
+                    return
+            conn.executemany(
+                "DELETE FROM mutations WHERE key = ? AND updated_at = ? AND state = 'refused' "
+                "AND refusal_scope IS ? AND refusal_receipt IS ?",
+                ((expired_key, timestamp, scope, receipt) for expired_key, timestamp, receipt in expired
+                 if receipt not in open_receipts),
+            )
+
     def _expired_row(self, row: tuple[Any, ...], now: float, expires_after: float | None) -> bool:
-        if expires_after is None or row[1] not in {"completed", "committed_failure", "refused"}:
+        if expires_after is None or row[1] not in {"completed", "committed_failure"}:
             return False
         updated_at = row[3]
         if row[1] == "completed":
@@ -4598,9 +4626,12 @@ class IdempotencyStore:
                 if (not isinstance(refusal, dict) or not isinstance(refusal.get("code"), str)
                         or refusal.get("committed") is not False):
                     raise ValueError("a stored refusal is a public error block")
+                retry_replay = refusal.pop("_intake_may_retry", False)
+                if type(retry_replay) is not bool:
+                    raise ValueError("a stored refusal has a boolean retry disposition")
             except Exception:  # noqa: BLE001 - corrupt state blocks mutation
                 raise self._reconciliation_error("cached refused mutation state") from None
-            return "refused", StoredRefusal(refusal)
+            return "refused", StoredRefusal(refusal, retry_replay=retry_replay)
         if state == "committed_uncertain":
             if row[2] is not None:
                 raise self._reconciliation_error("cached committed mutation state")
@@ -4900,7 +4931,9 @@ class IdempotencyStore:
         """
         from . import source_result_custody
         from .cli_ops import public_refusal
-        from .write_intake import ACCEPTED_REFUSALS, UNCERTAIN_REFUSALS, note_proved_retry_refusal
+        from .write_intake import (
+            ACCEPTED_REFUSALS, UNCERTAIN_REFUSALS, note_proved_retry_refusal, refusal_receipt_binding, replay_stopping,
+        )
 
         refusal = public_refusal(error)
         # A batch can miss its commit point and still leave bytes after an incomplete rollback.
@@ -4916,23 +4949,28 @@ class IdempotencyStore:
             return False
         if _moved_planned_write(error):
             refusal = mutation_lock.planned_write_moved_busy().as_public_dict()
-        elif refusal["code"] not in ACCEPTED_REFUSALS and (
-            refusal.get("status") == "retryable" or refusal.get("retry_after_ms") is not None
-        ):
+        retryable = refusal.get("status") == "retryable" or refusal.get("retry_after_ms") is not None
+        compatible = refusal["code"] in ACCEPTED_REFUSALS
+        if retryable and not compatible and refusal.get("committed") is not False:
             return False
+        retry_replay = compatible or retryable and replay_stopping()
+        binding = refusal_receipt_binding()
+        scope, receipt = (None, None) if binding is None else binding[1:]
         try:
-            payload = json.dumps({**refusal, "committed": False}, allow_nan=False).encode("utf-8")
+            payload = json.dumps({**refusal, "committed": False, "_intake_may_retry": retry_replay},
+                                 allow_nan=False).encode("utf-8")
             with self._connect() as conn:
                 cursor = conn.execute(
-                    "UPDATE mutations SET state = 'refused', result = ?, owner = NULL, updated_at = ? "
+                    "UPDATE mutations SET state = 'refused', result = ?, owner = NULL, updated_at = ?, "
+                    "refusal_scope = ?, refusal_receipt = ? "
                     "WHERE key = ? AND digest = ? AND state = 'executing' AND attempt_id = ?",
-                    (payload, self.clock(), key, digest, attempt.attempt_id),
+                    (payload, self.clock(), scope, receipt, key, digest, attempt.attempt_id),
                 )
             if cursor.rowcount != 1:
                 return False
         except Exception:  # noqa: BLE001 - the unstored refusal is today's outcome: the row goes
             return False
-        if refusal["code"] in ACCEPTED_REFUSALS:
+        if retry_replay:
             note_proved_retry_refusal(error)
         _log_mutation_event("terminal", receipt=_receipt_tag(key))
         self._notify_waiters()

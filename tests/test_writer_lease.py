@@ -6301,3 +6301,20 @@ def test_an_expired_refusal_row_is_removed_like_any_other_terminal(tmp_path: Pat
     store.run("intake:2", "digest", lambda: {"ok": True}, expires_after=60)
 
     assert _stored_state(database, "intake:1") is None
+
+
+def test_a_stopped_replay_keeps_permission_to_retry_after_a_proved_reference_refusal(tmp_path, monkeypatch):
+    from exomem import write_intake
+
+    store = IdempotencyStore(tmp_path / "idempotency.sqlite")
+
+    def stopped_before_writing():
+        raise OpError("REFERENCE_PREPARATION_UNAVAILABLE", "reference ownership could not be validated",
+                      details={"status": "retryable", "committed": False})
+
+    with monkeypatch.context() as stopping:
+        stopping.setattr(write_intake, "replay_stopping", lambda: True)
+        with pytest.raises(OpError, match="REFERENCE_PREPARATION_UNAVAILABLE"):
+            store.run("intake:1", "digest", stopped_before_writing, existing_only=lambda: False)
+
+    assert store.run("intake:1", "digest", lambda: {"ok": True}, existing_only=lambda: True) == {"ok": True}

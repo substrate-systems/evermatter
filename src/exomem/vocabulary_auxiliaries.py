@@ -369,10 +369,20 @@ def validate(vault_root: Path, images: Iterable[Any], manifest: Any) -> dict[str
     return roles
 
 
+@dataclass(frozen=True, slots=True)
+class PrimaryAdmission:
+    """Prepare one primary proof for an auxiliary census, or recheck it for one path."""
+
+    prepare: Callable[[], Callable[[str], bool]]
+
+    def __call__(self, path: str) -> bool:
+        return self.prepare()(path)
+
+
 def primary_admission(
     vault_root: Path, *, primary_path: str, current_source: str, proposed_source: str,
     primary_guard: Any, require_identity: bool = False,
-) -> Callable[[str], bool]:
+) -> PrimaryAdmission:
     """Admit bound auxiliary paths without inspecting candidate leaves.
 
     This prevents denied siblings from influencing edits. A false refusal costs
@@ -402,7 +412,7 @@ def primary_admission(
         ))
     proposed_hash = _hash(proposed_source)
 
-    def check_admission(path: str) -> bool:
+    def check_primary() -> tuple[policy.Policy, frozenset[str]]:
         if effective_principal() != who:
             raise ValueError("WRITE_REFUSED: target is unavailable")
         # Current and proposed admission must precede a content-staleness result.
@@ -421,25 +431,30 @@ def primary_admission(
         elif current_hash != proposed_hash:
             primary_guard.recheck(root)
             raise ValueError("WRITE_REFUSED: target is unavailable")
-        # An auxiliary inherits its classified primary's admission; relocating its metadata does not make it unclassified.
-        return (
-            not access.refuse_if_excluded(root, path)
-            and all(not denied.intersection(membership.evaluate_metadata_selectors(replace(subject, path=path), compiled))
-                    for subject in subjects)
-        )
+        return compiled, denied
 
-    def admit(path: str) -> bool:
+    def prepare() -> Callable[[str], bool]:
         # One invocation reuses host resolution; source and admission checks stay live.
         with state_paths.resolution_scope():
-            return check_admission(path)
+            compiled, denied = check_primary()
 
-    return admit
+        def admit(path: str) -> bool:
+            # The auxiliary adds its own path selectors to the primary's admitted metadata.
+            return (
+                not access.refuse_if_excluded(root, path)
+                and all(not denied.intersection(membership.evaluate_metadata_selectors(replace(subject, path=path), compiled))
+                        for subject in subjects)
+            )
+
+        return admit
+
+    return PrimaryAdmission(prepare)
 
 
 def lifecycle_admission(
     vault_root: Path, *, primary_path: str, current_source: str, proposed_source: str,
     primary_guard: Any,
-) -> Callable[[str], bool]:
+) -> PrimaryAdmission:
     """Keep lifecycle admission inside the primary's exact UUID directory."""
     from . import memory_refs, relation_review
 
@@ -451,11 +466,13 @@ def lifecycle_admission(
     identity = memory_refs.parse_memory_ref(memory_refs.ref_from_markdown(current_source))
     directory = relation_review.lifecycle_prepared_path(root, identity).parent.relative_to(root).as_posix()
 
-    def admit(path: str) -> bool:
-        allowed = primary(path)
-        return allowed and path.startswith(f"{directory}/") and "/" not in path.removeprefix(f"{directory}/")
+    def prepare() -> Callable[[str], bool]:
+        admit = primary.prepare()
+        prefix = f"{directory}/"
+        return lambda path: admit(path) and path.startswith(prefix) and "/" not in path.removeprefix(prefix)
 
     # Missing or empty directories cannot invoke the census predicate.
+    admit = PrimaryAdmission(prepare)
     if not admit(f"{directory}/prepared.json"):
         raise ValueError("WRITE_REFUSED: target is unavailable")
     return admit

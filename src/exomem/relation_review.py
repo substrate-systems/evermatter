@@ -1201,9 +1201,9 @@ def _lifecycle_slot_names(
 
 def _stored_slot_names(
     view: Any, relative: str, admission: Callable[[str], bool] | None
-) -> tuple[tuple[str, ...], bool]:
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The slot names of the pages stored directly below one lifecycle directory, checked as its
-    files are, and whether it holds any page at all, residue included.
+    files are, and the admitted names including atomic residue.
 
     A stored page has no file to check; a folder below the directory is no slot.
     """
@@ -1219,11 +1219,16 @@ def _stored_slot_names(
                 "RELATION_REVIEW_DIRECTORY_LIMIT",
                 "lifecycle directory exceeds its bounded entry limit",
             )
-    return _lifecycle_slot_names(raw_names), bool(raw_names)
+    return _lifecycle_slot_names(raw_names), tuple(raw_names)
+
+
+@dataclass(frozen=True, slots=True)
+class _StoredLifecycleCensus(vault.DirectoryCensusGuard):
+    admitted_names: tuple[str, ...] = ()
 
 
 def _stored_lifecycle_census(
-    root: Path, relative: str, admission: Callable[[str], bool] | None
+    root: Path, relative: str, admission: Callable[[str], bool] | None, *, join_request: bool = True,
 ) -> tuple[tuple[str, ...], vault.DirectoryCensusGuard] | None:
     """The slot names and the census of a lifecycle directory that a store-mode vault serves, read
     from the store; None when the store does not serve it, and the caller reads the disk.
@@ -1232,14 +1237,32 @@ def _stored_lifecycle_census(
     that a write just committed is listed at once, and one that was only deleted from the store is not.
     """
     from .vault_store import read
+    from .vocabulary_auxiliaries import PrimaryAdmission
 
     if not read.serves(root, f"{relative}/prepared.json"):
         return None
-    with read.snapshot(root) as view:
-        names, held = _stored_slot_names(view, relative, admission)
-    return names, vault.DirectoryCensusGuard.of_stored(
-        relative, held=held, max_entries=_LIFECYCLE_MAX_DIRECTORY_ENTRIES
+    with read.snapshot(root, join_request=join_request) as view:
+        if isinstance(admission, PrimaryAdmission):
+            with read.pinned(root, view):
+                admission = admission.prepare()
+        names, admitted = _stored_slot_names(view, relative, admission)
+    census = _StoredLifecycleCensus.of_stored(
+        relative, held=bool(admitted), max_entries=_LIFECYCLE_MAX_DIRECTORY_ENTRIES
     )
+    return names, replace(census, admitted_names=admitted)
+
+
+def _recheck_stored_lifecycle_census(
+    root: Path, census: vault.DirectoryCensusGuard, admission: Callable[[str], bool],
+) -> None:
+    if not isinstance(census, _StoredLifecycleCensus):
+        return
+    try:
+        refreshed = _stored_lifecycle_census(root, census.target, admission, join_request=False)
+    except RelationReviewError as error:
+        raise vault.PathGuardError("PATH_GUARD_CHANGED", "lifecycle directory census changed") from error
+    if refreshed is None or refreshed[1] != census:
+        raise vault.PathGuardError("PATH_GUARD_CHANGED", "lifecycle directory census changed")
 
 
 def _parse_lifecycle_json(raw: bytes) -> dict[str, Any]:
@@ -1546,7 +1569,7 @@ def _stored_lifecycle_identities(root: Path) -> tuple[str, ...] | None:
                     "RELATION_REVIEW_DIRECTORY_UNSAFE",
                     "lifecycle identity directory is unsafe",
                 )
-            names, _held = _stored_slot_names(view, f"{folder}/{identity}", None)
+            names, _ = _stored_slot_names(view, f"{folder}/{identity}", None)
             if "prepared.json" in names:
                 identities.append(identity)
     return tuple(identities)

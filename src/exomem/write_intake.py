@@ -28,6 +28,7 @@ drops its arguments; applied rows are pruned after seven days.
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import logging
 import math
@@ -683,6 +684,27 @@ def note_proved_retry_refusal(error: Exception) -> None:
     replay = _REPLAY.get()
     if replay is not None:
         replay.proved_retry_refusal = error
+
+
+def refusal_receipt_binding() -> tuple[Path, str, str] | None:
+    """The receiving intake store and exact receipt for a replay's no-effect proof."""
+    replay = _REPLAY.get()
+    if replay is None:
+        return None
+    scope = hashlib.sha256(os.fsencode(store_path(replay.vault_root))).hexdigest()
+    return replay.vault_root, scope, replay.claim.id
+
+
+def unsettled_refusal_receipts(vault_root: Path, receipt_ids: Sequence[str]) -> frozenset[str] | None:
+    """An unproved intake snapshot can never expire a refusal witness."""
+    try:
+        with _bounded_receipt_snapshot(vault_root) as conn:
+            return frozenset(receipt_id for receipt_id, in conn.execute(
+                "SELECT id FROM intake WHERE id IN (SELECT value FROM json_each(?)) AND state IN (?, ?)",
+                (_json(receipt_ids), QUEUED, APPLYING),
+            ))
+    except (OSError, sqlite3.Error, OpError, RuntimeError, ValueError):
+        return None
 
 
 def replay_can_reclaim() -> bool:
@@ -1741,11 +1763,14 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
     except Exception as error:  # noqa: BLE001 - every replay ends in a recorded outcome
         refusal = cli_ops.public_refusal(error)
         code = str(refusal.get("code")) if refusal else "INTERNAL"
+        proved_retry = replay.proved_retry_refusal is not None and any(
+            cause is replay.proved_retry_refusal for cause in mutation_journal._causes(error)
+        )
         if code in RETRY_REFUSALS:
             if code in UNCERTAIN_REFUSALS:
                 # Before the replay closes: its work may still commit late, and must find the mark.
                 _mark_uncertain(replay)
-            elif any(cause is replay.proved_retry_refusal for cause in mutation_journal._causes(error)):
+            elif proved_retry:
                 return (QUEUED, code, True)
             return (QUEUED, code)
         if (
@@ -1754,7 +1779,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         ):
             # The stop ended a wait the save needed, such as episode reference re-planning: the
             # refusal proves nothing committed, so the save stays queued for the next process.
-            return (QUEUED, code)
+            return (QUEUED, code, proved_retry)
         # A stored refusal states what its first attempt left: that attempt refused before any commit.
         rolled_back = isinstance(error, StoredRefusal) or (
             not claim.commit_reached and replay.rolled_back_error is error

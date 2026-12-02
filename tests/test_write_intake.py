@@ -5654,20 +5654,22 @@ def test_an_uncertain_replay_marks_its_identity_and_waits_for_proof_before_anoth
     assert not _pages_titled(vault, "Queued save 32")
 
 
-@pytest.mark.parametrize(("marker_first", "leaf_error", "give_up"), [
-    pytest.param(True, "LIFECYCLE_TRANSITION_STALE", False, id="marker then refusal"),
-    pytest.param(False, "LIFECYCLE_TRANSITION_STALE", False, id="refusal then marker"),
-    pytest.param(True, "BATCH_ROLLBACK_INCOMPLETE", False, id="incomplete rollback"),
-    pytest.param(True, "COLLECTION_STORE_BUSY", False, id="retryable after marker"),
-    pytest.param(True, "COLLECTION_STORE_BUSY", True, id="still busy at the head deadline"),
+@pytest.mark.parametrize(("marker_first", "leaf_error", "give_up", "after_expiry"), [
+    pytest.param(True, "LIFECYCLE_TRANSITION_STALE", False, False, id="marker then refusal"),
+    pytest.param(False, "LIFECYCLE_TRANSITION_STALE", False, False, id="refusal then marker"),
+    pytest.param(True, "BATCH_ROLLBACK_INCOMPLETE", False, False, id="incomplete rollback"),
+    pytest.param(True, "COLLECTION_STORE_BUSY", False, False, id="retryable after marker"),
+    pytest.param(True, "COLLECTION_STORE_BUSY", True, False, id="still busy at the head deadline"),
+    pytest.param(True, "LIFECYCLE_TRANSITION_STALE", False, True, id="open receipt past expiry"),
 ])
 def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, marker_first: bool, leaf_error: str, give_up: bool,
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+    marker_first: bool, leaf_error: str, give_up: bool, after_expiry: bool,
 ) -> None:
     """Defect: the store thread kept running a save whose first attempt overran its wait, then refused it
     with nothing committed. That refusal was never stored, so the retry ended as `MUTATION_OUTCOME_UNKNOWN`,
     whether the refusal came after the intake marked the identity uncertain or before."""
-    _writer, holder = managers
+    writer, holder = managers
     observation = {
         "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
         "operation": "add", "category": "operating_constraint", "content": "A refused save reports its refusal",
@@ -5679,6 +5681,7 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
     retryable = leaf_error == "COLLECTION_STORE_BUSY"
     real_invoke = write_intake.invoke_in_background
     leaf_running, release, attempts = threading.Event(), threading.Event(), []
+    first_refusal_stored = threading.Event()
     if give_up:
         monkeypatch.setattr(write_intake._HeadWait, "held_for",
                             lambda *_args: write_intake.head_wait_seconds() if len(attempts) >= 2 else 0)
@@ -5688,6 +5691,10 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
             return real_invoke(principal, descriptor, command, *args, **kwargs)
         attempts.append(kwargs["idempotency_key"])
         if len(attempts) > 1 and not give_up:
+            if after_expiry:
+                assert first_refusal_stored.wait(_LAND_SECONDS)
+                later = writer.idempotency.clock() + writer_lease._EXPLICIT_RETRY_TTL_SECONDS + 1
+                monkeypatch.setattr(writer.idempotency, "clock", lambda: later)
             return real_invoke(principal, descriptor, command, *args, **kwargs)
 
         @wraps(command.leaf)
@@ -5710,6 +5717,7 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
             with pytest.raises((ValueError, OpError), match=leaf_error):
                 real_invoke(principal, descriptor, replace(command, leaf=leaf_that_refuses_once_released),
                             *args, **kwargs)
+            first_refusal_stored.set()
 
         if len(attempts) > 1:
             return real_invoke(principal, descriptor, replace(command, leaf=leaf_that_refuses_once_released),

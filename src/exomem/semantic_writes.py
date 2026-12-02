@@ -4818,7 +4818,8 @@ def plan_anchor_lifecycle(
     is an interrupted write that its own retry finishes first, and a stale one is
     for reconcile to settle: both refuse here, and the caller leaves the page unanchored.
     """
-    from . import memory_refs, vocabulary_auxiliaries
+    from . import memory_refs, state_paths, vocabulary_auxiliaries
+    from .governance import policy
 
     root = Path(vault_root)
     # A caller's filtered vocabulary does not decide which exact review records bind the page.
@@ -4840,8 +4841,12 @@ def plan_anchor_lifecycle(
     checked_paths = {slot}
 
     def require_bindings() -> None:
-        if not all(admission(path) for path in checked_paths):
-            raise ValueError("WRITE_REFUSED: target is unavailable")
+        # A stored census binds the policy's admitted names, even if no stored bytes changed.
+        with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
+            check_path = admission.prepare()
+            if not all(check_path(path) for path in checked_paths):
+                raise ValueError("WRITE_REFUSED: target is unavailable")
+            relation_review._recheck_stored_lifecycle_census(root, identity_guard, check_path)
 
     try:
         prior, slot_guard = relation_review._load_lifecycle_prepared_bound(root, identity, admission=admission)
@@ -4874,6 +4879,7 @@ def plan_anchor_lifecycle(
         auxiliary_hash=relation_review.lifecycle_auxiliary_hash((), root),
         admission=admission,
     )
+    identity_guard = next(guard for guard in plan.required_guards if isinstance(guard, vault.DirectoryCensusGuard))
     return plan.writes, (*guards, *plan.required_guards), require_bindings
 
 
