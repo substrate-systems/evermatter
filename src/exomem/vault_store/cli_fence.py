@@ -133,8 +133,9 @@ ACCESS: dict[str, Declaration] = {
     "backup status": _NONE,
     "backup run": _NONE,
     "backup restore": _NONE,
-    # The Cloud backup and restore Jobs copy the cell volume to and from its repository the same way.
-    "cell-backup": _NONE,
+    # The Cloud backup Job copies the cell volume. It reaches pages only through the cell-media-* commands below.
+    "cell-backup": _SELF_FENCED,
+    # Replaces the cell volume from its repository or clone and reads no page.
     "cell-restore": _NONE,
     # The cloud client talks to the cloud service and reads no local vault.
     "cloud": _NONE,
