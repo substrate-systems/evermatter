@@ -71,12 +71,16 @@ _RICH_ONLY_ARGUMENT_KEYS = ("verdict", "check_by")
 # nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
 _DATE_ARGUMENT_KEYS = ("as_of", "until")
 _GOVERNED_ARGUMENT_KEYS = (*_RICH_ONLY_ARGUMENT_KEYS, *_DATE_ARGUMENT_KEYS)
-#: The arguments of an edit that `_require_edit_request` reads beside the unit reference and the guards.
+#: The arguments of an edit that `_require_edit_request` reads beside the unit and the guards.
 # nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
 _REQUEST_ARGUMENTS = (
-    "category", "content", "kind", "tags", "context", "relations", "verdict", "check_by", "as_of", "until", "id",
+    "category", "content", "kind", "tags", "context", "relations",
+    "verdict", "check_by", "as_of", "until", "id",
 )
-#: The arguments that an embed or a move refuses, because it takes only the destination and the home unit.
+#: The operations that relocate a unit and edit none: they take a destination and the home unit.
+# nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
+RELOCATION_OPERATIONS = frozenset({"embed", "move"})
+#: The arguments that a relocation refuses.
 # nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
 _RELOCATION_FORBIDDEN = (
     *_REQUEST_ARGUMENTS, "relation_disposition", "relation_review_hash", "relation_review_reason",
@@ -168,7 +172,7 @@ def observe_memory(
     """
     op = str(operation or "").strip().lower()
     _require_operation(op)
-    if op in {"embed", "move"}:
+    if op in RELOCATION_OPERATIONS:
         from . import unit_embeds, unit_moves
 
         _require_relocation_request(op, locals())  # `locals()` is the call's own arguments here
@@ -185,8 +189,10 @@ def observe_memory(
     previewing = op == "validate" or bool(validate_only)
     store_edges = store_mode.store_mode_for_reads(vault_root)
     _require_edit_request(
-        op, store_edges=store_edges, validate_only=validate_only, unit=unit, unit_ref=unit_ref, span=span,
-        category=category, content=content, kind=kind, tags=tags, context=context, relations=relations,
+        op, store_edges=store_edges, validate_only=validate_only,
+        unit=unit, unit_ref=unit_ref, span=span,
+        category=category, content=content, kind=kind, tags=tags, context=context,
+        relations=relations,
         verdict=verdict, check_by=check_by, as_of=as_of, until=until, id=id,
         expected_hash=expected_hash, expected_fingerprint=expected_fingerprint,
     )
@@ -2048,10 +2054,11 @@ def _require_edit_request(
     expected_hash: str | None,
     expected_fingerprint: str | None,
 ) -> None:
-    """Refuse a call whose own arguments its operation cannot take, in the order `observe_memory` checks them.
+    """Refuse a call whose own arguments its operation cannot take, in `observe_memory`'s order.
 
-    The busy intake runs this too (`request_refusal`), with `store_edges` None: whether the vault keeps its
-    pages in the store is state, so the two checks that depend on it are left to the commit.
+    The busy intake runs this too (`request_refusal`), with `store_edges` None: whether the
+    vault keeps its pages in the store is state, so the two checks that need it are left to the
+    commit.
     """
     # Only these operations have a preview entry; elsewhere the surface would queue
     # and report a preview as a write.
@@ -2146,7 +2153,8 @@ def _require_edit_request(
             "INVALID_OBSERVE_INPUT",
             "remove accepts only the parent, unit reference, and drift guards",
         )
-    if _proposal_mode(op, unit_ref=unit_ref, unit=unit) in {"add", "insert", "update"}:  # nosemgrep: ep-word-membership -- enum.
+    proposal_mode = _proposal_mode(op, unit_ref=unit_ref, unit=unit)
+    if proposal_mode in {"add", "insert", "update"}:  # nosemgrep: ep-word-membership -- enum.
         # These are the closed required argument fields, spelled by the serving surface.
         missing = {}
         if category is None or not str(category).strip():
@@ -2163,11 +2171,11 @@ def _require_edit_request(
 
 
 def request_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpError | None:
-    """The refusal that a call's own arguments get from `observe_memory` before it reads a page, or None.
+    """The refusal that a call's own arguments get from `observe_memory` before it reads a page.
 
-    The busy intake raises it instead of queueing a save that its replay would refuse, with the code and
-    message that the commit gives the same call. It reads no page and no vault state; the commit's order
-    of refusals is kept, so a call with two mistakes names the first one that the commit names too.
+    The busy intake raises it instead of queueing a save that its replay would refuse, with the code
+    and message that the commit gives for that mistake. It reads no page and no vault state. A call
+    with two mistakes may be refused for either one: the commit can reach a state check first.
     """
     op = str(arguments.get("operation", "add") or "").strip().lower()
     unit_ref, unit, span = arguments.get("unit_ref"), arguments.get("unit"), arguments.get("span")
@@ -2175,11 +2183,12 @@ def request_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpErro
     fields = {name: arguments.get(name) for name in _REQUEST_ARGUMENTS}
     try:
         _require_operation(op)
-        if op in {"embed", "move"}:
+        if op in RELOCATION_OPERATIONS:
             _require_relocation_request(op, arguments)
         else:
             _require_edit_request(
-                op, store_edges=None, validate_only=validate_only, unit=unit, unit_ref=unit_ref, span=span,
+                op, store_edges=None, validate_only=validate_only,
+                unit=unit, unit_ref=unit_ref, span=span,
                 expected_hash=arguments.get("expected_hash"),
                 expected_fingerprint=arguments.get("expected_fingerprint"), **fields,
             )
@@ -2190,13 +2199,15 @@ def request_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpErro
 
 
 def _require_relation_disposition(value: Any) -> None:
-    """Refuse a relation disposition that no review can take, by the check that the semantic write applies."""
+    """Refuse a relation disposition that no review can take, by the semantic write's own check."""
     if (reason := relation_review.disposition_refusal(value)) is not None:
         raise ObserveMemoryError("INVALID_RELATION_REVIEW", reason)
 
 
 def argument_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpError | None:
-    """The refusal that a call's arguments alone decide, or None: the request's, then the compact metadata's.
+    """The refusal that a call's arguments alone decide, or None.
+
+    It is the request's refusal (`request_refusal`), else the compact metadata's.
 
     The busy intake queues a save and replays it later, so a save that is certain to be
     refused would otherwise come back as a queued receipt and fail only at the replay. This
