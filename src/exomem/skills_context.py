@@ -15,7 +15,7 @@ import json
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import (
     activation_conventions,
@@ -195,6 +195,7 @@ def compile_block(
     admitted = [candidate for candidate, verdict in zip(candidates, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
     block = _empty()
     served: list[dict[str, Any]] = []
+    listed: list[_Candidate] = []
     unlisted: list[_Candidate] = []
     used = 0
     for candidate in admitted:
@@ -204,6 +205,7 @@ def compile_block(
             unlisted.append(candidate)
             continue
         block["items"].append(candidate.item)
+        listed.append(candidate)
         served.append(served_unit(candidate.item, candidate.path))
         used += cost
     # Each item left without a line is still named while its name fits, so the agent sees every collection and
@@ -214,6 +216,9 @@ def compile_block(
         block["names"] = names
     block["state"] = "ready" if block["items"] or named else "empty"
     block["generation"] = _digest({"items": block["items"], "names": names, "omitted": block["omitted"]})
+    # What this generation offers, held before an unchanged block empties its items: the served-context record keeps
+    # it once per generation, and an unchanged response is the first to see a generation that a release left unrecorded.
+    offered = [c.item["ref"] for c in (*listed, *named) if c.item["kind"] == vault_skills.KIND_SKILL]
     if block["state"] == "ready" and known_generation == block["generation"]:
         # The caller holds exactly these items: repeat none of them, and keep the count they were chosen with.
         block.update(state="unchanged", items=[])
@@ -235,27 +240,44 @@ def compile_block(
         turn_used += cost
     if turn_items:
         block["turn_items"] = turn_items
-    _pin(root, caller, block, served)
+    _pin(root, caller, block, served, offered)
     return block
 
 
-def _pin(root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]]) -> None:
+class _Pinned(NamedTuple):
+    """What one invocation's compile served: the block, the units it delivered, and the skills it offered by reference."""
+
+    block: dict[str, Any]
+    served: list[dict[str, Any]]
+    offered: list[str]
+
+
+def _pin_key(root: Path, caller: Any, generation: Any, state: Any) -> tuple[Any, ...]:
+    return ("skills", str(root), caller.binding, generation, state)
+
+
+def _pin(root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], offered: list[str]) -> None:
     held = principal.invocation_served()
     if held is not None:
-        held[("skills", str(root), caller.binding, block["generation"], block["state"])] = (
-            copy.deepcopy(block), copy.deepcopy(served),
+        held[_pin_key(root, caller, block["generation"], block["state"])] = _Pinned(
+            copy.deepcopy(block), copy.deepcopy(served), list(offered),
         )
+
+
+def offered_refs(root: Path, caller: Any, block: Mapping[str, Any]) -> list[str] | None:
+    """The references of the skills that `block`'s generation offered, listed or named; None without this invocation's pin."""
+    held = principal.invocation_served()
+    pinned = None if held is None else held.get(_pin_key(root, caller, block.get("generation"), block.get("state")))
+    return None if pinned is None else list(pinned.offered)
 
 
 def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> dict[str, Any]:
     """Restore this invocation's block and decide its complete unit prose again at terminal egress."""
     held = principal.invocation_served()
-    pinned = None if held is None else held.get(
-        ("skills", str(root), caller.binding, block.get("generation"), block.get("state"))
-    )
+    pinned = None if held is None else held.get(_pin_key(root, caller, block.get("generation"), block.get("state")))
     if pinned is None:
         return _empty("unavailable")
-    block, served = pinned
+    block, served, _offered = pinned
     # The units carry the page path a release-gated vault needs for an identified page's memory ref.
     if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose)):
         return _empty("unavailable")
