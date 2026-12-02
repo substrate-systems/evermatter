@@ -61,9 +61,12 @@ It is the latest end among the windows below. Each window already includes the p
 
 | Source | The window starts at | Window | Where `cellctl` gets it |
 | --- | --- | --- | --- |
-| Control-database backups | `last_live_key_destroyed_at` | The bucket's age rule, then its delete-after-hide days | The key-retention render reads the bucket's lifecycle rules back from the provider |
-| Datastore snapshot bucket | `last_live_key_destroyed_at` | The same two terms | The same render, from the durability root's bucket |
-| Locked cell-data bucket | `backup_hidden_at` | The lock period, then the delete-after-hide days | The same render, from the cell-data root's bucket and its lock |
+| Control-database backups | `last_live_key_destroyed_at` | The bucket's age rule plus its delete-after-hide days, or its unfinished-upload cancel days if longer | The key-retention render reads the bucket's lifecycle rules back from the provider |
+| Datastore snapshot bucket | `last_live_key_destroyed_at` | The same terms | The same render, from the durability root's bucket |
+| Locked cell-data bucket | `backup_hidden_at` | The lock period plus the delete-after-hide days, or the unfinished-upload cancel days if longer | The same render, from the cell-data root's bucket and its lock |
+
+B2 keeps the parts of an unfinished upload until a lifecycle rule cancels it, so the render refuses a bucket whose rule
+does not cancel unfinished uploads after a number of days.
 
 `cellctl` records `backup_hidden_at` and `backup_absent_at` from its own list-only views of the backup and
 media buckets, while its deletion relay lists the cell's prefixes after `purge_after`. The relay lists a few

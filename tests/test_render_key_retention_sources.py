@@ -57,9 +57,9 @@ def environment() -> dict[str, str]:
             for name, value in ((account.key_id_env, KEY_IDS[root]), (account.key_env, KEYS[root]))}
 
 
-def rule(prefix: str, hide: int | None, delete: int | None) -> dict[str, Any]:
+def rule(prefix: str, hide: int | None, delete: int | None, *, cancel: int | None = 1) -> dict[str, Any]:
     return {"fileNamePrefix": prefix, "daysFromUploadingToHiding": hide, "daysFromHidingToDeleting": delete,
-            "daysFromStartingToCancelingUnfinishedLargeFiles": 1}
+            "daysFromStartingToCancelingUnfinishedLargeFiles": cancel}
 
 
 def bucket(name: str, rules: list[dict[str, Any]], *, lock_days: int | None = None,
@@ -74,14 +74,15 @@ def bucket(name: str, rules: list[dict[str, Any]], *, lock_days: int | None = No
 
 
 def provider_buckets(**overrides: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
-    """The three accounts as Terraform applies them: 30 + 1 days on the datastore and the control database,
-    a 14-day compliance lock and a delete-one-day-after-hide rule on the cell data bucket."""
+    """The three accounts as Terraform applies them: 30 + 1 days and a one-day cancel on the datastore and the
+    control database, a 14-day compliance lock, a delete-one-day-after-hide rule and a two-day cancel on the cell
+    data bucket."""
     buckets = {
         "durability": bucket(DATASTORE_BUCKET, [rule("", 30, 1)]),
         "control-durability": bucket(CONTROL_BUCKET, [rule("db/backup/main/20", 30, 1),
                                                       rule("db/archive/main/1", 30, 1),
                                                       rule("db/backup/main/backup.", None, 1)]),
-        "cell-data": bucket(CELL_DATA_BUCKET, [rule("", None, 1)], lock_days=14),
+        "cell-data": bucket(CELL_DATA_BUCKET, [rule("", None, 1, cancel=2)], lock_days=14),
     }
     buckets.update(overrides)
     return {root: [found] for root, found in buckets.items()}
@@ -220,6 +221,12 @@ def test_the_run_prints_no_bucket_name_key_id_or_account_id(tmp_path: Path) -> N
      {"cell-data": bucket(CELL_DATA_BUCKET, [rule("", 90, 1)], lock_days=14)}, None, None, "RULE_SHAPE"),
     ("the datastore bucket has no age rule",
      {"durability": bucket(DATASTORE_BUCKET, [rule("", None, 1)])}, None, None, "RULE_SHAPE"),
+    ("the datastore bucket never cancels an unfinished upload",
+     {"durability": bucket(DATASTORE_BUCKET, [rule("", 30, 1, cancel=None)])}, None, None,
+     "UNFINISHED_UPLOADS_UNBOUNDED"),
+    ("the locked bucket never cancels an unfinished upload",
+     {"cell-data": bucket(CELL_DATA_BUCKET, [rule("", None, 1, cancel=None)], lock_days=14)}, None, None,
+     "UNFINISHED_UPLOADS_UNBOUNDED"),
     ("the bucket is not in the account",
      {"durability": bucket("another-bucket", [rule("", 30, 1)])}, None, None, "BUCKET_NOT_FOUND"),
     ("the applied output has an unknown schema version", {}, {"schema_version": 2, "bucket_name": CONTROL_BUCKET,
@@ -241,6 +248,18 @@ def test_a_source_that_cannot_be_proven_is_refused_and_no_file_is_written(
     assert code == 1, name
     assert f"({token})" in log
     assert target.read_text() == "previous render"
+
+
+def test_an_unfinished_upload_that_outlives_the_age_rule_sets_the_window(tmp_path: Path) -> None:
+    """Defect: B2 keeps the parts of an unfinished upload until the rule cancels it. A window that ends before
+    then lets the parts of a snapshot taken before the last live key outlive the stated date."""
+    buckets = provider_buckets(durability=bucket(DATASTORE_BUCKET, [rule("", 30, 1, cancel=40)]))
+
+    code, log, target = run_render(tmp_path, Provider(buckets), write_outputs(tmp_path))
+
+    assert code == 0, log
+    datastore = json.loads(target.read_text())["cellctl"]["keyRetentionSources"][0]
+    assert (datastore["kind"], datastore["retention_seconds"]) == ("cluster_datastore", 42 * DAY)
 
 
 def test_a_rejected_key_is_refused_with_a_readback_token(tmp_path: Path) -> None:

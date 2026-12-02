@@ -39,6 +39,21 @@ run "disabled_by_default_preserves_legacy_storage" {
   }
 }
 
+run "etcd_snapshot_lifecycle_bounds_unfinished_uploads" {
+  command = plan
+
+  assert {
+    condition = (
+      length(b2_bucket.etcd_snapshot.lifecycle_rules) == 1 &&
+      one(b2_bucket.etcd_snapshot.lifecycle_rules).file_name_prefix == "" &&
+      one(b2_bucket.etcd_snapshot.lifecycle_rules).days_from_uploading_to_hiding == 30 &&
+      one(b2_bucket.etcd_snapshot.lifecycle_rules).days_from_hiding_to_deleting == 1 &&
+      one(b2_bucket.etcd_snapshot.lifecycle_rules).days_from_starting_to_canceling_unfinished_large_files == 1
+    )
+    error_message = "The etcd snapshot bucket must hide after 30 days, delete one day later and cancel an unfinished upload after one day; the key-retention render refuses it otherwise."
+  }
+}
+
 run "enabled_adds_one_private_unlocked_bucket" {
   command = plan
 

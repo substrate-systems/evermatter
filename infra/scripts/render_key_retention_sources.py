@@ -115,8 +115,19 @@ def _whole_bucket_rule(bucket: Mapping[str, Any]) -> dict[str, Any]:
     return rules[0]
 
 
-def _window(days: int) -> int:
-    return days * watcher.DAY_SECONDS + watcher.PROVIDER_DELAY_SECONDS
+def _window(bound_days: int, cancel_days: int) -> int:
+    """A bucket's window: its age bound, or its cancel days if longer, plus the provider delay. B2 keeps the parts
+    of an unfinished large file until a rule cancels it, and the parts hold the bytes of a copy taken before the
+    window starts."""
+    return max(bound_days, cancel_days) * watcher.DAY_SECONDS + watcher.PROVIDER_DELAY_SECONDS
+
+
+def _cancel_days(rule: Mapping[str, Any]) -> int:
+    """The rule's cancel days. Without them B2 keeps an unfinished upload's parts with no limit."""
+    cancel = _whole_days(rule.get("daysFromStartingToCancelingUnfinishedLargeFiles"))
+    if cancel is None:
+        raise Refusal("UNFINISHED_UPLOADS_UNBOUNDED")
+    return cancel
 
 
 def _datastore_window(bucket: Mapping[str, Any]) -> int:
@@ -125,13 +136,13 @@ def _datastore_window(bucket: Mapping[str, Any]) -> int:
     delete = _whole_days(rule.get("daysFromHidingToDeleting"))
     if hide is None or delete is None:
         raise Refusal("RULE_SHAPE")
-    return _window(hide + delete)
+    return _window(hide + delete, _cancel_days(rule))
 
 
 def _control_database_window(bucket: Mapping[str, Any], retention: Any) -> int:
     """The age rule of the backup sets and the WAL archive. The info files have no age rule, so they never
-    expire, and they hold no cell key. Every age rule must carry the days that Terraform applied. Every rule
-    must also cancel an unfinished upload after the applied days, because its parts hold backup bytes."""
+    expire, and they hold no cell key. Every age rule must carry the days that Terraform applied, and every rule
+    must cancel an unfinished upload after the applied days."""
     if not isinstance(retention, dict) or retention.get("schema_version") != RETENTION_SCHEMA_VERSION:
         raise Refusal("OUTPUT_MISSING")
     hide = _whole_days(retention.get("backup_age_days"))
@@ -147,7 +158,7 @@ def _control_database_window(bucket: Mapping[str, Any], retention: Any) -> int:
     if any((rule.get("daysFromUploadingToHiding"), rule.get("daysFromHidingToDeleting")) != (hide, delete)
            for rule in aged):
         raise Refusal("READBACK_DIFFERS_FROM_APPLIED")
-    return _window(max(hide + delete, cancel))
+    return _window(hide + delete, cancel)
 
 
 def _locked_bucket_window(bucket: Mapping[str, Any]) -> int:
@@ -166,7 +177,7 @@ def _locked_bucket_window(bucket: Mapping[str, Any]) -> int:
     days = _whole_days(period.get("duration")) if isinstance(period, dict) and period.get("unit") == "days" else None
     if days is None:
         raise Refusal("LOCK_UNREADABLE")
-    return _window(days + delete)
+    return _window(days + delete, _cancel_days(rule))
 
 
 def _entry(clock: Callable[[], datetime], *, kind: str, source: str, starts: str, seconds: int,

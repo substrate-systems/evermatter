@@ -242,6 +242,8 @@ than the bucket's real rules. It refuses a source that it cannot prove, and writ
    `BUCKET_NOT_FOUND` is a bucket that the account does not list;
    `RULE_SHAPE`, `LOCK_UNREADABLE` and `RULES_UNREADABLE` are a bucket whose rules or lock the render cannot read as a window;
    `READBACK_DIFFERS_FROM_APPLIED` is a bucket whose rules differ from the days that the control-durability output states, so apply its Terraform first;
+   `UNFINISHED_UPLOADS_UNBOUNDED` is a bucket rule that does not cancel unfinished uploads, so apply its root's Terraform first
+   and update that bucket's `lifecycleRules` in the key watcher's pinned set in the same step;
    `OUTPUT_MISSING` is an output file that lacks a value. Do not edit the file by hand.
 4. Delete the three Terraform output files. Set the path of the render in `EXOMEM_KEY_RETENTION_VALUES`.
 
