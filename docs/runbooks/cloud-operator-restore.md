@@ -281,12 +281,6 @@ The kind decides what the expected SHA-256 covers:
 - `blob`: a pool blob's decompressed member, so the check runs `gzip -dc` first.
 - `text`: the text that a Source page fences, so the check reads it with the cell's own Evermatter.
 
-A `file` original sits in one of two layouts.
-A cell that started on shared original storage keeps the bytes in the pool, at `<Knowledge Base>/_Originals/sha256/<first two digest characters>/<digest>.blob`, and the filing's own path holds only its page.
-Every filing with equal bytes shares that one pool object, so restoring it repairs them all.
-An older cell, or an original filed before its cell moved to the pool, keeps an ordinary file at the filing path.
-The blocks below read each layout from the snapshot and write the same layout into the cell, so the operator sets no layout.
-
 The scratch restore is the reviewed way to read a snapshot without touching the cell.
 It restores the whole snapshot, so it costs the scratch restore's time and volume.
 The cell keeps serving throughout. The break-glass opening reaches the cell only at the second block, the procedure's one exec into the cell, so the cell restarts once, after that opening ends.
@@ -298,16 +292,14 @@ The cell keeps serving throughout. The break-glass opening reaches the cell only
 5. Restore the snapshot into scratch, as the export runbook's "Render and apply only scratch resources" does. Expect the Job to complete.
    The scratch volume takes the cell volume's storage class and passphrase. For a cell that the key custodian provisioned, the command copies the cell's `cell-object-store-key` Secret into the scratch namespace.
    The Job runs `restic restore <snapshot> --target / --delete --include /data/vault --include /data/host` on the scratch volume.
-6. Set `SCRATCH` to that scratch namespace. Mint an opening with the `mint-break-glass` block of [cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity), naming `"$SCRATCH"` in its `mint` call instead of the cell's namespace. Then run the first block. Expect `hash matches the binding`. If the hash differs, this snapshot holds no copy of the original at its filing path or in the pool: go to step 8.
-7. Bind the opening to the cell's own namespace: `bash infra/scripts/cloud_break_glass.sh bind "$BREAK_GLASS_DIR" "exo-cell-$CELL_ID"`. If the mint's `lapses=` time is less than ten minutes away, run the mint block again instead, naming both namespaces. Then run the second block. It stages the original, checks its hash, then moves it into place. Expect `original restored`.
+6. Set `SCRATCH` to that scratch namespace. Mint an opening with the `mint-break-glass` block of [cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity), naming `"$SCRATCH"` in its `mint` call instead of the cell's namespace. Then run the first block. Expect `hash matches the binding`. If the hash differs, go to step 8: the cell never had a binding.
+7. Bind the opening to the cell's own namespace: `bash infra/scripts/cloud_break_glass.sh bind "$BREAK_GLASS_DIR" "exo-cell-$CELL_ID"`. If the mint's `lapses=` time is less than ten minutes away, run the mint block again instead, naming both namespaces. Then run the second block. It writes the original outside the vault, checks its hash, then moves it into place. Expect `original restored`.
 8. Remove the scratch namespace as the export runbook's last block does.
 9. End the opening with the `end-break-glass-early` and `end-break-glass` blocks of [cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity). The reaper restarts the cell on its next pass, while you watch. Expect the cell Ready again within a few minutes.
 10. Wait for the cell's next fixity pass, up to one hour, then read the cell's readiness. Expect `originals.unresolved` one lower.
 
-The first block defines two scripts that both blocks run inside a pod.
-`DIGEST` is the hash check for each kind.
-`LOCATE` names where the bytes sit: at the filing path when a file is there, else at the pool object of `$EXPECTED` when the pool holds it, else at the filing path.
-The block then starts a read-only helper pod on the scratch volume and checks the restored bytes where `LOCATE` finds them.
+The first block defines `DIGEST`, the hash check for each kind, which both blocks run inside a pod.
+It then starts a read-only helper pod on the scratch volume and checks the restored file at `/data/vault/$ORIGINAL`.
 
 ```bash
 : "${CELLCTL_PYTHON:?reviewed cellctl Python required}"
@@ -327,84 +319,31 @@ PY
 esac
 EOF
 )
-LOCATE=$(cat <<'EOF'
-# Arguments: vault root, kind, original path, expected SHA-256. Prints pooled=<pool object> or filed=<file>.
-set -eu
-file="$1/$3"
-if [ "$2" = file ] && [ ! -e "$file" ]; then
-  object=$(python3 -I - "$1" "$4" <<'PY'
-import sys
-from importlib.util import find_spec
-from pathlib import Path
-
-# Older images without the original pool keep bytes at the filing path.
-if find_spec("exomem.original_pool") is not None:
-    from exomem.original_pool import object_path
-
-    print(object_path(Path(sys.argv[1]), sys.argv[2]))
-PY
-  )
-  if [ -f "$object" ]; then
-    printf 'pooled=%s\n' "$object"
-    exit 0
-  fi
-fi
-printf 'filed=%s\n' "$file"
-EOF
-)
 manifests() { "$CELLCTL_PYTHON" -I infra/scripts/cloud_restore_manifests.py "$@"; }
 manifests helper-pod --kubeconfig "$ADMIN_KUBECONFIG" --cell-id "$CELL_ID" --name original-helper \
     --field-manager cloud-operator-restore --scratch "$SCRATCH" \
   && kubectl -n "$SCRATCH" wait --for=condition=Ready pod/original-helper --timeout=180s \
-  && SOURCE=$(opening -n "$SCRATCH" exec original-helper -- sh -c "$LOCATE" sh /data/vault "$KIND" "$ORIGINAL" "$EXPECTED") \
-  && FOUND=$(opening -n "$SCRATCH" exec original-helper -- sh -c "$DIGEST" sh "$KIND" "${SOURCE#*=}") \
+  && FOUND=$(opening -n "$SCRATCH" exec original-helper -- sh -c "$DIGEST" sh "$KIND" "/data/vault/$ORIGINAL") \
   && [ "$FOUND" = "$EXPECTED" ] && echo 'hash matches the binding'
 ```
 
-The second block defines `INSTALL` and streams the bytes into the running cell, where `INSTALL` finds the layout from the cell's own state.
-It keeps the damaged bytes in `/data/.original-restore-<time>/prior`, on the same volume, outside the vault, and never writes over them.
-An ordinary file moves there. A pool object is copied there, because its name must stay served.
-`INSTALL` stages the new bytes beside a pool object, or in `/data/.original-restore-<time>` for an ordinary file, checks their hash, and renames them into place.
+The second block streams the file into the running cell.
+It stages the bytes in `/data/.original-restore-<time>` on the same volume, outside the vault.
+It moves a damaged file at the path into that directory, never over it.
 
 ```bash
-INSTALL=$(cat <<'EOF'
-# Arguments: vault root, original path, expected SHA-256, stage, DIGEST, kind, LOCATE. Standard input holds the bytes.
-set -eu
-placed=$(sh -c "$7" sh "$1" "$6" "$2" "$3")
-layout=${placed%%=*} target=${placed#*=}
-if [ "$layout" = pooled ]; then
-  # As the pool writes: stage in the object directory, sync, check against the object name, then one rename
-  # over the object. The name never goes missing, so every filing that shares the object stays served.
-  umask 077
-  staged="$(dirname -- "$target")/.exomem-held-publish-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n').stage"
-  trap 'rm -f -- "$staged"' EXIT
-else
-  staged="$4/restored"
-fi
-mkdir -p -- "$4/prior" "$(dirname -- "$target")"
-cat > "$staged"
-sync -- "$staged"
-[ "$(sh -c "$5" sh "$6" "$staged")" = "$3" ] || { echo "hash differs; stop" >&2; exit 1; }
-if [ "$layout" = pooled ]; then
-  if [ -e "$target" ]; then cp -p -- "$target" "$4/prior/"; fi
-  mv -f -- "$staged" "$target"
-  sync -- "$(dirname -- "$target")"
-else
-  if [ -e "$target" ]; then mv -- "$target" "$4/prior/"; fi
-  mv -- "$staged" "$target"
-fi
-echo "original restored"
-EOF
-)
 NS="exo-cell-$CELL_ID"
 STAGE="/data/.original-restore-$(date -u +%Y%m%dT%H%M%SZ)"
-opening -n "$SCRATCH" exec original-helper -- cat -- "${SOURCE#*=}" \
-  | opening -n "$NS" exec -i cell-0 -c exomem -- sh -c "$INSTALL" sh /data/vault "$ORIGINAL" "$EXPECTED" "$STAGE" "$DIGEST" "$KIND" "$LOCATE"
+opening -n "$SCRATCH" exec original-helper -- cat -- "/data/vault/$ORIGINAL" \
+  | opening -n "$NS" exec -i cell-0 -c exomem -- sh -c '
+      set -eu
+      target="/data/vault/$1"; mkdir -p -- "$3/prior" "$(dirname -- "$target")"
+      cat > "$3/restored"
+      [ "$(sh -c "$4" sh "$5" "$3/restored")" = "$2" ] || { echo "hash differs; stop" >&2; exit 1; }
+      if [ -e "$target" ]; then mv -- "$target" "$3/prior/"; fi
+      mv -- "$3/restored" "$target" && echo "original restored"' sh "$ORIGINAL" "$EXPECTED" "$STAGE" "$DIGEST" "$KIND"
 kubectl -n "$SCRATCH" delete pod original-helper --ignore-not-found --wait=true
 ```
-
-A pooled `file` original whose pool object is gone restores as an ordinary file at its filing path, which the cell reads as before.
-Another filing of the same bytes then needs its own run of this procedure.
 
 Keep `$STAGE` until the owner accepts the restore. Then run the `mint-break-glass` block for the cell, remove the directory with `opening -n "$NS" exec cell-0 -c exomem -- rm -rf -- "$STAGE"`, and end the opening as step 9 does. The cell restarts once more.
 Record the date, the cell ID, the snapshot ID and the hash check result.

@@ -137,8 +137,7 @@ print(json.dumps({
 }))
 """
 
-# Runs inside the cell: what the binding expects and what the bytes hold, for each filing path. A pooled
-# filing keeps no file at its path; `location` is the vault-relative path of the bytes, in the pool or at the path.
+# Runs inside the cell: what the binding expects and what the file holds, for each path.
 FACTS = """
 import hashlib, json, os, sys
 from pathlib import Path
@@ -147,25 +146,21 @@ vault = Path(os.environ['EXOMEM_VAULT_PATH'])
 facts = []
 for relative in sys.argv[1:]:
     snapshot = original_state(vault, relative)
-    pooled = snapshot.local_path is not None
-    location = snapshot.local_path.relative_to(vault.resolve()).as_posix() if pooled else relative
     found = size = None
     try:
-        with open(vault / location, 'rb') as source:
+        with open(vault / relative, 'rb') as source:
             digest = hashlib.sha256()
             for chunk in iter(lambda: source.read(1 << 20), b''):
                 digest.update(chunk)
             found, size = digest.hexdigest(), source.tell()
     except FileNotFoundError:
         pass
-    facts.append({'path': relative, 'layout': 'pooled' if pooled else 'filed', 'location': location,
-                  'state': snapshot.state, 'binding_sha256': snapshot.binary_sha256, 'file_sha256': found,
-                  'size': size, 'store_copy': snapshot.reference is not None or bool(snapshot.replicas)})
+    facts.append({'path': relative, 'state': snapshot.state, 'binding_sha256': snapshot.binary_sha256,
+                  'file_sha256': found, 'size': size, 'store_copy': snapshot.reference is not None})
 print(json.dumps(facts))
 """
 
-# Runs inside the cell: invert every byte of the bytes at one vault-relative location in place, so their size stays
-# and their hash changes. A pooled filing's location is its pool object, which every filing of equal bytes shares.
+# Runs inside the cell: invert every byte of one original in place, so its size stays and its hash changes.
 DAMAGE = """
 import hashlib, json, os, stat, sys
 from pathlib import Path
@@ -259,16 +254,6 @@ def runbook_blocks(text: str) -> list[str]:
     if fenced or len(blocks) != 2:
         raise StepFailure(f"the runbook's {RUNBOOK_SECTION!r} section has {len(blocks)} closed bash blocks, not 2")
     return blocks
-
-
-def restorable(facts: list[dict]) -> list[dict]:
-    """The candidates that the runbook restores: bytes that match the binding and have no copy to restore from.
-
-    A copy is the media store's own or a replica in another declared store; fixity restores from one itself.
-    """
-
-    return [fact for fact in facts if fact["file_sha256"] and fact["file_sha256"] == fact["binding_sha256"]
-            and not fact["store_copy"]]
 
 
 def _last_line(text: str) -> str:
@@ -441,15 +426,17 @@ async def run_original_fixity(ctx: Context, plan: FixityPlan) -> dict:
 
         record["phase"] = "choose"
         facts = _in_cell(ctx, cell_id, FACTS, *candidates, what="the candidate facts")
-        without_copy = restorable(facts)
+        intact = [fact for fact in facts if fact["file_sha256"] and fact["file_sha256"] == fact["binding_sha256"]]
+        # Fixity restores an original with a media-store copy itself; the runbook is for one without.
+        without_copy = [fact for fact in intact if not fact["store_copy"]]
         check("an_intact_candidate_without_a_store_copy", bool(without_copy))
         chosen = without_copy[0]
         original, expected = chosen["path"], chosen["binding_sha256"]
-        record["original"] = {"path": original, "kind": KIND, "expected_sha256": expected, "layout": chosen["layout"],
+        record["original"] = {"path": original, "kind": KIND, "expected_sha256": expected,
                               "size": chosen["size"], "state": chosen["state"], "store_copy": chosen["store_copy"]}
 
         record["phase"] = "damage"
-        damaged = _in_cell(ctx, cell_id, DAMAGE, chosen["location"], what="the damage")
+        damaged = _in_cell(ctx, cell_id, DAMAGE, original, what="the damage")
         [after] = _in_cell(ctx, cell_id, FACTS, original, what="the damaged facts")
         record["damaged_sha256"] = damaged["sha256"]
         check("damage_kept_size_and_changed_bytes", after["size"] == chosen["size"]
@@ -474,9 +461,7 @@ async def run_original_fixity(ctx: Context, plan: FixityPlan) -> dict:
         record["phase"] = "verify"
         [restored] = _in_cell(ctx, cell_id, FACTS, original, what="the restored facts")
         check("restored_bytes_hash_to_the_binding", restored["file_sha256"] == expected)
-        # A file that the runbook put at a pooled filing's path would hash right and leave the pool object damaged.
-        check("restored_to_the_layout_it_was_damaged_in", restored["layout"] == chosen["layout"])
-        staged = _in_cell(ctx, cell_id, STAGED, Path(chosen["location"]).name, what="the staging read")
+        staged = _in_cell(ctx, cell_id, STAGED, Path(original).name, what="the staging read")
         check("damaged_bytes_kept_in_stage", staged["prior_sha256"] == [damaged["sha256"]], blocking=False)
         check("no_staged_copy_left", staged["restored_left"] == 0, blocking=False)
 

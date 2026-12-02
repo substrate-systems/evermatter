@@ -12,12 +12,10 @@ functions, sourced with one stubbed command."""
 from __future__ import annotations
 
 import base64
-import hashlib
 import importlib.util
 import json
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import time
@@ -29,8 +27,6 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
-
-from exomem.original_pool import object_path
 
 ROOT = Path(__file__).resolve().parents[1]
 DIGEST = ROOT / "infra" / "scripts" / "cloud_vault_digest.py"
@@ -1108,88 +1104,3 @@ echo passed
     restored = int(result.stdout.splitlines()[0].removeprefix("restored="))
     assert 2 * 1024 * 1024 <= restored < 1024 * 1024 * 1024
     assert result.stdout.splitlines()[-1] == "passed"
-
-
-ORIGINAL_FILING = "attachments/source.bin"
-GOOD_ORIGINAL = b"the original bytes"
-DAMAGED_ORIGINAL = b"the damaged bytes"
-ORIGINAL_SHA256 = hashlib.sha256(GOOD_ORIGINAL).hexdigest()
-
-
-def _original_restore_script(name: str) -> str:
-    runbook = (ROOT / "docs/runbooks/cloud-operator-restore.md").read_text(encoding="utf-8")
-    section = runbook.split("\n## Restore one original\n", 1)[1].split("\n## Record\n", 1)[0]
-    script = section.split(f"{name}=$(cat <<'EOF'\n", 1)[1].split("\nEOF\n", 1)[0]
-    return script + "\n"
-
-
-def _install_original(tmp_path: Path, data: bytes) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
-        [
-            "sh", "-c", _original_restore_script("INSTALL"), "sh", str(tmp_path / "vault"),
-            ORIGINAL_FILING, ORIGINAL_SHA256, str(tmp_path / "stage"),
-            _original_restore_script("DIGEST"), "file", _original_restore_script("LOCATE"),
-        ],
-        env={**os.environ, "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"},
-        input=data, capture_output=True, timeout=60, check=False,
-    )
-
-
-def _restore_file(path: Path, data: bytes) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-    return path
-
-
-@posix_trees
-@pytest.mark.reads_repository_docs
-def test_restore_uses_the_canonical_pool_for_a_filing_outside_the_managed_root(tmp_path: Path) -> None:
-    vault = tmp_path / "vault"
-    blob = _restore_file(object_path(vault, ORIGINAL_SHA256), DAMAGED_ORIGINAL)
-
-    result = _install_original(tmp_path, GOOD_ORIGINAL)
-
-    assert result.returncode == 0, result.stderr
-    assert blob.read_bytes() == GOOD_ORIGINAL
-    assert stat.S_IMODE(blob.stat().st_mode) == 0o600 and blob.stat().st_nlink == 1
-    assert not (vault / ORIGINAL_FILING).exists()
-    assert [path.name for path in blob.parent.iterdir()] == [blob.name]
-    assert (tmp_path / "stage" / "prior" / blob.name).read_bytes() == DAMAGED_ORIGINAL
-
-
-@posix_trees
-@pytest.mark.reads_repository_docs
-def test_restore_leaves_the_pool_untouched_when_the_received_bytes_have_the_wrong_hash(tmp_path: Path) -> None:
-    blob = _restore_file(object_path(tmp_path / "vault", ORIGINAL_SHA256), DAMAGED_ORIGINAL)
-
-    result = _install_original(tmp_path, b"some other bytes")
-
-    assert result.returncode == 1 and b"hash differs" in result.stderr
-    assert blob.read_bytes() == DAMAGED_ORIGINAL
-    assert [path.name for path in blob.parent.iterdir()] == [blob.name]
-
-
-@posix_trees
-@pytest.mark.reads_repository_docs
-def test_restore_replaces_a_filed_original_even_if_another_filing_shares_those_bytes(tmp_path: Path) -> None:
-    vault = tmp_path / "vault"
-    filed = _restore_file(vault / ORIGINAL_FILING, DAMAGED_ORIGINAL)
-    blob = _restore_file(object_path(vault, ORIGINAL_SHA256), GOOD_ORIGINAL)
-
-    result = _install_original(tmp_path, GOOD_ORIGINAL)
-
-    assert result.returncode == 0, result.stderr
-    assert filed.read_bytes() == GOOD_ORIGINAL and blob.read_bytes() == GOOD_ORIGINAL
-    assert (tmp_path / "stage" / "prior" / filed.name).read_bytes() == DAMAGED_ORIGINAL
-
-
-@posix_trees
-@pytest.mark.reads_repository_docs
-def test_restore_files_the_bytes_at_the_filing_path_when_the_pool_object_is_gone(tmp_path: Path) -> None:
-    (tmp_path / "vault").mkdir()
-
-    result = _install_original(tmp_path, GOOD_ORIGINAL)
-
-    assert result.returncode == 0, result.stderr
-    assert (tmp_path / "vault" / ORIGINAL_FILING).read_bytes() == GOOD_ORIGINAL
-    assert not object_path(tmp_path / "vault", ORIGINAL_SHA256).exists()
