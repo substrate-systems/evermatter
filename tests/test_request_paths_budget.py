@@ -480,6 +480,36 @@ def test_an_unmanaged_widening_whose_maintained_ranking_read_is_cut_names_its_la
     assert "Reference/widen-outside.md" not in [hit["path"] for hit in cut["hits"]]
 
 
+def test_a_cut_search_that_also_degraded_tells_the_agent_that_time_ran_out(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search whose knowledge-base side found nothing carries `degraded: ["keyword"]`. When the deadline
+    also cut its widening, ask_memory said that a search method failed, though the time limit was the
+    cause and a retry is the remedy. The notice now names the time limit."""
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    outside = vault / "Reference" / "widen-outside.md"
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text("# Widen\n\nzyxwvutsrq outside\n", encoding="utf-8")
+    lexstore.ensure_fresh(vault)
+    budget = request_budget.RequestBudget(seconds=3600.0)
+    ranking = lexstore.LexicalStore._bm25_query
+
+    def at_the_deadline(self, conn, tokens, k, scope, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if scope == "vault":
+            budget.deadline = time.monotonic()
+        return ranking(self, conn, tokens, k, scope, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", at_the_deadline)
+    token = request_budget.set_current(budget)
+    try:
+        cut = commands.op_ask_memory(vault, query="zyxwvutsrq", limit=5, widen_outside_kb=True)
+    finally:
+        request_budget.reset_current(token)
+
+    assert budget.truncated == [find_module._OUTSIDE_KB_STAGE]
+    assert cut["notice"] == commands._SEARCH_NOTICE_BUDGET
+
+
 def test_a_caller_that_stops_at_the_budget_without_a_search_keeps_the_warming_refusal(
     managed_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
