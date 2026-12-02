@@ -50,6 +50,7 @@ RELEASE_PR_SKIPPED_JOBS = {
     "harness-tests",
     "windows-held-filesystem",
     "tui",
+    "link-capture",
     "product-e2e",
 }
 
