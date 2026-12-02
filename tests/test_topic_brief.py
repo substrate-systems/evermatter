@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,7 @@ from exomem import (
     lexstore,
     readiness,
     recall_space,
+    request_budget,
     topic_brief,
 )
 from exomem import find as find_module
@@ -912,3 +915,46 @@ def test_the_mcp_surface_serves_the_brief_the_library_serves(vault: Path, monkey
     drop = ("changed_since",)  # the first read advanced the watermark both calls share
     assert over_mcp["ref"].startswith("exomem://brief/") and over_mcp["items"]
     assert {k: v for k, v in over_mcp.items() if k not in drop} == {k: v for k, v in in_process.items() if k not in drop}
+
+
+def test_a_topic_brief_reports_its_deadline_during_a_held_title_lookup(vault: Path, monkeypatch) -> None:
+    from fastmcp import Client
+
+    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EXOMEM_DISABLE_RESOLVER_WARM", "1")
+    _hub_world(vault)
+    mcp = _surface_server(monkeypatch)
+    holding = threading.Event()
+    release = threading.Event()
+    seconds = 2.0
+
+    def hold_resolver() -> None:
+        with find_module._RESOLVER_LOCK:
+            holding.set()
+            # Keep the actual resolver lock beyond the call's delivery reserve.
+            release.wait(seconds + request_budget.DELIVERY_RESERVE_SECONDS + 2)
+
+    async def read_both() -> None:
+        async with Client(mcp) as client:
+            assert epistemic_graph.EpistemicGraphIndex(vault).validate_startup_snapshot() is True
+            find_module._evict_resolver(vault)
+            holder = threading.Thread(target=hold_resolver, daemon=True)
+            holder.start()
+            assert holding.wait(2.0)
+            try:
+                with monkeypatch.context() as patch:
+                    patch.setenv("EXOMEM_MCP_REQUEST_BUDGET_SECONDS", str(seconds))
+                    started = time.monotonic()
+                    cut = await client.call_tool("read_page", {"page": "hub", "part": "brief"})
+                    assert time.monotonic() - started < seconds + request_budget.DELIVERY_RESERVE_SECONDS
+            finally:
+                release.set()
+                holder.join()
+            brief = cut.structured_content
+            assert brief["state"] == "unavailable" and brief["items"] == [] and brief["continuation"] is None
+            assert brief["budget"]["truncated"] == ["topic_brief.subject"]
+            complete = await client.call_tool("read_page", {"page": "hub", "part": "brief"})
+            assert complete.structured_content["seed"]["path"] == f"{NOTES}/hub.md"
+            assert complete.structured_content["items"] and "budget" not in complete.structured_content
+
+    asyncio.run(read_both())

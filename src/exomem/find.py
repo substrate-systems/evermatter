@@ -9477,7 +9477,7 @@ def _get_query_resolver(
         cached = _RESOLVER_CACHE.get(root)
         if not require_checkpoint and cached and cached[0] == freshness:
             return cached[1]
-        with _RESOLVER_LOCK:
+        with request_budget.locked(_RESOLVER_LOCK):
             cached = _RESOLVER_CACHE.get(root)
             if require_checkpoint and checkpoint is None:
                 return None
