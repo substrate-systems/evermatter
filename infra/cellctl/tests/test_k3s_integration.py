@@ -122,6 +122,10 @@ IMAGE_DIR = CELLCTL_ROOT / "tests" / "_k3s_standin_image"
 BROKEN_IMAGE_DIR = CELLCTL_ROOT / "tests" / "_k3s_standin_image_broken"
 K3S_GATE = REPO_ROOT / "infra/contracts/exomem-hosted-runtime-k3s-gate-v1.json"
 AUDIT_POLICY = REPO_ROOT / "infra/ansible/roles/k3s/files/audit-policy.yaml"
+# The signing cap the node role gives the controller manager; the disposable K3s starts with it, as the node does.
+SIGNING_CAP = yaml.safe_load((REPO_ROOT / "infra/ansible/roles/k3s/defaults/main.yml").read_text(encoding="utf-8"))[
+    "k3s_cluster_signing_duration"
+]
 K3S_AUDIT_LOG = "/var/lib/rancher/k3s/server/logs/audit.log"
 
 RUN_LIVE = os.environ.get("RUN_CELLCTL_K3S_TEST") == "1"
@@ -371,6 +375,7 @@ def k3s(tmp_path_factory: pytest.TempPathFactory) -> Iterator[K3sCluster]:
                 K3S_IMAGE, "server",
                 "--disable=traefik", "--disable=servicelb",
                 "--write-kubeconfig-mode=600",
+                f"--kube-controller-manager-arg=cluster-signing-duration={SIGNING_CAP}",
                 "--kube-apiserver-arg=feature-gates=PodCertificateRequest=true",
                 "--kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true",
                 "--kube-apiserver-arg=audit-policy-file=/etc/rancher/k3s/audit-policy.yaml",
@@ -3653,6 +3658,14 @@ def test_the_reaper_ends_an_expired_opening_with_its_sessions_and_leaves_a_live_
         ended_uid, busy_uid = _pod_uid(k3s.name, ended_namespace, "probe"), _pod_uid(k3s.name, busy_namespace, "probe")
         assert ended_uid and busy_uid
 
+        def execs_as(opening_id: str) -> subprocess.CompletedProcess[str]:
+            return _kubectl(k3s.name, [*_as_opening(_opening_user(busy_id, opening_id)), "exec", "--namespace", busy_namespace,
+                                       "probe", "--", "true"], check=False)
+
+        # Both openings reach the cell while both bindings stand.
+        _wait_for(lambda: execs_as("firstone1").returncode == 0 and execs_as("secondone").returncode == 0, timeout=60, interval=2,
+                  description="both openings of the cell to exec")
+
         # Nothing has expired yet, so the reaper leaves both cells alone.
         time.sleep(35)
         assert _pod_uid(k3s.name, ended_namespace, "probe") == ended_uid and session.poll() is None
@@ -3669,6 +3682,12 @@ def test_the_reaper_ends_an_expired_opening_with_its_sessions_and_leaves_a_live_
                   description="the reaper to delete the expired binding beside a live one")
         assert _pod_uid(k3s.name, busy_namespace, "probe") == busy_uid, "the live opening's cell kept its pods"
         assert not binding_gone(busy_namespace, "live")
+        # The earlier opening's certificate is still valid, but no binding names its user now: a later opening in
+        # the same cell works and the earlier credential does not.
+        earlier = execs_as("firstone1")
+        print(f"[reaper] the earlier opening after its binding lapsed: exit={earlier.returncode} {earlier.stderr.strip()!r}")
+        assert earlier.returncode != 0 and "forbidden" in earlier.stderr.lower(), earlier.stderr
+        assert execs_as("secondone").returncode == 0
         _wait_for(lambda: binding_gone(ended_namespace, "ended"), timeout=120, interval=2,
                   description="the reaper to delete the last expired binding of a cell")
         # The pods go first, and with them the session: the binding's deletion alone would end none. A
@@ -3722,6 +3741,37 @@ def test_the_reaper_ends_an_expired_opening_with_its_sessions_and_leaves_a_live_
         logs = _kubectl(k3s.name, ["logs", "--namespace", "exomem-cloud", f"deployment/{reaper}", "--tail=40"], check=False)
         print(f"[reaper] its log:\n{logs.stdout}{logs.stderr}")
         _kubectl(k3s.name, ["delete", "deployment", "--namespace", "exomem-cloud", reaper, "--ignore-not-found"], check=False)
+
+
+def test_a_certificate_requested_for_a_year_lasts_at_most_the_signing_cap(k3s: K3sCluster, tmp_path: Path) -> None:
+    """A break-glass certificate is bounded by the server, not by what its requester asks for."""
+
+    key, request = tmp_path / "key.pem", tmp_path / "request.pem"
+    user = _opening_user(_cell_id(), "yearlong")
+    _run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", str(key)])
+    _run(["openssl", "req", "-new", "-key", str(key), "-subj", f"/O={BREAK_GLASS_VALUES['group']}/CN={user}", "-out", str(request)])
+    year = 365 * 24 * 3600
+    document = {
+        "apiVersion": "certificates.k8s.io/v1", "kind": "CertificateSigningRequest", "metadata": {"name": "year-long-request"},
+        "spec": {"request": base64.b64encode(request.read_bytes()).decode(), "signerName": "kubernetes.io/kube-apiserver-client",
+                 "expirationSeconds": year, "usages": ["digital signature", "client auth"]},
+    }
+    _kubectl(k3s.name, ["apply", "--filename=-"], documents=[document])
+    _kubectl(k3s.name, ["certificate", "approve", "year-long-request"])
+    issued = ""
+
+    def certificate_ready() -> bool:
+        nonlocal issued
+        issued = _kubectl(k3s.name, ["get", "csr", "year-long-request", "--output=jsonpath={.status.certificate}"]).stdout
+        return bool(issued)
+
+    _wait_for(certificate_ready, timeout=60, interval=1, description="the signer to issue the certificate")
+    enddate = _run(["openssl", "x509", "-noout", "-enddate"], input_text=base64.b64decode(issued).decode()).stdout.strip()
+    not_after = datetime.strptime(enddate.removeprefix("notAfter="), "%b %d %H:%M:%S %Y %Z").replace(tzinfo=UTC)
+    remaining = (not_after - datetime.now(UTC)).total_seconds()
+    print(f"[signing cap] asked for {year} s, cap {SIGNING_CAP}: {enddate} ({remaining:.0f} s from now)")
+    # An hour, and the signer's few minutes of clock slack; a year would be 31536000.
+    assert 0 < remaining <= 3600 + 120, enddate
 
 
 # harden-exomem-cloud-operator-access task 2.4: the operator-access runbook's
@@ -3861,8 +3911,8 @@ def test_the_operator_access_runbook_on_real_k3s(
     progress = result.stderr.splitlines()
     print("[runbook] " + "\n[runbook] ".join([*progress, *(line for line in lines if not line.startswith("{"))]))
     enddate = next(line for line in progress if line.startswith("notAfter="))
-    expires = time.mktime(time.strptime(enddate.removeprefix("notAfter="), "%b %d %H:%M:%S %Y %Z"))
-    assert expires - time.time() <= 3600 + 120, enddate
+    expires = datetime.strptime(enddate.removeprefix("notAfter="), "%b %d %H:%M:%S %Y %Z").replace(tzinfo=UTC)
+    assert (expires - datetime.now(UTC)).total_seconds() <= 3600 + 120, enddate
     opening_line = next(line for line in lines if line.startswith("opening="))
     user = opening_line.split()[0].removeprefix("opening=")
     assert re.fullmatch(rf"{BREAK_GLASS_VALUES['commonNamePrefix']}:{cell_id}:[0-9a-f]{{16}}", user), opening_line

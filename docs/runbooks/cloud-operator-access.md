@@ -333,7 +333,10 @@ when the task ends. Nothing standing is written.
 Run the mint on the node as root, from the release checkout. Set `CELL_ID` first.
 The script asks for a one-hour certificate and checks that the signer gave no
 more. It then binds the one-cell role to the new user in each namespace you
-name, with a TTL of at most 55 minutes. A mint that fails keeps nothing.
+name, with a TTL of at most 55 minutes. A mint that fails keeps nothing. The
+block below names the cell's own namespace. For a task that needs only a
+scratch namespace, create that namespace first and name it in the script's
+`mint` call instead, as the export runbook does.
 
 <!-- rehearsed: mint-break-glass -->
 ```bash
