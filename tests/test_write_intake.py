@@ -1690,6 +1690,43 @@ def test_a_busy_save_with_an_earlier_state_dependent_check_keeps_its_replay_refu
     assert _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")["error"]["code"] == code
 
 
+@pytest.mark.parametrize(("holding", "code"), [
+    (True, "UNREPRESENTABLE_RECORD_BODY"),
+    (False, "SCHEMA_ENUM"),
+])
+def test_log_body_precedes_a_value_refusal_only_when_the_candidate_can_be_held(
+    vault, managers, drainer, monkeypatch, holding, code,
+):
+    _, holder = managers
+    selector = _ledger_declaring_a_status(vault)
+    manifest = vault / selector
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        "strategy: markdown-items\n  source: Entries", "strategy: markdown-log\n  source: Log.md",
+    ), encoding="utf-8")
+    command = _command("record_memory")
+    call = {**_status_call(selector, "append", "undeclared"), "body": "A body the log cannot store.",
+            "hold": holding}
+    with pytest.raises(OpError) as direct:
+        _send(command, vault, call)
+    assert direct.value.code == code
+
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        if holding:
+            queued = _send(command, vault, call, scope="principal:session-b")
+            assert queued["state"] == "queued"
+        else:
+            with pytest.raises(OpError) as early:
+                _send(command, vault, call, scope="principal:session-b")
+            assert early.value.code == code
+            assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    if holding:
+        assert _wait_for_state(vault, queued["queued_write"]["ref"], "failed")["error"]["code"] == code
+
+
 def test_a_malformed_record_key_keeps_the_missing_collection_refusal(vault: Path, managers):
     record = _command("record_memory")
     call = {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",

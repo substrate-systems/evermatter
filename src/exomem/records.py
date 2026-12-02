@@ -343,22 +343,8 @@ def append_record(
         else None
     )
     if held_id is None:
-        try:
-            _validate_values(supplied_manifest, overrides)
-        except collections.CollectionError as error:
-            # A holdable refusal is deferred to the guarded pass, which is the
-            # only place a candidate may be preserved. Nothing else changes: the
-            # same refusal is raised a moment later from inside the boundary.
-            if not _holding_enabled(supplied_manifest, hold) or (
-                error.code not in _CANDIDATE_CONTENT_CODES
-            ):
-                raise
-    if body is not None:
-        _validate_body(body)
-        if body and supplied_manifest.storage.strategy == "markdown-log":
-            raise collections.CollectionError(
-                "UNREPRESENTABLE_RECORD_BODY", "markdown-log storage cannot represent item bodies"
-            )
+        _validate_append_values(supplied_manifest, overrides, hold=hold)
+    _validate_append_body(supplied_manifest, body)
     warnings: list[str] = []
     with _write_boundary(root, "record_append"):
         manifest, manifest_text, manifest_guard = _load_guarded_manifest(root, collection)
@@ -1952,10 +1938,30 @@ def _file_update_target(
                              source_text, source_guard, current_hash, final_values)
 
 
+def _validate_append_values(manifest, values, *, hold) -> collections.CollectionError | None:
+    try:
+        _validate_values(manifest, values)
+    except collections.CollectionError as error:
+        if not _holding_enabled(manifest, hold) or error.code not in _CANDIDATE_CONTENT_CODES:
+            raise
+        # The guarded pass is the only place that can keep this candidate.
+        return error
+    return None
+
+
+def _validate_append_body(manifest, body) -> None:
+    if body is not None:
+        _validate_body(body)
+        if body and manifest.storage.strategy == "markdown-log":
+            raise collections.CollectionError(
+                "UNREPRESENTABLE_RECORD_BODY", "markdown-log storage cannot represent item bodies"
+            )
+
+
 def file_save_value_refusal(root, manifest, action, arguments):
     """Check a plain file-backed Records write as far as its row-value validation."""
     _validate_why(arguments.get("why"))
-    _validate_hold(True if arguments.get("hold") is None else arguments["hold"])
+    hold = _validate_hold(True if arguments.get("hold") is None else arguments["hold"])
     manifest, _, _ = _load_guarded_manifest(root, manifest)
     body = arguments.get("body")
     if action == "append":
@@ -1967,23 +1973,23 @@ def file_save_value_refusal(root, manifest, action, arguments):
         values = _registered_classes(root, manifest, values)
         if key := arguments.get("item_key"):
             _validate_item_key(key, manifest=manifest, candidate=values)
-        written = None
-    else:
-        if body is not None:
-            _validate_body(body)
-        changes = arguments["changes"]
-        key = _validate_update_item_key(root, manifest, arguments.get("item_key"), changes)
-        _refuse_excluded_authored_names(changes)
-        if (arguments.get("refresh_presentation") is True
-                and manifest.record_presentation is None and manifest.item_presentation is None):
-            return None
-        record_governance.require_mutation_visibility(root, manifest)
-        written = _registered_classes(root, manifest, changes)
-        target = _file_update_target(root, manifest, key, written, (),
-                                     arguments.get("expected_container_hash"), arguments.get("expected_item_version"))
-        values = target.values
+        deferred = _validate_append_values(manifest, values, hold=hold)
+        _validate_append_body(manifest, body)
+        return deferred
+    if body is not None:
+        _validate_body(body)
+    changes = arguments["changes"]
+    key = _validate_update_item_key(root, manifest, arguments.get("item_key"), changes)
+    _refuse_excluded_authored_names(changes)
+    if (arguments.get("refresh_presentation") is True
+            and manifest.record_presentation is None and manifest.item_presentation is None):
+        return None
+    record_governance.require_mutation_visibility(root, manifest)
+    written = _registered_classes(root, manifest, changes)
+    target = _file_update_target(root, manifest, key, written, (),
+                                 arguments.get("expected_container_hash"), arguments.get("expected_item_version"))
     try:
-        _validate_values(manifest, values, written=written)
+        _validate_values(manifest, target.values, written=written)
     except collections.CollectionError as error:
         return error
     return None
