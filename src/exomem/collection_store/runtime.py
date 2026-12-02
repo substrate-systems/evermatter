@@ -2487,7 +2487,7 @@ class StoreServer:
               policy.outside_request_policy_snapshot(), policy.request_policy_snapshot(),
               egress.disclosure_boundary(root, "record_inspection") as disclosure):
             access_state = access.bounded_policy_state(root)
-            policy_state = policy.disclosure_authority_stamp(root, who, full_legacy_scan=True)
+            policy_state = policy.disclosure_authority_stamp(root, who, title_release=True)
             connector = connector_boundary.release_stamp(root)
             tombstones = lifecycle.tombstone_snapshot(root)
             if (access_state is None or policy_state is None or tombstones.marker_revision is None
@@ -2509,18 +2509,19 @@ class StoreServer:
                             or lifecycle.tombstone_marker_revision(root) != tombstones.marker_revision
                             or not record_governance.title_candidate_manifests_current(root, reader, candidates)
                             or policy.disclosure_authority_stamp(
-                                root, who, connection=receipt_connection, full_legacy_scan=True,
+                                root, who, connection=receipt_connection, title_release=True,
                             ) != policy_state):
                         raise proof_changed()
                     admit_release()
 
             def at_cutoff(receipt_connection=None):
-                recheck(receipt_connection)
                 # The receipt is prepared after the discovery lease check. Sample the live
-                # coordinator under the release pin, before the final login check.
+                # coordinator under the release pin, then prove local contributors and recheck the login last.
                 verify_writer()
-                require_current_wire_origin()
+                wire = require_current_wire_origin()
                 recheck(receipt_connection)
+                if wire:
+                    require_current_wire_origin()
 
             if not egress.emit_boundary_receipt(disclosure, admit_connection=at_cutoff):
                 at_cutoff()

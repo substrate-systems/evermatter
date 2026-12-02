@@ -1421,6 +1421,8 @@ def _empty_release_guard(vault_root: Path):
 
 # The receipt's SQLite write lock must not depend on the size of the workspace.
 _RELEASE_POLICY_ENTRY_LIMIT = 256
+# Title ambiguity uses a single larger, still bounded recheck for legacy policy files at receipt admission.
+_TITLE_RELEASE_POLICY_ENTRY_LIMIT = 512
 
 
 def _directory_stamp(path: Path):
@@ -1478,8 +1480,8 @@ def _bounded_empty_policy_tree(root: Path) -> bool | None:
     return True
 
 
-def _bounded_policy_signature(root: Path, *, full_scan: bool = False) -> _Signature | None:
-    """Prove legacy policy inputs within the entry cap or the title read's deadline."""
+def _bounded_policy_signature(root: Path, *, max_entries: int = _RELEASE_POLICY_ENTRY_LIMIT) -> _Signature | None:
+    """Prove legacy policy inputs within the entry cap and the read's deadline."""
     from .. import request_budget
 
     try:
@@ -1489,8 +1491,7 @@ def _bounded_policy_signature(root: Path, *, full_scan: bool = False) -> _Signat
     pending = [root]
     scanned = {}
     signature = []
-    check = request_budget.current_checkpoint()
-    remaining = None if full_scan and check is not None and check.bound_disclosure else _RELEASE_POLICY_ENTRY_LIMIT
+    remaining = max_entries
     pruned = _OPERATIONAL_DIRECTORIES | {_CURATION_DIRECTORY}
     while pending:
         directory = pending.pop()
@@ -1501,10 +1502,9 @@ def _bounded_policy_signature(root: Path, *, full_scan: bool = False) -> _Signat
         with os.scandir(directory) as entries:
             for entry in entries:
                 request_budget.checkpoint()
-                if remaining is not None:
-                    if remaining == 0:
-                        return None
-                    remaining -= 1
+                if remaining == 0:
+                    return None
+                remaining -= 1
                 if directory == root and entry.name in pruned:
                     continue
                 if directory == root and entry.name in _DOCUMENT_KINDS and entry.is_symlink():
@@ -1565,13 +1565,13 @@ def load(vault_root: Path) -> Policy:
 
 
 def disclosure_authority_stamp(
-    vault_root: Path, who, *, connection: sqlite3.Connection | None = None, full_legacy_scan: bool = False,
+    vault_root: Path, who, *, connection: sqlite3.Connection | None = None, title_release: bool = False,
 ):
     """Name the active policy and session dependencies at a restricted disclosure cutoff.
 
     The receipt passes its own transaction so the witness never reopens a store it holds.
     Legacy receipt bootstrap can create a sidecar without changing any policy input.
-    A title read can use its disclosure deadline to cover a larger legacy workspace.
+    Title ambiguity uses a larger fixed entry cap for its single legacy cutoff check.
     """
     from . import authorization_custody, authorization_session_authority, schema_v4
 
@@ -1591,7 +1591,8 @@ def disclosure_authority_stamp(
                    if custody_configured else None)
 
         def legacy_stamp():
-            signature = _bounded_policy_signature(policy_root, full_scan=full_legacy_scan)
+            limit = _TITLE_RELEASE_POLICY_ENTRY_LIMIT if title_release else _RELEASE_POLICY_ENTRY_LIMIT
+            signature = _bounded_policy_signature(policy_root, max_entries=limit)
             return (signature, control) if signature is not None else None
 
         def from_connection(conn):

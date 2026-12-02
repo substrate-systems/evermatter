@@ -391,13 +391,16 @@ def test_title_ambiguity_withholds_its_candidates_when_the_login_ends_at_receipt
     current_manifests = record_governance.title_candidate_manifests_current
     before = list(receipts.event_records(root))
     revoked = threading.Event()
+    authenticated = threading.Event()
 
     def end_login_after_manifest_proof(*args):
         current = current_manifests(*args)
-        revoked.set()
+        if authenticated.is_set():
+            revoked.set()
         return current
 
     async def origin_active():
+        authenticated.set()
         return not revoked.is_set()
 
     async def read():
