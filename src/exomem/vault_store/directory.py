@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
+from ..governance import trusted_views
 from . import mode, ownership, read
 
 
@@ -91,13 +92,13 @@ class Reader:
         sql = """
             WITH RECURSIVE children(path, tail) AS (
                 SELECT path, substr(path, :start) FROM (
-                    SELECT path FROM store_pages
+                    SELECT path FROM {pages}
                     WHERE path >= :prefix AND path < :upper ORDER BY path LIMIT 1
                 )
                 UNION ALL
                 SELECT p.path, substr(p.path, :start) FROM children
-                JOIN store_pages AS p ON p.path = (
-                    SELECT min(path) FROM store_pages
+                JOIN {pages} AS p ON p.path = (
+                    SELECT min(path) FROM {pages}
                     WHERE path >= CASE WHEN instr(children.tail, '/') > 0
                         THEN :prefix || substr(children.tail, 1, instr(children.tail, '/') - 1) || '0'
                         ELSE children.path || char(0) END
@@ -106,11 +107,16 @@ class Reader:
                 LIMIT :limit
             )
             SELECT children.tail, p.path, p.revision, p.sha256, p.size, p.mtime_ns, p.frontmatter_json
-            FROM children CROSS JOIN store_pages AS p INDEXED BY store_pages_meta ON p.path = children.path
+            FROM children CROSS JOIN {meta} AS p ON p.path = children.path
         """
         found = {}
         with read.snapshot(self.root) as view:
-            for tail, *row in view.connection.execute(sql, {
+            # Every caller decides over every page (D9): the census and the case-folded path resolution need them
+            # all, and overview filters each page through its release walk filter before it counts.
+            conn = view.connection
+            for tail, *row in conn.execute(sql.format(
+                pages=trusted_views.source(conn, "store_pages"), meta=trusted_views.source(conn, "store_pages_meta"),
+            ), {
                 "start": len(prefix) + 1, "prefix": prefix,
                 "upper": prefix + read.AFTER, "limit": -1 if limit is None else limit,
             }):

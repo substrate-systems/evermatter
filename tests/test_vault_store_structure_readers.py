@@ -40,12 +40,21 @@ def test_structure_reads_unprojected_subtrees_without_opening_oversized_pages(
     assert report["totals"]["files"] == 2
     assert report["totals"]["bytes"] == len(small) + len(large)
     assert report["skipped"]["oversized_files"] == 1
-    body_reads = [sql for sql in statements if "body FROM store_pages" in sql]
+    body_reads = [sql for sql in statements if "body FROM " in sql and "store_pages" in sql]
     assert body_reads
     assert all(f"{folder}/large.md" not in sql for sql in body_reads)
     assert all(f"{folder}/small.md" in sql or "_Schema/" in sql for sql in body_reads)
     assert events["page_io"] == []
     assert len(events["snapshots"]) == 1
+
+
+def test_capped_overview_keeps_empty_folders_in_the_owner_count(stored):  # noqa: F811
+    """The owner still counts an empty folder in the children below the depth cap."""
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+    before = invoke_command(command, stored, max_depth=0)["tree"][0]["children_omitted"]
+    (stored / "Empty folder").mkdir()
+    after = invoke_command(command, stored, max_depth=0)["tree"][0]["children_omitted"]
+    assert after == before + 1
 
 
 def test_semantic_census_batches_pages_and_keeps_file_and_byte_limits(
@@ -157,6 +166,6 @@ def test_undecodable_census_pages_do_not_trigger_a_query_per_later_page(
             snapshot.connection.set_trace_callback(None)
     assert report["coverage"]["unreadable_files"] == 16
     assert report["coverage"]["markdown_files_scanned"] == 1
-    page_reads = [sql for sql in statements if "body FROM store_pages" in sql]
+    page_reads = [sql for sql in statements if "body FROM " in sql and "store_pages" in sql]
     record_property("body_reads", len(page_reads))
     assert len(page_reads) <= 10, page_reads

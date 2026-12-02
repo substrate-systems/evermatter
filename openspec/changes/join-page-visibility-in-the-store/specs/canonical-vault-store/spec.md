@@ -217,7 +217,7 @@ Every place that installs a request scope SHALL bind the admitted view. The snap
 
 ### Requirement: Governed views filter rows and expose one line of context
 
-Store-mode readers SHALL read pages, units, edges and links through governed views, one per disclosure threshold. A view SHALL expose identity and metadata columns and never body or excerpt text, except that `released_inbound` SHALL expose a link's source line and its `raw_target` where the source page is at the release floor or above. `named_pages` and `notice_pages` SHALL expose path and level only. An edge SHALL be released only while both ends and its author page are released.
+Converted store readers SHALL use governed views where no trusted access rule applies. A governed view SHALL expose only identity and metadata. `released_inbound` SHALL expose the link line and `raw_target` if the source reaches the release floor. `named_pages` and `notice_pages` SHALL expose path and level only. An edge SHALL require release of both ends and its author page.
 
 #### Scenario: A hub's visible inbound count is one statement
 
@@ -259,6 +259,12 @@ The target gate of `op_list_inbound_links` SHALL stay a reader-side check. A tar
 - **THEN** both return the same empty result
 - **AND** no source line or `raw_target` of any link is shown
 
+#### Scenario: An eligible unowned inbound source and competitor count
+
+- **WHEN** a released unowned source links to a target that the caller can see
+- **THEN** the source contributes its line and count
+- **AND** a released unowned page with that basename prevents a false unique match
+
 ### Requirement: Link candidates resolve for each view
 
 Each view SHALL resolve links as the wikilink resolver does with that view's visibility. A reader SHALL keep homonym-group re-resolution unless it proves equivalent resolution from ranked store rows. With that proof, the store SHALL record each candidate with its rank, keyed by the link's name key. One released candidate at the lowest rank resolves the link. Several are ambiguous. A link with zero released candidates is unresolved.
@@ -287,9 +293,9 @@ Each view SHALL resolve links as the wikilink resolver does with that view's vis
 - **THEN** the store adds one candidate row for that name
 - **AND** it does not rewrite the rows of the pages that link the name
 
-### Requirement: The authorizer allows protected reads only through governed views
+### Requirement: The authorizer checks protected reads against approved views
 
-On a request connection, the SQLite authorizer SHALL allow SELECT, READ, FUNCTION, RECURSIVE, TRANSACTION and a closed list of read-only PRAGMAs, and deny every other action. It SHALL allow a read of a protected table only from the connection's inner views. Its rules SHALL NOT depend on the request.
+On a guarded request connection, the SQLite authorizer SHALL allow SELECT, READ, FUNCTION, RECURSIVE, TRANSACTION and a closed list of reader PRAGMAs. It SHALL allow `busy_timeout` to set the connection's wait. It SHALL deny every other action. A protected read SHALL use one of the connection's inner governed views or trusted views. The authorizer SHALL record or deny a violation according to the rollout stage. Its rules SHALL NOT depend on the request.
 
 #### Scenario: A cached statement stays valid across requests
 
@@ -305,7 +311,7 @@ On a request connection, the SQLite authorizer SHALL allow SELECT, READ, FUNCTIO
 
 ### Requirement: The authorizer is introduced in stages
 
-CI SHALL run the authorizer in record mode and fail on a protected read outside a governed view. Production SHALL deny a table family only after its last reader has converted. A mapped table SHALL be protected once its readers convert. The authorizer is not a security boundary and does not cover the full-text tables.
+CI SHALL run the authorizer in record mode and fail on a protected read outside a governed or trusted view. Production SHALL deny direct reads of a table family only after its last reader has converted. A mapped table SHALL be protected once its readers convert. The authorizer is not a security boundary and does not cover the full-text tables.
 
 #### Scenario: Each batch protects its own tables
 
@@ -315,7 +321,7 @@ CI SHALL run the authorizer in record mode and fail on a protected read outside 
 
 #### Scenario: CI fails on a skipped view
 
-- **WHEN** a registered read reads a protected table outside a governed view
+- **WHEN** a registered read reads a protected table outside a governed or trusted view
 - **THEN** the record-mode run fails and names the read
 - **AND** no production behaviour changes before the family is denied
 
@@ -334,7 +340,7 @@ CI SHALL run the authorizer in record mode and fail on a protected read outside 
 
 ### Requirement: A schema-walk registry classifies every table of a guarded file
 
-The guard SHALL cover the vault store database file and each file that a later batch adds, and no sidecar file before then. One registry in code SHALL classify every table of the store file as mapped to a governed view or excluded with a reason. A CI schema-walk check SHALL list the tables with `PRAGMA table_list`, let an FTS5 shadow table follow its virtual table, fail on any table with no entry, and decide nothing by column names.
+The guard SHALL cover the vault store database file and each file that a later batch adds, and no sidecar file before then. One registry in code SHALL map each table to governed or trusted views, or exclude it with a reason. A CI schema-walk check SHALL list the tables with `PRAGMA table_list`, let an FTS5 shadow table follow its virtual table, fail on any table with no entry, and decide nothing by column names.
 
 #### Scenario: CI fails on a table with no registry entry
 
@@ -344,13 +350,13 @@ The guard SHALL cover the vault store database file and each file that a later b
 
 ### Requirement: StoreSnapshot methods read by their use
 
-The `StoreSnapshot` methods that check existence or integrity (`children` and `page_paths`) and `page_bodies_before` SHALL read a trusted view and return no page content to a caller. The listings that return pages to a caller SHALL read governed views.
+Governance, builders, writer checks and reads of caller-named paths MAY use trusted views. `children`, `page_paths` and `page_bodies_before` SHALL use trusted views. Shared listings SHALL keep trusted views for writers and builders. Caller-facing trusted reads SHALL filter each page before returning or counting it. Task 6.4 SHALL move caller-facing listings to governed views.
 
-#### Scenario: A listing reads governed views
+#### Scenario: A listing counts only pages the caller can see
 
 - **WHEN** a filtering caller lists pages or folder counts through `StoreSnapshot`
-- **THEN** the listing reads governed views
-- **AND** it returns no withheld page
+- **THEN** the listing filters its rows before it counts or returns any page
+- **AND** after task 6.4 converts the listing, it reads governed views
 
 ### Requirement: Limits and cuts depend on no withheld row
 

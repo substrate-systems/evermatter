@@ -61,7 +61,21 @@ from . import client_config as client_config_module
 from . import cloud_cell as cloud_cell_module
 from . import compile_proposal as compile_proposal_module
 from . import context_pack as context_pack_module
-from . import context_refs
+from . import (
+    context_refs,
+    fastmcp_types,
+    find_types,
+    note_types,
+    operation_entries,
+    query_log,
+    retrieval_models,
+    semantic_census,
+    source_capture,
+    source_corrections,
+    upload_tokens,
+    vault,
+    vocabulary_resolution,
+)
 from . import context_roles as context_roles_module
 from . import context_views as context_views_module
 from . import contradiction_stance as contradiction_stance_module
@@ -85,20 +99,6 @@ from . import episode_nudge as episode_nudge_module
 from . import episode_workflow as episode_workflow_module
 from . import epistemic_graph as epistemic_graph_module
 from . import evolution as evolution_module
-from . import (
-    fastmcp_types,
-    find_types,
-    note_types,
-    operation_entries,
-    query_log,
-    retrieval_models,
-    semantic_census,
-    source_capture,
-    source_corrections,
-    upload_tokens,
-    vault,
-    vocabulary_resolution,
-)
 from . import find as find_module
 from . import foreground_priority as foreground_priority_module
 from . import freshness as freshness_module
@@ -3413,7 +3413,7 @@ def op_find(
                 if not signals:
                     hit.pop("signals", None)
         if projection_runtime is None:
-            ref_index = memory_refs_module.ReferenceIndex(vault_root)
+            ref_index = egress_module.reply_reference_index(vault_root, purpose=purpose)
             # The recall serializer is the one caller the no-walk contract
             # governs: a cold sidecar here declines with the retryable warming
             # outcome and one background rebuild instead of scanning the corpus
@@ -3608,7 +3608,7 @@ def _snapshot_memory_ref(vault_root: Path, path: str, frontmatter: Mapping[str, 
     if normalized is None:
         return None
     expected = memory_refs_module.memory_ref(normalized)
-    indexed = memory_refs_module.ReferenceIndex(vault_root).ref_for_path(path)
+    indexed = egress_module.reply_reference_index(vault_root).ref_for_path(path)
     return expected if indexed == expected else None
 
 
@@ -14027,10 +14027,18 @@ def op_maintain_memory(
         )
     from . import due_state as due_state_module
 
+    if mode in ("fix", "backfill-ids"):
+        from .vault_store.mode import store_mode_for_reads
+
+        _require_job_plan_arguments(mode, dry_run, plan_id, why)
+        if store_mode_for_reads(vault_root):
+            # These plans count or hash every page, including pages that the caller may not see.
+            refusal = egress_module.owner_only_aggregate(vault_root)
+            if refusal is not None:
+                return refusal
     if mode == "fix":
         from . import maintenance_jobs as maintenance_jobs_module
 
-        _require_job_plan_arguments(mode, dry_run, plan_id, why)
         # A fix pass rewrites every page it can repair, and reconcile rebuilds
         # the whole projection: both are batches, and neither should be able to
         # deliver one counters block per file it touched.
@@ -14071,7 +14079,6 @@ def op_maintain_memory(
     if mode == "backfill-ids":
         from . import maintenance_jobs as maintenance_jobs_module
 
-        _require_job_plan_arguments(mode, dry_run, plan_id, why)
         with due_state_module.batch_scope(vault_root):
             try:
                 report = memory_refs_module.backfill_ids(

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, TypeVar, overload
 
 from .. import find_corpus, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
+from ..governance import trusted_views
 from ..kbdir import managed_root_rel
 from . import governed_views, mode, ownership
 
@@ -38,10 +39,9 @@ DERIVED_BEHIND = "VAULT_STORE_DERIVED_BEHIND"
 T = TypeVar("T")
 
 # One covering index serves every metadata read, so a point read of a page's hash never walks the
-# body's overflow pages (the body precedes the hash in the row). SQLite prefers the primary key for
-# a point lookup, so the hint is what keeps the read off the body.
+# body's overflow pages (the body precedes the hash in the row). The `store_pages_meta` trusted view
+# carries the index hint, because SQLite prefers the primary key for a point lookup.
 _META_COLUMNS = governed_views.META_COLUMNS
-_META_FROM = f"store_pages INDEXED BY {governed_views.META_INDEX}"
 #: The last code point sorts after every character: ``path < prefix + AFTER`` ends a prefix range.
 AFTER = "\U0010ffff"
 
@@ -151,6 +151,11 @@ class StoreSnapshot:
             finally:
                 governed_views.restore(self.connection, previous)
 
+    def _trusted(self, table: str) -> str:
+        """The trusted view that a byte or point read of `table` uses (D9): it reads whole, as the reads before it
+        did; the terminal egress filter still decides each path that a result names."""
+        return trusted_views.source(self.connection, table)
+
     def page(self, rel: str) -> StoredPage | None:
         """One page's exact bytes with its metadata, or None when the store holds no such page."""
         sources = self.memo.get("corpus_sources")
@@ -171,7 +176,7 @@ class StoreSnapshot:
                 batch.current = chunk
             return StoredPage(batch.bodies[rel], meta)
         row = self.connection.execute(
-            f"SELECT {_META_COLUMNS}, body FROM store_pages WHERE path = ?", (rel,)
+            f"SELECT {_META_COLUMNS}, body FROM {self._trusted('store_pages')} WHERE path = ?", (rel,)
         ).fetchone()
         return None if row is None else StoredPage(row[-1], PageMeta(*row[:-1]))
 
@@ -190,7 +195,7 @@ class StoreSnapshot:
         if batch is not None and rel in batch.positions:
             return batch.metadata.get(rel)
         row = self.connection.execute(
-            f"SELECT {_META_COLUMNS} FROM {_META_FROM} WHERE path = ?", (rel,)
+            f"SELECT {_META_COLUMNS} FROM {self._trusted('store_pages_meta')} WHERE path = ?", (rel,)
         ).fetchone()
         metadata[rel] = None if row is None else PageMeta(*row)
         return metadata[rel]
@@ -214,7 +219,7 @@ class StoreSnapshot:
         if sources is None:
             sources = {}
             for row in self.connection.execute(
-                f"SELECT {_META_COLUMNS}, body FROM store_pages ORDER BY path"
+                f"SELECT {_META_COLUMNS}, body FROM {self._trusted('store_pages')} ORDER BY path"
             ):
                 request_budget.checkpoint()
                 meta = PageMeta(*row[:-1])
@@ -248,7 +253,7 @@ class StoreSnapshot:
 
     def pages(self, prefix: str = "") -> Iterator[PageMeta]:
         """The metadata of every page whose path starts with ``prefix``, in path order."""
-        select = f"SELECT {_META_COLUMNS} FROM {_META_FROM}"
+        select = f"SELECT {_META_COLUMNS} FROM {self._trusted('store_pages_meta')}"
         if prefix:
             rows = self.connection.execute(
                 f"{select} WHERE path >= ? AND path < ? ORDER BY path", (prefix, prefix + AFTER)
@@ -264,7 +269,7 @@ class StoreSnapshot:
         """Read a descending window of exact bodies in a prefix range."""
         upper = prefix + AFTER
         yield from self.connection.execute(
-            "SELECT path, body FROM store_pages WHERE path >= ? AND path < ? ORDER BY path DESC LIMIT ?",
+            f"SELECT path, body FROM {self._trusted('store_pages')} WHERE path >= ? AND path < ? ORDER BY path DESC LIMIT ?",
             (prefix, min(upper, before) if before is not None else upper, limit),
         )
 
@@ -277,7 +282,7 @@ class StoreSnapshot:
             counts: dict[str, int] = {}
             while True:
                 rows = self.connection.execute(
-                    "SELECT path FROM store_pages WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
+                    f"SELECT path FROM {self._trusted('store_pages')} WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
                     (lower, upper, KEYS_PER_QUERY),
                 ).fetchall()
                 for (path,) in rows:
@@ -303,7 +308,7 @@ class StoreSnapshot:
         lower = prefix
         while True:
             row = self.connection.execute(
-                "SELECT path FROM store_pages WHERE path >= ? AND path < ? ORDER BY path LIMIT 1",
+                f"SELECT path FROM {self._trusted('store_pages')} WHERE path >= ? AND path < ? ORDER BY path LIMIT 1",
                 (lower, prefix + AFTER),
             ).fetchone()
             if row is None:
@@ -319,11 +324,11 @@ class StoreSnapshot:
 
     def page_paths(self) -> frozenset[str]:
         """The path of every page that the store holds, in one query over the key."""
-        return frozenset(path for path, in self.connection.execute("SELECT path FROM store_pages"))
+        return frozenset(path for path, in self.connection.execute(f"SELECT path FROM {self._trusted('store_pages')}"))
 
     def page_hashes(self, rels: Iterable[str]) -> dict[str, str]:
         """The SHA-256 of each page in ``rels`` that the store holds, read from the metadata index."""
-        return dict(self._each(rels, "path, sha256", source=_META_FROM))
+        return dict(self._each(rels, "path, sha256", source=self._trusted("store_pages_meta")))
 
     def prefetch_pages(self, rels: Iterable[str]) -> None:
         """Hold a bounded caller-selected batch for repeated parent and target reads in this snapshot."""
@@ -349,7 +354,7 @@ class StoreSnapshot:
         wanted = list(dict.fromkeys(rels))
         # Metadata batches use the same covering index as point metadata reads.
         if source is None:
-            source = _META_FROM if columns == _META_COLUMNS else "store_pages"
+            source = self._trusted("store_pages_meta" if columns == _META_COLUMNS else "store_pages")
         for start in range(0, len(wanted), KEYS_PER_QUERY):
             chunk = wanted[start : start + KEYS_PER_QUERY]
             yield from self.connection.execute(
@@ -380,7 +385,7 @@ class StoreSnapshot:
         record directly, selected in the query so that no other path leaves it."""
         escaped = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         rows = self.connection.execute(
-            "SELECT path FROM store_pages WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\' "
+            f"SELECT path FROM {self._trusted('store_pages')} WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\' "
             "UNION SELECT path FROM store_binaries WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\'",
             (prefix, prefix + AFTER, f"%{escaped}/%"),
         )
@@ -840,7 +845,7 @@ class _RequestScope:
         with self.views_lock:
             view = self.caller_views.get(caller)
             if view is None:
-                view = self.caller_views[caller] = AdmittedView(self.root)
+                view = self.caller_views[caller] = AdmittedView(self.root, caller=caller)
             return view
 
     def close_views(self) -> None:
@@ -877,8 +882,9 @@ def _request_scope(root: Path, view: StoreSnapshot, *, held_back: bool = False) 
     from ..governance.admitted_view import AdmittedView
     from ..governance.principal import effective_principal
 
-    admitted = AdmittedView(root)
-    scope = _RequestScope(root, threading.get_ident(), view, effective_principal(), admitted, held_back)
+    caller = effective_principal()
+    admitted = AdmittedView(root, caller=caller)
+    scope = _RequestScope(root, threading.get_ident(), view, caller, admitted, held_back)
     previous = governed_views.bind(view.connection, admitted)
     token = _REQUEST.set(scope)
     try:
@@ -1413,7 +1419,7 @@ def page_source(reader: Connection, vault_root: Path, rel: str) -> tuple[bytes, 
     """
     if ownership.classify(rel) is ownership.Ownership.PAGE:
         row = reader.execute(
-            "SELECT body, mtime_ns FROM store_pages WHERE path = ?", (rel,)
+            f"SELECT body, mtime_ns FROM {trusted_views.source(reader, 'store_pages')} WHERE path = ?", (rel,)
         ).fetchone()
         if row is not None:
             return bytes(row[0]), row[1]
@@ -1436,7 +1442,7 @@ def link_target_exists(reader: Connection, vault_root: Path, rel: str) -> bool:
     """
     if ownership.classify(rel) is ownership.Ownership.PAGE:
         return (
-            reader.execute("SELECT 1 FROM store_pages WHERE path = ?", (rel,)).fetchone()
+            reader.execute(f"SELECT 1 FROM {trusted_views.source(reader, 'store_pages')} WHERE path = ?", (rel,)).fetchone()
             is not None
         )
     return (_as_path(vault_root) / rel).exists()

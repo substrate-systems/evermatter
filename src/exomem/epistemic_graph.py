@@ -18133,8 +18133,11 @@ class GraphView:
             if any(self.allowed(source) for source in pending_paths):
                 raise GraphSnapshotUnavailable("the unit link index has pending pages")
         if incoming:
+            from .governance import trusted_views
+
+            prior_paths = trusted_views.source(self.conn, "prior_paths")
             names = {path, *(prior for (prior,) in self.conn.execute(
-                "SELECT prior_path FROM prior_paths WHERE path = ?", (path,),
+                f"SELECT prior_path FROM {prior_paths} WHERE path = ?", (path,),  # noqa: S608
             ))}
             keys = sorted(_dependency_changed_keys(names, shared))
             # An existence proof can stop in either indexed branch. A page needs both in order.
