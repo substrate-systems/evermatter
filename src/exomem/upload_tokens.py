@@ -162,6 +162,7 @@ def mint_principal(signing_root: str, principal, *, ttl: int = DEFAULT_TTL) -> s
     """Carry the trusted ingress binding through a download capability."""
     exp = int(time.time()) + ttl
     claim = json.dumps(asdict(principal), sort_keys=True, separators=(",", ":")).encode().hex()
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     message = f"exomem.transfer-principal/v3\0download\0{exp}\0{claim}"
     signature = hmac.new(signing_root.encode(), message.encode(), hashlib.sha256).hexdigest()
     return f"v3.{exp}.{claim}.{signature}"
@@ -177,6 +178,7 @@ def bound_principal(presented: str, signing_root: str | None, *, now: int | None
     exp = _parse_exp(expires)
     if exp is None or int(time.time() if now is None else now) > exp:
         return None
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     message = f"exomem.transfer-principal/v3\0download\0{exp}\0{claim}"
     expected = hmac.new(signing_root.encode(), message.encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(signature.encode(), expected.encode()):
@@ -319,6 +321,7 @@ def mint_artifact(signing_root: str, principal, descriptor: dict, *,
     exp = int(time.time() if now is None else now) + ttl
     payload = {"principal": asdict(principal), "artifact": descriptor, "deployment": deployment}
     claim = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode().hex()
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     message = f"exomem.artifact-recovery/v4\0{delivery}\0{exp}\0{claim}"
     signature = hmac.new(signing_root.encode(), message.encode(), hashlib.sha256).hexdigest()
     return f"v4.{exp}.{claim}.{signature}", exp
@@ -336,6 +339,7 @@ def artifact_claim(presented: str, signing_root: str | None, *, deployment: str,
     exp = _parse_exp(expires)
     if exp is None or int(time.time() if now is None else now) >= exp:
         return None
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     message = f"exomem.artifact-recovery/v4\0{delivery}\0{exp}\0{claim}"
     expected = hmac.new(signing_root.encode(), message.encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(signature.encode(), expected.encode()):

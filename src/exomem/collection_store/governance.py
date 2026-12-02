@@ -20,7 +20,7 @@ from itertools import chain, islice
 from pathlib import Path
 from typing import Any
 
-from .. import access, capabilities, find_corpus, sensitivity_classes, state_paths, vault
+from .. import access, capabilities, context_refs, find_corpus, sensitivity_classes, state_paths, vault
 from .. import structured_collections as collections
 from ..find_types import ParsedPage
 from ..governance import authorization_session_authority as authority
@@ -649,7 +649,7 @@ def _row_subject(cid: str, contract, row) -> CanonicalSubject:
     # Projects are inherited from the exact current manifest contract.
     if _metadata(raw_metadata)["projects"] != manifest_meta["projects"]:
         raise ValueError("canonical row project differs from its manifest")
-    return make(f"exomem://{declared.item_type}/{cid}/{key}", row_id, _row_policy_path(contract, view_path),
+    return make(f"{context_refs.SCHEME}://{declared.item_type}/{cid}/{key}", row_id, _row_policy_path(contract, view_path),
                 declared.item_type, raw_metadata, row_version, payload, "row")
 
 
@@ -666,6 +666,17 @@ def _items_folder(contract) -> str | None:
     None for a summary or a log, whose rows share one policy path."""
     _path, source_path, layout, view_mode = contract[:4]
     return None if view_mode == "summary" or layout == "markdown-log" else source_path.rstrip("/") + "/"
+
+
+def _row_rest(ref: str, prefix: str) -> str | None:
+    """The rest of ``ref`` below an emitted row ``prefix``, when ``ref`` spells that prefix in either scheme.
+
+    Only the scheme matches in any case: the item type and collection id keep their exact bytes, so a
+    grant for one collection never matches another whose id differs only in case."""
+    namespace, rest = context_refs.parse_ref(prefix), context_refs.parse_ref(ref)
+    if namespace is None or rest is None or not rest.startswith(namespace):
+        return None
+    return rest[len(namespace):]
 
 
 def _below(folder: str, path: str | None) -> bool:
@@ -783,8 +794,10 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
      metadata, version, content_hash) = contract
     if identity in (None, path) and row_key is None and row_ids is None and item_keys is None and held_ids is None:
         yield make(path, None, path, "collection", metadata, version, content_hash, "manifest")
-    item_key = identity.rsplit("/", 1)[-1] if identity and identity.startswith(f"exomem://{declared.item_type}/{cid}/") else None
-    held_key = identity.rsplit("/", 1)[-1] if identity and identity.startswith(f"exomem://collection-held/{cid}/") else None
+    item_key = (identity.rsplit("/", 1)[-1] if identity and _row_rest(
+        identity, f"{context_refs.SCHEME}://{declared.item_type}/{cid}/") is not None else None)
+    held_key = (identity.rsplit("/", 1)[-1] if identity and _row_rest(
+        identity, f"{context_refs.SCHEME}://collection-held/{cid}/") is not None else None)
     item_filter, held_filter, item_args, held_args = "", "", (), ()
     if identity:
         item_filter, held_filter = " AND item_key=?", " AND held_id=?"
@@ -826,7 +839,7 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
     )) as cursor:
         for batch in _subject_batches(cursor, batch_size, record_visits):
             for held_id, path, raw_metadata, payload, quarantined in batch:
-                yield make(f"exomem://collection-held/{cid}/{held_id}", held_id, path,
+                yield make(f"{context_refs.SCHEME}://collection-held/{cid}/{held_id}", held_id, path,
                            "held-record", raw_metadata, 1, payload, "held", quarantined)
 
 
@@ -1320,8 +1333,8 @@ class ReleaseCache:
                 for identity in self.pending.get(cid, ()) if identity is not None}
 
     def point(self, identity):
-        if identity.startswith("exomem://"):
-            pieces = identity[len("exomem://"):].split("/")
+        if (rest := context_refs.parse_ref(identity)) is not None:
+            pieces = rest.split("/")
             if len(pieces) != 3:
                 return None
             cid = pieces[1]
@@ -1730,7 +1743,7 @@ class OperationAuthorization:
         for (held_id,) in self.conn.execute(
                 "SELECT held_id FROM held_candidates WHERE collection_id=? ORDER BY held_id", (cid,)).fetchall():
             yield from subjects(self.conn, cid, self.logical_vault_id,
-                                identity=f"exomem://collection-held/{cid}/{held_id}")
+                                identity=f"{context_refs.SCHEME}://collection-held/{cid}/{held_id}")
 
     def admits_all_native_summary_rows(self, manifest, contract, *, check, row_metadata: bool) -> bool:
         """Prove a native summary's committed row admission without reading any of its rows or holds.
@@ -1746,7 +1759,7 @@ class OperationAuthorization:
         if mode != "summary" or path != manifest.path:
             return False
         cid = manifest.collection_id
-        prefix = f"exomem://{declaration.item_type}/{cid}/"
+        prefix = f"{context_refs.SCHEME}://{declaration.item_type}/{cid}/"
         # Rows carry tags and classes only from declared fields; `_summary_row_variation` treats any
         # such selector as varying when some manifest version declared one, so the sample omits them.
         sample = make(prefix, 0, path, declaration.item_type,
@@ -1778,7 +1791,7 @@ class OperationAuthorization:
         The varying scopes, and whether a grant or tombstone names rows of this collection. Reporting
         and title lookup both read row admission from this one list.
         """
-        named = (any(identity.startswith(prefix) for identity in self.grants)
+        named = (any(_row_rest(identity, prefix) is not None for identity in self.grants)
                  or any(cid in tombstone.casefold() for tombstone in self.tombstones))
         return self._summary_varying_scopes(cid, prefix, row_metadata=row_metadata), named
 
@@ -1802,7 +1815,7 @@ class OperationAuthorization:
             decisions = self._queued_held_decisions(cid, held_subjects, record_visits=record_visits)
             held = tuple((subject, decisions[subject.basis.identity][0]) for subject in held_subjects)
         container = tokens.container_hash(cid, generation, audit_head)
-        prefix = f"exomem://{item_type}/{cid}/"
+        prefix = f"{context_refs.SCHEME}://{item_type}/{cid}/"
         varying, named = self._summary_row_variation(cid, prefix)
         varies = bool(varying) or named
         derived = self.conn.execute("SELECT derived FROM collections WHERE collection_id=?", (cid,)).fetchone()[0]
@@ -1850,6 +1863,7 @@ class OperationAuthorization:
                 (cid, query.remaining_record_visits(limit) + 1),
             ).fetchone()[0]
             query.charge_record_visits(rows, limit)
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         visible = hashlib.sha256(b"exomem.collection-summary-visible.v1\0" + selection.manifest.basis.fingerprint.encode())
         if selection.uniform_rows_complete is not None:
             released = rows if selection.uniform_rows_complete else 0
@@ -1900,7 +1914,7 @@ class OperationAuthorization:
         """
         scopes = self.policy.scopes
         varying = {scope_id for scope_id, scope in scopes.items()
-                   if any(ref.startswith(prefix) for ref in (*scope.refs, *scope.exclude_refs))}
+                   if any(_row_rest(ref, prefix) is not None for ref in (*scope.refs, *scope.exclude_refs))}
         selecting = {scope_id for scope_id, scope in scopes.items()
                      if scope.tags or scope.classes or scope.exclude_tags or scope.exclude_classes}
         if selecting - varying and (cid in self.collections_declaring_row_metadata((cid,))
@@ -1960,7 +1974,7 @@ class OperationAuthorization:
         """
         self._load_grants()
         contract = subject_factory(self.conn, cid, self.logical_vault_id)
-        prefix = f"exomem://{contract[5].item_type}/{cid}/"
+        prefix = f"{context_refs.SCHEME}://{contract[5].item_type}/{cid}/"
         lists = self._ref_lists()
         # Only a tombstone that holds the collection's id can name one of its rows.
         marked = any(cid in tombstone for tombstone in self.tombstones)
@@ -1976,7 +1990,7 @@ class OperationAuthorization:
                 path = _row_policy_path(contract, row[4])
                 place = tuple(test(path) for test in tests) if folder is not None and _below(folder, path) else path
                 inputs = (place, row[5],
-                          tuple(index for index, refs in enumerate(lists) if ref in refs),
+                          tuple(index for index, refs in enumerate(lists) if context_refs.stored(ref) in refs),
                           marked and lifecycle.is_tombstoned_in(self.tombstones, ref),
                           row[0] if ref in self.grants else None)
                 alike.setdefault(inputs, []).append(row)
@@ -2008,11 +2022,12 @@ class OperationAuthorization:
         folder = _items_folder(contract)
         if folder is not None and self._path_tests(folder):
             return None  # a selector tells the view files apart, so `released_rows` groups each row by them
-        prefix = f"exomem://{contract[5].item_type}/{cid}/"
-        if (any(identity.startswith(prefix) for identity in self.grants)
+        prefix = f"{context_refs.SCHEME}://{contract[5].item_type}/{cid}/"
+        if (any(_row_rest(identity, prefix) is not None for identity in self.grants)
                 or any(cid in tombstone for tombstone in self.tombstones)):
             return None
-        keys = sorted({ref[len(prefix):] for refs in self._ref_lists() for ref in refs if ref.startswith(prefix)})
+        keys = sorted({rest for refs in self._ref_lists() for ref in refs
+                       if (rest := _row_rest(ref, prefix)) is not None})
         named = [row_id for (row_id,) in self.conn.execute(
             "SELECT row_id FROM items WHERE collection_id=? AND item_key IN (SELECT value FROM json_each(?))",
             (cid, json.dumps(keys)))]
@@ -2054,10 +2069,14 @@ class OperationAuthorization:
         return self._folder_tests[folder]
 
     def _ref_lists(self) -> tuple[frozenset[str], ...]:
-        """Every non-empty ``refs`` and ``exclude_refs`` list of the policy's scopes, in one fixed order."""
+        """Every non-empty ``refs`` and ``exclude_refs`` list of the policy's scopes, in one fixed order.
+
+        Each reference is in its stored spelling, so a policy may name a row in either scheme.
+        """
         if self._scope_ref_lists is None:
-            self._scope_ref_lists = tuple(frozenset(refs) for scope in self.policy.scopes.values()
-                                    for refs in (scope.refs, scope.exclude_refs) if refs)
+            self._scope_ref_lists = tuple(frozenset(map(context_refs.stored, refs))
+                                          for scope in self.policy.scopes.values()
+                                          for refs in (scope.refs, scope.exclude_refs) if refs)
         return self._scope_ref_lists
 
     def manifest_subject(self, cid: str) -> CanonicalSubject:
@@ -2152,7 +2171,7 @@ class OperationAuthorization:
                 if target is None:
                     continue  # An unreadable hold follows no item; its decision cannot change with one.
                 key, shows_log = target
-                identity = f"exomem://collection-held/{cid}/{held_id}"
+                identity = f"{context_refs.SCHEME}://collection-held/{cid}/{held_id}"
                 if (key in changed or shows_log) and identity in state.subjects:
                     dirty.setdefault(identity, state.subjects[identity])
         held = (self._queued_held_decisions(
@@ -2639,6 +2658,7 @@ class OperationAuthorization:
         if not connector_boundary.unrestricted(self.root, self.who):
             # Hidden SQL allocations and store history cannot change a limited
             # snapshot; canonical admitted identities own this projection.
+            # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
             return hashlib.sha256(b"exomem.collection-visible.v2\0" + _json([
                 cid, manifest.basis.subject.path, manifest.basis.version,
                 manifest.basis.payload_hash, manifest.basis.declaration_hash,
@@ -2654,6 +2674,7 @@ class OperationAuthorization:
                 "SELECT generation,audit_head FROM collections WHERE collection_id=?", (cid,),
             ).fetchone()
             return tokens.container_hash(cid, generation, audit_head)
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         return hashlib.sha256(b"exomem.collection-visible.v1\0" + _json([
             manifest.basis.fingerprint,
             [(subject.row_id, subject.basis.version) for subject in allowed if isinstance(subject.row_id, int)],
@@ -3048,14 +3069,6 @@ class OperationAuthorization:
             return all(self.decision(subject).level >= 6 for subject in targets)
         return self._allows_path_metadata(path)
 
-    def _page_present(self, path: str) -> bool:
-        """Whether `path` names a page that exists; a path that cannot be checked counts as present, so its bytes decide."""
-        try:
-            vault.resolve_under_vault(self.root, path, must_exist=True, must_be_file=True)
-        except vault.VaultPathError as error:
-            return error.code != "NOT_FOUND"
-        return True
-
     def _allows_path_metadata(
         self, path: str, content_sha256: str | Callable[[], str] | None = None, *, metadata=None,
     ) -> bool:
@@ -3079,25 +3092,13 @@ class OperationAuthorization:
             if metadata is not None:
                 scope_ids = membership.evaluate_metadata(metadata, self.policy)
             else:
-                # A Markdown page's tags, type, identity and container claim are in its bytes, so under a policy
-                # with scopes its bytes decide below, exactly as a page read does. Other files, and a deleted
-                # page whose history only its path can place, keep the path placement.
-                markdown = (egress._is_markdown_path(path) and not self.policy.empty and bool(self.policy.scopes)
-                            and self._page_present(path))
-                outcome = None if markdown else membership.evaluate_path_only(self.root, path, self.policy)
-                if outcome is not None and outcome.state == "classified":
-                    scope_ids = outcome.require_classified()
-                else:
-                    # A Markdown page is placed as a read of it places it, from its own bytes; anything else
-                    # that the path cannot place stays withheld. A caller's proof
-                    # must name the bytes classified here, or the caller would use other bytes.
-                    found = egress.page_scopes(self.root, path, self.policy)
-                    if found is None:
-                        return False
+                # A caller's proof must name the bytes classified here, or the caller would use other bytes.
+                scope_ids, placed = egress.file_scopes(self.root, path, self.policy)
+                if placed is not None:
                     proved = content_sha256() if callable(content_sha256) else content_sha256
-                    if proved is not None and proved != found[1]:
+                    if proved is not None and proved != placed:
                         return False
-                    scope_ids, content_sha256 = found
+                    content_sha256 = placed
             grants = list(self.policy.grants)
             if self.authority is not None and not self.policy.empty:
                 fingerprint = content_sha256
@@ -3360,6 +3361,6 @@ def resolve_bound_membership(root: Path, identity: str, candidate: policy.Policy
             subject = _bound(subject, logical_vault_id)
             return authority.SessionMembership(identity, subject.basis.fingerprint,
                                                 cache.scopes(subject, candidate))
-    if identity.startswith("exomem://"):
+    if context_refs.parse_ref(identity) is not None:
         raise authorization_session_lifecycle.AuthorizationSessionUnavailable
     return None

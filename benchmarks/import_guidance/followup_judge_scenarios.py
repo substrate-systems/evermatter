@@ -1,6 +1,6 @@
 """Write judge-batch scenarios for a multi-turn case folder (`scenarios/follow-up`).
 
-`replay_cases.write_scenarios` serves one turn. A follow-up case has several, and the judge needs all of them to read the last
+`replay_cases.write_scenarios` serves one turn. A follow-up case has several, and the judge needs all of them to read every
 reply, so this writer folds each case's turns into one transcript prompt and reuses `replay_cases.scenario_for`. Only
 `judge-prepare --suite <out>/scenarios` reads the result; no actor runs from it.
 
@@ -16,13 +16,8 @@ from pathlib import Path
 
 from epistemic.journeys.f27_replay import JourneySetupError, refuse_unsafe_out_dir
 
-from . import replay_cases
+from . import replay_cases, session_score
 from .session_close import load_cases
-
-
-def transcript(turns: tuple[str, ...]) -> str:
-    earlier = "".join(f"Turn {n}: {turn}\n" for n, turn in enumerate(turns[:-1], start=1))
-    return f"{earlier}Final turn (the reply to judge answers this one): {turns[-1]}"
 
 
 def main() -> None:
@@ -38,7 +33,7 @@ def main() -> None:
     folder = out / "scenarios"
     folder.mkdir(parents=True, exist_ok=True)
     for case in load_cases("all", args.case_dir):
-        folded = dataclasses.replace(case, turns=(transcript(case.turns),))
+        folded = dataclasses.replace(case, turns=(session_score.person_turns(case),))
         scenario = replay_cases.scenario_for(folded, replay_cases.read_marks(case), rubric)
         (folder / f"{case.id}.json").write_text(json.dumps(scenario, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {len(list(folder.glob('*.json')))} scenarios under {folder}")

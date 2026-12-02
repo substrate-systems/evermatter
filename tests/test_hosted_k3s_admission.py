@@ -531,6 +531,51 @@ def test_deploy_cannot_change_commands_or_metadata_and_jobs_use_admitted_image(k
         == 0
     )
 
+    # Task 4.9: the Job's own label asks for the release check, so the rule leaves the image to the Job policy
+    # (not installed here). A label with another value, or only on the pod template, leaves the Job unlabelled.
+    check = json.loads((ROOT / "infra/helm/platform/files/image-admission-v1.json").read_text())["jobImageCheck"]
+    release = {check["label"]: check["value"]}
+
+    def other_image_job(*, job_labels: dict[str, str] | None, template_labels: dict[str, str] | None) -> dict:
+        other = copy.deepcopy(job)
+        other["spec"]["template"]["spec"]["containers"][0]["image"] = wrong_image
+        if job_labels is not None:
+            other["metadata"]["labels"] = job_labels
+        if template_labels is not None:
+            other["spec"]["template"]["metadata"] = {"labels": template_labels}
+        return other
+
+    labelled = _kubectl(
+        k3s,
+        [*actor, "create", "--dry-run=server", "-f", "-"],
+        documents=[other_image_job(job_labels=release, template_labels=None)],
+        check=False,
+    )
+    assert labelled.returncode == 0, labelled.stderr
+    for case, other in {
+        "no label": other_image_job(job_labels=None, template_labels=None),
+        "another value": other_image_job(job_labels={check["label"]: "other"}, template_labels=None),
+        "pod template only, beside another Job label": other_image_job(
+            job_labels={"app": "backup"}, template_labels=release
+        ),
+    }.items():
+        denied = _kubectl(
+            k3s, [*actor, "create", "--dry-run=server", "-f", "-"], documents=[other], check=False
+        )
+        assert denied.returncode != 0 and "admitted cell StatefulSet" in denied.stderr, (
+            f"case={case}\n{denied.stdout}{denied.stderr}"
+        )
+    # The API server gives a Job with no labels of its own the labels of its pod template before any
+    # admission rule runs. Such a Job is labelled for the rule and for the Job policy alike, so no
+    # unverified image runs; the rule and the policy cannot disagree because both read the stored labels.
+    defaulted = _kubectl(
+        k3s,
+        [*actor, "create", "--dry-run=server", "-f", "-"],
+        documents=[other_image_job(job_labels=None, template_labels=release)],
+        check=False,
+    )
+    assert defaulted.returncode == 0, defaulted.stderr
+
 
 @pytest.mark.skipif(
     os.environ.get("RUN_IMAGE_ADMISSION_RUNTIME_TEST") != "1",
@@ -773,7 +818,7 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(k
                     {
                         "apiGroups": ["apps"],
                         "resources": ["statefulsets"],
-                        "verbs": ["get", "patch"],
+                        "verbs": ["get", "patch", "create"],
                     },
                     {"apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["create"]},
                 ],
@@ -877,6 +922,104 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(k
             }
         ],
     )
+    # Task 4.9: a labelled Job reaches the Job policy, and an unlabelled one never does. The proof image has
+    # no attestation and its registry is unreachable, so the policy's own check fails on the image's address.
+    # Kyverno names the policy in an evaluation error too, so "verified" means the denial names that address
+    # and carries no evaluation error. A labelled Job with a real attested digest needs a registry and a
+    # transparency log that this cluster cannot reach (task 4.10).
+    check = profile["jobImageCheck"]
+    unattested = "127.0.0.1:1/runtime@sha256:" + "b" * 64
+    volume = {"name": "data", "persistentVolumeClaim": {"claimName": "data"}}
+
+    def job_for(
+        container_image: str,
+        *,
+        job_labels: dict[str, str] | None = None,
+        template_labels: dict[str, str] | None = None,
+        volumes: bool = False,
+    ) -> dict:
+        pod: dict[str, Any] = {
+            "restartPolicy": "Never",
+            "containers": [{"name": "pull", "image": container_image}],
+        }
+        if volumes:
+            pod["volumes"] = [volume]
+            pod["containers"][0]["volumeMounts"] = [{"name": "data", "mountPath": "/data"}]
+        return {
+            "apiVersion": "batch/v1",
+            "kind": "Job",
+            "metadata": {"name": "pull", "namespace": cell_namespace, **({"labels": job_labels} if job_labels else {})},
+            "spec": {"template": {"metadata": {"labels": template_labels or {}}, "spec": pod}},
+        }
+
+    def create_job(job: dict) -> subprocess.CompletedProcess[str]:
+        return _kubectl(k3s, [*producer, "create", "--dry-run=server", "-f", "-"], documents=[job], check=False)
+
+    def verification_refused(result: subprocess.CompletedProcess[str], policy: str) -> bool:
+        return (
+            result.returncode != 0
+            and policy in result.stderr
+            and "127.0.0.1:1" in result.stderr
+            and "failed to evaluate policy: no such key" not in result.stderr
+            and "admitted cell StatefulSet" not in result.stderr
+        )
+
+    release = {check["label"]: check["value"]}
+    # Kyverno registers the Job policy's webhook asynchronously, so wait for its first verification denial.
+    deadline = time.monotonic() + 180
+    routed = create_job(job_for(unattested, job_labels=release))
+    while time.monotonic() < deadline and not verification_refused(routed, "exomem-release-image-cloud-cell-job"):
+        time.sleep(2)
+        routed = create_job(job_for(unattested, job_labels=release))
+    for case, labelled in {
+        "no volume": job_for(unattested, job_labels=release),
+        "a volume": job_for(unattested, job_labels=release, volumes=True),
+        # The API server copies the pod template's labels to a Job that has none, so this Job is labelled.
+        "pod template only on a Job with no labels": job_for(unattested, template_labels=release),
+    }.items():
+        denied = create_job(labelled)
+        assert verification_refused(denied, "exomem-release-image-cloud-cell-job"), (
+            f"case={case}\n{denied.stdout}{denied.stderr}"
+        )
+    for case, native in {
+        "no label": job_for(unattested),
+        "another value": job_for(unattested, job_labels={check["label"]: "other"}),
+        "pod template only, beside another Job label": job_for(
+            unattested, job_labels={"app": "pull"}, template_labels=release
+        ),
+        "no label and a volume": job_for(unattested, volumes=True),
+    }.items():
+        denied = create_job(native)
+        assert (
+            denied.returncode != 0
+            and "admitted cell StatefulSet" in denied.stderr
+            and "exomem-release-image-cloud-cell-job" not in denied.stderr
+        ), f"case={case}\n{denied.stdout}{denied.stderr}"
+
+    # The cell policy's CREATE of a StatefulSet shares the condition that once failed on a create's empty old object.
+    sts_create = _kubectl(
+        k3s,
+        [*producer, "create", "--dry-run=server", "-f", "-"],
+        documents=[
+            {
+                "apiVersion": "apps/v1",
+                "kind": "StatefulSet",
+                "metadata": {"name": "cell-new", "namespace": cell_namespace},
+                "spec": {
+                    "serviceName": "cell-new",
+                    "replicas": 0,
+                    "selector": {"matchLabels": {"app": "cell-new"}},
+                    "template": {
+                        "metadata": {"labels": {"app": "cell-new"}},
+                        "spec": {"containers": [{"name": "exomem", "image": unattested}]},
+                    },
+                },
+            }
+        ],
+        check=False,
+    )
+    assert verification_refused(sts_create, "exomem-release-image-cloud-cell"), sts_create.stdout + sts_create.stderr
+
     secrets = [f"kyverno-svc.{namespace}.svc.{suffix}" for suffix in profile["tlsSecretSuffixes"]]
     _kubectl(k3s, ["delete", "secret", *secrets, "-n", namespace])
     deadline = time.monotonic() + 180
@@ -900,3 +1043,22 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(k
     assert (
         changed_image.returncode != 0 and "exomem-release-image-cloud-cell" in changed_image.stderr
     ), changed_image.stderr
+    # Task 4.9: with Kyverno gone, a Job on the cell's image still needs no verifier, and a labelled Job,
+    # whose image only Kyverno can check, is refused rather than admitted unchecked. This runs last because
+    # it leaves the admission controller at zero replicas for the rest of this cluster's life.
+    _kubectl(k3s, ["scale", "deployment/kyverno-admission-controller", "-n", namespace, "--replicas=0"])
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        replicas = _kubectl(
+            k3s,
+            ["get", "deployment/kyverno-admission-controller", "-n", namespace, "--output=jsonpath={.status.replicas}"],
+        ).stdout.strip()
+        if replicas in ("", "0"):
+            break
+        time.sleep(1)
+    assert replicas in ("", "0"), f"the admission controller still reports {replicas} replicas"
+    assert create_job(job_for(image)).returncode == 0
+    refused = create_job(job_for(unattested, job_labels=release))
+    assert refused.returncode != 0 and "admitted cell StatefulSet" not in refused.stderr, refused.stdout + refused.stderr
+    assert "127.0.0.1:1" not in refused.stderr, "the Job policy ran although its webhook has no endpoint"
+

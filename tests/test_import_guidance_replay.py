@@ -686,6 +686,23 @@ def test_a_judge_item_shows_no_arm_model_or_stage_and_both_stages_share_one_shuf
     assert sorted(set(runs)) == ["B", "C"]
 
 
+def test_a_stage_c_item_shows_every_reply_and_the_call_trace_but_a_stage_b_item_shows_the_answer_alone(tmp_path: Path) -> None:
+    """Catches a reply judge that reads only the last reply: it could not check a step report against what the agent did."""
+    call = {"name": "mcp__exomem__read_page", "input": {"page": "Skills/meeting/SKILL.md"}, "is_error": False, "turn": 0, "result": []}
+    stage_b = write_rows(tmp_path / "b.jsonl", [stage_b_row("c0", "arm-zeta", "Sails at 07:15.")])
+    stage_c = write_rows(tmp_path / "c.jsonl", [{
+        "scenario": "c0", "arm": "arm-zeta", "model": "model-quokka", "repeat": 0, "client_mode": "plugin", "error": None,
+        "replies": ["First, the mooring.", "Final, the sailing time."], "calls": [call],
+    }])
+    out = tmp_path / "batch"
+    judge_batch.prepare([stage_b], [stage_c], [invented_scenario("c0")], out=out)
+    mapping = json.loads((out / "private" / "judge-map.json").read_text())["items"]
+    prompts = {mapping[item["id"]]["run"]["stage"]: item["prompt"] for item in judge_batch.read_views(out)}
+    assert "First, the mooring." in prompts["C"] and "Final, the sailing time." in prompts["C"]
+    assert 'turn 1: read_page(page="Skills/meeting/SKILL.md")' in prompts["C"]
+    assert "Sails at 07:15." in prompts["B"] and "WHAT THE AGENT DID" not in prompts["B"]
+
+
 def test_a_case_with_no_known_pair_is_unknown_and_counted_never_a_failure(tmp_path: Path) -> None:
     """Catches an errored or missing arm counted as a failed pair: it would show the candidate as worse by accident."""
     rows = [

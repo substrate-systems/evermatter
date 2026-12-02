@@ -2,7 +2,7 @@
 
 The census's `links` section answers "how well is this vault interlinked?" with integers and the ratios
 derived from them: how many links resolve, how many do not and why, how many links each page carries, how
-many pages nothing links to. It reads the graph sidecar the census already holds open (`graph_nodes`,
+many pages nothing links to. It reads the graph snapshot the census already holds open (`graph_nodes`,
 `graph_edges`, `graph_dependencies`), parses no Markdown, builds no index and writes nothing.
 
 What a link pair is. The sidecar stores a resolved link as one edge per source page and target page, and an
@@ -156,7 +156,6 @@ def measure(
     pages: Mapping[str, Any],
     *,
     author_ok: Callable[[str], bool],
-    generation: int | None,
     detail: str,
     duplicate_facts: bool,
     whole: bool,
@@ -165,7 +164,6 @@ def measure(
 
     `pages` maps a path to the census's page facts (`path`, `page_type`, `tags`, `admitted`); a page counts
     when the view admits it. `author_ok` says whether the view admits a page that authors an edge.
-    `generation` is the graph generation read, or None where the census withholds it.
     """
     under = managed_splitter()
     population = sorted(
@@ -184,8 +182,7 @@ def measure(
 
     total = tally.resolved + sum(states.values())
     section: dict[str, Any] = {
-        "source": "graph sidecar: graph_nodes, graph_edges, graph_dependencies",
-        "graph_generation": generation,
+        "source": "graph snapshot: graph_nodes, graph_edges, graph_dependencies",
         "unit": UNIT_MEANING,
         "states": STATE_MEANINGS,
         "link_pairs": {

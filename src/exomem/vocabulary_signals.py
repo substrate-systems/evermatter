@@ -12,7 +12,14 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from . import relation_registry
-from .vocabulary_workflow import PROJECTION_STATUSES, REVIEW_PREFIX, _hash, _text, family_descriptor
+from . import context_refs
+from .vocabulary_workflow import (
+    PROJECTION_STATUSES,
+    REVIEW_NAMESPACE,
+    _hash,
+    _text,
+    family_descriptor,
+)
 
 MAX_ORIGINS_PER_PROJECTION = 64
 CONTEXT_CHARS = 800
@@ -129,9 +136,8 @@ def consider_generic_pair(
 
 def compact_advisory(*, ref: str, family: str, fingerprint: str) -> dict[str, Any]:
     descriptor = family_descriptor(family)
-    if not ref.startswith(REVIEW_PREFIX) or not re.fullmatch(
-        r"[a-f0-9]{24}", ref[len(REVIEW_PREFIX) :]
-    ):
+    item_id = context_refs.parse_ref(ref, REVIEW_NAMESPACE)
+    if item_id is None or not re.fullmatch(r"[a-f0-9]{24}", item_id):
         raise ValueError("VOCABULARY_ITEM_INVALID: invalid vocabulary reference")
     if not re.fullmatch(r"[a-f0-9]{64}", fingerprint):
         raise ValueError("VOCABULARY_ITEM_INVALID: invalid signal fingerprint")

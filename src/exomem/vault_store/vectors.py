@@ -305,14 +305,18 @@ def drain(
     from .. import embeddings, foreground_priority
 
     with (
-        foreground_priority.cancellable(stop),
+        foreground_priority.bulk(stop=stop),
         runtime_resources.model_work("bulk", cancel_event=stop),
     ):
-        blocked = embeddings.backend_unavailable()
+        blocked = embeddings.backend_disabled()
         if blocked is not None:
             return Drained(blocked=blocked)
         index = embeddings.get_embedding_index(vault_root)
         plan = _plan(vault_root, index, audit_rows)
+        # The model loads only for pages to embed: an idle poll must not reload one that the reaper unloaded.
+        blocked = embeddings.backend_unavailable() if plan.work else None
+        if blocked is not None:
+            return Drained(blocked=blocked)
         return _carry_out(vault_root, index, plan, stop, pages, publication)
 
 
@@ -392,6 +396,8 @@ def _carry_out(
     pages: int,
     publication: int,
 ) -> Drained:
+    from .. import foreground_priority
+
     embedded = owed = 0
     batch: list[tuple[str, StoreStamp, ParentRows]] = []
     handled = 0
@@ -417,7 +423,7 @@ def _carry_out(
         batch.clear()
 
     gone: list[str] = []
-    for rel in plan.work:
+    for rel in foreground_priority.yielding_in_bulk(plan.work):  # a request runs ahead of each page
         if handled >= pages or (stop is not None and stop.is_set()):
             break
         handled += 1
@@ -463,7 +469,8 @@ def _prepare(
     """One page's rows from its stored bytes, and the stamp that goes with them.
 
     None means that the store no longer holds the page. Rows None with an owed stamp means that the
-    attempt failed on these bytes; with a plain stamp, that recall policy does not admit them.
+    attempt failed on these bytes, and a parked one that they exceed the preparation budget; with a
+    plain stamp, that recall policy does not admit them.
     """
     from .. import embeddings
 
@@ -496,6 +503,11 @@ def _prepare(
                 preparation=preparation,
                 reuse_from=reuse_from,
             )
+    except runtime_resources.PreparationBudgetExceeded:
+        # These bytes can never fit the bulk budget, so a retry would fail the same way on every turn.
+        # The page stays owed, so the failure stays visible, but parked: tried again when it changes.
+        log.warning("store-mode vectors for %s are owed until it changes: it exceeds the preparation budget", rel)
+        return stamp._replace(owed=True, parked=True), None
     except Exception as error:  # noqa: BLE001 - a page that fails is owed, not skipped
         log.warning("store-mode vectors for %s are owed: %s", rel, error)
         return stamp._replace(owed=True), None

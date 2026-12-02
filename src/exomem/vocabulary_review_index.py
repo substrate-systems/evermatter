@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from . import deferred_index
+from . import context_refs, deferred_index
 from .governance.principal import effective_principal
 
 log = logging.getLogger(__name__)
@@ -183,6 +183,7 @@ def _upsert_row(conn: sqlite3.Connection, payload: Mapping[str, Any], ref: str) 
 
     section = payload["vocabulary"]
     items = section.get("items")
+    ref = context_refs.stored(ref)  # Items and rows are keyed by the stored reference.
     if not isinstance(items, Mapping) or ref not in items:
         conn.execute("DELETE FROM vocabulary_review_rows WHERE ref = ?", (ref,))
         return
@@ -467,7 +468,8 @@ def _served_view(
     records = {}
     if binding is not None:
         row = conn.execute(
-            "SELECT origin_decision_json FROM vocabulary_review_rows WHERE ref = ?", (view["ref"],)
+            "SELECT origin_decision_json FROM vocabulary_review_rows WHERE ref = ?",
+            (context_refs.stored(view["ref"]),),
         ).fetchone()
         if row is not None and row[0] is not None:
             records[review_state._record_key(*binding)] = json.loads(row[0])

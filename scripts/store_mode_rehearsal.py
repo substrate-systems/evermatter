@@ -773,11 +773,16 @@ def is_committed(data: Any) -> bool:
 
 async def await_warm(client: Any, bound: float = 240.0) -> float:
     """Wait until recall answers; a service that has just started refuses it for a while."""
+    # Imported here so the product's settings load only after the rehearsal has set its environment.
+    from exomem.find import RetrievalIndexWarming, SearchDeadlineReached
+
+    # The product's own retry codes for a search with no answer yet: the index is still warming, or the
+    # search ran out of time reading it.
+    not_yet_answered = (RetrievalIndexWarming.CODE, SearchDeadlineReached.CODE)
     started = time.monotonic()
     while True:
         data = await call(client, "search_memory", {"query": "warm", "limit": 1})
-        # RETRIEVAL_INDEX_WARMING is the product's own retry token (it names `retry`).
-        if refusal_code(data) != "RETRIEVAL_INDEX_WARMING":
+        if refusal_code(data) not in not_yet_answered:
             return round(time.monotonic() - started, 1)
         if time.monotonic() - started > bound:
             raise TimeoutError(f"recall was still warming after {bound:.0f} s")

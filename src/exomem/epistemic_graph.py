@@ -30,6 +30,7 @@ from typing import Any, Literal, NamedTuple, TypeVar
 from . import (
     access,
     call_spans,
+    context_refs,
     deferred_index,
     entity_types,
     foreground_priority,
@@ -749,7 +750,10 @@ def holds_page(vault_root: Path, rel_path: str, *, source_hash: str, reference: 
                 "UNION ALL SELECT 1 FROM graph_parent_refs WHERE path = ? AND parent_ref = ? "
                 "UNION ALL SELECT 1 FROM graph_dependency_coverage "
                 "WHERE source_path = ? AND source_hash = ? LIMIT 1",
-                (rel_path, source_hash, rel_path, reference, rel_path, source_hash),
+                (
+                    rel_path, source_hash, rel_path, context_refs.stored(reference),
+                    rel_path, source_hash,
+                ),
             ).fetchone() is not None
         finally:
             conn.close()
@@ -2929,7 +2933,9 @@ def write_page_graph_rows(
     rel = rows.rel
     parent = PageGraphRecords(
         "graph_parent_refs", ("path", "parent_ref"),
-        ((rel, rows.parent_ref),) if rows.parent_ref is not None else (), replace=True,
+        # The cache is keyed by the stored reference, so a unit reference in either scheme finds it.
+        ((rel, context_refs.stored(rows.parent_ref)),) if rows.parent_ref is not None else (),
+        replace=True,
     )
     if derived_columns:
         dependencies = PageGraphRecords(
@@ -15026,7 +15032,7 @@ def _file_node(
             vault_root, page, selects=note_types.governed_endpoint, type_basis=type_basis
         ),
         activation_signal_version=activation._signal_version(page),
-        exomem_id=memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD)),
+        exomem_id=memory_refs.read_identity(frontmatter).id,
     )
 
 
@@ -16325,7 +16331,10 @@ def _current_page_unit(
         return unanswered("missing", "missing_parent")
     except (OSError, UnicodeError):
         return unanswered("missing", "parent_unavailable")
-    if parent_ref is not None and memory_refs.ref_from_markdown(source) != parent_ref:
+    if parent_ref is not None and (
+        context_refs.stored(memory_refs.ref_from_markdown(source))
+        != context_refs.stored(parent_ref)
+    ):
         return unanswered("missing", "parent_ref_mismatch")
     try:
         loader = (
@@ -17021,6 +17030,7 @@ class GraphView:
         parent_ref, separator, _fragment = str(unit_ref or "").rpartition("#")
         if not separator or not parent_ref:
             return [], False
+        parent_ref = context_refs.stored(parent_ref)
         if parent_ref not in self._unit_parents:
             candidates: list[str] = []
             overflow = False
@@ -17287,8 +17297,11 @@ class GraphView:
             if metadata.get("stored_relationship"):
                 target = self.parent(str(metadata["bound_target_path"]))
                 target_ref = metadata["bound_target_parent"]
-                if (target is None or parent.structure.parent_ref != metadata["bound_source_parent"]
-                        or (target_ref is not None and target.structure.parent_ref != target_ref)):
+                if (target is None or context_refs.stored(parent.structure.parent_ref)
+                        != context_refs.stored(metadata["bound_source_parent"])
+                        or (target_ref is not None
+                            and context_refs.stored(target.structure.parent_ref)
+                            != context_refs.stored(target_ref))):
                     return None
                 fragment = metadata.get("target_fragment")
                 if fragment and target.structure.resolve_fragment(fragment).index is None:
@@ -17396,9 +17409,11 @@ class GraphView:
             if (
                 path is not None
                 and target is not None
-                and target.structure.parent_ref == parent_ref
+                and target.structure.parent_ref is not None
+                and context_refs.stored(target.structure.parent_ref)
+                == context_refs.stored(parent_ref)
             ):
-                reference = semantic_units._anchored_unit_ref(parent_ref, anchor)
+                reference = semantic_units._anchored_unit_ref(target.structure.parent_ref, anchor)
                 current = target.structure.resolve_unit(reference)
                 if current.index is not None:
                     unit = target.structure.units[current.index]
@@ -17576,9 +17591,12 @@ class GraphView:
             for key in references[reference]:
                 landed[key] = None
             target = self.parent(identity.parent_path)
-            parent_ref = unit_anchors.identity_parent(identity)
-            if target is None or target.structure.parent_ref != parent_ref:
+            # The identity holds the stored reference; the unit is bound with the page's own.
+            if target is None or target.structure.parent_ref is None or context_refs.stored(
+                target.structure.parent_ref
+            ) != context_refs.stored(unit_anchors.identity_parent(identity)):
                 continue
+            parent_ref = target.structure.parent_ref
             current = semantic_units._anchored_unit_ref(parent_ref, identity.anchor)
             match = target.structure.resolve_unit(current)
             if match.index is None:

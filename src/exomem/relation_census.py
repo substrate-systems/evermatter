@@ -882,7 +882,7 @@ def links_lines(result: Mapping[str, Any]) -> list[str]:
         return []
     found = links["link_pairs"]
     forward = links["forward_references"]
-    generation = links["graph_generation"]
+    generation = result["graph_generation"]
     lines = [
         f"Link health (graph generation {generation if generation is not None else 'withheld'}): "
         f"{found['total']} link pairs, {found['resolved']} resolved, {found['ambiguous']} ambiguous, "
@@ -1518,7 +1518,6 @@ def _census_payload(
                     reader.connection,
                     reader.pages,
                     author_ok=reader.author_ok,
-                    generation=reader.generation if whole else None,
                     detail=detail,
                     duplicate_facts=duplicate_facts,
                     whole=whole,

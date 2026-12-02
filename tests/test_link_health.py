@@ -103,8 +103,7 @@ def test_link_states_count_each_link_once(linked_vault: Path) -> None:
     # The payload says what it counts: the unit and each state are defined beside the numbers.
     assert links["unit"].startswith("link pair:")
     assert set(links["states"]) == {"resolved", "ambiguous", "forward_reference", "unresolved"}
-    assert links["graph_generation"] == result["graph_generation"]
-    assert isinstance(links["graph_generation"], int)
+    assert isinstance(result["graph_generation"], int)
     assert links["forward_references"]["link_pairs"] == 6
     assert links["forward_references"]["distinct_spellings"] == 4
 

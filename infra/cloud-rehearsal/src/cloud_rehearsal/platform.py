@@ -255,7 +255,9 @@ def custodian_documents(
         {
             **{name: value for name, value in values.items() if name != "cells"},
             **({"cells": cells} if cells is not None else {}),
-            "keyCustodian": {"enabled": True},
+            # The rehearsal cellctl image holds `rehearsal_custodian` and the key custodian package,
+            # so the custodian runs from it here; production runs the custodian's own image.
+            "keyCustodian": {"enabled": True, "image": values["cellctl"]["image"]},
             "edge": {"apiServerCidrs": [f"{stack.k3s.ip}/32"]},
         },
         show_only=templates,

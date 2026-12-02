@@ -15,6 +15,7 @@ import re
 from datetime import timedelta
 
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from keycustodian.storage.b2 import B2Config, B2ObjectStorage
 from kubernetes import client as k8s
 from kubernetes import config as k8s_config
 
@@ -29,7 +30,6 @@ from .media_edge import MediaEdgeConfig
 from .reconcile import ClusterConfig, SecretsConfig, run_loop
 from .restic_verification import VerificationConfig
 from .setting_alias import setting
-from .storage.b2 import B2Config, B2ObjectStorage
 from .storage.hetzner import HetznerVolumeProvider
 from .storage_config import StorageConfig, parse_storage_config
 from .upgrade_window import WindowConfig, check_default_range
@@ -185,6 +185,22 @@ def _retention_sources() -> tuple[object, ...]:
     except ValueError:
         return (raw,)
     return tuple(parsed) if isinstance(parsed, list) else (parsed,)
+
+
+def _retention_max_age() -> int | None:
+    """The longest a retention source may have been observed before a cell's last live key, in whole seconds.
+    A value that is missing or not above zero leaves no source fresh, so a deleted cell's date stays unknown;
+    it never stops cellctl, because deleting a cell must not wait on a bad chart value."""
+    raw = os.environ.get("CELLCTL_KEY_RETENTION_MAX_AGE", "")
+    try:
+        seconds = int(raw)
+    except ValueError:
+        seconds = 0
+    if seconds <= 0:
+        logging.getLogger("cellctl").error("cellctl: CELLCTL_KEY_RETENTION_MAX_AGE is not whole seconds above zero; "
+                     "no retention source counts as fresh")
+        return None
+    return seconds
 
 
 def build_storage_config() -> StorageConfig:
@@ -380,6 +396,7 @@ def build_cluster_config() -> ClusterConfig:
         cell_data_staging_bucket=os.environ["CELLCTL_CELL_DATA_STAGING_BUCKET_NAME"],
         cell_data_endpoint=os.environ["CELLCTL_CELL_DATA_ENDPOINT"],
         key_retention_sources=_retention_sources(),
+        key_retention_max_age=_retention_max_age(),
         access_record_enabled=os.environ.get("CELLCTL_ACCESS_RECORD_ENABLED") == "true",
         resources=resources,
         model_env=model_env,

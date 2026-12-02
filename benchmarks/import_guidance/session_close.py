@@ -43,7 +43,15 @@ from epistemic.journeys.f33_referent_replay import _lines as stream_events
 from epistemic.journeys.f33_referent_replay import tool_calls
 from membench.trackc.witness_join import parse_stream_json_transcript
 
-from exomem import activation_result, context_fit, memory_refs, note_types, prominence, source_closure, workflow_skills
+from exomem import activation_result, context_fit, memory_refs, note_types, prominence, source_closure
+
+from membench.skills_client import (
+    CLIENT_TOOLS,
+    INSTRUCTIONLESS_SERVER,
+    SKILL_CLIENT_MODES,
+    stage_skills,
+    start_problem,
+)
 
 from . import checks
 from .recording import Arm, checkout_sha, worker_env
@@ -51,24 +59,12 @@ from .scripted_replies import SCENARIO_DIR
 from .session_seed import READY_SECONDS
 
 SUITE = "session-close"
-# Client modes are a closed harness protocol, not vault vocabulary. `deferred-skill` stands in for a chat app such as
-# claude.ai: no hooks, the MCP tools deferred behind tool search, the server instructions not shown, and the skill seen
-# by its description until the agent loads it. `plugin-skills` is the same client with every skill the arm's Claude Code
-# plugin ships (the core and each workflow) installed as its own skill, as a marketplace install provides them.
-CLIENT_MODES = ("plugin", "tool-only", "deferred-skill", "plugin-skills")
-SKILL_CLIENT_MODES = ("deferred-skill", "plugin-skills")
+# Client modes are a closed harness protocol, not vault vocabulary. The skills-only modes are
+# staged by `membench.skills_client`, which the incident runner shares.
+CLIENT_MODES = ("plugin", "tool-only", *SKILL_CLIENT_MODES)
 DEFAULT_CLIENT_MODE = CLIENT_MODES[0]
 #: The modes whose runs must show no hook activity.
 HOOKLESS_MODES = ("tool-only", *SKILL_CLIENT_MODES)
-#: The built-in tools each mode allows; every other mode allows none.
-CLIENT_TOOLS = {mode: "ToolSearch,Skill" for mode in SKILL_CLIENT_MODES}
-#: Starts the arm's stdio server with its initialize instructions removed. claude.ai shows a third-party server's
-#: instructions to the model only after a tool loads (operator check, 2026-11-24), so this mode must not send them.
-#: This relies on `build_server` reading the module global at call time.
-INSTRUCTIONLESS_SERVER = (
-    "import runpy, sys; import exomem.server as server; server.SERVER_INSTRUCTIONS = None; "
-    "sys.argv = ['exomem', *sys.argv[1:]]; runpy.run_module('exomem', run_name='__main__', alter_sys=True)"
-)
 SEED_WORKER = Path(__file__).resolve().parent / "session_seed.py"
 #: The engagement levels, read from the product so the list lives in one place; a typo would
 #: silently read as balanced.
@@ -426,19 +422,8 @@ def stage_agent_files(arm: Arm, work: Path, env: dict[str, str], client_mode: st
     }}}), encoding="utf-8")
     files = {"mcp": mcp, "settings": work / "settings.json"}
     settings = {"disableAllHooks": True}
-    if client_mode == "deferred-skill":
-        # A project skill, so the agent sees its description and loads the body through the Skill tool.
-        schema = arm.root / "src" / "exomem" / "_scaffold" / "_Schema"
-        skill_dir = work / "cwd" / ".claude" / "skills" / workflow_skills.CORE_SKILL_NAME
-        shutil.rmtree(skill_dir, ignore_errors=True)
-        shutil.copytree(schema, skill_dir, ignore=shutil.ignore_patterns("project-keys.yaml"))
-        files["project_skill"] = skill_dir / "SKILL.md"
-        settings = {"disableAllHooks": True, "env": {"ENABLE_TOOL_SEARCH": "true"}}
-    if client_mode == "plugin-skills":
-        skills = work / "cwd" / ".claude" / "skills"
-        shutil.rmtree(skills, ignore_errors=True)
-        shutil.copytree(arm.root / "plugins" / "claude-code" / "skills", skills)
-        files["project_skill"] = skills / workflow_skills.CORE_SKILL_NAME / "SKILL.md"
+    if client_mode in SKILL_CLIENT_MODES:
+        files["project_skill"] = stage_skills(client_mode, arm.root, work / "cwd")
         settings = {"disableAllHooks": True, "env": {"ENABLE_TOOL_SEARCH": "true"}}
     if client_mode == DEFAULT_CLIENT_MODE:
         schema = arm.root / "src" / "exomem" / "_scaffold" / "_Schema"
@@ -743,8 +728,10 @@ def client_mode_error(client_mode: str, result: dict) -> str | None:
         return f"{client_mode} hook observations are unavailable; no-hook acceptance is unknown"
     if count or starts:
         return f"{client_mode} observed {count} completed hook invocation(s) and {starts} hook start(s); no-hook acceptance is unknown"
-    if client_mode in SKILL_CLIENT_MODES and (workflow_skills.CORE_SKILL_NAME not in (result.get("init_skills") or ()) or "ToolSearch" not in (result.get("init_tools") or ())):
-        return "deferred-skill did not list the skill or tool search at start; the chat-app stand-in is unproven"
+    if client_mode in SKILL_CLIENT_MODES:
+        problem = start_problem(result)
+        if problem:
+            return problem
     return None
 
 

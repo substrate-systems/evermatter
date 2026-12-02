@@ -14,6 +14,7 @@ import logging
 import multiprocessing
 import os
 import sqlite3
+import threading
 import time
 import zlib
 from contextlib import closing
@@ -33,6 +34,7 @@ from exomem import (
     embeddings,
     find,
     find_candidates,
+    foreground_priority,
     freshness,
     index_paths,
     lexstore,
@@ -40,6 +42,7 @@ from exomem import (
     picture_terms,
     readiness,
     recall_space,
+    runtime_resources,
     semantic_drain,
     warmup,
 )
@@ -305,6 +308,34 @@ def test_a_page_whose_encode_fails_is_withheld_then_retried_once_the_encoder_rec
     catch_up(stored)
     assert not index_of(stored).store_stamps([ALPHA])[ALPHA].owed
     assert ALPHA in hit_paths(stored, "lighthouse keeper harbour pilot")
+
+
+def test_a_page_too_large_to_embed_is_not_retried_until_it_changes(stored, writer, encoder, monkeypatch):
+    """An owed page is retried on every idle turn, and each retry loads the model: a page that can
+    never fit the preparation budget would keep the model loaded and fail the same way for ever.
+    It must still read as failed, or the source inventory would show it as merely unknown."""
+    catch_up(stored)
+    real = embeddings.parent_rows_from_source
+    tried: list[str] = []
+
+    def over_budget(root, index, rel, body, **kwargs):
+        if b"harbour" in body:
+            tried.append(rel)
+            raise runtime_resources.PreparationBudgetExceeded("semantic preparation budget exceeded")
+        return real(root, index, rel, body, **kwargs)
+
+    monkeypatch.setattr(embeddings, "parent_rows_from_source", over_budget)
+    commit(writer, HARBOUR)
+
+    assert catch_up(stored).owed == 1
+    assert index_of(stored).store_stamps([ALPHA])[ALPHA].owed, "the failure stays visible"
+    assert index_of(stored).store_owed_paths(4) == [], "the retry turn skips it"
+    catch_up(stored)
+    assert tried == [ALPHA], "the same bytes are not tried again"
+
+    commit(writer, HARBOUR + b"\nA new line.\n")
+    catch_up(stored)
+    assert tried == [ALPHA, ALPHA], "changed bytes are tried again"
 
 
 def test_rows_that_a_foreign_writer_rewrote_are_withheld_even_though_the_cursor_passed_them(
@@ -810,6 +841,63 @@ def test_a_committed_write_wakes_the_idle_drain_instead_of_waiting_for_its_poll(
     try:
         wait_until(lambda: turns and not turns[-1].more)  # the first pass is done: it sleeps now
         # No fan-out, so the wake is the commit's own and not a receipt's.
+        vault_module.batch_atomic_write(
+            [write_path.planned(served, ALPHA, HARBOUR.decode())],
+            vault_root=served,
+            post_commit_fanout=False,
+        )
+        wait_until(
+            lambda: (stamp := index_of(served).store_stamps([ALPHA]).get(ALPHA)) is not None
+            and stamp.sha256 == hashlib.sha256(HARBOUR).hexdigest()
+        )
+    finally:
+        drain.stop()
+
+
+def test_an_idle_drain_turn_leaves_the_model_unloaded(stored, encoder, monkeypatch):
+    """A drain that loads the encoder before it knows there is work: every idle poll reloads the model
+    that the reaper unloaded, so the model never leaves memory."""
+    catch_up(stored)
+
+    def load():
+        raise AssertionError("an idle drain turn loaded the model")
+
+    monkeypatch.setattr(embeddings, "backend_unavailable", load)
+    drained = vectors.drain(stored)
+
+    assert drained.blocked is None and not drained.progressed and not drained.more
+
+
+def test_a_drain_turn_waits_while_a_request_is_in_flight(stored, writer, encoder):
+    """A drain that encodes beside a foreground request: under the GIL every stage of that request
+    runs several times slower."""
+    catch_up(stored)
+    commit(writer, HARBOUR)
+    current = hashlib.sha256(HARBOUR).hexdigest()
+
+    def stamped() -> bool:
+        stamp = index_of(stored).store_stamps([ALPHA]).get(ALPHA)
+        return stamp is not None and stamp.sha256 == current
+
+    with foreground_priority.foreground():
+        worker = threading.Thread(target=vectors.drain, args=(stored,))
+        worker.start()
+        time.sleep(0.5)  # well inside the bulk pass's first grace wait
+        assert not stamped()
+    worker.join(timeout=20)
+    assert stamped()
+
+
+def test_a_workstation_service_keeps_a_store_mode_vaults_vectors_level_with_the_store(served, encoder, monkeypatch):
+    """A workstation service that starts no vector catch-up for a store-mode vault: no page is ever
+    stamped, so the vector lane withholds every store page and each read compares them all again."""
+    assert not semantic_drain.mode.service_profile_enabled()
+    monkeypatch.setattr(semantic_drain, "IDLE_POLL_SECONDS", 600.0)
+    drain = semantic_drain.start(served)
+    assert drain is not None
+    try:
+        wait_until(lambda: index_of(served).store_cursor() is not None)
+        assert not vectors.withheld(served, index_of(served)).paths
         vault_module.batch_atomic_write(
             [write_path.planned(served, ALPHA, HARBOUR.decode())],
             vault_root=served,
