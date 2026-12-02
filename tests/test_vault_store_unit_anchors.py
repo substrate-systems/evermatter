@@ -9,6 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 from test_collection_store_s1_gate import _until
+from test_connector_boundary import configured_boundary as configured_boundary
+from test_connector_boundary import public_matter_writer as public_matter_writer
+from test_lifecycle_admission_boundaries import _deny_paths
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, stored_body, writer  # noqa: F401
@@ -1369,7 +1372,7 @@ def _page_with_a_lifecycle_record(served, writer, *, related):  # noqa: F811
     activation_manifest.ensure_manifest(served)
     page = (
         f"---\ntitle: Tide\ntype: insight\nstatus: active\nexomem_id: {LIFECYCLE_PAGE_ID}\n"
-        "updated: 2026-07-15\n---\n\n# Tide\n\n"
+        "updated: 2026-07-15\nproject: public-project\n---\n\n# Tide\n\n"
         + ("The dock is described in [[Dock]].\n\n" if related else "")
         + "## Observations\n\n- [rule] Check the tide.\n- [rule] Inspect the dock.\n"
     )
@@ -1403,7 +1406,7 @@ def _observe_with_its_review(served, content, *, related):  # noqa: F811
         )
 
 
-def _anchor_every_unit(served, writer, monkeypatch):  # noqa: F811
+def _anchor_every_unit(served, writer, monkeypatch, *, who=None):  # noqa: F811
     """Run the background anchor writer over the page's units, as the store thread does for a served page."""
     from exomem.collection_store import edit_back
 
@@ -1413,7 +1416,7 @@ def _anchor_every_unit(served, writer, monkeypatch):  # noqa: F811
         units = [unit for unit in semantic_index.selected_parent_index_state(
             served, LIFECYCLE_PAGE).document.units if unit.anchor is None]
     assert len(units) == 2, "the two seeded observations are the unanchored ones"
-    who = principal.owner_principal()
+    who = who or principal.owner_principal()
     inbox = unit_anchors.AnchorInbox()
     inbox.offer(tuple(unit_anchors.AnchorRequest(unit.unit_ref, who, time.time(), None) for unit in units))
     assert unit_anchors.persist(inbox, writer)
@@ -1437,13 +1440,45 @@ def test_an_observation_commits_on_a_page_whose_anchors_the_background_writer_ad
     assert b"Log the tide table." in stored_body(served, LIFECYCLE_PAGE)
 
 
+def test_an_anchor_preserves_a_lifecycle_slot_denied_to_its_original_saver(
+    served, writer, monkeypatch, public_matter_writer,  # noqa: F811
+):
+    from exomem.governance import connector_boundary, egress
+
+    _, authenticate = public_matter_writer
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    slot = relation_review.lifecycle_prepared_path(served, LIFECYCLE_PAGE_ID)
+    relative = slot.relative_to(served).as_posix()
+    page_before = stored_body(served, LIFECYCLE_PAGE)
+    prepared_before, _ = vault_files.read_guarded_bytes(served, slot)
+    scope = served / "Knowledge Base/_Governance/scopes/private.yaml"
+    policy_before = scope.read_text(encoding="utf-8")
+    _deny_paths(served, relative)
+    who = authenticate("limited")
+    with principal.request_scope(who):
+        assert egress.quick_page_visible(served, LIFECYCLE_PAGE)
+        connector_boundary.require_write(served, LIFECYCLE_PAGE, content=page_before)
+
+    units = _anchor_every_unit(served, writer, monkeypatch, who=who)
+
+    assert all(unit_anchors.lookup(served, unit.unit_ref) is None for unit in units)
+    assert stored_body(served, LIFECYCLE_PAGE) == page_before
+    assert vault_files.read_guarded_bytes(served, slot)[0] == prepared_before
+
+    # The same client can anchor and carry the admitted record once its scope allows the slot.
+    scope.write_text(policy_before, encoding="utf-8")
+    _anchor_every_unit(served, writer, monkeypatch, who=who)
+    assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units)
+    assert vault_files.read_guarded_bytes(served, slot)[0] != prepared_before
+
+
 @pytest.mark.parametrize("related", [True, False], ids=["a linked page", "a page with a standing review"])
 def test_reconcile_settles_a_page_that_the_anchor_writer_left_with_a_stale_record(served, writer, monkeypatch, related):  # noqa: F811
     """The anchor writer once rewrote a page without its lifecycle record. Reconcile is the governed route that
     settles such a page: it must clear the record, and the page must then take the caller's write."""
     _page_with_a_lifecycle_record(served, writer, related=related)
     # The writer as it was before it carried the record (the name is absent on a tree before that change).
-    monkeypatch.setattr(semantic_writes, "plan_anchor_lifecycle", lambda *_args: ((), ()), raising=False)
+    monkeypatch.setattr(semantic_writes, "plan_anchor_lifecycle", lambda *_args, **_kwargs: ((), (), None), raising=False)
     _anchor_every_unit(served, writer, monkeypatch)
     # The projector writes the anchored page's file, as it does in the service, where reconcile reads it.
     assert projector.Projector(served, run=lambda work: work(writer)).run_pass().projected == 1

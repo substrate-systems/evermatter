@@ -4409,6 +4409,8 @@ def _carry_lifecycle(
     decision: relation_review.LifecycleDecision | None,
     carried_from: relation_review.LifecycleDecision | None,
     auxiliary_hash: str,
+    admission: Callable[[str], bool] | None = None,
+    carry_existing: bool = False,
 ) -> relation_review.LifecycleTransitionPlan:
     """Plan the lifecycle record that binds a page's next bytes, for a write that moves it on.
 
@@ -4436,6 +4438,8 @@ def _carry_lifecycle(
             current=relation_review.LifecyclePrimaryBinding(
                 before.path, before.source_hash, before.review_fingerprint,
             ),
+            admission=admission,
+            carry_existing=carry_existing,
         )
     except relation_review.RelationReviewError as error:
         raise SemanticWriteError(error.code, error.reason) from error
@@ -4798,10 +4802,11 @@ def require_lifecycle_settled(vault_root: Path, pages: Mapping[str, str]) -> Non
 
 
 def plan_anchor_lifecycle(
-    vault_root: Path, rel: str, before_text: str, after_text: str,
+    vault_root: Path, rel: str, before_text: str, after_text: str, *, primary_guard: vault.PathGuard,
 ) -> tuple[
     tuple[vault.PlannedWrite, ...],
     tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...],
+    Callable[[], None] | None,
 ]:
     """The lifecycle record that the anchor writer commits with a page's anchored bytes.
 
@@ -4811,6 +4816,8 @@ def plan_anchor_lifecycle(
     pending record is an interrupted write that its own retry finishes first, and a stale one is
     for reconcile to settle: both refuse here, and the caller leaves the page unanchored.
     """
+    from . import vocabulary_auxiliaries
+
     root = Path(vault_root)
     registry = relation_registry.load_registry(root)
     language = semantic_language_registry.load_registry(root)
@@ -4829,11 +4836,27 @@ def plan_anchor_lifecycle(
         or after.identity != before.identity
         or after.review_fingerprint is None
     ):
-        return (), ()
+        return (), (), None
+    admission = vocabulary_auxiliaries.lifecycle_admission(
+        root, primary_path=rel, current_source=before_text, proposed_source=after_text,
+        primary_guard=primary_guard,
+    )
+    slot = relation_review.lifecycle_prepared_path(root, before.identity).relative_to(root).as_posix()
+    checked_paths = {slot}
+
+    def require_bindings() -> None:
+        if not all(admission(path) for path in checked_paths):
+            raise ValueError("WRITE_REFUSED: target is unavailable")
+
     try:
-        if relation_review.load_lifecycle_prepared(root, before.identity) is None:
-            return (), ()
-        carried_from = relation_review.decision_in_force(root, before)
+        prior, guard = relation_review._load_lifecycle_prepared_bound(root, before.identity, admission=admission)
+        if prior is None:
+            return (), (guard,) if guard is not None else (), require_bindings
+        carried_from = relation_review.decision_in_force(root, before, admission=admission)
+        if prior.decision_reference is not None:
+            checked_paths.add(prior.decision_reference)
+        if carried_from is not None:
+            checked_paths.add(carried_from.reference)
     except relation_review.RelationReviewError as error:
         raise SemanticWriteError(error.code, error.reason) from error
     plan = _carry_lifecycle(
@@ -4847,8 +4870,10 @@ def plan_anchor_lifecycle(
         decision=None,
         carried_from=carried_from,
         auxiliary_hash=relation_review.lifecycle_auxiliary_hash((), root),
+        admission=admission,
+        carry_existing=True,
     )
-    return plan.writes, plan.required_guards
+    return plan.writes, plan.required_guards, require_bindings
 
 
 def _corpus_with_recovery_states(

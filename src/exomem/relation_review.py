@@ -2820,6 +2820,7 @@ def plan_lifecycle_transition(
     current: LifecyclePrimaryBinding,
     trashed_committed: LifecycleTrashProof | None = None,
     admission: Callable[[str], bool] | None = None,
+    carry_existing: bool = False,
 ) -> LifecycleTransitionPlan:
     """Plan decision/slot writes without mutating lifecycle or primary state."""
     _validate_lifecycle_prepared(prepared)
@@ -2837,13 +2838,20 @@ def plan_lifecycle_transition(
     _require_artifact_admission(admission, prepared.reference)
     if decision is not None:
         _require_artifact_admission(admission, decision.reference)
-    _, _, identity_guard = _inspect_lifecycle_identity(root, prepared.page_identity, admission=admission)
-    read_guards: list[vault.PathGuard | vault.DirectoryCensusGuard] = [
-        identity_guard
-    ]
+    read_guards: list[vault.PathGuard | vault.DirectoryCensusGuard] = []
+    from .vault_store import read
+
+    # Exact stored keys and the old slot's guard suffice for a replacement that cannot add history.
+    if not (carry_existing and read.serves(root, prepared.reference)):
+        _, _, identity_guard = _inspect_lifecycle_identity(root, prepared.page_identity, admission=admission)
+        read_guards.append(identity_guard)
     existing_prepared, prepared_guard = _load_lifecycle_prepared_bound(
         root, prepared.page_identity, admission=admission,
     )
+    if carry_existing and (existing_prepared is None or decision is not None):
+        raise RelationReviewError(
+            "LIFECYCLE_TRANSITION_MISMATCH", "carry requires an existing slot and no new decision",
+        )
     if existing_prepared is not None:
         existing_decision_guard = _load_prepared_decision_guard(
             root, existing_prepared, admission=admission,
