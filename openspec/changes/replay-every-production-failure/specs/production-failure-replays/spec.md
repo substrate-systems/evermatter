@@ -16,7 +16,7 @@ The incident runner's case files SHALL be the only home of a real-model replay c
 
 ### Requirement: Every case has a committed admission line
 
-The admission record SHALL key on the case digest: one line of kind regression, open or legacy per admitted digest, and a fix PR adds a `fix` line for the same digest whose model is the admission line's. A line records the arms' commits, client class, model, repeats and per-arm counts, and a non-legacy line also its run id and `results.jsonl` SHA-256. Lines with a dirty counted arm are refused. The runner refuses a case whose digest has no line, except an admission run, which writes it.
+The admission record SHALL key on the case digest: one line of kind regression, open or legacy per admitted digest, and a fix PR adds a `fix` line for the same digest. A line records the arms' commits, client class, model, repeats and per-arm counts, and a non-legacy line also its run id and `results.jsonl` SHA-256. Lines with a dirty counted arm are refused. The runner refuses a case whose digest has no line, except an admission run, which writes it.
 
 #### Scenario: A changed case needs a new admission
 
@@ -33,6 +33,11 @@ The admission record SHALL key on the case digest: one line of kind regression, 
 - **WHEN** a PR fixes a production failure that has a case
 - **THEN** the PR's diff adds the admission line that records the case's counts on the arm without the fix and on the fix arm
 
+#### Scenario: A fix line replays its admission line's run
+
+- **WHEN** a fix line names a model or client that differs from its admission line's
+- **THEN** the record refuses the line, and a fix run refuses that model or client before any session starts
+
 ### Requirement: Cases are admitted on the current product
 
 A case SHALL be admitted from three repeats on the current product: a `regression` line when it passes on at least two, an `open` line when it fails on at least two, and nothing when two or more units are unknown. A fix PR's line SHALL record the open case failing on at least two of three repeats without the fix and passing on at least two with it. Results on the version live at the incident are notes, not a gate. An existing case SHALL get a legacy line that names the commit that added it.
@@ -47,7 +52,7 @@ A case SHALL be admitted from three repeats on the current product: a `regressio
 
 - **WHEN** a case fails on at least two of three repeats on the current product, and a fix PR later shows it failing without the fix and passing with it
 - **THEN** it is admitted as `open`, and the PR adds a `fix` line for the same digest
-- **AND** the fix line is evidence at three repeats, not proof: close counts are rerun with more repeats
+- **AND** the fix line is evidence at three repeats, not proof: a fix line with only two of three on either arm is close, and a decision that rests on it reruns the case with more repeats
 
 #### Scenario: A general-question guard is an ordinary regression case
 

@@ -222,7 +222,7 @@ def test_admission_line_rules() -> None:
             arms={"x": {"failed": 2, "passed": 3}},
         ),
         ids,
-        {"d": None},
+        {"d": {}},
     )
     # regression: two passes of three on the one arm that is the current product.
     assert admission.check_line(_line("regression", arms={"main": {"passed": 2}}), ids, {}) is None
@@ -259,7 +259,7 @@ def test_admission_line_rules() -> None:
             arms={"old": {"failed": 2, "unknown": 2}, "new": {"passed": 3}},
         ),
         ids,
-        {"d": None},
+        {"d": {}},
     )
     # the old kinds no longer load.
     assert admission.check_line(_line("positive", arms={"main": {"failed": 3}}), ids, {})
@@ -272,13 +272,13 @@ def test_admission_line_rules() -> None:
         with_fix="new",
         arms={"old": {"failed": 2}, "new": {"passed": 3}},
     )
-    assert admission.check_line(fix, ids, {"other": None})
-    assert admission.check_line(fix, ids, {"d": None}) is None
+    assert admission.check_line(fix, ids, {"other": {}})
+    assert admission.check_line(fix, ids, {"d": {}}) is None
     # both arms must be counted, and a dirty counted arm refuses the line.
     assert admission.check_line(
         _line("fix", without_fix="old", with_fix="new", arms={"old": {"failed": 2}}),
         ids,
-        {"d": None},
+        {"d": {}},
     )
     assert admission.check_line(
         _line(
@@ -288,15 +288,20 @@ def test_admission_line_rules() -> None:
             arms={"old": {"failed": 2}, "new": {"passed": 3, "dirty": True}},
         ),
         ids,
-        {"d": None},
+        {"d": {}},
     )
     # the fix line's model is the admission line's model, when that line names one.
     fix_modelled = fix | {"model": "claude-opus-5-5"}
-    assert admission.check_line(fix_modelled, ids, {"d": "claude-opus-5-5"}) is None
-    mismatch = admission.check_line(fix_modelled, ids, {"d": "claude-sonnet-5-5"})
+    assert admission.check_line(fix_modelled, ids, {"d": {"model": "claude-opus-5-5"}}) is None
+    mismatch = admission.check_line(fix_modelled, ids, {"d": {"model": "claude-sonnet-5-5"}})
     assert mismatch and "claude-opus-5-5" in mismatch and "claude-sonnet-5-5" in mismatch
     # an admission line without a model (legacy) sets no model rule.
-    assert admission.check_line(fix_modelled, ids, {"d": None}) is None
+    assert admission.check_line(fix_modelled, ids, {"d": {}}) is None
+    # the fix line replays on the admission line's client: a replay on another client proves a different run.
+    on_skills = fix | {"client": "deferred-skill"}
+    assert admission.check_line(on_skills, ids, {"d": {"client": "deferred-skill"}}) is None
+    wrong_client = admission.check_line(on_skills, ids, {"d": {"client": "claude"}})
+    assert wrong_client and "deferred-skill" in wrong_client and "claude" in wrong_client
     # legacy: names the commit that added the case.
     assert admission.check_line(_line("legacy"), ids, {})
     assert admission.check_line(_line("legacy", commit="abc123"), ids, {}) is None
