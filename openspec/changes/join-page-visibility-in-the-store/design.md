@@ -252,7 +252,7 @@ A later batch that converts a reader of a sidecar file adds that file to the sch
 **The `StoreSnapshot` methods split by use** (`read.py:210`):
 
 - Existence and integrity checks read a trusted view. They are `children()` for the write-path collision and spelling check (`read.py:255`; `vault.py:1105`, `vault.py:8133`; `path_variants.py:103`) and `page_paths()` (`read.py:281`) for store-or-disk routing (`served_lookup` at `read.py:1335`) and the inbound walk (`vault_store/targets.py:119`). They return no page content to a caller. The write-path checks keep one existence signal on purpose (see Deliberate differences).
-- Listings that return pages to a caller (`pages`, `index_folder_counts`) read governed views.
+- `pages` and `index_folder_counts` read a trusted view. Their callers are mostly writers, maintenance jobs and index builders, which need every page: a restricted writer that moved or deleted a folder from a filtered list would leave its withheld pages behind. The listings that return pages to a caller read governed views instead: `read.listing` (`reserved_paths.py:3000`) and the directory reader's `_stored_entries` (`vault_store/directory.py:84`).
 - `page_bodies_before` stays on a trusted view. Its callers present each page through per-page presentation.
 
 The byte chokepoint reads one named path through a trusted view.
