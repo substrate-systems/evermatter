@@ -445,13 +445,19 @@ def lookup(writer, values, *, private):
         raise QueryError("QUERY_VALUE_INVALID", f"Set limit between 1 and {_MAX_PAGE}.")
     request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {})
     named = selector is not None and collection_refs.names_a_manifest(selector.strip())
+    query_deadline = deadline()
     try:
-        entry = (ownership.current(writer.root, conn=writer.connection, private=private).selected(writer.root, selector)
-                 if named else None)
-        collection_ids = () if entry is None else (entry["collection_id"],)
+        collection_ids = ()
+        if named:
+            with runtime.deadline_scope(query_deadline):
+                proof = ownership.resolve(writer.root, conn=writer.connection, private=private,
+                                          path=writer.handle.path, check=check_ownership)
+            entry = proof.selected(writer.root, selector)
+            if entry is not None:
+                collection_ids = (entry["collection_id"],)
         # A named manifest reads one collection. Searching for a title can visit the whole vault.
         with connection.session_at_pin(
-                writer.handle, writer.root, limits=_limits(), deadline=deadline(),
+                writer.handle, writer.root, limits=_limits(), deadline=query_deadline,
                 collections=collection_ids, whole_vault=not named) as session:
             codec = cursors._codec(session)
             token = codec.open(values["continuation"]) if values.get("continuation") is not None else None

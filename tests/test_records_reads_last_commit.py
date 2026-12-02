@@ -12,7 +12,7 @@ import itertools
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 
 import pytest
 from test_collection_store_s1_gate import _until
@@ -27,13 +27,15 @@ QUERY = dict(action="query", collection=CID, columns=["title"], limit=10)
 
 
 @contextmanager
-def store_thread_held(server):
+def store_thread_held(server, *, under_boundary=False):
     """Occupy the store thread, as a long maintenance unit does, until the block ends."""
     entered, release = threading.Event(), threading.Event()
 
     def occupy():
-        entered.set()
-        assert release.wait(30)
+        boundary = server.manager.consistency_guard(server.root, operation="hold a mutation") if under_boundary else nullcontext()
+        with boundary:
+            entered.set()
+            assert release.wait(30)
 
     with ThreadPoolExecutor(max_workers=1) as worker:
         holder = worker.submit(server.call, occupy, wake_maintenance=False)
@@ -333,6 +335,34 @@ def test_title_ambiguity_withholds_its_candidates_when_the_login_ends_at_receipt
         asyncio.run(read())
 
     assert revoked.is_set()
+    assert list(receipts.event_records(root)) == before
+
+
+def test_title_ambiguity_withholds_its_candidates_when_access_changes_during_the_login_check(service):
+    from test_collection_field_admission import GUEST
+
+    from exomem import access
+    from exomem.governance import authorization_request, receipts
+
+    root = service.root
+    before = list(receipts.event_records(root))
+    checks = []
+
+    async def origin_active():
+        checks.append(True)
+        access.access_config_path(root).write_text(f"excluded: ['Unrelated{len(checks)}/**']\n", encoding="utf-8")
+        return True
+
+    async def read():
+        origin = authorization_request.WireOrigin(asyncio.get_running_loop(), origin_active)
+        with authorization_request.wire_origin_scope(origin):
+            await asyncio.to_thread(read_as, root, GUEST, {**QUERY, "collection": "Work"})
+
+    with pytest.raises(OpError) as refused:
+        asyncio.run(read())
+    assert refused.value.code == "QUERY_RELEASE_CHANGED"
+    assert "candidates" not in refused.value.details
+    assert len(checks) == 2
     assert list(receipts.event_records(root)) == before
 
 
@@ -940,6 +970,29 @@ def test_a_scoped_title_lookup_ignores_commits_to_another_collection(service, mo
         reply = call(root, "record_memory", action="find_title", collection=TITLED, title="Lead")
     assert landed and not moves
     assert [match["title"] for match in reply["matches"]] == ["Lead"]
+
+
+def test_a_scoped_title_lookup_releases_once_while_a_writer_holds_the_boundary(service):
+    from exomem.governance import authorization_request
+
+    root, server = service.root, runtime._server(service.root)
+    a_collection_with_title_lookup(root)
+    checks = []
+
+    async def origin_active():
+        checks.append(True)
+        return True
+
+    async def read():
+        origin = authorization_request.WireOrigin(asyncio.get_running_loop(), origin_active)
+        with authorization_request.wire_origin_scope(origin):
+            return await asyncio.to_thread(call, root, "record_memory", action="find_title", collection=TITLED, title="Lead")
+
+    with store_thread_held(server, under_boundary=True) as (holder, _release):
+        reply = asyncio.run(read())
+        assert not holder.done()
+    assert [match["title"] for match in reply["matches"]] == ["Lead"]
+    assert len(checks) == 1
 
 
 def test_a_title_lookup_retries_when_a_matching_row_lands_during_filtering(service, monkeypatch):

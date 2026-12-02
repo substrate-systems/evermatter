@@ -84,10 +84,13 @@ def wire_origin_scope(origin: WireOrigin):
         _WIRE_ORIGIN.reset(token)
 
 
-def require_current_wire_origin() -> None:
+def require_current_wire_origin() -> bool:
+    """Revalidate an origin and report whether it required a transport round trip."""
     origin = _WIRE_ORIGIN.get()
-    if origin is not None:
-        origin.require_current()
+    if origin is None:
+        return False
+    origin.require_current()
+    return True
 
 
 @dataclass

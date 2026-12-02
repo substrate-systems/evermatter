@@ -2227,12 +2227,12 @@ class StoreServer:
                     if not current_query_writer() or manager.config.enabled and not manager._grant_fresh():
                         raise refusal()
 
-            @contextmanager
-            def admit_owner_snapshot(read_scope):
-                with pin_release(lease_moved), state_paths.outside_resolution_scope(), state_paths.resolution_scope():
-                    request_budget.checkpoint()
-                    read_scope.finish()
-                    with policy.outside_request_policy_snapshot(), policy.bounded_empty_release_policy(self.root) as empty:
+            owner_released = False
+
+            def recheck_owner_snapshot():
+                with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
+                      policy.outside_request_policy_snapshot()):
+                    with policy.bounded_empty_release_policy(self.root) as empty:
                         current_access = access.publication_policy_snapshot(self.root) if empty else None
                     if (current_access is None or current_access.fingerprint != access_state[0]
                             or connector_boundary.release_stamp(self.root) != connector_stamp
@@ -2243,9 +2243,20 @@ class StoreServer:
                         if self._store_ids(fresh) != pinned_identity or not snapshot.release_contributors_current(fresh):
                             raise _StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
                     admit_release(lease_moved)
-                    require_current_wire_origin()
+
+            @contextmanager
+            def admit_owner_snapshot(read_scope):
+                nonlocal owner_released
+                with pin_release(lease_moved):
+                    request_budget.checkpoint()
+                    read_scope.finish()
+                    recheck_owner_snapshot()
+                    if require_current_wire_origin():
+                        # The login lookup may wait while the local policy, lease or store advances.
+                        recheck_owner_snapshot()
                     request_budget.checkpoint()
                     yield
+                    owner_released = True
 
             snapshot.refreshing = bool(refreshed)
             if records_query:
@@ -2317,7 +2328,7 @@ class StoreServer:
             ambiguous = None
             try:
                 answer = work()
-                if owner_snapshot and not ownership_scope.finished:
+                if owner_snapshot and not owner_released:
                     with admit_owner_snapshot(ownership_scope):
                         pass
             except TitleAmbiguity as error:
@@ -2409,16 +2420,21 @@ class StoreServer:
             if tuple(error.details.get("candidates", ())) != paths:
                 raise proof_changed()
 
+            def recheck(receipt_connection):
+                with state_paths.outside_resolution_scope(), state_paths.resolution_scope():
+                    current_access = access.publication_policy_snapshot(root)
+                    if (current_access is None or current_access.fingerprint != access_state[0]
+                            or connector_boundary.release_stamp(root) != connector
+                            or lifecycle.tombstone_marker_revision(root) != tombstones.marker_revision
+                            or not record_governance.title_candidate_manifests_current(root, reader, candidates)
+                            or policy.disclosure_authority_stamp(root, who, connection=receipt_connection) != policy_state):
+                        raise proof_changed()
+                    admit_release()
+
             def at_cutoff(receipt_connection=None):
-                current_access = access.publication_policy_snapshot(root)
-                if (current_access is None or current_access.fingerprint != access_state[0]
-                        or connector_boundary.release_stamp(root) != connector
-                        or lifecycle.tombstone_marker_revision(root) != tombstones.marker_revision
-                        or not record_governance.title_candidate_manifests_current(root, reader, candidates)
-                        or policy.disclosure_authority_stamp(root, who, connection=receipt_connection) != policy_state):
-                    raise proof_changed()
-                admit_release()
-                require_current_wire_origin()
+                recheck(receipt_connection)
+                if require_current_wire_origin():
+                    recheck(receipt_connection)
 
             if not egress.emit_boundary_receipt(disclosure, admit_connection=at_cutoff):
                 at_cutoff()
