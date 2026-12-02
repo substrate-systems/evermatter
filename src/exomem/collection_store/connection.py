@@ -17,6 +17,7 @@ timeout.
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -535,37 +536,57 @@ class CommitMoved(Exception):
     """
 
 
-def commit_identity(conn: sqlite3.Connection) -> tuple:
-    """The commit that ``conn``'s open transaction reads, as the two counters that content writes advance.
+def pin_commit(conn: sqlite3.Connection) -> int:
+    """The newest transaction row that ``conn``'s open transaction reads: the pin a reader opened later compares.
 
-    ``store_meta`` holds the store head (``txns.commit_seq`` and its hash, advanced by every transaction row), and
-    ``store_mode.revision`` is the page revision (a page write advances it and never ``commit_seq``). Two readers
-    that return the same tuple read one commit of everything a Records read decides on. The query is the first
-    read of a deferred ``BEGIN`` on purpose: it is what pins that transaction's snapshot.
+    Every change to a collection's rows, manifest or held candidates commits a ``txns`` row of that collection in
+    the same transaction (``txns_by_collection`` indexes it), and a page write commits none, so the row id is the
+    commit counter of everything a Records read decides on. The query is the first read of a deferred ``BEGIN``
+    on purpose: it is what pins that transaction's snapshot.
     """
-    return tuple(conn.execute(
-        "SELECT (SELECT value FROM store_meta WHERE key = ?), (SELECT value FROM store_meta WHERE key = ?),"
-        " (SELECT revision FROM store_mode WHERE id = 1)",
-        (schema.META_COMMIT_SEQ, schema.META_STORE_HEAD_HASH),
-    ).fetchone())
+    return conn.execute("SELECT COALESCE(MAX(txn_id), 0) FROM txns").fetchone()[0]
+
+
+def collections_moved(conn: sqlite3.Connection, pinned: int, collection_ids) -> bool:
+    """Whether a transaction landed on one of ``collection_ids`` after ``pinned``, as ``conn``'s snapshot reads it.
+
+    ``None`` asks about every collection, for a reader that enumerates the vault's collections. One index probe
+    per collection, however many transactions the store holds.
+    """
+    if collection_ids is None:
+        return conn.execute("SELECT EXISTS (SELECT 1 FROM txns WHERE txn_id > ?)", (pinned,)).fetchone()[0] == 1
+    ids = sorted(set(collection_ids))
+    return bool(ids) and conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM txns WHERE collection_id IN (SELECT value FROM json_each(?)) AND txn_id > ?)",
+        (json.dumps(ids), pinned),
+    ).fetchone()[0] == 1
 
 
 @contextmanager
-def session_at_pin(handle, root: Path, *, limits=None, deadline=None, snapshot=None):
+def session_at_pin(handle, root: Path, *, limits=None, deadline=None, snapshot=None, collections=(),
+                   whole_vault=False):
     """A query session for a body that already reads the commit ``handle`` pinned, or ``CommitMoved``.
 
     A body on a snapshot writer opens its own query session beside the outer reader. A session that joins the
     outer ``QuerySnapshot`` (``snapshot``) reads its commit by construction. Any other opens a second reader, whose
-    first read could land after a later commit, so it names its commit and compares it with the pin. A handle with
-    no pin (the writer's own handle on the store thread, where nothing else commits) is not compared.
+    first read could land after a later commit. The session is then refused only when a commit after the pin
+    landed on a collection it reads (``collections``, known at the open, and every collection the session admits
+    by the time the body ends) or, for ``whole_vault``, on any collection. A commit elsewhere in the vault reads
+    the same rows at either snapshot and refuses nothing. A handle with no pin (the writer's own handle on the
+    store thread, where nothing else commits) is not compared.
     """
     from ..query_engine import runtime
 
     pinned = getattr(handle, "pinned_commit", None)
+    compared = snapshot is None and pinned is not None
     with runtime.read_session(root, handle.path, limits=limits, deadline=deadline, snapshot=snapshot) as session:
-        if snapshot is None and pinned is not None and commit_identity(session.connection) != pinned:
+        named = None if whole_vault else set(collections)
+        if compared and collections_moved(session.connection, pinned, named):
             raise CommitMoved
         yield session
+        if compared and collections_moved(
+                session.connection, pinned, None if whole_vault else named | session.read_collections()):
+            raise CommitMoved
 
 
 def note_read_exit(reason: str) -> None:
@@ -622,7 +643,7 @@ class SnapshotHandle:
         self.connection = conn
         self.query_snapshot = query_snapshot
         # The commit this reader's transaction reads, when the read opens other readers beside it
-        # (`StoreServer._read_beside` pins it, `session_at_pin` compares it).
+        # (`StoreServer._read_beside` pins it with `pin_commit`, `session_at_pin` compares it).
         self.pinned_commit = None
         self.query_deadline = None
         self.release_query_reader = release_query_reader

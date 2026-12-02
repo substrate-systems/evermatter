@@ -104,7 +104,8 @@ def run(writer, selector: str, raw, *, facade_profile: str,
     with writer.read_collection(selector, facade_profile=facade_profile) as manifest:
         collection_id = manifest.collection_id
     limits = QueryLimits(profile=_profile(raw))
-    with connection.session_at_pin(writer.handle, writer.root, limits=limits) as session:
+    with connection.session_at_pin(
+            writer.handle, writer.root, limits=limits, collections=(collection_id,)) as session:
         session.link_text = LinkText(writer.root)
         # The session's own authorization snapshot decides links, as it decides rows.
         operation = session._authorization

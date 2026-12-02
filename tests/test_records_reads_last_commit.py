@@ -395,8 +395,11 @@ def test_a_reader_opened_inside_a_store_read_reuses_its_slot_when_the_gate_is_fu
 
 
 @contextmanager
-def saves_before_each_nested_open(root, count):
-    """Land ``count`` saves, one before each query session that a read opens beside its own reader (design D6)."""
+def saves_before_each_nested_open(root, count, *, collection=None):
+    """Land ``count`` saves, one before each query session that a read opens beside its own reader (design D6).
+
+    The saves go to ``collection``, the linked collection that the cases read by default.
+    """
     from test_records_read_routes_agree import LINKED
 
     from exomem.query_engine import runtime as query_runtime
@@ -408,7 +411,7 @@ def saves_before_each_nested_open(root, count):
         if len(landed) < count:
             with ThreadPoolExecutor(max_workers=1) as writer:
                 landed.append(writer.submit(
-                    call, root, "record_memory", action="append", collection=LINKED,
+                    call, root, "record_memory", action="append", collection=collection or LINKED,
                     item={"title": f"Landed {len(landed) + 1}"}, why="a commit between two opens").result(timeout=15))
         with opened(*args, **kwargs) as session:
             yield session
@@ -416,6 +419,26 @@ def saves_before_each_nested_open(root, count):
     with pytest.MonkeyPatch.context() as patched:
         patched.setattr(query_runtime, "read_session", session_after_a_save)
         yield landed
+
+
+@contextmanager
+def commit_moves_seen(monkeypatch):
+    """The reads that ``session_at_pin`` refused as ``CommitMoved``, counted, with the refusal passed on unchanged."""
+    from exomem.collection_store import connection
+
+    real, moves = connection.session_at_pin, []
+
+    @contextmanager
+    def watched(*args, **kwargs):
+        try:
+            with real(*args, **kwargs) as session:
+                yield session
+        except connection.CommitMoved:
+            moves.append(1)
+            raise
+
+    monkeypatch.setattr(connection, "session_at_pin", watched)
+    yield moves
 
 
 def test_a_query_session_opened_beside_the_pinned_reader_reads_the_pinned_commit(service):
@@ -436,17 +459,94 @@ def test_a_query_session_opened_beside_the_pinned_reader_reads_the_pinned_commit
     assert "Landed 1" in str(reply)
 
 
-def test_a_commit_that_moves_twice_during_a_read_ends_it_as_release_changed(service):
+def test_saves_into_another_collection_never_refuse_a_read(service):
+    """A save lands before every query session a read opens, each into a collection the read does not touch.
+
+    The commit counter moves each time, but the rows the read reads do not, so the read answers on its first try.
+    A comparison of the vault's commit counter would read again, and refuse once a second save landed.
+    """
     from test_records_read_routes_agree import LINKED, a_collection_with_a_link
 
     root = service.root
     a_collection_with_a_link(root)
     query = dict(action="query", collection=LINKED, columns=["title", "related"])
-    with saves_before_each_nested_open(root, 2) as landed, pytest.raises(OpError) as refused:
+    with saves_before_each_nested_open(root, 5, collection=CID) as landed:
+        reply = call(root, "record_memory", **query)
+    assert landed, "the saves did not land inside the read"
+    assert "Lead" in str(reply)
+
+
+def test_a_read_reads_again_after_every_commit_on_its_collection_until_one_holds(service):
+    """Saves into the read's own collection land before three query sessions in a row; the fourth try answers.
+
+    A read gives up only when its deadline ends, so two moves in a row refuse nothing.
+    """
+    from test_records_read_routes_agree import LINKED, a_collection_with_a_link
+
+    root = service.root
+    a_collection_with_a_link(root)
+    query = dict(action="query", collection=LINKED, columns=["title", "related"])
+    with saves_before_each_nested_open(root, 3) as landed:
+        reply = call(root, "record_memory", **query)
+    assert len(landed) == 3
+    assert "Landed 3" in str(reply)
+
+
+def test_a_collection_that_changes_until_the_deadline_ends_the_read_as_release_changed(service, monkeypatch):
+    from test_records_read_routes_agree import LINKED, a_collection_with_a_link
+
+    from exomem import request_budget
+
+    root = service.root
+    a_collection_with_a_link(root)
+    query = dict(action="query", collection=LINKED, columns=["title", "related"])
+    monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "2")
+    started = time.monotonic()
+    with saves_before_each_nested_open(root, 10_000) as landed, pytest.raises(OpError) as refused:
         call(root, "record_memory", **query)
-    assert len(landed) == 2
+    assert len(landed) > 2, "the read gave up before its deadline"
+    assert time.monotonic() - started > 1, "the read gave up before its deadline"
     assert refused.value.code == "QUERY_RELEASE_CHANGED"
     assert refused.value.details == {"status": "retryable", "committed": False}
+
+
+TITLED = "33333333-3333-4333-8333-333333333333"
+
+
+def a_collection_with_title_lookup(root):
+    """A Records collection that declares title lookup, with one committed row."""
+    from test_collection_store_summary import sqlite_text
+    from test_collection_store_writer import manifest_path, manifest_text
+
+    text = sqlite_text(manifest_text().replace(CID, TITLED).replace("title: Work", "title: Titled")).replace(
+        "item_schema:", "indexes:\n  by_title:\n    keys: [{field: title}]\ntitle_lookup:\n  field: title\n"
+        "  details: [count]\nitem_schema:")
+    call(root, "record_memory", action="create", manifest_path=manifest_path().replace("Work", "Titled"),
+         manifest_text=text, why="a collection with title lookup")
+    call(root, "record_memory", action="append", collection=TITLED, item={"title": "Lead"}, why="a first row")
+
+
+def test_a_title_lookup_reads_again_when_a_commit_lands_before_its_session(service, monkeypatch):
+    """The lookup reads every collection, so a save into any of them moves it; it reads again and finds the title."""
+    root = service.root
+    a_collection_with_title_lookup(root)
+    with saves_before_each_nested_open(root, 1, collection=CID) as landed, commit_moves_seen(monkeypatch) as moves:
+        reply = call(root, "record_memory", action="find_title", title="Lead")
+    assert len(landed) == 1
+    assert len(moves) == 1
+    assert [match["title"] for match in reply["matches"]] == ["Lead"]
+
+
+def test_an_inspection_of_link_counts_reads_again_when_a_commit_lands_on_its_collection(service, monkeypatch):
+    from test_records_read_routes_agree import LINKED, a_collection_with_a_link
+
+    root = service.root
+    a_collection_with_a_link(root)
+    with saves_before_each_nested_open(root, 1) as landed, commit_moves_seen(monkeypatch) as moves:
+        reply = call(root, "record_memory", action="inspect", collection=LINKED)
+    assert len(landed) == 1
+    assert len(moves) == 1
+    assert reply["links"][0]["link"] == "related"
 
 
 def test_a_unit_that_holds_the_store_thread_past_the_wal_limit_does_not_close_the_gate(service):

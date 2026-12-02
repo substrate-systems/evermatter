@@ -45,6 +45,12 @@ DRAIN_SHARE = 0.5
 #: The `_Collections/` watch (A4): stat the replica every tick; hash it only when that changes.
 WATCH_SECONDS = 1.0
 _BUSY_RETRY_SECONDS = 0.05
+#: What a read pauses before it reads again after a commit moved a collection that it reads (design D6). The pause
+#: doubles per try up to the cap, and the read's own deadline ends the tries.
+_REREAD_PAUSE_SECONDS = 0.005
+_REREAD_PAUSE_MAX_SECONDS = 0.1
+#: What `_read_beside` returns when a commit moved a collection under a read, for `read_beside` to read again.
+_COMMIT_MOVED = object()
 # Producer-bound runtimes by vault: the export flush and the in-service owner route find them.
 _SERVING = weakref.WeakValueDictionary()
 
@@ -1872,8 +1878,28 @@ class StoreServer:
                     bounds.enter_context(query_runtime.deadline_scope(deadline))
                     bounds.enter_context(request_budget.checking(deadline.admission_checkpoint()))
                 exits = []
+                until = self._deadlines(time.monotonic(), request_budget.current_checkpoint())[1]
                 answer = self._read_beside(work, initial=initial, collection=collection, progress=progress,
                                            queue=queue, records_query=records_query, exits=exits, borrow=borrow)
+                attempt = 0
+                while answer is _COMMIT_MOVED:
+                    # A commit moved a collection this read opened a second reader on (design D6). Read again from a
+                    # fresh pin until the read's own deadline ends; a pause that doubles keeps a writer that
+                    # commits on every try from costing a full read each time.
+                    left = until - time.monotonic()
+                    if left <= 0:
+                        raise connection.release_changed("the collection kept changing until this read's deadline")
+                    time.sleep(min(_REREAD_PAUSE_SECONDS * 2 ** min(attempt, 8), _REREAD_PAUSE_MAX_SECONDS, left))
+                    attempt += 1
+                    try:
+                        answer = self._read_beside(
+                            work, initial=initial, collection=collection, progress=progress, queue=queue,
+                            records_query=False, exits=exits, borrow=False, refreshing=True)
+                    except request_budget.ReadBudgetExhausted:
+                        # The deadline ended inside a try that a commit made necessary: the read did not time out
+                        # on its own work, the collection kept changing under it.
+                        raise connection.release_changed(
+                            "the collection kept changing until this read's deadline") from None
                 fields["served"] = int(not exits)
                 return answer
             except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
@@ -2186,7 +2212,7 @@ class StoreServer:
             reader.execute("BEGIN")
             if not borrow:
                 # Name the commit before the body opens a query session of its own (`connection.session_at_pin`).
-                snapshot.pinned_commit = connection.commit_identity(reader)
+                snapshot.pinned_commit = connection.pin_commit(reader)
             from .governance import _StaleQueryHistoryProjection
 
             moved = False
@@ -2198,9 +2224,10 @@ class StoreServer:
                 if borrow or error.code != "COLLECTION_STORE_SNAPSHOT_READ_ONLY":
                     raise
             except (connection.CommitMoved, _StaleQueryHistoryProjection):
-                # A commit landed between this read's pin and a reader that its body opened (design D6), or its
-                # sources changed before it was released (D4). Read again from a fresh pin once; a second move
-                # ends the read. Each attempt keeps its own single commit, so the answer is never a mix.
+                # A commit landed on a collection that a reader opened by this read's body reads, between the
+                # read's pin and that reader (design D6), or its sources changed before it was released (D4).
+                # `read_beside` reads again from a fresh pin. Each attempt keeps its own single commit, so the
+                # answer is never a mix.
                 if borrow:
                     raise
                 moved = True
@@ -2208,12 +2235,8 @@ class StoreServer:
                 if reader.in_transaction:
                     reader.execute("ROLLBACK")
             if moved:
-                if refreshing:
-                    raise connection.release_changed("the collection changed again before the read could finish")
                 scope.close()
-                return self._read_beside(work, initial=initial, collection=collection, progress=progress,
-                                         queue=queue, records_query=False, exits=exits, borrow=False,
-                                         refreshing=True)
+                return _COMMIT_MOVED
             return ordinary(scope, "read_wrote_store")
 
     def missed_read(self):

@@ -398,6 +398,10 @@ class ReadSession:
     def __reduce__(self):
         raise TypeError("query sessions are request-local")
 
+    def read_collections(self) -> frozenset:
+        """The collections this session has admitted, for rows or for lookups by key."""
+        return frozenset(self._admitted) | frozenset(self._lookups)
+
     def project_with(self, project_values, *, fields) -> None:
         """Install the projection of ``fields`` that this session's own manifest calls for, before any query runs.
 

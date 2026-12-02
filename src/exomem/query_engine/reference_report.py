@@ -59,11 +59,14 @@ def check_values(root, store_path, collection_id, rows) -> dict | None:
         return {"incomplete": error.code}
 
 
-def _session(root, store_path, handle):
-    """The report's query session: at the commit that ``handle`` pinned when the report runs inside a read (design D6)."""
+def _session(root, store_path, handle, collection_id):
+    """The report's query session: at the commit that ``handle`` pinned when the report runs inside a read (design D6).
+
+    A commit on the collection, or on one it resolves a reference into, moves the report. A commit elsewhere does not.
+    """
     if handle is None:
         return runtime.read_session(root, store_path)
-    return connection.session_at_pin(handle, root)
+    return connection.session_at_pin(handle, root, collections=(collection_id,))
 
 
 def check_collection(root, store_path, collection_id, *, handle=None) -> list:
@@ -73,7 +76,7 @@ def check_collection(root, store_path, collection_id, *, handle=None) -> list:
     entry, so the inspect or import status that asked still answers.
     """
     try:
-        with _session(root, store_path, handle) as session:
+        with _session(root, store_path, handle, collection_id) as session:
             return _check_collection(session, collection_id)
     except QueryError as error:
         return [{"incomplete": error.code}]
@@ -131,7 +134,7 @@ def check_links(root, store_path, collection_id, *, handle=None) -> list:
     never holds, such as one of a derived collection, reads ``not_indexed`` and counts every value there.
     """
     try:
-        with _session(root, store_path, handle) as session:
+        with _session(root, store_path, handle, collection_id) as session:
             return _check_links(session, collection_id)
     except QueryError as error:
         return [{"incomplete": error.code}]

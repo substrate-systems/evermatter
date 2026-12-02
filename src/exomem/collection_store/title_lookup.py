@@ -445,8 +445,9 @@ def lookup(writer, values, *, private):
         raise QueryError("QUERY_VALUE_INVALID", f"Set limit between 1 and {_MAX_PAGE}.")
     request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {})
     try:
+        # The lookup reads every Records collection of the vault, so a commit on any of them moves it (design D6).
         with connection.session_at_pin(
-                writer.handle, writer.root, limits=_limits(), deadline=deadline()) as session:
+                writer.handle, writer.root, limits=_limits(), deadline=deadline(), whole_vault=True) as session:
             codec = cursors._codec(session)
             token = codec.open(values["continuation"]) if values.get("continuation") is not None else None
             if token is not None:

@@ -144,23 +144,27 @@ class StoreAdapter:
                 yield None
                 return
             query_snapshot = getattr(self.writer.handle, "query_snapshot", None)
-            if query_snapshot is not None:
-                snapshot = None
-            elif runtime.current_queued_checkpoint() is not None:
-                # A whole read handles partial and non-summary snapshots under the same allowance.
+            queued = query_snapshot is None and runtime.current_queued_checkpoint() is not None
+            if queued:
+                # A whole read handles partial and non-summary snapshots under the same allowance. It runs on the
+                # store thread, which pins nothing, so nothing here can land between a pin and the session.
                 snapshot = operation.uniform_summary_snapshot(manifest.collection_id)
                 if snapshot is None:
                     yield None
                     return
-            else:
-                snapshot = operation.row_release(manifest.collection_id)[1]
             try:
+                # The second reader opens first, so the commit it reads is the one this read pinned unless a commit
+                # of this collection lands in the little that runs between the pin and here (design D6). The release
+                # work below runs on the pinned reader and no longer widens that window.
                 with connection.session_at_pin(
                     self.writer.handle, self.writer.root, limits=runtime.QueryLimits(profile="records"),
                     deadline=runtime.current_deadline(), snapshot=query_snapshot,
+                    collections=(manifest.collection_id,),
                 ) as session:
                     if query_snapshot is not None:
                         snapshot = self._uniform_snapshot(manifest)
+                    elif not queued:
+                        snapshot = operation.row_release(manifest.collection_id)[1]
                     admitted = session.admit(manifest.collection_id)
                     if admitted.layout is not None and admitted.layout.encoding != typed_storage.TYPED_V2:
                         yield None
