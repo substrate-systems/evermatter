@@ -256,7 +256,7 @@ configuration, but not a device that is missing.
 
 1. If that node has neither `flannel-wg` nor `flannel.1` (`ssh exomem-admin@<node> 'ls /sys/class/net'`), restart K3s on it, which creates the device from the configuration on disk: `ssh exomem-admin@<node> 'sudo systemctl restart k3s'`, or `k3s-agent` on an agent.
 2. Run step 5 again.
-3. Repeat steps 6 to 10. The rerun may skip the device check, so steps 6 and 7 decide. Expected result: each passes.
+3. Repeat steps 6 to 10. The rerun may skip the device check, so steps 6 and 7 decide: a missing device fails the recovery even when the rerun succeeds. Expected result: each passes.
 4. If the device check fails again, roll the backend back.
 
 ### Select the merged commit
@@ -268,6 +268,7 @@ checkout of the PR's merge commit.
 1. In that checkout, run `git status --porcelain`. If it prints anything, stop and use a fresh clone.
 2. Run `git fetch origin && git checkout --detach "$(gh pr view <PR> --json mergeCommit --jq .mergeCommit.oid)"`.
 3. Run `git rev-parse HEAD && git status --porcelain`. Expected result: the PR's merge commit, and nothing else.
+4. In that checkout, generate the inventory and select the variables with the commands of [Add the host](#add-the-host), from `terraform` to `mapfile`. Do not run its converge line here. Expected result: `infra/ansible/inventory.yml` lists every node, and `fleet_vars` is set.
 
 ### Roll the backend back
 
@@ -295,7 +296,7 @@ while every firewall already admits VXLAN. If that node has neither device
 (`ls /sys/class/net`), restart K3s on it (`k3s` on the server, `k3s-agent` on
 an agent). Then run step 3 again for the whole fleet, which recreates a device
 that differs from the configuration, and repeat steps 4 to 7: the rerun may skip the device check, so steps 4 and
-5 decide. If the device check fails again, stop the window: keep every
+5 decide, and a missing device fails the recovery even when the rerun succeeds. If the device check fails again, stop the window: keep every
 other playbook stopped, and read `sudo journalctl -u k3s` (`k3s-agent` on an
 agent) on that node for flannel's error before you change anything else.
 
