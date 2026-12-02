@@ -225,13 +225,13 @@ rules.
 5. Converge the server, with the command of step 4 of the MTU rollout: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit exomem-alpha`. *Rehearsed: k3s-link check 13.*
 6. Read the server's flannel backend: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
 7. On the server, read flannel's WireGuard device: `ssh exomem-admin@<server> 'sudo wg show flannel-wg listen-port; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
-8. On the server, list the inter-node UDP rules: `ssh exomem-admin@<server> 'sudo ufw show added' | grep 'Exomem K3s inter-node' | grep udp`.
+8. On the server, list the firewall rules: `ssh exomem-admin@<server> 'sudo ufw show added'`.
 9. List the cell pods: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell`. For a pod that is not `Running` and `1/1` ready, follow [Cell unavailable](#cell-unavailable).
 
 Expected result: the run reports "Require the flannel device and new pods at
 the configured MTU" as passed. Step 6 prints `wireguard`. Step 7 prints
 `51830`, `1320` and `FLANNEL_MTU=1320`, and no `flannel.1` in the device list.
-Step 8 prints no rule on 8472. Step 9 shows every cell pod running and ready.
+Step 8 succeeds, prints `Added user rules`, and shows no `Exomem K3s inter-node` rule on 8472. Step 9 shows every cell pod running and ready.
 
 The rehearsal also shows what the live checks cannot. A capture on the link
 during a cross-node HTTP request holds only flannel's WireGuard UDP and
@@ -244,7 +244,9 @@ schedule, and nobody deletes a cell's pod by hand. While the server is the only
 node, no pod traffic crosses a node, so the old MTU carries nothing over the
 tunnel. A pod on a later agent starts at the new MTU, and TCP between it and
 an older server pod sends segments no larger than the smaller of the two ends'
-MTUs, so those connections keep working.
+MTUs, so those connections keep working. The rehearsal keeps one pod at the
+VXLAN pod MTU and starts one at the WireGuard pod MTU, and a no-fragment ping
+and a 256 KiB TCP body cross between them both ways (check 14).
 
 If a run fails at the device check, run the same command again. Every run reads
 each node's flannel device, and recreates it while it differs from the
@@ -265,14 +267,15 @@ and deletes the rules for 51830. It recreates the device: it deletes
 3. Converge every node in one run: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}"`. `site.yml` checks every node's backend and converges every node's firewall first, then the server, then each agent one at a time. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 17.*
 4. Read every node's flannel backend with the command of step 6 above. *Rehearsed: k3s-link check 17.*
 5. On each node, read the device: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 17.*
-6. On each node, list the inter-node UDP rules as in step 8 above, and list the cell pods as in step 9 above.
-7. Restart nothing: a pod that started under WireGuard has the smaller pod MTU, 1320, which fits the VXLAN path.
-8. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
+6. On each node, list the firewall rules as in step 8 above, and list the cell pods as in step 9 above.
+7. If the cluster has agents, check pod traffic across the link. Read a cell pod's IP on an agent: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell --output wide`. Then, from the server, read that pod's readiness: `ssh exomem-admin@<server> 'curl --silent --show-error --fail --max-time 10 http://<pod IP>:8765/health/ready'`. *The rehearsal keeps its pods and sends a no-fragment ping and a 256 KiB TCP body between them instead (k3s-link check 17).*
+8. Restart nothing: a pod that started under WireGuard has the smaller pod MTU, 1320, which fits the VXLAN path.
+9. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
 
 Expected result: step 4 prints `vxlan` for every node. Step 5 prints `1350`
 and `FLANNEL_MTU=1350`, and no `flannel-wg` in the device list. Step 6 shows
 one rule on 8472 for each other node and none on 51830, and every cell pod
-running and ready.
+running and ready. Step 7 prints the cell's readiness answer.
 
 ## Add the host
 

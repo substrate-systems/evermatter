@@ -502,11 +502,12 @@ CA was rotated:
     renewed lease. Every Node's `flannel.alpha.coreos.com/backend-type` must
     read `wireguard`. Each `flannel-wg` must listen on the role's port, with
     the other node as its one peer. The ping pods must keep their containers:
-    they still run at the VXLAN pod MTU, which is why the runbook restarts the
-    workloads.
-14. **1.2:** after the workload restart, a pod on each node has `eth0` at the
-    WireGuard pod MTU, and a ping of that full size with fragmentation
-    forbidden crosses the link both ways.
+    they still run at the VXLAN pod MTU, as the runbook leaves a host's pods.
+14. **1.2:** the runbook restarts no workload. The server's ping pod keeps
+    the VXLAN pod MTU; the agent's starts again at the WireGuard pod MTU, as a
+    pod on a later agent does. A ping at the WireGuard pod MTU with
+    fragmentation forbidden, and a 256 KiB HTTP body checked by its SHA-256,
+    must cross between them both ways.
 15. **1.2:** the capture of check 12, on WireGuard. It must hold flannel's
     WireGuard UDP and host-network traffic (ports 6443 and 10250) only: no
     VXLAN packet, no other packet and no marker. The check times 20 requests
@@ -523,8 +524,9 @@ CA was rotated:
     link when it ends.
 17. **1.2:** the rollback to VXLAN, by the same steps. Each node must run
     `flannel.1` at the VXLAN pod MTU with no `flannel-wg`, and every Node's
-    annotation must read `vxlan`. After the workload restart, a full-size pod
-    ping crosses the link both ways.
+    annotation must read `vxlan`. The ping pods are not recreated, as the
+    runbook restarts nothing, and the traffic of check 14 must cross both
+    ways.
 
 The report (`exomem-k3s-link-rehearsal-report-v1`) records each check's
 evidence and the rendered configuration. Its `cross_node_http_request`

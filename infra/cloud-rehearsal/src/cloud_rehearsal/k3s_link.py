@@ -1084,13 +1084,39 @@ def ping_pod_containers(link: Link) -> dict[str, list[str | None]]:
             for pod in ping_pods(link).values()}
 
 
-def restart_ping_pods(link: Link) -> None:
-    """The runbook's restart of the workloads on the pod network, for the ping pods."""
+def restart_ping_pods(link: Link, *nodes: str) -> None:
+    """Recreates the ping pods of `nodes`, or of both nodes when none is named."""
 
     assert link.server is not None
+    pods = ping_pods(link)
     link.server.k3s.kubectl("delete", "pod", "--namespace", "default", "--wait=true", "--timeout=120s",
-                            *ping_pods(link).values())
+                            *(pods[node] for node in nodes or pods))
     start_ping_pods(link)
+
+
+def require_mixed_mtu_traffic(link: Link, record: StepRecord, server_mtu: int, agent_mtu: int) -> None:
+    """The server's ping pod runs at `server_mtu` and the agent's at
+    `agent_mtu`. A ping at the smaller MTU, fragmentation forbidden, crosses
+    both ways, and an HTTP body of many full segments crosses both ways
+    intact, so TCP settles on the smaller MTU of the two ends."""
+
+    pods = ping_pods(link)
+    server, agent = pods[SERVER_NAME], pods[AGENT_NAME]
+    mtus = {pod: in_pod(link, pod, "cat", "/sys/class/net/eth0/mtu").stdout.strip() for pod in (server, agent)}
+    pings = pod_df_pings(link, min(server_mtu, agent_mtu))
+    transfers: dict[str, bool] = {}
+    for sender, receiver in ((server, agent), (agent, server)):
+        made = in_pod(link, sender, "sh", "-c", "head -c 262144 /dev/urandom > /www/bulk && sha256sum /www/bulk")
+        url = f"http://{pod_status(link, sender)['podIP']}:{HTTP_PORT}/bulk"
+        got = in_pod(link, receiver, "sh", "-c",
+                     f"curl -sS --fail --max-time 20 --output /tmp/bulk {url} && sha256sum /tmp/bulk")
+        transfers[f"{sender} -> {receiver}"] = (made.returncode == 0 and got.returncode == 0
+                                                and got.stdout.split()[:1] == made.stdout.split()[:1])
+    record.evidence.update({"pod_eth0_mtu": mtus, "df_ping_packet_bytes": min(server_mtu, agent_mtu),
+                            "df_ping_passed": pings, "tcp_256_kib_body_intact": transfers})
+    if (mtus != {server: str(server_mtu), agent: str(agent_mtu)} or not all(pings.values())
+            or not all(transfers.values())):
+        raise StepFailure(f"mixed-MTU pod traffic failed: mtu {mtus}, ping {pings}, tcp {transfers}")
 
 
 @contextmanager
@@ -1251,10 +1277,10 @@ async def check_switch_to_wireguard(link: Link, record: StepRecord) -> None:
     """The runbook's switch, server first: each node runs flannel-wg at the
     role's WireGuard pod MTU with no flannel.1, every Node's annotation names
     WireGuard, and each flannel-wg listens on the role's port with the other
-    node as its one peer. The ping pods run on, at their old MTU, until the
-    workload restart. Catches a switch that leaves a node on VXLAN or on
-    flannel.1's routes, and a K3s restart that recreates pods, which would
-    hide why the runbook restarts the workloads."""
+    node as its one peer. The ping pods run on at their old MTU, as the
+    runbook leaves a host's pods. Catches a switch that leaves a node on VXLAN
+    or on flannel.1's routes, and a K3s restart that recreates pods, which
+    would hide the mixed MTUs that check 14 tests."""
 
     before = ping_pod_containers(link)
     record.evidence["nodes"] = switch_backend(link, WIREGUARD)
@@ -1271,13 +1297,14 @@ async def check_switch_to_wireguard(link: Link, record: StepRecord) -> None:
 
 
 async def check_wireguard_pods(link: Link, record: StepRecord) -> None:
-    """After the runbook's workload restart, a pod on each node has eth0 at
-    the role's WireGuard pod MTU, and a ping of that full size with
-    fragmentation forbidden crosses between the nodes both ways. Catches pod
-    traffic between the nodes that flannel-wg drops."""
+    """The runbook restarts no workload. The server's ping pod keeps the VXLAN
+    pod MTU, and the agent's starts again at the WireGuard pod MTU, as a pod
+    on a later agent does. Traffic between them crosses flannel-wg both ways:
+    a ping at the WireGuard pod MTU with fragmentation forbidden, and a TCP
+    body of many segments. Catches pod traffic that the old MTU breaks."""
 
-    restart_ping_pods(link)
-    require_pod_traffic(link, record, link.flannel(WIREGUARD)["pod_mtu"])
+    restart_ping_pods(link, AGENT_NAME)
+    require_mixed_mtu_traffic(link, record, link.flannel(VXLAN)["pod_mtu"], link.flannel(WIREGUARD)["pod_mtu"])
 
 
 async def check_wireguard_capture(link: Link, record: StepRecord) -> None:
@@ -1397,15 +1424,15 @@ async def check_wireguard_underlay(link: Link, record: StepRecord) -> None:
 
 async def check_rollback(link: Link, record: StepRecord) -> None:
     """The runbook's rollback by the same steps: each node runs flannel.1 at
-    the role's VXLAN pod MTU with no flannel-wg, every Node's annotation names
-    VXLAN, and after the workload restart a full-size pod ping crosses both
-    ways. Catches a rollback that leaves a node on WireGuard or on
-    flannel-wg's routes, which would cut pod traffic between the nodes."""
+    the role's VXLAN pod MTU with no flannel-wg, and every Node's annotation
+    names VXLAN. The ping pods are not recreated, as the runbook restarts
+    nothing, and traffic between them crosses both ways as in check 14.
+    Catches a rollback that leaves a node on WireGuard or on flannel-wg's
+    routes, which would cut pod traffic between the nodes."""
 
     record.evidence["nodes"] = switch_backend(link, VXLAN)
     require_backend(link, record, VXLAN)
-    restart_ping_pods(link)
-    require_pod_traffic(link, record, link.flannel(VXLAN)["pod_mtu"])
+    require_mixed_mtu_traffic(link, record, link.flannel(VXLAN)["pod_mtu"], link.flannel(WIREGUARD)["pod_mtu"])
 
 
 CHECKS: list[tuple[str, str, Callable[[Link, StepRecord], Awaitable[None]]]] = [
@@ -1425,11 +1452,11 @@ CHECKS: list[tuple[str, str, Callable[[Link, StepRecord], Awaitable[None]]]] = [
      check_workload_after_rotation),
     ("1.2", "on VXLAN, a capture on the link holds pod HTTP in clear", check_vxlan_capture),
     ("1.2", "the switch to wireguard-native, server first, keeps the pods", check_switch_to_wireguard),
-    ("1.2", "after the workload restart, full-MTU pod traffic crosses", check_wireguard_pods),
+    ("1.2", "an old-MTU pod and a new-MTU pod exchange traffic both ways", check_wireguard_pods),
     ("1.2", "a capture on the link holds only flannel's WireGuard", check_wireguard_capture),
     ("1.2", "inside a WireGuard link, pod-MTU probes cross, one byte more refused",
      check_wireguard_underlay),
-    ("1.2", "the rollback to VXLAN, and full-MTU pod traffic crosses again", check_rollback),
+    ("1.2", "the rollback to VXLAN, and the kept pods exchange traffic again", check_rollback),
 ]
 
 
