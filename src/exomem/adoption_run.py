@@ -57,6 +57,7 @@ from . import (
     kept_speech,
     knowledge_packs,
     lexstore,
+    memory_refs,
     note_types,
     rename_journal,
     request_budget,
@@ -3416,7 +3417,7 @@ def _freeze_import_chunk(
         items[planned["original_path"]] = {
             "target_path": item.target_rel,
             "source_sha256": hashlib.sha256(item.content.encode("utf-8")).hexdigest(),
-            "source_id": parse_frontmatter(item.content)[0].get("exomem_id") if item.artifact else None,
+            "source_id": memory_refs.read_identity(parse_frontmatter(item.content)[0]).id if item.artifact else None,
             "artifact_path": planned.get("artifact_path"), "original_sha256": item.sha256,
         }
     sequence = invocation["chunk_sequence"] = invocation.get("chunk_sequence", 0) + 1

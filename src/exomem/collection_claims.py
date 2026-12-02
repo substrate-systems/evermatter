@@ -24,6 +24,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from .context_refs import parse_ref
 from .structure_promotion import _is_term, _terms
 from .text_scripts import is_scriptio_continua
 from .vocabulary_fold import fold_term
@@ -180,7 +181,7 @@ def _matches_type(value: str, kind: str) -> bool:
     if kind == "link":
         return (
             (text.startswith("[[") and text.endswith("]]"))
-            or text.startswith("exomem://")
+            or parse_ref(text) is not None
             or text.startswith("https://")
             or text.startswith("http://")
         )

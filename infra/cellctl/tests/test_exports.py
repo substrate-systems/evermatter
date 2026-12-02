@@ -37,12 +37,14 @@ from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
 
 from .fake_s3 import FakeS3
 from .test_reconcile import (
+    IMAGE_B,
     STORAGE_CLASS,
     FakeClusterGateway,
     _cluster_config,
     _observed_from_applied,
     _secrets_config,
     _seed_cell,
+    _set_cell_image,
 )
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -718,3 +720,36 @@ async def test_verification_get_capability_stays_in_its_secret_and_failure_remov
         assert failed["observed_state"] == "failed" and failed["download_url"] is None
         assert secret_key not in harness.cluster.applied and unrelated in harness.cluster.applied
         assert harness.s3.versions == {}
+
+
+async def test_an_upgrade_waits_while_an_export_packs_and_starts_once_the_export_has_ended(cell_db, monkeypatch):
+    """Defect: an upgrade that starts after the export's pause hold has ended replaces the image the export's
+    transfer Jobs run, and the deploy tier admits no other image for them."""
+    async with Harness(cell_db, monkeypatch) as harness:
+        await harness.serve(CELL)
+        owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+        try:  # A due nightly backup would hold the cell too, and hide what this test checks.
+            await owner.execute("UPDATE exomem_cloud_cells SET last_backup_at=$1 WHERE cell_id=$2", NOW, CELL)
+        finally:
+            await owner.close()
+        export_id = await harness.request(CELL)
+        await harness.pause(CELL, export_id)
+        assert (await harness.export(export_id))["observed_state"] == "packing"
+        assert (await harness.cell(CELL)).hold_kind is None  # only the packing state is left to hold the upgrade
+
+        await _set_cell_image(cell_db, IMAGE_B)
+        for minute in range(1, 4):  # long enough for an eligible cell to start its attempt
+            harness.cluster.observations[CELL] = _observed_from_applied(harness.cluster, CELL)
+            await harness.run(NOW + timedelta(minutes=minute))
+            assert (await harness.cell(CELL)).hold_kind is None, minute
+        # The wait has a reason on the rollout row, so the rollout does not look stalled for nothing.
+        rollout = await db.read_rollout(harness.cellctl)
+        assert (rollout.paused, rollout.error_code, rollout.held_cell_id) == (False, "CANARY_EXPORTING", CELL)
+
+        await db.write_export(harness.cellctl, export_id, {"observed_state": "failed", "error_code": "EXPORT_INTERRUPTED"})
+        harness.cluster.observations[CELL] = _observed_from_applied(harness.cluster, CELL)
+        await harness.run(NOW + timedelta(minutes=4))
+        assert (await harness.cell(CELL)).hold_kind == "upgrade"
+        rollout = await db.read_rollout(harness.cellctl)
+        assert (rollout.error_code, rollout.held_cell_id) == (None, None)
+

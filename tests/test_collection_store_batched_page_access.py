@@ -13,6 +13,7 @@ from __future__ import annotations
 import functools
 import math
 import sqlite3
+import sys
 from contextlib import closing, contextmanager
 
 import pytest
@@ -29,6 +30,7 @@ from test_vault_store_read_write import put
 from test_vault_store_readers import EXTERNAL
 
 from exomem import state_paths
+from exomem import structured_collections as collections
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection
 from exomem.collection_store import governance as store_governance
@@ -282,20 +284,51 @@ def test_the_next_restricted_read_hides_a_link_after_a_policy_edit_a_retag_or_a_
 
 
 @pytest.mark.timeout(300)
-def test_a_restricted_link_timeline_in_store_mode_stops_at_the_records_budget(linked_lamps, monkeypatch):
+@pytest.mark.parametrize("site", ["_prime_links", "_allows_simple_pages"])
+def test_a_restricted_link_timeline_in_store_mode_stops_at_the_records_budget(linked_lamps, monkeypatch, site):
     """Defect: deciding the linked pages together runs outside the read's budget, so a restricted timeline
-    runs on instead of refusing with the remediation that narrows it."""
+    runs on instead of refusing with the remediation that narrows it. The budget runs out only inside `site`,
+    so an older check of the read cannot refuse first."""
     writer = linked_lamps
     build_index(writer, monkeypatch)
-    found = []
-    with monkeypatch.context() as tight:
-        tight.setitem(query_runtime.PROFILES["records"], "timeout_ms", 0)
-        for timeline_read in (query, functools.partial(from_index, monkeypatch)):
-            found.append(pytest.raises(OpError, timeline_read, writer, who=_external(),
-                                       timeline={"field": "manual", "from": "2026-03-01"}).value)
+    expired_at = []
+    real_expired = query_runtime.Deadline.expired
 
+    def expired(self):
+        frame = sys._getframe(1)
+        name = frame.f_back.f_code.co_name if frame.f_code.co_name == "_within" else frame.f_code.co_name
+        if name == site:
+            expired_at.append(site)
+            return query_runtime.QueryError("QUERY_TIMEOUT", "the read used its budget")
+        return real_expired(self)
+
+    monkeypatch.setattr(query_runtime.Deadline, "expired", expired)
+    found = [pytest.raises(OpError, timeline_read, writer, who=_external(),
+                           timeline={"field": "manual", "from": "2026-03-01"}).value
+             for timeline_read in (query, functools.partial(from_index, monkeypatch))]
+
+    assert expired_at
     assert [refused.code for refused in found] == ["QUERY_TIMEOUT"] * 2
     assert all("narrow from and to" in refused.details["remediation"] for refused in found)
+
+
+@pytest.mark.timeout(300)
+def test_pages_decided_one_by_one_spend_the_records_budget(vault, monkeypatch):  # noqa: F811
+    """Defect: a batch holding pages that stored facts do not prove decides each alone outside the read's
+    budget, so a read over many such pages runs on past it. The budget runs out only in that loop."""
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    real_expired = query_runtime.Deadline.expired
+    monkeypatch.setattr(
+        query_runtime.Deadline, "expired",
+        lambda self: (query_runtime.QueryError("QUERY_TIMEOUT", "the read used its budget")
+                      if sys._getframe(1).f_code.co_name == "allows_files" else real_expired(self)))
+    absent = [f"Knowledge Base/Notes/Absent-{n}.md" for n in range(3)]
+    with store_request(vault, EXTERNAL) as held, new_operation(vault, held) as operation, \
+            query_runtime.deadline_scope(query_runtime.Deadline(60_000)):
+        refused = pytest.raises(collections.CollectionError, operation.allows_files, absent).value
+
+    assert refused.code == "QUERY_TIMEOUT"
 
 
 @pytest.mark.timeout(300)

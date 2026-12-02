@@ -110,7 +110,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `effective_at` on `add_record` and `edit_record`, `corrects` in `edit_record.options` and
 # `query_records.timeline` added 456 B (record-value-timeline). Merged with this file's own growth the
 # wire measures 36,006 B and query_records 1,322 B; the total and that ceiling round up to 10.
-TOTAL_BUDGET = 36_010
+# The door operation `maintenance.markdown_originals`, the owner's repair of Markdown originals stored as `.md.bin`, added
+# 55 B to the two door enums (extract-legacy-markdown-originals); the wire measures 36,061 B, and the total and
+# `inspect_memory` round up to 10.
+# The read door's `sources.by_url` operation (add-link-capture) took the wire to 36,078 B and inspect_memory to
+# 2,345 B; both round up to 10. With recall_context's later growth the total again rounds the wire up to 10.
+TOTAL_BUDGET = 36_090
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -130,7 +135,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
-    "inspect_memory": 2320,
+    "inspect_memory": 2350,
     "list_review_items": 750,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).

@@ -83,8 +83,8 @@ def can_record(root: Path, reference: str) -> bool:
 
 
 def _receipt_path(root: Path, reference: str) -> Path:
-    identity = memory_refs.parse_memory_ref(reference)
-    if identity is None or memory_refs.memory_ref(identity) != reference:
+    identity = memory_refs.canonical_id(reference)
+    if identity is None:
         raise SourceCorrectionUnavailable
     return receipt_root(root) / f"{identity}.json"
 
@@ -174,9 +174,9 @@ def _require_canonical_page(root: Path, path: str, source: str, *, scan: bool = 
     if path not in classified.canonical or classified.snapshots.get(path) != source.encode("utf-8"):
         raise SourceCorrectionUnavailable
     if scan:
-        identity = memory_refs.normalize_id(classified.parsed.get(path, {}).get(memory_refs.ID_FIELD))
+        identity = memory_refs.read_identity(classified.parsed.get(path, {})).id
         if identity is not None and sum(
-            memory_refs.normalize_id(classified.parsed.get(owner, {}).get(memory_refs.ID_FIELD)) == identity
+            memory_refs.read_identity(classified.parsed.get(owner, {})).id == identity
             for owner in classified.canonical
         ) != 1:
             raise SourceCorrectionUnavailable
@@ -186,7 +186,7 @@ def _canonical_reference_path(root: Path, reference: str) -> str:
     classified = source_capture.canonical_pages(root)
     identity = memory_refs.parse_memory_ref(reference)
     paths = [path for path in classified.canonical
-             if memory_refs.normalize_id(classified.parsed.get(path, {}).get(memory_refs.ID_FIELD)) == identity]
+             if memory_refs.read_identity(classified.parsed.get(path, {})).id == identity]
     if identity is None or len(paths) != 1:
         raise SourceCorrectionUnavailable
     return paths[0]
@@ -205,10 +205,9 @@ def _receipt(root: Path, reference: str) -> tuple[dict | None, vault.PathGuard]:
     if (not isinstance(entry, dict) or set(entry) != {
         "version", "old_ref", "new_ref", "new_path", "expected_hash", "reason", "timestamp"
     } or type(entry["version"]) is not int or entry["version"] != 1
-        or entry["old_ref"] != reference
+        or memory_refs.canonical_id(entry["old_ref"]) != memory_refs.parse_memory_ref(reference)
         or not isinstance(entry["new_path"], str)
-        or memory_refs.parse_memory_ref(entry["new_ref"]) is None
-        or memory_refs.memory_ref(memory_refs.parse_memory_ref(entry["new_ref"])) != entry["new_ref"]):
+        or memory_refs.canonical_id(entry["new_ref"]) is None):
         raise SourceCorrectionUnavailable
     validate_correction({
         "supersedes": entry["old_ref"], "expected_hash": entry["expected_hash"], "reason": entry["reason"]
@@ -221,7 +220,7 @@ def _receipt(root: Path, reference: str) -> tuple[dict | None, vault.PathGuard]:
 
 def has_correction(root: Path, metadata: dict) -> bool:
     """Inspect only an already-admitted page's deterministic correction slot."""
-    identity = memory_refs.normalize_id(metadata.get(memory_refs.ID_FIELD))
+    identity = memory_refs.read_identity(metadata).id
     if identity is None:
         return False
     try:
@@ -301,14 +300,17 @@ def resolve_current(
                     raise
                 selected = _canonical_reference_path(root, expected_ref)
                 text, guard, metadata, marker = _read_page(root, selected, authorize)
+            # Stored refs are compared by id: the two schemes spell one page two ways.
             reference = memory_refs.ref_from_markdown(text)
-            if expected_ref is not None and reference != expected_ref:
+            expected_id = memory_refs.parse_memory_ref(expected_ref)
+            if expected_ref is not None and memory_refs.parse_memory_ref(reference) != expected_id:
                 selected = _canonical_reference_path(root, expected_ref)
                 text, guard, metadata, marker = _read_page(root, selected, authorize)
                 reference = memory_refs.ref_from_markdown(text)
-                if reference != expected_ref:
+                if memory_refs.parse_memory_ref(reference) != expected_id:
                     raise SourceCorrectionUnavailable
-            if predecessor_ref is not None and metadata.get("supersedes") != predecessor_ref:
+            if (predecessor_ref is not None and memory_refs.canonical_id(metadata.get("supersedes"))
+                    != memory_refs.parse_memory_ref(predecessor_ref)):
                 raise SourceCorrectionUnavailable
             if hop == 0:
                 requested_ref = reference
@@ -388,7 +390,7 @@ def prepare_correction(root: Path, value: SourceCorrection) -> CorrectionPlan:
             raise SourceCorrectionUnavailable
         _require_canonical_page(root, path, text, scan=True)
         reference = memory_refs.ref_from_markdown(text)
-        if reference is None or metadata.get(memory_refs.ID_FIELD) != memory_refs.parse_memory_ref(reference):
+        if reference is None or memory_refs.read_identity(metadata).id != memory_refs.parse_memory_ref(reference):
             preview, apply = cli_ops.backfill_ids_route()
             raise ValueError(f"SOURCE_CORRECTION_ID_REQUIRED: preview {preview}, start it with {apply}, dry_run=false, the preview's plan_id and a why (the local CLI needs no plan_id), then read the Source again and retry")
         if vault.content_hash(text) != correction["expected_hash"]:

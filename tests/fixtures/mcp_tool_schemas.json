@@ -713,6 +713,7 @@
             "plans.history",
             "writer.status",
             "maintenance.name_drift",
+            "sources.by_url",
             "graph.map",
             "files.overview",
             "files.folders",
@@ -777,6 +778,7 @@
             "maintenance.backfill_ids",
             "maintenance.capture_metadata",
             "maintenance.convert_originals",
+            "maintenance.markdown_originals",
             "maintenance.reconcile",
             "maintenance.path_variants",
             "maintenance.job",
@@ -925,6 +927,7 @@
             "maintenance.backfill_ids",
             "maintenance.capture_metadata",
             "maintenance.convert_originals",
+            "maintenance.markdown_originals",
             "maintenance.reconcile",
             "maintenance.path_variants",
             "maintenance.cancel_job",
@@ -1295,7 +1298,7 @@
         },
         "trigger": {
           "default": "user_turn",
-          "description": "task_refresh when the subject changed without a new message: same turn, new subject in conversation.focus.",
+          "description": "task_refresh for a new subject but no new message, or next_action asks: same turn, subject in conversation.focus.",
           "enum": [
             "user_turn",
             "task_refresh"

@@ -120,7 +120,7 @@ def test_release_builds_cloud_images_natively_without_discovery_tags() -> None:
         for step in native["steps"]
         if step.get("uses", "").startswith("docker/build-push-action")
     ]
-    assert {step["id"] for step in builds} == {"cloud-build", "cellctl-build", "av-lgpl-build"}
+    assert {step["id"] for step in builds} == {"cloud-build", "cellctl-build", "key-custodian-build", "av-lgpl-build"}
     stage = next(step for step in builds if step["id"] == "av-lgpl-build")
     assert stage["with"]["outputs"] == "type=cacheonly"
     assert "env.DRY_RUN != 'true'" in stage["with"]["cache-to"]
@@ -201,7 +201,7 @@ def test_serialized_publisher_attests_every_role_built_elsewhere_after_recovery(
     assert "release-image-publication" in publisher["concurrency"]["group"]
     steps = {step["id"]: step for step in publisher["steps"] if "id" in step}
     assert "release_recovery.py images" in steps["recover"]["run"]
-    for role in ("cloud", "cellctl"):
+    for role in ("cloud", "cellctl", "key-custodian"):
         join = steps[f"{role}-build"]
         assert f'join-image --tag "$TAG" --image {role}' in join["run"]
         assert "env.DRY_RUN != 'true'" in join["if"]

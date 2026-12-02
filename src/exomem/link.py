@@ -354,7 +354,7 @@ def _render_entity(
 ) -> str:
     lines = ["---"]
     lines.append("type: entity")
-    lines.append(f"exomem_id: {exomem_id}")
+    lines.append(": ".join(memory_refs.identity_entry(exomem_id)))
     lines.append(f"title: {yaml_scalar(name)}")
     lines.append(f"entity_type: {entity_type}")
     lines.append("status: active")
@@ -486,7 +486,7 @@ def _normalize_connections(
         if not c:
             continue
         target, anchor = split_wikilink_target(c)
-        if target.lower().startswith(memory_refs.REF_PREFIX):
+        if memory_refs.has_ref_prefix(target):
             try:
                 c = egress.resolve_visible_identifier(vault_root, target) + anchor
             except memory_refs.ReferenceError as exc:

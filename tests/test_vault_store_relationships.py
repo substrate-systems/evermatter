@@ -7,6 +7,7 @@ import time
 from dataclasses import replace
 
 import pytest
+from test_identity_readers import flip_the_emitted_scheme
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, stored_body, writer  # noqa: F401
@@ -17,6 +18,7 @@ from exomem import (
     commands,
     find,
     held_operation,
+    memory_refs,
     observe_memory,
     request_budget,
     reserved_paths,
@@ -969,3 +971,30 @@ def test_relationships_can_read_endpoints_on_a_read_only_reference(served, write
     assert {(item.path, item.meta.get("anchor")) for item in report.findings} == {
         (manual, None), (manual, "lamp"),
     }
+
+
+def test_after_the_scheme_flips_a_linked_unit_keeps_its_stored_identity(
+    served, writer, monkeypatch,  # noqa: F811
+):
+    ids = {ALPHA: memory_refs.new_id(), BETA: memory_refs.new_id()}
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the rules.", puts=(
+        write.PagePut(ALPHA, f"---\nexomem_id: {ids[ALPHA]}\n---\n\n- [rule] Check the tide. ^tide\n".encode()),
+        write.PagePut(BETA, f"---\nexomem_id: {ids[BETA]}\n---\n\n- [rule] Light the lamp. ^lamp\n".encode()),
+    )))
+    vault_module.batch_atomic_write((), vault_root=served, _relationship_change=relationships.Change(
+        actor="owner",
+        identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide", memory_refs.memory_ref(ids[ALPHA])),
+                    relationships.UnitIdentity("lamp-id", BETA, "lamp", memory_refs.memory_ref(ids[BETA]))),
+        added=(relationships.Relationship("edge-id", "tide-id", "supports", "lamp-id"),),
+        reason="Link the two rules.",
+    ))
+
+    flip_the_emitted_scheme(monkeypatch)
+    plan = unit_edges.plan_change(
+        served, source=unit_edges.End(ALPHA, "tide", memory_refs.memory_ref(ids[ALPHA])),
+        targets=(("supports", unit_edges.End(BETA, "lamp", memory_refs.memory_ref(ids[BETA]))),),
+        visible=None, replacing=False, reason=None, writes=(), guards=(), preserved_types=frozenset(),
+    )
+
+    # The link already holds between the stored identities, so the unchanged pages get no second identity.
+    assert plan is not None and plan.change is None

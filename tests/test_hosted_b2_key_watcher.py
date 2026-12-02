@@ -911,6 +911,8 @@ class Platform:
         self.key_listing: Any = None
         self.files: dict[str, list[dict[str, Any]]] = {BACKUP_BUCKET_ID: [], MEDIA_BUCKET_ID: []}
         self.listing: dict[str, Any] = {}
+        self.name_listing: dict[str, Any] = {}
+        self.name_page_size = 10_000
         self.refused_key_ids: set[str] = set()
         self.deletions: Any = [self.deletion(DELETED)]
 
@@ -944,6 +946,23 @@ class Platform:
                  if entry["fileName"].startswith(body.get("prefix", ""))]
         return {"files": files, "nextFileName": None, "nextFileId": None}
 
+    def _list_names(self, request: Any) -> Any:
+        """B2's b2_list_file_names: the newest version of each name, in name order, and only when that
+        version is an upload. A hidden name and an unfinished large file are left out. The cursor is a name."""
+        body = json.loads(request.data)
+        if body["bucketId"] in self.name_listing:
+            return self.name_listing[body["bucketId"]]
+        newest: dict[str, dict[str, Any]] = {}
+        for entry in self.files[body["bucketId"]]:
+            seen = newest.get(entry["fileName"])
+            if (entry["action"] != "start" and entry["fileName"].startswith(body.get("prefix", ""))
+                    and (seen is None or entry["uploadTimestamp"] > seen["uploadTimestamp"])):
+                newest[entry["fileName"]] = entry
+        names = sorted(name for name, entry in newest.items()
+                       if entry["action"] == "upload" and name >= body.get("startFileName", ""))
+        page, rest = names[:self.name_page_size], names[self.name_page_size:]
+        return {"files": [newest[name] for name in page], "nextFileName": rest[0] if rest else None}
+
     def run(self, now: datetime) -> tuple[FakeTransport, int, str]:
         fake = FakeTransport({
             "authorize": [self._authorize],
@@ -951,6 +970,7 @@ class Platform:
             "b2_list_buckets": [{"buckets": [listed_bucket(bucket, settings)
                                              for bucket, settings in self.buckets.items()]}],
             "b2_list_file_versions": [self._list_versions],
+            "b2_list_file_names": [self._list_names],
             "deletions": [lambda _request: self.deletions if isinstance(self.deletions, int)
                           else {"schema_version": 1, "cells": self.deletions}],
             "alert": [{"ok": True}],
@@ -1228,3 +1248,362 @@ def test_a_deletion_watch_that_cannot_compute_its_window_fails_loudly(mutate: An
 
     assert (code, fake.sent) == (2, [])
 
+
+# --- lock-cloud-backups-against-deletion D2: the backup lock watch ------------------
+
+LOCK_NOW = datetime(2026, 11, 20, 3, 0, tzinfo=UTC)
+# The pinned bucket default retention is 30 days, so a lock is long when it ends more than 31 days ahead.
+LOCK_TOKENS = {"BACKUP_LOCK_SHORT", "BACKUP_LOCK_LONG", "BACKUP_LOCK_UNKNOWN"}
+LOCK_CLEAR = {"BACKUP_LOCK_SHORT": False, "BACKUP_LOCK_LONG": False, "BACKUP_LOCK_UNKNOWN": False}
+
+
+def backup_version(name: str, action: str, uploaded: datetime, *, retain_until: datetime | None = None,
+                   readable: bool = True, mode: str = "compliance") -> dict[str, Any]:
+    """One backup version in B2's v4 file shape, as both listings return it. Only an upload carries
+    `fileRetention`: the key's `readFileRetentions` capability decides whether B2 shows its value."""
+    stamp = int(uploaded.timestamp() * 1000)
+    entry: dict[str, Any] = {
+        "accountId": ACCOUNT_ID, "action": action, "bucketId": BACKUP_BUCKET_ID,
+        "contentLength": 0 if action == "hide" else 512, "fileId": f"fixture-file-{name}-{action}-{stamp}",
+        "fileName": f"cells/{DELETED}/{name}", "uploadTimestamp": stamp,
+    }
+    if action == "upload":
+        until = None if retain_until is None else int(retain_until.timestamp() * 1000)
+        value = {"mode": mode if until else None, "retainUntilTimestamp": until}
+        entry["fileRetention"] = {"isClientAuthorizedToRead": readable, "value": value if readable else None}
+    return entry
+
+
+def lock_platform(*versions: dict[str, Any]) -> Platform:
+    """The deletion watch with the backup lock watch pinned over it, an empty deletion set, so that
+    the lock listing is the only listing of the backup bucket, and these versions in the bucket."""
+    platform = Platform()
+    platform.pinned["deletions"]["backup_lock"] = {"margin_days": 23}
+    platform.deletions = []
+    platform.files[BACKUP_BUCKET_ID] = list(versions)
+    return platform
+
+
+def locked_until(days: float) -> dict[str, Any]:
+    """A current pack that was written a week ago and whose lock now ends `days` ahead."""
+    return backup_version(f"data/{days}", "upload", LOCK_NOW - timedelta(days=7),
+                          retain_until=LOCK_NOW + timedelta(days=days))
+
+
+def lock_alerts(fake: FakeTransport) -> dict[str, bool | None]:
+    return {name: fake.alerts().get(name) for name in LOCK_TOKENS}
+
+
+@pytest.mark.parametrize("short", [
+    locked_until(22.9),
+    backup_version("data/unlocked", "upload", LOCK_NOW - timedelta(days=7)),
+    backup_version("data/governance", "upload", LOCK_NOW - timedelta(days=7),
+                   retain_until=LOCK_NOW + timedelta(days=29), mode="governance"),
+    {**locked_until(5), "fileName": "outside-the-cell-prefixes"},
+], ids=["a lock that ends inside the margin", "a version with no lock", "a governance lock, which a bypass key can lift",
+        "a short lock outside every cell prefix"])
+def test_a_current_version_that_is_not_locked_for_the_margin_alerts_short(short: dict[str, Any]) -> None:
+    """Defect: the lock extender skipped a version, or a run failed, and nobody learns that a mass
+    deletion would now leave less than the margin to recover."""
+    platform = lock_platform(locked_until(29), short)
+
+    fake, code, out = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_SHORT": True}
+    assert code == 1
+    assert "backup lock: BACKUP_LOCK_SHORT\n" in out
+    # The public log shows no count, and names no cell, file or time.
+    assert [text for text in ("current", DELETED, "fixture-file-", "data/", "outside-") if text in out] == []
+
+
+def test_a_current_version_locked_beyond_the_retention_period_alerts_long() -> None:
+    """Defect: a runaway extension that cannot be undone goes unseen until the storage bill shows it."""
+    platform = lock_platform(locked_until(30), locked_until(32))
+
+    fake, code, out = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_LONG": True}
+    assert code == 1
+    assert "backup lock: BACKUP_LOCK_LONG\n" in out
+
+
+def test_a_governance_lock_beyond_the_retention_period_alerts_short_and_not_long() -> None:
+    """Defect: a lock that a bypass key can lift pages the operator as the irreversible runaway."""
+    governance = backup_version("data/governance", "upload", LOCK_NOW - timedelta(days=7),
+                                retain_until=LOCK_NOW + timedelta(days=40), mode="governance")
+    platform = lock_platform(governance)
+
+    fake, _, out = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_SHORT": True}
+    assert "backup lock: BACKUP_LOCK_SHORT\n" in out
+
+
+def test_locks_from_the_margin_to_the_retention_period_plus_a_day_raise_no_lock_alert() -> None:
+    """Defect: a version that the extender kept as designed pages the operator, so the alert means nothing."""
+    platform = lock_platform(locked_until(23.1), locked_until(30), locked_until(30.9))
+
+    fake, code, out = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == LOCK_CLEAR
+    assert code == 0
+    assert "backup lock: clear\n" in out
+
+
+def test_a_name_whose_newest_version_is_a_hide_marker_has_no_current_version() -> None:
+    """Defect: a pack that restic deleted, and whose old upload is still locked for a few days, pages the
+    operator, because the extender rightly skips it."""
+    gone = backup_version("data/gone", "upload", LOCK_NOW - timedelta(days=20),
+                          retain_until=LOCK_NOW + timedelta(days=5))
+    hidden = backup_version("data/gone", "hide", LOCK_NOW - timedelta(days=2))
+    platform = lock_platform(gone, hidden, locked_until(29))
+
+    fake, code, out = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == LOCK_CLEAR
+    assert code == 0
+    assert "backup lock: clear\n" in out
+
+
+def test_a_lock_listing_of_several_pages_is_read_in_full() -> None:
+    """Defect: the names listing pages by name alone, and a cursor that follows the versions listing
+    stops after the first page, so the watch reads clear without having read the rest."""
+    platform = lock_platform(locked_until(29), locked_until(5))
+    platform.name_page_size = 1
+
+    fake, _, _ = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_SHORT": True}
+    pages = [json.loads(raw) for name, _, raw in fake.sent if name == "b2_list_file_names"]
+    assert [sorted(page) for page in pages] == [["bucketId", "maxFileCount"],
+                                                ["bucketId", "maxFileCount", "startFileName"]]
+
+
+def _retention_unreadable(platform: Platform) -> None:
+    platform.files[BACKUP_BUCKET_ID].append(
+        backup_version("data/unreadable", "upload", LOCK_NOW - timedelta(days=7), readable=False))
+
+
+def _lock_listing_fails(platform: Platform) -> None:
+    platform.name_listing[BACKUP_BUCKET_ID] = 503
+
+
+def _lock_listing_reaches_the_page_cap(platform: Platform) -> None:
+    platform.name_listing[BACKUP_BUCKET_ID] = {"files": [], "nextFileName": "cells/x"}
+
+
+@pytest.mark.parametrize("fail", [_retention_unreadable, _lock_listing_fails, _lock_listing_reaches_the_page_cap,
+                                  _backup_list_key_refused],
+                         ids=["a retention the key cannot read", "the listing fails", "the listing reaches the page cap",
+                              "the backup list key is refused"])
+def test_a_lock_watch_that_could_not_read_everything_alerts_unknown_and_reports_nothing_else(fail: Any) -> None:
+    """Defect: a blind watch reads as a clear one, or reports the versions it did see as the whole, so the
+    operator trusts a lock that nobody checked."""
+    platform = lock_platform(locked_until(5), locked_until(32))
+    fail(platform)
+
+    fake, code, out = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {"BACKUP_LOCK_SHORT": None, "BACKUP_LOCK_LONG": None, "BACKUP_LOCK_UNKNOWN": True}
+    assert code == 1
+    assert "backup lock: BACKUP_LOCK_UNKNOWN\n" in out
+
+
+def test_a_pinned_set_without_a_backup_lock_lists_no_locks_and_sends_no_lock_token() -> None:
+    """Defect: the check runs before the lock extender has run, and every pack older than 7 days is short."""
+    platform = lock_platform(locked_until(5))
+    del platform.pinned["deletions"]["backup_lock"]
+
+    fake, code, out = platform.run(LOCK_NOW)
+
+    assert "b2_list_file_names" not in fake.endpoints()
+    assert LOCK_TOKENS & set(fake.alerts()) == set()
+    assert (code, "backup lock" in out) == (0, False)
+
+
+@pytest.mark.parametrize("backup_lock", [
+    {},
+    {"margin_days": 0},
+    {"margin_days": 23.5},
+    {"margin_days": True},
+    {"margin_days": 23, "run_hours": 6},
+    {"margin_days": 29},
+], ids=["no margin_days", "a zero margin", "a fractional margin", "a boolean margin", "the run window, which the watcher no longer takes",
+        "a margin within a day of the 30-day retention"])
+def test_a_backup_lock_that_is_not_a_whole_margin_in_days_fails_loudly(backup_lock: dict[str, Any]) -> None:
+    """Defect: a pinned set whose margin is missing or out of range starts a watcher that judges every
+    version wrongly, instead of failing the run; or a run window that nothing reads gives false comfort."""
+    platform = lock_platform()
+    platform.pinned["deletions"]["backup_lock"] = backup_lock
+
+    fake, code, _ = platform.run(LOCK_NOW)
+
+    assert (code, fake.sent) == (2, [])
+
+
+# --- make-cloud-cells-operator-resistant D2: the control-database backup watch -----------------
+
+CONTROL_BUCKET_ID = "fixturecontrolbucketid1"
+CONTROL_PREFIX = "fixture-repo/backup/main/20"
+CONTROL_KEY_ID_ENV, CONTROL_KEY_ENV = "WATCHER_FIXTURE_CONTROL_KEY_ID", "WATCHER_FIXTURE_CONTROL_KEY"
+CONTROL_KEY_ID, CONTROL_KEY = "0050000000000fixturecontrol1", "K005fixturecontrolsecret"
+CONTROL_TOKENS = {"CONTROL_BACKUP_STALE", "CONTROL_BACKUP_LISTING_FAILURE", "CONTROL_BACKUP_RULES_DRIFT"}
+CONTROL_RULES = [
+    {"fileNamePrefix": f"{CONTROL_PREFIX}", "daysFromUploadingToHiding": 30, "daysFromHidingToDeleting": 1,
+     "daysFromStartingToCancelingUnfinishedLargeFiles": 1},
+    {"fileNamePrefix": "fixture-repo/backup/main/backup.", "daysFromUploadingToHiding": None,
+     "daysFromHidingToDeleting": 1, "daysFromStartingToCancelingUnfinishedLargeFiles": 1},
+]
+
+
+def control_backup_environment(**pinned: Any) -> dict[str, str]:
+    env = environment(account(per_cell=False))
+    document = json.loads(env["KEY_WATCHER_PINNED_SET"])
+    document["control_backup"] = {"bucket_id": CONTROL_BUCKET_ID, "prefix": CONTROL_PREFIX,
+                                  "key_id_env": CONTROL_KEY_ID_ENV, "key_env": CONTROL_KEY_ENV,
+                                  "max_age_hours": 36, "lifecycle_rules": CONTROL_RULES, **pinned}
+    return {**env, "KEY_WATCHER_PINNED_SET": json.dumps(document), CONTROL_KEY_ID_ENV: CONTROL_KEY_ID,
+            CONTROL_KEY_ENV: CONTROL_KEY}
+
+
+def control_backup_transport(*pages: list[float], unfinished: list[float] = (),
+                             rules: list[dict[str, Any]] | None = None) -> FakeTransport:
+    """A clean account whose control-database backup prefix lists these pages of finished backups, each as its
+    manifest's age in hours. `unfinished` adds, to the last page, a backup that stopped halfway: a data file
+    and a manifest copy of each age, with no manifest. The control bucket answers only a listing that names it,
+    with `rules` (default: the pinned rules)."""
+    outcomes = []
+    for number, ages in enumerate(pages, start=1):
+        last = number == len(pages)
+        names = [(f"{CONTROL_PREFIX}{number}{index}01-010000F/backup.manifest", age) for index, age in enumerate(ages)]
+        if last:
+            names += [(f"{CONTROL_PREFIX}99999-010000F/{leaf}", age) for age in unfinished
+                      for leaf in ("pg_data/base/1/1259.gz", "backup.manifest.copy")]
+        files = [{"accountId": ACCOUNT_ID, "action": "upload", "bucketId": CONTROL_BUCKET_ID, "contentLength": 512,
+                  "fileId": f"fixture-file-{number}-{index}", "fileName": name,
+                  "uploadTimestamp": NOW_MS - int(age * HOUR_MS)} for index, (name, age) in enumerate(names)]
+        outcomes.append({"files": files, "nextFileName": None if last else f"{CONTROL_PREFIX}/page-{number}"})
+    fake = transport()
+    fake._outcomes["b2_list_file_names"] = outcomes or [{"files": [], "nextFileName": None}]
+    account_buckets = fake._outcomes["b2_list_buckets"][0]
+    control = {"bucketId": CONTROL_BUCKET_ID, "bucketName": "fixture-control-db",
+               "lifecycleRules": CONTROL_RULES if rules is None else rules}
+
+    def buckets(request: Any) -> dict[str, Any]:
+        named = json.loads(request.data).get("bucketId") == CONTROL_BUCKET_ID
+        return {"buckets": [control]} if named else account_buckets
+
+    fake._outcomes["b2_list_buckets"] = [buckets]
+    return fake
+
+
+@pytest.mark.parametrize(("newest_hours", "stale"), [(35, False), (37, True)])
+def test_a_control_backup_older_than_the_pinned_age_alerts_and_a_newer_one_stays_silent(
+    newest_hours: float, stale: bool,
+) -> None:
+    """Defect: the nightly backup stops, and nobody hears until the bucket's age rule has hidden the last set.
+    The newest file sits on the second page after an older one, so a watcher that read only the first page, or
+    the first file, would judge the wrong age."""
+    fake = control_backup_transport([80, 60], [newest_hours, 70])
+
+    code, out, _ = run(control_backup_environment(), fake)
+
+    assert fake.alerts()["CONTROL_BACKUP_STALE"] is stale
+    assert fake.alerts()["CONTROL_BACKUP_LISTING_FAILURE"] is False
+    assert fake.alerts()["CONTROL_BACKUP_RULES_DRIFT"] is False
+    assert code == (1 if stale else 0)
+    assert f"control backup: {'CONTROL_BACKUP_STALE' if stale else 'clear'}\n" in out
+    listing = json.loads(next(raw for endpoint, _, raw in fake.sent if endpoint == "b2_list_file_names"))
+    assert (listing["bucketId"], listing["prefix"]) == (CONTROL_BUCKET_ID, CONTROL_PREFIX)
+
+
+@pytest.mark.parametrize(("change", "drift"), [
+    ("the same rules in another order", False),
+    ("an age rule raised to 3650 days", True),
+    ("a rule removed", True),
+])
+def test_control_backup_rules_that_differ_from_the_pinned_rules_alert(change: str, drift: bool) -> None:
+    """Defect: a rule change between two renders leaves cellctl recording dates that no rule enforces, with no
+    alert. The key is restricted to the bucket, so its listing must name the bucket or the provider refuses it."""
+    rules = {"the same rules in another order": list(reversed(CONTROL_RULES)),
+             "an age rule raised to 3650 days": [{**CONTROL_RULES[0], "daysFromUploadingToHiding": 3650},
+                                                 CONTROL_RULES[1]],
+             "a rule removed": CONTROL_RULES[:1]}[change]
+    fake = control_backup_transport([20], rules=rules)
+
+    code, _, _ = run(control_backup_environment(), fake)
+
+    assert fake.alerts()["CONTROL_BACKUP_RULES_DRIFT"] is drift, change
+    assert code == (1 if drift else 0)
+    assert any(endpoint == "b2_list_buckets" and json.loads(raw).get("bucketId") == CONTROL_BUCKET_ID
+               for endpoint, _, raw in fake.sent)
+
+
+def test_a_backup_that_stopped_halfway_does_not_read_as_fresh() -> None:
+    """Defect: the nightly backup fails after it uploaded some files, every night, and the watcher reads those
+    files as a fresh backup while the last finished one ages towards the bucket's age rule."""
+    fake = control_backup_transport([40], unfinished=[1])
+
+    code, _, _ = run(control_backup_environment(), fake)
+
+    assert (code, fake.alerts()["CONTROL_BACKUP_STALE"]) == (1, True)
+
+
+def test_a_backup_prefix_with_no_file_is_stale() -> None:
+    """Defect: a prefix emptied by a wrong path, or by lost backups, reads as 'no newer file' and stays silent."""
+    fake = control_backup_transport([])
+
+    code, _, _ = run(control_backup_environment(), fake)
+
+    assert (code, fake.alerts()["CONTROL_BACKUP_STALE"]) == (1, True)
+
+
+@pytest.mark.parametrize("blind", ["the key is missing", "the listing is refused"])
+def test_a_blind_control_backup_watch_alerts_and_clears_no_stale_state(blind: str) -> None:
+    """Defect: a revoked list key switches the freshness alert off, or clears a live one, while the backup is
+    stale."""
+    fake = control_backup_transport([1])
+    env = control_backup_environment()
+    if blind == "the key is missing":
+        del env[CONTROL_KEY_ENV]
+    else:
+        fake._outcomes["b2_list_file_names"] = [401]
+
+    code, out, _ = run(env, fake)
+
+    assert code == 1
+    assert fake.alerts()["CONTROL_BACKUP_LISTING_FAILURE"] is True
+    assert "CONTROL_BACKUP_STALE" not in fake.alerts()
+    assert "CONTROL_BACKUP_RULES_DRIFT" not in fake.alerts()
+    assert "control backup: CONTROL_BACKUP_LISTING_FAILURE\n" in out
+
+
+def test_the_control_backup_output_names_no_bucket_prefix_or_key() -> None:
+    """Defect: the public CI log names the control-database bucket, its repository path or its key."""
+    fake = control_backup_transport([40])
+
+    _, out, err = run(control_backup_environment(), fake)
+
+    assert [item for item in (CONTROL_BUCKET_ID, CONTROL_PREFIX, CONTROL_KEY_ID, CONTROL_KEY, "fixture-file-")
+            if item in out + err] == []
+
+
+def test_a_pinned_set_without_a_control_backup_watch_lists_nothing_and_sends_no_control_token() -> None:
+    """Defect: a pinned set written before the watch existed starts alerting, or fails to parse."""
+    fake = transport()
+
+    code, out, _ = run(environment(account(per_cell=False)), fake)
+
+    assert (code, "b2_list_file_names" in fake.endpoints(), CONTROL_TOKENS & set(fake.alerts())) == (0, False, set())
+    assert "control backup" not in out
+
+
+@pytest.mark.parametrize("pinned", [{"max_age_hours": 0}, {"max_age_hours": 36.5}, {"max_age_hours": True},
+                                    {"prefix": ""}, {"key_env": "not an env name"}, {"lifecycle_rules": []}])
+def test_a_control_backup_watch_that_cannot_judge_age_fails_loudly(pinned: dict[str, Any]) -> None:
+    """Defect: a zero or fractional age pins a watch that alerts on every run or never, instead of failing."""
+    fake = transport()
+
+    code, _, _ = run(control_backup_environment(**pinned), fake)
+
+    assert (code, fake.sent) == (2, [])

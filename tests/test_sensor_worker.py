@@ -14,6 +14,7 @@ import sensing_fixture as sf
 from exomem import (
     dreamer,
     freshness,
+    private_json,
     runtime_resources,
     sensed_model,
     sensing_ledger,
@@ -185,7 +186,7 @@ def test_a_running_child_is_never_killed_for_memory(tmp_path: Path, monkeypatch)
     sf.enable(monkeypatch)
     vault = tmp_path / "vault"
     sup, launcher = _supervisor(vault, [1000.0])
-    sensor_worker._write_json(
+    private_json.write_object(
         sensing_ledger.ledger_path(vault).with_name(sensor_worker.PEAK_FILE),
         {"peak_rss_bytes": PEAK, "key": sensor_worker._refusal_key()},
     )
@@ -674,7 +675,7 @@ def test_restored_artifacts_clear_only_the_refused_question(tmp_path: Path, monk
     pin = claims._active_pin()
     assert pin is not None
     before = sensor_worker._question_refusal_key(vault, sensing.PAIR_RELATION)
-    sensor_worker._write_json(
+    private_json.write_object(
         sensor_worker._state_file(vault, sensor_worker.STATUS_FILE),
         {
             "refusals": {sensing.PAIR_RELATION: {"key": before, "reason": "weights-missing"}},

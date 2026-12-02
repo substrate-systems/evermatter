@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 BEARER_PREFIX = "exomem-cloud-cell-token-v1:"
 _NONCE_LEN = 12
 # This version fixes the content-key protocol, independently of master-key rotation.

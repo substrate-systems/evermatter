@@ -1,14 +1,17 @@
 # cellctl, the Evermatter Cloud cell controller (design D4).
 #
 # Built from infra/cellctl as the context, with the repository root as the named
-# `repository` context for the licence terms. The runtime runs as UID 1000 with
+# context `repository`. That context supplies the licence terms and the key
+# custodian package that cellctl imports (adopt-fair-source-licence D8); the
+# root .dockerignore admits both. The runtime runs as UID 1000 with
 # a read-only root filesystem (templates/cellctl.yaml): nothing is written at
 # runtime except the heartbeat under the /tmp emptyDir, and bytecode is
 # compiled at build time. The chart's exec probes call `python3`, which the
 # venv on PATH provides.
 #
 # Both stages use the same digest-pinned base, so the venv's interpreter
-# symlinks resolve in the runtime stage. Bump the digest deliberately.
+# symlinks resolve in the runtime stage. PYTHON_SLIM_IMAGE in infra/tool-versions.env
+# holds the same value; bump both together.
 ARG PYTHON_IMAGE=python:3.12-slim@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9
 
 FROM ${PYTHON_IMAGE} AS build
@@ -18,12 +21,16 @@ RUN printf '%s\n' 'uv==0.11.28 --hash=sha256:49fe42df9f42056037473f3876adec16157
 WORKDIR /src
 COPY pyproject.toml uv.lock ./
 # uv.lock pins and hash-checks every dependency; --frozen never rewrites it.
-# The project itself is not built (its build backend is not in the lock):
-# its source is copied into the venv and compiled below.
+# Neither the project nor the key custodian package it takes by path is built
+# (their build backend is not in the lock): the source of each is copied into the
+# venv and compiled below.
 RUN UV_PROJECT_ENVIRONMENT=/opt/cellctl UV_PYTHON=/usr/local/bin/python3 \
-    uv sync --frozen --no-dev --no-install-project --compile-bytecode --no-cache
+    uv sync --frozen --no-dev --no-install-project --compile-bytecode --no-cache \
+        --no-install-package evermatter-key-custodian
 COPY src/cellctl /opt/cellctl/lib/python3.12/site-packages/cellctl
-RUN /opt/cellctl/bin/python3 -m compileall -q /opt/cellctl/lib/python3.12/site-packages/cellctl
+COPY --from=repository infra/key-custodian/src/keycustodian /opt/cellctl/lib/python3.12/site-packages/keycustodian
+RUN /opt/cellctl/bin/python3 -m compileall -q /opt/cellctl/lib/python3.12/site-packages/cellctl \
+        /opt/cellctl/lib/python3.12/site-packages/keycustodian
 
 FROM ${PYTHON_IMAGE}
 # The image ships only this repository's FSL-1.1-ALv2 code (docs/licensing/licence-change.md),

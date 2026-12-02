@@ -134,6 +134,24 @@ after activation, use `search_memory` and then `read_page` on selected refs.
 - **Learning.** A `learning` advisory is handled in
   [engagement](engagement.md#activation-conventions-and-learning-from-corrections).
 
+### Relatives named by role
+
+For the vault's owner, a phrase of an owner marker and a role form ("my mother", "minu emal") names the people
+whose `relationship` holds that role ([page types](page-types.md#people)). The markers are the
+`owner_markers` list of the activation conventions ("my", "minu" and "mu" ship), and the owner may add more.
+
+- **One holder.** The person resolves, as if the turn had spelled their name.
+- **Several holders.** Each is a partial lead and none resolves. The turn keeps its other subjects, and a
+  page that the recall hit supports without the role's own words can still decide it. Ask which one was meant.
+- **No marker.** "Her mother", "my friend's mother", "Mother's Day" and a bare "mother" name nobody. A word
+  between the marker and the role ("my late mother") breaks the phrase.
+- **Not the owner.** A caller that is not the owner gets no role names, whatever pages it can see: "my" means
+  the owner.
+
+An edit to `_Schema/relationship-roles.yaml` or to the owner markers applies on the next request. When a turn
+abstains although the person's page declares the role, check that its `relationship` value equals a form of a
+role in the registry ([vocabulary](vocabulary.md#relationship-roles)).
+
 ## Refresh within a turn
 
 Refresh with `trigger="task_refresh"` only when new evidence or a task change makes held context
@@ -141,6 +159,13 @@ incomplete. Keep `turn` as the person's request and put the task in `conversatio
 ([engagement](engagement.md#passing-the-conversation-to-activation) gives the bounds). The packet
 follows that focus, and `intent_resolution` qualifies the human request separately. A focus is your
 cue: an ambiguous human referent stays ambiguous until you have evidence for a visible choice.
+
+A reply whose `next_action` says recall ran out of time still carries the context it found. The
+`next_action` names the blocks that were cut and the subjects they were cut for. Make the one
+refresh call it gives, with the same `turn` and those subjects in `conversation.focus`, and hold
+the continuity value unchanged. If that refresh is cut too, its `next_action` points at
+`search_memory`: use it and do not refresh again. A reply cut only by its character allowance is
+not out of time, so a refresh gains nothing: read the refs it lists.
 
 Before consequential output, or after a continuation is restored, check held episode open items and
 Planning refs against newer closure evidence. Refresh only for a gap that remains. Memory replies

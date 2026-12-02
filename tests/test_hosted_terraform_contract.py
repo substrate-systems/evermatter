@@ -144,8 +144,8 @@ def test_durability_has_object_lock_retention_and_split_credentials() -> None:
     assert storage.count('mode = "governance"') == 2
     assert storage.count("duration = 7") == 2
     assert storage.count('unit     = "days"') == 2
-    # recovery, database_backup, and etcd_snapshot; user_export uses 31.
-    assert storage.count("days_from_uploading_to_hiding = 30") == 3
+    # recovery and database_backup; user_export uses 31. The durability Terraform tests prove etcd_snapshot's rule.
+    assert storage.count("days_from_uploading_to_hiding = 30") == 2
     assert 'resource "b2_bucket" "user_export"' in storage
     user_export = storage.split('resource "b2_bucket" "user_export"', 1)[1].split(
         'resource "b2_bucket" "database_backup"', 1
@@ -189,7 +189,6 @@ def test_etcd_snapshots_use_an_unlocked_bucket_and_a_write_only_key() -> None:
         "\nresource ", 1
     )[0]
     assert "file_lock_configuration" not in etcd_bucket
-    assert "days_from_uploading_to_hiding = 30" in etcd_bucket
     assert "prevent_destroy = true" in etcd_bucket
     assert 'mode      = "SSE-B2"' in etcd_bucket
 
