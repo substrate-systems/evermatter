@@ -18,7 +18,7 @@ The worth of the change is correctness by construction, the end of per-reader fi
 - Decisions for each request grow with the number of distinct scope sets, not with the number of pages.
 - One membership kernel. The store holds its output.
 - Links resolve for each caller's view, in SQL.
-- A reader that reads a protected table outside a governed view fails CI. In production it fails closed once its table family is fully converted.
+- A reader that reads a protected table outside a governed or trusted view fails CI. In production it fails closed once its table family is fully converted.
 - Every declared store-load budget stays met.
 
 **Non-Goals**
@@ -196,7 +196,7 @@ The authorizer guards against honest mistakes by code in this repository. It is 
 
 Batch 2 repeats each probe on the bundled SQLite. The existing action whitelist of `_head_only` (`connection.py:692`) is the pattern.
 
-**Trusted access.** Governance kernel reads and background builders use trusted system views. Only the governance module hands out their names.
+**Trusted access.** A trusted system view reads a protected table whole. Four kinds of reader hold one: governance kernel reads, background builders, writers with their existence and integrity checks, and reads of paths that the caller names (the byte chokepoint, point metadata, link-target existence, identity rows). Only `governance.trusted_views` hands out their names, through `name` and `source`. A grep for `trusted_views.` and `_trusted(` lists every holder. A trusted read that serves a caller returns paths, and the terminal postfilter (D11) decides each of them. That postfilter does not reach a count, a total or any other figure built from rows, so a reader that counts pages for a caller filters each row before it counts, or reads a governed view.
 
 **What is protected.** The guard covers the vault store database file only. In store mode that file holds the owner tables, the lexical catalogue, the graph, inbound and unit tables and the collection-schema store tables, Records tables included.
 
@@ -213,7 +213,7 @@ A mapped table becomes protected with the batch that converts its readers. `page
 |---|---|---|---|
 | `store_pages` | path, body, metadata | `named_pages`, `released_pages` and `full_pages`, which expose path, level and metadata and never `body`. The byte chokepoint reads a body through a trusted view | batch 2 |
 | `page_admission` | path, subject | read inside the inner views of every page view, for the stale route | batch 2 |
-| `identities`, `prior_paths` (`memory_refs.py:1979`, `:1989`) | a path with its id; a prior path with the page that claims it | `named_pages`: identity resolution returns a path only for a named page | batch 2 |
+| `identities`, `prior_paths` (`memory_refs.py`, `prior_claims.py`) | a path with its id; a prior path with the page that claims it | `named_pages`: a caller's identity resolution returns a path only for a named page. Writers, link resolution and the duplicate and malformed id checks read them on trusted views | batch 2 |
 | `page_scope_set`, `scope_set`, `scope_set_queue` | path, scope ids | read inside the inner views for the currency proof. The derivation and the pass read trusted views | batch 2 |
 | `store_unit_ids` | `parent_path`, anchor | `released_units`: the parent page must be released | batch 4 |
 | `store_relationships` (`collection_store/schema.py:1341`), `store_relationship_history` | `target_page_path`; history reason text | `released_edges`: both ends and the authoring page must be released. A history row follows its relationship | batch 4 |
@@ -249,17 +249,17 @@ A mapped table becomes protected with the batch that converts its readers. `page
 
 A later batch that converts a reader of a sidecar file adds that file to the schema-walk check, with its own registry entries, inner views and binding. How a sidecar connection gets page levels is a design decision for that batch, because ATTACH is denied by the static rules. This change does not settle it. Batch 5 does that for the files that its readers use. `page_names` keeps vault-wide name ambiguity on purpose (Deliberate differences), and the guard decides each path that it returns.
 
-**The `StoreSnapshot` methods split by use** (`read.py:210`):
+**The `StoreSnapshot` methods split by use** (`vault_store/read.py`, class `StoreSnapshot`):
 
-- Existence and integrity checks read a trusted view. They are `children()` for the write-path collision and spelling check (`read.py:255`; `vault.py:1105`, `vault.py:8133`; `path_variants.py:103`) and `page_paths()` (`read.py:281`) for store-or-disk routing (`served_lookup` at `read.py:1335`) and the inbound walk (`vault_store/targets.py:119`). They return no page content to a caller. The write-path checks keep one existence signal on purpose (see Deliberate differences).
-- `pages` and `index_folder_counts` read a trusted view. Their callers are mostly writers, maintenance jobs and index builders, which need every page: a restricted writer that moved or deleted a folder from a filtered list would leave its withheld pages behind. `read.listing` (`reserved_paths.py:3000`) reads a trusted view for the same reason: it serves the generic tree, which directory delete, trash recovery, lifecycle and companion code walk, and `list_directory` keeps its per-path filter on that tree. The directory reader's `_stored_entries` (`vault_store/directory.py:84`) reads `released_pages` when the overview reader calls it, because overview already drops every child below the release floor. It reads a trusted view for the adoption census and for the case-folded path resolution in egress, which decide over every page.
+- Existence and integrity checks read a trusted view. They are `children()` for the write-path collision and spelling check (`vault.py:1105`, `vault.py:8133`; `path_variants.py:103`) and `page_paths()` for store-or-disk routing (`served_lookup`) and the inbound walk (`vault_store/targets.py:119`). They return no page content to a caller. The write-path checks keep one existence signal on purpose (see Deliberate differences).
+- `pages` and `index_folder_counts` read a trusted view. Their callers are mostly writers, maintenance jobs and index builders, which need every page: a restricted writer that moved or deleted a folder from a filtered list would leave its withheld pages behind. `read.listing` (`vault_store/read.py`, called from `reserved_paths._stored_tree`) reads a trusted view for the same reason: it serves the generic tree, which directory delete, trash recovery, lifecycle and companion code walk, and `list_directory` keeps its per-path filter on that tree. The directory reader's `_stored_entries` (`vault_store/directory.py`) reads a trusted view for each of its callers: the adoption census and the case-folded path resolution in egress decide over every page, and overview filters each page through its release walk filter before it counts. Overview decides a folder from the pages that pass that filter, so a folder that holds only withheld pages is absent from its tree and its totals, and its missing-folder answer stays `NOT_FOUND`.
 - `page_bodies_before` stays on a trusted view. Its callers present each page through per-page presentation.
 
 The byte chokepoint reads one named path through a trusted view.
 
 **Rollout.**
 
-1. CI runs the authorizer in record mode over the registered-read run, from batch 2. Any protected read outside a governed view fails the build. The schema-walk check fails the build when a table of the store file has no registry entry.
+1. CI runs the authorizer in record mode over the registered-read run, from batch 2. Any protected read outside a governed or trusted view fails the build, so every read names its source. The record-mode allowance lists the reads that name none yet. The readers that still owe a governed view are the batches' tasks, not that allowance. The schema-walk check fails the build when a table of the store file has no registry entry.
 2. Production denies a table family once its last reader has converted.
 
 The authorizer does not stop deliberate bypass by in-process code.
@@ -406,7 +406,7 @@ Failure modes:
 ## Batches
 
 1. **Scope-set table, epoch, pass, currency proof and the named-exception count.** Dark: no reader uses it. Risk: stored data. Revert: git revert.
-2. **Admitted view, binding, governed page views, the authorizer in CI record mode, and the equality and canary checks.** It also converts identity resolution and the page listings that read store tables. Risk: disclosure. Revert: git revert.
+2. **Admitted view, binding, governed page views, the authorizer in CI record mode, and the equality and canary checks.** It also converts a caller's identity resolution to `named_pages`, and gives every other read of the batch-2 tables a trusted view. Risk: disclosure. Revert: git revert.
 3. **D7, equivalence proof first.** Risk: stored data. Revert: git revert. If the equivalence fails, batch 4 keeps homonym-group re-resolution.
 4. **Every reader of the graph and inbound families,** then production deny for those families, then the deletions. The readers are `neighbors_for`, `graph_context`, relation participants, `read_connections`, `relation_census`, `topic_brief`, `unit_embeds`, `unit_moves`, `epistemic_dimensions`, `dreamer_families`, the viewer map, `list_inbound_links` and the move-or-delete inbound check. Risk: disclosure. Revert: git revert.
 5. **Admission for `find`, `ask_memory`, the working set and activation (D8).** It also adds each sidecar file that its readers use to the schema-walk check, with that file's inner views and binding (D9). Risk: recall behaviour. Revert: git revert. It depends only on batch 2.
