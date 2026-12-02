@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 from . import (
     call_spans,
     cli_ops,
+    date_precision,
     dimension_display,
     epistemic_dimensions,
     find_candidates,
@@ -3480,6 +3481,14 @@ class _UnitCandidate:
         return self.selected_unit.until
 
     @property
+    def as_of_precision(self) -> str | None:
+        return self.selected_unit.as_of_precision
+
+    @property
+    def until_precision(self) -> str | None:
+        return self.selected_unit.until_precision
+
+    @property
     def check_by(self) -> str | None:
         value = self.unit_view.get("check_by")
         return value.isoformat() if value is not None else None
@@ -3998,6 +4007,8 @@ def _semantic_unit_hit(
         check_by=getattr(unit, "check_by", None),
         as_of=getattr(unit, "as_of", None),
         until=getattr(unit, "until", None),
+        as_of_precision=getattr(unit, "as_of_precision", None),
+        until_precision=getattr(unit, "until_precision", None),
         **{key: getattr(unit, key, None) for key in semantic_units.UNIT_ROW_KEYS},
         relations=[relation.to_dict() for relation in unit.relations],
         source_anchor=unit.anchor,
@@ -5379,6 +5390,10 @@ def _relation_match_dict(match: Any, *, matched: str = "self") -> dict[str, Any]
         result["requested_relation"] = match.requested_relation
     if match.resolved_relation is not None:
         result["resolved_relation"] = match.resolved_relation
+    # The authoring unit's dates, each with its precision, and `history` when their end has passed.
+    result.update(date_precision.stated(match))
+    if getattr(match, "history", False):
+        result["history"] = True
     return result
 
 

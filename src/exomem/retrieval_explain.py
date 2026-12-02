@@ -237,6 +237,7 @@ class RetrievalTrace:
                         "relation_type": hit.graph_provenance.relation_type,
                         "direction": hit.graph_provenance.direction,
                         "hop": 1,
+                        **({"history": True} if hit.graph_provenance.history else {}),
                     }
                 lanes[lane_name] = lane
             multiplier_chains = bundle.multiplier_chain_by_path
