@@ -258,6 +258,7 @@ spec:
     - expression: >-
         images.workload.all(image,
           {{ $sourceRef }}.startsWith({{ $releasePrefix | toJson }}) &&
+          !{{ $sourceRef }}.contains("-") && !{{ $sourceRef }}.contains("+") &&
           isSemver({{ $sourceRef }}.substring({{ len $releasePrefix }})) &&
           semver({{ $sourceRef }}.substring({{ len $releasePrefix }})).compareTo(semver({{ $deploy.minimumRelease | toJson }})) >= 0)
       message: The signed cell release must meet the configured minimum.

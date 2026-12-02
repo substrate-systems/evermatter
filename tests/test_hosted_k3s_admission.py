@@ -607,6 +607,9 @@ def test_deploy_cannot_change_commands_or_metadata_and_jobs_use_admitted_image(k
 # which the verifier reads from the public registry and checks against Sigstore's public log. Another
 # release serves as well: replace both digests together.
 RELEASE_CLOUD_IMAGE = "ghcr.io/substrate-systems/evermatter@sha256:e991b64599db7db12973c3788b07adb2d47af9b6b8a9741908ddd718a4f9a903"
+RELEASE_VERSION = "0.217.0"
+# An earlier release with the same signed family and repository isolates the version check.
+PREVIOUS_CLOUD_IMAGE = "ghcr.io/substrate-systems/evermatter@sha256:2ae4b87b4e646b097ae96b42a77096294233104256e836add569befe1013a2d0"
 RELEASE_CELLCTL_IMAGE = (
     "ghcr.io/substrate-systems/evermatter-cellctl"
     "@sha256:daf7946510e9e1eff6b0be1a57bc24f4ba0031743dbb184a713f9e9e8ea6ad64"
@@ -771,6 +774,8 @@ def deploy_tier(unsigned_image: str, tier_k3s: str) -> DeployTier:
             f"operatorDeploy.sourceRepository={RELEASE_BUILDER}",
             "--set",
             "operatorDeploy.registryReadSecretName=registry-read",
+            "--set-string",
+            f"operatorDeploy.minimumRelease={RELEASE_VERSION}",
             "--set-json",
             f"cellctl.cellImageRepositories={json.dumps(repositories)}",
         ]
@@ -1061,15 +1066,14 @@ def _denied_by(policy: str, message: str) -> Callable[[subprocess.CompletedProce
     return denied
 
 
-def _validation_messages(tier: DeployTier, policy: str) -> tuple[str, str, str]:
-    """The messages of one release policy's three checks: repository, attestation, family."""
+def _validation_messages(tier: DeployTier, policy: str) -> tuple[str, ...]:
+    """The messages rendered in release policy order."""
     document = next(
         doc
         for doc in tier.documents
         if doc["kind"] == "ImageValidatingPolicy" and doc["metadata"]["name"] == policy
     )
-    repository, attested, family = (item["message"] for item in document["spec"]["validations"])
-    return repository, attested, family
+    return tuple(item["message"] for item in document["spec"]["validations"])
 
 
 def _native_message(tier: DeployTier, policy: str) -> str:
@@ -1316,7 +1320,7 @@ def test_image_admission_runtime_admits_a_published_digest_with_its_attestation(
 ) -> None:
     """Case 1: the release workflow's own image and attestation pass for a cell and for the platform workload."""
     cell_policy = "exomem-release-image-cloud-cell"
-    _, attested, _ = _validation_messages(deploy_tier, cell_policy)
+    _, attested, *_ = _validation_messages(deploy_tier, cell_policy)
     created = _admission_of_a_live_policy(
         lambda: _cellctl_creates(
             deploy_tier, _statefulset("unsigned", evidence_cell, unsigned_image)
@@ -1345,7 +1349,7 @@ def test_image_admission_runtime_denies_an_unsigned_digest_in_a_reachable_regist
 ) -> None:
     """Case 2: the cell policy lists the registry, so the denial is the missing attestation, not the address."""
     policy = "exomem-release-image-cloud-cell"
-    _, attested, _ = _validation_messages(deploy_tier, policy)
+    _, attested, *_ = _validation_messages(deploy_tier, policy)
     denied = _settled(
         lambda: _cellctl_creates(
             deploy_tier, _statefulset("unsigned", evidence_cell, unsigned_image)
@@ -1362,7 +1366,7 @@ def test_image_admission_runtime_denies_a_digest_of_another_image_family(
 ) -> None:
     """Case 3: the cellctl image carries a valid attestation of its own family, which a cell must not run."""
     policy = "exomem-release-image-cloud-cell"
-    _, _, family = _validation_messages(deploy_tier, policy)
+    _, _, family, *_ = _validation_messages(deploy_tier, policy)
     denied = _settled(
         lambda: _cellctl_creates(
             deploy_tier, _statefulset("cellctl", evidence_cell, RELEASE_CELLCTL_IMAGE)
@@ -1428,12 +1432,30 @@ def test_image_admission_runtime_deploy_identity_cannot_reach_secrets_exec_rbac_
 
 @requires_admission_runtime
 @pytest.mark.timeout(900)
+def test_image_admission_runtime_checks_the_signed_cell_release_floor(
+    deploy_tier: DeployTier, cellctl_cell: CellctlCell
+) -> None:
+    for policy, workload in (
+        ("exomem-release-image-cloud-cell", cellctl_cell.statefulset),
+        ("exomem-release-image-cloud-cell-job", cellctl_cell.prepare_job),
+    ):
+        floor = _validation_messages(deploy_tier, policy)[3]
+        admitted = _admission_of_a_live_policy(
+            lambda render=workload: _cellctl_applies(deploy_tier, render(PREVIOUS_CLOUD_IMAGE), dry_run=True),
+            _denied_by(policy, floor),
+            lambda render=workload: _cellctl_applies(deploy_tier, render(RELEASE_CLOUD_IMAGE), dry_run=True),
+        )
+        assert admitted.returncode == 0, _errors(admitted)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
 def test_image_admission_runtime_admits_a_labelled_job_on_an_attested_cell_image(
     deploy_tier: DeployTier, cellctl_cell: CellctlCell, unsigned_image: str
 ) -> None:
     """Task 4.9: the label that cellctl's own Jobs carry sends their image to the Job policy."""
     policy = "exomem-release-image-cloud-cell-job"
-    _, attested, family = _validation_messages(deploy_tier, policy)
+    _, attested, family, *_ = _validation_messages(deploy_tier, policy)
     admitted = _admission_of_a_live_policy(
         lambda: _cellctl_applies(deploy_tier, cellctl_cell.prepare_job(unsigned_image), dry_run=True),
         _denied_by(policy, attested),
@@ -1472,7 +1494,7 @@ def test_image_admission_runtime_runs_cellctls_prepare_job_to_completion(
 ) -> None:
     """Task 4.9: cellctl's prepare Job, created as cellctl, pulls the attested release image and completes."""
     policy = "exomem-release-image-cloud-cell-job"
-    _, attested, _ = _validation_messages(deploy_tier, policy)
+    _, attested, *_ = _validation_messages(deploy_tier, policy)
     job = cellctl_cell.prepare_job(RELEASE_CLOUD_IMAGE)
     name = job["metadata"]["name"]
     started = time.monotonic()
@@ -1513,7 +1535,7 @@ def test_image_admission_runtime_admits_cellctls_upgrade_of_a_seeded_cell(
 ) -> None:
     """Task 4.9: the patch that moves the seeded cell to the release is the upgrade's own admission."""
     policy = "exomem-release-image-cloud-cell"
-    _, attested, _ = _validation_messages(deploy_tier, policy)
+    _, attested, *_ = _validation_messages(deploy_tier, policy)
     upgraded = _admission_of_a_live_policy(
         lambda: _cellctl_applies(
             deploy_tier, cellctl_cell.statefulset(unsigned_image), dry_run=True
