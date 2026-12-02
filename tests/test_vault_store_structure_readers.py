@@ -6,11 +6,14 @@ import shutil
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_admitted_view import settle
 from test_vault_store_graph_readers import record_store_reads
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
+from test_vault_store_readers import EXTERNAL, restrict_external
 
 from exomem import commands, find, overview, semantic_census
+from exomem.governance.principal import request_scope
 from exomem.vault_store import read, write
 from exomem.writer_lease import invoke_command
 
@@ -55,6 +58,37 @@ def test_capped_overview_keeps_empty_folders_in_the_owner_count(stored):  # noqa
     (stored / "Empty folder").mkdir()
     after = invoke_command(command, stored, max_depth=0)["tree"][0]["children_omitted"]
     assert after == before + 1
+
+
+def test_withheld_file_does_not_change_overview_conflicts_or_leaf_refusal(stored, writer):  # noqa: F811
+    folder = "Knowledge Base/Notes/Inventory"
+    original = f"{folder}/Registry.md"
+    copy = f"{folder}/Registry 2.md"
+    restrict_external(stored, 'tags: ["secret"]')
+    write.commit(writer, put(copy, b"# Registry copy\n"))
+    settle(stored, writer)
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+
+    def report():
+        return invoke_command(command, stored, path=folder)
+
+    def refusal(path):
+        with pytest.raises(ValueError) as error:
+            invoke_command(command, stored, path=path)
+        return str(error.value)
+
+    with request_scope(EXTERNAL):
+        before = report()
+        missing = refusal(original)
+    write.commit(writer, put(original, b"---\ntags: [secret]\n---\n# Registry\n"))
+    settle(stored, writer)
+
+    with request_scope(EXTERNAL):
+        assert report() == before
+        assert refusal(original) == missing
+        assert refusal(copy).startswith("NOT_A_DIR:")
+    assert report()["junk"]["sync_conflicts"] == ["Registry 2.md"]
+    assert refusal(original).startswith("NOT_A_DIR:")
 
 
 def test_semantic_census_batches_pages_and_keeps_file_and_byte_limits(

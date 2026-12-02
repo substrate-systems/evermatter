@@ -111,7 +111,19 @@ def _resolve_subtree(root: Path, path: str) -> tuple[Path, str]:
         # ``.``.  Normalize that selector before the closed path classifier;
         # dot components remain forbidden everywhere below the root.
         rel = ""
-    if store_mode.store_mode_for_reads(root) and rel and (
+    store_mode_read = store_mode.store_mode_for_reads(root)
+
+    def refuse_leaf() -> None:
+        if store_mode_read:
+            from .governance import egress
+
+            if egress.caller_restricted(root):
+                keep = egress.release_walk_filter(root)
+                if keep is not None and not keep(rel):
+                    raise OverviewError("NOT_FOUND", f"no such vault path: {rel}")
+        raise OverviewError("NOT_A_DIR", f"not a directory: {rel}")
+
+    if store_mode_read and rel and (
         store_read.serves(root, rel) or store_read.holds_folder(root, rel)
     ):
         if (is_governance_path(rel) or reserved_paths.classify_logical(rel).blocked
@@ -121,7 +133,7 @@ def _resolve_subtree(root: Path, path: str) -> tuple[Path, str]:
             return root / rel, rel
         if not store_read.page_exists(root, rel):
             raise OverviewError("NOT_FOUND", f"no such vault path: {rel}")
-        raise OverviewError("NOT_A_DIR", f"not a directory: {rel}")
+        refuse_leaf()
     if rel:
         if Path(rel).is_absolute() or rel.startswith(".."):
             raise OverviewError("INVALID_PATH", f"path escapes the vault: {path!r}")
@@ -169,7 +181,7 @@ def _resolve_subtree(root: Path, path: str) -> tuple[Path, str]:
     if not scan.exists():
         raise OverviewError("NOT_FOUND", f"no such vault path: {rel or '.'}")
     if not scan.is_dir():
-        raise OverviewError("NOT_A_DIR", f"not a directory: {rel}")
+        refuse_leaf()
     return scan, rel
 
 
@@ -220,6 +232,9 @@ def overview(
     from .governance import egress as _egress
 
     release_keep = _egress.release_walk_filter(root)
+    restricted_store_read = (
+        store_mode.store_mode_for_reads(root) and _egress.caller_restricted(root)
+    )
 
     dirstats: dict[str, _DirStat] = {}
     skipped_dirs: set[str] = set()
@@ -281,7 +296,6 @@ def overview(
         st = dirstats.setdefault(rp, _DirStat(path=rp, depth=depth))
         st.children = [f"{rp}/{d}" if rp else d for d in dirnames]
 
-        name_set = set(filenames)
         kept_files = []
         for fn in filenames:
             if not include_hidden and fn.startswith("."):
@@ -299,6 +313,7 @@ def overview(
                 st.pruned_direct += 1
                 continue
             kept_files.append(fn)
+        name_set = set(kept_files if restricted_store_read else filenames)
         if source is not None:
             source.prefetch(
                 [stored_entries[fn] for fn in kept_files
@@ -393,12 +408,11 @@ def overview(
     # select shown folders: depth cap rolls deeper folders into ancestors,
     # breadth cap keeps the busiest children with an explicit omitted count
     shown: dict[str, int] = {}
-    filter_depth_counts = store_mode.store_mode_for_reads(root) and _egress.caller_restricted(root)
 
     def _select(rp: str) -> None:
         st = dirstats[rp]
         children = st.children
-        if release_keep is not None and (st.depth < max_depth or filter_depth_counts):
+        if release_keep is not None and (st.depth < max_depth or restricted_store_read):
             # Use the same visible children for the tree and its omitted count.
             children = [child for child in children if dirstats[child].files_rec > 0]
         if st.depth >= max_depth:

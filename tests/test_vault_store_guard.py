@@ -14,14 +14,15 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_admitted_view import settle
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
-from test_vault_store_readers import EXTERNAL, restrict_external
+from test_vault_store_readers import EXTERNAL, IDENTITY, restrict_external
 from test_vault_store_scope_sets import OPEN, SECRET, commit, page
 
-from exomem import lexstore, request_budget
+from exomem import lexstore, memory_refs, request_budget
+from exomem import vault as vault_module
 from exomem.collection_store import connection
 from exomem.governance import trusted_views
 from exomem.governance.principal import request_scope
-from exomem.vault_store import read, store_guard
+from exomem.vault_store import derivation, read, store_guard
 
 
 @pytest.fixture(scope="module")
@@ -158,6 +159,22 @@ def test_a_denied_table_refuses_a_direct_read_and_the_views_still_read_it(stored
         assert (OPEN,) in views.execute(f'SELECT path FROM "{trusted}"').fetchall()
         assert views.execute("SELECT count(*) FROM named_pages").fetchone()[0] >= 1
         assert views.execute(f'SELECT count(*) FROM "{trusted}"').fetchone()[0] >= 1
+
+
+def test_pending_identity_and_inbound_checks_use_trusted_page_reads(stored, writer, monkeypatch):  # noqa: F811
+    commit(writer, {
+        OPEN: f"---\ntitle: Open\nexomem_id: {IDENTITY}\n---\n[[{SECRET[:-3]}]]\n".encode(),
+        SECRET: page("title: Target\n"),
+    })
+    with writer.handle.transaction() as tx:
+        derivation.enqueue(tx, [OPEN], [], 1, "2000-01-01T00:00:00Z")
+        tx.execute("UPDATE store_derivation_queue SET attempts = 1 WHERE path = ?", (OPEN,))
+    monkeypatch.setattr(store_guard, "DENIED", frozenset({"store_pages"}))
+    with read.request_snapshot(stored), read.snapshot(stored) as snapshot, store_guard.recording() as recorded:
+        assert memory_refs.ReferenceIndex(stored).resolve(IDENTITY) == OPEN
+        inbound = vault_module.store_inbound_wikilinks(snapshot.connection, [SECRET])
+        assert {link.path for link in inbound[SECRET]} == {OPEN}
+    assert recorded == []
 
 
 def test_no_trusted_view_exists_for_a_table_that_no_reader_needs_whole(empty_store):

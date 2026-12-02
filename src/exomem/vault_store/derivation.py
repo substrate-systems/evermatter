@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, TypeVar
 from .. import find, foreground_priority, media_capacity, writer_lease
 from ..cli_ops import OpError
 from ..collection_store import connection
+from ..governance import trusted_views
 from . import dependency_pass, derive, mode, name_mention_pass, read, rederive, resident_catalogue
 
 if TYPE_CHECKING:
@@ -471,10 +472,11 @@ def _pending_paths(conn: Connection, paths: Iterable[str] | None) -> dict[str, i
 
 def _bodies(conn: Connection, paths: list[str]) -> Iterator[tuple[str, bytes]]:
     """The stored bytes of each of ``paths`` that the store holds a page at, in keyed reads."""
+    pages = trusted_views.source(conn, "store_pages")
     for start in range(0, len(paths), read.KEYS_PER_QUERY):
         batch = paths[start : start + read.KEYS_PER_QUERY]
         yield from ((path, bytes(body)) for path, body in conn.execute(
-            f"SELECT path, body FROM store_pages WHERE path IN ({', '.join('?' * len(batch))})", batch,
+            f"SELECT path, body FROM {pages} WHERE path IN ({', '.join('?' * len(batch))})", batch,
         ))
 
 
@@ -536,11 +538,12 @@ def underived_parsed(
     found: dict[str, _Parsed | None] = dict.fromkeys(pending)
     failed = [path for path, attempts in pending.items() if attempts]
     hashes: dict[str, str] = {}
+    metadata = trusted_views.source(conn, "store_pages_meta")
     for start in range(0, len(failed), read.KEYS_PER_QUERY):
         batch = failed[start : start + read.KEYS_PER_QUERY]
         marks = ", ".join("?" * len(batch))
         hashes.update(
-            conn.execute(f"SELECT path, sha256 FROM store_pages WHERE path IN ({marks})", batch)
+            conn.execute(f"SELECT path, sha256 FROM {metadata} WHERE path IN ({marks})", batch)
         )
     to_parse = [path for path, attempts in pending.items() if not attempts]
     with _PARSED_LOCK:
