@@ -230,16 +230,13 @@ A shorter window needs master-key epoch rotation: re-wrap every live root key un
 
 The CSI node-publish Secret therefore cannot carry a content key. A Secret deleted right after the mount still reaches datastore history and snapshots. The outer volume passphrase is an infrastructure key: it stays in the node-publish Secret as in standard mode, because it alone yields only the inner layer's ciphertext. The cell's content scratch lives inside the inner layer or in memory (D1, "Content scratch").
 
-**The key channel** is chosen by task 5.1 from two candidates. Both keep the outer CSI LUKS layer under the cell's per-cell infrastructure key, and add an inner layer under a content key that only the tenant's wrap releases:
+**Decision (2026-12-02).** Use a node-local unlock agent with an inner LUKS2 layer. Ship the recovery code first. Add passkeys behind a default-off flag. Qualify them on iCloud Keychain, Google Password Manager, Windows Hello and 1Password before rollout.
 
-1. A **node-local unlock agent** receives the key wrapped to its own ephemeral key, over a channel outside the Kubernetes API. It opens an inner LUKS2 layer on the cell's volume and keeps the key only in kernel dm-crypt state and its own memory, until the open completes.
-2. An **in-pod FUSE encryption layer** (for example, gocryptfs) holds the key in the runtime's memory.
-
-The criteria are the privileges each needs, the SQLite write latency measured on a real cell, and maintenance cost. cellctl does not connect to cells (the `cloud-cell` contract), so the key reaches a cell through the gateway's existing cell route or through the node agent. Backups and media jobs of an unlocked tenant-locked cell get their content keys through the same channel, never a Secret; task 5.1 covers that path too.
+The agent opens the inner layer on the existing per-cell CSI infrastructure volume. It holds the unwrapped keys in memory and passes the volume key to dm-crypt. The stock CSI node plugin handles the outer layer. The cell, backup and media pods stay in restricted namespaces and get only the filesystem or the purpose key they use.
 
 #### Early check 5.1 measurements (2026-11-06)
 
-The channel decision is still open. This section records the evidence for it.
+This section records the original comparison with in-pod FUSE, which requires device and mount privileges in each cell pod.
 
 **SQLite write latency.** The measurement ran on the cell storage stack from the 1.1 drill: a Hetzner CSI volume (LUKS1, ext4) on a cx23 server with AES-NI. It is a synthetic workload with the collection store's settings (`journal_mode=WAL`, `synchronous=FULL`), not a running cell. Each round made 1,000 single-row commits of 4 KiB, one 20,000-row bulk transaction of 1 KiB rows, and 5,000 point reads after a cache drop. Rounds rotated the layer order. The ranges below span three rounds per layer, and the baseline spans six.
 
@@ -280,7 +277,17 @@ These are descriptive single-host results, without confidence intervals. The blo
 
 The main risk is a provider that reports PRF as enabled and returns no output or a different output, not missing support. A passkey wrap therefore needs an enrolment round trip that unlocks twice, a key-check value, `userVerification: required`, and a per-credential salt. It never replaces a working wrap and is never the only one. The recovery code remains mandatory.
 
-**Recommendation for the decision.** Use the node-local unlock agent with the inner LUKS2 layer at the block layer, and confirm raw-block encryption with the pinned driver first. Ship the recovery code first. Add the passkey wrap after it, behind a default-off flag, until a real-device pass covers iCloud Keychain, Google Password Manager, current Windows 11 and 1Password.
+**Raw-block attachment (2026-12-02).** The disposable provider test reproduced a stale mapper after physical detach with the previous driver. The official chart and driver release with the upstream fix reopened the same inner LUKS2 volume after physical reattach. The outer infrastructure key exposed only inner-layer ciphertext. This proves the storage primitive. Task 5.1 still measures a serving cell, and task 5.2 proves the path into a restricted pod. [Upstream CSI release](https://github.com/hetznercloud/csi-driver/releases/tag/v2.24.2)
+
+#### Node-local unlock boundary
+
+- **Placement.** Keep the raw claim and its per-cell device consumer in a platform namespace. Give the node agent the outer raw device through Kubernetes `volumeDevices`. Validate the claim UID, volume and node against the cell's current storage binding before opening it. The tenant pod receives a filesystem claim and has no access to the raw claim, mount privileges or host paths.
+- **Filesystem publication.** Start with Kubernetes' built-in node-bound local PV for the agent's mounted filesystem. Prebind it to the cell's named claim and retain the data volume when the mount changes. If a replacement consumer can read a stale mount, use a node CSI publisher that binds publication to the authenticated consumer. Prove the replacement check before committing to either mount implementation. [Kubernetes local volumes](https://kubernetes.io/docs/concepts/storage/volumes/#local) · [Raw block claims](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#raw-block-volume-support)
+- **Routing.** The gateway derives the cell from the existing authenticated account-to-cell mapping. It verifies the agent's platform identity against that cell's assigned node before it returns an ephemeral public key. The browser trusts its authenticated control-plane session. cellctl assigns placement and publishes readiness and lock state. It has no client for the content-key channel. The Kubernetes API receives placement and state metadata.
+- **Key transfer.** Use a maintained HPKE implementation and one versioned suite across clients. Authenticate the agent's ephemeral public key and bind the envelope to cell ID, operation, attempt, recipient instance and expiry. The agent accepts an attempt once and only for the current placement. The browser and the agent hold the unwrapped root key. The gateway forwards the envelope without logging its body. [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180.html)
+- **Consumers.** Authorise runtime and job access against the current placement and consumer instance. The node agent hands an authorised job only the key for its purpose and the job holds it in memory. An unplanned restart of either a container or a pod must require a fresh tenant unlock before any content reader can start. Keep a dead instance's mount and local key channel closed to its replacement even when it uses the same claim or Pod UID.
+
+The local PV reuses kubelet's filesystem mounting and scheduling. A custom CSI publisher adds a privileged driver lifecycle and is justified only if the built-in mount cannot enforce consumer revocation. Cryptsetup and dm-crypt own disk encryption in either case. The agent owns the binding from the authorised key envelope to a live volume and consumer. Measure lock and unlock on a serving cell and keep the ordinary gateway route to its existing request path. The unlock path uses one indexed cell lookup, one node request at a time, and one in-flight attempt per cell.
 
 **Enabling the lock**
 - The tenant's client generates a recovery code. A passkey adds a second wrap where the platform supports the WebAuthn PRF extension. Each derives a key-encryption key through HKDF, and the cell root key is wrapped under each.
@@ -291,9 +298,9 @@ The main risk is a provider that reports PRF as enabled and returns no output or
 
   Earlier keys still sit in platform backups (D2). So does the platform-wrapped copy that every cell holds until its tenant confirms the recovery code, a new cell included. Status therefore shows `lock_complete_at` for every tenant-locked cell: the time the last platform copy was destroyed, plus the longest platform backup retention. The privacy copy for that cell states the date.
 
-**Unlocking.** The control plane serves the tenant's client the wrapped cell root key. The client unwraps it locally and wraps it to the chosen channel's ephemeral key. That ephemeral key is bound to the cell, the operation, a one-use attempt ID and an expiry. Because TLS ends on the operator's node, this flow protects the key against storage, logs and automation. It does not protect against root on that node, and the threat model says so.
+**Unlocking.** The control plane serves the tenant's client the wrapped cell root key. The client unwraps it locally and encrypts it to the node agent as described above. Root on the node can still inspect an unlocked cell.
 
-**Planned restarts** (upgrade, rollout, a hold that stops the cell) hand the key from the running instance to its replacement through the same channel. A handover:
+**Planned restarts** (upgrade, rollout, a hold that stops the cell) let the node agent encrypt the running instance's key to its authorised replacement through the same channel. A handover:
 - is one per cell at a time;
 - expires within a configured bound;
 - is bound to the replacement instance's ephemeral key;
@@ -650,7 +657,7 @@ Task 7 checks the Scaleway row on a rented host. The other rows stay as read, wi
 | Presence check | OpenSSH `-sk` keys; a FIDO2 age plugin for escrowed admin credentials | None |
 | Image provenance | GitHub artifact attestations from the existing release workflow; Sigstore policy-controller or Kyverno | The admission policy |
 | Image-only deploys | ValidatingAdmissionPolicy with CEL | The rule itself |
-| Tenant lock | WebAuthn PRF, HKDF, AES-GCM; LUKS2 or gocryptfs for the inner layer | The unlock and handover channel, because no maintained component binds a user-held key to a volume without the Kubernetes API |
+| Tenant lock | HPKE, WebAuthn PRF, HKDF, AES-GCM, LUKS2 and Kubernetes persistent volumes | The unlock and handover channel binds a user-held key to a live volume and its authorised consumers |
 | Access log | — | Its derivation from the record, which is cell-specific |
 | Confidential cells (parked) | Kata Confidential Containers, snphost and snpguest, the AMD key distribution service | Deferred |
 

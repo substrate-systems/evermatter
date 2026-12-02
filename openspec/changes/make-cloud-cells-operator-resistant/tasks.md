@@ -73,7 +73,7 @@ These tasks stay open until their named live evidence exists.
 
 ## 5. Tenant lock
 
-- [ ] 5.1 Early check: choose the tenant-lock key channel. The candidates are a node-local unlock agent with an inner LUKS2 layer, and an in-pod FUSE layer. Compare their privileges, SQLite write latency on a real cell, and maintenance. Measure WebAuthn PRF support in the browsers and password managers that tenants use, and decide whether passkey wrapping ships with the recovery code or after it. Evidence: both measurements and the support matrix, with dates and sources, recorded in design D3.
+- [ ] 5.1 Qualify the selected node-local unlock agent, with an inner LUKS2 layer and recovery code first. Record the comparison of privileges, maintenance and SQLite write latency on a serving cell in design D3. Verify on disposable K3s that the mount keeps the cell pod restricted and closes access on an unplanned container restart. Record the WebAuthn PRF support matrix with dates and sources. Keep passkeys off by default until the real-device check passes.
 - [ ] 5.2 Implement the cellctl, gateway and runtime halves:
   - storage of the tenant's wraps;
   - the chosen key channel;
@@ -83,8 +83,8 @@ These tasks stay open until their named live evidence exists.
   - restore and relocation waiting for unlock;
   - return to standard mode.
 
-  Evidence: rehearsal tests that cover each scenario in `cloud-cell-key-custody`. After an unlock and a handover, a search of the cluster datastore, a datastore snapshot taken during the unlock, the control database and the logs finds no content key or platform-unwrappable root key, and the infrastructure key found there opens only inner-layer ciphertext. A content canary written while unlocked appears on no node path outside the inner layer or memory after a crash.
-- [ ] 5.3 Implement the control plane's flow (separate repository): the opt-in warning, recovery code generation and saved-code check, passkey wrapping, unlock and leaving the lock. Evidence: an end-to-end rehearsal of enabling the lock, crashing, unlocking with the recovery code and upgrading without a second unlock.
+  Evidence: rehearsal tests that cover each scenario in `cloud-cell-key-custody`. Reject replay, expiry, a different cell or operation, and an obsolete node or consumer. After an unlock and a handover, search the cluster datastore, a snapshot taken during unlock, the control database and the logs for content keys and platform-unwrappable root keys. Confirm the infrastructure key opens only inner-layer ciphertext. After an unplanned restart, confirm neither the replacement runtime nor a content-reading job can read the content canary until the tenant unlocks again. Search node paths outside the inner layer and memory for the canary.
+- [ ] 5.3 Implement the control plane's flow (separate repository): the opt-in warning, recovery code generation and saved-code check, unlock and leaving the lock. Rehearse enabling the lock, crashing, unlocking with the recovery code and upgrading without a second unlock. Add passkey wrapping behind a default-off flag. Verify that a failed passkey enrolment cannot replace a working recovery-code wrap.
 - [ ] 5.4 Reconcile sleep with `add-cloud-cell-sleep`, whichever change becomes canonical first. A tenant-locked cell is set never to sleep, capacity counts it as awake, and `CELL_LOCKED` stays distinct from `CELL_WAKING`. Evidence: strict OpenSpec validation of the reconciled requirements, and a rehearsal in which an idle tenant-locked cell stays awake.
 - [ ] 5.5 When `add-cloud-media-store`'s privacy-copy requirement is canonical, change it to say that the media key bundle is under the cell root key, and is tenant-held in tenant-locked mode. Evidence: strict OpenSpec validation of that update.
 
