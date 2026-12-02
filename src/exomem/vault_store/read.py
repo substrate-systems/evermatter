@@ -260,9 +260,12 @@ class StoreSnapshot:
         folder's vault-relative path, or "" for the vault root. Fetch bounded batches of keys and
         skip the rest of each child folder before issuing the next query.
         """
+        from .. import request_budget
+
         prefix = f"{dir_rel}/" if dir_rel else ""
         lower = prefix
         while True:
+            request_budget.checkpoint()
             rows = self.connection.execute(
                 "SELECT path FROM store_pages WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
                 (lower, prefix + AFTER, KEYS_PER_QUERY),

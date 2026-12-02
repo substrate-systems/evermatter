@@ -1572,8 +1572,9 @@ def test_stored_lifecycle_primary_authorization_does_not_grow_with_denied_histor
 
 
 @pytest.mark.parametrize("publication_check", [1, 2], ids=["entry", "completion"])
-def test_anchor_publication_refuses_a_lifecycle_alias_admitted_after_planning(
-    served, writer, monkeypatch, public_matter_writer, publication_check,  # noqa: F811
+@pytest.mark.parametrize("operation", ["anchor", "observation"])
+def test_publication_refuses_a_lifecycle_alias_admitted_after_planning(
+    served, writer, monkeypatch, public_matter_writer, publication_check, operation,  # noqa: F811
 ):
     _, authenticate = public_matter_writer
     _page_with_a_lifecycle_record(served, writer, related=True)
@@ -1592,9 +1593,9 @@ def test_anchor_publication_refuses_a_lifecycle_alias_admitted_after_planning(
     checked = 0
 
     def admit_alias_during_publication(*args, **kwargs):
-        if not kwargs.get("anchor_landings"):
+        validate = kwargs.get("validate_prepared_bindings")
+        if validate is None:
             return real_commit(*args, **kwargs)
-        validate = kwargs["validate_prepared_bindings"]
 
         def recheck():
             nonlocal checked
@@ -1607,10 +1608,14 @@ def test_anchor_publication_refuses_a_lifecycle_alias_admitted_after_planning(
         return real_commit(*args, **kwargs)
 
     monkeypatch.setattr(batch, "commit_batch", admit_alias_during_publication)
-    units = _anchor_every_unit(served, writer, monkeypatch, who=who)
+    if operation == "anchor":
+        units = _anchor_every_unit(served, writer, monkeypatch, who=who)
+        assert all(unit_anchors.lookup(served, unit.unit_ref) is None for unit in units)
+    else:
+        with principal.request_scope(who), pytest.raises(ValueError, match="^STALE_SEMANTIC_WRITE:"):
+            commands.op_observe_memory(served, path=LIFECYCLE_PAGE, category="rule", content="Log the tide table.")
 
     assert checked == publication_check
-    assert all(unit_anchors.lookup(served, unit.unit_ref) is None for unit in units)
     assert stored_body(served, LIFECYCLE_PAGE) == page_before
     assert stored_body(served, slot.reference) == slot_before
 

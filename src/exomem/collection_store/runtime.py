@@ -2854,7 +2854,13 @@ class StoreServer:
                 checked, authority = check.result()
                 if time.monotonic() - checked > self.manager._mutation_timeout_seconds:
                     authority = unit_anchors.Outcome.RETRY
-                with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
+                # The lifecycle census can pass through several bounded name batches. Leave the
+                # request queued if the installed store writer's allowance ends during that work.
+                budget = request_budget.ReadCheckpoint(
+                    request_budget.RequestBudget(seconds=self.manager._mutation_timeout_seconds),
+                )
+                with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+                      request_budget.checking(budget)):
                     landed = unit_anchors.run(writer, request, authority)
                 if landed:
                     self._anchor_batch = deque(item for item in self._anchor_batch if item.unit_ref not in landed)

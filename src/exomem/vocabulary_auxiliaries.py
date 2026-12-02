@@ -434,16 +434,19 @@ def primary_admission(
         return compiled, denied
 
     def prepare() -> Callable[[str], bool]:
-        # One invocation reuses host resolution; source and admission checks stay live.
+        # A census reuses one live Access decision and one primary proof for all its children.
         with state_paths.resolution_scope():
             compiled, denied = check_primary()
+            _, indexable = access.indexable_filter(root)
 
         def admit(path: str) -> bool:
             # The auxiliary adds its own path selectors to the primary's admitted metadata.
             return (
-                not access.refuse_if_excluded(root, path)
-                and all(not denied.intersection(membership.evaluate_metadata_selectors(replace(subject, path=path), compiled))
-                        for subject in subjects)
+                (indexable is None or indexable(path))
+                and (not denied or all(
+                    not denied.intersection(membership.evaluate_metadata_selectors(replace(subject, path=path), compiled))
+                    for subject in subjects
+                ))
             )
 
         return admit

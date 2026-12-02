@@ -1253,7 +1253,7 @@ def _stored_lifecycle_census(
 
 
 def _recheck_stored_lifecycle_census(
-    root: Path, census: vault.DirectoryCensusGuard, admission: Callable[[str], bool],
+    root: Path, census: vault.PathGuard | vault.DirectoryCensusGuard, admission: Callable[[str], bool],
 ) -> None:
     if not isinstance(census, _StoredLifecycleCensus):
         return

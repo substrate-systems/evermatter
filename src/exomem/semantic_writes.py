@@ -2627,7 +2627,8 @@ def _commit_existing_locked(
     The batch's index fan-out runs as the namespace is released, so its report
     lands in `index_reports` after this returns; the caller attaches it.
     """
-    from . import vocabulary_auxiliaries
+    from . import state_paths, vocabulary_auxiliaries
+    from .governance import policy
 
     admission = None
     if preflight.applicability == "full" and preflight.after.identity_kind == "exomem_id":
@@ -2845,8 +2846,13 @@ def _commit_existing_locked(
         for reference in custody_refs:
             source_custody.require_publishable(root, reference)
         if admission is not None:
-            if not admission(relation_review.lifecycle_prepared_path(root, preflight.after.identity).relative_to(root).as_posix()):
-                raise ValueError("WRITE_REFUSED: target is unavailable")
+            with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
+                check_path = admission.prepare()
+                slot = relation_review.lifecycle_prepared_path(root, preflight.after.identity).relative_to(root).as_posix()
+                if not check_path(slot):
+                    raise ValueError("WRITE_REFUSED: target is unavailable")
+                for guard in required_guards:
+                    relation_review._recheck_stored_lifecycle_census(root, guard, check_path)
             if publication_entered and preflight.primary_guard.leaf_policy != "store":
                 # Files publish before this call; the store publishes every after-image atomically later.
                 source, _ = vault.read_guarded_text(root, root / preflight.path)
