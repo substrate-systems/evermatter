@@ -195,6 +195,18 @@ def test_an_integer_that_json_extract_would_round_refuses_the_pair(store, monkey
     assert "total" not in entry and "by_state" not in entry
 
 
+def test_distinct_integer_states_that_sqlite_would_merge_refuse_the_pair(store, monkeypatch, corpus_cache_on):
+    fields = FIELDS.replace("type: enum, enum: [settled, provisional]", "type: integer")
+    build(store, monkeypatch, layout="markdown-items", fields=fields, rows=(
+        ("r1", MARA_REF, 10, 2**63, "2026-11-01", "first state"),
+        ("r2", MARA_REF, 20, 2**63 + 1, "2026-11-02", "second state"),
+    ))
+
+    [entry] = blocks(_activate(store.root, turn=TURN))
+    assert entry["state"] == "unavailable" and entry["reason"]
+    assert "total" not in entry and "by_state" not in entry
+
+
 @pytest.mark.parametrize("layout", ["sqlite", "markdown-items"], ids=["typed rows", "json rows"])
 @pytest.mark.parametrize(("settled", "settled_sum", "total", "sentence"), [
     ((0.1, 0.2, -4.15), -3.85, 8.5,

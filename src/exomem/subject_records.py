@@ -730,4 +730,6 @@ def _json_state(cells: Iterable[Any]) -> Any:
         return None
     if kind in ("true", "false"):
         return kind == "true"
+    if kind == "integer" and type(value) is not int:
+        raise ValueError("a JSON integer state is outside the SQLite integer range")
     return value
