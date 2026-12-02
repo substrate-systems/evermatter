@@ -35,6 +35,9 @@ from .writer_lease import LeaseConfig
 log = logging.getLogger(__name__)
 
 
+CLOUD_CELL_SCOPE = "cloud:cell"
+
+
 class CloudCellAccessToken(AccessToken):
     """Verified Cloud credential provenance; copying claims does not copy this type."""
 
@@ -44,7 +47,7 @@ class CloudCellAccessToken(AccessToken):
         return cls(
             token="exomem-cloud-cell",
             client_id=cell_id,
-            scopes=["cloud:cell"],
+            scopes=[CLOUD_CELL_SCOPE],
             claims={"sub": cell_id, "iss": "exomem-cloud-cell"},
         )
 
@@ -66,7 +69,7 @@ class CloudCellTokenVerifier(TokenVerifier):
         token: str | None,
         previous_token: str | None = None,
     ) -> None:
-        super().__init__(required_scopes=["cloud:cell"])
+        super().__init__(required_scopes=[CLOUD_CELL_SCOPE])
         if not cell_id.strip():
             raise ValueError("cell_id is required")
         self._cell_id = cell_id

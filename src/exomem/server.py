@@ -36,6 +36,7 @@ from . import (
     capabilities,
     client_config,
     cloud_cell,
+    cloud_containment,
     context_refs,
     edit_operations,
     guards,
@@ -303,11 +304,16 @@ class ExomemFastMCP(FastMCP):
         transport = kwargs.get("transport", "http")
         stateless = fastmcp.settings.stateless_http if stateless_http is None else stateless_http
         proof_only = stateless and transport != "sse"
-        if isinstance(self.auth, CloudCellTokenVerifier) and not (proof_only or self.auth.has_bearer):
-            raise cloud_cell.CloudConfigError(
-                "CLOUD_CELL_CONFIG_MISSING",
-                "a stateful Cloud transport requires a cell bearer. Select stateless Streamable HTTP for a proof-only cell",
-            )
+        if isinstance(self.auth, CloudCellTokenVerifier) and not proof_only:
+            if cloud_containment.ENFORCE:
+                raise cloud_cell.CloudConfigError(
+                    "CLOUD_CELL_CONFIG_INVALID", "Cloud proof enforcement requires stateless Streamable HTTP"
+                )
+            if not self.auth.has_bearer:
+                raise cloud_cell.CloudConfigError(
+                    "CLOUD_CELL_CONFIG_MISSING",
+                    "a stateful Cloud transport requires a cell bearer. Select stateless Streamable HTTP for a proof-only cell",
+                )
         configured_path = kwargs.get("path")
         if configured_path is None and args:
             configured_path = args[0]
@@ -337,17 +343,17 @@ class ExomemFastMCP(FastMCP):
         app = super().http_app(*args, stateless_http=stateless_http, **kwargs)
         # FastMCP prepends authentication to the supplied middleware list.
         app.add_middleware(WorkerRequestTimingMiddleware)
-        if isinstance(self.auth, CloudCellTokenVerifier):
+        if isinstance(self.auth, CloudCellTokenVerifier) and proof_only:
             from fastmcp.server.auth.middleware import RequireAuthMiddleware
 
             from .cloud_origin import CloudOriginMiddleware
 
-            # Wrap FastMCP's actual routes. Only the stateless endpoint admits a cell-scoped proof as transport auth.
+            # Only the stateless route may use a cell-scoped proof or bind its origin.
             protected = [route for route in app.routes if isinstance(getattr(route, "app", None), RequireAuthMiddleware)]
-            if len(protected) != (2 if transport == "sse" else 1):
+            if len(protected) != 1:
                 raise RuntimeError("FastMCP Cloud authentication routes were not found")
             for route in protected:
-                route.app = CloudOriginMiddleware(route.app, proof_only=proof_only)
+                route.app = CloudOriginMiddleware(route.app)
         if stateless_http:
             endpoint_found = False
             for route in app.routes:

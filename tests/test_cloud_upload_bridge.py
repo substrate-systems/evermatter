@@ -637,8 +637,9 @@ def test_cell_without_either_authentication_method_refuses_startup(vault, monkey
         server.build_server(require_auth=True)
 
 
-def test_stateful_cloud_mcp_keeps_the_bearer_gate(vault, monkeypatch):
+def test_stateful_cloud_mcp_keeps_the_bearer_gate(vault, monkeypatch, caplog):
     key = _configure_cell(monkeypatch)
+    caplog.set_level(logging.INFO)
     mcp = server.build_server(require_auth=True)
     try:
         app = mcp.http_app(stateless_http=False, json_response=True)
@@ -656,6 +657,7 @@ def test_stateful_cloud_mcp_keeps_the_bearer_gate(vault, monkeypatch):
             return proof_only.status_code, both.status_code
 
         assert _run(app, scenario) == (401, 200)
+        assert _credential_events(caplog) == []
     finally:
         mcp._exomem_local_runtime_activation._shutdown.set()
 
@@ -691,6 +693,20 @@ def test_cell_without_a_bearer_starts_and_accepts_a_proof(vault, monkeypatch):
 
     assert handoff["upload_url"] == UPLOAD_URL and handoff["committed"] is False
     assert neither.status_code == 401
+
+
+def test_a_gateway_proof_must_satisfy_the_routes_required_scopes(vault, monkeypatch):
+    key = _configure_cell(monkeypatch)
+    mcp = server.build_server(require_auth=True)
+    try:
+        mcp.auth.required_scopes.append("cloud:extra-test-scope")
+        app = mcp.http_app(stateless_http=True, json_response=True)
+        response = _run(app, lambda client: _list_tools(client, bearer=False, headers=_mcp_origin(key, LOGIN_A)))
+    finally:
+        mcp._exomem_local_runtime_activation._shutdown.set()
+
+    assert response.status_code == 403
+    assert response.json()["error"] == "insufficient_scope"
 
 
 def test_report_mode_without_a_gateway_key_logs_a_bearer_as_bearer_only_with_the_proof_unconfigured(

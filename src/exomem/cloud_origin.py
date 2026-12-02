@@ -328,11 +328,15 @@ def _report_request(
 
 
 class CloudOriginMiddleware:
-    """Bind the signed origin. On a stateless route the proof can supply transport auth."""
+    """Use a signed origin to authenticate one stateless Cloud MCP request."""
 
-    def __init__(self, bearer_gate, *, proof_only: bool) -> None:
+    def __init__(self, bearer_gate) -> None:
+        from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
+
         self.bearer_gate = bearer_gate
-        self.proof_only = proof_only
+        self.proof_gate = RequireAuthMiddleware(
+            bearer_gate.app, bearer_gate.required_scopes, bearer_gate.resource_metadata_url,
+        )
         self.enforce = cloud_containment.ENFORCE
 
     async def __call__(self, scope, receive, send) -> None:
@@ -361,18 +365,13 @@ class CloudOriginMiddleware:
                 await self.bearer_gate(scope, receive, send)
             return
 
-        if not self.proof_only:
-            with bound(request_origin):
-                await self.bearer_gate(scope, receive, send)
-            return
-
         access_token = CloudCellAccessToken.for_cell(request_origin.origin.cell_id)
         user = AuthenticatedUser(access_token)
         verified_scope = {**scope, "user": user, "auth": AuthCredentials(access_token.scopes)}
         user_context = auth_context_var.set(user)
         try:
             with bound(request_origin):
-                # The native gate requires an Authorization header. The verified proof supplies the caller here.
-                await self.bearer_gate.app(verified_scope, receive, send)
+                # The SDK enforces the route's scopes using the verified principal.
+                await self.proof_gate(verified_scope, receive, send)
         finally:
             auth_context_var.reset(user_context)
