@@ -51,20 +51,25 @@ PLAIN_LINK_REMEDIATION = (
     "keep the link in the body as a prose link."
 )
 ENTITY_CODE = "UNTYPED_ENTITY_RELATION_REFUSED"
+#: What the writer does when the other page is the user's own. The barrier never reads the owner's page (it
+#: leaks nothing about a page the writer cannot see), so the text points at the `owner_page` the agent already holds.
+_OWNER_PAGE_RULE = (
+    "When the other page is the user's own (`owner_page`), write the relation that the user's words name "
+    "on this page, pointing at the owner's page. Propose a new relation type when none fits, and keep the "
+    "user's words in this page's `relationship` field."
+)
 ENTITY_REMEDIATION = (
     "A plain link between two entities says they are connected without "
     "saying how, so a write cannot add one. Retry with the listed relation that the evidence "
     "states; when it states one the list lacks, propose a new relation type; when it does not "
-    "say how they relate, leave the edge out. When the other person is the user, record how they "
-    "relate in this page's `relationship` field instead."
+    f"say how they relate, leave the edge out. {_OWNER_PAGE_RULE}"
 )
 #: The generic-relation remediation for an edge between two entities, which takes no prose link.
 GENERIC_ENTITY_REMEDIATION = (
     "A generic relation says two pages are related and nothing more, so a write cannot add "
     "one. Retry with the listed relation that the evidence states; when it states one the list "
     "lacks, propose a new relation type; when it does not say how they relate, leave the edge out. "
-    "When the other person is the user, record how they relate in this page's `relationship` "
-    "field instead."
+    f"{_OWNER_PAGE_RULE}"
 )
 FALLBACK_CODE = "FALLBACK_RELATION_NEEDS_REVIEW"
 FALLBACK_REMEDIATION = (

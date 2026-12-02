@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s long-term memory (Evermatter, formerly Exomem). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: f42e27a81228edc4bd380cb79b21380bdbd886f8c32babeff41356642d6f55be
+  skill_contract: 2c0ce4650a8dff88964e135b2ab3c7880775b501c014f0e0971862e3f6013d1d
   version: "0.32.0"
 ---
 
@@ -41,6 +41,8 @@ or keep the link in prose in the body. Between two people or other entities, do 
 a prose link in place of a relation: when nothing says how they relate, leave the edge out
 and tell the user. Naming a person in prose with a wikilink stays fine. A write that adds
 the generic relation is refused, and so is a plain `links_to` edge between any two pages.
+A person who relates to the user takes a typed relation to the
+owner's own page (`owner_page`): see [writing](references/writing.md#people-and-the-owners-page).
 A weak relation commits from a reviewed preview only: `knows` says only that two people
 know each other, and `mentions` says only that this page mentions that one. A vault
 extension of either names a more specific meaning and needs no review.

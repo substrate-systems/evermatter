@@ -32,7 +32,15 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import dreamer_store, episode_capture, find_corpus, lifecycle_statuses, note_types, temporal
+from . import (
+    date_precision,
+    dreamer_store,
+    episode_capture,
+    find_corpus,
+    lifecycle_statuses,
+    note_types,
+    temporal,
+)
 from .vocabulary_fold import fold_term
 
 #: Every served item says this, the vocabulary advisory's exact phrase.
@@ -632,13 +640,15 @@ _HYDRATION_ROUTE_PAGES = 7
 _HYDRATION_UNITS_PER_PAGE = 8
 
 
-# Debt (page-type keys): `entity` is a note-type key; the note-type `role` states the fact.
-_ENTITY_TARGETS_SQL = (
-    "SELECT d.path, {edge} FROM graph_edges e JOIN graph_nodes d "
-    "ON d.node_key = e.dst_page_key "
-    "WHERE e.source_path = ? AND d.page_type = 'entity' AND d.path <> ? "
-    "ORDER BY d.path"
-)
+def _entity_targets_sql(edge: str, type_count: int) -> str:
+    """Entity hubs this page links, whose page type is one of `type_count` bound type keys."""
+    marks = ", ".join("?" for _ in range(type_count))
+    return (
+        f"SELECT d.path, {edge} FROM graph_edges e JOIN graph_nodes d "
+        "ON d.node_key = e.dst_page_key "
+        f"WHERE e.source_path = ? AND d.page_type IN ({marks}) AND d.path <> ? "
+        "ORDER BY d.path"
+    )
 
 #: A graph file node `f` dated after the bound date, as `_date` reads its
 #: dates. In SQL, so a row limit applies to qualifying rows only: a page that
@@ -715,8 +725,10 @@ def _hydration_entities(ctx: Context, rel_path: str) -> list[str]:
         (f"file:{rel_path}",),
     ).fetchone()
     linked: list[str] = []
+    hub_keys = note_types.entity_hub_keys()
     for path, *edge_row in graph.execute(
-        _ENTITY_TARGETS_SQL.format(edge=epistemic_graph.EDGE_COLUMNS), (rel_path, rel_path)
+        _entity_targets_sql(epistemic_graph.EDGE_COLUMNS, len(hub_keys)),
+        (rel_path, *hub_keys, rel_path),
     ):
         # Only a link this page's selected meaning authors names an entity, and a
         # Source citation is not one: its page's registry decides, so Python reads it.
@@ -726,7 +738,7 @@ def _hydration_entities(ctx: Context, rel_path: str) -> list[str]:
         linked.append(str(path))
         if len(linked) >= _HYDRATION_ENTITIES_PER_PAGE:
             break
-    entities = [rel_path] if own is not None and own[0] == "entity" else []
+    entities = [rel_path] if own is not None and note_types.entity_hub(own[0]) else []
     return [*entities, *(path for path in linked if path not in entities)]
 
 
@@ -774,7 +786,7 @@ def _hydration_detect(ctx: Context, entity: str, keep=None) -> dict[str, Any] | 
         "FROM graph_nodes WHERE node_key = ? AND kind = 'file'",
         (f"file:{entity}",),
     ).fetchone()
-    if node is None or node[0] != "entity":
+    if node is None or not note_types.entity_hub(node[0]):
         return None
     if not ctx.live_status(node[1], entity):
         return None
@@ -2239,8 +2251,8 @@ def _curation_state(ctx: Context, rel_path: str) -> Any | None:
     return semantic_contract.build_page_state(ctx.vault_root, rel_path, source)
 
 
-def _unit_page(ctx: Context, rel_path: str) -> tuple[object, tuple[tuple[str, str, str, str], ...]] | None:
-    """A live page's `topics` and its units as `(ref, category, as_of, until)`, parsed once per tick.
+def _unit_page(ctx: Context, rel_path: str) -> tuple[object, tuple[tuple[str, str, str, str, str], ...]] | None:
+    """A live page's `topics` and its units as `(ref, category, as_of, until, until_precision)`, parsed once per tick.
 
     None when the page cannot be read, is not a live compiled page, or is superseded. Only these fields are
     kept, so a tick that reads many pages holds no parsed documents.
@@ -2254,7 +2266,7 @@ def _unit_page(ctx: Context, rel_path: str) -> tuple[object, tuple[tuple[str, st
             else (
                 state.frontmatter.get("topics"),
                 tuple(
-                    (unit.unit_ref, unit.category, unit.as_of or "", unit.until or "")
+                    (unit.unit_ref, unit.category, unit.as_of or "", unit.until or "", unit.until_precision or "")
                     for unit in state.document.units
                     if unit.unit_ref
                 ),
@@ -2423,8 +2435,9 @@ def _new_units(
                 continue
             refs = sorted(
                 ref
-                for ref, category, as_of, until in units
-                if category in categories and _unit_newer(as_of, page_date, since) and not _past(until, today)
+                for ref, category, as_of, until, until_precision in units
+                if category in categories and _unit_newer(as_of, page_date, since)
+                and not date_precision.is_history(until, until_precision, today)
             )
             if not refs:
                 continue
@@ -2450,7 +2463,7 @@ def _dated_lines(ctx: Context, subject: str, today: date) -> frozenset[tuple[str
         for unit in state.document.units if state is not None else ():
             if not unit.unit_ref:
                 continue
-            if _past(unit.until, today):
+            if date_precision.is_history(unit.until, unit.until_precision, today):
                 lines.add(("expired", unit.unit_ref, str(unit.until)))
             elif _past(unit.check_by, today):
                 lines.add(("review_due", unit.unit_ref, str(unit.check_by)))

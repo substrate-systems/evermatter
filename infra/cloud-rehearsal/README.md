@@ -218,7 +218,7 @@ uv run --frozen --project infra/cloud-rehearsal exomem-cloud-rehearsal run --ste
 
 The stage takes snapshot S0 through the controller, then makes a governed write and a stable host sentinel.
 It runs the shipped `cloud_restore.sh run restore` entry in one disposable operator container.
-That container uses real K3s and the shipped break-glass binding, with only the disposable cluster's admin configuration.
+That container uses real K3s and the shipped one-cell break-glass role, with only the disposable cluster's admin configuration.
 It mounts the exact disposable PVC directory read-only for one kernel event observer.
 The observer watches both partial directory inodes before TERM, with no recursive watches or recorded filenames.
 It records writer closure, partial file and root removal, and original root return in order.
