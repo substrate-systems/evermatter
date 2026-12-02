@@ -19,6 +19,7 @@
 - [x] 2.3 Add the one-line `sources` prompt to read results that release a page with effective classes.
 - [x] 2.4 Teach agents, in the scaffold references and the capture skill, to name in `sources` or `links` every page whose content a write uses.
 - [x] 2.5 Extract the shared claims function from the legacy initializer. A recap written before 3.2 has no `recap_of` field, whether it kept `about` on its page or only in the recorder's ledger, so the legacy initializer leaves its classes unproven and a restricted reader is refused it.
+- [x] 2.6 Keep the preceding version's `sources` on an `edit_record` that omits them, and clear them on `sources: []`.
 
 ## 3. Live inheritance
 

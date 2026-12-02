@@ -464,7 +464,7 @@ def _dependency_rows(writer, candidate):
     explicit, sources_prepared = (), False
     try:
         # Source and presentation preparation retain their existing guarded metadata reads, never downloads.
-        _paths, _guards, resolved = writer._sources(arguments["sources"])
+        _paths, _guards, resolved = writer._sources(arguments["sources"] or ())
     except collections.CollectionError:
         pass  # The leaf keeps the existing error precedence and held-refusal disposition.
     else:
@@ -472,9 +472,11 @@ def _dependency_rows(writer, candidate):
         source_refs = [value.canonical_ref for value in resolved if value.canonical_ref is not None]
         references.extend(source_refs)
         current_references.extend(source_refs)
+    if candidate.name == "update_record":
+        current_references.extend(writer._kept_sources(arguments, before)[1])
     projections = dependency_window(writer.connection, manifest, _own_views(candidate))
     return DependencyRows(candidate.store_identity, manifest.collection_id, references, current_references,
-                          explicit, tuple(arguments["sources"]), sources_prepared, projections)
+                          explicit, tuple(arguments["sources"] or ()), sources_prepared, projections)
 
 
 def _own_views(candidate):

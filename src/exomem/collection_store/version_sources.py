@@ -47,22 +47,27 @@ class EffectInput:
     before_row_id: int | None
     before_version: int | None
     resolved_current: tuple[ResolvedSource, ...] = ()
+    kept: tuple[str, ...] = ()
 
 
 def effect_input(key: str, payload: str, body: str, before: Mapping | None, *,
-                 explicit: Sequence = (), prepared=None) -> EffectInput:
-    """Reuse the leaf's resolved inputs; never resolve historical presentation paths again."""
+                 explicit: Sequence = (), prepared=None, kept: Sequence[str] = ()) -> EffectInput:
+    """Reuse the leaf's resolved inputs; never resolve historical presentation paths again.
+
+    `kept` holds the Source refs an edit keeps from the version it replaces, bound again without resolving them.
+    """
     current = record_source_custody.facts(body, prepared=prepared)
     references, complete = list(current.references), current.complete
     for source in explicit:
         facts = record_source_custody.facts(explicit=source)
         references.extend(facts.references)
         complete = complete and facts.complete
-    references = tuple(dict.fromkeys(references))
+    references = tuple(dict.fromkeys((*references, *kept)))
     limit = record_source_custody.MAX_PAYLOAD_REFERENCES
     return EffectInput(key, payload, record_source_custody.Facts(references[:limit], complete and len(references) <= limit),
         record_source_custody.facts(before["body"] if before else None),
-        None if before is None else before["row_id"], None if before is None else before["row_version"], tuple(explicit))
+        None if before is None else before["row_id"], None if before is None else before["row_version"], tuple(explicit),
+        tuple(kept))
 
 
 def plan(conn, inputs: Sequence[EffectInput], *, transition: str, operation: str,

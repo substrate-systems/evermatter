@@ -347,6 +347,73 @@ def test_a_row_edited_without_sources_keeps_a_class_its_source_gained_later(
     assert "rechecked" in json.dumps(_as(served, owner, "record_memory", action="query", collection=FINDINGS))
 
 
+@pytest.mark.parametrize(("sources", "withheld"), [(None, True), ((), False)], ids=["omitted", "cleared"])
+def test_a_row_edited_without_sources_keeps_a_class_its_source_gains_after_the_edit(
+    served, writer, tmp_path, monkeypatch, sources, withheld,  # noqa: F811
+):
+    _health_policy(served)
+    source = "Knowledge Base/Sources/Thyroid Panel.md"
+    with library_scope():
+        writer.create_collection(FINDINGS, manifest_text().replace(CID, FINDINGS_ID).replace("Work", "Findings"),
+                                 why="create records", scaffold=False)
+    write.commit(writer, put(source, b"---\ntype: source\nexomem_id: 5b0f3c1e-8d2a-4f6b-9c7e-1a2b3c4d5e6f\n---\n"
+                                     b"# Thyroid Panel\n\nTSH reading.\n"))
+    _settle(served, writer)
+    with library_scope():
+        first = writer.append_record(FINDINGS_ID, item={"title": "Thyroid row tsh-marker"}, item_key=KEY,
+                                     sources=(source,), why="record finding")
+        writer.update_record(FINDINGS_ID, item_key=KEY, changes={"title": "Thyroid row tsh-marker, rechecked"},
+                             expected_container_hash=first["after_container_hash"],
+                             expected_item_version=first["after_item_hash"], why="recheck", sources=sources)
+    _settle(served, writer)
+    owner = owner_principal(surface="mcp")
+    # The Source gains `health` only after the edit, so only a Source binding on the edited version carries it.
+    _as(served, owner, "manage_memory_file", operation="classify", path=source,
+        sensitivity=["health"], reason="a lab result")
+    _settle(served, writer)
+    fenced = _fenced(served, tmp_path, monkeypatch)
+
+    assert ("tsh-marker" not in json.dumps(_as(served, fenced, "record_memory", action="query",
+                                                collection=FINDINGS))) is withheld
+    # History also returns the version before the edit, so it follows the edited version's classes.
+    assert ("tsh-marker" not in json.dumps(_as(served, fenced, "record_memory", action="history",
+                                                collection=FINDINGS, item_key=KEY))) is withheld
+    assert "rechecked" in json.dumps(_as(served, owner, "record_memory", action="query", collection=FINDINGS))
+
+
+def test_a_restricted_reader_gets_no_sources_prompt_for_a_class_only_a_withheld_source_passes_on(
+    served, writer, tmp_path, monkeypatch,  # noqa: F811
+):
+    private_scope = "01ARZ3NDEKTSV4RRFFQ69G5FC2"
+    scopes = served / "Knowledge Base/_Governance/scopes"
+    scopes.mkdir(parents=True, exist_ok=True)
+    (scopes / "private.yaml").write_text(
+        f"governance_version: 1\nid: {private_scope}\npaths: ['Knowledge Base/Sources/Private/**']\n"
+        "default_deny: true\n")
+    source = "Knowledge Base/Sources/Private/Pay Slip.md"
+    write.commit(writer, put(source, b"---\ntype: source\n---\n# Pay Slip\n\nNet pay.\n"))
+    _settle(served, writer)
+    note = INBOX + "/budget.md"
+    with library_scope():
+        write.commit(writer, put(note, b"---\ntype: note\nsources: ['[[Pay Slip]]']\n---\n# Budget\n\nA budget.\n"))
+    _settle(served, writer)
+    owner = owner_principal(surface="mcp")
+    # The class arrives after the note was written, so the note's own fields never name it.
+    _as(served, owner, "manage_memory_file", operation="classify", path=source,
+        sensitivity=["financial"], reason="a pay record")
+    _settle(served, writer)
+    restricted = grant_writer(served, tmp_path, monkeypatch, writable_paths=["Notes/Inbox/writer/**"],
+                              capture_paths=[INBOX], protected=[private_scope])("external")
+
+    assert _effective(served, note) == {"financial"}
+    released = json.dumps(_as(served, restricted, "read_memory", path=note))
+    assert "A budget" in released
+    assert "financial" not in released
+    # A prompt here would tell this reader that a page withheld from it holds a class.
+    assert "sources_prompt" not in released
+    assert "sources_prompt" in json.dumps(_as(served, owner, "read_memory", path=note))
+
+
 def test_deleting_cited_sources_keeps_each_rows_last_classes(
     served, writer, tmp_path, monkeypatch,  # noqa: F811
 ):

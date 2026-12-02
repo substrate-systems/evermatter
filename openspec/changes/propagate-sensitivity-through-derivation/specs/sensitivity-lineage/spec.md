@@ -95,12 +95,22 @@ A legacy derivation claim without binding evidence SHALL remain unresolved for c
 
 ### Requirement: Record writes accept sources
 
-`add_record` and `edit_record` SHALL accept an optional `sources` list, stored as the row's source refs.
+`add_record` and `edit_record` SHALL accept an optional `sources` list, stored as the row's source refs. An edit that omits `sources` SHALL keep the source refs of the version it replaces, and an edit with an empty list SHALL clear them. A kept source SHALL stay bound by its stable identity, so a later move of the Source does not drop it.
 
 #### Scenario: A row names its source
 
 - **WHEN** an agent adds a row with `sources` naming a page
 - **THEN** the row's current version names that page as a source
+
+#### Scenario: An edit without sources keeps them
+
+- **WHEN** an agent edits a row that names a Source, without `sources`, and the Source later gains the class `health`
+- **THEN** the edited version still names the Source, and the row's effective classes include `health`
+
+#### Scenario: An edit clears its sources
+
+- **WHEN** an agent edits a row with `sources: []`
+- **THEN** the edited version names no source
 
 ### Requirement: Mechanical rewrites and classify keep the floor
 

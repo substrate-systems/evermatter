@@ -74,10 +74,21 @@ def capture(
                 resolved = stamp.identity, source.path, stamp.revision, sha256
                 if candidates.setdefault(owner, resolved) != resolved:
                     candidates[owner] = None
-    if not candidates or tx.execute(
+    # A Source an edit keeps from the version it replaces keeps that version's proof: same lifetime, same floor.
+    kept = [[ordinal, item.before_row_id, item.before_version, ref] for ordinal, item in enumerate(inputs)
+            if item.before_row_id is not None for ref in item.kept
+            if (ordinal, ref) in wanted and (ordinal, ref) not in candidates]
+    if not (candidates or kept) or tx.execute(
         "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (TABLE,),
     ).fetchone() is None:
         return {}
+    captured: dict[_Owner, tuple[str, int, str]] = {
+        (ordinal, ref): (identity, revision, floor) for ordinal, ref, identity, revision, floor in tx.execute(
+            "SELECT k.value->>0, k.value->>3, s.source_identity, s.source_revision, s.floor FROM json_each(?) AS k "
+            "CROSS JOIN row_sensitivity_sources AS s ON s.row_id = k.value->>1 AND s.row_version = k.value->>2 "
+            "AND s.source_ref = k.value->>3", (json.dumps(kept),))} if kept else {}
+    if not candidates:
+        return captured
 
     current = {
         (identity, path, revision, sha256) for identity, path, revision, sha256 in tx.execute(
@@ -90,7 +101,6 @@ def capture(
         )
     }
     proofs = page_sensitivity.current(tx, list({(path, identity) for identity, path, _, _ in current}))
-    captured = {}
     for owner, resolved in candidates.items():
         if resolved is None or resolved not in current:
             continue
@@ -117,21 +127,21 @@ def persist(
 
 
 def carry_floor(tx: Connection, execute: Callable, txn_id: int) -> None:
-    """Keep the preceding version's current classes and add classes proved for the new version.
+    """Keep the preceding version's classes and add classes proved for the new version.
 
-    An edit without `sources` keeps every class the row held at the edit, including classes its
-    sources gained before it. The new version binds no source it did not name, so a class gained
-    after the edit does not reach it. A preceding version whose classes cannot be proven now
-    leaves the new version unproven too.
+    An edit keeps every class the row held at the edit, including classes its sources gained before
+    it. An edit without `sources` binds the preceding version's sources again, so a class they gain
+    later reaches the new version through `current`. A preceding version whose classes cannot be
+    proven now leaves the new version unproven too, except that a source without a current proof
+    (one being derived again, say) does not when the new version binds it again: `current` checks
+    that source's live proof whenever the row is read.
     """
     if tx.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (FLOOR_TABLE,)).fetchone() is None:
         return
     before = [(row_id, version) for row_id, version in tx.execute(
         "SELECT row_id, version_before FROM audit_effects WHERE txn_id = ? AND version_before IS NOT NULL "
         "AND version_after IS NOT NULL AND version_after IS NOT version_before", (txn_id,))]
-    proved = current(tx, before)
-    carried = [[row_id, version, sorted(proved[(row_id, version)].classes)]
-               for row_id, version in before if (row_id, version) in proved]
+    carried = [[row_id, version, sorted(classes)] for (row_id, version), classes in _carried(tx, txn_id, before).items()]
     execute(
         "WITH written AS ("
         "SELECT row_id, version_before, version_after, dependency_current_complete FROM audit_effects "
@@ -160,6 +170,52 @@ def carry_floor(tx: Connection, execute: Callable, txn_id: int) -> None:
         "FROM written AS w LEFT JOIN floors AS f ON f.row_id = w.row_id AND f.version_after = w.version_after",
         (txn_id, json.dumps(carried)),
     )
+
+
+def _carried(tx: Connection, txn_id: int, before: Sequence[RowVersion]) -> dict[RowVersion, frozenset[str]]:
+    """The classes each preceding version passes to the version this transaction writes after it.
+
+    A preceding version passes nothing when its floor is unproven, or when one of its sources has no current
+    proof and the new version does not bind that source again with the proof it holds.
+    """
+    if not before:
+        return {}
+    claims: dict[RowVersion, tuple[frozenset[str], list[tuple[str | None, bool]]]] = {}
+    for row_id, version, floor, ref, source, rebound in tx.execute(
+        "SELECT f.row_id, f.row_version, f.classes, b.canonical_ref, s.source_identity, "
+        "EXISTS (SELECT 1 FROM audit_effects AS e CROSS JOIN row_sensitivity_sources AS n "
+        "ON n.row_id = e.row_id AND n.row_version = e.version_after AND n.source_ref = b.canonical_ref "
+        "AND n.source_identity = s.source_identity "
+        "WHERE e.txn_id = ? AND e.row_id = f.row_id AND e.version_before = f.row_version) "
+        "FROM json_each(?) AS wanted CROSS JOIN row_sensitivity_floor AS f "
+        "ON f.row_id = wanted.value->>0 AND f.row_version = wanted.value->>1 AND f.complete = 1 "
+        "LEFT JOIN version_source_bindings AS b ON b.row_id = f.row_id AND b.row_version = f.row_version "
+        "LEFT JOIN row_sensitivity_sources AS s "
+        "ON s.row_id = b.row_id AND s.row_version = b.row_version AND s.source_ref = b.canonical_ref",
+        (txn_id, json.dumps(list(dict.fromkeys(before)))),
+    ):
+        key = row_id, version
+        if key not in claims:
+            classes = json.loads(floor)
+            if any(type(item) is not str or not item for item in classes):
+                continue
+            claims[key] = frozenset(classes), []
+        if ref is not None:
+            claims[key][1].append((source, bool(rebound)))
+    sources = sorted({source for _, held in claims.values() for source, _ in held if source is not None})
+    live = page_sensitivity.source_proofs(tx, sources) if sources else {}
+    carried = {}
+    for key, (floor, held) in claims.items():
+        classes, provable = set(floor), True
+        for source, rebound in held:
+            proof = live.get(source) if source is not None else None
+            if proof is not None and proof.effective is not None:
+                classes |= proof.effective
+            elif source is None or not rebound:
+                provable = False
+        if provable:
+            carried[key] = frozenset(classes)
+    return carried
 
 
 def current(tx: Connection, versions: Sequence[RowVersion]) -> dict[RowVersion, Current]:

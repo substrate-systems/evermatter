@@ -98,8 +98,10 @@ def test_explicit_source_incarnation_survives_path_reuse_without_changing_ordere
             expected_container_hash=created["after_container_hash"], expected_item_version=created["after_item_hash"],
             why="Retain history after replacing the interpretation.")
         assert updated["outcome"] == "committed"
-        assert writer.connection.execute("SELECT row_version,canonical_ref FROM version_source_bindings").fetchall() == [
-            (1, reference)]
+        # The edit omits `sources`, so version 2 keeps the incarnation version 1 bound, not the path's new owner.
+        assert writer.connection.execute(
+            "SELECT row_version,canonical_ref FROM version_source_bindings ORDER BY row_version").fetchall() == [
+            (1, reference), (2, reference)]
         assert writer.connection.execute(
             "SELECT dependency_current_complete,dependency_prior_complete FROM audit_effects ORDER BY txn_id"
         ).fetchall() == [(1, 1), (1, 1)]

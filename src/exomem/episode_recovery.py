@@ -401,9 +401,10 @@ class EpisodeInputOwner:
     ) -> dict[str, Any]:
         """Bind a just-committed page as the next input revision of episode `key`.
 
-        `about` is the refs the input concerns, already visibility-filtered for
-        this caller; they are retained here, in this audience's own ledger,
-        rather than on the page every audience may read.
+        `about` is the refs the input concerns. They are retained here, in this
+        audience's own ledger; the page carries them only as opaque refs in
+        `recap_of`. While the index warms, `record` cannot filter them by
+        visibility and passes every ref the caller named.
 
         Creates the episode on first use and appends a revision after that. A
         byte-equivalent input (`EPISODE_REVISION_UNCHANGED`) is success, so a

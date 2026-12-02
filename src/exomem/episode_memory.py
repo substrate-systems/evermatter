@@ -82,8 +82,8 @@ LEDGER_FULL_WARNING = (
 )
 
 ABOUT_UNSETTLED_WARNING = (
-    "This recap committed without its `about` links because the pending index could not yet "
-    "prove those memories' identities. Record the links again once indexing has caught up."
+    "This recap committed without its visible `about` links because the index was still catching up. "
+    "The recap still keeps what it is about, so nothing needs to be recorded again."
 )
 
 # These fixed counters describe ordered proof branches, never source content.

@@ -115,10 +115,58 @@ def test_an_authored_record_stores_the_exact_source_incarnation_and_class_floor(
             "SELECT s.row_version, s.source_ref, s.source_identity, s.source_revision, s.floor "
             "FROM row_sensitivity_sources s JOIN version_source_bindings b "
             "ON b.row_id = s.row_id AND b.row_version = s.row_version AND b.canonical_ref = s.source_ref",
-        ).fetchall() == [(1, f"exomem://memory/{source_id}", initial.identity, initial.revision, '["health"]')]
+        ).fetchall() == [(version, f"exomem://memory/{source_id}", initial.identity, initial.revision, '["health"]')
+                         for version in (1, 2)]
         assert view.connection.execute(
             "SELECT row_version, classes FROM row_sensitivity_floor ORDER BY row_version",
         ).fetchall() == [(1, '["health"]'), (2, '["health"]')]
+
+
+def test_a_row_edited_while_its_source_is_derived_again_proves_its_classes_once_derivation_ends(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
+
+    from exomem.governance.principal import library_scope, owner_principal, request_scope
+    from exomem.vault_store import derivation, row_sensitivity
+
+    cid = "e8494be0-04b0-4fd8-8bdd-9b7daa2bc366"
+    source = "Knowledge Base/Sources/Seed.md"
+    raw = b"---\ntype: source\nexomem_id: aa557913-9c8b-4e2a-befa-eccb78f6bc00\n---\n# Seed\n"
+    with library_scope():
+        write.commit(writer, put(source, raw))
+        writer.create_collection(manifest_path().replace("/Work/", "/Findings/"),
+                                 manifest_text().replace(CID, cid).replace("Work", "Findings"),
+                                 why="create records", scaffold=False)
+        first = writer.append_record(cid, item={"title": "Cited"}, item_key=KEY, sources=(source,), why="observe")
+    with read.snapshot(stored) as view:
+        identity = page_lifetimes.by_path(view.connection, [source])[source].identity
+    owner = owner_principal(surface="library")
+    prep = lineage_pending.Preparation(0, "classify-source")
+    with request_scope(owner), derivation.scope(stored), writer.handle.transaction() as tx:
+        lineage_pending.begin_preparation(tx, prep)
+        lineage_pending.stage_members(tx, prep, [identity])
+        lineage_pending.stage_commit_work(tx, prep, [source])
+        assert lineage_pending.advance_preparation(tx, prep)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        with request_scope(owner):
+            write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "classify source",
+                puts=(write.PagePut(source, raw.replace(b"type: source", b"type: source\nsensitivity: [health]")),),
+                lineage_preparation=prep))
+        # The Source has no current proof while it is derived again, and the edit keeps it without naming it.
+        with library_scope():
+            writer.update_record(cid, item_key=KEY, changes={"title": "Corrected"}, why="correct finding",
+                                 expected_container_hash=first["after_container_hash"],
+                                 expected_item_version=first["after_item_hash"])
+
+    with library_scope():
+        derivation.drain(stored, writer)
+    with read.snapshot(stored) as view:
+        (row_id,) = view.connection.execute("SELECT row_id FROM item_rows WHERE collection_id=? AND item_key=?",
+                                            (cid, KEY)).fetchone()
+        proved = row_sensitivity.current(view.connection, [(row_id, 2)])
+    assert proved[(row_id, 2)].classes == {"health"}
 
 
 def test_records_admission_excludes_a_pending_source_before_counting_or_decoding(stored, writer, monkeypatch):

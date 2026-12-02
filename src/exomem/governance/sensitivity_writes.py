@@ -147,14 +147,16 @@ def holds_classes(root: Path, rel: str, frontmatter: dict, content_hash: str | N
     """Whether a released page holds any effective class: its own, its floor less its mask, or inherited ones.
 
     Inherited classes come from the store's proof for this exact representation. A page the store cannot prove
-    counts as holding classes, because a missing prompt would let the next write drop them.
+    counts as holding classes, because a missing prompt would let the next write drop them. A restricted caller
+    is told only of the classes the page's fields show it: an inherited class could come from a page withheld
+    from it.
     """
     from ..vault_store import mode, sensitivity_legacy
-    from . import membership
+    from . import egress, membership
 
     if sensitivity_legacy.authored_classes(root, frontmatter):
         return True
-    if content_hash is None or not mode.store_mode_active(root):
+    if content_hash is None or not mode.store_mode_active(root) or egress.caller_restricted(root):
         # Only the store derives inherited classes; a file vault has none beyond the page's own fields.
         return False
     try:

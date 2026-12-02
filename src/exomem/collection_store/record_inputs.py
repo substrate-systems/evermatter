@@ -73,6 +73,16 @@ def bind_arguments(signature, *args, **kwargs):
     return collection, arguments
 
 
+def update_identity(arguments):
+    """An edit's identity material, which stored receipts derive from.
+
+    Omitted `sources` hash as the empty list they defaulted to before an edit kept them; an explicit empty
+    list, which clears the edited row's sources, adds a key.
+    """
+    sources = arguments["sources"]
+    return {**arguments, "sources": list(sources or ()), **({"clear_sources": True} if sources is not None and not sources else {})}
+
+
 def from_snapshot(writer, name, collection, arguments):
     """Read a candidate in the controller's passive snapshot; return no live resource."""
     action = "append" if name == "append_record" else arguments["operation"]
@@ -82,7 +92,7 @@ def from_snapshot(writer, name, collection, arguments):
               # The timeline arguments join the identity only when given, so a request without them hashes as before.
               and not (key in timeline.ARGUMENTS and value is None)}
     _identity, _digest, replay, row, manifest, declared = writer._identified_collection(
-        action, collection, public, arguments["request_id"])
+        action, collection, update_identity(public) if name == "update_record" else public, arguments["request_id"])
     if replay is not None:
         return None, replay
     writer._rows_writable(manifest, action, timeline_given=timeline.given(public))

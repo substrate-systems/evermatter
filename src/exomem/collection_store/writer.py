@@ -29,6 +29,7 @@ from .. import (
     mutation_terminal,
     planning,
     record_formats,
+    record_source_custody,
     records,
     sensitivity_classes,
     state_paths,
@@ -2820,6 +2821,24 @@ class CollectionWriter:
             row_ids.update(json.loads(pairs))
         return row_ids
 
+    def _kept_sources(self, arguments, before):
+        """What an edit that omits `sources` keeps from the version it replaces: its cited paths and Source refs.
+
+        The refs are the earlier version's bindings less those its body declares. The new version binds them
+        again and keeps their proofs, so a class one of those Sources gains later still reaches the row, even
+        after the Source moves. An explicit empty list keeps nothing.
+        """
+        if arguments["sources"] is not None or before is None or _revived(before):
+            return [], ()
+        version = before["row_id"], before["row_version"]
+        paths = [path for (path,) in self.connection.execute(
+            "SELECT source_ref FROM item_sources WHERE row_id=? AND row_version=? ORDER BY ordinal", version)]
+        declared = set(record_source_custody.facts(before["body"]).references)
+        refs = tuple(ref for (ref,) in self.connection.execute(
+            "SELECT canonical_ref FROM version_source_bindings WHERE row_id=? AND row_version=? "
+            "ORDER BY canonical_ref", version) if ref not in declared)
+        return paths, refs
+
     def _sources(self, sources: Sequence[str]):
         plan = self._dependency_plan
         if plan is not None and plan.sources_prepared:
@@ -3432,7 +3451,7 @@ class CollectionWriter:
         refresh_presentation=False,
         hold=True,
         held=None,
-        sources=(),
+        sources=None,
         effective_at=None,
         corrects=None,
         request_id=None,
@@ -3453,14 +3472,14 @@ class CollectionWriter:
             refresh_presentation=refresh_presentation,
             hold=hold,
             held=held,
-            sources=list(sources),
+            sources=None if sources is None else list(sources),
             **record_inputs.when_given(effective_at=effective_at, corrects=corrects),
         )
         with self._mutation(_prepare=_prepare) as preparation:
             if _validate_inputs is not None:
                 preparation["_input_checks"] = [_validate_inputs]
             identity, digest, replay, row, manifest, declared = self._identified_collection(
-                operation, collection, arguments, request_id)
+                operation, collection, record_inputs.update_identity(arguments), request_id)
             if replay is not None:
                 return replay
             if self._record_inputs is not None and digest != self._record_inputs.request_hash:
@@ -3487,7 +3506,9 @@ class CollectionWriter:
                                         "payload_hash": tokens.payload_hash(manifest.schema.version, key, final, final_body),
                                         "values": dict(final), "prior_values": old_values,
                                         "body": final_body if body is not None else None})
-                verified, source_guards, resolved_sources = self._sources(sources)
+                verified, source_guards, resolved_sources = self._sources(sources or ())
+                kept_paths, kept_refs = self._kept_sources(arguments, before)
+                verified = verified or kept_paths
                 self._preflight_views(([before["view_path"]] if _renders_rows(manifest) else [])
                                       + ([resumed["view_path"]] if resumed else []))
                 txn = self._txn(
@@ -3506,7 +3527,7 @@ class CollectionWriter:
                     },
                     _source_inputs=[version_sources.effect_input(key,
                         tokens.payload_hash(manifest.schema.version, key, final, final_body), final_body, before,
-                        explicit=resolved_sources, prepared=origin_inputs)],
+                        explicit=resolved_sources, prepared=origin_inputs, kept=kept_refs)],
                     _timeline=[candidate.timeline.member(key)] if candidate.timeline.records_facts else None,
                 )
                 item_hash = self._write_item(
