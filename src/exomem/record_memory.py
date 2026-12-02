@@ -1065,6 +1065,19 @@ def validate_arguments(action: object, arguments: Mapping[str, Any]) -> None:
     _validate_arguments(action, values)
     if values["item_id"] is None:
         _require_row_guards(action, values)
+    if operation_entries.RECORDS.queues_when_busy(action, values):
+        collection_refs.refuse_unspellable_path(values["collection"])
+    if action in {"append", "update"} and values["item_key"] is not None:
+        _require_uuid_item_key(values["item_key"])
+
+
+def _require_uuid_item_key(item_key: object) -> None:
+    """Refuse an item key that is no UUID, by the test that the append and update leaves apply to it."""
+    try:
+        records.require_item_key(item_key)
+    except CollectionError as error:
+        raise OpError(error.code, error.reason, collection_remediation(error),
+                      details=_json_safe_details(error.details)) from error
 
 
 def _require_item_id_alone(action: object, values: Mapping[str, Any]) -> None:

@@ -5735,10 +5735,25 @@ def _validate_item_key(
     manifest: collections.CollectionManifest | None = None,
     candidate: Mapping[str, Any] | None = None,
 ) -> str:
-    normalized = collections.memory_refs.normalize_id(key)
+    normalized = _normalized_item_key(key)
     if normalized is None:
         raise _invalid_item_key(key, manifest, candidate)
     return normalized
+
+
+def _normalized_item_key(key: Any) -> str | None:
+    """The UUID that `key` names, or None: the one test of an item key, in the leaves and the request check."""
+    return collections.memory_refs.normalize_id(key) if isinstance(key, str) else None
+
+
+def require_item_key(key: Any) -> None:
+    """Refuse an item key that is not a UUID, from the request alone: no collection is read.
+
+    A busy save is refused with this before it queues. The leaves refuse the same key with the same test;
+    only the natural-key hint, which needs the collection's manifest, is left to them.
+    """
+    if _normalized_item_key(key) is None:
+        raise _invalid_item_key(key, None, None)
 
 
 def _validate_update_item_key(
@@ -5753,9 +5768,7 @@ def _validate_update_item_key(
     only through the mutation resolver, so an unreadable or withheld collection
     still refuses the key without disclosing that it exists.
     """
-    normalized = (
-        collections.memory_refs.normalize_id(item_key) if isinstance(item_key, str) else None
-    )
+    normalized = _normalized_item_key(item_key)
     if normalized is not None:
         return normalized
     try:

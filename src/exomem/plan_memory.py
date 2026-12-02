@@ -283,6 +283,8 @@ def validate_arguments(action: object, arguments: Mapping[str, Any]) -> None:
     _validate_arguments(action, values)
     if values["item_id"] is None:
         _require_plan_guards(action, values)
+    if operation_entries.PLANS.queues_when_busy(action, values):
+        collection_refs.refuse_unspellable_path(values["collection"])
 
 
 def _require_item_id_alone(action: object, given: tuple[str | None, ...]) -> None:
