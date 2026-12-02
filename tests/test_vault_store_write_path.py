@@ -325,6 +325,26 @@ def test_a_busy_store_census_returns_a_typed_release_outcome_within_the_allowanc
     assert _gate(stored, "See Alpha.md.") == "See [withheld]."
 
 
+def test_a_busy_cold_store_mode_check_respects_the_census_allowance(stored):  # noqa: F811
+    _withhold_from_external(stored, "Notes/**")
+    artifact_census.withdraw(stored)
+    store_mode.forget_read_mode(stored)
+
+    with closing(sqlite3.connect(connection.store_path(stored), timeout=0)) as locker:
+        locker.execute("PRAGMA locking_mode=EXCLUSIVE")
+        locker.execute("BEGIN EXCLUSIVE")
+        started = time.monotonic()
+        check = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=0.1, entry=started))
+        with request_budget.checking(check):
+            with pytest.raises((request_budget.ReadBudgetExhausted, OpError)) as held:
+                artifact_census.request_census(stored)
+        assert time.monotonic() - started < 1.0
+        if isinstance(held.value, OpError):
+            assert held.value.code == "COLLECTION_STORE_BUSY"
+
+    assert _gate(stored, "See Alpha.md.") == "See [withheld]."
+
+
 def test_a_batch_that_fails_after_its_commit_point_reports_each_stored_note_as_written(
     served, monkeypatch
 ):

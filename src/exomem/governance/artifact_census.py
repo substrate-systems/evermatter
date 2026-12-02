@@ -794,8 +794,6 @@ def _store_page_paths(vault_root: Path) -> Collection[str]:
     from ..collection_store import connection
     from ..vault_store import mode, read
 
-    if not mode.store_mode_for_reads(vault_root):
-        return ()
     # A projection leaves the queue only after the file exists. Read the queue
     # before the walk. The gate needs committed names even if its request
     # snapshot predates a write.
@@ -804,6 +802,8 @@ def _store_page_paths(vault_root: Path) -> Collection[str]:
         check = _PendingPageCheckpoint(check.budget, bound_store_reads=True)
     with request_budget.checking(check):
         try:
+            if not mode.store_mode_for_reads(vault_root):
+                return ()
             with read.snapshot(vault_root, join_request=False, holder="artifact-census") as view:
                 paths = []
                 for path in view.page_paths_pending_projection():
