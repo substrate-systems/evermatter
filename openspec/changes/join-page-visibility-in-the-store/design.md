@@ -191,7 +191,7 @@ The authorizer guards against honest mistakes by code in this repository. It is 
 **Static rules** apply to every plain request reader, the owner's included:
 
 - Allow SELECT, READ, FUNCTION, RECURSIVE, TRANSACTION and a closed list of read-only PRAGMAs. FTS5 issues `data_version`. Deny every other action. A probe on a stock SQLite shows PRAGMA writes, DDL and ATTACH refused.
-- Allow a read of a protected table only when the innermost view is one of the connection's random-named inner views. In the probe, a CTE named like a public view is refused, while recursive walks and counts over governed views work.
+- Allow a read of a protected table only when the innermost view is one of the connection's random-named inner views or trusted views. In the probe, a CTE named like a public view is refused, while recursive walks and counts over governed views work.
 - The rules never depend on the request, because SQLite authorizes at prepare time. A cached statement therefore stays valid across requests.
 
 Batch 2 repeats each probe on the bundled SQLite. The existing action whitelist of `_head_only` (`connection.py:692`) is the pattern.
@@ -281,7 +281,7 @@ Governed views exist only in store mode. File mode keeps its frozen function rou
 1. Every answer comes from the currency proof (D3), the stale route or a named exception (D4). A stale row never answers, and a page without an answering row is absent for a filtering caller.
 2. Unresolved membership, a blocked admitted view, an unbound connection or a page in the pending lineage set never releases a row to a filtering caller.
 3. A container child is a named exception. `_decide_path` releases it only while its bound parent is at `LEVEL_FULL` and still has the bound hash (`container_parent_allows` at `egress.py:2409`). Once container children get a stored row (D4), the governed views name the same join on the parent's level in the admitted view as the mechanism.
-4. A converted reader reads page-bearing derived tables only through governed views.
+4. A converted reader reads page-bearing derived tables only through governed views. Every other read of a protected table goes through a trusted view, under the rules of Trusted access (D9).
 5. No caller verdict is stored. An in-process memo is allowed only when its key covers every input that it reads. Today that means `_DECISION_MEMO`, the kept decisions of D14 of `make-vault-store-canonical`, `admission_memo`, the admitted statistics and D13's map.
 
 ## Deliberate differences
@@ -386,8 +386,8 @@ Failure modes:
 - **One relation.** A converted reader filters through one admitted relation, in SQL, before `LIMIT`, `COUNT` and recursion. Decisions are made once for each scope set for each request, and links resolve for each view after batch 3.
 - **No stale answers.** A stored scope set answers only under the full currency proof. Only a simple page is re-evaluated from its stored subject. Every other page waits for the pass.
 - **Fail closed.** For a filtering caller, a blocked policy, an unresolved principal, unresolved membership or an unbound connection releases nothing.
-- **CI catches a skipped relation.** CI fails on any protected-table read outside a governed view, on any table of the store file that has no registry entry, and on any canary leak, across all registered reads.
-- **Production defence in depth.** A fully converted family is refused outside governed views, and the scalar terminal check re-decides every path that a result names.
+- **CI catches a skipped relation.** CI fails on any protected-table read outside a governed or trusted view, on any table of the store file that has no registry entry, and on any canary leak, across all registered reads.
+- **Production defence in depth.** A fully converted family is refused outside governed and trusted views, and the scalar terminal check re-decides every path that a result names.
 - **Budgets.** The declared store-load budgets stay met, because the stale route and the named exceptions are today's work, and an absent row costs less to read.
 
 **It does not claim**
@@ -406,7 +406,7 @@ Failure modes:
 ## Batches
 
 1. **Scope-set table, epoch, pass, currency proof and the named-exception count.** Dark: no reader uses it. Risk: stored data. Revert: git revert.
-2. **Admitted view, binding, governed page views, the authorizer in CI record mode, and the equality and canary checks.** It also gives every read of the batch-2 tables a governed or trusted source. Risk: disclosure. Revert: git revert.
+2. **Admitted view, binding, governed page views, the authorizer in CI record mode, and the equality and canary checks.** It also gives every read of the batch-2 tables in the code a governed or trusted source. The page listings that serve a caller keep their per-path filter until task 6.4. Risk: disclosure. Revert: git revert.
 3. **D7, equivalence proof first.** Risk: stored data. Revert: git revert. If the equivalence fails, batch 4 keeps homonym-group re-resolution.
 4. **Every reader of the graph and inbound families,** then production deny for those families, then the deletions. The readers are `neighbors_for`, `graph_context`, relation participants, `read_connections`, `relation_census`, `topic_brief`, `unit_embeds`, `unit_moves`, `epistemic_dimensions`, `dreamer_families`, the viewer map, `list_inbound_links` and the move-or-delete inbound check. Risk: disclosure. Revert: git revert.
 5. **Admission for `find`, `ask_memory`, the working set and activation (D8).** It also adds each sidecar file that its readers use to the schema-walk check, with that file's inner views and binding (D9). Risk: recall behaviour. Revert: git revert. It depends only on batch 2.
