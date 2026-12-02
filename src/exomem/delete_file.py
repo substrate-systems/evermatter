@@ -34,6 +34,7 @@ from . import (
     held_fs,
     media_bindings,
     media_types,
+    note_types,
     original_pool,
     originals,
     reserved_paths,
@@ -335,7 +336,9 @@ def _delete_file_local(
                         f"chain. Pass `force_superseded=true` to override."
                     ),
                 )
-            if fm.get("status") == "active" and fm.get("type") == "entity":
+            if fm.get("status") == "active" and note_types.Basis(vault_root).selects(
+                fm.get("type"), note_types.entity_role
+            ):
                 fm_warn = (
                     f"trashed active entity {rel_path!r} — consider "
                     f"archiving via supersession instead."

@@ -256,9 +256,10 @@ TRANSPORTS = ("stdio", "http")
 ACTORS = ("claude", "claude-hookless", "openai", *skills_client.SKILL_CLIENT_MODES)
 #: What a Claude actor is shown: `full` is the shipped plugin, `mcp` only the arm's MCP server.
 SURFACES = ("full", "mcp")
-#: The actors that `--surface` reaches: the Claude Code actors that `play_claude` drives. The skills-only
-#: actors serve their own fixed surface, and the OpenAI actor has no plugin to leave out.
-SURFACE_ACTORS = ("claude", "claude-hookless")
+#: The Claude Code actors that `play_claude` drives: the only actors that `--surface` reaches and that read a
+#: project CLAUDE.md. The skills-only actors serve their own fixed surface and stand in for a chat app, which
+#: has no CLAUDE.md; the OpenAI actor has no plugin to leave out and never reads the work directory.
+CLAUDE_CODE_ACTORS = ("claude", "claude-hookless")
 #: A case file's `incident` line: the failure's date and its mechanism in neutral words.
 INCIDENT_LINE = re.compile(r"\d{4}-\d{2}-\d{2}: \S.*")
 #: The comparisons of a `current_source` or `collection_row` condition: the checks' own closed set, not a vocabulary.
@@ -2177,9 +2178,9 @@ def play_unit(
     **session,
 ) -> dict:
     """Seed the unit's vault, play its session and score it (``run_unit``, once its coordinator runs)."""
-    # The bare `mcp` surface measures the server's own instructions, and the skills-only classes stand in for a
-    # chat app, which has no project CLAUDE.md: neither session gets the learning instruction.
-    instruction = session.get("surface") != "mcp" and actor not in skills_client.SKILL_CLIENT_MODES
+    # Only a Claude Code actor reads a project CLAUDE.md, and its bare `mcp` surface measures the server's own
+    # instructions: every other session is seeded without the learning instruction.
+    instruction = actor in CLAUDE_CODE_ACTORS and session.get("surface") != "mcp"
     seeded, record, work = seed_unit(case, arm, root, arm_env, store, instruction=instruction)
     if store:
         # Every process of the unit from here serves or reads the store, so each carries the lease settings.
@@ -2533,18 +2534,16 @@ def main(argv: list[str] | None = None) -> None:
         case_ids={case["id"] for case in load_cases(None)}
     )
     admitted = admission.admitted_digests(admitted_lines)
-    admitted_models = {
-        line["digest"]: line.get("model")
-        for line in admitted_lines
-        if line["run"] == "admission"
+    admission_lines = {
+        line["digest"]: line for line in admitted_lines if line["run"] == "admission"
     }
     if args.surface != "full":
         # The skills-only and OpenAI actors serve their own fixed surface: refuse rather than skip.
         other = sorted(
-            {args.actor or case.get("client", "claude") for case in cases} - set(SURFACE_ACTORS)
+            {args.actor or case.get("client", "claude") for case in cases} - set(CLAUDE_CODE_ACTORS)
         )
         if other:
-            raise SystemExit(f"--surface {args.surface} reaches only {SURFACE_ACTORS}, not {other}")
+            raise SystemExit(f"--surface {args.surface} reaches only {CLAUDE_CODE_ACTORS}, not {other}")
     if not args.admit:
         # The replay set is its admission record: a case whose digest no line admits has never run.
         unadmitted = [case["id"] for case in cases if case["digest"] not in admitted]
@@ -2576,19 +2575,20 @@ def main(argv: list[str] | None = None) -> None:
             f"{sorted({args.without_fix, args.with_fix} - set(arms))}"
         )
     if args.admit == "fix":
-        # A fix run replays the case on the model its admission line names: any other model
+        # A fix run replays the case on the model and client its admission line names: any other
         # proves nothing about the fix, so refuse before a session starts.
         for case in cases:
             client = args.actor or case.get("client", "claude")
             model = args.model or (
                 ACTOR_MODEL if client != "openai" else openai_actor.OPENAI_MODEL
             )
-            recorded_model = admitted_models.get(case["digest"])
-            if recorded_model is not None and recorded_model != model:
-                raise SystemExit(
-                    f"{case['id']}: a fix run replays on the admission line's model "
-                    f"{recorded_model!r}, not {model!r}"
-                )
+            recorded = admission_lines.get(case["digest"], {})
+            for field, value in (("model", model), ("client", client)):
+                if recorded.get(field) is not None and recorded[field] != value:
+                    raise SystemExit(
+                        f"{case['id']}: a fix run replays on the admission line's {field} "
+                        f"{recorded[field]!r}, not {value!r}"
+                    )
     actors = {args.actor or case.get("client", "claude") for case in cases}
     if "openai" in actors:
         openai_actor.require_sdk(os.environ)
@@ -2635,7 +2635,7 @@ def main(argv: list[str] | None = None) -> None:
             }
             if claude:
                 session["executable"] = envelope.executable
-            if actor in SURFACE_ACTORS:
+            if actor in CLAUDE_CODE_ACTORS:
                 session["surface"] = args.surface
             for name in list(arms) if rep % 2 else list(reversed(arms)):
                 # A neutral id: no session or judge directory carries the arm's name.
@@ -2720,7 +2720,7 @@ def main(argv: list[str] | None = None) -> None:
                 without_fix=args.without_fix,
                 with_fix=args.with_fix,
             )
-            problem = admission.check_line(line, case_ids, admitted_models)
+            problem = admission.check_line(line, case_ids, admission_lines)
             if problem:
                 print(f"{case['id']}: not admitted: {problem}")
             else:

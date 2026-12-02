@@ -244,9 +244,13 @@ def test_every_agent_text_identifier_resolves():
 
 
 def test_hook_compat_templates_resolve():
+    from exomem import commands as commands_module
+
+    # The registry is what lets a template name an argument or value of a command, such as `trigger`.
+    registry = {c.name: c for c in commands_module.PRODUCT_COMMANDS}
     bad = _check(
         {"templates": " ".join(read_next_action.templates("`recall_context`", "`read_page`", "`search_memory`").values())},
-        _all_tool_allowed({"surface": public_surface.public_surface(), "registry": {}}),
+        _all_tool_allowed({"surface": public_surface.public_surface(), "registry": registry}),
         "next_action",
     )
     assert not bad, "unresolved identifier tokens:\n" + "\n".join(bad)

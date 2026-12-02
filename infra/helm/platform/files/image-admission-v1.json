@@ -41,5 +41,9 @@
       "name": "kyverno-verify-mutating-webhook-cfg"
     }
   ],
-  "familyPredicateType": "https://exomem.dev/attestations/image-family/v1"
+  "familyPredicateType": "https://exomem.dev/attestations/image-family/v1",
+  "jobImageCheck": {
+    "label": "exomem.io/image-check",
+    "value": "release"
+  }
 }

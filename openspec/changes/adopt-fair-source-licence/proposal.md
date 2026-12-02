@@ -23,7 +23,7 @@ The change lands now, for two reasons. The product name must change before the c
 
 ### Modified Capabilities
 
-None in this change yet. `cloud-operator-access` gains a MODIFIED delta later, once `make-cloud-cells-operator-resistant` ships. The delta lets admission accept the private controller image when the platform's release key signed it (design D8).
+None in this change yet. `cloud-operator-access` gains a MODIFIED delta later, once `require-attested-cloud-deploys` ships. The delta lets admission accept the private controller image when the platform's release key signed it (design D8).
 
 ## Impact
 
@@ -31,4 +31,4 @@ None in this change yet. `cloud-operator-access` gains a MODIFIED delta later, o
 - **Dependencies:** PyMuPDF goes away, and permissive PDF libraries replace it. The HEIF decoder becomes decode-only. The audio and video codec layer in the published images is rebuilt against a decode-only LGPL FFmpeg. Text extraction output, OCR fallback and media metadata behaviour stay the same.
 - **Code:** `src/exomem/edit.py`, where the contributed lines are rewritten; the PDF extraction, PDF identity and allocation-failure paths; the doctor's profile detection and dependency check; deployment provenance; `image_codecs.py`; the Dockerfile; and the tests that skip themselves without PyMuPDF.
 - **Repositories:** new private repositories for the fleet, its operations data and the service control plane, after the two in-flight cloud security changes ship. The fleet's workflows, tests and specs move with it, and 37 product test files and 10 workflows that reference `infra/` are decoupled.
-- **Dependencies on other work:** the licence cut waits for the product rename. The platform move waits for `contain-cloud-controller-compromise` and `make-cloud-cells-operator-resistant` to ship.
+- **Dependencies on other work:** the licence cut waits for the product rename. The platform move waits for `contain-cloud-controller-compromise` and `require-attested-cloud-deploys` to ship.

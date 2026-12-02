@@ -67,11 +67,11 @@ def _require(line: dict, condition: bool, problem: str) -> None:
         raise SystemExit(f"admission line for {line.get('case')!r}: {problem}")
 
 
-def check_line(line: dict, case_ids: set[str], admitted: dict[str, str | None]) -> str | None:
+def check_line(line: dict, case_ids: set[str], admitted: dict[str, dict]) -> str | None:
     """Why this candidate line may not be committed; None when it meets its kind's rule.
 
-    ``admitted`` maps each digest the record admits to its admission line's model (None when
-    the line carried none), for a ``fix`` line's dependency and model match.
+    ``admitted`` maps each digest the record admits to its admission line, for a ``fix`` line's
+    dependency and its model and client match.
     """
     kind = line.get("kind")
     arms = line.get("arms") or {}
@@ -117,12 +117,12 @@ def check_line(line: dict, case_ids: set[str], admitted: dict[str, str | None]) 
                 return f"{flag} {line.get(flag)!r} is not among the line's arms"
         if line.get("digest") not in admitted:
             return "a fix line needs an admission line for the same digest"
-        recorded_model = admitted[line["digest"]]
-        if recorded_model is not None and line.get("model") != recorded_model:
-            return (
-                f"model {line.get('model')!r} differs from "
-                f"the admission line's model {recorded_model!r}"
-            )
+        # A fix line replays the admitted case: another model or client would prove a different run.
+        admission = admitted[line["digest"]]
+        for field in ("model", "client"):
+            recorded = admission.get(field)
+            if recorded is not None and line.get(field) != recorded:
+                return f"{field} {line.get(field)!r} differs from the admission line's {field} {recorded!r}"
         failed = count(line["without_fix"], "failed")
         passed = count(line["with_fix"], "passed")
         if failed < 2:
@@ -174,9 +174,7 @@ def load_admissions(path: Path = ADMISSIONS_FILE, case_ids: set[str] | None = No
                 bool(line.get("run_id") and line.get("results_sha256")),
                 "a measured line names its run id and results SHA-256",
             )
-    admitted = {
-        line["digest"]: line.get("model") for line in lines if line["run"] == "admission"
-    }
+    admitted = {line["digest"]: line for line in lines if line["run"] == "admission"}
     ids = case_ids if case_ids is not None else {line["case"] for line in lines}
     for line in lines:
         problem = check_line(line, ids, admitted)

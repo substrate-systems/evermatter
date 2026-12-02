@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import httpx
 
@@ -17,6 +18,16 @@ from .interface import ObjectVersion
 # carry more than one bucket from the listing (contain-cloud-controller-compromise D9).
 _API_VERSION = "b2api/v4"
 _AUTHORIZE_URL = f"https://api.backblazeb2.com/{_API_VERSION}/b2_authorize_account"
+
+
+def _uploaded_at(milliseconds: object) -> datetime | None:
+    """B2 reports `uploadTimestamp` in milliseconds since the epoch. Anything else is unknown, never the epoch."""
+    if type(milliseconds) is not int or milliseconds < 0:
+        return None
+    try:
+        return datetime.fromtimestamp(milliseconds / 1000, tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -110,7 +121,8 @@ class B2ObjectStorage(B2Session):
                 yield ObjectVersion(
                     key=entry["fileName"], version_id=entry["fileId"],
                     size=size if type(size) is int and size >= 0 else None,
-                    action=action if isinstance(action, str) else None)
+                    action=action if isinstance(action, str) else None,
+                    uploaded_at=_uploaded_at(entry.get("uploadTimestamp")))
 
             if "nextFileName" not in payload or "nextFileId" not in payload:
                 raise ValueError("missing B2 file version cursor")

@@ -7459,7 +7459,7 @@ def op_activate_context(
         session: Conversation id, if any.
         workspace: Project, if any.
         conversation: Excerpts that bear on this message, and refs already read; never the whole history.
-        trigger: task_refresh when the subject changed without a new message: same turn, new subject in conversation.focus.
+        trigger: task_refresh for a new subject but no new message, or next_action asks: same turn, subject in conversation.focus.
         initiator: Who started this call. It grants nothing.
         native_skills: Skills your application already loads.
         response_detail: compact (default) fits most calls; full adds debugging diagnostics.
@@ -7521,6 +7521,11 @@ def op_activate_context(
     # Finalization and logging share the leaf's budget, including error paths.
     bound_token = None
     activation_scope = ExitStack()
+    # What the final guard kept of the task context compile found, read for the activation log below.
+    from . import context_task as context_task_module
+
+    guard_counts: dict[str, int] = {}
+    activation_scope.callback(context_task_module.GUARD_COUNTS.reset, context_task_module.GUARD_COUNTS.set(guard_counts))
     try:
         from .collection_store import ownership
 
@@ -7601,7 +7606,7 @@ def op_activate_context(
                         # Spend the reserved move before optional carriers share the public ceiling.
                         if isinstance(packet.get("budget"), dict):
                             packet["budget"]["limit_chars"] = requested_chars
-                        read_next_action.attach(packet)
+                        read_next_action.attach(packet, trigger=trigger, turn=turn)
                         read_next_action.attach_later_turns(packet, continuity)
                         # Outside the packet cache, like `continuity`: the live disposition is read per request.
                         capture_carrier_module.for_packet(packet, capture_policy)
@@ -7711,6 +7716,7 @@ def op_activate_context(
                 conversation=bounded.counts if bounded is not None else None,
                 spans=[{"name": name, "ms": stage["ms"]}
                        for name, stage in observation_timings.stages.items() if "ms" in stage],
+                trigger=trigger, task_context_guard=dict(guard_counts) or None,
             )
             leaf_budget = None
 
@@ -9902,6 +9908,8 @@ def op_capture_source(
     custody_only: bool | None = None,
     import_identity: str | None = None,
     sensitivity: list[str] | None = None,
+    link: dict[str, Any] | None = None,
+    transcriptions: _OptionalClientTranscriptions = (),  # noqa: B006 - read-only
 ) -> dict:
     """Save Source text or original files.
 
@@ -9934,10 +9942,33 @@ def op_capture_source(
         custody_only: Keep the Source for safekeeping with no note expected; a correction carries it.
         sensitivity: Sensitivity classes you judge the material to carry, such as identity, health or financial.
             Keep it in full and classify it. Omit it to take the kind's default. A correction keeps its predecessor's.
+        link: Where files saved from a link came from, with files: provider, provider_id, url (the page's canonical
+            address; it becomes the Source url), published (YYYY-MM-DD), uploader, title and description. The
+            description is kept as inert text.
+        transcriptions: With files, {file_id, text} for a file whose text you already hold.
     """
-    from . import source_imports
+    from . import link_record, source_imports
 
     sensitivity = _checked_sensitivity(vault_root, sensitivity)
+    link_warnings: list[str] = []
+    if link is not None:
+        link = link_record.validate(link)
+        if not files or adoption is not None or correction is not None or passages is not None:
+            raise ValueError("INVALID_LINK_RECORD: send `link` with the files it describes, and without adoption, correction or passages")
+        from . import duplicates
+
+        if url is not None and duplicates.canonical_url(url) != link["url"]:
+            raise ValueError("INVALID_LINK_RECORD: remove `url`, or make it the link's own `url`")
+        url = link["url"]
+        if "description" in link:
+            from .governance import capture_redaction
+
+            redaction = capture_redaction.redact(link["description"])
+            link = {**link, "description": redaction.text}
+            if redaction.removed:
+                link_warnings.append(capture_redaction.warning("description", redaction.removed))
+    if transcriptions and not files:
+        raise ValueError("INVALID_TRANSCRIPTIONS: send transcriptions with the files they transcribe")
     import_key = None
     if import_identity is not None:
         if not files or len(files) != 1 or adoption is not None or correction is not None:
@@ -10031,6 +10062,7 @@ def op_capture_source(
             "domain": domain, "projects": projects, "raw_protection": raw_protection,
             "expected_sha256": expected_sha256, "document_form": document_form,
             "custody_only": custody_only, "sensitivity": sensitivity,
+            **({"link": link} if link else {}),
         }
         if metadata_only:
             captured = client_artifacts.capture_source_correction(
@@ -10042,7 +10074,7 @@ def op_capture_source(
             try:
                 captured = client_artifacts.capture_source_artifacts(
                     vault_root, source_schema=source_schema, title=title, files=files, adoption=adoption,
-                    correction=plan, import_key=import_key, **source_fields,
+                    correction=plan, import_key=import_key, transcriptions=transcriptions, **source_fields,
                 )
             except OpError as error:
                 raise client_artifacts.store_busy_refusal(error) from error
@@ -10104,6 +10136,8 @@ def op_capture_source(
                 out[key] = source.pop(key)
         source_paths = [source["path"]]
         source_refs = {source["path"]: (source["ref"],)}
+    if link_warnings:
+        out["warnings"] = [*link_warnings, *(out.get("warnings") or [])]
     out["semantic_compilation"] = source_coverage_module.compilation_guidance(vault_root, source_paths, source_refs=source_refs)
     if compile_guidance:
         if stores_original:
@@ -15933,6 +15967,20 @@ def op_inspect_captured_sources(
     return inventory(vault_root, system=system, record_id=record_id, cursor=cursor, limit=limit)
 
 
+def op_inspect_source_url(
+    vault_root: Path,
+    url: Annotated[str, Field(min_length=1, max_length=2048)],
+) -> dict:
+    """List the Sources you may read that hold one web address, at most five, and the largest file the service accepts.
+
+    Read-only. state is found, none or unknown (the index could not answer, which is not none). The owner also
+    sees raw-protected Sources. The address is compared in its canonical form.
+    """
+    from . import sources_by_url
+
+    return sources_by_url.lookup(vault_root, url)
+
+
 def op_inspect_name_drift(
     vault_root: Path,
     cursor: str | None = None,
@@ -16334,6 +16382,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
             "preserve_artifacts",
             "process_media",
             "episode_memory",
+            "inspect_source_url",
         ],
     },
     "review": {
@@ -16543,12 +16592,25 @@ def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | N
     return None if error is None else error.leaf_error()
 
 
-def _note_type_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
-    # An omitted type takes the writer's default, or the superseded page's own type.
+def _note_type_value_refusal(
+    vault_root: Path, arguments: Mapping[str, Any], budget: Any
+) -> Exception | None:
+    """The refusal a save's note type gets from the vault's registry, or None.
+
+    A promoted type is valid only where its overlay entry is admitted, so this check
+    reads the declaration (the note-types overlay) rather than the request alone; a
+    queued registry save that would add or remove the type leaves the save to replay.
+    """
     if (note_type := arguments.get("note_type")) is None:
         return None
-    error = note_module.note_type_refusal(note_type)
-    return None if error is None else ValueError(_leaf_error_message(error))
+    basis = note_types.Basis(vault_root)
+    resolution = basis.resolve(note_type)
+    try:
+        definition = resolution.require()
+    except note_types.NoteTypeUnavailable as error:
+        return error
+    refusal = note_types.write_refusal(basis, note_type, definition)
+    return None if refusal is None else ValueError(f"INVALID_NOTE: {refusal}")
 
 
 #: The request-only check of each command whose own arguments can condemn a save before it queues. The keys
@@ -16556,8 +16618,6 @@ def _note_type_argument_refusal(arguments: Mapping[str, Any]) -> Exception | Non
 _ARGUMENT_REFUSALS: Mapping[str, Callable[[Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
     "observe_memory": _observation_argument_refusal,
     "episode_memory": lambda arguments: episode_memory_module.argument_refusal(dict(arguments)),
-    "remember": _note_type_argument_refusal,
-    "replace_memory": _note_type_argument_refusal,
 })
 
 
@@ -16597,6 +16657,9 @@ _DECLARED_REFUSAL_SECONDS = 0.5
 _DECLARED_VALUE_REFUSALS = MappingProxyType({
     operation_entries.RECORDS.command: record_memory_module.value_refusal,
     operation_entries.PLANS.command: plan_memory_module.value_refusal,
+    # The registry's own command names whose `note_type` argument the declared check resolves.
+    "remember": _note_type_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
+    "replace_memory": _note_type_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
 })
 
 
@@ -16648,6 +16711,7 @@ _SPEC: tuple[tuple, ...] = (
     ("configure_memory", op_configure_memory, 1, True, False, None, _RC),
     ("coordination_status", op_coordination_status, 1, False, False, None, _MCRC),
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
+    ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
@@ -16769,6 +16833,16 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         _MCRC, (),
         {"public_title": "Erase a captured Source", "surface": "service", "actions": ("update",), "first_run_safe": False,
          "mcp_meta": {capabilities_module.SERVICE_CAPABILITIES_META_KEY: ("captured_source_erasure",)}},
+    ),
+    (
+        "inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC,
+        ("inspect_source_url",),
+        {
+            "public_title": "Find Sources saved under a web address",
+            "surface": "advanced",
+            "actions": ("review",),
+            "first_run_safe": True,
+        },
     ),
     (
         "inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC,

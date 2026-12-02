@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import find_corpus, foreground_priority, freshness, sidecar_store, vault
+from . import find_corpus, foreground_priority, freshness, note_types, sidecar_store, vault
 from .collection_store.preview import (
     QUERY_RECEIPT_BOUNDARY,
     bound_writer,
@@ -131,7 +131,10 @@ log = logging.getLogger(__name__)
 #: v13 anchors the collections whose rows live in the collection store, which
 #: a build on the service's own thread used to leave out: an older sidecar
 #: lacks them and must rebuild once.
-SCHEMA_VERSION = 13
+#: v14 (`resolve-kinship-in-recall`) stores an entity page's own `relationship`
+#: value, folded, in `anchor_relationships`: recall maps it to a role per
+#: request, so an older sidecar holds no value and must rebuild once.
+SCHEMA_VERSION = 14
 SIDECAR_NAME = ".working-set.sqlite"
 DISABLE_ENV = "EXOMEM_DISABLE_WORKING_SET"
 _TRUE = frozenset({"1", "true", "yes", "on"})
@@ -148,6 +151,8 @@ ANCHOR_KINDS: tuple[str, ...] = (
 )
 #: The kind of an anchor that the project registry declares. It has no page of its own.
 PROJECT_ANCHOR_KIND = "project"
+#: The kind of an anchor that names one thing: the referents stage's kind.
+ENTITY_ANCHOR_KIND = "entity"  # nosemgrep: ep-word-literal -- a closed anchor kind that ANCHOR_KINDS declares
 
 #: Caps. The index is a catalogue of *anchors*, not of notes: a vault with more
 #: hubs than this has a structure problem the index should not paper over, and
@@ -838,6 +843,9 @@ class AnchorRow:
     anchor_neighbourhood: frozenset[str] = frozenset()
     #: An entity page's own `entity_type`, normalised; empty otherwise.
     entity_type: str = ""
+    #: An entity page's own `relationship` value, folded; empty otherwise. Relative to the vault's owner; the
+    #: index never maps it to a role, because the registry that does is read per request.
+    relationship: str = ""
 
     @property
     def neighbourhood(self) -> frozenset[str]:
@@ -884,6 +892,7 @@ class _Candidate:
     #: `learned_alias_verdicts`), summed into `index_meta` at write time.
     learned_rejected: int = 0
     entity_type: str = ""
+    relationship: str = ""
 
 
 # --------------------------------------------------------------------------- #
@@ -1313,6 +1322,7 @@ def _page_entry(
             "entity_type": normalize(frontmatter.get("entity_type") or "")
             if kind == "entity"
             else "",
+            "relationship": _folded_relationship(frontmatter) if kind == "entity" else "",
         }
     return _PageEntry(
         spellings=spellings,
@@ -1596,9 +1606,31 @@ def _finalize_anchor_aliases(
                 source_signature=entry["source_signature"],
                 learned_rejected=int(entry.get("learned_rejected") or 0),
                 entity_type=str(entry.get("entity_type") or ""),
+                relationship=str(entry.get("relationship") or ""),
             )
         )
     return candidates, term_owners
+
+
+def page_anchor_kind(
+    rel: str, *, page_type: str | None, tags: Sequence[str], conventions: Any
+) -> str | None:
+    """`_page_anchor_kind` for a caller that holds a page's stored type and tags, not its frontmatter."""
+    return _page_anchor_kind(
+        rel, {"type": page_type, "tags": list(tags)}, kb=managed_root_rel(), conventions=conventions
+    )
+
+
+def _folded_relationship(frontmatter: Mapping[str, Any]) -> str:
+    """The page's `relationship` value folded like every comparison key, or empty when it is not a string."""
+    value = frontmatter.get("relationship")
+    return normalize(value) if isinstance(value, str) else ""
+
+
+def is_entity_page(rel: str, frontmatter: Mapping[str, Any], *, kb: str) -> bool:
+    """Whether a vault page is an entity page: under the managed `Entities` folder with an entity-hub type."""
+    inside = rel.removeprefix(f"{kb}/")
+    return inside.split("/", 1)[0] == "Entities" and note_types.entity_hub(frontmatter.get("type"))
 
 
 def _page_anchor_kind(
@@ -1614,15 +1646,16 @@ def _page_anchor_kind(
     and `hub` membership; the one caller (`_walk_page_entries`) loads it once
     per build and passes it here for every page, so the effective registry
     is never re-read per page. `entity` stays keyed on the hardcoded
-    `Entities` folder plus a `type: entity` frontmatter value — that kind is
-    not configurable through this registry (design.md decision 3).
+    `Entities` folder plus a `type` value that `note_types.entity_hub`
+    selects — that kind is not configurable through this registry (design.md
+    decision 3).
     """
     from . import activation_conventions, vault
 
     inside = rel.removeprefix(f"{kb}/")
     head = inside.split("/", 1)[0]
     if head == "Entities":
-        return "entity" if normalize(frontmatter.get("type")) == "entity" else None
+        return "entity" if is_entity_page(rel, frontmatter, kb=kb) else None
     # Append-only raw material (`Sources/`, `Evidence/`) and the governance
     # trees (`_Schema`, `_Governance`, `_Adoption`) are never an anchor,
     # whatever their tags or type — a captured article or a preserved receipt
@@ -2361,6 +2394,7 @@ _CATALOGUE_TABLES: tuple[tuple[str, tuple[str, ...], int], ...] = (
     ("anchor_aliases", ("anchor_id", "alias"), 2),
     ("anchor_categories", ("anchor_id", "category"), 2),
     ("anchor_entity_types", ("anchor_id", "entity_type"), 1),
+    ("anchor_relationships", ("anchor_id", "relationship"), 1),
     ("anchor_links", ("anchor_id", "other_path", "relation_type", "direction"), 4),
     ("anchor_term_rows", ("anchor_id", "term"), 2),
     ("page_names", ("name", "path"), 2),
@@ -2392,6 +2426,7 @@ def _catalogue_rows(
         "anchor_aliases": {(c.anchor_id, alias) for c in candidates for alias in c.aliases},
         "anchor_categories": {(c.anchor_id, category) for c in candidates for category in c.categories},
         "anchor_entity_types": {(c.anchor_id, c.entity_type) for c in candidates if c.entity_type},
+        "anchor_relationships": {(c.anchor_id, c.relationship) for c in candidates if c.relationship},
         "anchor_links": {
             (anchor_id, *row) for anchor_id, rows in edges.items() if anchor_id in held for row in rows
         },
@@ -2518,6 +2553,10 @@ class WorkingSetIndex:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS anchor_entity_types "
             "(anchor_id TEXT PRIMARY KEY, entity_type TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS anchor_relationships "
+            "(anchor_id TEXT PRIMARY KEY, relationship TEXT NOT NULL)"
         )
         conn.execute(
             "CREATE TABLE IF NOT EXISTS anchor_links ("
@@ -2820,6 +2859,9 @@ class WorkingSetIndex:
         entity_types = dict(
             conn.execute("SELECT anchor_id, entity_type FROM anchor_entity_types").fetchall()
         )
+        relationships = dict(
+            conn.execute("SELECT anchor_id, relationship FROM anchor_relationships").fetchall()
+        )
         terms: dict[str, list[str]] = {}
         for anchor_id, term in conn.execute(
             "SELECT anchor_id, term FROM anchor_term_rows ORDER BY anchor_id, term"
@@ -2859,6 +2901,7 @@ class WorkingSetIndex:
                     )
                     & anchor_paths,
                     entity_type=str(entity_types.get(anchor_id) or ""),
+                    relationship=str(relationships.get(anchor_id) or ""),
                 )
             )
         return tuple(out)

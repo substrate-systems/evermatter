@@ -55,7 +55,9 @@ SECTION_BYTE_CEILINGS = {
     # Raised from 5,900 to 6,600 for the `grounding` block (about 640 bytes): the check-Records-
     # before-recommending rules the compact profile serves (speak-plainly-to-agents).
     "records_planning": 6_600,
-    "routing": 12_600,
+    # Raised from 12,600 to 12,800 for the read door's Source lookup by web address and its catalog
+    # route under `capture` (add-link-capture).
+    "routing": 12_800,
     "adoption": 7_200,
     "envelope": 2_200,
     "epistemics": 5_400,
