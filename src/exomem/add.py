@@ -909,6 +909,8 @@ def add(
         memory_refs.parse_memory_ref(_import_resume[0].ref) if _import_resume is not None else memory_refs.new_id()
     )
 
+    sidecar_shaped = bool(transcript and artifact is not None)
+    capture_content = content
     source_md = _render_source(
         title=title,
         source_type=kind.key,
@@ -916,7 +918,7 @@ def add(
         url=url,
         tags=tags_clean,
         why_captured=why_captured,
-        content=content,
+        content="" if sidecar_shaped else content,
         exomem_id=exomem_id,
         domain=domain_resolution.key if domain_resolution else None,
         projects=project_keys_clean,
@@ -953,10 +955,17 @@ def add(
         vault_root, supersede_targets, new_path=source_path, stamp_iso=stamp_iso
     )
     if transcript and artifact is not None:
-        from .preserve import render_sidecar_extraction
+        from .preserve import SIDECAR_PRESERVED_NOTES_SENTINEL, render_sidecar_extraction
 
-        # Before raw protection and the preview stamp, which describe the finished page.
+        # The page takes the shape media reconciliation gives it: the transcript owns `## Extracted text`
+        # and the capture text follows the sentinel. A provider description that holds that heading or the
+        # sentinel is then notes, never the boundary of the transcript. This runs before raw protection
+        # and the preview stamp, which describe the finished page.
         source_md = render_sidecar_extraction(source_md, text=transcript, engine="client-transcription")
+        source_md = (
+            source_md.rstrip("\n")
+            + f"\n\n{SIDECAR_PRESERVED_NOTES_SENTINEL}\n## Preserved notes\n\n{capture_content.strip()}\n"
+        )
     if artifact is not None:
         from .preserve import set_diarize_pin, set_speech_tracks_pin
 

@@ -15953,6 +15953,20 @@ def op_inspect_captured_sources(
     return inventory(vault_root, system=system, record_id=record_id, cursor=cursor, limit=limit)
 
 
+def op_inspect_source_url(
+    vault_root: Path,
+    url: Annotated[str, Field(min_length=1, max_length=2048)],
+) -> dict:
+    """List the Sources you may read that hold one web address, at most five, and the largest file the service accepts.
+
+    Read-only. state is found, none or unknown (the index could not answer, which is not none). The owner also
+    sees raw-protected Sources. The address is compared in its canonical form.
+    """
+    from . import sources_by_url
+
+    return sources_by_url.lookup(vault_root, url)
+
+
 def op_inspect_name_drift(
     vault_root: Path,
     cursor: str | None = None,
@@ -16652,6 +16666,7 @@ _SPEC: tuple[tuple, ...] = (
     ("configure_memory", op_configure_memory, 1, True, False, None, _RC),
     ("coordination_status", op_coordination_status, 1, False, False, None, _MCRC),
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
+    ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
@@ -16773,6 +16788,16 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         _MCRC, (),
         {"public_title": "Erase a captured Source", "surface": "service", "actions": ("update",), "first_run_safe": False,
          "mcp_meta": {capabilities_module.SERVICE_CAPABILITIES_META_KEY: ("captured_source_erasure",)}},
+    ),
+    (
+        "inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC,
+        ("inspect_source_url",),
+        {
+            "public_title": "Find Sources saved under a web address",
+            "surface": "advanced",
+            "actions": ("review",),
+            "first_run_safe": True,
+        },
     ),
     (
         "inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC,
