@@ -849,9 +849,6 @@ def collect_candidates(
                     )
                     if not catalog_result.readiness.complete:
                         _mark_source(timings, "bm25", find_types.SOURCE_DECLINED)
-                        if lexstore.stopped_in_search(catalog_result.readiness):
-                            # The search ends with a retry, and its budget names the lane.
-                            request_budget.note_truncated("bm25")
                         raise lexstore.CatalogUnavailable(catalog_result.readiness)
                     _mark_source(timings, "bm25", find_types.SOURCE_INDEX)
                     bm25_hits = list(catalog_result.value or [])
@@ -883,10 +880,8 @@ def collect_candidates(
                             "caveat": "diagnostic; not comparable across backends or corpora",
                         },
                     }
-        except lexstore.CatalogUnavailable as unavailable:
-            if lexstore.stopped_in_search(unavailable.readiness):
-                # The search ends with a retry, and its budget names the lane.
-                request_budget.note_truncated("bm25")
+        except lexstore.CatalogUnavailable:
+            # The ranking query ends the search, not the lane: the caller names the stage on its refusal.
             raise
         except ImportError as e:
             if capture_trace:

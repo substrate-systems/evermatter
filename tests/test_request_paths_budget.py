@@ -108,7 +108,7 @@ def test_a_slow_ranking_query_stops_at_the_deadline_and_the_budget_names_its_lan
     refusal, budget, elapsed = _refused(managed_vault, BUDGET_SECONDS)
 
     _ends_within(budget, elapsed)
-    assert "bm25" in budget.truncated
+    assert budget.truncated == ["bm25"]
     # The refusal says that time ran out, not that an index is warming, and advises a wait that does
     # not invite an immediate repeat of the same call.
     assert refusal.code == "SEARCH_DEADLINE_REACHED" and "ran out of time" in refusal.message
@@ -167,7 +167,7 @@ def test_a_unit_search_whose_statistics_fill_meets_the_deadline_is_refused(
 
     assert served, "the unit search took another path"
     assert refusal.code == "SEARCH_DEADLINE_REACHED"
-    assert "semantic_units" in budget.truncated
+    assert budget.truncated == ["semantic_units"]
 
 
 def test_a_slow_unit_lexical_query_on_the_legacy_path_stops_at_the_deadline(
@@ -197,7 +197,7 @@ def test_a_slow_unit_lexical_query_on_the_legacy_path_stops_at_the_deadline(
     assert served, "the unit search took another path"
     _ends_within(budget, elapsed)
     assert refusal.code == "SEARCH_DEADLINE_REACHED"
-    assert "semantic_units" in budget.truncated
+    assert budget.truncated == ["semantic_units"]
 
 
 def test_a_request_waiting_for_another_requests_catalogue_fill_stops_at_its_deadline(
@@ -411,7 +411,7 @@ def test_an_unmanaged_keyword_search_whose_legacy_query_is_held_stops_at_the_dea
 
     assert held, "the keyword search took another path"
     _ends_within(budget, time.monotonic() - started)
-    assert "keyword" in budget.truncated
+    assert budget.truncated == ["keyword"]
 
 
 def test_an_unmanaged_widening_cut_by_the_deadline_names_its_lane_not_a_failure(

@@ -4179,9 +4179,7 @@ def _search_semantic_units_ending_at_deadline(vault_root: Path, query: str, **kw
     try:
         return lexstore.search_semantic_units(vault_root, query, **kwargs)
     except lexstore.CatalogUnavailable as unavailable:
-        if lexstore.stopped_in_search(unavailable.readiness):
-            request_budget.note_truncated("semantic_units")
-        _raise_catalog_outcome(unavailable.readiness)
+        _raise_catalog_outcome(unavailable.readiness, "semantic_units")
 
 
 def _find_semantic_units(
@@ -5346,14 +5344,19 @@ def reading_within_budget() -> Iterator[None]:
         yield
 
 
-def _raise_catalog_outcome(readiness: object) -> NoReturn:
+def _raise_catalog_outcome(readiness: object, stage: str = "search") -> NoReturn:
+    """End the call on a catalogue read that gave no complete answer.
+
+    A deadline stop ends it with the retry refusal, and the budget names `stage`, the needed read that
+    stopped. Any other incomplete status is the warming outcome.
+    """
     outcome = str(getattr(readiness, "status", "stale"))
     from . import lexstore
 
     # Only a search's own scope ends in the deadline refusal; another caller that stops at the budget
     # keeps the status it had.
     if lexstore.stopped_in_search(readiness):
-        raise _deadline_refusal("catalog_outcome", "search")
+        raise _deadline_refusal("catalog_outcome", stage)
     # Closed `CatalogReadiness` statuses that index warm-up does not resolve.
     public_status = (
         "temporarily_unavailable"
@@ -7703,7 +7706,8 @@ def _find_semantic(
             shadow=(pending.shadow if pending is not None and not pending.empty else None),
         )
     except lexstore.CatalogUnavailable as error:
-        _raise_catalog_outcome(error.readiness)
+        # `collect_candidates` lets only its ranking query's refusal out, so a deadline stop names that lane.
+        _raise_catalog_outcome(error.readiness, "bm25")
 
     if not bundle.had_rankings:
         # Both rankers failed or produced nothing. Degrade to keyword.
@@ -9025,11 +9029,9 @@ def _keyword_match_paths(
             k=persistent_k,
             allowed_paths=allowed_paths,
         )
-        if lexstore.stopped_in_search(catalog_result.readiness):
-            # The search ends with a retry (`_raise_catalog_outcome`), and its budget names the lane.
-            request_budget.note_truncated("keyword")
         if not catalog_result.readiness.complete:
-            _raise_catalog_outcome(catalog_result.readiness)
+            # A deadline stop ends the search with a retry, and its budget names this lane.
+            _raise_catalog_outcome(catalog_result.readiness, "keyword")
         return _merged(list(catalog_result.value or []))
     try:
         indexed = lexstore.search_substring(
@@ -9045,8 +9047,7 @@ def _keyword_match_paths(
         # The older path's query stopped at the deadline: the same retry and stage as the maintained branch.
         if not lexstore.stopped_in_search(unavailable.readiness):
             raise
-        request_budget.note_truncated("keyword")
-        _raise_catalog_outcome(unavailable.readiness)
+        _raise_catalog_outcome(unavailable.readiness, "keyword")
     if indexed is not None:
         return _merged(indexed)
     if lexstore.backend() != "python":
