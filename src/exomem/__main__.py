@@ -836,8 +836,15 @@ def _attach_main(argv: list[str], *, transport=None) -> int:
         return 1
 
 
-def _attach_handoff(args, *, transport=None) -> int:
-    """Read local bytes through retained handles and spend one MCP upload ticket."""
+def _print_receipt(receipt: dict) -> None:
+    print(json.dumps(receipt, ensure_ascii=False))
+
+
+def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
+    """Read local bytes through retained handles and spend one MCP upload ticket.
+
+    The receipt goes to `on_receipt`, which prints it for `attach`; `evermatter save` passes its own to take the held handle.
+    """
     import hashlib
     import mimetypes
 
@@ -919,6 +926,7 @@ def _attach_handoff(args, *, transport=None) -> int:
                                         client, base, token, stream, name, {}, digest, size,
                                         max_part_bytes=transfer["max_part_bytes"], delegated=True, as_held=held,
                                         current=lambda: handle.version() == version,
+                                        on_receipt=on_receipt,
                                     )
                             except httpx.HTTPError:
                                 print("attach: upload acknowledgement unavailable; use the same handoff to resume",
@@ -971,7 +979,7 @@ def _attach_handoff(args, *, transport=None) -> int:
                                or not held_uploads.is_held_reference(payload["file"].get("download_url"))))):
         print("attach: the upload receipt does not match the file bytes", file=sys.stderr)
         return 1
-    print(json.dumps(payload, ensure_ascii=False))
+    on_receipt(payload)
     return 0
 
 
@@ -1038,6 +1046,7 @@ def _attach_resumable(client, base: str, token: str, source: Path, name: str, fi
 def _send_upload_session(
     client, base: str, token: str, handle, name: str, fields: dict, sha256: str, size: int,
     *, max_part_bytes: int | None = None, delegated: bool = False, as_held: bool = False, current=None,
+    on_receipt=_print_receipt,
 ) -> int:
     """Send a file in bounded parts. The saved session can reconcile the last acknowledged offset."""
     import base64
@@ -1052,7 +1061,7 @@ def _send_upload_session(
 
     # nosemgrep: ep-word-set -- the session metadata keys that `/upload/sessions` defines.
     destination = {key: fields[key] for key in ("scope", "category", "description",
-                                                "raw_protection", "archive", "diarize", "content_type") if key in fields}
+                                                "raw_protection", "archive", "diarize") if key in fields}
     key = hashlib.sha256(json.dumps(
         {"sha256": sha256, "target": base, "filename": name, **destination,
          **({"handoff": hashlib.sha256(token.encode()).hexdigest()} if delegated else {})}, sort_keys=True
@@ -1200,7 +1209,7 @@ def _send_upload_session(
             if not delegated:
                 record_path.unlink(missing_ok=True)
             # The same command can recover a delegated receipt if stdout closes after commit.
-            print(json.dumps(receipt, ensure_ascii=False))
+            on_receipt(receipt)
             return 0
         if payload.get("state") == upload_sessions.FAILED:
             record_path.unlink(missing_ok=True)

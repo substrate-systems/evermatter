@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 
+from . import source_taxonomy
 from .vocabulary import registry
 
 PACK = "link-providers.yaml"
@@ -25,6 +26,8 @@ class ProviderRow:
     fallback: bool
     #: The page address of one item as `https://host/path/{id}`, so every form of a link shares one saved address.
     canonical: str | None = None
+    #: The shipped source kind its Source is filed under (`source-kinds.yaml`), checked when the pack loads.
+    source_kind: str | None = None
 
 
 def parse(entries: Sequence[registry.Entry]) -> tuple[ProviderRow, ...]:
@@ -33,7 +36,7 @@ def parse(entries: Sequence[registry.Entry]) -> tuple[ProviderRow, ...]:
     seen: set[str] = set()
     for entry in entries:
         attributes = entry.attributes
-        unknown = set(attributes) - {"extractor", "keeps", "fallback", "canonical"}
+        unknown = set(attributes) - {"extractor", "keeps", "fallback", "canonical", "source_kind"}
         if unknown:
             raise registry.RegistryError(
                 f"INVALID_LINK_PROVIDER: {entry.key}: remove the attribute {sorted(unknown)[0]}")
@@ -63,7 +66,15 @@ def parse(entries: Sequence[registry.Entry]) -> tuple[ProviderRow, ...]:
         ):
             raise registry.RegistryError(
                 f"INVALID_LINK_PROVIDER: {entry.key}: canonical is one https address with a single {{id}}, on an extractor row")
-        rows.append(ProviderRow(extractor=extractor, keeps=keeps, fallback=fallback, canonical=canonical))
+        source_kind = attributes.get("source_kind")
+        if source_kind not in source_taxonomy.builtin_kinds():
+            raise registry.RegistryError(
+                f"INVALID_LINK_PROVIDER: {entry.key}: source_kind must name a shipped source kind")
+        rows.append(
+            ProviderRow(
+                extractor=extractor, keeps=keeps, fallback=fallback, canonical=canonical, source_kind=source_kind
+            )
+        )
     fallbacks = sum(row.fallback for row in rows)
     if fallbacks != 1:
         raise registry.RegistryError(
@@ -93,3 +104,11 @@ def canonical_url(extractor: str | None, provider_id: str | None) -> str | None:
         if row.extractor == extractor and row.canonical:
             return row.canonical.replace("{id}", provider_id)
     return None
+
+
+def source_kind(extractor: str | None) -> str:
+    """The shipped source kind a link's Source is filed under, from the row that `keeps` reads."""
+    for row in rows():
+        if row.extractor is not None and row.extractor == extractor:
+            return row.source_kind
+    return next(row.source_kind for row in rows() if row.fallback)

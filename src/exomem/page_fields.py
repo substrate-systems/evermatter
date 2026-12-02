@@ -65,6 +65,7 @@ PACK = "page-fields.yaml"
 #: The attribute names that every field takes, and the two that only a provenance field takes. The pointer-only
 #: names are what the schema's attribute set holds beyond these (`_POINTER_ONLY_ATTRIBUTES`, below `SPEC`).
 _COMMON_ATTRIBUTES = frozenset({"field", "role"})
+# nosemgrep: ep-word-set -- Closed attribute names that the registry schema fixes, not vocabulary.
 _PROVENANCE_ONLY_ATTRIBUTES = frozenset({"source", "envelope", "link"})
 _MAX_FIELD_CHARS = 128
 #: The keys that the write protocol itself maintains, so no registry source may give one a role:

@@ -16,8 +16,8 @@ import copy
 import datetime as dt
 import hashlib
 import io
-import json
 import os
+import shutil
 import threading
 import time
 import types
@@ -39,8 +39,10 @@ from . import (
     cli_sign_in,
     client_artifacts,
     guards,
+    held_uploads,
     link_providers,
     link_record,
+    private_json,
     semantic_segments,
     upload_sessions,
 )
@@ -55,8 +57,11 @@ SIZE_MARGIN = 1.2
 _MAX_FOLLOWED_RESULTS = 3
 #: yt-dlp's WebVTT parser reports cue times on the 90 kHz MPEG clock.
 _CUE_CLOCK_HZ = 90_000
-#: A held handle outlives its upload for this long (`held_uploads.HOLD_TTL_SECONDS`); a rerun reuses it within it.
-_TICKET_MAX_AGE_SECONDS = 24 * 3600
+#: A resumable upload session expires this long after its last accepted part, so a saved ticket older than this is
+#: not tried; a fresh one replaces it.
+_TICKET_MAX_AGE_SECONDS = upload_sessions.TTL_SECONDS
+#: A saved handle is reused only with this much of its hold left, so the save has time to redeem it.
+_HOLD_MARGIN_SECONDS = 120
 
 _FIXES = {
     "LINK_INVALID": "give one http or https link",
@@ -228,10 +233,19 @@ def _estimate_bytes(fmt: dict[str, Any], duration: float | None) -> float | None
 
 
 def _selector(cap: int, duration: float | None, refusal: dict[str, str]):
-    """A yt-dlp format callable: the best single format that carries audio and fits the cap, with no merge."""
+    """A yt-dlp format callable: the best single format that carries audio and fits the cap, with no merge.
+
+    A post that has video must give one file with both: its audio stream alone would be saved as if it were the post.
+    """
 
     def select(context: dict[str, Any]):
-        single = [f for f in context["formats"] if f.get("acodec") != "none"]
+        formats = context["formats"]
+        has_video = any(f.get("vcodec") != "none" for f in formats)
+        single = [
+            f
+            for f in formats
+            if f.get("acodec") != "none" and (f.get("vcodec") != "none" or not has_video)
+        ]
         if not single:
             refusal["code"] = "NO_SINGLE_FILE_FORMAT"
             return
@@ -403,7 +417,14 @@ def _link_record(
         with contextlib.suppress(ValueError):
             published = dt.datetime.strptime(raw["upload_date"], "%Y%m%d").date().isoformat()
     if published is None and isinstance(raw.get("timestamp"), int | float):
-        published = dt.datetime.fromtimestamp(raw["timestamp"], dt.UTC).date().isoformat()
+        try:
+            published = dt.datetime.fromtimestamp(raw["timestamp"], dt.UTC).date().isoformat()
+        except (
+            ValueError,
+            OverflowError,
+            OSError,
+        ):  # a hostile or garbage time (nan, 1e30) is no date
+            notes.append("the post's publish time is not a valid date and was left out")
     record = {
         "provider": key,
         "provider_id": provider_id,
@@ -424,29 +445,23 @@ def _link_record(
 # --- The run ------------------------------------------------------------------------------------------------
 
 
+def _cache_path(canonical: str) -> Path:
+    return state_store_root() / "link-save" / hashlib.sha256(canonical.encode()).hexdigest()[:20]
+
+
 def _cache_directory(canonical: str) -> Path:
     """One private folder per link: downloads, the upload ticket and the held handle live here until the save is confirmed."""
-    base = state_store_root() / "link-save"
-    base.mkdir(mode=0o700, parents=True, exist_ok=True)
-    base.chmod(0o700)
-    directory = base / hashlib.sha256(canonical.encode()).hexdigest()[:20]
+    directory = _cache_path(canonical)
+    directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.parent.chmod(0o700)
     directory.mkdir(mode=0o700, exist_ok=True)
     directory.chmod(0o700)
     return directory
 
 
-def _write_private(path: Path, value: object) -> None:
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        json.dump(value, stream)
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return value if isinstance(value, dict) else None
+def _discard_cache(canonical: str) -> None:
+    """Delete an earlier run's cached download, ticket and handle for this link."""
+    shutil.rmtree(_cache_path(canonical), ignore_errors=True)
 
 
 def _body(result: Any) -> dict[str, Any]:
@@ -500,6 +515,9 @@ async def run(
         notes: list[str] = []
         if found.get("state") == "found" and found.get("sources"):
             first = found["sources"][0]
+            _discard_cache(
+                canonical
+            )  # an earlier interrupted run's download is not needed any more
             return Outcome(
                 f"Already saved: {first.get('title') or canonical} is a Source here; nothing was downloaded.",
                 [f"source: {first.get('path')}", f"address: {found.get('url')}"],
@@ -513,15 +531,16 @@ async def run(
                 "save_source",
                 {
                     "title": _title_for(link),
-                    "source_kind": "link",
+                    "source_kind": link_providers.source_kind(key),
                     "content": text,
                     "url": link,
                     "detail": "full",
                 },
             )
+            where = ((saved.get("diagnostics") or {}).get("source") or {}).get("path")
             return Outcome(
                 "Saved: the link and your note are kept as a text Source; no media was downloaded.",
-                [f"source: {saved.get('path') or saved.get('page')}", *notes],
+                [*([f"source: {where}"] if where else []), *notes],
             )
         cap = int(found.get("max_upload_bytes") or upload_sessions.max_bytes_from_env())
         return await _save_original(
@@ -535,11 +554,11 @@ async def _save_original(
     directory = _cache_directory(canonical)
     previous_umask = os.umask(0o077)  # every file yt-dlp, PyAV and this module write is 0600
     try:
-        handle = _read_json(directory / "handle.json")
+        handle = private_json.read_object(directory / "handle.json")
         if (
             handle is None
-            or handle.get("expires_at", 0) < time.time()
-            or _read_json(directory / "record.json") is None
+            or not _still_held(handle)
+            or private_json.read_object(directory / "record.json") is None
         ):
             try:
                 raw = await asyncio.to_thread(
@@ -565,7 +584,9 @@ async def _save_original(
             sha256 = _digest(send_path)
             meta = {
                 "title": downloaded.get("title"),
-                "has_video": downloaded.get("vcodec") != "none",
+                "source_kind": link_providers.source_kind(key),
+                # Kept with the download: a rerun that reuses it must protect the Source as this run's login asks.
+                "used_login": cookies is not None,
                 "record": _link_record(
                     raw, key, provider_id or str(raw.get("id")), canonical, notes
                 ),
@@ -576,10 +597,12 @@ async def _save_original(
             }
             text, why = _transcript(Path(subtitle) if subtitle else None)
             meta["transcript"], meta["transcript_note"] = text, why
-            _write_private(directory / "record.json", meta)
+            private_json.write_object(directory / "record.json", meta)
             handle = await _upload(client, directory, send_path, meta, upload_transport)
-        meta = _read_json(directory / "record.json") or {}
-        return await _save_held(client, directory, handle, meta, note, cookies is not None, notes)
+        meta = private_json.read_object(directory / "record.json") or {}
+        return await _save_held(
+            client, directory, canonical, handle, meta, note, cookies is not None, notes
+        )
     finally:
         os.umask(previous_umask)
 
@@ -596,7 +619,7 @@ async def _upload(
     from . import __main__ as cli
 
     ticket_path = directory / "ticket.json"
-    saved = _read_json(ticket_path)
+    saved = private_json.read_object(ticket_path)
     fresh_enough = (
         saved is not None
         and saved.get("sha256") == meta["sha256"]
@@ -614,14 +637,14 @@ async def _upload(
                     "size_bytes": meta["size"],
                 },
             )
-            _write_private(
+            private_json.write_object(
                 ticket_path,
                 {"descriptor": descriptor, "sha256": meta["sha256"], "issued": time.time()},
             )
         else:
             descriptor = attempt
         descriptor_file = directory / "handoff.json"
-        _write_private(descriptor_file, descriptor)
+        private_json.write_object(descriptor_file, descriptor)
         arguments = types.SimpleNamespace(
             handoff_file=str(descriptor_file),
             file=path.name,
@@ -629,35 +652,38 @@ async def _upload(
             filename=meta["name"],
             lane=None,
         )
-        out = io.StringIO()
-        with contextlib.ExitStack() as redirected:
-            redirected.enter_context(contextlib.redirect_stdout(out))
-            if (
-                attempt is not None
-            ):  # a saved ticket may be spent; its refusal is not shown, the fresh ticket's is
-                redirected.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        received: list[dict[str, Any]] = []
+        with contextlib.ExitStack() as quiet:
+            if attempt is not None:
+                # A saved ticket may be spent; its refusal is not shown, the fresh ticket's is.
+                quiet.enter_context(contextlib.redirect_stderr(io.StringIO()))
             code = await asyncio.to_thread(
-                cli._attach_handoff, arguments, transport=upload_transport
+                cli._attach_handoff,
+                arguments,
+                transport=upload_transport,
+                on_receipt=received.append,
             )
         descriptor_file.unlink(missing_ok=True)
-        if code == 0:
-            held = json.loads(out.getvalue())
-            _write_private(directory / "handle.json", {**held, "expires_at": _expires(held)})
+        if code == 0 and received:
+            held = received[0]
+            private_json.write_object(directory / "handle.json", {**held, "held_at": time.time()})
             return held
     raise LinkSaveError("UPLOAD_FAILED")
 
 
-def _expires(handle: dict[str, Any]) -> float:
-    """The held handle's expiry as epoch seconds; one that cannot be read counts as already expired."""
-    try:
-        return dt.datetime.fromisoformat(str(handle["file"]["expires_at"])).timestamp()
-    except (KeyError, ValueError, TypeError):
-        return 0.0
+def _still_held(handle: dict[str, Any]) -> bool:
+    """Whether the service still holds a saved handle: the receipt names no expiry, so count from its arrival."""
+    held_at = handle.get("held_at")
+    return (
+        isinstance(held_at, int | float)
+        and time.time() < held_at + held_uploads.HOLD_TTL_SECONDS - _HOLD_MARGIN_SECONDS
+    )
 
 
 async def _save_held(
     client,
     directory: Path,
+    canonical: str,
     handle: dict[str, Any],
     meta: dict[str, Any],
     note: str,
@@ -666,47 +692,53 @@ async def _save_held(
 ) -> Outcome:
     file = handle["file"]
     record = dict(meta["record"])
-    if note.strip():
-        record["description"] = "\n\n".join(
-            filter(None, [record.get("description"), f"Note: {note.strip()}"])
-        )
+    # A login used by this run or by the run that downloaded the file protects the Source and its original.
+    protect = login or bool(meta.get("used_login"))
     options: dict[str, Any] = {"link": record}
     if meta.get("transcript"):
         options["transcriptions"] = [{"file_id": file["file_id"], "text": meta["transcript"]}]
-    if login:
+    if protect:
         options["raw_protection"] = True
-    saved = await _call(
-        client,
-        "save_source",
-        {
-            "title": meta.get("title")
-            or record.get("title")
-            or f"{record['provider']} {record['provider_id']}",
-            "source_kind": "video" if meta.get("has_video", True) else "audio",
-            "files": [file],
-            "detail": "full",
-            "options": options,
-        },
-    )
+    arguments: dict[str, Any] = {
+        "title": meta.get("title")
+        or record.get("title")
+        or f"{record['provider']} {record['provider_id']}",
+        "source_kind": meta["source_kind"],
+        "files": [file],
+        "detail": "full",
+        "options": options,
+    }
+    if note.strip():
+        # The person's own words get their own section, apart from the post's description.
+        arguments["why"] = note.strip()
+    try:
+        saved = await _call(client, "save_source", arguments)
+    except LinkSaveError:
+        # A refusal may mean the hold is gone or the handle is bad; the next run sends the file again.
+        (directory / "handle.json").unlink(missing_ok=True)
+        raise
     stored = (saved.get("files") or [{}])[0]
     if stored.get("outcome") not in ("stored", "replayed") or stored.get("hash") != meta["sha256"]:
         raise LinkSaveError(
             "SAVE_REFUSED", "the service did not confirm the stored file; run the command again"
         )
-    for leftover in directory.iterdir():
-        leftover.unlink(missing_ok=True)
-    directory.rmdir()
+    _discard_cache(canonical)
+    if stored.get("state") == "already_stored":
+        # The service kept the earlier copy and wrote nothing new: this address, note and record went nowhere.
+        return Outcome(
+            f"Already saved: the same media is kept as {stored.get('page')}; "
+            "this address, your note and its link record were not added.",
+            [f"source: {stored.get('page')}", *notes],
+        )
     transcript = (
         "its transcript"
         if meta.get("transcript")
-        else "no transcript yet: transcription is still running"
-        if meta.get("has_video", True)
-        else "no transcript"
+        else "a transcript that follows when transcription finishes"
     )
     diagnostics = [
         f"source: {stored.get('page')}",
         f"size: {meta['size']:,} bytes",
-        f"raw protected: {'yes' if login else 'no'}",
+        f"raw protected: {'yes' if protect else 'no'}",
     ]
     if meta.get("transcript_note"):
         diagnostics.append(f"captions: {meta['transcript_note']}")

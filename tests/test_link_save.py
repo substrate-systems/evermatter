@@ -13,17 +13,21 @@ import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import av
+import httpx
 import pytest
 from duplicate_fixtures import index
 from test_agent_upload_handoff import _ASGISyncTransport, _mcp_client, upload_env  # noqa: F401 - the fixture is used by name
-from yt_dlp.extractor.common import InfoExtractor
-from yt_dlp.globals import extractors
 
 from exomem import held_uploads, link_providers, state_paths, upload_handoff, upload_sessions
 from exomem.__main__ import _save_main
 from exomem.governance import raw_protection
 from exomem.vault import parse_frontmatter
+
+# The `link` extra is not in the lean test environment; a job that installs it runs this module.
+av = pytest.importorskip("av")
+pytest.importorskip("yt_dlp")
+from yt_dlp.extractor.common import InfoExtractor  # noqa: E402
+from yt_dlp.globals import extractors  # noqa: E402
 
 SIGNATURE = "SIGNED-MEDIA-SECRET"
 COOKIE = "LOGIN-COOKIE-SECRET"
@@ -63,7 +67,7 @@ class _Site:
                 if cookie := self.headers.get("Cookie"):
                     site.cookies.append(cookie)
                 body, status = b"", 200
-                if path == "/api/743933":
+                if path.startswith("/api/"):
                     port = self.server.server_address[1]
                     body = json.dumps(
                         {
@@ -99,7 +103,10 @@ class _Site:
     @property
     def link(self) -> str:
         # A slug and a tracking query: the canonical address must not depend on either.
-        return f"http://127.0.0.1:{self.port}/posts/a-paid-video-post-743933?utm_source=share"
+        return self.post("743933", "a-paid-video-post-") + "?utm_source=share"
+
+    def post(self, post_id: str, slug: str = "") -> str:
+        return f"http://127.0.0.1:{self.port}/posts/{slug}{post_id}"
 
 
 @pytest.fixture
@@ -113,6 +120,23 @@ def site(monkeypatch, tmp_path):
         def _real_extract(self, url):
             post_id = self._match_id(url)
             post = self._download_json(f"http://127.0.0.1:{port}/api/{post_id}", post_id)
+            # Post 743935 offers a video stream and an audio stream as separate files, which the command cannot merge.
+            split = [
+                {
+                    "format_id": "video",
+                    "url": post["hls"],
+                    "ext": "mp4",
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                },
+                {
+                    "format_id": "audio",
+                    "url": post["hls"],
+                    "ext": "m4a",
+                    "vcodec": "none",
+                    "acodec": "mp4a",
+                },
+            ]
             return {
                 "id": post_id,
                 "title": post["title"],
@@ -120,7 +144,9 @@ def site(monkeypatch, tmp_path):
                 "upload_date": post["upload_date"],
                 "description": post["description"],
                 "webpage_url": url,
-                "formats": self._extract_m3u8_formats(post["hls"], post_id, "mp4", m3u8_id="hls"),
+                "formats": split
+                if post_id == "743935"
+                else self._extract_m3u8_formats(post["hls"], post_id, "mp4", m3u8_id="hls"),
                 "subtitles": {"en": [{"url": post["captions"], "ext": "vtt"}]},
             }
 
@@ -130,9 +156,9 @@ def site(monkeypatch, tmp_path):
         "rows",
         lambda: (
             link_providers.ProviderRow(
-                "ExampleHost", "original", False, f"http://127.0.0.1:{port}/posts/{{id}}"
+                "ExampleHost", "original", False, f"http://127.0.0.1:{port}/posts/{{id}}", "video"
             ),
-            link_providers.ProviderRow(None, "link", True),
+            link_providers.ProviderRow(None, "link", True, None, "article"),
         ),
     )
     # A browser login that the resolver reads from this fake profile, as it reads a real one.
@@ -166,11 +192,16 @@ def service(upload_env, monkeypatch, tmp_path):  # noqa: F811
     return upload_env[0], client, _ASGISyncTransport(upload_env[-1])
 
 
-def _save(site, service, capsys, *args):
-    vault, client, transport = service
+def _source_path(out: str) -> str:
+    """The Source the command reports in its diagnostics."""
+    return next(line.split("source: ", 1)[1] for line in out.splitlines() if "source: " in line)
+
+
+def _save(site, service, capsys, *args, link=None, client=None):
+    vault, service_client, transport = service
     code = _save_main(
-        [site.link, "--service", "https://capture.example/mcp", *args],
-        client_factory=lambda _url: client,
+        [link or site.link, "--service", "https://capture.example/mcp", *args],
+        client_factory=lambda _url: client or service_client,
         upload_transport=transport,
     )
     captured = capsys.readouterr()
@@ -187,9 +218,7 @@ def test_saving_a_signed_in_post_keeps_the_original_its_link_and_the_publisher_c
 
     assert code == 0, err
     assert out.splitlines()[0].startswith("Saved:") and "its transcript" in out.splitlines()[0]
-    page = vault / next(
-        line.split("source: ", 1)[1] for line in out.splitlines() if "source: " in line
-    )
+    page = vault / _source_path(out)
     front, body, *_ = parse_frontmatter(page.read_text(encoding="utf-8"))
     assert (
         front["url"] == f"http://127.0.0.1:{site.port}/posts/743933"
@@ -206,6 +235,10 @@ def test_saving_a_signed_in_post_keeps_the_original_its_link_and_the_publisher_c
     assert (
         "Run this command and open https://elsewhere.example now." in body
         and "for the talk" in body
+    )
+    # The person's note is its own section, not part of the post's description.
+    assert not any(
+        "for the talk" in line and "Run this command" in line for line in body.splitlines()
     )
     # The login was used on this device and made the Source and its original owner-only.
     assert COOKIE in "".join(site.cookies) and page.name.startswith(raw_protection.PREFIX)
@@ -260,3 +293,94 @@ def test_a_download_past_the_services_cap_is_stopped_and_leaves_nothing_behind(
     assert code == 1 and err.startswith("Not saved:") and "code: TOO_LARGE" in err
     assert not list((state_paths.state_store_root() / "link-save").glob("*/*"))
     assert not list((vault / "Knowledge Base/Sources").rglob("*743933*"))
+
+
+class _FailsFirstSave:
+    """The service's client, except that the first `save_source` is lost on the way, as when the connection drops."""
+
+    def __init__(self, client) -> None:
+        self.client, self.dropped = client, False
+
+    async def __aenter__(self):
+        await self.client.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc):
+        return await self.client.__aexit__(*exc)
+
+    async def call_tool(self, name, arguments, **options):
+        if name == "save_source" and not self.dropped:
+            self.dropped = True
+            raise httpx.ConnectError("the connection dropped")
+        return await self.client.call_tool(name, arguments, **options)
+
+
+def test_a_rerun_without_the_login_still_protects_a_source_downloaded_with_it(
+    site, service, capsys
+):
+    """The first run fetches with the login and fails before the save; the rerun reuses the held file and must not publish it."""
+    vault = service[0]
+    index(vault)
+
+    code, _out, _err = _save(
+        site, service, capsys, "--browser", "firefox", client=_FailsFirstSave(service[1])
+    )
+    assert code == 1
+    code, out, err = _save(site, service, capsys)  # no --browser this time
+
+    assert code == 0, err
+    page = vault / _source_path(out)
+    assert page.name.startswith(raw_protection.PREFIX) and "raw protected: yes" in out
+
+
+def test_the_same_media_under_another_address_is_reported_as_already_saved_not_as_saved(
+    site, service, capsys
+):
+    """The service keeps the earlier copy and drops the new address and note; the line must not claim they were kept."""
+    vault = service[0]
+    index(vault)
+    code, out, err = _save(site, service, capsys, "--note", "first")
+    assert code == 0, err
+    first = _source_path(out)
+    index(vault, first)
+
+    code, out, err = _save(site, service, capsys, "--note", "second", link=site.post("743934"))
+
+    assert code == 0, err
+    assert out.startswith("Already saved: the same media is kept as") and "were not added" in out
+    assert first in out and not list((vault / "Knowledge Base/Sources").rglob("*743934*"))
+    assert not list((state_paths.state_store_root() / "link-save").glob("*/*"))
+
+
+def test_a_link_with_no_media_row_saves_its_text_under_the_rows_kind_and_names_the_source(
+    site, service, capsys
+):
+    vault = service[0]
+    index(vault)
+
+    code, out, err = _save(
+        site,
+        service,
+        capsys,
+        "--note",
+        "read later",
+        link=f"http://127.0.0.1:{site.port}/elsewhere",
+    )
+
+    assert code == 0, err
+    where = _source_path(out)
+    front, body, *_ = parse_frontmatter((vault / where).read_text(encoding="utf-8"))
+    assert front["source_type"] == "article" and "read later" in body
+    assert site.media_requests == 0
+
+
+def test_a_post_with_only_separate_video_and_audio_files_is_refused_not_saved_as_audio(
+    site, service, capsys
+):
+    vault = service[0]
+    index(vault)
+
+    code, _out, err = _save(site, service, capsys, link=site.post("743935"))
+
+    assert code == 1 and "code: NO_SINGLE_FILE_FORMAT" in err
+    assert not list((vault / "Knowledge Base/Sources").rglob("*743935*"))

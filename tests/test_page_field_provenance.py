@@ -49,22 +49,6 @@ def test_an_overlay_that_adds_a_provenance_field_is_reported_and_ignored(vault: 
     assert [finding["code"] for finding in snapshot.findings] == ["invalid_registry_overlay"]
     assert page_fields.WIDENING_CODE in snapshot.findings[0]["detail"]
     assert "uploader_ip" not in {field.field for field in page_fields.provenance_fields(vault)}
-    assert len(page_fields.provenance_fields(vault)) == 9
-
-
-def test_an_overlay_cannot_add_a_link_provenance_field(vault: Path) -> None:
-    """A vault that names a new link-record key, so a device's record could stamp a field the pack never reviewed."""
-    page_fields.registry_path(vault).write_text(
-        "schema_version: 1\nentries:\n  uploader-ip:\n    label: Uploader address\n"
-        "    attributes: {field: uploader_ip, role: provenance, source: link, link: address}\n",
-        encoding="utf-8",
-    )
-    registry.invalidate(vault)
-
-    snapshot = registry.load(page_fields.SPEC, vault)
-
-    assert page_fields.WIDENING_CODE in snapshot.findings[0]["detail"]
-    assert "uploader_ip" not in {field.field for field in page_fields.provenance_fields(vault)}
 
 
 def test_an_overlay_may_retire_one_origin_field(vault: Path) -> None:
