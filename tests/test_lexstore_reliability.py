@@ -136,6 +136,33 @@ def test_budgeted_sqlite_contention_fails_promptly_and_restores_the_reader(
         assert reader.execute("SELECT title FROM pages").fetchall() == [("example",)]
 
 
+def test_a_lock_wait_bounded_by_the_budget_never_ends_before_the_deadline(tmp_path: Path) -> None:
+    """A search waits for a lock as long as its budget lasts. The wait was the remaining budget rounded down
+    to whole milliseconds, so it could end a fraction of a millisecond early: the reply then read as a
+    transient failure of the catalogue ("still warming") when time had run out."""
+    path = tmp_path / "catalogue.sqlite"
+    with closing(sqlite3.connect(path)) as writer, closing(sqlite3.connect(path)) as reader:
+        writer.execute("CREATE TABLE pages (title TEXT)")
+        writer.commit()
+        reader.execute("PRAGMA busy_timeout=2300")
+        writer.execute("BEGIN EXCLUSIVE")
+        readiness = lexstore.CatalogReadiness("available", True, "fts5")
+        budget = request_budget.RequestBudget(seconds=30)
+        budget.deadline = time.monotonic() + 0.0025  # Whole milliseconds and a half.
+        token = request_budget.set_current(budget)
+        try:
+            with lexstore.stopping_at_budget(bound_waits=True) as stop:
+                result = lexstore.LexicalStore._query_within_budget(
+                    reader, lambda conn: conn.execute("SELECT title FROM pages").fetchall(), readiness
+                )
+        finally:
+            request_budget.reset_current(token)
+            writer.rollback()
+
+    assert result.readiness == lexstore.CatalogReadiness(lexstore.DEADLINE_STATUS, False, "fts5")
+    assert stop.hit
+
+
 @needs_fts5
 def test_catalogue_budget_preserves_the_admitted_bm25_answer(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch

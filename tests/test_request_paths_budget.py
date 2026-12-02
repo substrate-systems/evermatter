@@ -1,0 +1,335 @@
+"""An ask_memory call on the personal service ends inside its request budget and names the lane it cut.
+
+Calls ran past their budget while the request thread waited on cold reads on paths that checked no
+deadline: a ranking query, the catalogue row fill, the dataset value lane and the semantic-unit lane
+that starts after its deadline. Each test runs the service's managed recall, injects one slow
+read at that boundary and holds the call, on a short budget, to its budget plus the delivery reserve.
+A read that began before the deadline and is not a catalogue query, such as a cold unit matrix load,
+runs whole and is not tested here. Invented names only.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from test_governance_egress import write_rule, write_scope
+from test_recall_cold_corpus_matrix import (
+    managed_vault as managed_vault,  # noqa: F401  (the pytest fixture)
+)
+
+from exomem import (
+    commands,
+    dataset_values,
+    embeddings,
+    lexstore,
+    preserve,
+    request_budget,
+    writer_lease,
+)
+from exomem import find as find_module
+from exomem.governance import artifact_census
+
+ASK = next(command for command in commands.PRODUCT_COMMANDS if command.name == "ask_memory")
+FIND = next(command for command in commands.COMMANDS if command.name == "find")
+QUERY = "metabolism"
+#: The budget of each measured call. Each injected wait alone outlasts it and the delivery reserve.
+BUDGET_SECONDS = 2.0
+SLOW_SECONDS = 12.0
+
+
+def _ask(
+    vault: Path, seconds: float | None, *, command: commands.Command = ASK, **arguments
+) -> tuple[object, request_budget.RequestBudget | None, float]:
+    """ask_memory, or `command`, through the dispatcher, as the service runs it, on a `seconds` budget or none."""
+    budget = None if seconds is None else request_budget.RequestBudget(seconds=seconds)
+    token = request_budget.set_current(budget)
+    started = time.monotonic()
+    try:
+        result = writer_lease.invoke_command(command, vault, **{"query": QUERY, **arguments})
+    finally:
+        request_budget.reset_current(token)
+    return result, budget, time.monotonic() - started
+
+
+def _refused(
+    vault: Path, seconds: float, **arguments
+) -> tuple[find_module.SearchDeadlineReached, request_budget.RequestBudget, float]:
+    """The refusal of an ask_memory call on a `seconds` budget, as `_ask` runs it."""
+    budget = request_budget.RequestBudget(seconds=seconds)
+    token = request_budget.set_current(budget)
+    started = time.monotonic()
+    try:
+        with pytest.raises(find_module.SearchDeadlineReached) as refused:
+            writer_lease.invoke_command(ASK, vault, **{"query": QUERY, **arguments})
+    finally:
+        request_budget.reset_current(token)
+    return refused.value, budget, time.monotonic() - started
+
+
+def _ends_within(budget: request_budget.RequestBudget, elapsed: float) -> None:
+    limit = budget.seconds + request_budget.DELIVERY_RESERVE_SECONDS
+    assert elapsed < limit, f"the call ran {elapsed:.1f} s on a {budget.seconds:.0f} s budget"
+
+
+def _hold(conn: sqlite3.Connection, held: threading.Event | None = None) -> None:
+    """Keep `conn` in one statement for `SLOW_SECONDS`, or until `held` clears, as a read of a cold disk does.
+
+    SQLite calls its progress handler between the statement's steps, as it does between the page reads of
+    a real query, so only a deadline check on the connection can end it early.
+    """
+    end = time.monotonic() + SLOW_SECONDS
+    conn.create_function("held_read", 0, lambda: time.monotonic() < end and (held is None or held.is_set()))
+    conn.execute(
+        "WITH RECURSIVE step(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM step WHERE held_read())"
+        " SELECT count(*) FROM step"
+    ).fetchone()
+
+
+def test_a_slow_ranking_query_stops_at_the_deadline_and_the_budget_names_its_lane(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bm25 query ran on a cold page cache long after the budget ran out: the search bounded none of
+    its catalogue queries. It now stops at the deadline, and the search ends with a retry."""
+    _ask(managed_vault, None)
+    rank = lexstore.LexicalStore._bm25_query
+
+    def cold_bm25(self, conn, *args, **kwargs):  # noqa: ANN001, ANN202
+        _hold(conn)
+        return rank(self, conn, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", cold_bm25)
+
+    refusal, budget, elapsed = _refused(managed_vault, BUDGET_SECONDS)
+
+    _ends_within(budget, elapsed)
+    assert "bm25" in budget.truncated
+    # The refusal says that time ran out, not that an index is warming, and advises a wait that does
+    # not invite an immediate repeat of the same call.
+    assert refusal.code == "SEARCH_DEADLINE_REACHED" and "ran out of time" in refusal.message
+    assert refusal.retry_after_ms > find_module._RETRIEVAL_WARMING_RETRY_MS
+    assert "warming" not in refusal.remediation
+
+
+def test_a_cold_catalogue_row_fill_stops_at_the_deadline(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recall projection's first read after its rows were handed back reads the whole catalogue. On a
+    cold disk it ran past the deadline, because the fill checked none. The search cannot admit a page
+    without those rows, so it ends with a retry, and its budget names the cut stage."""
+    _ask(managed_vault, None)
+    lexstore.release_admitted_recall_rows()
+    read_rows = lexstore._read_catalogue_rows
+
+    def cold_rows(conn, *args, **kwargs):  # noqa: ANN001, ANN202
+        _hold(conn)
+        return read_rows(conn, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore, "_read_catalogue_rows", cold_rows)
+
+    refusal, budget, elapsed = _refused(managed_vault, BUDGET_SECONDS)
+
+    _ends_within(budget, elapsed)
+    assert refusal.code == "SEARCH_DEADLINE_REACHED"
+    assert "recall_projection" in budget.truncated
+
+
+def test_a_unit_search_whose_statistics_fill_meets_the_deadline_is_refused(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A unit search's lexical read takes its admitted statistics through the catalogue row fill. A
+    deadline there ended the call with an internal catalogue error and no advice; it now ends with the
+    deadline refusal, and the budget names the unit lane."""
+    _ask(managed_vault, None, result_level="unit")
+    statistics = lexstore.LexicalStore._admitted_unit_statistics
+    serve = lexstore.LexicalStore._serve_synced_live_catalog
+    served = []
+
+    def at_the_deadline(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        request_budget.current().deadline = time.monotonic() - 1.0  # the deadline passes as it starts
+        self._catalogue_row_states.clear()
+        self._admitted_statistics.clear()
+        return statistics(self, *args, **kwargs)
+
+    def counted(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        served.append(True)
+        return serve(self, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_admitted_unit_statistics", at_the_deadline)
+    monkeypatch.setattr(lexstore.LexicalStore, "_serve_synced_live_catalog", counted)
+
+    refusal, budget, _elapsed = _refused(managed_vault, 3600.0, result_level="unit")
+
+    assert served, "the unit search took another path"
+    assert refusal.code == "SEARCH_DEADLINE_REACHED"
+    assert "semantic_units" in budget.truncated
+
+
+def test_a_request_waiting_for_another_requests_catalogue_fill_stops_at_its_deadline(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requests at one snapshot wait for the one that fills its rows. A waiter waited as long as that fill
+    took on a cold disk, whatever its own budget. It now stops waiting at its deadline, and the fill goes
+    on for the request that owns it."""
+    _ask(managed_vault, None)
+    lexstore.release_admitted_recall_rows()
+    read_rows = lexstore._read_catalogue_rows
+    filling, holding = threading.Event(), threading.Event()
+    holding.set()
+    owned: list[object] = []
+    owner = threading.Thread(target=lambda: owned.append(_ask(managed_vault, None)[0]))
+
+    def cold_rows(conn, *args, **kwargs):  # noqa: ANN001, ANN202
+        if threading.current_thread() is owner:
+            filling.set()
+            _hold(conn, holding)
+        return read_rows(conn, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore, "_read_catalogue_rows", cold_rows)
+    owner.start()
+    try:
+        assert filling.wait(30), "the owner never started its fill"
+        _refusal, budget, elapsed = _refused(managed_vault, BUDGET_SECONDS)
+    finally:
+        holding.clear()
+        owner.join(60)
+
+    _ends_within(budget, elapsed)
+    assert "recall_projection" in budget.truncated
+    # The owner's fill was left to finish: it served its own call, and the next call reads its rows.
+    assert owned and isinstance(owned[0], dict) and owned[0]["hits"]
+    after, after_budget, _elapsed = _ask(managed_vault, BUDGET_SECONDS * 5)
+    assert after["hits"] == owned[0]["hits"] and after_budget.truncated == []
+
+
+def test_slow_dataset_reads_stop_card_by_card_at_the_deadline(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dataset value lane read and indexed each small dataset on the request thread with no deadline
+    check, so a cold disk held the call for seconds per dataset. It now stops before the next read once the
+    budget has run out, and leaves the datasets it did not read for the next search."""
+    # The lane reads the datasets, not their vectors: they are saved unembedded, with no model to fetch.
+    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    for number in range(8):
+        profile = {"supplier": {"name": f"Quarrow Haulage {number}", "bank": {"account": f"QH-4471-{number:04d}"}}}
+        preserve.preserve_stream(
+            managed_vault, scope="Test", category="exports", filename=f"supplier-{number}.json",
+            stream=io.BytesIO(json.dumps(profile).encode()),
+        )
+    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    # Warm the search itself; a filtered search does not run the dataset lane. Neither call loads a reranker.
+    commands.op_find(managed_vault, query="Quarrow Haulage account", types=["insight"], limit=5, rerank=False)
+    read_original = dataset_values._read_original
+    reads: list[str] = []
+
+    def cold_original(vault_root, card):  # noqa: ANN001, ANN202
+        reads.append(card.original)
+        time.sleep(SLOW_SECONDS / 8)
+        return read_original(vault_root, card)
+
+    monkeypatch.setattr(dataset_values, "_read_original", cold_original)
+
+    result, budget, elapsed = _ask(
+        managed_vault, 2 * BUDGET_SECONDS, query="Quarrow Haulage QH-4471-0003", rerank=False
+    )
+
+    _ends_within(budget, elapsed)
+    assert dataset_values.LANE in budget.truncated
+    # The reply says that time ran out. A lane cut for time is not a lane that is still starting up.
+    assert "time limit" in result["notice"] and "starting up" not in result["notice"]
+    assert 0 < len(reads) < 8
+
+
+def test_the_deadline_refusal_reaches_the_caller_whole_in_a_governed_vault(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a governed vault the terminal filter checks an error's text against a census of the vault's files,
+    and walks the whole vault to build one that is not published. The deadline refusal holds fixed text and
+    no vault content, so the filter passes it as it is: the caller keeps its code and its advice, and the
+    refusal does not wait on a walk of its own."""
+    write_scope(managed_vault)
+    write_rule(managed_vault, ceiling=0)
+    artifact_census.clear()
+    walked: list[object] = []
+    listing = artifact_census._list_directory
+
+    def counted_listing(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        walked.append(args)
+        return listing(*args, **kwargs)
+
+    monkeypatch.setattr(artifact_census, "_list_directory", counted_listing)
+    rank = lexstore.LexicalStore._bm25_query
+
+    def cold_bm25(self, conn, *args, **kwargs):  # noqa: ANN001, ANN202
+        _hold(conn)
+        return rank(self, conn, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", cold_bm25)
+
+    refusal, budget, elapsed = _refused(managed_vault, BUDGET_SECONDS)
+
+    _ends_within(budget, elapsed)
+    assert refusal.code == "SEARCH_DEADLINE_REACHED" and "ran out of time" in refusal.message
+    assert refusal.remediation and "withheld" not in refusal.message + refusal.remediation
+    assert walked == []
+
+
+def test_a_caller_that_stops_at_the_budget_without_a_search_keeps_the_warming_refusal(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a search's own scope ends in the deadline refusal. The activation carry stops its catalogue
+    queries at the budget too and reads the refusal as it did: still warming, with no stage added to the
+    budget's truncated list."""
+    _ask(managed_vault, None)
+    rank = lexstore.LexicalStore._bm25_query
+
+    def cold_bm25(self, conn, *args, **kwargs):  # noqa: ANN001, ANN202
+        _hold(conn)
+        return rank(self, conn, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", cold_bm25)
+    budget = request_budget.RequestBudget(seconds=BUDGET_SECONDS)
+    token = request_budget.set_current(budget)
+    try:
+        with lexstore.stopping_at_budget(), pytest.raises(find_module.RetrievalIndexWarming) as refused:
+            find_module.find(managed_vault, query=QUERY, limit=5)
+    finally:
+        request_budget.reset_current(token)
+
+    assert type(refused.value) is find_module.RetrievalIndexWarming
+    assert refused.value.status == "warming" and budget.truncated == []
+
+
+def test_a_search_past_its_deadline_leaves_out_the_unit_vector_lane(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The unit vector lane loads its whole matrix on the request thread when the matrix is cold. A search
+    already past its deadline started that load. It now leaves the lane out, as it leaves out the page
+    vector lane, and its budget names the lane."""
+    find_module.find(managed_vault, query=QUERY, result_level="unit", limit=5)
+    find_module.clear_cache()
+    index = embeddings.get_embedding_index(managed_vault)
+    index.unload_cache()
+    full_load = index._load_unit_rows
+
+    def cold_load(*args):  # noqa: ANN002, ANN202
+        time.sleep(SLOW_SECONDS)
+        return full_load(*args)
+
+    monkeypatch.setattr(index, "_load_unit_rows", cold_load)
+    budget = request_budget.RequestBudget(seconds=0.0)
+    token = request_budget.set_current(budget)
+    started = time.monotonic()
+    try:
+        # Called as an in-process search calls it, so none of its own reads stops at the deadline.
+        hits = find_module.find(managed_vault, query=QUERY, result_level="unit", limit=5)
+    finally:
+        request_budget.reset_current(token)
+
+    _ends_within(budget, time.monotonic() - started)
+    assert "vector" in budget.skipped and hits
