@@ -362,6 +362,10 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
     if args.from_tag and parse_release(args.from_tag) is None:
         raise Stop("settings", f"--from {args.from_tag}: not a release tag")
     settings = Settings.from_env(env, args.timeout)
+    if settings.retention_values is None:
+        # Optional: an upgrade never waits on the render, but the operator learns what skipping it costs.
+        print("warning: EXOMEM_KEY_RETENTION_VALUES is unset, so a cell deleted before the next upgrade with the "
+              "rendered key retention sources gets no key-expiry date", file=sys.stderr)
     if settings.upgrade_dir.resolve().is_relative_to(ROOT):
         raise Stop("settings", "EXOMEM_UPGRADE_DIR must be outside the repository: "
                                "the renders it holds carry the private values")

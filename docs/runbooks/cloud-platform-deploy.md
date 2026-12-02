@@ -211,7 +211,8 @@ infra/scripts/apply_active_sops_secrets.py \
 
 Do this before every platform upgrade. The sources tell `cellctl` when the platform copies of a deleted cell's
 keys expire, as [Cloud cell deletion](cloud-cell-deletion.md#when-the-platform-copies-of-a-deleted-cells-keys-expire) says.
-The chart's default is an empty list, so an upgrade that omits the render makes every later date unknown.
+An upgrade does not wait on the render. The chart's default is an empty list, so a cell deleted before the next
+upgrade with the render gets no key-expiry date. Without `EXOMEM_KEY_RETENTION_VALUES`, the upgrade command prints one warning line that says so.
 The render reads each backup bucket's lifecycle rules and lock back from the provider, so a source cannot be older
 than the bucket's real rules. It refuses a source that it cannot prove, and writes no file then.
 
@@ -253,7 +254,7 @@ than the bucket's real rules. It refuses a source that it cannot prove, and writ
    ```
 
 Pass the render after the private values file, so it replaces the empty list. Helm merges later files over earlier ones.
-Every `helm upgrade` of this release needs it, the upgrade command and the manual fallback alike. A planned retention change
+The upgrade command and the manual fallback both pass it when `EXOMEM_KEY_RETENTION_VALUES` is set, and go ahead without it otherwise. A planned retention change
 updates the Terraform and the key watcher's pinned set together, which raises no drift alert, so render again and upgrade then.
 `cellctl.keyRetentionMaxAge` (30 days by default) sets how old a source may be at a cell's last live key. Keep it longer than the usual time between platform upgrades.
 
@@ -289,7 +290,6 @@ capabilities dropped. A plain `kubectl run` is refused, and the refusal names th
 
 ```bash
 : "${EXOMEM_PLATFORM_VALUES:?set the reviewed private platform values path}"
-: "${EXOMEM_KEY_RETENTION_VALUES:?render the key retention sources first}"
 : "${EXOMEM_UPGRADE_DIR:?set a private upgrade directory outside the repository}"
 umask 077
 uv run --frozen python infra/scripts/platform_upgrade.py "$TAG"
@@ -424,6 +424,8 @@ Use these steps when the command cannot run or a review step needs a hand check.
 that crosses 0.147.0 also needs "Cross the backup key conversion" above, whichever path runs it.
 
 Helm loads the chart's own `values.yaml` as the defaults, so pass only the private values file and then the key retention render.
+The commands below pass the render through `retention`, which stays empty when `EXOMEM_KEY_RETENTION_VALUES` is unset.
+A cell deleted before the next upgrade with the render then gets no key-expiry date.
 Do not add `--values infra/helm/platform/values.yaml`. That second pass turns the default
 `cellStorage.local.maxCellGib: null` into a deleted key, and the schema then refuses the render with
 `missing property 'maxCellGib'`.
@@ -435,9 +437,10 @@ A render holds the private values, so keep it out of tickets and chat.
 
 ```bash
 : "${EXOMEM_PLATFORM_VALUES:?set the reviewed private platform values path}"
-: "${EXOMEM_KEY_RETENTION_VALUES:?render the key retention sources first}"
 : "${EXOMEM_UPGRADE_DIR:?set a private upgrade directory outside the repository}"
 umask 077
+retention=()
+if [ -n "${EXOMEM_KEY_RETENTION_VALUES:-}" ]; then retention=(--values "$EXOMEM_KEY_RETENTION_VALUES"); fi
 ```
 
 1. Build the chart dependencies. The script registers each chart repository, then runs `helm dependency build`.
@@ -452,7 +455,7 @@ umask 077
 
    ```bash
    helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks \
-     --values "$EXOMEM_PLATFORM_VALUES" --values "$EXOMEM_KEY_RETENTION_VALUES" > "$EXOMEM_UPGRADE_DIR/new.yaml"
+     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" > "$EXOMEM_UPGRADE_DIR/new.yaml"
    ```
 
    Expect no error. A schema error names the key to change.
@@ -474,7 +477,7 @@ umask 077
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EXOMEM_PLATFORM_VALUES" --values "$EXOMEM_KEY_RETENTION_VALUES" --dry-run=server > "$EXOMEM_UPGRADE_DIR/dry-run.yaml"
+     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" --dry-run=server > "$EXOMEM_UPGRADE_DIR/dry-run.yaml"
    ```
 
    Expect no error. A `lookup` check or an ownership conflict names the object.
@@ -488,14 +491,14 @@ and the dry run ends without an error.
 
    ```bash
    helm template exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EXOMEM_PLATFORM_VALUES" --values "$EXOMEM_KEY_RETENTION_VALUES" --show-only templates/namespaces.yaml | kubectl apply -f -
+     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" --show-only templates/namespaces.yaml | kubectl apply -f -
    ```
 
 2. If the upgrade does not cross the conversion, upgrade the release.
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EXOMEM_PLATFORM_VALUES" --values "$EXOMEM_KEY_RETENTION_VALUES" \
+     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" \
      --atomic --wait --timeout 10m
    ```
 
@@ -503,7 +506,7 @@ and the dry run ends without an error.
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EXOMEM_PLATFORM_VALUES" --values "$EXOMEM_KEY_RETENTION_VALUES" \
+     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" \
      --wait --timeout 10m
    ```
 
