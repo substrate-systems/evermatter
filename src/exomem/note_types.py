@@ -18,6 +18,8 @@ code fixed before the registry existed:
 - H, raw and append-only pages: `raw`.
 - I, captured Sources whose compilation the attention queue tracks: `captured_source`.
 - J, pages whose file name follows their frontmatter title: `titled_name`.
+- L, a collection's manifest page, a relation target only where the relation names collections:
+  `collection_manifest`.
 
 The lookup is exact. Each call site keeps its own normalisation of the
 authored value before the lookup, and the lookup adds none.
@@ -40,8 +42,11 @@ from .vault import kb_root
 from .vocabulary import registry
 
 PACK = "note-types.yaml"
-# nosemgrep: ep-word-set -- The note-type registry schema fixes these four closed roles.
-ROLES = frozenset({"compiled", "entity", "source", "evidence"})
+# nosemgrep: ep-word-set -- The note-type registry schema fixes these five closed roles.
+ROLES = frozenset({"compiled", "entity", "source", "evidence", "collection"})
+#: The role only the shipped pack declares, like the `profile` attribute: it marks a collection's
+#: manifest page, and only the product writes one.
+PACK_ONLY_ROLE = "collection"
 # The note-type registry schema fixes the two `sources` values.
 SOURCES_VALUES = frozenset({"required", "optional"})
 # nosemgrep: ep-word-set -- The typed writer implements these partition kinds; a pack entry picks one.
@@ -186,6 +191,11 @@ def titled_name(note_type: NoteType) -> bool:
     return note_type.role == "compiled" or note_type.role == "entity" or note_type.role == "source"
 
 
+def collection_manifest(note_type: NoteType) -> bool:
+    """Set L: a structured collection's manifest page, which no other role predicate selects."""
+    return note_type.role == PACK_ONLY_ROLE
+
+
 Predicate = Callable[[NoteType], bool]
 
 
@@ -213,13 +223,13 @@ def _folder_name(folder: object, key: str) -> str:
     return parts[1].casefold()
 
 
-def _check_attributes(entry: registry.Entry) -> None:
+def _check_attributes(entry: registry.Entry, *, shipped: bool = False) -> None:
     attributes = entry.attributes
     role = attributes.get("role")
-    if role is not None and role not in ROLES:
+    if role is not None and (role not in ROLES or (role == PACK_ONLY_ROLE and not shipped)):
         raise registry.RegistryError(
             f"INVALID_NOTE_TYPE_ROLE: {entry.key} has note-type role {role!r}; "
-            f"a role is one of {', '.join(sorted(ROLES))}"
+            f"a role is one of {', '.join(sorted(ROLES - {PACK_ONLY_ROLE}))}"
         )
     if not isinstance(attributes.get("time_bounded", False), bool):
         raise registry.RegistryError(
@@ -396,7 +406,7 @@ def shipped_registry() -> NoteTypeRegistry:
     """The shipped pack alone; a malformed pack is a build defect and raises."""
     entries = {entry.key: entry for entry in registry.pack_entries(PACK)}
     for entry in entries.values():
-        _check_attributes(entry)
+        _check_attributes(entry, shipped=True)
     return _registry(entries)
 
 

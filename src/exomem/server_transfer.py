@@ -196,7 +196,6 @@ def _media_processing_module():
 
 
 def _preserve_under_guard(
-    manager: Any,
     vault_root: Path,
     preserve_stream: Any,
     *,
@@ -224,12 +223,40 @@ def _preserve_under_guard(
             vault_root, stream, limit=limit, too_large=lambda: preserve_module.too_large(limit),
             pooled=preserve_module.pools_evidence_original(vault_root, artifact.name),
         ) as staged:
-            with manager.absorbing_mutation_guard(vault_root, operation="upload_preserve"):
-                return preserve_stream(vault_root, staged=staged, defer_fanout_to_terminal=True, **kwargs)
+            return _commit_on_writer(
+                vault_root, writer_lease.UPLOAD_PRESERVE,
+                lambda: preserve_stream(vault_root, staged=staged, defer_fanout_to_terminal=True, **kwargs).as_dict(),
+            )
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
-    return {**result.as_dict(), "derived_sync": fanout.derived_sync}
+    return {**result, "derived_sync": fanout.derived_sync}
+
+
+def _commit_on_writer(vault_root: Path, operation: str, commit: Any) -> Any:
+    """Run one upload's commit under the absorbing vault guard, on the thread where the vault commits.
+
+    In a store-mode vault only the store thread may commit, and a worker thread that took the guard
+    itself is refused. Off that thread, the command dispatcher hops there, as it does for `save_evidence`.
+    `operation` is a narrow-boundary command, so the dispatcher takes no boundary and never runs the commit again:
+    only the guard's acquire waits out contention. The caller stages the bytes first, on its own
+    thread, so the commit only plans and installs them.
+    """
+    from .command_surface import Command
+    from .vault_store import media as store_media
+    from .writer_lease import get_manager, invoke_command
+
+    def leaf(root: Path) -> Any:
+        with get_manager().absorbing_mutation_guard(root, operation=operation):
+            return commit()
+
+    if not store_media.off_store_thread(vault_root):
+        # File mode commits here. The dispatcher would refuse this unkeyed write while the service warms up.
+        return leaf(vault_root)
+    return invoke_command(
+        Command(name=operation, leaf=leaf, params=(), surfaces=frozenset(), cli_writes=True, response_detail="legacy"),
+        vault_root,
+    )
 
 
 def _restaged_once(attempt: Any, stream: Any) -> Any:
@@ -247,14 +274,14 @@ def _restaged_once(attempt: Any, stream: Any) -> Any:
         return attempt()
 
 
-def _preserve_members_under_guard(manager: Any, vault_root: Path, **kwargs: Any) -> tuple[dict, bool]:
+def _preserve_members_under_guard(vault_root: Path, **kwargs: Any) -> tuple[dict, bool]:
     """Expand an archive's members outside the guard; commit its manifest under it, and fan it out after."""
     from . import archive_members, writer_lease
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         receipt, stored = archive_members.preserve_members(
             vault_root,
-            guard=lambda: manager.absorbing_mutation_guard(vault_root, operation="upload_manifest"),
+            commit=lambda manifest_commit: _commit_on_writer(vault_root, writer_lease.UPLOAD_MANIFEST, manifest_commit),
             defer_fanout_to_terminal=True,
             **kwargs,
         )
@@ -262,7 +289,6 @@ def _preserve_members_under_guard(manager: Any, vault_root: Path, **kwargs: Any)
 
 
 def _capture_source_under_guard(
-    manager: Any,
     vault_root: Path,
     source_schema: Any,
     *,
@@ -297,28 +323,27 @@ def _capture_source_under_guard(
             too_large=lambda: ValueError("TOO_LARGE: upload exceeds the configured limit"),
             pooled=_source_pools_original(add_module, vault_root, filename),
         ) as staged:
-            with manager.absorbing_mutation_guard(vault_root, operation="upload_capture"):
-                return add_module.add(
-                    vault_root,
-                    source_schema,
-                    content="",
-                    title=title,
-                    source_type=source_type,
-                    domain=domain,
-                    artifact=add_module.SourceArtifact(
-                        staged_path=staged.path,
-                        filename=filename,
-                        content_type=content_type,
-                        staged=staged,
-                        diarize=diarize,
-                    ),
-                    raw_protection=raw_protection,
-                    defer_fanout_to_terminal=True, custody_before_commit=True, corpus_advisories=False,
-                )
+            return _commit_on_writer(vault_root, writer_lease.UPLOAD_CAPTURE, lambda: add_module.add(
+                vault_root,
+                source_schema,
+                content="",
+                title=title,
+                source_type=source_type,
+                domain=domain,
+                artifact=add_module.SourceArtifact(
+                    staged_path=staged.path,
+                    filename=filename,
+                    content_type=content_type,
+                    staged=staged,
+                    diarize=diarize,
+                ),
+                raw_protection=raw_protection,
+                defer_fanout_to_terminal=True, custody_before_commit=True, corpus_advisories=False,
+            ).as_dict())
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
-    return {**_source_upload_receipt(vault_root, result.as_dict()), "derived_sync": fanout.derived_sync}
+    return {**_source_upload_receipt(vault_root, result), "derived_sync": fanout.derived_sync}
 
 
 def _source_pools_original(add_module: Any, vault_root: Path, filename: str) -> bool:
@@ -508,7 +533,8 @@ def commit_session(vault_root: Path, part: Path, record: dict) -> dict:
     from .cli_ops import OpError
 
     delegated = upload_sessions.delegated_source(record["id"])
-    capture = source_imports.resumable_capture(vault_root, record) if delegated else None
+    held = record["target"].get("hold") is True
+    capture = source_imports.resumable_capture(vault_root, record) if delegated and not held else None
     try:
         who = (_require_source_origin(vault_root, record) if delegated
                else principal_module.most_restrictive_principal(surface="transfer"))
@@ -561,6 +587,8 @@ def _commit_session(vault_root: Path, part: Path, record: dict) -> dict:
         lane = target.get("lane", upload_sessions.LANE)
         if lane not in upload_tokens.UPLOAD_LANES:
             raise upload_sessions.CommitFailed("INVALID_UPLOAD", "the upload session lane is invalid")
+        if target.get("hold"):
+            return _commit_held_session(vault_root, part, record)
         if lane == "source":
             receipt = _commit_source_session(vault_root, part, record)
         else:
@@ -582,13 +610,39 @@ def _commit_session(vault_root: Path, part: Path, record: dict) -> dict:
     return receipt
 
 
+def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
+    """Hold a verified session's bytes for the issuing session and return the file handle.
+
+    The commit runs under the issuing session's principal, so `save_source` in that session redeems the handle.
+    A repeated commit finds its hold already named, so the quota counts the bytes once. The hold's limit is the
+    session maximum: a session's held total may not pass its largest single hold, so one session-sized file fits.
+    """
+    from . import held_uploads
+
+    target = record["target"]
+    secret = held_uploads.session_secret(record["id"])
+    if (handle := held_uploads.existing(vault_root, secret)) is not None:
+        return handle
+    try:
+        with part.open("rb") as stream:
+            return held_uploads.hold(
+                vault_root, stream, lane=target["lane"], filename=target["filename"],
+                content_type=target.get("content_type"), max_bytes=upload_sessions.max_bytes_from_env(),
+                expected_sha256=record["sha256"], secret=secret,
+            )
+    except held_uploads.HeldUploadError as exc:
+        # A quota or space refusal passes when the person's other holds are redeemed or expire; a mismatch does not.
+        raise upload_sessions.CommitFailed(
+            exc.code, exc.reason, retryable=exc.code not in ("SOURCE_HASH_MISMATCH", "TOO_LARGE", "INVALID_UPLOAD"),
+        ) from exc
+
+
 def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager: Any, preserve_module: Any) -> dict:
     target = record["target"]
     try:
         with part.open("rb") as stream:
             if target.get("archive") == ARCHIVE_MEMBERS:
                 receipt, _stored = _preserve_members_under_guard(
-                    manager,
                     vault_root,
                     scope=target["scope"],
                     category=target["category"],
@@ -602,7 +656,6 @@ def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager
                 return receipt
             try:
                 result = _preserve_under_guard(
-                    manager,
                     vault_root,
                     preserve_module.preserve_stream,
                     scope=target["scope"],
@@ -964,7 +1017,9 @@ def _record_send_outcome(vault_root: Path, ticket: dict, status: int, body: dict
     if status != 201:
         upload_handoff.update_status(vault_root, key, state="refused", code=body.get("code"))
     elif body.get("save") is not None:
-        upload_handoff.update_status(vault_root, key, state="held", file=body.get("file"))
+        # A save whose outcome is unknown may have kept the file, so its status never reads "held".
+        state = "unknown" if body["save"].get("state") == "unknown" else "held"
+        upload_handoff.update_status(vault_root, key, state=state, code=body["save"].get("code"), file=body.get("file"))
     else:
         upload_handoff.update_status(vault_root, key, state="saved", receipt=body)
 
@@ -1067,9 +1122,11 @@ form.onsubmit = async (event) => {
     const refusal = ((receipt.save && receipt.save.reason) || receipt.reason || "the server refused it").replace(/[.\s]+$/, "");
     out.textContent = receipt.stored_path
       ? "Saved: " + receipt.stored_path + " (SHA-256 " + receipt.hash + ")"
-      : "Not saved: " + refusal + ". Tell the assistant.";
+      : receipt.save && receipt.save.state === "unknown"
+        ? "Sent. Whether it was saved is not known yet. Tell the assistant."
+        : "Not saved: " + refusal + ". Tell the assistant.";
   } catch (error) {
-    out.textContent = "Not saved: the server did not answer. Tell the assistant.";
+    out.textContent = "Whether it was saved is not known: the server did not answer. Tell the assistant.";
   }
 };
 """
@@ -1115,16 +1172,28 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
     """
     from . import commands
     from .cli_ops import OpError
+    from .vault_store import media as store_media
+    from .writer_lease import invoke_command
+
+    def preserve(**arguments: Any) -> dict:
+        if not store_media.off_store_thread(vault_root):
+            return commands.op_preserve_artifacts(vault_root, **arguments)
+        # Only the store thread may commit a store-mode vault; the dispatcher that `save_evidence` uses hops there.
+        command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "preserve_artifacts")
+        return invoke_command(command, vault_root, response_detail="full", **arguments)
 
     def save(handle: dict) -> dict:
         try:
-            result = commands.op_preserve_artifacts(
-                vault_root, scope=destination["scope"], category=destination["category"],
+            result = preserve(
+                scope=destination["scope"], category=destination["category"],
                 files=[handle], description=destination.get("description"),
             )
             return dict(result["files"][0])
-        except (OpError, ValueError, OSError) as exc:
-            return {"state": "failed", "code": getattr(exc, "code", type(exc).__name__), "reason": str(exc)[:300]}
+        except OpError as exc:
+            state = "unknown" if (exc.details or {}).get("status") == "uncertain" else "failed"
+            return {"state": state, "code": exc.code, "reason": exc.message[:300]}
+        except (ValueError, OSError) as exc:
+            return {"state": "failed", "code": type(exc).__name__, "reason": str(exc)[:300]}
 
     row = save(held["file"])
     from . import preserve as preserve_module
@@ -1496,7 +1565,6 @@ def register_transfer_routes(
             if archive:
                 receipt, stored = await run_in_threadpool(
                     _preserve_members_under_guard,
-                    manager,
                     vault_root,
                     scope=scope,
                     category=category,
@@ -1517,7 +1585,6 @@ def register_transfer_routes(
                 title = str(form.get("title") or "").strip() or filename
                 result = await run_in_threadpool(
                     _capture_source_under_guard,
-                    manager,
                     vault_root,
                     schema_module.load_source_schema(vault_root),
                     title=title,
@@ -1534,7 +1601,6 @@ def register_transfer_routes(
             else:
                 result = await run_in_threadpool(
                     _preserve_under_guard,
-                    manager,
                     vault_root,
                     preserve_module.preserve_stream,
                     scope=scope,
@@ -1727,9 +1793,15 @@ def register_transfer_routes(
         sha256 = metadata["sha256"].strip()
         ticket = None
 
-        async def check_destination() -> None:
+        async def check_destination(hold: bool = False) -> None:
             nonlocal target
-            if lane == "source":
+            if hold:
+                # A held session stores no Source: `save_source` redeems its handle with every field.
+                target = {
+                    "lane": lane, "hold": True, "filename": target["filename"], "raw_protection": False,
+                    "content_type": metadata.get("content_type", "").strip() or None,
+                }
+            elif lane == "source":
                 target = {
                     "lane": lane,
                     "filename": target["filename"],
@@ -1767,12 +1839,17 @@ def register_transfer_routes(
                     vault_root, declared, target["filename"], lane, before_body=True)) is not None:
                 raise _AllowanceSessionError(answer)
 
-        async def admit_source(who: principal_module.RequestPrincipal) -> None:
+        async def admit_source(who: principal_module.RequestPrincipal, ticket_record: dict) -> None:
             if declared > session_max_bytes:
                 raise upload_sessions.SessionError("TOO_LARGE", f"a session holds at most {session_max_bytes:,} bytes", 413)
+            held = ticket_record.get("hold") is True
+            if held and (raw_protection or diarize is not None):
+                # As the one-shot hold route refuses them: the redeeming `save_source` call sets both.
+                raise upload_sessions.SessionError(
+                    "INVALID_UPLOAD", "a held upload takes raw_protection and diarize when save_source redeems it", 400)
             with principal_module.request_scope(who):
                 try:
-                    await check_destination()
+                    await check_destination(held)
                 except (OpError, ValueError) as exc:
                     error = error_dict(exc)
                     raise upload_sessions.SessionError(error["code"], error["message"], 400) from exc
@@ -1859,7 +1936,8 @@ def register_transfer_routes(
         state = session.record["state"]
         if request.method == "GET":
             view = session.view()
-            if who is not None and state == upload_sessions.COMMITTED:
+            if (who is not None and state == upload_sessions.COMMITTED
+                    and session.record["target"].get("hold") is not True):
                 released = await run_in_threadpool(
                     _source_receipt_releasable, vault_root, who, view.get("receipt"), source_lifecycle,
                 )

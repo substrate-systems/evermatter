@@ -1237,7 +1237,7 @@ class GeneratedFragmentStore:
                uncertainty_cursor: tuple[int, str] | None = None) -> Lookup:
         """One target join and indexed horizon reads; never reconcile or enumerate at lookup."""
         _boundary(self.root)
-        memory_refs.canonical_memory_ref(source_ref)
+        source_ref = memory_refs.canonical_memory_ref(source_ref)
         _limit(limit)
         try:
             head = self.head()

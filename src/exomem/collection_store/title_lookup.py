@@ -29,14 +29,19 @@ from . import (
 from .native_layout import NativeLayout
 from .native_projections import NativeProjectionPlan
 
-_LIMITS = runtime.QueryLimits(profile="records")
+
+def _limits() -> runtime.QueryLimits:
+    """The Records query limits, read per call like the other Records readers, so the profile in force applies."""
+    return runtime.QueryLimits(profile="records")
+
+
 _MAX_PAGE = 100  # The Records filtered-page load target.
 _PAGE_RESERVE = 6 * 1024  # Coverage, summary and the opaque continuation share the wire budget.
 _PAGE_WIRE_BYTES = runtime.MAX_RESULT_BYTES - _PAGE_RESERVE
 
 
 def deadline():
-    return runtime.current_deadline() or runtime.Deadline(_LIMITS.timeout_ms)
+    return runtime.current_deadline() or runtime.Deadline(_limits().timeout_ms)
 
 
 def check_ownership():
@@ -439,7 +444,7 @@ def lookup(writer, values, *, private):
         raise QueryError("QUERY_VALUE_INVALID", f"Set limit between 1 and {_MAX_PAGE}.")
     request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {})
     try:
-        with runtime.read_session(writer.root, writer.handle.path, limits=_LIMITS, deadline=deadline()) as session:
+        with runtime.read_session(writer.root, writer.handle.path, limits=_limits(), deadline=deadline()) as session:
             codec = cursors._codec(session)
             token = codec.open(values["continuation"]) if values.get("continuation") is not None else None
             if token is not None:
@@ -482,7 +487,7 @@ def revalidate(writer, payload, evidence):
     """Reprove the whole release, including empty collections and the unseen lookahead."""
     try:
         with (policy.outside_request_policy_snapshot(),
-              runtime.read_session(writer.root, writer.handle.path, limits=_LIMITS, deadline=deadline()) as session):
+              runtime.read_session(writer.root, writer.handle.path, limits=_limits(), deadline=deadline()) as session):
             operation = session._authorization
             operation._validate_metadata_binding(payload, writer.handle, evidence)
             binding, _partial, _scopes = _scope(session, evidence.title_lookup, writer.handle.path)

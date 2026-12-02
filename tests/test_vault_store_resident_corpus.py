@@ -18,13 +18,17 @@ from pathlib import Path
 import pytest
 import test_vault_store_read_write as read_write
 import test_vault_store_write_path as write_path
+from test_collection_link_values import ALPHA as TARGET_ID
+from test_collection_link_values import _ready, append, log_text
+from test_collection_row_references import path as collection_path
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401  (the fixture that `stored` builds on)
 from test_vault_store_write_cost import create, edit, grow
 
-from exomem import commands, find, freshness, semantic_contract
+from exomem import commands, find, freshness, page_citations, semantic_contract
 from exomem import vault as vault_module
 from exomem.collection_store import connection
+from exomem.governance.principal import owner_principal, request_scope
 from exomem.vault_store import mode, projector, read, resident_catalogue, write
 
 stored, writer, served = read_write.stored, read_write.writer, write_path.served
@@ -499,3 +503,58 @@ def test_an_alias_below_the_knowledge_base_still_refuses_the_census(warm):  # no
     assert semantic_contract._disk_page_census(warm) is None
     alias.unlink()
     assert semantic_contract._disk_page_census(warm) is not None
+
+
+def test_a_store_vault_lends_its_link_snapshot_after_a_cold_start_and_after_each_commit(served, writer, corpus_cache_on):  # noqa: F811
+    """Defect that this guards: a store-mode vault keeps no freshness registry live and drops the corpus event
+    caption at each commit, so the link borrow, which asked for the file-mode proof, always declined. Every
+    `cited_by` read then answered `unavailable`, though the vault's pages and the citing row were resident.
+    The borrow is lent after a cold build and after a commit, at the commit's generation, and the citation
+    of a page by a record reads `ready`."""
+    target = f"{KB}/Notes/Target.md"
+    write.commit(writer, read_write.put(
+        target, f"---\nexomem_id: {TARGET_ID}\ntitle: Target\n---\n# Target\n".encode()))
+    writer.create_collection(collection_path("Log"), log_text(), why="declare", scaffold=False)
+    with request_scope(owner_principal()):
+        append(writer, {"page": f"exomem://memory/{TARGET_ID}"})
+    _ready(writer)
+    semantic_contract.build_corpus_context(served)  # a cold start: nothing has captioned the corpus against a registry
+    lent, declined = semantic_contract.borrow_link_snapshot(served)
+    assert declined is None and lent is not None
+    assert target in lent.reference_owners[TARGET_ID]
+
+    later = create(served, "After the cold start")
+    lent, declined = semantic_contract.borrow_link_snapshot(served)
+    assert declined is None and lent is not None, "a commit retired the proof that the borrow asks for"
+    assert later.removesuffix(".md") in lent.resolver.full_paths, "the lent snapshot is the generation before the commit"
+
+    with request_scope(owner_principal()):
+        reply = page_citations.inbound_citations(f"exomem://memory/{TARGET_ID}", served)
+    assert (reply["state"], reply["count"]) == ("ready", 1)
+
+
+@pytest.mark.parametrize("outside", ["created", "deleted"])
+def test_the_link_snapshot_follows_an_outside_change_to_a_file_the_store_does_not_own(served, writer, corpus_cache_on, outside):  # noqa: F811
+    """Defect that this guards: the borrow lends the files that the store does not own as of the last build.
+    That holds only while the commit that the watcher's importer makes for an outside change moves the corpus,
+    so a new file is lent and a deleted one is dropped with no build between: a link to a new reference page
+    would read as missing, and a deleted twin would make a bare title ambiguous, until some reader built."""
+    page = "Reference/Lonely Lantern.md"
+    if outside == "deleted":
+        keep_file(served, page, "---\ntitle: Lonely Lantern\n---\n# Lonely Lantern\n")
+    semantic_contract.build_corpus_context(served)
+    stem = page.removesuffix(".md")
+    lent, _ = semantic_contract.borrow_link_snapshot(served)
+    assert (stem in lent.resolver.full_paths) is (outside == "deleted")
+
+    if outside == "created":
+        keep_file(served, page, "---\ntitle: Lonely Lantern\n---\n# Lonely Lantern\n")
+    else:
+        (served / page).unlink()
+    # What the importer commits for an outside change to a file that the store does not own.
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "an outside change to a file that the store does not own", refresh=(page,),
+    ))
+    lent, declined = semantic_contract.borrow_link_snapshot(served)
+    assert declined is None and lent is not None
+    assert (stem in lent.resolver.full_paths) is (outside == "created")

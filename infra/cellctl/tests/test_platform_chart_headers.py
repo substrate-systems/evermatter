@@ -598,6 +598,50 @@ def test_cell_image_admission_pairs_each_repository_with_the_repository_that_bui
         assert f'{prefix} && extractPayload(image,attestations.family).predicate.source.repository == "{source["builder"]}"' in built
 
 
+def test_cellctl_labels_its_target_image_jobs_with_the_key_and_value_the_chart_selects_on() -> None:
+    # The chart cannot be read from cellctl's image, so cellctl holds a copy of the profile row. A drift
+    # would send a Job to the native rule unlabelled, which refuses any image but the cell's own.
+    from cellctl import manifests
+
+    row = json.loads((PLATFORM_CHART / "files/image-admission-v1.json").read_text(encoding="utf-8"))["jobImageCheck"]
+    assert (manifests.JOB_IMAGE_CHECK_LABEL, manifests.JOB_IMAGE_CHECK_RELEASE) == (row["label"], row["value"])
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_only_a_labelled_cell_job_may_run_another_image_and_the_job_policy_selects_exactly_those_jobs() -> None:
+    # Catches the label exempting a Job from the native image rule without the Job policy verifying it,
+    # which would let cellctl's identity run an unverified image in a cell namespace.
+    row = json.loads((PLATFORM_CHART / "files/image-admission-v1.json").read_text(encoding="utf-8"))["jobImageCheck"]
+    documents = _helm_template(
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=substrate-systems/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+    )
+    policy_names = sorted(doc["metadata"]["name"] for doc in documents if doc.get("kind") == "ImageValidatingPolicy")
+    assert policy_names == ["exomem-release-image-cellctl", "exomem-release-image-cloud-cell", "exomem-release-image-cloud-cell-job"]
+
+    native = _find(documents, "ValidatingAdmissionPolicy", "exomem-cell-job-image")["spec"]
+    (native_rule,) = native["validations"]
+    assert f'"{row["label"]}"' in native_rule["expression"] and f'"{row["value"]}"' in native_rule["expression"]
+
+    cell = _find(documents, "ImageValidatingPolicy", "exomem-release-image-cloud-cell")["spec"]
+    job = _find(documents, "ImageValidatingPolicy", "exomem-release-image-cloud-cell-job")["spec"]
+    assert job["matchConstraints"]["objectSelector"] == {"matchLabels": {row["label"]: row["value"]}}
+    assert job["matchConstraints"]["namespaceSelector"] == cell["matchConstraints"]["namespaceSelector"]
+    # A Job's pod template is immutable, so its create is the only moment its image is chosen.
+    assert job["matchConstraints"]["resourceRules"] == [
+        {"apiGroups": ["batch"], "apiVersions": ["v1"], "operations": ["CREATE"], "resources": ["jobs"]}
+    ]
+    # The Job policy trusts what the cell policy trusts: the same signers, builders, family and credentials.
+    for key in ("failurePolicy", "validationActions", "images", "validationConfigurations", "credentials",
+                "attestors", "attestations", "validations"):
+        assert job[key] == cell[key], key
+    # Both rules see the same two identities, cellctl and the deploy group, so neither judges another producer.
+    (native_producers,) = [c["expression"] for c in native["matchConditions"] if c["name"] == "confined-producer"]
+    (job_producers,) = [c["expression"] for c in job["matchConditions"] if c["name"] == "expected-producer"]
+    assert job_producers.split() == native_producers.split()
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_cloud_storage_class_uses_the_encryption_secret_and_deletes_volumes() -> None:
     from cellctl.manifests import STORAGE_CLASS
@@ -1392,6 +1436,90 @@ def test_the_chart_env_gives_every_cell_the_proof_key_and_only_the_listed_cells_
         proof_keyed[cell_id] = cell_env.get("EXOMEM_CLOUD_PROOF_PUBLIC_KEY")
     assert upload_keyed == {"aaaaaaaaaaaaaaaa": public_key, "bbbbbbbbbbbbbbbb": public_key, "cccccccccccccccc": None}
     assert proof_keyed == dict.fromkeys(("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc"), public_key)
+
+
+# --- The gateway's proof key and the control plane's operation-grant key, as cellctl holds them ---
+
+PUBLIC_KEY_SECRET = {"name": "exomem-artifact-broker-public-key", "key": "public-key"}
+
+
+def _ec_public_key_pem() -> str:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    return ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+
+
+def _public_key_pem() -> str:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    return Ed25519PrivateKey.generate().public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_cellctl_holds_the_proof_key_when_the_gateway_signs_artifacts_and_no_cell_serves_uploads() -> None:
+    """Defect: the gateway signs proofs for every cell, but cellctl holds the key only for an upload list, so
+    on a platform with artifact transport and no upload cells no cell ever receives a key to verify them."""
+    documents = _helm_template(*ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true")
+    gateway_env = _container_env(documents, "exomem-cloud-gateway")
+    cellctl_env = _container_env(documents, "cellctl")
+    assert "EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY" in gateway_env
+    assert "CELLCTL_UPLOAD_PUBLIC_KEY" in cellctl_env
+    assert cellctl_env["CELLCTL_UPLOAD_PUBLIC_KEY"]["valueFrom"]["secretKeyRef"] == PUBLIC_KEY_SECRET
+    # No cell serves uploads, so no cell is selected for them.
+    assert "CELLCTL_UPLOAD_CELL_IDS" not in cellctl_env
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_cellctl_holds_no_proof_key_while_the_gateway_signs_nothing() -> None:
+    """A staged broker alone changes nothing for cellctl: the key follows the gateway's private half."""
+    documents = _helm_template(*ARTIFACT_BROKER_ARGS)
+    assert "EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY" not in _container_env(documents, "exomem-cloud-gateway")
+    assert not any("UPLOAD" in name for name in _container_env(documents, "cellctl"))
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_cellctl_reads_the_operation_grant_key_from_the_chart_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: the chart value is not wired, so every cell's operation check reports grant_unconfigured."""
+    from cellctl.main import build_cluster_config
+
+    grant_key = _public_key_pem()
+    documents = _helm_template("--set-json", f"cellOperations.grantPublicKeys={json.dumps([grant_key])}")
+    entry = _container_env(documents, "cellctl").get("CELLCTL_GRANT_PUBLIC_KEY")
+    assert entry is not None, "cellctl is given no CELLCTL_GRANT_PUBLIC_KEY"
+    assert entry.get("value") == grant_key
+    # The text that the chart renders loads as cellctl's grant key, with its line breaks intact.
+    monkeypatch.setenv("CELLCTL_B2_BUCKET_NAME", "bucket")
+    monkeypatch.setenv("CELLCTL_B2_ENDPOINT", "https://s3.example")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME", "backup-bucket")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_STAGING_BUCKET_NAME", "staging-bucket")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_ENDPOINT", "https://s3.cell-data.example")
+    monkeypatch.setenv("CELLCTL_GRANT_PUBLIC_KEY", entry["value"])
+    assert build_cluster_config().grant_public_key == grant_key
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_cellctl_gets_no_operation_grant_key_while_the_list_is_empty() -> None:
+    documents = _helm_template()
+    assert "CELLCTL_GRANT_PUBLIC_KEY" not in _container_env(documents, "cellctl")
+    assert _helm_template("--set-json", "cellOperations.grantPublicKeys=[]") == documents
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("keys", [
+    pytest.param(lambda: [_public_key_pem(), _public_key_pem()], id="two keys"),
+    pytest.param(lambda: ["not a key"], id="not a PEM"),
+    pytest.param(lambda: [_ec_public_key_pem()], id="an EC key, which cellctl refuses at startup"),
+])
+def test_the_operation_grant_key_list_refuses_what_cellctl_would_not_start_on(keys) -> None:
+    """The cell verifies with one key until the current-plus-next set lands, and cellctl refuses to start on a
+    key that is not an Ed25519 public key, which stops every cell's reconcile."""
+    result = _helm_template_result("--set-json", f"cellOperations.grantPublicKeys={json.dumps(keys())}")
+    assert result.returncode != 0
+    assert "/cellOperations/grantPublicKeys" in result.stderr, result.stderr
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")

@@ -655,6 +655,7 @@ _REMAINING = {
     "coordination_status": (None, (_row("writer-status", "bootstrap"),)),
     "inspect_captured_sources": (None, (_row("inventory", "read_memory"),)),
     "inspect_name_drift": (None, (_row("name_drift", "check_memory"),)),
+    "inspect_source_url": (None, (_row("by_url", "read_memory"),)),
     "inspect_capture_erasure_policy": (None, (_row("erasure_policy", "read_memory"),)),
     "reserve_source_capture": (None, (_row("reserve_capture", "reserve_capture", verb="saved"),)),
     "settle_source_capture": (None, (_row("settle_capture", "settle_capture", verb="updated"),)),
@@ -946,6 +947,7 @@ def _maintenance_rows():
             ("backfill-ids", "dry_run", True, (), ()),
             ("capture-metadata", "dry_run", True, ("recover", "originals_root"), ("recover", "originals_root")),
             ("convert-originals", "dry_run", True, (), ()),
+            ("markdown-originals", "dry_run", True, (), ()),
             ("reconcile", "dry_run", False, ("rebuild_graph",), ())):
         fields = ("categories", "dry_run", "rebuild_embeddings", "rebuild_graph", "detail", "legacy_sample_limit", *read_extra)
         for value in (True, False, None):

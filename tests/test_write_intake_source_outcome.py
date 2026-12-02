@@ -39,3 +39,31 @@ def test_old_source_receipt_fails_when_its_only_handle_expires(vault, source_sch
     assert (failed["file_id"], failed["code"]) == ("fixture-file", "SAFE_FETCH_FAILED")
     assert fetches == [True]
     assert not list((vault / "Knowledge Base" / "Sources").rglob("*expired-fixture-source.txt"))
+
+
+def test_old_source_receipt_with_one_expired_handle_fails_naming_it_and_keeps_its_files(
+    vault, source_schema, managers, drainer, monkeypatch,
+):
+    """Defect: the batch stored its fresh file and settled as applied with its arguments dropped, so the file whose
+    link had expired was gone from the receipt and nothing named it to send again."""
+    _, holder = managers
+    monkeypatch.setenv("EXOMEM_WIDE_MUTATION_BOUNDARY", "1")
+    monkeypatch.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "0.1")
+    expired = _Response(content_length="0", blocks=[b""], content_type="text/plain")
+    expired.status = 403
+    responses = iter([_Response(content_length="8", blocks=[b"figures\n", b""], content_type="text/plain"), expired])
+    monkeypatch.setattr(client_artifacts, "resolve_public_addresses", lambda *_args, **_kwargs: ("8.8.8.8",))
+    monkeypatch.setattr(client_artifacts, "_PinnedHTTPSConnection", lambda *_args, **_kwargs: _Connection(next(responses)))
+    arguments = {"title": "Partly expired fixture Source", "source_kind": "session", "files": [
+        {"file_id": "fresh-file", "file_name": "fresh.txt", "download_url": "https://files.example/fresh"},
+        {"file_id": "expired-file", "file_name": "expired.txt", "download_url": "https://files.example/expired"},
+    ]}
+    (accepted,) = _hold_and_queue(holder, vault, lambda: _send(
+        _command("capture_source"), vault, arguments, injected=(source_schema,),
+    ))
+    settled = _wait_for_state(vault, accepted["queued_write"]["ref"], "failed")
+    assert settled["error"]["unapplied"] == {"count": 1, "positions": [1]}
+    assert settled["error"]["committed"] is True
+    assert [(file["file_id"], file["outcome"]) for file in settled["error"]["files"]] == [
+        ("fresh-file", "stored"), ("expired-file", "failed")]
+    assert [file["file_id"] for file in settled["arguments"]["files"]] == ["fresh-file", "expired-file"]

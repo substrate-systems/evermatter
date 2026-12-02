@@ -214,7 +214,7 @@ def _published_paths(entries: Any, field_name: str) -> set[str] | None:
         if not isinstance(path, str) or not path:
             return None
         # A canonical item reference needs its producer's row identity, not a file path.
-        if path.startswith("exomem://"):
+        if context_refs.parse_ref(path) is not None:
             return None
         paths.add(path)
     return paths
@@ -940,6 +940,9 @@ _HIT_FIELDS: frozenset[str] = frozenset(
         "media_type",
         "media_file",
         "capture_date_source",
+        "label",
+        "pictures",
+        "pictures_truncated",
         "clip_match_at",
         "scene_frame",
         "scene_match_at",
@@ -995,7 +998,7 @@ _UNIT_FIELDS: frozenset[str] = frozenset(
 
 # Fields whose value may name one or more vault paths, and how to read them.
 _PATH_LIST_FIELDS = ("superseded_by", "parent_superseded_by")
-_PATH_DICT_LIST_FIELDS = ("matched_units",)
+_PATH_DICT_LIST_FIELDS = ("matched_units", "pictures")
 
 
 # ---------------------------------------------------------------------------
@@ -1085,7 +1088,6 @@ def _serialize(payload: Any, *, compact: bool) -> dict[str, Any]:
 # problem and explicitly out of scope here.
 
 _WIKILINK_ANYWHERE = re.compile(r"\[\[([^\[\]]+)\]\]")
-_EXOMEM_PATH_PREFIXES = ("exomem://vault/", "exomem://source/")
 MAX_DIRECT_TEXT_REFERENCES = 64
 
 
@@ -1175,15 +1177,9 @@ def _unwrap_reference(raw: str, *, is_wikilink_target: bool = False) -> tuple[st
         text = text.split("|", 1)[0]
         text = text.split("#", 1)[0]
     else:
-        lowered = text.lower()
-        matched_prefix = next(
-            (prefix for prefix in _EXOMEM_PATH_PREFIXES if lowered.startswith(prefix)),
-            None,
-        )
-        if matched_prefix is not None:
-            remainder = text[len(matched_prefix) :]
-            remainder = remainder.split("#", 1)[0]
-            text = unquote(remainder)
+        encoded = context_refs.encoded_path(text)
+        if encoded is not None:
+            text = unquote(encoded.split("#", 1)[0])
             explicit = True
         # A plain path or an unrecognised scheme: kept exactly as given,
         # never percent-decoded and never split on '#'/'|' -- see the
@@ -1321,8 +1317,7 @@ def _is_plain_reference(raw: str, *, is_wikilink_target: bool) -> bool:
     text = raw.strip()
     if text.startswith("[[") and text.endswith("]]"):
         return False
-    lowered = text.lower()
-    return not any(lowered.startswith(prefix) for prefix in _EXOMEM_PATH_PREFIXES)
+    return context_refs.encoded_path(text) is None
 
 
 def _plain_reference_readings(text: str) -> tuple[str, ...]:
@@ -2479,25 +2474,92 @@ def _markdown_scopes(
     return scope_ids
 
 
-def page_scopes(vault_root: Path, rel_path: str, policy: Policy) -> tuple[frozenset[str], str] | None:
+def _item_page_bytes(vault_root: Path, rel_path: str) -> tuple[bytes, str]:
+    """The bytes and sha256 of a Records item page, read as the item adapter reads it.
+
+    One bounded read through `record_item_cache`, which the adapter's own read of the same item then
+    hits, so the verdict is made from the bytes the adapter serves and a settled item is read once. An
+    item that read refuses (over the adapter's limit, or a guard error) falls back to the whole-page
+    read, which keeps the verdict that read gives.
+    """
+    from .. import record_formats, record_item_cache
+
+    try:
+        raw, digest, _guard = record_item_cache.read_item(
+            vault_root, rel_path, limit=record_formats._MAX_ITEM_BYTES
+        )
+    except (vault.PathGuardError, OSError):
+        raw = _page_bytes(vault_root, rel_path)
+        digest = hashlib.sha256(raw).hexdigest()
+    return raw, digest
+
+
+def page_scopes(
+    vault_root: Path, rel_path: str, policy: Policy, *, item: bool = False,
+) -> tuple[frozenset[str], str] | None:
     """The scopes of the Markdown page at ``rel_path`` and the sha256 of the bytes they were read from.
 
     A read classifies a page from its own bytes, so a scope that selects by tag, project or type
     places it here exactly as it does for the read. None when ``rel_path`` names no Markdown page or
     its bytes cannot be read or decoded; raises ``membership.MembershipUnresolved`` when its
-    membership cannot be decided.
+    membership cannot be decided. `item` reads the page as a Records item reader does (`_item_page_bytes`).
     """
     if not _is_markdown_path(rel_path):
         return None
     full_path = vault_root / rel_path
     try:
         st = find_corpus.page_stat(full_path, vault_root)
-        raw = _page_bytes(vault_root, rel_path)
+        if item:
+            raw, digest = _item_page_bytes(vault_root, rel_path)
+        else:
+            raw = _page_bytes(vault_root, rel_path)
+            digest = hashlib.sha256(raw).hexdigest()
     except OSError:
         return None
-    digest = hashlib.sha256(raw).hexdigest()
     scope_ids = _markdown_scopes(vault_root, rel_path, policy, raw=raw, content_hash=digest, mtime=st.st_mtime)
     return None if scope_ids is None else (scope_ids, digest)
+
+
+def _refused_by_its_reader(vault_root: Path, rel_path: str) -> bool:
+    """Whether the Records item reader refuses the page's own bytes: they cannot be read, fail its decode,
+    or fail its strict frontmatter parse. It asks the reader's own functions, so the two cannot drift."""
+    from .. import record_formats, record_item_cache
+    from .. import structured_collections as collections
+
+    try:
+        raw, digest = _item_page_bytes(vault_root, rel_path)
+        record_item_cache.parsed_frontmatter(digest, record_formats._decode_item_bytes(raw))
+    except (OSError, collections.CollectionError, vault.FrontmatterError):
+        return True
+    return False
+
+
+def _page_present(vault_root: Path, rel_path: str) -> bool:
+    """Whether `rel_path` names a page that exists; a path that cannot be checked counts as present, so its bytes decide."""
+    try:
+        vault.resolve_under_vault(vault_root, rel_path, must_exist=True, must_be_file=True)
+    except vault.VaultPathError as error:
+        return error.code != "NOT_FOUND"
+    return True
+
+
+def file_scopes(
+    vault_root: Path, rel_path: str, policy: Policy, *, item: bool = False,
+) -> tuple[frozenset[str], str | None]:
+    """The scopes of the file at `rel_path`, and the sha256 of the bytes that placed it; None when its path did.
+
+    A Markdown page's tags, type, identity and container claim are in its bytes, so under a policy with
+    scopes its bytes decide, exactly as a page read does. Other files, and a deleted page whose history
+    only its path can place, keep the path placement. Raises `membership.MembershipUnresolved` when the
+    file cannot be placed. `item` places a page for a Records item reader (`page_scopes`).
+    """
+    if (_is_markdown_path(rel_path) and not policy.empty and bool(policy.scopes)
+            and _page_present(vault_root, rel_path)):
+        found = page_scopes(vault_root, rel_path, policy, item=item)
+        if found is None:
+            raise membership_module.MembershipUnresolved("the page's bytes cannot be read or decoded")
+        return found
+    return membership_module.evaluate_path_only(vault_root, rel_path, policy).require_classified(), None
 
 
 def _decision_from_scopes(
@@ -2802,7 +2864,7 @@ def resolve_visible_identifier(
     vault_root = Path(vault_root)
     raw = str(value or "").strip()
     memory_id = memory_refs.parse_memory_ref(raw)
-    if not raw.lower().startswith(memory_refs.REF_PREFIX):
+    if not memory_refs.has_ref_prefix(raw):
         return memory_refs.resolve_identifier(vault_root, raw)
     if memory_id is None:
         raise memory_refs.ReferenceError(
@@ -3497,6 +3559,67 @@ def _withhold_borrowed(
     return frozenset(refused)
 
 
+def _lends(decision: Decision | None) -> bool:
+    """Whether a page decided so may supply content to another page's hit.
+
+    A page released only with some identities stripped cannot lend its text: a borrowed excerpt is not stripped.
+    """
+    return decision is not None and decision.level >= RELEASE_FLOOR and not decision.release_strip
+
+
+def releases_body(decision: Decision | None) -> bool:
+    """Whether a hit released so shows its reader the whole body; no decision means no policy applies."""
+    return decision is None or (decision.level >= LEVEL_FULL and not decision.release_strip)
+
+
+def pointer_release(
+    vault_root: Path,
+    *,
+    principal: RequestPrincipal | None = None,
+    purpose: str | None = None,
+) -> Callable[[str, str | None], bool]:
+    """Whether this caller may receive, on another page's hit, a pointer that names a page and shows its label and file.
+
+    The verdict is the one `annotate_hits` gives a page that lent a hit its content, and it is
+    decided for each pointer on its own: a refused pointer is dropped and nothing else on the hit
+    changes. The second argument pins the page's snapshot, as a lent page's pin does. Policy,
+    caller and tombstones are read once.
+    """
+    vault_root = Path(vault_root)
+    policy = policy_module.load(vault_root)
+    who = principal if principal is not None else effective_principal()
+    tombstones = lifecycle.tombstoned_paths(vault_root)
+
+    def floored(path: str) -> bool:
+        return lifecycle.is_tombstoned_in(tombstones, path) or not content_permits(vault_root, path, who)
+
+    if _file_policy_empty(vault_root, policy):
+        return lambda path, _pin: not floored(path)
+    if policy.blocked or not who.resolved:
+        return lambda _path, _pin: False
+    declared_purpose = _declared_purpose(vault_root, who, purpose)
+    grants_hash = _grants_hash(policy)
+
+    def releasable(path: str, pin: str | None) -> bool:
+        # `_decide_path` applies the tombstone and content floors itself.
+        return _lends(
+            _decide_path(
+                vault_root,
+                path,
+                policy=policy,
+                principal=who, audience=who.audience_id,
+                purpose=declared_purpose,
+                grants_hash=grants_hash,
+                authorization_session=who.authorization_session_id,
+                authorization_context=who.verified_authorization_session,
+                expected_content_hash=pin,
+                tombstones=tombstones,
+            )
+        )
+
+    return releasable
+
+
 def annotate_hits(
     vault_root: Path,
     hits: list[Any],
@@ -3625,9 +3748,7 @@ def annotate_hits(
     released = permitted[:effective_limit]
 
     def releasable(path: str, pin: str | None) -> bool:
-        decision = decide(path, pin)
-        # A page released only with some identities stripped cannot lend its text: a borrowed excerpt is not stripped.
-        return decision is not None and decision.level >= RELEASE_FLOOR and not decision.release_strip
+        return _lends(decide(path, pin))
 
     refused_sources = _withhold_borrowed(released, releasable)
     # D4: notices occupy a slot only once the over-fetch pool is exhausted —
@@ -5058,8 +5179,7 @@ def _is_page_shaped(text: str) -> bool:
         return True
     if stripped.startswith("[[") and stripped.endswith("]]"):
         return True
-    lowered = stripped.lower()
-    if any(lowered.startswith(prefix) for prefix in _EXOMEM_PATH_PREFIXES):
+    if context_refs.encoded_path(stripped) is not None:
         return True
     return any(_is_markdown_path(reading) for reading in _plain_reference_readings(stripped))
 
@@ -5102,14 +5222,9 @@ def _interpretations_for(candidate: str) -> frozenset[str]:
             return frozenset({unwrapped})
         return frozenset()
 
-    lowered = text.lower()
-    matched_prefix = next(
-        (prefix for prefix in _EXOMEM_PATH_PREFIXES if lowered.startswith(prefix)), None
-    )
-    if matched_prefix is not None:
-        remainder = text[len(matched_prefix) :]
-        remainder = remainder.split("#", 1)[0]
-        unwrapped = unquote(remainder)
+    encoded = context_refs.encoded_path(text)
+    if encoded is not None:
+        unwrapped = unquote(encoded.split("#", 1)[0])
         unwrapped = unwrapped.replace("\\", "/").strip().strip("/")
         if unwrapped and _is_safe_relative_path(unwrapped):
             return frozenset({unwrapped})
@@ -7163,10 +7278,10 @@ def _release_pending_write_refs(command, vault_root, result, arguments):
     refs = arguments.get("pending_write_refs")
     direct = False
     if command == "read_memory":
-        from ..write_intake import REF_PREFIX
+        from ..write_intake import NAMESPACE
 
         path = arguments.get("path")
-        if isinstance(path, str) and path.startswith(REF_PREFIX):
+        if context_refs.parse_ref(path, NAMESPACE) is not None:
             refs, direct = [path], True
     if refs is None:
         return result
@@ -7293,10 +7408,9 @@ def postfilter_error(
     Mutates in place and returns the same object, so the caller re-raises with
     its original type, error code and traceback intact.
     """
-    from ..cli_ops import _AuditBudgetExhausted
-
-    # Only this fixed internal type contains no content that needs reference scanning.
-    if type(error) is _AuditBudgetExhausted:
+    # Only a fixed internal type contains no content that needs reference scanning. The class must declare
+    # it itself, so a subclass that adds content to a fixed terminal is scanned unless it declares it too.
+    if vars(type(error)).get("fixed_terminal") is True:
         return error
     vault_root = Path(vault_root)
     gate = _ArtifactReferenceGate(
@@ -7451,6 +7565,7 @@ _COMMAND_PROJECTOR_KIND: dict[str, str] = {
     "overview": "structure",
     "inspect_captured_sources": "structure",
     "inspect_name_drift": "structure",
+    "inspect_source_url": "structure",
     "list_directory": "structure",
     "list_inbound_links": "structure",
     "evolution": "structure",
@@ -7502,6 +7617,7 @@ _COMMAND_OUTCOME_ADAPTER: dict[str, str] = {
     "plan_memory": "structure",
     "inspect_captured_sources": "structure",
     "inspect_name_drift": "structure",
+    "inspect_source_url": "structure",
     "schema_memory": "structure",
     "activate_context": "structure",
     "served_context": "structure",
@@ -7621,6 +7737,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "backfill-ids": "dry-run-default",
         "capture-metadata": "dry-run-default",
         "convert-originals": "dry-run-default",
+        "markdown-originals": "dry-run-default",
         "maintenance-job": "structure",
         "maintenance-job-cancel": "mutation",
         "held-resolve": "mutation",
@@ -8267,7 +8384,10 @@ def release_level_for_path_only(
     """Decide an opaque candidate without parsing its bytes.
 
     A structured Record must be authorized before parsing. Scopes that need
-    the candidate's frontmatter therefore withhold it conservatively.
+    the candidate's frontmatter therefore withhold it conservatively. A caller
+    that may classify a page from its bytes, as a read does, asks
+    `release_level_for_file`; the Records adapter still never opens an item
+    before that verdict.
 
     `policy` lets a caller that classifies MANY paths under one pass load the
     policy once and hand it in, exactly as `release_walk_filter` already does
@@ -8289,6 +8409,70 @@ def release_level_for_path_only(
         receipt_decision=receipt_decision, policy=policy, tombstones=tombstones,
     )
 
+
+def release_level_for_file(
+    vault_root: Path,
+    rel_path: str,
+    *,
+    principal: RequestPrincipal | None = None,
+    purpose: str | None = None,
+    receipt_decision: str | None = None,
+    policy: Any | None = None,
+    tombstones: frozenset[str] | None = None,
+    keep_unreadable_for_owner: bool = False,
+) -> int:
+    """Decide a file as a read of it would: an existing Markdown page by its own bytes.
+
+    The parameters are those of `release_level_for_path_only`, which places a page by its path alone
+    and so releases a page that an identity or tag scope withholds, or withholds every page under a
+    tag scope. Other files and a deleted page keep the path placement.
+
+    `keep_unreadable_for_owner` is only for a Records item reader: an owner with unrestricted content
+    access then keeps a page whose own bytes that reader refuses, so it reports the page's error
+    instead of a silent gap. Every other caller withholds such a page, as a page read does.
+    """
+    return _release_level_for_path_only_snapshot(
+        vault_root, rel_path, principal=principal, purpose=purpose,
+        receipt_decision=receipt_decision, policy=policy, tombstones=tombstones, place_by_bytes=True,
+        keep_unreadable_for_owner=keep_unreadable_for_owner,
+    )
+
+
+def _is_folder(vault_root: Path, rel_path: str) -> bool:
+    """Whether `rel_path` names a folder of the vault; asked only once path-only membership cannot place it."""
+    try:
+        return (Path(vault_root) / rel_path).is_dir()
+    except OSError:
+        return False
+
+
+def _unplaced(
+    vault_root: Path, rel_path: str, *, who: RequestPrincipal, policy: Any, purpose: str | None,
+    receipt_decision: str | None, keep_unreadable_for_owner: bool,
+) -> int:
+    """The level of a file that nothing can place: withheld, except where a Records item reader keeps it.
+
+    For a Records item reader only (`keep_unreadable_for_owner`): an owner with unrestricted content
+    authority keeps a page whose own bytes that reader refuses, so it reports the page's error instead of
+    a silent gap and releases nothing. Links, walks and every other caller withhold it, as a page read
+    does. The bytes are read only here, never on the store route, which must not touch a page file.
+    """
+    if (keep_unreadable_for_owner
+            and who.audience_id == OWNER_AUDIENCE and unrestricted_content_access(vault_root, who)
+            and _is_markdown_path(rel_path) and _page_present(vault_root, rel_path)
+            and _refused_by_its_reader(vault_root, rel_path)):
+        if receipt_decision is not None:
+            _outcome_for_decision(
+                vault_root, rel_path, decision=None, policy=policy, audience=who.audience_id,
+                outcome=receipt_decision, purpose=purpose,
+            )
+        return DISCLOSURE_MAX
+    if receipt_decision is not None:
+        _outcome_for_decision(
+            vault_root, rel_path, decision=None, policy=policy, audience=who.audience_id,
+            outcome="withheld", purpose=purpose,
+        )
+    return DISCLOSURE_MIN
 
 _CURRENT_PATH_FINGERPRINT = object()
 
@@ -8315,11 +8499,15 @@ def _release_level_for_path_only_snapshot(
     tombstones: frozenset[str] | None = None,
     content_fingerprint: str | None | object = _CURRENT_PATH_FINGERPRINT,
     resolve_bytes: bool = True,
+    place_by_bytes: bool = False,
+    keep_unreadable_for_owner: bool = False,
 ) -> int:
     """Continue internal publication admission against its verified raw preimage.
 
     Ordinary callers always hash the current file. Only an operation-local
     registry witness supplies a captured fingerprint; canonical refusal wins.
+    `place_by_bytes` places an existing Markdown page by its bytes (`file_scopes`) and reuses the
+    digest of the bytes it read as the page's content hash.
     """
     vault_root = Path(vault_root)
     if tombstones is None:
@@ -8359,28 +8547,40 @@ def _release_level_for_path_only_snapshot(
         return DISCLOSURE_MAX
     if policy.blocked or not who.resolved:
         return DISCLOSURE_MIN
+    placed_digest: str | None = None
     try:
-        scope_ids = membership_module.evaluate_path_only(
-            vault_root, rel_path, policy, resolve_bytes=resolve_bytes
-        ).require_classified()
-    except membership_module.MembershipUnresolved:
-        if receipt_decision is not None:
-            _outcome_for_decision(
-                vault_root,
-                rel_path,
-                decision=None,
-                policy=policy,
-                audience=who.audience_id,
-                outcome="withheld",
-                purpose=purpose,
+        if place_by_bytes and resolve_bytes:
+            scope_ids, placed_digest = file_scopes(
+                vault_root, rel_path, policy, item=keep_unreadable_for_owner
             )
-        return DISCLOSURE_MIN
+        else:
+            scope_ids = membership_module.evaluate_path_only(
+                vault_root, rel_path, policy, resolve_bytes=resolve_bytes
+            ).require_classified()
+    except membership_module.MembershipUnresolved:
+        scope_ids = None
+        if place_by_bytes and _is_folder(vault_root, rel_path):
+            # A folder holds no metadata that a semantic selector could match, so its path alone places it
+            # (a Records collection's item folder, under a tag scope, would otherwise hide from its owner).
+            # Any folder is placed this way, not only the item folder (the collection's own check is no item
+            # read): Records reads no folder content, and the content checks above have already run.
+            try:
+                scope_ids = membership_module.evaluate_path_selectors(vault_root, rel_path, policy)
+            except membership_module.MembershipUnresolved:
+                pass  # a registry binding that is unavailable leaves the folder unplaced, like any other path
+        if scope_ids is None:
+            return _unplaced(
+                vault_root, rel_path, who=who, policy=policy, purpose=purpose,
+                receipt_decision=receipt_decision,
+                keep_unreadable_for_owner=keep_unreadable_for_owner and place_by_bytes,
+            )
     declared_purpose = _declared_purpose(vault_root, who, purpose)
     content_hash: str | None = None
     if resolve_bytes and who.verified_authorization_session is not None:
         try:
             content_hash = (
-                hashlib.sha256(_page_bytes(vault_root, rel_path)).hexdigest()
+                (placed_digest if placed_digest is not None
+                 else hashlib.sha256(_page_bytes(vault_root, rel_path)).hexdigest())
                 if content_fingerprint is _CURRENT_PATH_FINGERPRINT else content_fingerprint
             )
         except OSError:
@@ -8519,8 +8719,13 @@ class _ArtifactReferenceGate:
             return
         self._indexed = True
         if not self._policy_empty() or self.tombstones:
-            with call_spans.span("egress.artifact_gate.index"):
+            # Which census this request resolved against, so a slow index says whether it walked the vault: the
+            # call's span sums it, so a call's value counts its gates indexed from the published census.
+            # Left out when the index failed: an unknown branch is not 0.
+            fields: dict[str, int] = {}
+            with call_spans.span("egress.artifact_gate.index", fields):
                 self._index()
+                fields["published_census"] = int(self.census.published)
 
     def _index(self) -> None:
         self._index_entered = True
@@ -8591,7 +8796,7 @@ class _ArtifactReferenceGate:
         if lifecycle.is_tombstoned_in(self.tombstones, token):
             return (token,)
         lowered = token.casefold()
-        if lowered.startswith(memory_refs.REF_PREFIX):
+        if memory_refs.has_ref_prefix(lowered):
             memory_id = memory_refs.parse_memory_ref(token)
             if memory_id is None:
                 return ()
@@ -8608,11 +8813,8 @@ class _ArtifactReferenceGate:
             if len(paths) != 1:
                 return ()
             token = paths[0]
-        else:
-            for prefix in _EXOMEM_PATH_PREFIXES:
-                if lowered.startswith(prefix):
-                    token = unquote(token[len(prefix) :])
-                    break
+        elif (encoded := context_refs.encoded_path(token)) is not None:
+            token = unquote(encoded)
         token = unquote(token).replace("\\", "/").strip().strip("/")
         if not token:
             return ()
@@ -9155,6 +9357,8 @@ def owner_only_aggregate(
     refused as under a policy. For the owner and for a call no surface bound,
     this is `None` and the aggregate is served as before. A bound preview must
     prove every owned artifact current and fully released before aggregating.
+    A maintenance job's committing leaf runs beside the store thread, with no
+    writer bound: it asks that thread for the same proof.
 
     What it prevents: counts, findings and denominators that move with pages
     the caller may not see. When it fires wrongly a restricted caller,
@@ -9164,6 +9368,14 @@ def owner_only_aggregate(
         checkpoint()
     who = principal if principal is not None else current_principal()
     writer = bound_writer(vault_root)
+    if writer is None:
+        from .. import maintenance_jobs
+
+        beside = maintenance_jobs.leaf_beside_store_thread(vault_root)
+        if beside is not None:
+            # Only the store thread's bound writer proves the views below: the check visits that thread as one request.
+            return maintenance_jobs.on_store_thread(beside, lambda: owner_only_aggregate(
+                vault_root, principal=principal, raw_admitted=raw_admitted, checkpoint=checkpoint))
     if writer is not None and (who is None or (raw_protection.is_owner(who) and unrestricted_content_access(vault_root, who))):
         from ..collection_store import authority, ownership
 
@@ -9824,9 +10036,8 @@ _IDENTIFIER_KEY_SUFFIXES = ("_path", "_key", "_anchor", "_source", "_target", "_
 #: text is the proposal, and rewriting it would propose something else.
 _ENTRY_TEXT_FIELDS = ("bullet",)
 
-#: Prefixes that wrap a vault path in an identifier: a graph node key and the
-#: vault/source URIs.
-_IDENTIFIER_PATH_PREFIXES = ("file:", *_EXOMEM_PATH_PREFIXES)
+#: The prefix that wraps a vault path in a graph node key.
+_FILE_NODE_PREFIX = "file:"
 
 
 def _is_identifier_key(key: Any) -> bool:
@@ -9839,11 +10050,10 @@ def _is_identifier_key(key: Any) -> bool:
 def _strip_identifier_prefix(value: str) -> str:
     """The path inside a `file:` node key or an `exomem://vault/` URI."""
     stripped = value.strip()
-    lowered = stripped.casefold()
-    for prefix in _IDENTIFIER_PATH_PREFIXES:
-        if lowered.startswith(prefix):
-            return unquote(stripped[len(prefix) :])
-    return value
+    if stripped.casefold().startswith(_FILE_NODE_PREFIX):
+        return unquote(stripped[len(_FILE_NODE_PREFIX) :])
+    encoded = context_refs.encoded_path(stripped)
+    return value if encoded is None else unquote(encoded)
 
 
 def _decode_pathish(value: str) -> str | None:
@@ -10444,7 +10654,7 @@ def filter_withheld_entries(
             except (OSError, reserved_paths.ReservedPathLeafError):
                 verdicts[rel_path] = False
             return (rel_path,)
-        if rel_path.startswith(("http://", "https://", "exomem://")):
+        if rel_path.startswith(("http://", "https://")) or context_refs.parse_ref(rel_path) is not None:
             return ()
         # RAW spelling first. `_decode_pathish` is otherwise unconditional,
         # which meant a file literally named `a%20b.md` could never resolve to

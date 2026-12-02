@@ -166,13 +166,12 @@ The memory refs among `pages` SHALL resolve over one identity census.
 
 ### Requirement: A relocation that runs short of time goes on from its prepared steps
 
-A relocation SHALL prepare its steps under the request budget, by the rule that
-stops execution between steps. When it stops before the seal, it SHALL keep the
-steps it prepared, seal nothing, and answer `preparing` with `progress` and
-`next_action: relocate`. The same relocation made again by the same caller
-SHALL go on from the kept steps, and SHALL seal the plan that one uninterrupted
-relocation would seal. The seal SHALL check every kept step's binding against
-the vault.
+A relocation SHALL prepare its steps under the request budget, by the stop rule
+of the next requirement. When it stops before the seal, it SHALL keep the
+prepared steps, seal nothing, and answer `preparing` with `progress` and
+`next_action: relocate`. The same relocation made again by the same caller SHALL
+go on from the kept steps and seal the plan that one uninterrupted relocation
+would seal, checking every kept step's binding against the vault.
 
 #### Scenario: A long preparation seals over several calls
 
@@ -189,6 +188,156 @@ the vault.
   dropped
 - **AND** the same relocation made again prepares from the vault as it is, and
   seals
+
+### Requirement: A relocation answers before its caller stops waiting
+
+A relocation SHALL stop before a step when the time left to the deadline that the
+collection store waits on, less the room to keep its progress, would not cover the
+slowest step so far, and SHALL answer `preparing` with its progress. It SHALL stop
+the same way before the seal when it prepared a step in that call. A call that goes
+on from kept progress SHALL prepare at least one step or seal.
+
+#### Scenario: A call whose work ended inside the window answers preparing
+
+- **WHEN** a relocation routed through the collection store ends its scan and
+  derivation inside the window, with no time left for its first step
+- **THEN** the caller receives `preparing` with its progress
+- **AND** the next identical call goes on and seals
+
+#### Scenario: A call whose scan or derivation outlasts the window is unconfirmed
+
+- **WHEN** the scan or the derivation of a relocation routed through the store
+  ends after the store stopped waiting
+- **THEN** the caller hears that the outcome is unconfirmed, with the text that
+  the same call goes on
+- **AND** the call keeps its batch, and the same call made again goes on from it
+
+### Requirement: A relocation chooses its batch once
+
+A relocation by `review_ref` that stops before its first step SHALL keep the
+batch it chose. The same relocation made again by the same caller SHALL go on
+from the kept batch without choosing it again.
+
+#### Scenario: A batch chosen by a scan that ended inside the window is chosen once
+
+- **WHEN** a relocation by a review item's `review_ref` ends the scan that
+  chooses its batch inside the window, with no time left for its first step
+- **THEN** the call keeps the batch and answers `preparing` with its progress
+- **AND** each later identical call goes on from the kept batch without scanning
+  the corpus again, until the plan seals
+
+### Requirement: A relocation keeps what its caller may not have heard
+
+A relocation routed through the collection store SHALL keep its seal for the same
+caller, and SHALL keep a refusal that ends after the store's deadline. The same
+relocation made again SHALL be handed what was kept once, without preparing again,
+a seal only while its run is still proposed with the same fingerprint. A relocation
+on any other route, and a refusal that ends before the deadline, SHALL keep nothing.
+
+#### Scenario: A repeat is handed the seal while it is proposed
+
+- **WHEN** a store-routed relocation seals, whether or not the store stopped waiting
+- **THEN** the same relocation made again returns the same run and fingerprint
+  without reading the corpus again
+
+#### Scenario: A repeat after the run was applied prepares afresh
+
+- **WHEN** the run of a kept seal was applied before the same relocation is made
+  again
+- **THEN** the call derives afresh and is not handed the completed run
+
+#### Scenario: A stale seal is given once
+
+- **WHEN** a page changed after a kept seal, and apply refuses it as stale
+- **THEN** the relocation made again derives afresh, because the seal was given once
+
+#### Scenario: A refusal that ended after the deadline is handed back once
+
+- **WHEN** a store-routed relocation is refused after the store stopped waiting, whether by the
+  seal or by the corpus scan that found its review item empty
+- **THEN** the same relocation made again is refused with the same code and reason,
+  without preparing or scanning again
+- **AND** the call after that derives afresh
+
+#### Scenario: A refusal that its caller heard is derived afresh
+
+- **WHEN** a relocation is refused before the store's deadline and its cause is fixed
+- **THEN** the same relocation made again seals from a fresh derivation
+
+### Requirement: A relocation refuses invalid arguments before it reads the corpus
+
+A relocation SHALL refuse arguments that no pages could satisfy before it reads
+the corpus.
+
+#### Scenario: A folder without a destination project reads nothing
+
+- **WHEN** a relocation names a `folder` and no `to_project`
+- **THEN** it is refused with `INVALID_RELOCATION` and the corpus is not read
+
+### Requirement: An unconfirmed call says that the same call goes on only where progress is kept
+
+When a call is acknowledged as pending (`MUTATION_ACKNOWLEDGEMENT_PENDING`), on
+the in-process route and on the route through the collection store alike, its
+outcome text SHALL say that the same call made again goes on only for a `resume`
+or for a `relocate` whose progress is kept. Any other call keeps the advice to
+retry with its original replay identity.
+
+#### Scenario: A store-routed relocate says that the same call goes on
+
+- **WHEN** a store-routed `relocate` call is acknowledged as pending
+- **THEN** its remediation says that the same call made again goes on, and a
+  `propose` keeps the replay-identity advice
+
+### Requirement: A store-mode move commits its witness with the move
+
+A curation `move` or `unmove` step in a store-mode vault SHALL commit its witness
+in the same store transaction as the move, though its page is no planned write of
+the batch. A step whose witness did not commit SHALL NOT complete.
+
+#### Scenario: A move that changes a page's path completes in a store-mode vault
+
+- **WHEN** a sealed run moves one page to a new path in a store-mode vault and is
+  applied
+- **THEN** the run completes, the page is at its new path and a committed receipt
+  exists for the step
+
+### Requirement: A blocked move is finished or retried only from what the vault shows
+
+`resume` of a run blocked as uncertain on a `move` or `unmove` step with no rename
+intent SHALL retry the step when its page is still at its old path with the sealed
+bytes and nothing is at its destination. It SHALL record the step committed only when the source is absent, the
+destination holds the sealed bytes and the store records the move. Otherwise it
+SHALL stay blocked with no receipt and name what differs.
+
+#### Scenario: A run blocked by a move that committed without its witness finishes
+
+- **WHEN** a run is blocked as uncertain after its move committed without its witness
+- **THEN** `status` offers `resume`, and `resume` records the step as recovered from
+  the postcondition and completes the run
+
+#### Scenario: A move that never started is retried
+
+- **WHEN** a run is blocked as uncertain with no rename intent and its page is still
+  at its old path with the sealed bytes
+- **THEN** `status` offers `resume`, and `resume` moves the page once and completes
+  the run with one committed receipt
+
+#### Scenario: A page that changed after the move keeps the run blocked
+
+- **WHEN** the moved page changed before `resume`
+- **THEN** `status` offers no `resume`, `resume` raises `CURATION_OUTCOME_UNCERTAIN`
+  naming the page, and no receipt is written
+
+### Requirement: A move rewrites only live links
+
+A move SHALL rewrite only the links that a write reads as live. A link inside a
+code span or a fenced block SHALL keep its bytes, on every page and not only on an
+append-only Source.
+
+#### Scenario: A page that quotes a link in code is still moved
+
+- **WHEN** a page links the moved page both live and inside inline code
+- **THEN** the move repoints the live link and leaves the quoted link unchanged
 
 ### Requirement: Kept steps go on only for the caller who kept them
 

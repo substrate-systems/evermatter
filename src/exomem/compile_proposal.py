@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 
 
 def _page_ref(page: find_module.ParsedPage) -> str | None:
-    identity = memory_refs.normalize_id(page.frontmatter.get(memory_refs.ID_FIELD))
+    identity = memory_refs.read_identity(page.frontmatter).id
     return memory_refs.memory_ref(identity) if identity is not None else None
 
 

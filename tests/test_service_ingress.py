@@ -287,6 +287,106 @@ def test_forwarded_request_stays_active_after_downstream_cancellation() -> None:
     asyncio.run(scenario())
 
 
+_TOOL_CALL = json.dumps(
+    {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {"name": "search", "arguments": {"query": "private-term"}},
+    }
+).encode()
+
+
+@pytest.mark.parametrize(
+    ("method", "target", "body", "label"),
+    [
+        ("POST", "/mcp?session=private-query", _TOOL_CALL, "POST /mcp search"),
+        ("GET", "/download?token=private-query", b"", "GET /download"),
+        ("POST", "/mcp", b'{"jsonrpc":"2.0","id":4,"method":"tools/list"}', "POST /mcp"),
+        ("POST", "/mcp", b"private-term", "POST /mcp unknown"),
+        (
+            "POST",
+            "/mcp",
+            _TOOL_CALL.replace(b'"search"', b'"search private-term"'),
+            "POST /mcp unknown",
+        ),
+    ],
+)
+def test_a_drain_holder_is_named_by_its_route_and_tool_without_arguments(
+    method: str, target: str, body: bytes, label: str
+) -> None:
+    """The record an operator reads names the call that held a drain, and nothing it carried."""
+
+    async def scenario() -> None:
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            entered.set()
+            await release.wait()
+            return httpx.Response(200, content=b"done")
+
+        async with _client(handler) as client:
+            ingress = ServiceIngress()
+            ingress.resume(client)
+            call = asyncio.create_task(_call(ingress, scope=_scope(method, target=target), body=body))
+            await asyncio.wait_for(entered.wait(), 1)
+            holders = ingress.holders()
+            assert [holder["call"] for holder in holders] == [label]
+            assert "private" not in json.dumps(holders)
+            release.set()
+            await asyncio.wait_for(call, 1)
+            assert ingress.holders() == []
+            await ingress.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_drain_holders_are_the_oldest_five_with_their_ages() -> None:
+    async def scenario() -> None:
+        entered: list[str] = []
+        release = asyncio.Event()
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            entered.append(request.url.path)
+            await release.wait()
+            return httpx.Response(200, content=b"done")
+
+        async with _client(handler) as client:
+            ingress = ServiceIngress()
+            ingress.resume(client)
+            assert ingress.oldest_age() is None
+            calls = [
+                asyncio.create_task(_call(ingress, scope=_scope("GET", target="/api/first")))
+            ]
+            await _until(lambda: len(entered) == 1)
+            await asyncio.sleep(0.3)
+            for number in range(1, 6):
+                calls.append(
+                    asyncio.create_task(
+                        _call(ingress, scope=_scope("GET", target=f"/api/later-{number}"))
+                    )
+                )
+                await _until(lambda expected=number + 1: len(entered) == expected)
+            holders = ingress.holders()
+            assert [holder["call"] for holder in holders] == [
+                "GET /api/first",
+                "GET /api/later-1",
+                "GET /api/later-2",
+                "GET /api/later-3",
+                "GET /api/later-4",
+            ]
+            assert holders[0]["age_s"] >= 0.3
+            assert all(holder["age_s"] < holders[0]["age_s"] for holder in holders[1:])
+            assert ingress.oldest_age() >= 0.3
+            release.set()
+            await asyncio.wait_for(asyncio.gather(*calls), 1)
+            assert ingress.oldest_age() is None
+            await ingress.aclose()
+
+    asyncio.run(scenario())
+
+
 def test_normal_forwarding_accepts_body_larger_than_queue_limit() -> None:
     async def scenario() -> None:
         sizes: list[int] = []

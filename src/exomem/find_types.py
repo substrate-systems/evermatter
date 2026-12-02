@@ -257,13 +257,38 @@ class ParsedPage:
     def title_norm(self) -> str:
         return self.title.lower()
 
+    @cached_property
+    def metadata_terms(self) -> str:
+        """A picture's album, folder, capture-day and camera words (`picture_terms.terms`); empty for any other page.
+
+        Every lexical token field and the embedding chunks read them. They are no claim or passage
+        anchor and `search_body` stays without them, but a picture's semantic excerpt may quote its
+        terms chunk: the words come from the picture's own frontmatter, so the quote reveals nothing new.
+        """
+        from . import picture_terms
+
+        return picture_terms.terms(self.frontmatter, self.rel_path)
+
+    @property
+    def picture_label(self) -> str | None:
+        """The label a picture's hit reads as (`picture_terms.label`); None for any other page. Never searched."""
+        from . import picture_terms
+
+        return picture_terms.label(self.frontmatter, self.rel_path)
+
+    @property
+    def lexical_text(self) -> str:
+        """The text every lexical token field reads: the title, the search body and the metadata terms."""
+        text = self.title + " " + self.search_body
+        return f"{text}\n{self.metadata_terms}" if self.metadata_terms else text
+
     @property
     def stem_set(self) -> frozenset[str]:
         from . import bm25
 
         if not self.__dict__.get("_byte_bounded_cache") and "stem_set" in self.__dict__:
             return self.__dict__["stem_set"]
-        words = frozenset(bm25.tokenize(self.title + " " + self.search_body))
+        words = frozenset(bm25.tokenize(self.lexical_text))
         if not self.__dict__.get("_byte_bounded_cache"):
             self.__dict__["stem_set"] = words
         return words
@@ -410,6 +435,13 @@ class Hit:
     #: A `capture-date-sources` key: how the page's capture day was found, so a caller can tell a stated
     #: date from the day the source entered the vault. Unset for a page that is no photo or video sidecar.
     capture_date_source: str | None = None
+    #: A picture hit's display label (`ParsedPage.picture_label`). Shown only: never searched or linked.
+    label: str | None = None
+    #: A note hit's pointers to the pictures its released prose links (`picture_pointers`), each with
+    #: `path`, `label`, `media_type` and `media_file`. Per reader, so never set on a cached candidate.
+    pictures: list[dict[str, str]] | None = None
+    #: True when the result page's pointer budget ran out before this note's linked pictures did.
+    pictures_truncated: bool = False
     clip_frame_ts: float | None = None
     scene_frame: str | None = field(default=None, metadata={"lent": LENT_FRAME})
     scene_frame_ts: float | None = field(default=None, metadata={"lent": LENT_FRAME})
@@ -512,6 +544,12 @@ class Hit:
             out["media_file"] = self.media_file
         if self.capture_date_source:
             out["capture_date_source"] = self.capture_date_source
+        if self.label:
+            out["label"] = self.label
+        if self.pictures:
+            out["pictures"] = [dict(pointer) for pointer in self.pictures]
+        if self.pictures_truncated:
+            out["pictures_truncated"] = True
         if self.clip_frame_ts is not None:
             out["clip_match_at"] = _format_timestamp(self.clip_frame_ts)
         if self.scene_frame:
@@ -588,6 +626,12 @@ class Hit:
             out["media_file"] = self.media_file
         if self.capture_date_source:
             out["capture_date_source"] = self.capture_date_source
+        if self.label:
+            out["label"] = self.label
+        if self.pictures:
+            out["pictures"] = [dict(pointer) for pointer in self.pictures]
+        if self.pictures_truncated:
+            out["pictures_truncated"] = True
         if self.clip_frame_ts is not None:
             out["clip_match_at"] = _format_timestamp(self.clip_frame_ts)
         if self.scene_frame:

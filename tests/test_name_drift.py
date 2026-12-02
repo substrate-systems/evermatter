@@ -13,10 +13,10 @@ import json
 from pathlib import Path
 
 import pytest
-from test_curation_relocate import propose_relocation
+from test_curation_relocate import _StepWindow, propose_relocation
 
 from exomem import audit as audit_module
-from exomem import due_state, name_drift, writer_lease
+from exomem import curation, due_state, name_drift, writer_lease
 from exomem.commands import PRODUCT_COMMANDS, op_attention
 from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
 
@@ -527,3 +527,117 @@ def test_a_batch_too_large_to_seal_shrinks_and_names_the_pages_left_for_the_next
     assert 0 < moved < len(batch)
     assert proposed["summary"]["deferred_to_next_batch"]["count"] == len(batch) - moved
     assert len(prepared) == proposed["steps"], "a step was prepared for a plan that did not seal"
+
+
+def _pier_batch(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, pages: int
+) -> tuple[str, list[list[str]]]:
+    """A review item of `pages` pages whose names drift, and the list that records each corpus scan
+    that a call makes to choose the item's batch."""
+    for number in range(1, pages + 1):
+        _put(
+            vault,
+            f"{AREA}/pier-note-{number}.md",
+            _page(f"Pier note {number}", number=60 + number),
+        )
+    due_state.reconcile(vault)
+    scans: list[list[str]] = []
+    pages_for_review = name_drift.pages_for_review
+
+    def counted(vault_root: Path) -> list[str]:
+        scans.append(pages_for_review(vault_root))
+        return scans[-1]
+
+    monkeypatch.setattr(name_drift, "pages_for_review", counted)
+    return name_drift.item_ref(vault), scans
+
+
+def test_a_rename_batch_that_outlives_every_request_scans_the_corpus_once_and_seals(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure caught: on a vault whose corpus scan alone is a call's cost, each repeat of the
+    identical call scans the whole corpus again before it prepares a step, so a batch of many
+    renames pays that scan on every call. The batch is chosen by the first call and kept, each
+    later call goes on from it, and the repeats end in a sealed plan after one scan."""
+    ref, scans = _pier_batch(vault, monkeypatch, 12)
+    _StepWindow(monkeypatch, steps=0)
+
+    answers = [_maintain(vault, "relocate", review_ref=ref)]
+    while answers[-1].get("phase") == "preparing" and len(answers) < 80:
+        answers.append(_maintain(vault, "relocate", review_ref=ref))
+
+    *pending, sealed = answers
+    assert sealed["sealed"] is True and sealed["next_action"] == "apply"
+    assert len(pending) >= 3, "the batch fits one call, so the proof covers nothing"
+    assert all(answer["next_action"] == "relocate" and "progress" in answer for answer in pending)
+    assert len(scans) == 1, "a repeat of the call scanned the corpus again"
+
+
+def test_a_late_seal_that_ran_off_the_store_thread_is_kept_for_nobody(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure caught: a seal that ended after the store's wait was kept on every route, so a caller
+    whose call ran in process and received it was handed the same seal back by its next identical
+    call, whatever its vault held by then, instead of a plan derived from the vault as it is."""
+    ref, scans = _pier_batch(vault, monkeypatch, 3)
+    window = _StepWindow(monkeypatch)
+    seal = curation.seal_proposal
+
+    def late_seal(*arguments: object, **keywords: object) -> dict:
+        window.shut()
+        return seal(*arguments, **keywords)
+
+    monkeypatch.setattr(curation, "seal_proposal", late_seal)
+    first = _maintain(vault, "relocate", review_ref=ref)
+    window.next_call()
+    repeat = _maintain(vault, "relocate", review_ref=ref)
+
+    assert first["sealed"] is True and repeat["sealed"] is True
+    assert len(scans) == 2, "the repeat was handed a kept seal"
+
+
+def test_a_refusal_that_its_caller_received_late_is_derived_afresh_once_its_cause_is_fixed(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure caught: a refusal that ended after the store's wait was kept on every route, so a
+    caller that received it, fixed its cause and made the same call again was refused again by the
+    kept answer, without the plan being derived from the vault as it now is."""
+    ref, scans = _pier_batch(vault, monkeypatch, 3)
+    window = _StepWindow(monkeypatch)
+    seal = curation.seal_proposal
+    cause_fixed = []
+
+    def refused_until_fixed(*arguments: object, **keywords: object) -> dict:
+        window.shut()
+        if not cause_fixed:
+            raise curation.CurationError(
+                "CURATION_BINDING_STALE", "a page changed while it was prepared"
+            )
+        return seal(*arguments, **keywords)
+
+    monkeypatch.setattr(curation, "seal_proposal", refused_until_fixed)
+    with pytest.raises(curation.CurationError):
+        _maintain(vault, "relocate", review_ref=ref)
+    cause_fixed.append(True)
+    window.next_call()
+    repeat = _maintain(vault, "relocate", review_ref=ref)
+
+    assert repeat["sealed"] is True and repeat["next_action"] == "apply"
+    assert len(scans) == 2, "the repeat did not derive afresh"
+
+
+@pytest.mark.parametrize(
+    "arguments", [{"folder": "Survey"}, {"to_project": "meadow", "folder": "Survey/2026"}]
+)
+def test_a_relocation_that_its_arguments_refuse_scans_no_corpus(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, arguments: dict[str, str]
+) -> None:
+    """Failure caught: a call refused for its folder arguments scanned the whole corpus for its
+    review item first, so a refusal that costs nothing cost a call's worth of time."""
+    ref, scans = _pier_batch(vault, monkeypatch, 3)
+
+    with pytest.raises(curation.CurationError) as refused:
+        _maintain(vault, "relocate", review_ref=ref, **arguments)
+
+    assert refused.value.code == "INVALID_RELOCATION"
+    assert scans == []

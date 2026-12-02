@@ -44,7 +44,7 @@ def test_mcp_turn_requests_native_activation_without_transport(monkeypatch, caps
     context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
     assert "read_instructions" in context and "recall_context" in context
     # Recall is per subject: the text must not cap it at one call per session.
-    assert "word for word" in context and "subject" in context and "once" not in context
+    assert "user's request" in context and "subject" in context and "once" not in context
     assert "already" in context and "do not recall again" in context
     assert continuation.MEMORY_CITATION_GUIDANCE in context
 
@@ -95,7 +95,7 @@ def test_native_activation_survives_a_missing_checkpoint_script(monkeypatch, cap
     )
     assert retrieve.main() == 0
     context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
-    assert "recall_context" in context and "word for word" in context
+    assert "recall_context" in context and "user's request" in context
 
 
 @pytest.mark.parametrize("branch", ["due", "coverage", "door"])

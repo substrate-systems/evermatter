@@ -338,8 +338,10 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
         index = compiled.usable_index
         if materialize:
             # A private template ordinal is separate from the frozen READY
-            # mapping generation. Each handle owns its own TEMP relation.
-            private = replace(projection, generation=ordinal)
+            # mapping generation. Each handle owns its own TEMP relation. The ordinal is added to the READY
+            # generation, never used as one: a TEMP table named like the READY relation would shadow it for every
+            # unqualified read of that relation, such as a later query's selected values.
+            private = replace(projection, generation=projection.generation + ordinal)
             compiled = typed_sql.compile_rows(query, private, as_of=as_of)
             for statement in private.create_ddl(temporary=True):
                 conn.execute(statement)

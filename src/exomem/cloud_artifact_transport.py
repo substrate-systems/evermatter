@@ -23,6 +23,7 @@ from . import client_artifacts as artifacts
 
 FETCH_PATH = "/internal/artifacts/fetch/v1"
 BROKER_PORT = 8767
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 GRANT_AUDIENCE = "exomem-artifact-broker"
 MAX_GRANT_CHARS = 8192
 #: The tool that a grant covers, by artifact lane. The gateway signs the called tool's name into the grant's `op`.
@@ -136,6 +137,7 @@ def _request_grant(file: Mapping[str, object], *, cell: str, operation: str, ind
     from fastmcp.server import dependencies
 
     token = dependencies.get_access_token()
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     if (
         token is None
         or token.claims.get("iss") != "exomem-cloud-cell"

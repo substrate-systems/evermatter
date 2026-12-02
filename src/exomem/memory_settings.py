@@ -205,7 +205,7 @@ def _settings_view(vault_root: Path, applied: str) -> list[dict[str, Any]]:
     saved = review_state.ReviewStateStore(vault_root).load()
     notices = review_state.disposition_map(saved)
     classes = envelope.resolved()["classes"]
-    other = next(name for name in CONTEXTS if name != applied)
+    others = {name: levels[name]["level"] for name in CONTEXTS if name != applied}
     view = [
         {
             "name": "involvement",
@@ -213,7 +213,7 @@ def _settings_view(vault_root: Path, applied: str) -> list[dict[str, Any]]:
             "meaning": INVOLVEMENT_MEANING[levels[applied]["level"]],
             "choices": dict(INVOLVEMENT_MEANING),
             "applies": applied,
-            "other_context": {other: levels[other]["level"]},
+            "other_context": others,
         },
         {
             "name": "notices",
@@ -369,11 +369,17 @@ def _show(vault_root: Path, session_id: str | None) -> dict[str, Any]:
         else f"Involvement is {level} in {applied}. "
              f"{attention} {'thing needs' if attention == 1 else 'things need'} attention; see state."
     )
-    return {
+    reply: dict[str, Any] = {
         "user_summary": user_summary,
         "settings": _settings_view(vault_root, applied),
         "state": state,
     }
+    # The standalone nudge hooks read the client machine, never the saved level, so a
+    # coding-context client is told what they read; a conversation client has no hooks.
+    cadence = prominence._hook_cadence_for_context(applied)
+    if cadence is not None:
+        reply["hook_cadence"] = cadence
+    return reply
 
 
 def _why_text(why: object) -> str:
@@ -440,18 +446,9 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
     for name, value in change.items():
         if name == "involvement":
             revision = prominence_preferences.inspect(vault_root)["revision"]
-            try:
-                prominence_preferences.set_preference(
-                    vault_root, value, revision, context=context
-                )
-            except ValueError as error:
-                # A writer landed between the fingerprint check and this write:
-                # answer with the level that won, never a bare ValueError.
-                current = prominence.levels()[context or _applied()]["level"]
-                raise OpError(
-                    "INVALID_SETTINGS_ARGUMENTS",
-                    f"the settings changed while the call ran; involvement is now {current}.",
-                ) from error
+            # A writer that lands first makes this raise PREFERENCE_CONFLICT, an OpError
+            # whose message already names the fix.
+            prominence_preferences.set_preference(vault_root, value, revision, context=context)
             prominence.refresh_request_preference(vault_root)
         elif name == "notices":
             store = review_state.ReviewStateStore(vault_root)
@@ -545,6 +542,9 @@ def op_memory_settings(
     from .command_surface import mcp_session_id
 
     context = _context(context)
+    if not reset:
+        # An empty reset names nothing to reset, so the call is a change or a show.
+        reset = None
     if change is not None and reset is not None:
         raise OpError(
             "INVALID_SETTINGS_ARGUMENTS",

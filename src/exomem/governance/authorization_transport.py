@@ -1023,10 +1023,8 @@ class AuthorizationSessionMiddleware(Middleware):
             from .. import artifact_recovery
 
             uri = str(getattr(context.message, "uri", ""))
-            grant = None
-            if uri.startswith(artifact_recovery.RESOURCE_PREFIX):
+            if (grant := artifact_recovery.grant_of(uri)) is not None:
                 who = artifact_recovery.native_principal(self.vault_root, uri, who)
-                grant = uri[len(artifact_recovery.RESOURCE_PREFIX):]
                 # FastMCP traces the dispatch URI after middleware; retain the capability only in request-local custody.
                 message = context.message.model_copy(update={"uri": artifact_recovery.RESOURCE_PREFIX + "authorized"})
                 context = context.copy(message=message)

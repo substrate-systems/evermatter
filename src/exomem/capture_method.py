@@ -53,22 +53,23 @@ def locate(
         page, _anchor = vault.split_wikilink_target(reference)
         if not page:
             return None
-        path = page_names.resolve_page(root, page, serve_stale=True, resolver_for=resolver_for)
-        # Accept the same missing suffix as a direct read, retaining the spelling for containment checks.
-        read_path = get_page.missing_path_for(path)
-        if read_path == f"{path}.md":
-            path = read_path
-        confined = (root / path).resolve()
-        # A path that leaves the vault, or that a link spelled around, is no page of this vault.
-        if (
-            not path.endswith(".md")
-            or not confined.is_relative_to(root.resolve())
-            or confined.relative_to(root.resolve()).as_posix() != path
-            or not confined.is_file()
-            or reserved_paths.classify_logical(path).blocked
-        ):
-            return None
-        return path
+        resolved = page_names.resolve_page(root, page, serve_stale=True, resolver_for=resolver_for)
+        vault_root = root.resolve()
+        # A direct read's spellings: the path as written, then under the Knowledge Base, so a link that names a page
+        # from the Knowledge Base root (`Skills/check/SKILL`) finds it as the read does. The same missing suffix applies.
+        for path in get_page.spellings(resolved):
+            # The cheap stat first: the spelling a page does not have fails here, before any path is resolved.
+            if not path.endswith(".md") or not (root / path).is_file():
+                continue
+            confined = (root / path).resolve()
+            # A path that leaves the vault, or that a link spelled around, is no page of this vault.
+            if (
+                confined.is_relative_to(vault_root)
+                and confined.relative_to(vault_root).as_posix() == path
+                and not reserved_paths.classify_logical(path).blocked
+            ):
+                return path
+        return None
     except Exception:  # noqa: BLE001 -- a pointer that cannot be resolved is omitted, never an error
         log.debug("capture method resolution failed (non-fatal)", exc_info=True)
         return None

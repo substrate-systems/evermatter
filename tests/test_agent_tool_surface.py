@@ -531,6 +531,14 @@ def _named_tools(node, found: set[str] | None = None) -> set[str]:
     return found
 
 
+def test_every_tool_the_instructions_list_can_be_read_by_name() -> None:
+    from exomem import commands, public_surface
+
+    served = commands.PRODUCT_COMMANDS
+    for name in public_surface.help_for(None, served)["topics"]:
+        assert public_surface.help_for(name, served)["tool"] == name
+
+
 def test_the_compact_instructions_name_only_listed_tools_and_each_tool_shows_an_example(build) -> None:
     async def scenario(client):
         compact = await _call(client, "read_instructions", {"profile": "compact"})

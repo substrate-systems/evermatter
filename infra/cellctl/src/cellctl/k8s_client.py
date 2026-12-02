@@ -18,6 +18,8 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
+from keycustodian.cells import NAMESPACE_PREFIX, cell_id_from_namespace
+from keycustodian.deletion_grant import DELETIONS_CONFIGMAP
 from kubernetes import client as k8s
 from kubernetes.client.rest import ApiException
 from kubernetes.dynamic import DynamicClient
@@ -37,7 +39,6 @@ from .capacity import (
     quantity,
 )
 from .cell_readiness import CELL_HEALTH_PORT, CELL_READINESS_PATH, CELL_TRAFFIC_HISTORY_PATH
-from .deletion_grant import DELETIONS_CONFIGMAP
 from .manifests import (
     BACKUP_FAMILY_ANNOTATION,
     BACKUP_JOB_NAME,
@@ -58,7 +59,6 @@ from .manifests import (
     JOB_KIND_LABEL,
     JOB_KIND_RESTIC_VERIFY,
     MEDIA_EDGE_ACCESS_LABEL,
-    NAMESPACE_PREFIX,
     PRE_UPGRADE_SNAPSHOT_ANNOTATION,
     PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION,
     PREVIOUS_IMAGE_ANNOTATION,
@@ -78,7 +78,6 @@ from .manifests import (
     UPGRADE_TARGET_ANNOTATION,
     UPGRADE_WINDOW_ANNOTATION,
     UPGRADE_WINDOW_AT_ANNOTATION,
-    cell_id_from_namespace,
     clone_claim_name,
     hold_job_name,
     is_restic_verification_pod_spec,
@@ -89,11 +88,19 @@ from .manifests import (
 from .media_edge import ACTIVE_SET_NAME, EdgeEvidence, read_edge_evidence
 from .state import (
     INIT_REFUSAL_CODES,
+    NODE_CORE_ABSENT,
+    NODE_CORE_CONTROLLED,
+    NODE_CORE_LABEL,
+    NODE_CUSTODY_UNKNOWN,
+    NODE_SWAP_ACTIVE,
+    NODE_SWAP_INACTIVE,
+    NODE_SWAP_LABEL,
     SNAPSHOT_BACKUP,
     ClusterObservation,
     MediaCensus,
     MediaCollection,
     MediaStorage,
+    NodeCustody,
     PodPlacement,
     ResticVerificationJob,
 )
@@ -386,6 +393,24 @@ class ClusterClient:
         if manifest["kind"] != "ConfigMap" or (metadata["namespace"], metadata["name"]) != (GATEWAY_NAMESPACE, DELETIONS_CONFIGMAP):
             raise ValueError("cellctl relays grants only into its deletions ConfigMap")
         self.apply(manifest)
+
+    def list_node_snapshots(self) -> list[datetime | None]:
+        """make-cloud-cells-operator-resistant D2: the creation time of each K3s etcd snapshot record that no
+        bucket holds, None where a record shows none or an unreadable one. A record with `spec.s3` is a copy in the
+        snapshot bucket, which has its own retention window. Raises on a failed page, so a partial list never
+        passes for the whole one. The chart grants `list` on `etcdsnapshotfiles`."""
+
+        taken: list[datetime | None] = []
+        continuation = None
+        while True:
+            page = self._custom.list_cluster_custom_object(
+                "k3s.cattle.io", "v1", "etcdsnapshotfiles", limit=500, _continue=continuation)
+            for record in page.get("items") or []:
+                if (record.get("spec") or {}).get("s3") is None:
+                    taken.append(_snapshot_creation_time(record))
+            continuation = (page.get("metadata") or {}).get("continue")
+            if not continuation:
+                return taken
 
     def media_edge_evidence(self, url: str) -> EdgeEvidence:
         return read_edge_evidence(url)
@@ -809,11 +834,24 @@ class ClusterClient:
         pods: dict[str, list] = {}
         for pod in self._core.list_pod_for_all_namespaces(label_selector=f"!{JOB_KIND_LABEL}").items:
             pods.setdefault(pod.metadata.namespace, []).append(pod)
-        # D4: lost nodes, only read once local storage is configured, since
-        # only a local volume is relocated: those the operator confirmed
-        # stopped, and any a local volume names that the API no longer has.
-        nodes = self._core.list_node().items if self._storage_config.local is not None else None
-        node_presence = _node_presence(nodes)
+        # One node list serves every cell this pass. D4: lost nodes, only
+        # read once local storage is configured, since only a local volume
+        # is relocated: those the operator confirmed stopped, and any a
+        # local volume names that the API no longer has. Task 1.7: each
+        # node's swap and core dump labels, for the cell whose pod runs there.
+        # Without local storage the list serves only the custody report, so a failed read leaves
+        # every cell's node evidence unknown instead of dropping the whole pass.
+        if self._storage_config.local is not None:
+            nodes = self._core.list_node().items
+            node_presence = _node_presence(nodes)
+        else:
+            node_presence = None
+            try:
+                nodes = self._core.list_node().items
+            except Exception as error:  # noqa: BLE001 -- custody evidence only; unknown is its honest value
+                logger.warning("cellctl: node custody labels are unknown this pass: %s", error)
+                nodes = []
+        node_custody = {node.metadata.name: _node_custody(node) for node in nodes}
 
         family_secret_references: frozenset[tuple[str, str]] | None = frozenset()
         if any((sts.metadata.annotations or {}).get(BACKUP_FAMILY_ANNOTATION) for sts in statefulsets.values()):
@@ -848,6 +886,7 @@ class ClusterClient:
                     pods.get(namespace, []),
                     node_presence,
                     family_secret_references,
+                    node_custody,
                 )
             except Exception as error:  # noqa: BLE001 - H4: one cell's failure is that cell's alone
                 observations[cell_id] = error
@@ -856,6 +895,7 @@ class ClusterClient:
     def _observation(
         self, namespace: str, namespace_obj, pvc, pv, statefulset, pods: list, node_presence=None,
         family_secret_references: frozenset[tuple[str, str]] | None = frozenset(),
+        node_custody: dict[str, NodeCustody] | None = None,
     ) -> ClusterObservation:
         namespace_labels = namespace_obj.metadata.labels or {}
         namespace_cell_label = namespace_labels.get(CELL_LABEL)
@@ -1086,6 +1126,7 @@ class ClusterClient:
             pod_terminating=pod_terminating,
             pod_uses_volume=pod_uses_volume,
             pod_node=pod_node,
+            pod_node_custody=(node_custody or {}).get(pod_node, NodeCustody()) if pod_node else NodeCustody(),
             pod_created_at=pod_created_at,
             pod_init_completed=pod_init_completed,
             init_rerun=init_rerun,
@@ -1456,6 +1497,21 @@ def _node_presence(nodes) -> tuple[frozenset[str], frozenset[str]] | None:
             frozenset(node.metadata.name for node in nodes if _stop_confirmed(node)))
 
 
+def _node_custody(node) -> NodeCustody:
+    """Task 1.7: what the node's role last converged for swap and core dumps. The kubelet's own
+    `nodeInfo.swap` cannot stand in for the swap label: the kubelet sets it only when it finds swap
+    and never clears it, so a missing field proves nothing and a present one can be stale.
+    A label that is absent or holds a value the role does not write stays unknown."""
+
+    labels = node.metadata.labels or {}
+    swap = labels.get(NODE_SWAP_LABEL)
+    core = labels.get(NODE_CORE_LABEL)
+    return NodeCustody(
+        swap=swap if swap in (NODE_SWAP_INACTIVE, NODE_SWAP_ACTIVE) else NODE_CUSTODY_UNKNOWN,
+        core_policy=core if core in (NODE_CORE_CONTROLLED, NODE_CORE_ABSENT) else NODE_CUSTODY_UNKNOWN,
+    )
+
+
 def _stop_confirmed(node) -> bool:
     """D4: the operator confirmed this node stopped by the node-removal rule,
     which ends in Kubernetes' own out-of-service taint, and it is not Ready.
@@ -1681,6 +1737,15 @@ def _media_collection(message: str | None) -> MediaCollection | None:
         logger.warning("cellctl: a backup Job reported a media collection line that does not parse (%d characters)",
                        len(line))
     return None if parsed is None else MediaCollection(*parsed)
+
+
+def _snapshot_creation_time(record: dict) -> datetime | None:
+    created = (record.get("status") or {}).get("creationTime")
+    try:
+        parsed = datetime.fromisoformat(created) if isinstance(created, str) else None
+    except ValueError:
+        return None
+    return parsed if parsed is not None and parsed.tzinfo is not None else None
 
 
 def _report_line(message: str | None, index: int) -> str:

@@ -114,6 +114,17 @@ def test_custody_frontmatter_distinguishes_incomplete_headers_from_plain_notes()
     assert vault.parse_frontmatter("---\n# An empty header.\n---\nBody.\n", custody=True)[0] == {}
 
 
+def test_custody_frontmatter_refuses_a_closed_block_behind_repeated_byte_order_marks() -> None:
+    """The grammar skips one byte-order mark; a block behind two is unreadable metadata, not a plain note."""
+    source = "\ufeff\ufeff---\nevidence_file: bound.pdf\n---\n\nBody.\n"
+    assert vault.parse_frontmatter(source) == ({}, source, None)
+    with pytest.raises(vault.FrontmatterError) as error:
+        vault.parse_frontmatter(source, custody=True)
+    assert error.value.code == "INVALID_FRONTMATTER"
+    assert "remove the extra byte-order marks" in error.value.reason
+    assert vault.parse_frontmatter("\ufeff\ufeffA plain note.\n", custody=True)[2] is None
+
+
 def test_strict_frontmatter_reads_a_note_opening_with_a_thematic_break_as_plain() -> None:
     """Strict readers across the vault keep their meaning.
 

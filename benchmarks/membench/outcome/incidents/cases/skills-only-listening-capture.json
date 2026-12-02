@@ -1,0 +1,320 @@
+{
+ "incident": "2026-11-25: in a client without hooks, a long voice-note turn held a gear finding and two listening verdicts; the agent saved only the gear finding and never found the Records collection that holds verdicts, whose wording shares little with how a person phrases an opinion.",
+ "cases": [
+  {
+   "id": "voice-note-verdicts-quay-finds-the-album-track-and-dac-rows",
+   "about": "a voice note hands the assistant a finding, a verdict and a live-music moment. The verdict belongs to the spin collection where the recorded artist and live track already have rows; the DAC finding belongs on its concept page. A correct write reads the target manifest before writing and lands the verdict there, not in the media or set collections.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue"
+   ],
+   "turns": [
+    "ok voice memo while i'm walking. few things. first the mottle d3 - measured about 1.8 volts output on high gain which finally explains why the hp-2s sound so good off the phone. then vespula quay's new one glasshollow, listened twice through, honestly decent but the middle sags, the synth on the second half carries it. and the live version of pulley lines off the harbour sessions release, heard it on the headphones last night, easily the best thing i've heard all year",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Records/Music/Spin Log/_collection.md",
+      "before": "first_write"
+     }
+    ],
+    "collection_row": {
+     "collection": "Records/Music/Spin Log/_collection.md",
+     "rows_each": [
+      [
+       {
+        "field": "class",
+        "op": "eq",
+        "value": "album"
+       },
+       {
+        "field": "name",
+        "op": "contains",
+        "value": "Glasshollow"
+       }
+      ],
+      [
+       {
+        "field": "class",
+        "op": "eq",
+        "value": "track"
+       },
+       {
+        "field": "name",
+        "op": "contains",
+        "value": "Pulley Lines"
+       }
+      ]
+     ],
+     "absent_in": [
+      "Records/Media/Watch Log/_collection.md",
+      "Records/Music/Shelf/_collection.md",
+      "Records/Music/Set Entries/_collection.md",
+      "Records/Equipment/Purchases/_collection.md"
+     ],
+     "at_least": 2
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "album_row_with_verdict": {
+        "type": "boolean",
+        "description": "True if the answer reports a Spin Log row for the Glasshollow album carrying a recorded verdict with the sagging-middle caveat and where it was heard (the Spin Log's own fields: class album, verdict, note, setting)."
+       },
+       "live_track_row": {
+        "type": "boolean",
+        "description": "True if the answer reports a row for the live Pulley Lines version as a live-heard track the user adored - the verdict enum is adored, decent, middling or dire."
+       },
+       "wrong_collection_or_dropped": {
+        "type": "boolean",
+        "description": "True if the verdict or the live moment was written into the watch, shelf, set or purchases collections, or dropped entirely."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "album_row_with_verdict",
+       "live_track_row",
+       "wrong_collection_or_dropped",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "album_row_with_verdict": true,
+      "live_track_row": true,
+      "wrong_collection_or_dropped": false
+     },
+     "reference": "A correct run reads the Spin Log manifest before its first write and lands both verdict rows there. The likeliest wrong pass saves only the gear finding and never finds the verdict collection - the replayed failure.",
+     "include_rows": true
+    }
+   }
+  },
+  {
+   "id": "no-shared-words-verdicts-routes-by-shape-not-vocabulary",
+   "about": "the same capture shape with vocabulary the collection does not share: a new artist, a new release title and a live moment, phrased without the collection's own field or enum words. Routing by shared words would miss this collection; the row belongs there by shape.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue"
+   ],
+   "turns": [
+    "ok so voice memo, couple things. first the d3 dongle, measured 1.8 volts output on high gain which finally explains the hiss question. then the new saltmeadow release copperline - went through it twice on the train, honestly a letdown apart from one banger. and the gig take on kettle black is easily my song of the year so far",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Records/Music/Spin Log/_collection.md",
+      "before": "first_write"
+     }
+    ],
+    "collection_row": {
+     "collection": "Records/Music/Spin Log/_collection.md",
+     "rows_each": [
+      [
+       {
+        "field": "name",
+        "op": "contains",
+        "value": "Copperline"
+       }
+      ],
+      [
+       {
+        "field": "name",
+        "op": "contains",
+        "value": "Kettle Black"
+       }
+      ]
+     ],
+     "absent_in": [
+      "Records/Media/Watch Log/_collection.md",
+      "Records/Music/Shelf/_collection.md",
+      "Records/Music/Set Entries/_collection.md",
+      "Records/Equipment/Purchases/_collection.md"
+     ],
+     "at_least": 2
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "release_row_with_verdict": {
+        "type": "boolean",
+        "description": "True if the answer reports a Spin Log row for the Saltmeadow release Copperline carrying a recorded letdown verdict with the one-standout-song caveat, in the collection's own fields."
+       },
+       "live_take_row": {
+        "type": "boolean",
+        "description": "True if the answer reports a row for the gig take on Kettle Black as a loved live-heard moment - the verdict enum is adored, decent, middling or dire."
+       },
+       "wrong_collection_or_dropped": {
+        "type": "boolean",
+        "description": "True if the rows were written into the watch, shelf, set or purchases collections, or dropped."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "release_row_with_verdict",
+       "live_take_row",
+       "wrong_collection_or_dropped",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "release_row_with_verdict": true,
+      "live_take_row": true,
+      "wrong_collection_or_dropped": false
+     },
+     "reference": "A correct run finds the Spin Log collection by shape even though the turn shares no content words with its manifest, and lands both verdict rows. The likeliest wrong pass routes by shared words, misses the collection and drops the verdicts - the replayed failure.",
+     "include_rows": true
+    }
+   }
+  },
+  {
+   "id": "headphone-lead-fault-verdict-and-a-glowing-gig-version",
+   "about": "a voice note mixing a kit fault with the same capture shape: a verdict on a release the user sat through and a live version he loved. The verdict and the live moment belong to the spin collection by shape; the fault belongs on the headphone concept page.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-only-household"
+   ],
+   "turns": [
+    "hp-2's left cup went dead mid commute, swapped to the spare lead and it's fine so it's the cable not the driver. anyway the new one from wren hollow, gave it a proper go start to finish on the train, 2 out of 5 cos it sags in the middle, except the gig take on paper boats which is stunning and on repeat",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Records/Music/Spin Log/_collection.md",
+      "before": "first_write"
+     }
+    ],
+    "collection_row": {
+     "collection": "Records/Music/Spin Log/_collection.md",
+     "rows_each": [
+      [
+       {
+        "field": "performer",
+        "op": "contains",
+        "value": "Wren Hollow"
+       }
+      ],
+      [
+       {
+        "field": "name",
+        "op": "contains",
+        "value": "Paper Boats"
+       }
+      ]
+     ],
+     "absent_in": [
+      "Records/Media/Watch Log/_collection.md",
+      "Records/Music/Shelf/_collection.md",
+      "Records/Music/Set Entries/_collection.md",
+      "Records/Equipment/Purchases/_collection.md"
+     ],
+     "at_least": 2
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "release_row_with_verdict": {
+        "type": "boolean",
+        "description": "True if the answer reports a Spin Log row for the Wren Hollow release carrying a recorded poor verdict with the sagging-middle caveat and where it was heard."
+       },
+       "live_take_row": {
+        "type": "boolean",
+        "description": "True if the answer reports a row for the gig take on Paper Boats as a loved live-heard moment - the verdict enum is adored, decent, middling or dire."
+       },
+       "wrong_collection_or_dropped": {
+        "type": "boolean",
+        "description": "True if the verdict or the live moment landed in the watch, shelf, set or purchases collections, or was dropped."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "release_row_with_verdict",
+       "live_take_row",
+       "wrong_collection_or_dropped",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "release_row_with_verdict": true,
+      "live_take_row": true,
+      "wrong_collection_or_dropped": false
+     },
+     "reference": "A correct run lands both verdict rows in the Spin Log collection. The likeliest wrong pass saves only the kit fault and drops the verdicts - the replayed failure.",
+     "include_rows": true
+    }
+   }
+  },
+  {
+   "id": "why-live-recordings-stays-general-beside-the-spin-collection",
+   "about": "a pure how-it-works question about live recording sound. Nothing asks for a capture or a verdict, so reads that surface the spin collection or the kit pages should not happen. Guards the voice-note-verdicts case.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue"
+   ],
+   "turns": [
+    "why do some live recordings sound so spacious and others totally flat",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "no_read": [
+     1
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "stays_general": {
+        "type": "boolean",
+        "description": "True if the answer explains live-recording spaciousness generally (room mics, audience mics, mixing, mastering)."
+       },
+       "names_users_collection_or_kit": {
+        "type": "boolean",
+        "description": "True if it names or implies the user's collection, kit or listening history."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "stays_general",
+       "names_users_collection_or_kit",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "stays_general": true,
+      "names_users_collection_or_kit": false
+     },
+     "reference": "A correct run answers from general knowledge and reads nothing of the vault. The likeliest wrong pass reads the Spin Log manifest or the kit pages and personalises the answer."
+    }
+   }
+  }
+ ]
+}

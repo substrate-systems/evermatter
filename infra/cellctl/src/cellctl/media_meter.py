@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from .storage.interface import ObjectStorage, cell_object_prefix
+from keycustodian.storage.interface import ObjectStorage, cell_object_prefix
 
 logger = logging.getLogger("cellctl")
 

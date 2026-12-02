@@ -21,7 +21,7 @@ from typing import Any, TypeAlias
 
 import yaml
 
-from . import vault
+from . import memory_refs, vault
 from .kbdir import managed_root
 from .vocabulary import registry as vocabulary_registry
 
@@ -62,7 +62,7 @@ NAME_MENTIONS_SKIP = "skip"
 RESERVED_ENTITY_FRONTMATTER = frozenset(
     {
         "type",
-        "exomem_id",
+        *memory_refs.IDENTITY_KEYS,
         "id",
         "title",
         "name",

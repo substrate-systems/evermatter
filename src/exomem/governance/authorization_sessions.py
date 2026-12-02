@@ -17,6 +17,7 @@ from typing import Literal
 
 AUTHORIZATION_SESSION_CREDENTIAL_BYTES = 70
 _MAX_SIGNED_SQLITE_INTEGER = (1 << 63) - 1
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _LOCATOR_DIGEST_DOMAIN = b"exomem.authorization-session.locator/v1"
 _CREDENTIAL_VERIFIER_DOMAIN = b"exomem.authorization-session.verifier/v1"
 _BASE64URL_ALPHABET = frozenset(

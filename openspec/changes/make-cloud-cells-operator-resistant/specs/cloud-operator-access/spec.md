@@ -88,6 +88,8 @@ The provider account owner can still regain control of a server through the prov
 
 The break-glass credential SHALL be issued on demand, through an audited certificate request, only inside a presence-checked node session. It SHALL expire within about one hour, and SHALL NOT be the default in any operator procedure.
 
+Break-glass SHALL reach one cell per opening: only the namespaces the opening names, each that cell's namespace or one of its scratch namespaces. No standing binding SHALL grant the break-glass group any role. Each opening SHALL bind only its own certificate user, which names the cell, to a role that grants exec on pods, reads of pods, volume claims, Jobs and StatefulSets, and Secret reads there. That role SHALL grant no write, attach, port-forward, ephemeral container, RBAC, admission, certificate, impersonation or namespace right. Within one hour of a namespace's last opening, the cluster SHALL delete its bindings and restart the pods that ran there, so that no session or process of an opening survives. No identity SHALL change a break-glass binding except to shorten its lifetime, and no identity other than the reaper SHALL delete one, except by deleting its namespace. Admission SHALL refuse a binding of that role outside the namespaces of the cell its user names, to a group or to more than one subject, or with a lifetime over 55 minutes. Admission SHALL also refuse any binding whose subjects name the break-glass group. The CSR API SHALL sign no client certificate for longer than one hour.
+
 The issuing request, the approval, every API request made with the credential, and every node session SHALL be submitted to the access record. Each entry carries user or key identity, verb or command class, resource, namespace and time. No entry SHALL record Secret values or vault content. Request URIs SHALL lose their query parameters before they leave the node. Request and response bodies are recorded only for namespaces, PersistentVolumeClaims and StatefulSets, and the shipped fields SHALL be checked to carry no Secret values or content.
 
 Where the cluster can enforce it at admission, exec, attach, port-forward and ephemeral containers in cell namespaces SHALL be denied to every identity outside the break-glass group.
@@ -96,6 +98,41 @@ Where the cluster can enforce it at admission, exec, attach, port-forward and ep
 
 - **WHEN** an hour has passed since a break-glass credential was issued
 - **THEN** the API server rejects it
+
+#### Scenario: Break-glass access ends within the hour
+
+- **WHEN** an hour has passed since a break-glass opening for one cell, no later opening is live in that namespace, and a shell that the opening started is still active
+- **THEN** the opening's bindings are gone, the cell's pods have restarted, the shell has ended, and the credential can open no new session, whatever its certificate's expiry
+
+#### Scenario: A binding deleted by hand
+
+- **WHEN** anyone changes a live break-glass binding other than by shortening its lifetime, or anyone other than the reaper deletes one other than by deleting its namespace
+- **THEN** admission denies it, and the restart still follows the opening
+
+#### Scenario: An opening ended early
+
+- **WHEN** an operator shortens a live binding's lifetime to the present
+- **THEN** admission admits the change, and the reaper ends the opening on its next pass
+
+#### Scenario: A credential from an earlier opening
+
+- **WHEN** a break-glass credential from an earlier opening is used while a later opening is active
+- **THEN** the API server denies it every connect operation, because no binding names its user or its group
+
+#### Scenario: Break-glass beyond its cell
+
+- **WHEN** an opening's credential requests exec in another cell, a Secret in another namespace, a pod or Job creation, a scale, or a change to RBAC or admission
+- **THEN** authorization denies the request
+
+#### Scenario: A forged break-glass binding
+
+- **WHEN** anyone creates a binding of the break-glass role to a group, in the namespace of a cell other than the one its user names, or with a lifetime over 55 minutes, or any binding that names the break-glass group
+- **THEN** admission denies it
+
+#### Scenario: A long certificate request
+
+- **WHEN** a certificate request through the CSR API asks for a client certificate valid for a year
+- **THEN** the signed certificate expires within one hour
 
 #### Scenario: Break-glass exec into a cell
 
@@ -137,7 +174,7 @@ Once the per-cell key hierarchy, its content-scratch rule, the access record, th
 - reaching content needs the operator's physical presence;
 - access through the cluster API and node logins is recorded off the server, where received events cannot be erased, and is shown to the tenant;
 - the cell's data is encrypted under keys for that cell alone;
-- deleting the cell destroys those keys, and copies in platform backups expire by the date shown.
+- deleting the cell destroys the live copies of those keys; the date shown is when the platform backups taken before then expire, and the status says the copies expired only once the platform has also confirmed that none of the cell's encrypted data remains.
 
 For a cell in tenant-locked mode, this becomes claimable from `lock_complete_at`: stored data and backups cannot be decrypted without the tenant's key.
 
@@ -149,6 +186,7 @@ The descriptions SHALL also disclose that:
 - in tenant-locked mode, while the cell is unlocked, a deliberate attack on the node that runs it can still reach its content;
 - in tenant-locked mode, losing both the recovery code and every passkey loses the vault;
 - code merged to the repository can reach a release, so anyone with merge rights could ship code that reads content, through a path that is public and permanent;
+- leftover bytes of a deleted cell's wrapped keys can sit in platform backups taken after deletion until their space is reused; they open nothing once the cell's encrypted data is gone, and the date does not bound them;
 - an owner export's archive sits in platform storage, readable by the operator, until the export expires (its configured retention, 24 hours by default) or a newer export replaces it.
 
 They SHALL NOT claim:
@@ -241,36 +279,3 @@ The log SHALL state that it lists what the record received.
 
 - **WHEN** the access record has a gap while a cell runs
 - **THEN** that cell's access log shows the gap as a gap, not as an access
-
-### Requirement: Deploys cannot reach tenant content
-
-A deploy identity SHALL be able to change only container image fields:
-- of cells, through cellctl release attempts;
-- of named platform workloads.
-
-Admission SHALL accept an image only when it carries a GitHub artifact attestation signed by this repository's release workflow on a release ref, for that workload's image family. A release ref SHALL be a `v*` tag that only the release App can create, move or delete, on a commit that `main` contains. The App's signing key SHALL be readable only by workflows running on `main`, and GitHub Actions' own token SHALL NOT be able to create `v*` tags. The release workflow SHALL also refuse to build from a tag whose commit `main` does not contain, as a guard against mistakes. Admission SHALL deny any other change by this identity. The identity SHALL NOT be able to read Secrets, or to exec, attach, port-forward, proxy or add ephemeral containers. It SHALL NOT be able to change RBAC, admission policies, volumes or Secrets. A platform change outside an attested image-only update SHALL require the admin tier.
-
-#### Scenario: Attested image rollout
-
-- **WHEN** the deploy identity sets a named platform workload's image to a digest that the release workflow attested for that workload's image family
-- **THEN** admission permits the change
-
-#### Scenario: Image pushed outside the release workflow
-
-- **WHEN** the deploy identity sets a workload's image to a registry digest with no release-workflow attestation, or to an attestation for another image family
-- **THEN** admission denies the change
-
-#### Scenario: Tag outside the release automation
-
-- **WHEN** a workflow on a branch other than `main` tries to read the release App's key, or any credential other than the release App creates, moves or deletes a `v*` tag
-- **THEN** the environment withholds the key or the repository refuses the tag, so no release attestation exists for an unmerged commit
-
-#### Scenario: Deploy identity widens its access
-
-- **WHEN** the deploy identity changes a workload's volumes, command or service account, or any RBAC or admission object
-- **THEN** admission denies the change
-
-#### Scenario: Deploy identity opens a shell
-
-- **WHEN** the deploy identity requests exec in a cell namespace
-- **THEN** the API server denies the request

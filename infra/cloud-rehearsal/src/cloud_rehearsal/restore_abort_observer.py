@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 OBSERVER_SCHEMA = "exomem-restore-abort-observer-v1"
 
 

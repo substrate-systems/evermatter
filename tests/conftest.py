@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import gc
 import os
 import re
 import shutil
@@ -960,6 +961,13 @@ def _hooks_resolve_a_scratch_client_home(tmp_path_factory, monkeypatch):
     monkeypatch.delenv("EXOMEM_HOOK_HOME", raising=False)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(scratch / "claude"))
     monkeypatch.setenv("CODEX_HOME", str(scratch / "codex"))
+
+
+@pytest.fixture(autouse=True)
+def _unfrozen_heap():
+    """A test that runs the service warm-up freezes the heap it leaves; the next test needs its own collected."""
+    yield
+    gc.unfreeze()
 
 
 @pytest.fixture(autouse=True)

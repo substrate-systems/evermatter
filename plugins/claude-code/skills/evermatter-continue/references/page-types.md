@@ -143,7 +143,7 @@ new capture. Both stay readable and filterable, and `files.reclassify` classifie
 
 ## Capture
 
-<the captured content, verbatim>
+<the captured content, unchanged>
 
 ## Why captured
 
@@ -152,7 +152,7 @@ new capture. Both stay readable and filterable, and `files.reclassify` classifie
 
 Save originals whole through `save_source`. A source takes one of two forms with the same fields: a
 transcript (content as is) or an origination record (a session-reasoning capture whose `ingested_into`
-lists what it produced). A session goes in verbatim under `## Capture`.
+lists what it produced). A session record goes under `## Capture`.
 
 ## research-note
 
@@ -590,6 +590,12 @@ Optional fields: `affiliation`, `relationship` (how this person relates to the u
 colleague, public-figure, source-author) and `aliases` for reviewed alternate spellings or names. How
 this person relates to another person is a typed relation in `## Relations`, such as
 `- friend_of [[Other Person]]`, and does not go in `relationship`.
+
+`relationship` is relative to the vault's owner: `relationship: mother` says that this person is the owner's
+mother. Write the role as the owner's relative, never as the person's role towards someone else. Recall reads
+a value that equals a role in the `relationship-roles` registry as a name for the person ("my mother"), so a
+wrong role makes recall resolve the wrong person. [Recall](recall.md#relatives-named-by-role) covers the phrases,
+and [vocabulary](vocabulary.md#relationship-roles) covers adding a role.
 
 ```markdown
 # Jordan Lee

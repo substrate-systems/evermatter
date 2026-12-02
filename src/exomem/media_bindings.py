@@ -16,7 +16,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from itertools import islice
@@ -617,6 +617,10 @@ def _head(view) -> int:
     return view.connection.execute("SELECT COALESCE(MAX(seq), 0) FROM store_audit").fetchone()[0]
 
 
+#: How the store's WAL bound names this module's snapshots (`connection.pinned_read`).
+_SNAPSHOT_HOLDER = "media allowance"
+
+
 @contextmanager
 def _source_snapshot(vault: Path) -> Iterator[tuple[StoreSnapshot, tuple[int, int]]]:
     """Pin the audit and the store file's device and inode, and detect a replacement file.
@@ -631,7 +635,7 @@ def _source_snapshot(vault: Path) -> Iterator[tuple[StoreSnapshot, tuple[int, in
 
     path = store_connection.store_path(vault)
     before = path.stat()
-    with read.snapshot(vault, join_request=False) as view:
+    with read.snapshot(vault, join_request=False, holder=_SNAPSHOT_HOLDER) as view:
         after = path.stat()
         if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
             raise OSError("the store file changed while opening its audit snapshot")
@@ -1578,7 +1582,7 @@ def follow_until(vault: Path, *, lag: int = 0, rounds: int | None = None) -> Fol
     """
     from .vault_store import read
 
-    with read.snapshot(Path(vault).resolve(), join_request=False) as view:
+    with read.snapshot(Path(vault).resolve(), join_request=False, holder=_SNAPSHOT_HOLDER) as view:
         target = _head(view)
     count = 0
     while True:
@@ -1596,9 +1600,12 @@ def follow_until(vault: Path, *, lag: int = 0, rounds: int | None = None) -> Fol
 
 def _pages(
     vault: Path, *, join_request: bool = False, headers_only: bool = False,
-    changed: Callable[[str, str], None] | None = None,
+    changed: Callable[[str, str], None] | None = None, name_suffix: str | None = None,
 ):
     """Every canonical page under the managed root. A census reads a fresh snapshot; a request may join its own.
+
+    `name_suffix` limits the walk to pages whose path ends with it: a store-mode vault selects them by path
+    and a file-mode walk reads only their bytes, so a caller that wants one family of pages reads no other.
 
     A disk walk refuses a tree that changes while it reads it, unless the caller passes `changed`: then
     a page added or removed elsewhere is no failure, and a page that is replaced, removed or edited while
@@ -1621,14 +1628,16 @@ def _pages(
             # Authoritative store pages include companions not projected to disk yet.
             # One streaming query avoids a body lookup per companion in a large archive.
             prefix = managed_join("")
+            # `substr` with a negative start reads the path's tail, so the body of a page that is not wanted is never read.
+            tail = "" if name_suffix is None else " AND substr(path, ?) = ?"
+            parameters = (prefix, prefix + "\U0010ffff", *(() if name_suffix is None else (-len(name_suffix), name_suffix)))
             yield from view.connection.execute(
-                "SELECT path, body FROM store_pages WHERE path >= ? AND path < ? ORDER BY path",
-                (prefix, prefix + "\U0010ffff"))
+                f"SELECT path, body FROM store_pages WHERE path >= ? AND path < ?{tail} ORDER BY path", parameters)
             return  # Every ordinary companion is a store-owned page; disk is only its projection.
         flagged: dict[str, str] = {}  # each entry the walk saw change, with its kind, in walk order
 
         def is_page(rel: str) -> bool:
-            return rel.lower().endswith(".md")
+            return rel.lower().endswith(".md") and (name_suffix is None or rel.endswith(name_suffix))
 
         with reserved_paths.open_generic_tree(
             vault, managed_root_rel(), require_complete=True,
@@ -1730,7 +1739,7 @@ def source_checkpoint(vault: Path) -> tuple[int | None, int | None]:
 
     if not mode.store_mode_for_reads(vault):
         return None, None
-    with read.snapshot(vault, join_request=False) as view:
+    with read.snapshot(vault, join_request=False, holder=_SNAPSHOT_HOLDER) as view:
         return view.revision, view.connection.execute("SELECT COALESCE(MAX(seq), 0) FROM store_audit").fetchone()[0]
 
 
@@ -2367,8 +2376,10 @@ def _rebuild_store(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
     staged = published = False
     try:
         policy, selected = policy_key(vault), basis(vault)
-        with (_source_snapshot(vault) as (view, source), read.pinned(vault, view),
-              (closing(ledger._connect()) if drain is None else nullcontext(drain.connection)) as conn):
+        with ((closing(ledger._connect()) if drain is None else nullcontext(drain.connection)) as conn,
+              ExitStack() as census):
+            view, source = census.enter_context(_source_snapshot(vault))
+            census.enter_context(read.pinned(vault, view))
             head = _head(view)
             reached = _audit_row(view.connection, head, source)
             # Claim the staging slot and install the build journal before the census reads any live cache row.
@@ -2446,10 +2457,14 @@ def _rebuild_store(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
                 conn.execute("DELETE FROM binding_census WHERE binary_rel = ?", (binary,))
             placements.require_current()
             conn.commit()
+            revision = view.revision
+            # Staging and publication read only the ledger; a store snapshot held through them would keep every
+            # later store commit in the WAL.
+            census.close()
             _fill_staged(conn)
             _stage_cache(conn)
             used, conflicts = _stage_counts(conn)
-            state = Checkpoint(generation, True, view.revision, head, policy,
+            state = Checkpoint(generation, True, revision, head, policy,
                                policy_projection=selected.policy_projection)
             for _attempt in range(3):  # Retry late cache clocks without walking the vault again.
                 if not _journal_refresh(conn):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal, Never
 
@@ -113,9 +114,7 @@ def plan_memory(
     values.update(guards)
     plan_id = values["plan_id"]
     _validate_arguments(action, values)
-    absent = [name for name in ("plan_id", "expected_container_hash", "expected_item_version") if values[name] is None]
-    if action in {"update", "triage"} and absent:
-        _invalid_arguments("update and triage need item_id, or plan_id with both guards; missing: " + ", ".join(absent))
+    _require_plan_guards(action, values)
     assigned_id = None
     if action in {"create", "validate"} and collection is None and isinstance(manifest_text, str):
         manifest_text, assigned_id = structured_collections.assign_missing_id(manifest_text)
@@ -127,7 +126,10 @@ def plan_memory(
     try:
         # nosemgrep: ep-word-membership -- plan_memory's closed write actions (see ACTIONS).
         if action in {"add", "update", "triage"}:
-            return _write(vault_root, action, values)
+            from .collection_store import record_inputs
+
+            with record_inputs.guards_rebound() if guards else nullcontext():
+                return _write(vault_root, action, values)
         if action == "inspect" and collection is None:
             from .record_governance import inventory_collections
 
@@ -255,8 +257,7 @@ def _bound_item(
     """The plan id and guards that `item_id` stands for, read through this command's own query."""
     if item_id is None:
         return {}
-    if action not in {"update", "triage"} or any(value is not None for value in given):
-        _invalid_arguments("item_id applies to update and triage and replaces plan_id and both guards")
+    _require_item_id_alone(action, given)
     bound = collection_refs.bind_item(
         lambda **kw: plan_memory(vault_root, "query", lifecycle="all", **kw),
         collection=str(collection), item_id=item_id, profile="planning",
@@ -275,7 +276,26 @@ def validate_arguments(action: object, arguments: Mapping[str, Any]) -> None:
     """
     values: dict[str, Any] = dict.fromkeys(operation_entries.PLANS.every_field(), None)
     values.update(arguments)
+    # How an update names its item is the request's alone, so a busy save is refused for it before it queues.
+    if values["item_id"] is not None:
+        _require_item_id_alone(action, (values["plan_id"], values["expected_container_hash"],
+                                        values["expected_item_version"]))
     _validate_arguments(action, values)
+    if values["item_id"] is None:
+        _require_plan_guards(action, values)
+
+
+def _require_item_id_alone(action: object, given: tuple[str | None, ...]) -> None:
+    """item_id names the item an update or triage writes, in place of plan_id and both guards."""
+    if action not in {"update", "triage"} or any(value is not None for value in given):
+        _invalid_arguments("item_id applies to update and triage and replaces plan_id and both guards")
+
+
+def _require_plan_guards(action: object, values: Mapping[str, Any]) -> None:
+    """Without item_id, an update or triage names its item by plan_id and holds both guards."""
+    absent = [name for name in ("plan_id", "expected_container_hash", "expected_item_version") if values[name] is None]
+    if action in {"update", "triage"} and absent:
+        _invalid_arguments("update and triage need item_id, or plan_id with both guards; missing: " + ", ".join(absent))
 
 
 def _write(vault_root: Path, action: str, values: Mapping[str, Any], *, _prepare=None, request_id=None, history_binding=None, _validate_inputs=None) -> dict[str, Any]:

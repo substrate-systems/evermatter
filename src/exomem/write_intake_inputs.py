@@ -28,6 +28,8 @@ from .speech_tracks import Track
 _MANIFEST_VERSION = 1
 _MAX_ALIASES_PER_RECEIPT = 128
 _BORROWED_SOURCE_SLOTS = threading.BoundedSemaphore(2)
+#: The per-file outcomes of a Source reply that confirm Source storage owns the original.
+STORED_OUTCOMES = frozenset({"stored", "replayed"})  # nosemgrep: ep-word-set -- closed per-file states of the Source reply protocol.
 log = logging.getLogger(__name__)
 
 
@@ -100,13 +102,21 @@ def source_replay(arguments: Mapping[str, Any], manifest: Mapping[str, Any]) -> 
     return SourceReplay({**arguments, "files": replay_files}, {**arguments, "files": identity_files})
 
 
+def without_download_links(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """The arguments with each file kept by its id alone, as `source_replay` keeps them; no signed link stays."""
+    files = arguments.get("files")
+    if not isinstance(files, list):
+        return dict(arguments)
+    return {**arguments, "files": [{"file_id": file.get("file_id")} if isinstance(file, Mapping) else {} for file in files]}
+
+
 def compact_source_outcome(result: Mapping[str, Any]) -> dict[str, Any]:
     """Keep the outcome for each supplied file when optional Source details exceed the receipt budget."""
     files = []
     for file in result["files"][:MAX_FILES]:
         if not isinstance(file, Mapping):
             continue
-        row = {key: file[key] for key in ("outcome", "size", "hash", "hash_algorithm", "ref", "code")
+        row = {key: file[key] for key in ("outcome", "state", "size", "hash", "hash_algorithm", "ref", "code")
                if key in file and (type(file[key]) is int or isinstance(file[key], str) and len(file[key]) <= 128)}
         row["file_id"] = str(file.get("file_id") or "")[:256]
         if isinstance(reason := file.get("reason"), str):
@@ -115,6 +125,10 @@ def compact_source_outcome(result: Mapping[str, Any]) -> dict[str, Any]:
     compact = {"files": files, "details_omitted": True}
     if type(result.get("mutated")) is bool:
         compact["mutated"] = result["mutated"]
+    from .mutation_terminal import unapplied_projection
+
+    if (unapplied := unapplied_projection(result.get("unapplied"))) is not None:
+        compact["unapplied"] = unapplied
     return compact
 
 
@@ -207,11 +221,32 @@ def mark_inputs_committed(conn: sqlite3.Connection, intake_id: str, manifest: Ma
     for item in retained:
         if (not isinstance(item, Mapping) or type(index := item.get("index")) is not int
                 or not 0 <= index < len(files) or not isinstance(file := files[index], Mapping)
-                or file.get("file_id") != item.get("file_id") or file.get("outcome") not in ("stored", "replayed")):
+                or file.get("file_id") != item.get("file_id") or file.get("outcome") not in STORED_OUTCOMES):
             return
     if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'intake_input_preparations'").fetchone() is not None:
         conn.execute("UPDATE intake_input_preparations SET done = 1 WHERE key = ? AND receipt_id = ?",
                      (manifest.get("key"), intake_id))
+
+
+def remaining_attempt(manifest: Mapping[str, Any], progress: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    """The manifest of a retry that leaves out the files an earlier replay stored and carries their outcomes.
+
+    `progress` is the earlier replay's reply, one file outcome per position of the request.
+    """
+    files = progress.get("files") if isinstance(progress, Mapping) else None
+    if not isinstance(files, list):
+        return manifest
+    stored = {index: file for index, file in enumerate(files[:MAX_FILES])
+              if isinstance(file, Mapping) and file.get("outcome") in STORED_OUTCOMES}
+    if not stored:
+        return manifest
+    return {**manifest, "files": [item for item in manifest["files"] if item.get("index") not in stored],
+            "settled": [{**file, "index": index} for index, file in sorted(stored.items())]}
+
+
+def retried_positions(manifest: Mapping[str, Any], progress: Mapping[str, Any] | None) -> list[int]:
+    """The request positions that a retry of a partly stored batch sends again: every kept file not yet stored."""
+    return [item["index"] for item in remaining_attempt(manifest, progress)["files"]]
 
 
 def release_committed_preparation(conn: sqlite3.Connection, key: str) -> None:

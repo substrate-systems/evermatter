@@ -16,7 +16,9 @@ uv run --frozen exomem-cloud-rehearsal run --report cloud-rehearsal-report.json
 ```
 
 It needs Docker (privileged containers), Node 24 with npm, git, and the
-pinned `uv`. It needs egress to GitHub, Docker Hub, the npm registry, PyPI and
+pinned `uv`. Set `CELLCTL_SUBSTRATE_CONTRACT_ROOT` to a Substrate checkout that
+holds the commits in `infra/cellctl/tests/fixtures/substrate-contract.json`, as
+the cellctl live suite needs. It needs egress to GitHub, Docker Hub, the npm registry, PyPI and
 Hugging Face for the builds. The stack itself has no egress.
 
 The `Cloud rehearsal` workflow runs the same command on a GitHub runner.
@@ -46,7 +48,7 @@ With `--harness-check`, a failing step passes the check only when `known-finding
 | Piece | How it runs |
 |---|---|
 | Kubernetes | The pinned K3s image (the same gate contract the cellctl live suite reads), privileged in Docker. Traefik, servicelb and metrics-server are off, and secrets are encrypted at rest. |
-| Control database | PostgreSQL 17 with the four control-database roles. It runs Substrate's real `scripts/migrate.ts`, which also applies Substrate's real `scripts/exomem-cloud-grants.sql`. |
+| Control database | PostgreSQL 17 with the four control-database roles. It runs Substrate's real `scripts/migrate.ts`, which also applies Substrate's real `scripts/exomem-cloud-grants.sql`. It then runs the Substrate migrations that cellctl requires and the pin lacks, read from their own commits (`artifact_refs` in `infra/cellctl/tests/fixtures/substrate-contract.json`), with the same SQL as the cellctl live suite. |
 | Substrate | Cloned at a pinned commit (`substrate.SUBSTRATE_COMMIT`) and built with `next build`. `next start` runs in the gateway's pinned Node image on an `--internal` Docker network, so it can reach PostgreSQL and nothing else. A Traefik edge terminates TLS for `substrate.rehearsal.test`. |
 | Gateway | Built from Substrate's `Dockerfile.exomem-gateway`. It is deployed by the platform chart's `cloud-gateway.yaml` behind a Traefik stand-in that terminates TLS for `mcp.rehearsal.test`. |
 | cellctl | Deployed by the platform chart's `cellctl.yaml`, with its RBAC, admission policy and NetworkPolicies. It runs the real `run_loop`. |
@@ -60,7 +62,7 @@ them to local ports and trusts only that CA.
 
 - **Email.** Substrate stores every emailed secret (invite, deletion token) only as an unsalted SHA-256 digest. The rehearsal mints the secret, seeds the digest the way the email path would, and uses the secret as the recipient would.
 - **Paddle.** Checkout binding is seeded. Activation, past-due, recovery and cancellation are real signed webhooks, signed with the run's own secret.
-- **B2 and Hetzner.** Both use cellctl's own doubles, and the key custodian runs its real watch loop over a B2 double. Every per-cell key is the S3 double's one credential. D10's absence proof lists the live S3 double. The node-loss drill (`drill.py`) renders no custodian yet, so a new cell there has no backup key.
+- **B2 and Hetzner.** Both use cellctl's own doubles, and the key custodian runs its real watch loop over a B2 double. It runs from the rehearsal's cellctl image, which holds the key custodian package, not from its own image. Every per-cell key is the S3 double's one credential. D10's absence proof lists the live S3 double. The node-loss drill (`drill.py`) renders no custodian yet, so a new cell there has no backup key.
 - **Neon and Vercel.** They are not involved: PostgreSQL is local and Substrate runs `next start`.
 
 ## Steps
@@ -401,12 +403,15 @@ for a seeded Hetzner-class cell would rehearse the move between classes.
 ## Private-link rehearsal (k3s-link)
 
 `move-cloud-cells-to-local-storage` tasks 6.5 (flannel MTU), 5.7 (agent-token
-rotation) and 5.8 (client-CA rotation). It runs a K3s server with embedded etcd
-and one agent, with no cell images, in about ten minutes. It needs privileged
-Docker and `uvx`, but no `sudo`, so it also runs on a workstation. On a runner,
-dispatch the `Cloud k3s-link rehearsal` workflow. A pull request runs it when
-the k3s role's defaults, its flannel template, re-save helper or client-CA
-helper, the K3s image pin, the ansible-core pin or this harness changes.
+rotation) and 5.8 (client-CA rotation), and `encrypt-cloud-pod-traffic` task
+1.2 (the flannel backend switch and its rollback). It runs a K3s server with
+embedded etcd and one agent, with no cell images. It
+needs privileged Docker, `uvx` and the `wireguard` kernel module loaded; the
+workflow loads it with `modprobe`. The harness itself needs no `sudo`, so it
+also runs on a workstation. On a runner, dispatch the `Cloud k3s-link
+rehearsal` workflow. A pull request runs it when the k3s
+role's defaults, its flannel template, re-save helper or client-CA helper, the
+K3s image pin, the ansible-core pin or this harness changes.
 
 ```
 cd infra/cloud-rehearsal
@@ -415,27 +420,40 @@ uv run --frozen exomem-cloud-rehearsal k3s-link --report k3s-link-report.json
 
 `--label` and `--image-label` add a `key=value` label to every container,
 network and volume it creates, and to the image it builds. That image is
-Alpine with `iputils-ping` and `openssl`. It runs the ping pods, and the k3s
+Alpine with `iputils-ping`, `openssl`, `busybox-extras`, `curl`, `tcpdump`,
+`iproute2` and `wg`. It runs the ping pods, which also serve HTTP, and the k3s
 role's client-CA helper, which the K3s image has no `openssl` for. The helper
 runs in the server's network namespace, on the server's data volume and with
-the server's own `k3s` binary.
+the server's own `k3s` binary. The 1.2 checks run `tcpdump`, `ip` and `wg` from
+that image in a node's network namespace.
 
-The pinned ansible-core renders the k3s role's flannel configuration and the
-values the checks expect from the role's own template and defaults. It uses the
-role's `k3s_flannel_mtu` once it is set. While it is unset, before the rollout
+The pinned ansible-core renders the k3s role's flannel configuration for each
+backend, and the values the checks expect, from the role's own template and
+defaults. It uses the role's `k3s_flannel_mtu` once it is set. While it is unset, before the rollout
 commit, the rehearsal uses the smallest dedicated link the role declares
 (`k3s_vswitch_mtu`, `k3s_wireguard_mtu`), the value that commit sets. The run
 stops before any node starts if the K3s image does not report the role's
 `k3s_version`. The Docker network runs at the Hetzner Cloud network's 1450
 bytes, and the agent lowers its interface to a vSwitch's 1400.
 
-It does not exercise the role's handler that recreates `flannel.1`. Both nodes
-start with the flannel configuration present, and a container restart also
-recreates the node's network namespace, so no old device survives a restart.
+Each node container's first process is a shell that runs K3s. Before it starts
+K3s, the shell moves itself out of the container's root cgroup, as K3s does
+when it is the first process; cgroup v2 refuses the kubelet's cgroups
+otherwise. The 5.7 and 5.8 checks restart K3s by restarting the container,
+which also recreates the node's network namespace and pods. The 1.2 checks stop
+and start K3s under that shell instead. The container, its network namespace
+and its pods then outlive K3s, as they do on a host where systemd stops K3s
+with `KillMode=process`. The switch and the rollback run the steps of the
+role's handler that recreates the flannel device, with the role's device names,
+but not Ansible itself. The inter-node firewall is not modelled; the role's
+contract tests cover its rules.
 
-The checks run in order. A failed 6.5 check blocks only the later 6.5 checks.
-A failed 5.7 or 5.8 check blocks the later 5.8 checks. The client-CA rotation
-runs on the agent token that 5.7 rotates, as the runbook requires:
+The checks run in order. A failed 6.5 check blocks the later 6.5 and 1.2
+checks. A failed 5.7 or 5.8 check blocks the later 5.8 checks. A failed 1.2
+check blocks the later 1.2 checks. The client-CA rotation runs on the agent
+token that 5.7 rotates, as the runbook requires. The 1.2 checks run last, on
+the cluster that 5.8 leaves, so the switch also restarts a server whose client
+CA was rotated:
 
 1. **6.5:** a ping with fragmentation forbidden crosses the agent's link at
    1400 bytes and fails at 1450, in both directions.
@@ -471,7 +489,45 @@ runs on the agent token that 5.7 rotates, as the runbook requires:
     new key, they get 200. Check 6 shows that the disk's agent token gets 401.
 11. **5.8:** a new pod that the scheduler places on the agent runs, and
     `kubectl exec` reaches it through the agent's kubelet.
+12. **1.2:** on VXLAN, the server's ping pod fetches a random marker from the
+    agent's over HTTP while `tcpdump` captures on the agent's link. The capture
+    must hold VXLAN packets and the marker in clear. A capture that cannot see
+    the plaintext could not see a leak in check 15. The check times 20
+    requests.
+13. **1.2:** the switch to `wireguard-native`, by the runbook's steps, server
+    first. Each node gets the role's WireGuard flannel configuration, and the
+    server its `flannel-backend`. K3s stops in place, the node loses
+    `flannel.1` and `flannel-wg`, and K3s starts. Each node must then run
+    `flannel-wg` at the role's WireGuard pod MTU, with no `flannel.1`, on a
+    renewed lease. Every Node's `flannel.alpha.coreos.com/backend-type` must
+    read `wireguard`. Each `flannel-wg` must listen on the role's port, with
+    the other node as its one peer. The ping pods must keep their containers:
+    they still run at the VXLAN pod MTU, which is why the runbook restarts the
+    workloads.
+14. **1.2:** after the workload restart, a pod on each node has `eth0` at the
+    WireGuard pod MTU, and a ping of that full size with fragmentation
+    forbidden crosses the link both ways.
+15. **1.2:** the capture of check 12, on WireGuard. It must hold flannel's
+    WireGuard UDP and host-network traffic (ports 6443 and 10250) only: no
+    VXLAN packet, no other packet and no marker. The check times 20 requests
+    again; the report keeps both timings.
+16. **1.2:** a WireGuard private link, as on a host outside the provider's
+    network. A second, internal Docker network at the role's
+    `k3s_wireguard_mtu` plus WireGuard's 80 bytes carries a `wgexomem`
+    interface in each node's namespace, on the role's port and MTU. Policy
+    routing sends every packet between the node addresses through it. Both
+    WireGuard devices must listen in one namespace. A pod ping at the pod MTU
+    with fragmentation forbidden must cross both layers both ways, and one a
+    byte larger must be refused. A capture inside the private link must hold
+    flannel's WireGuard packets and no fragment. The check removes the private
+    link when it ends.
+17. **1.2:** the rollback to VXLAN, by the same steps. Each node must run
+    `flannel.1` at the VXLAN pod MTU with no `flannel-wg`, and every Node's
+    annotation must read `vxlan`. After the workload restart, a full-size pod
+    ping crosses the link both ways.
 
 The report (`exomem-k3s-link-rehearsal-report-v1`) records each check's
-evidence and the rendered configuration. Exit 0 means every check passed, 1
+evidence and the rendered configuration. Its `cross_node_http_request`
+measurement holds the request timings of checks 12 and 15. Both nodes share
+one kernel and CPU, so it compares the backends on that runner only. Exit 0 means every check passed, 1
 a check failed, and 2 the rehearsal itself failed.

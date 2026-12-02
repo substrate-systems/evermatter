@@ -3561,8 +3561,14 @@ def test_pending_create_cannot_publish_over_an_arriving_file_declaration(service
 
 
 @pytest.mark.parametrize("action", ["append", "bulk_upsert"])
-def test_original_download_allows_a_plain_write_and_refuses_its_changed_basis(original_service, monkeypatch, action):
-    """A real paused download leaves SQL available; the final unit cannot silently recompute its stale batch."""
+def test_original_download_allows_a_plain_write_and_asks_for_a_retry_when_its_basis_moved(
+        original_service, monkeypatch, action):
+    """A real paused download leaves SQL available; the final unit cannot silently recompute its stale batch.
+
+    Defect: the refusal was `COLLECTION_STORE_INPUT_CHANGED`, which the busy intake treats as final, so a queued save
+    that met another write's commit failed. The other write moved what this call prepared, so the call may run again.
+    A batch pins the collection's container guard, which the other write moved, so it keeps that guard's refusal.
+    """
     from exomem import media_jobs, media_store, provenance, runtime_resources, source_custody
     from exomem.collection_store import preview
 
@@ -3610,7 +3616,14 @@ def test_original_download_allows_a_plain_write_and_refuses_its_changed_basis(or
         release.set()
         caller.join(20)
     assert not caller.is_alive() and not results
-    assert len(failures) == 1 and failures[0].code == "COLLECTION_STORE_INPUT_CHANGED"
+    assert len(failures) == 1
+    moved = failures[0]
+    if action == "bulk_upsert":
+        assert moved.code == "STALE_RECORD", moved
+    else:
+        assert moved.code == "COLLECTION_STORE_BASIS_MOVED"
+        assert (moved.details["status"], moved.details["committed"]) == ("retryable", False)
+        assert moved.remediation
     assert original.read_bytes() == expected
     with service.manager.mutation_guard(root):
         manifest, _ = source_custody.read_manifest(root, reference)
@@ -5367,6 +5380,105 @@ def test_a_records_query_that_finds_no_link_index_warms_it_for_the_next_one(serv
     assert cold["unresolved_links"] == ["related"]
     assert warm["rows"][0]["related"] == [reference]
     assert "unresolved_links" not in warm
+
+
+def test_a_row_edit_commits_when_the_collection_views_are_written_again_while_it_reads_its_sources(
+        original_service, monkeypatch):
+    """Defect: a queued Records edit failed COLLECTION_STORE_INPUT_CHANGED, "record dependency basis changed", only
+    because earlier queued edits of other rows had committed. Their publication wrote the collection's own pages again
+    while this edit read the Source its row cites, and the edit compared those pages as if they were its own."""
+    from exomem import provenance
+    from exomem.collection_store import record_inputs
+
+    service, reference, _original, expected, _source_path = original_service
+    root = service.root
+    body = provenance.encode_origin({"inputs": {"original": {"representation": "original",
+        "reference": reference, "version": hashlib.sha256(expected).hexdigest(), "size": len(expected)}},
+        "assessments": [], "bindings": []}) + "\nRetain the observation.\n"
+    for title in ("First observation", "Second observation"):
+        call(root, "record_memory", action="append", collection=CID, item={"title": title}, body=body,
+             why="retain the observation")
+    row = next(row for row in call(root, "record_memory", action="query", collection=CID)["rows"]
+               if row["title"] == "Second observation")
+    acquire, published = record_inputs.acquire, []
+
+    def publish_the_collection_pages_while_acquiring(*args, **kwargs):
+        acquire(*args, **kwargs)
+        # The collection page and its summary view: pages of the whole collection, never this row's own.
+        for page in sorted((root / "Knowledge Base/Records/Work").rglob("_*.md")):
+            # Another row's publication installs the same page anew: equal bytes in a new file.
+            staged = page.with_name(f".{page.name}.publishing")
+            staged.write_bytes(page.read_bytes())
+            os.replace(staged, page)
+            published.append(page.name)
+
+    monkeypatch.setattr(record_inputs, "acquire", publish_the_collection_pages_while_acquiring)
+    receipt = call(root, "record_memory", action="update", collection=CID, item_id=row["id"], changes={"count": 2},
+                   why="count the observation")
+    assert published
+    assert receipt["outcome"] == "committed", receipt
+    rows = call(root, "record_memory", action="query", collection=CID)["rows"]
+    assert {row["title"]: row.get("count") for row in rows}["Second observation"] == 2
+
+
+@pytest.mark.parametrize("selector", ["guards", "item_id"])
+def test_a_row_edit_whose_collection_another_write_moves_while_it_reads_its_sources(original_service, monkeypatch, selector):
+    """Defect: an edit whose caller pinned the row's guards was refused `COLLECTION_STORE_BASIS_MOVED`, a retryable
+    refusal, when another write moved the collection while the edit read the Source its row cites. Its replay could
+    only fail `STALE_RECORD`, and inline the busy intake queued it instead of refusing it at once. An edit by `item_id`
+    binds its guards again on each attempt, so it stays retryable."""
+    from exomem import provenance, runtime_resources
+    from exomem.collection_store import record_inputs
+
+    service, reference, _original, expected, _source_path = original_service
+    root = service.root
+    monkeypatch.setenv(runtime_resources.SYNC_WORKERS_ENV, "2")
+    body = provenance.encode_origin({"inputs": {"original": {"representation": "original",
+        "reference": reference, "version": hashlib.sha256(expected).hexdigest(), "size": len(expected)}},
+        "assessments": [], "bindings": []}) + "\nRetain the observation.\n"
+    call(root, "record_memory", action="append", collection=CID, item={"title": "Observation"}, item_key=ROW, body=body,
+         why="retain the observation")
+    view = call(root, "record_memory", action="query", collection=CID)
+    (row,) = view["rows"]
+    if selector == "guards":
+        selected = {"item_key": ROW, "expected_container_hash": view["snapshot"],
+                    "expected_item_version": row["item_version"]}
+    else:
+        selected = {"item_id": row["id"]}
+    # A held candidate sends the edit through the path that reads its sources off the store thread.
+    with pytest.raises(OpError) as invalid:
+        call(root, "record_memory", action="update", collection=CID, changes={"count": "invalid"},
+             why="count the observation", **selected)
+    held = invalid.value.details["held"]["held_id"]
+    acquire, entered, release, failures, results = record_inputs.acquire, threading.Event(), threading.Event(), [], []
+
+    def paused_acquire(*args, **kwargs):
+        entered.set()
+        assert release.wait(20), "test did not release the edit"
+        acquire(*args, **kwargs)
+
+    def edit():
+        try:
+            results.append(call(root, "record_memory", action="update", collection=CID, changes={"count": 2},
+                                held=held, why="count the observation", **selected))
+        except BaseException as error:  # noqa: BLE001 - report the caller's failure on the test thread
+            failures.append(error)
+
+    monkeypatch.setattr(record_inputs, "acquire", paused_acquire)
+    caller = threading.Thread(target=edit)
+    caller.start()
+    try:
+        assert entered.wait(10), f"the edit never read its sources: replies={results}; failures={failures}"
+        assert call(root, "record_memory", action="append", collection=CID, item={"title": "Independent"},
+                    item_key=LATER, why="independent write")["outcome"] == "committed"
+    finally:
+        release.set()
+        caller.join(20)
+    assert not caller.is_alive() and not results, results
+    (refused,) = failures
+    assert isinstance(refused, OpError), repr(refused)
+    assert refused.code == ("STALE_RECORD" if selector == "guards" else "COLLECTION_STORE_BASIS_MOVED"), refused
+    assert sorted(titles(root, CID)) == ["Independent", "Observation"]
 
 
 def test_a_write_that_records_source_dependencies_waits_for_a_read_beside_the_store_thread(original_service, monkeypatch):

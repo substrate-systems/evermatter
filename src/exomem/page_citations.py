@@ -445,9 +445,11 @@ def _visible_targets(session, root: Path, keys: dict[str, str | None]) -> set[st
     """
     operation = session._authorization
     projector = _LinkProjector.create(root, None, policy=operation.policy, cold_index="never",
-                                      authorize_path=operation.allows_file)
+                                      authorize_path=operation.allows_file, authorize_paths=operation.allows_files)
     if not projector.index_available():
         return None
+    projector.prime_links(memory_refs.memory_ref(key.removeprefix("memory:")) for key in keys.values()
+                          if key is not None and key.startswith("memory:"))
     readable = set()
     for ref, key in keys.items():
         if key is None:

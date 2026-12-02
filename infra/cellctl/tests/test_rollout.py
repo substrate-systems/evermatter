@@ -336,3 +336,36 @@ def test_clone_claim_name_follows_the_annotated_snapshot() -> None:
     assert clone_claim_name("cell-snapshot-abc123") == "cell-clone-abc123"
     assert clone_claim_name(SNAPSHOT_NAME + "-x").startswith(CLONE_CLAIM_NAME)
     assert clone_claim_name("other-name") == "other-name"
+
+
+# --- require-attested-cloud-deploys 4.9: no upgrade while an export packs ----
+
+
+def test_a_cell_with_an_export_in_packing_starts_no_upgrade_but_a_cell_without_one_does() -> None:
+    rows, observations = _cells(["agent-1", "agent-2"])
+    owner = _rollout_row(cell_id="ffffffffffffffff", rollout_priority=0, observed_image=IMAGE_B)
+    rows.append(owner)
+    observations[owner.cell_id] = _obs(statefulset_image=IMAGE_B, pv_node="agent-3")
+
+    chosen = select_upgrade_candidates(
+        rows, observations, RolloutRow(), IMAGE_B, now=NOW, restore_active=False, concurrency_per_node=4,
+        exporting=frozenset({rows[0].cell_id}),
+    )
+
+    assert chosen == {rows[1].cell_id}
+
+
+def test_an_exporting_canary_holds_the_whole_fleet_until_its_export_leaves_packing() -> None:
+    rows, observations = _cells(["agent-1", "agent-2"])
+    owner = _rollout_row(cell_id="ffffffffffffffff", rollout_priority=0, observed_image=IMAGE_A)
+    rows.append(owner)
+    observations[owner.cell_id] = _obs(pv_node="agent-3")
+
+    def chosen(exporting: frozenset[str]) -> set[str]:
+        return select_upgrade_candidates(
+            rows, observations, RolloutRow(), IMAGE_B, now=NOW, restore_active=False,
+            concurrency_per_node=4, exporting=exporting,
+        )
+
+    assert chosen(frozenset({owner.cell_id})) == set()
+    assert chosen(frozenset()) == {owner.cell_id}

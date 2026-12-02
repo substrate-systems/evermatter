@@ -34,6 +34,7 @@ from typing import Any, Literal, NamedTuple, TypeVar
 from . import (
     access,
     call_spans,
+    context_refs,
     deferred_index,
     entity_recurrence,
     entity_types,
@@ -561,6 +562,50 @@ class RelationMatch:
     resolved_relation: str | None = None
 
 
+#: What a participant's qualifying edge gives its match: (relation type, direction, counterpart,
+#: matched via, matched key).
+_MatchedEdge = tuple[str | None, str, str, str, str | None]
+
+
+class _ParticipantMatches(Mapping[str, RelationMatch]):
+    """Each participant's `RelationMatch`, built when a caller reads that participant.
+
+    A hub has thousands of participants and a caller shows the match of the few it returns. The
+    participants and each one's qualifying edge are fixed when the lookup ends; only the match
+    object waits for its first read, and a second read returns the same object.
+    """
+
+    __slots__ = ("_edges", "_identity", "_matches")
+
+    def __init__(
+        self,
+        edges: dict[str, _MatchedEdge],
+        identity: Callable[[str | None, str], tuple[str | None, str | None]],
+    ) -> None:
+        self._edges = edges
+        self._identity = identity
+        self._matches: dict[str, RelationMatch] = {}
+
+    def __getitem__(self, page: str) -> RelationMatch:
+        match = self._matches.get(page)
+        if match is None:
+            relation_type, direction, counterpart, matched_via, matched_key = self._edges[page]
+            match = self._matches[page] = RelationMatch(
+                relation_type, direction, counterpart, matched_via,
+                *self._identity(matched_key, matched_via),
+            )
+        return match
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._edges)
+
+    def __len__(self) -> int:
+        return len(self._edges)
+
+    def __contains__(self, page: object) -> bool:
+        return page in self._edges
+
+
 @dataclass(frozen=True)
 class RelationFilterResult:
     """Outcome of a relation-participant lookup.
@@ -574,7 +619,7 @@ class RelationFilterResult:
 
     status: str
     paths: frozenset[str] = frozenset()
-    provenance: dict[str, RelationMatch] = dataclass_field(default_factory=dict)
+    provenance: Mapping[str, RelationMatch] = dataclass_field(default_factory=dict)
     reason: str | None = None
 
 
@@ -730,7 +775,10 @@ def holds_page(vault_root: Path, rel_path: str, *, source_hash: str, reference: 
                 "UNION ALL SELECT 1 FROM graph_parent_refs WHERE path = ? AND parent_ref = ? "
                 "UNION ALL SELECT 1 FROM graph_dependency_coverage "
                 "WHERE source_path = ? AND source_hash = ? LIMIT 1",
-                (rel_path, source_hash, rel_path, reference, rel_path, source_hash),
+                (
+                    rel_path, source_hash, rel_path, context_refs.stored(reference),
+                    rel_path, source_hash,
+                ),
             ).fetchone() is not None
         finally:
             conn.close()
@@ -3138,7 +3186,9 @@ def write_page_graph_rows(
     rel = rows.rel
     parent = PageGraphRecords(
         "graph_parent_refs", ("path", "parent_ref"),
-        ((rel, rows.parent_ref),) if rows.parent_ref is not None else (), replace=True,
+        # The cache is keyed by the stored reference, so a unit reference in either scheme finds it.
+        ((rel, context_refs.stored(rows.parent_ref)),) if rows.parent_ref is not None else (),
+        replace=True,
     )
     if derived_columns:
         dependencies = PageGraphRecords(
@@ -11356,8 +11406,9 @@ class EpistemicGraphIndex:
         finally:
             conn.close()
 
-        paths: set[str] = set()
-        provenance: dict[str, RelationMatch] = {}
+        # Each participant with its first admitted match, which owns the page's provenance.
+        matched_edges: dict[str, _MatchedEdge] = {}
+        verdict = allowed_paths.get
 
         def _query_identity(
             matched_key: str | None, matched_via: str
@@ -11384,26 +11435,15 @@ class EpistemicGraphIndex:
             matched_via: str,
             matched_key: str | None,
         ) -> None:
+            # The batch pass above admitted most of these pages; any other page is decided here.
             if (
                 (anchor_rel is not None and page == anchor_rel)
-                or not _path_allowed(str(page))
-                or not _path_allowed(str(counterpart))
+                or not (verdict(page) or _path_allowed(page))
+                or not (verdict(counterpart) or _path_allowed(counterpart))
             ):
                 return
-            paths.add(page)
-            if page in provenance:
-                return
-            # The first admitted match owns page provenance.
-            requested_relation, resolved_relation = _query_identity(
-                matched_key, matched_via
-            )
-            provenance[page] = RelationMatch(
-                relation_type,
-                cand_dir,
-                counterpart,
-                matched_via,
-                requested_relation,
-                resolved_relation,
+            matched_edges.setdefault(
+                page, (relation_type, cand_dir, counterpart, matched_via, matched_key)
             )
 
         for src_path, dst_path, relation_type, matched_via, matched_key, symmetric, _edge in rows:
@@ -11457,7 +11497,9 @@ class EpistemicGraphIndex:
                     )
 
         return RelationFilterResult(
-            status="available", paths=frozenset(paths), provenance=provenance
+            status="available",
+            paths=frozenset(matched_edges),
+            provenance=_ParticipantMatches(matched_edges, _query_identity),
         )
 
     def relation_edges(
@@ -15565,7 +15607,7 @@ def _file_node(
             vault_root, page, selects=note_types.governed_endpoint, type_basis=type_basis
         ),
         activation_signal_version=activation._signal_version(page),
-        exomem_id=memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD)),
+        exomem_id=memory_refs.read_identity(frontmatter).id,
     )
 
 
@@ -16913,7 +16955,10 @@ def _current_page_unit(
         return unanswered("missing", "missing_parent")
     except (OSError, UnicodeError):
         return unanswered("missing", "parent_unavailable")
-    if parent_ref is not None and memory_refs.ref_from_markdown(source) != parent_ref:
+    if parent_ref is not None and (
+        context_refs.stored(memory_refs.ref_from_markdown(source))
+        != context_refs.stored(parent_ref)
+    ):
         return unanswered("missing", "parent_ref_mismatch")
     try:
         loader = (
@@ -17609,6 +17654,7 @@ class GraphView:
         parent_ref, separator, _fragment = str(unit_ref or "").rpartition("#")
         if not separator or not parent_ref:
             return [], False
+        parent_ref = context_refs.stored(parent_ref)
         if parent_ref not in self._unit_parents:
             candidates: list[str] = []
             overflow = False
@@ -17875,8 +17921,11 @@ class GraphView:
             if metadata.get("stored_relationship"):
                 target = self.parent(str(metadata["bound_target_path"]))
                 target_ref = metadata["bound_target_parent"]
-                if (target is None or parent.structure.parent_ref != metadata["bound_source_parent"]
-                        or (target_ref is not None and target.structure.parent_ref != target_ref)):
+                if (target is None or context_refs.stored(parent.structure.parent_ref)
+                        != context_refs.stored(metadata["bound_source_parent"])
+                        or (target_ref is not None
+                            and context_refs.stored(target.structure.parent_ref)
+                            != context_refs.stored(target_ref))):
                     return None
                 fragment = metadata.get("target_fragment")
                 if fragment and target.structure.resolve_fragment(fragment).index is None:
@@ -17984,9 +18033,11 @@ class GraphView:
             if (
                 path is not None
                 and target is not None
-                and target.structure.parent_ref == parent_ref
+                and target.structure.parent_ref is not None
+                and context_refs.stored(target.structure.parent_ref)
+                == context_refs.stored(parent_ref)
             ):
-                reference = semantic_units._anchored_unit_ref(parent_ref, anchor)
+                reference = semantic_units._anchored_unit_ref(target.structure.parent_ref, anchor)
                 current = target.structure.resolve_unit(reference)
                 if current.index is not None:
                     unit = target.structure.units[current.index]
@@ -18164,9 +18215,12 @@ class GraphView:
             for key in references[reference]:
                 landed[key] = None
             target = self.parent(identity.parent_path)
-            parent_ref = unit_anchors.identity_parent(identity)
-            if target is None or target.structure.parent_ref != parent_ref:
+            # The identity holds the stored reference; the unit is bound with the page's own.
+            if target is None or target.structure.parent_ref is None or context_refs.stored(
+                target.structure.parent_ref
+            ) != context_refs.stored(unit_anchors.identity_parent(identity)):
                 continue
+            parent_ref = target.structure.parent_ref
             current = semantic_units._anchored_unit_ref(parent_ref, identity.anchor)
             match = target.structure.resolve_unit(current)
             if match.index is None:

@@ -929,7 +929,7 @@ def _caught_up(root: Path, scope: ExitStack, catch_up: bool) -> tuple[StoreSnaps
 
 
 @contextmanager
-def snapshot(vault_root: Path, *, join_request: bool = True) -> Iterator[StoreSnapshot]:
+def snapshot(vault_root: Path, *, join_request: bool = True, holder: str | None = None) -> Iterator[StoreSnapshot]:
     """Open one consistent view of a store-mode vault's store.
 
     The first read pins the WAL snapshot, so ``revision`` is the revision that every later read
@@ -941,6 +941,7 @@ def snapshot(vault_root: Path, *, join_request: bool = True) -> Iterator[StoreSn
     Inside ``request_snapshot`` on the same thread and vault, the request's own view is returned.
     A worker with inherited context must see that revision too, or refuse so the caller can retry the request.
     Under a mutation guard, ``join_request=False`` reads commits made after request preflight.
+    ``holder`` names a reader outside any request (a fixed label) for the WAL bound, as ``request_snapshot`` does.
     """
     root = Path(vault_root)
     scope = _REQUEST.get() if join_request else None
@@ -952,7 +953,7 @@ def snapshot(vault_root: Path, *, join_request: bool = True) -> Iterator[StoreSn
     # never takes the lease, so page reads also serve a store that its writer has not migrated yet.
     oldest = schema.VAULT_STORE_READ_SCHEMA_VERSION
     with (
-        connection.pinned_read(path, _HOLDER.get()),
+        connection.pinned_read(path, holder or _HOLDER.get()),
         connection.store_reader(path, runtime.reader_pool(root, path), oldest=oldest) as reader,
     ):
         reader.execute("BEGIN")

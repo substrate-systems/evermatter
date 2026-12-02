@@ -17,7 +17,8 @@ waits) rides beside it under `diagnostics`.
 
 A producer states its next call and its outcome in its own details, in command terms, so that this
 module keeps no knowledge of any producer: `retry_with` (arguments to change on the call that was
-refused), `retry_call` (the whole of a different call) and `fate` (what happened to the data).
+refused), `retry_call` (the whole of a different call) and `fate` (what happened to the data). A typed
+tool refuses a call before any command exists and states no next call: it names what to fix in `message`.
 """
 
 from __future__ import annotations
@@ -51,6 +52,8 @@ _PENDING_CODE = "MUTATION_ACKNOWLEDGEMENT_PENDING"
 #: `retry.after_s` the seam defaults to when the producer gave no wait.
 _COMPOSED_REFUSALS = {
     "COLLECTION_STORE_BUSY": ("Records are busy with other work right now.", 5),
+    # No wait: the change that moved the save's basis has already landed, so a resend can run now.
+    "COLLECTION_STORE_BASIS_MOVED": ("Records changed while this save was being prepared.", None),
     "MUTATION_BUSY": ("Memory is busy with another change right now.", 5),
     "MUTATION_WARMING": ("Memory is still starting up.", 10),
     _PENDING_CODE: ("The change was sent, but memory has not confirmed it yet.", None),

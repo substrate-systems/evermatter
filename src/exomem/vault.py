@@ -491,7 +491,27 @@ _FM_OPEN = "(?:\ufeff)?---\\r?\\n"
 _FM_CLOSE = r"(?:\r?\n|(?<=\n))---(?:\r?\n|\Z)"
 _FM_PATTERN = re.compile(r"^" + _FM_OPEN + r"(.*?)" + _FM_CLOSE + r"(.*)", re.DOTALL)
 _FM_OPEN_BYTES = re.compile((r"^" + _FM_OPEN).encode("utf-8"))
+_BYTE_ORDER_MARK = b"\xef\xbb\xbf"
 _FM_CLOSE_BYTES = re.compile(_FM_CLOSE.encode("utf-8"))
+# The grammar above allows one byte-order mark, so a fence behind several never matches it.
+# Such a page opens a fence all the same: its metadata is ambiguous, never proof of none.
+_FM_FENCE_OPENING = re.compile(r"^\ufeff*---\r?\n")
+_FM_FENCE_OPENING_BYTES = re.compile(rb"^(?:\xef\xbb\xbf)*---\r?\n")
+_REPEATED_MARKS_MESSAGE = (
+    "frontmatter fence sits behind more than one byte-order mark: "
+    "remove the extra byte-order marks before the opening fence"
+)
+
+
+def opens_frontmatter_fence(data: str | bytes) -> bool:
+    """Whether a page opens a frontmatter fence behind any run of byte-order marks.
+
+    A caller asks it only after the grammar (`_FM_PATTERN`, `_FM_OPEN_BYTES`) refused the page: then a
+    fence that is still there means unreadable metadata (an unclosed block, or marks beyond the one
+    the grammar skips), which no caller may take as a page without metadata.
+    """
+    pattern = _FM_FENCE_OPENING_BYTES if isinstance(data, bytes) else _FM_FENCE_OPENING
+    return pattern.match(data) is not None
 _LOCK_NAMESPACES = frozenset(
     {"activation-manifest", "semantic-creation", "lexical-catalog-publication"}
 )
@@ -3503,6 +3523,7 @@ class _BatchWorkspace:
                                     device = os.fstat(parent.descriptor).st_dev
                                     chunks = copied.enter_context(contextlib.closing(media_capacity.metered_chunks(
                                         artifact.allocation_vault, device, chunks,
+                                        upload_size=os.fstat(artifact.descriptor).st_size,
                                     )))
                             published = held_fs.publish_bytes(
                                 filesystem,
@@ -8666,8 +8687,13 @@ def read_frontmatter_header(
     # A failed opener is ordinary prose, including an arbitrarily long first line.
     header = bytearray()
     header.extend(read(3))
-    if header == b"\xef\xbb\xbf":
-        header.extend(read(3))
+    while header and len(header) % 3 == 0 and header == _BYTE_ORDER_MARK * (len(header) // 3):
+        if len(header) >= max_bytes:
+            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter exceeds its byte budget")
+        more = read(3)
+        if not more:
+            return b""  # a file of byte-order marks alone is an empty note
+        header.extend(more)
     if not header.endswith(b"---"):
         return b""
     header.extend(read(1))
@@ -8675,6 +8701,8 @@ def read_frontmatter_header(
         header.extend(read(1))
     opening = _FM_OPEN_BYTES.fullmatch(header)
     if opening is None:
+        if opens_frontmatter_fence(bytes(header)):
+            raise FrontmatterError("INVALID_FRONTMATTER", _REPEATED_MARKS_MESSAGE)
         return b""
     start = len(header)
     while True:
@@ -8718,8 +8746,12 @@ def parse_frontmatter(
     m = _FM_PATTERN.match(text)
     if not m:
         # These delimiters are the fixed frontmatter format, not a rule about prose meaning.
-        if custody and text.removeprefix("\ufeff").startswith(("---\n", "---\r\n")):
-            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter block is not terminated")
+        if custody and opens_frontmatter_fence(text):
+            repeated = text.startswith("\ufeff\ufeff")
+            raise FrontmatterError(
+                "INVALID_FRONTMATTER",
+                _REPEATED_MARKS_MESSAGE if repeated else "frontmatter block is not terminated",
+            )
         return {}, text, None
     fm_text = m.group(1)
     body = m.group(2)
@@ -9930,7 +9962,7 @@ def lineage_link_targets(vault_root: Path, target_rel_path: str) -> tuple[str, .
     if not has_block:
         front = {}
     claimed = page_lineage.iter_claims(
-        rel, front, memory_refs.normalize_id(front.get(memory_refs.ID_FIELD)),
+        rel, front, memory_refs.read_identity(front).id,
         relayout_record.load(root),
     )
     kept: list[str] = []
@@ -9940,9 +9972,7 @@ def lineage_link_targets(vault_root: Path, target_rel_path: str) -> tuple[str, .
             holder, _held_body, held_block = parse_frontmatter(
                 held.decode("utf-8", errors="replace")
             )
-            if held_block is not None and memory_refs.normalize_id(
-                holder.get(memory_refs.ID_FIELD)
-            ) is not None:
+            if held_block is not None and memory_refs.read_identity(holder).id is not None:
                 continue
         kept.append(prior)
     return tuple(kept)
@@ -11755,6 +11785,7 @@ def prepend_log_entry(
     if provenance is not None:
         # The fixed fence token versions the operation-log protocol, not vocabulary.
         encoded = json.dumps(provenance, ensure_ascii=False, sort_keys=True).replace("`", "\\u0060")
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         new_entry += f"\n```exomem-operation-v1\n{encoded}\n```\n"
     new_entry = with_newline(new_entry, newline)
     if new_entry in log_text:
@@ -12000,6 +12031,7 @@ def _operation_log_entries(text: str, parser: MarkdownIt) -> list[dict[str, Any]
         stop = sections[index + 1] if index + 1 < len(sections) else len(tokens)
         entry: dict[str, Any] = {"date": stamp, "op": op, "path": title}
         for token in tokens[at:stop]:
+            # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
             if token.type != "fence" or token.info != "exomem-operation-v1" or token.level != 0:
                 continue
             try:

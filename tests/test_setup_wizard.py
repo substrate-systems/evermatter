@@ -312,6 +312,18 @@ def test_hook_step_permission_error_reports_a_step_not_a_traceback(
     assert "idempotent" in out
 
 
+def test_setup_shows_a_stamp_warning_instead_of_dropping_it(tmp_path: Path) -> None:
+    from exomem import hook_stamp
+
+    vault, home = _messy_vault(tmp_path), tmp_path / "home"
+    (home / "hooks" / hook_stamp.STAMP_NAME).mkdir(parents=True)
+
+    code, out = _setup(vault, home, Recorder(), with_hooks=True)
+
+    assert code == 0
+    assert f"hooks: [warning: could not write {hook_stamp.STAMP_NAME}" in out
+
+
 def test_setup_generates_access_policy(tmp_path: Path) -> None:
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     code, out = _setup(vault, home, Recorder())

@@ -67,3 +67,5 @@ relations:
   precedes: {description: Comes before in time, family: order, direction: directed, inverse: follows, origins: [semantic_relation], behaviours: [earlier_than_target]}
   follows: {description: Comes after in time, family: order, direction: directed, inverse: precedes, origins: [semantic_relation], behaviours: [later_than_target]}
   assesses: {description: Assesses how far a claim holds, family: assessment, direction: directed, origins: [semantic_relation], behaviours: [names_assessed_claim]}
+  # Names where a page's entries are kept: its object is a structured collection's manifest page, the one target no other relation admits.
+  recorded_in: {description: Has its records in, family: recording, direction: directed, origins: [semantic_relation], endpoints: {subject: [role:compiled, role:entity], object: [role:collection]}}

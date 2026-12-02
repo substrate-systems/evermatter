@@ -120,7 +120,7 @@ def _stored_referrer(
     if not anchors:
         return None
     # A page without a memory ID has a public path reference and a null stored parent.
-    if parent == context_refs.vault_ref(path):
+    if context_refs.stored(parent) == context_refs.stored(context_refs.vault_ref(path)):
         parent = None
     with read.snapshot(root) as snapshot:
         tx = snapshot.connection
@@ -204,7 +204,8 @@ def require_available_names(
         aliases = unit_anchors.lookup_many(snapshot.connection, names)
     for reference, target in aliases.items():
         path, name, after = names[reference]
-        if target.parent_path == path and unit_anchors.identity_parent(target) == after.parent_ref:
+        if target.parent_path == path and context_refs.stored(
+                unit_anchors.identity_parent(target)) == context_refs.stored(after.parent_ref):
             current = after.resolve_unit(semantic_units._anchored_unit_ref(after.parent_ref, target.anchor)).unit
             if current is not None and after.resolve_fragment("^" + name).unit == current:
                 continue

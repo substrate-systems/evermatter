@@ -190,6 +190,11 @@ class Handoff(Launcher):
     def pid(self):
         return 100 if self.serving else super().pid
 
+    @property
+    def standby_alive(self):
+        # The standby is simulated, so no process shows that it runs. It runs until the handoff ends.
+        return True
+
     async def stop(self, timeout):
         self.serving = False
         await super().stop(timeout)

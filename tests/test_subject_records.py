@@ -21,8 +21,10 @@ from test_page_citations import publish
 from test_working_set_index import _seed_structure
 
 from exomem import (
+    commands,
     lexstore,
     page_citations,
+    read_next_action,
     record_governance,
     request_budget,
     subject_records,
@@ -335,6 +337,30 @@ def test_a_request_whose_task_context_ran_out_of_time_still_serves_the_sums(worl
     assert packet["task_context"]["state"] == "partial"
     [entry] = blocks(packet)
     assert entry["state"] == "ready" and entry["total"] == {"sum": 80, "rows": 4}
+
+
+def test_a_packet_whose_lanes_spend_all_their_room_still_carries_the_named_persons_sums(world, monkeypatch):
+    """Lanes that spend every character they are given leave the ledger entry, charged after them, no room, not
+    even for a stub, unless the room is held back first (seen on 1 Dec 2026). Here the lanes spend their whole budget."""
+    compose = commands._op_activate_context_body
+
+    def spending_everything(vault_root, turn, max_chars, **kwargs):
+        packet = compose(vault_root, turn, max_chars, **kwargs)
+        given = working_set.clamp_budget(max_chars) - read_next_action.MAX_CHARS - kwargs.get("reserved_chars", 0)
+        packet["budget"]["used_chars"] = max(packet["budget"]["used_chars"], given)
+        return packet
+
+    monkeypatch.setattr(commands, "_op_activate_context_body", spending_everything)
+    packet = _activate(world.root, turn=TURN)
+    [entry] = blocks(packet)
+    assert entry["state"] == "ready" and entry["total"] == {"sum": 80, "rows": 4}
+    assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
+
+
+def test_a_turn_that_touches_no_ledger_holds_back_no_room(world):
+    assert subject_records.reserve(world.root, "what is Mara reading", 5700) == 0
+    assert subject_records.reserve(world.root, TURN, 5700) == int(5700 * subject_records.RESERVE_SHARE)
+    assert subject_records.reserve(world.root, TURN, 2000) == subject_records.RESERVE_FLOOR
 
 
 def test_the_sums_read_the_store_twice_however_many_rows_cite_the_person(world, monkeypatch):

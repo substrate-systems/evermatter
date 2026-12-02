@@ -61,6 +61,7 @@ from . import client_config as client_config_module
 from . import cloud_cell as cloud_cell_module
 from . import compile_proposal as compile_proposal_module
 from . import context_pack as context_pack_module
+from . import context_refs
 from . import context_roles as context_roles_module
 from . import context_views as context_views_module
 from . import contradiction_stance as contradiction_stance_module
@@ -126,9 +127,11 @@ from . import ocr_facts as ocr_facts_module
 from . import overview as overview_module
 from . import page_ids as page_ids_module
 from . import page_names as page_names_module
+from . import picture_pointers as picture_pointers_module
 from . import plan_memory as plan_memory_module
 from . import plan_progress as plan_progress_module
 from . import procedure_approval_operation as procedure_approval_operation_module
+from . import prominence as prominence_module
 from . import promotions as promotions_module
 from . import provenance as provenance_module
 from . import public_tools as public_tools_module
@@ -161,6 +164,7 @@ from . import semantic_writes as semantic_writes_module
 from . import sensitivity_classes as sensitivity_classes_module
 from . import set_frontmatter_field as set_frontmatter_field_module
 from . import set_take as set_take_module
+from . import skill_block as skill_block_module
 from . import source_coverage as source_coverage_module
 from . import speech_attach_schema as speech_attach_schema_module
 from . import state_paths as state_paths_module
@@ -809,7 +813,7 @@ def op_configure_memory(
     action: Literal["inspect", "set", "clear"] = "inspect",
     prominence: str | None = None,
     expected_revision: str | None = None,
-    context: Literal["coding", "conversation"] | None = None,
+    context: Literal[prominence_module.CONTEXTS] | None = None,
 ) -> dict:
     """Inspect or change saved Evermatter engagement for this vault.
 
@@ -859,7 +863,7 @@ def op_configure_memory(
 
             writer_lease.mark_active_mutation_committed()
     engagement = prominence_module.resolved()
-    engagement["change_with"] = prominence_module.configuration_route()
+    engagement["change_with"] = prominence_module.configuration_route(plain_settings=False)
     # The gate this request already resolved, not the level. Under the
     # unreadable-record floor the level says `balanced` while capture is
     # withheld, and an envelope derived from the level alone would hand the
@@ -3180,7 +3184,7 @@ def op_find(
         # principal so the edge view a relation filter or `unit.dimension` reads decides under the
         # purpose the release gate below decides under, or a purpose-conditioned rule withholds a
         # page from the hits and not from the filter that names it. Undeclared, nothing is rebound.
-        with principal_module.declared_purpose_scope(purpose):
+        with principal_module.declared_purpose_scope(purpose), find_module.reading_within_budget():
             hits = find_module.find(
                 vault_root,
                 query=query,
@@ -3242,7 +3246,8 @@ def op_find(
                     "status": "disabled",
                     "reason": "explain_does_not_trace_dataset_values",
                 }
-            else:
+            elif not request_budget_module.skipped_at_deadline(dataset_values_module.LANE):
+                # The lane stops at the deadline card by card, so it starts whenever time is left.
                 with find_module._span(timings, "dataset_values"):
                     value_lane = dataset_values_module.search(
                         vault_root, query=query, scope=scope, admit_path=admit_path, limit=retrieval_limit
@@ -3263,6 +3268,12 @@ def op_find(
         with find_module._span(timings, "release_gate"):
             release = egress_module.annotate_hits(vault_root, hits, limit=limit, purpose=purpose)
             hits = release.hits
+            # Per reader, on the released copies only, never on a cached candidate. Each pointer passes
+            # its own release check, so a refused picture drops alone and the hit keeps its content.
+            try:
+                picture_pointers_module.attach(vault_root, hits, purpose=purpose)
+            except Exception:  # noqa: BLE001 - optional enrichment soft-fails
+                log.warning("picture pointers unavailable", exc_info=True)
         # A stopped keyword scan shortens the result only when release kept fewer hits than the limit.
         find_module.settle_partial_coverage(partial_coverage, hits, limit=limit)
         if dimension_groups:
@@ -3561,7 +3572,7 @@ def _refuse_withheld_page_seed(vault_root: Path, path: str) -> get_page_module.G
 
 def _snapshot_memory_ref(vault_root: Path, path: str, frontmatter: Mapping[str, Any]) -> str | None:
     """A canonical ref only when the index agrees with this exact snapshot."""
-    normalized = memory_refs_module.normalize_id(frontmatter.get("exomem_id"))
+    normalized = memory_refs_module.read_identity(frontmatter).id
     if normalized is None:
         return None
     expected = memory_refs_module.memory_ref(normalized)
@@ -3617,6 +3628,7 @@ def _search_result_from_hit(hit: dict) -> SearchResult:
         media_type=hit.get("media_type"),
         media_file=hit.get("media_file"),
         capture_date_source=hit.get("capture_date_source"),
+        label=hit.get("label"),
         ref=hit.get("ref"),
         corrected_by=hit.get("corrected_by"),
     )
@@ -5489,6 +5501,7 @@ def _replacement_review_hash(
     predecessor_path: str,
     predecessor_hash: str,
 ) -> str:
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     payload = json.dumps(
         {
             "schema": "exomem.replacement-preview.v1",
@@ -7473,10 +7486,10 @@ def op_activate_context(
     response_detail: Literal["compact", "full"] = "compact",
     pending_write_refs: list[str] | None = None,
 ) -> dict:
-    """Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.
+    """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. records holds the newest rows it reached; for a header without rows, run its call.
 
     Args:
-        turn: The user's message, word for word; never a summary.
+        turn: The current request to find context for, not the conversation.
         max_chars: Text to return, 500 to 8,000 characters.
         purpose: Why you recall, when the user's sharing rules depend on it.
         continuity: Your last recall's continuity value, unchanged; omit in a new conversation.
@@ -7485,7 +7498,7 @@ def op_activate_context(
         session: Conversation id, if any.
         workspace: Project, if any.
         conversation: Excerpts that bear on this message, and refs already read; never the whole history.
-        trigger: task_refresh when the subject changed without a new message: same turn, new subject in conversation.focus.
+        trigger: task_refresh for a new subject but no new message, or next_action asks: same turn, subject in conversation.focus.
         initiator: Who started this call. It grants nothing.
         native_skills: Skills your application already loads.
         response_detail: compact (default) fits most calls; full adds debugging diagnostics.
@@ -7547,6 +7560,11 @@ def op_activate_context(
     # Finalization and logging share the leaf's budget, including error paths.
     bound_token = None
     activation_scope = ExitStack()
+    # What the final guard kept of the task context compile found, read for the activation log below.
+    from . import context_task as context_task_module
+
+    guard_counts: dict[str, int] = {}
+    activation_scope.callback(context_task_module.GUARD_COUNTS.reset, context_task_module.GUARD_COUNTS.set(guard_counts))
     try:
         from .collection_store import ownership
 
@@ -7595,6 +7613,16 @@ def op_activate_context(
                         capture_policy = capture_carrier_module.current(
                             continuity, room=requested_chars - read_next_action.MAX_CHARS
                         )
+                        # A ledger the turn touches holds back its own room the same way, so the packet's other
+                        # lanes cannot leave a named person's sums no room. Decided under the declared purpose,
+                        # as the block itself is.
+                        from . import subject_records
+
+                        with principal_module.declared_purpose_scope(purpose):
+                            ledger_reserve = subject_records.reserve(
+                                vault_root, turn, requested_chars - read_next_action.MAX_CHARS
+                                - (capture_policy.reserve if capture_policy else 0),
+                            )
                         packet = _op_activate_context_body(
                             vault_root,
                             turn,
@@ -7610,38 +7638,52 @@ def op_activate_context(
                             observation_timings=observation_timings,
                             trigger=trigger,
                             intent_resolution=intent_resolution,
-                            reserved_chars=(capture_policy.reserve if capture_policy else 0)
+                            reserved_chars=(capture_policy.reserve if capture_policy else 0) + ledger_reserve
                             + read_next_action.later_turns_reserve(continuity, requested_chars),
                             native_skills=vault_skills_module.bounded_native_names(native_skills),
                         )
                         # Spend the reserved move before optional carriers share the public ceiling.
                         if isinstance(packet.get("budget"), dict):
                             packet["budget"]["limit_chars"] = requested_chars
-                        read_next_action.attach(packet)
+                        read_next_action.attach(packet, trigger=trigger, turn=turn)
                         read_next_action.attach_later_turns(packet, continuity)
                         # Outside the packet cache, like `continuity`: the live disposition is read per request.
                         capture_carrier_module.for_packet(packet, capture_policy)
-                        # After the guard and outside the packet cache, like `continuity`:
-                        # at a caller's session start, at most one upkeep item, and only in
-                        # the process whose background worker proposed it. Never raises.
-                        from . import sensed_model
-                        from . import upkeep as upkeep_module
+                        # A named page's ledger rides its lead, so a starved task context cannot drop it, and it is
+                        # charged into its reserve before any carrier without one, so a full packet cannot either.
+                        # The sums are decided under the purpose the request declared, as its citations are.
+                        from . import records_digest
 
-                        # An empty turn is the hook's session-context fetch, which it may abandon at its deadline, so it
-                        # must not consume this once-only delivery: the agent's first recall with a turn receives it.
-                        carry_notices = bool(str(turn or "").strip()) and _abstention_reason(packet) != activation_result_module.WITHHELD
-                        deliveries = egress_module.profile_fit_deliveries(vault_root)
-                        if carry_notices:
-                            upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
-                        # Also outside the cache: each resolved anchor page's sensed status.
-                        sensed_model.for_packet(vault_root, packet)
-                        # The citations are decided under the purpose the request declared, as its leads were.
+                        # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
+                        with records_digest.open_reads(vault_root) as store_reads:
+                            with principal_module.declared_purpose_scope(purpose):
+                                listed = subject_records.for_packet(
+                                    vault_root, packet, turn, _packet_leads(packet), store_reads,
+                                )
+                            # After the guard and outside the packet cache, like `continuity`:
+                            # at a caller's session start, at most one upkeep item, and only in
+                            # the process whose background worker proposed it. Never raises.
+                            from . import sensed_model
+                            from . import upkeep as upkeep_module
+
+                            # An empty turn is the hook's session-context fetch, which it may abandon at its deadline, so it
+                            # must not consume this once-only delivery: the agent's first recall with a turn receives it.
+                            carry_notices = bool(str(turn or "").strip()) and _abstention_reason(packet) != activation_result_module.WITHHELD
+                            deliveries = egress_module.profile_fit_deliveries(vault_root)
+                            if carry_notices:
+                                upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
+                            # Also outside the cache: each resolved anchor page's sensed status.
+                            sensed_model.for_packet(vault_root, packet)
+                            # After the ledger entry, which serves a collection's sums, and the notices: the rows
+                            # then take what room is left, before the leads' citations.
+                            with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                                records_digest.SPAN
+                            ):
+                                records_digest.for_packet(vault_root, packet, store_reads)
+                        # Outside the shared snapshot, which holds one of the two reader slots: the citation read opens
+                        # its own, and the agent's own query keeps the other. Decided under the purpose the request
+                        # declared, as its leads were.
                         with principal_module.declared_purpose_scope(purpose):
-                            # A named page's ledger rides its lead, so a starved task context cannot drop it,
-                            # and it is charged before the leads' citations, so a full packet cannot either.
-                            from . import subject_records
-
-                            listed = subject_records.for_packet(vault_root, packet, turn, _packet_leads(packet))
                             _cite_packet_leads(vault_root, packet, listed)
                         from . import due_state as due_state_module
 
@@ -7713,6 +7755,7 @@ def op_activate_context(
                 conversation=bounded.counts if bounded is not None else None,
                 spans=[{"name": name, "ms": stage["ms"]}
                        for name, stage in observation_timings.stages.items() if "ms" in stage],
+                trigger=trigger, task_context_guard=dict(guard_counts) or None,
             )
             leaf_budget = None
 
@@ -9098,16 +9141,18 @@ def read_memory_stored(
 # `read_memory_stored` and pays nothing for the title view.
 @wraps(read_memory_stored)
 def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
-    from .write_intake import REF_PREFIX
+    from .write_intake import NAMESPACE
 
     options = inspect.signature(read_memory_stored).bind(vault_root, *args, **kwargs).arguments
     path = options["path"]
-    if path.startswith(REF_PREFIX):
+    if context_refs.parse_ref(path, NAMESPACE) is not None:
         return {"canonical_read": "not_requested"}
     result = read_memory_stored(vault_root, *args, **kwargs)
     # The citations are decided under the purpose the read declared, as the page itself was.
     with principal_module.declared_purpose_scope(options.get("purpose")):
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
+        # Before the links are shown by title: the block reads the stored path-form links of a skill's steps.
+        result = _with_skill_block(vault_root, result, purpose=options.get("purpose"))
     frontmatter = result.get("frontmatter")
     if (
         isinstance(frontmatter, Mapping)
@@ -9123,6 +9168,28 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
 
 
 op_read_memory.__name__ = op_read_memory.__qualname__ = "op_read_memory"
+
+def _with_skill_block(vault_root: Path, result: dict, *, purpose: str | None) -> dict:
+    """`result` with the `skill` block when it is a page read released in full whose page is a vault skill.
+
+    The block says how to follow the skill and lists the skills its body links (`skill_block`). A reply of
+    another kind, a frontmatter-only read and a page below full release carry none.
+    """
+    body, frontmatter, path = result.get("body"), result.get("frontmatter"), result.get("path")
+    if (
+        not isinstance(body, str)
+        or not isinstance(frontmatter, Mapping)
+        or not isinstance(path, str)
+        or result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL
+    ):
+        return result
+    try:
+        block = skill_block_module.for_page(vault_root, path, frontmatter, body, purpose=purpose)
+    except Exception:  # noqa: BLE001 - a skill block never breaks a page read; the page is served without it
+        log.debug("skill block: page read block unavailable", exc_info=True)
+        return result
+    return result if block is None else {**result, "skill": block}
+
 
 #: Citations a page read lists before it offers `more`; a page cited by many rows stays a small read.
 _CITED_BY_LIMIT = 10
@@ -9597,9 +9664,9 @@ def op_observe_memory(
         # wording, so the reply cannot tell it whether a page it cannot see exists.
         if egress_module.caller_restricted(vault_root):
             return None
-        if not raw_path.lower().startswith("exomem://"):
+        if not memory_refs_module.names_reference(raw_path):
             return raw_path
-        if raw_path.lower().startswith(memory_refs_module.REF_PREFIX):
+        if memory_refs_module.has_ref_prefix(raw_path):
             return memory_refs_module.owner_without_walk(vault_root, raw_path)
         decoded = memory_refs_module.resolve_identifier_read_only(vault_root, raw_path)
         return decoded if is_in_managed_root(decoded) else None
@@ -9624,14 +9691,12 @@ def op_observe_memory(
     )
     if early is not None:
         raise early.leaf_error()
-    if not raw_path.lower().startswith("exomem://"):
+    if not memory_refs_module.names_reference(raw_path):
         path = page_names_module.resolve_page(
             vault_root, path, prefer=page_names_module.prefer_editable, field="path"
         )
     try:
-        if raw_path.lower().startswith(
-            memory_refs_module.REF_PREFIX
-        ) and egress_module.caller_restricted(vault_root):
+        if memory_refs_module.has_ref_prefix(raw_path) and egress_module.caller_restricted(vault_root):
             # A reference only a page withheld from the caller holds resolves as
             # an unknown one, before anything is loaded or validated.
             resolved_path = egress_module.resolve_visible_identifier(vault_root, path)
@@ -9639,7 +9704,7 @@ def op_observe_memory(
             resolved_path = memory_refs_module.resolve_identifier_read_only(vault_root, path)
     except memory_refs_module.ReferenceError as error:
         raise ValueError(f"{error.code}: {error.reason}") from error
-    if raw_path.lower().startswith(("exomem://vault/", "exomem://source/")) and not (
+    if context_refs.encoded_path(raw_path) is not None and not (
         is_in_managed_root(resolved_path)
     ):
         raise ValueError(
@@ -9882,6 +9947,8 @@ def op_capture_source(
     custody_only: bool | None = None,
     import_identity: str | None = None,
     sensitivity: list[str] | None = None,
+    link: dict[str, Any] | None = None,
+    transcriptions: _OptionalClientTranscriptions = (),  # noqa: B006 - read-only
 ) -> dict:
     """Save Source text or original files.
 
@@ -9914,10 +9981,33 @@ def op_capture_source(
         custody_only: Keep the Source for safekeeping with no note expected; a correction carries it.
         sensitivity: Sensitivity classes you judge the material to carry, such as identity, health or financial.
             Keep it in full and classify it. Omit it to take the kind's default. A correction keeps its predecessor's.
+        link: Where files saved from a link came from, with files: provider, provider_id, url (the page's canonical
+            address; it becomes the Source url), published (YYYY-MM-DD), uploader, title and description. The
+            description is kept as inert text.
+        transcriptions: With files, {file_id, text} for a file whose text you already hold.
     """
-    from . import source_imports
+    from . import link_record, source_imports
 
     sensitivity = _checked_sensitivity(vault_root, sensitivity)
+    link_warnings: list[str] = []
+    if link is not None:
+        link = link_record.validate(link)
+        if not files or adoption is not None or correction is not None or passages is not None:
+            raise ValueError("INVALID_LINK_RECORD: send `link` with the files it describes, and without adoption, correction or passages")
+        from . import duplicates
+
+        if url is not None and duplicates.canonical_url(url) != link["url"]:
+            raise ValueError("INVALID_LINK_RECORD: remove `url`, or make it the link's own `url`")
+        url = link["url"]
+        if "description" in link:
+            from .governance import capture_redaction
+
+            redaction = capture_redaction.redact(link["description"])
+            link = {**link, "description": redaction.text}
+            if redaction.removed:
+                link_warnings.append(capture_redaction.warning("description", redaction.removed))
+    if transcriptions and not files:
+        raise ValueError("INVALID_TRANSCRIPTIONS: send transcriptions with the files they transcribe")
     import_key = None
     if import_identity is not None:
         if not files or len(files) != 1 or adoption is not None or correction is not None:
@@ -10011,6 +10101,7 @@ def op_capture_source(
             "domain": domain, "projects": projects, "raw_protection": raw_protection,
             "expected_sha256": expected_sha256, "document_form": document_form,
             "custody_only": custody_only, "sensitivity": sensitivity,
+            **({"link": link} if link else {}),
         }
         if metadata_only:
             captured = client_artifacts.capture_source_correction(
@@ -10022,7 +10113,7 @@ def op_capture_source(
             try:
                 captured = client_artifacts.capture_source_artifacts(
                     vault_root, source_schema=source_schema, title=title, files=files, adoption=adoption,
-                    correction=plan, import_key=import_key, **source_fields,
+                    correction=plan, import_key=import_key, transcriptions=transcriptions, **source_fields,
                 )
             except OpError as error:
                 raise client_artifacts.store_busy_refusal(error) from error
@@ -10084,6 +10175,8 @@ def op_capture_source(
                 out[key] = source.pop(key)
         source_paths = [source["path"]]
         source_refs = {source["path"]: (source["ref"],)}
+    if link_warnings:
+        out["warnings"] = [*link_warnings, *(out.get("warnings") or [])]
     out["semantic_compilation"] = source_coverage_module.compilation_guidance(vault_root, source_paths, source_refs=source_refs)
     if compile_guidance:
         if stores_original:
@@ -10244,7 +10337,7 @@ def op_episode_memory(
         worked_on: Max 5 items, 200 characters each.
         decided: Max 5 items, 200 characters each.
         open: Max 5 items, 200 characters each. One of the three lists is required.
-        said: Max 3 verbatim user statements, 300 characters.
+        said: Max 3 facts the person stated, 300 characters.
         about: Max 3 `exomem://` refs.
         sensitivity: `record` only: sensitivity classes you judge the recap to carry. A later revision keeps them.
         candidate: Your stable key for one change.
@@ -11509,6 +11602,9 @@ def _show_images(
     selected = [path] if path is not None else list(paths or [])
     try:
         result = image_view.show(vault_root, selected, max_side=max_side, region=region)
+    except artifact_recovery.RecoveryBusy as error:
+        # Parallel calls compete for the bounded original slots; one call with `paths` shows them in turn.
+        raise ValueError("ORIGINAL_BUSY: other pictures are being shown; show several in one call with `paths`, or retry shortly") from error
     except artifact_recovery.RecoveryUnavailable as error:
         # The custody refusal stays content-free: missing, changed and withheld look the same.
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error
@@ -11654,7 +11750,7 @@ def op_review_memory(
                     and (
                         family != "relation-type/v1"
                         or not isinstance(ref, str)
-                        or not ref.startswith("exomem://review/relation/")
+                        or not relation_queue_module.is_relation_ref(ref)
                     )
                 )
             ):
@@ -11785,8 +11881,8 @@ def op_review_memory(
         return relation_queue_module.build_queue(vault_root, limit_pages=limit)
     if mode == "adoption":
         adoption_run_id: str | None = None
-        if ref and ref.startswith("exomem://adoption/run/"):
-            adoption_run_id = ref.rsplit("/", 1)[-1] or None
+        if ref and (run := context_refs.parse_ref(ref, context_refs.ADOPTION_RUN)) is not None:
+            adoption_run_id = run.rsplit("/", 1)[-1] or None
         return adoption_proposals_module.build_queue(
             vault_root, run_id=adoption_run_id, state=state, limit=limit
         )
@@ -11833,7 +11929,7 @@ def op_review_item_context(
         max_evolution_versions: Supersession version cap.
         continuation: Vocabulary evidence only.
     """
-    if ref.startswith("exomem://review/vocabulary/"):
+    if context_refs.parse_ref(ref, vocabulary_workflow_module.REVIEW_NAMESPACE) is not None:
         if (
             max_graph_nodes != 30
             or max_graph_edges != 60
@@ -12429,7 +12525,9 @@ def op_triage_memory(
     if ref is None:
         raise ValueError("INVALID_REVIEW_ACTION: a triage decision requires `ref` or `item_id`")
     normalized_action = str(action or "").strip().lower()
-    vocabulary_ref = ref.startswith("exomem://review/vocabulary/")
+    vocabulary_ref = (
+        context_refs.parse_ref(ref, vocabulary_workflow_module.REVIEW_NAMESPACE) is not None
+    )
     if normalized_action == "decide-vocabulary":
         if not vocabulary_ref:
             raise ValueError(
@@ -12637,7 +12735,7 @@ def _validate_vocabulary_binding(
     if (
         not supported
         or not isinstance(reference, str)
-        or not reference.startswith("exomem://review/vocabulary/")
+        or context_refs.parse_ref(reference, vocabulary_workflow_module.REVIEW_NAMESPACE) is None
         or len(reference) > 256
         or not isinstance(fingerprint, str)
         or len(fingerprint) != 64
@@ -13389,6 +13487,7 @@ def op_maintain_memory(
         "backfill-ids",
         "capture-metadata",
         "convert-originals",
+        "markdown-originals",
         "structured-files",
         "curation",
         "tag-variants",
@@ -13451,8 +13550,8 @@ def op_maintain_memory(
 ) -> dict:
     """Maintain vault health; several modes write.
 
-    Audit is read-only; fix/backfill-ids/capture-metadata/convert-originals default dry-run; reconcile writes.
-    A remote fix, backfill-ids, capture-metadata, convert-originals or reconcile runs as a maintenance job and returns a run_id.
+    Audit is read-only; fix/backfill-ids/capture-metadata/convert-originals/markdown-originals default dry-run; reconcile writes.
+    A remote fix, backfill-ids, capture-metadata, convert-originals, markdown-originals or reconcile runs as a maintenance job and returns a run_id.
     The owner's preview (dry_run=true) is a job: its receipt holds the plan_id. Then repeat
     with dry_run=false, that plan_id and a why to write.
     maintenance-job reads one job's state and receipt (run_id) or lists them; the receipt's
@@ -13465,6 +13564,7 @@ def op_maintain_memory(
     held-resolve settles one held item that mode held of review_memory lists: path, choice keep-mine or
     keep-store, that item's item_version and why.
     convert-originals moves an existing archive's ordinary originals into shared original storage; owner only.
+    markdown-originals gives a Markdown original that an earlier release stored as `.md.bin` its searchable text; owner only.
     capture-metadata adds capture time, position, camera and size to the sidecars of photos and videos
     filed before they were recorded; it reads only originals that are on the volume; owner only.
     With recover it also dates a photo that states no time: from its file name, or from the camera-dated
@@ -13476,7 +13576,7 @@ def op_maintain_memory(
     Args:
         mode: Maintenance mode.
         categories: Audit category filter.
-        dry_run: Report without writing. Default true for fix/backfill-ids/capture-metadata/convert-originals,
+        dry_run: Report without writing. Default true for fix/backfill-ids/capture-metadata/convert-originals/markdown-originals,
             false for reconcile.
         rebuild_embeddings: fix only.
         rebuild_graph: reconcile only; quarantine unavailable derived graph lineage and
@@ -13960,9 +14060,14 @@ def op_maintain_memory(
 
         _require_job_plan_arguments(mode, dry_run, plan_id, why)
         return original_conversion.convert(vault_root, dry_run=True if dry_run is None else dry_run, plan_id=plan_id)
+    if mode == "markdown-originals":
+        from . import markdown_original_repair
+
+        _require_job_plan_arguments(mode, dry_run, plan_id, why)
+        return markdown_original_repair.repair(vault_root, dry_run=True if dry_run is None else dry_run, plan_id=plan_id)
     raise ValueError(
         "INVALID_MODE: maintain_memory mode must be audit, fix, reconcile, "
-        "backfill-ids, capture-metadata, convert-originals, structured-files, curation, tag-variants, path-variants, maintenance-job, "
+        "backfill-ids, capture-metadata, convert-originals, markdown-originals, structured-files, curation, tag-variants, path-variants, maintenance-job, "
         "maintenance-job-cancel, collections-store, collections-store-adopt-local, "
         "collections-store-export, collections-cutover, held-resolve, or unit-reference-resolve"
     )
@@ -15727,7 +15832,7 @@ def op_record_memory(
     Args:
         collection: Vault-relative manifest path, collection UUID or memory reference.
             Omit for inventory or new-manifest validate/create.
-        title: Exact work title for find_title. Omit collection to search eligible Records collections.
+        title: The full title as stored, for find_title. Omit collection to search eligible Records collections.
         manifest_text: Manifest for validate/create/revise.
         expand_child: Exact declared child container.
         refresh_presentation: Rebuild managed Markdown with guards.
@@ -15901,6 +16006,20 @@ def op_inspect_captured_sources(
     from .capture_inventory import inventory
 
     return inventory(vault_root, system=system, record_id=record_id, cursor=cursor, limit=limit)
+
+
+def op_inspect_source_url(
+    vault_root: Path,
+    url: Annotated[str, Field(min_length=1, max_length=2048)],
+) -> dict:
+    """List the Sources you may read that hold one web address, at most five, and the largest file the service accepts.
+
+    Read-only. state is found, none or unknown (the index could not answer, which is not none). The owner also
+    sees raw-protected Sources. The address is compared in its canonical form.
+    """
+    from . import sources_by_url
+
+    return sources_by_url.lookup(vault_root, url)
 
 
 def op_inspect_name_drift(
@@ -16602,6 +16721,7 @@ _SPEC: tuple[tuple, ...] = (
     ("configure_memory", op_configure_memory, 1, True, False, None, _RC),
     ("coordination_status", op_coordination_status, 1, False, False, None, _MCRC),
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
+    ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
@@ -16723,6 +16843,16 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         _MCRC, (),
         {"public_title": "Erase a captured Source", "surface": "service", "actions": ("update",), "first_run_safe": False,
          "mcp_meta": {capabilities_module.SERVICE_CAPABILITIES_META_KEY: ("captured_source_erasure",)}},
+    ),
+    (
+        "inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC,
+        ("inspect_source_url",),
+        {
+            "public_title": "Find Sources saved under a web address",
+            "surface": "advanced",
+            "actions": ("review",),
+            "first_run_safe": True,
+        },
     ),
     (
         "inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC,

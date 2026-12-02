@@ -22,6 +22,8 @@ Checks (all read-only; no writes ever):
 - `unresolved_source_citation`: compiled page whose explicit `sources:` claim
   does not resolve to authorized governed Source or Evidence material
 - `index_drift`: top-level `index.md` Counts disagree with on-disk counts
+- `relationship_role_unmapped`: an entity page's `relationship` value that names no role of the
+  `relationship-roles` registry; one dismissible finding per distinct value, with a ready role proposal
 - `tag_inconsistency`: case/separator variants of the same tag
 - `frontmatter_compliance`: per-page-type required-field gaps,
   `tenant:` set on a page of a project the registry does not declare
@@ -128,6 +130,7 @@ from . import (
     access,
     call_spans,
     capabilities,
+    context_refs,
     contradiction_stance,
     episode_coverage,
     foreground_priority,
@@ -151,12 +154,20 @@ from . import entity_recurrence as entity_recurrence_module
 from . import entity_types as entity_types_module
 from . import find as find_module
 from . import provenance as provenance_module
+from . import relationship_roles as relationship_roles_module
 from . import review_state as review_state_module
 from . import vault as vault_module
 from .collection_store import ownership
 from .collection_store.aliases import link_target as retired_link_target
 from .collection_store.preview import canonical_read, selected_writer
-from .kbdir import managed_form, managed_join, managed_relative, managed_root, managed_split
+from .kbdir import (
+    managed_form,
+    managed_join,
+    managed_relative,
+    managed_root,
+    managed_root_rel,
+    managed_split,
+)
 from .planning_values import PlanningValues
 from .structure_promotion import BREADTH_SLUG_SUFFIXES, BREADTH_TAGS
 from .vault import (
@@ -172,6 +183,10 @@ log = logging.getLogger(__name__)
 
 RELATION_GENERIC_SHARE_CATEGORY = "relation_generic_share"
 RELATIONSHIP_ORPHAN = "relationship_orphan"
+#: An entity page's `relationship` value that names no role of the `relationship-roles` registry.
+RELATIONSHIP_ROLE_UNMAPPED = "relationship_role_unmapped"
+# How many pages an unmapped-relationship item names as examples; `page_count` gives the whole number.
+_UNMAPPED_ROLE_EXAMPLES = 5
 #: A Source kept on purpose with no note expected (`custody_only: true`); the unprocessed pass emits it.
 CUSTODY_SOURCE = "custody_source"
 
@@ -205,6 +220,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "question_aging",
     "supersession_integrity",
     "entity_type_unregistered",
+    RELATIONSHIP_ROLE_UNMAPPED,
     "entity_facet_unaddressed",
     "unreflected_outcomes",
     "unreflected_observations",
@@ -222,6 +238,8 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "source_identity_conflict",
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
+    # A skill that is broken or hidden still lists in the catalogue, so only the owner's audit says it is not served as written.
+    "skill_findings",
 )
 # The two exact-duplicate checks (`duplicate_audit`). Selectable through `audit` and `attention`, and out of the default union.
 DUPLICATE_CATEGORIES: tuple[str, ...] = ("duplicate_content", "duplicate_source_url")
@@ -604,7 +622,7 @@ def audit(
     kb = kb_root(vault_root)
     # These read the catalogue's columns and re-read their own members, so none parses the corpus first.
     projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {
-        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN,
+        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "skill_findings",
     } | set(DUPLICATE_CATEGORIES)
     sense_scope = None
     release = _AUDIT_RELEASE_DEFAULT
@@ -744,6 +762,9 @@ def audit(
     with stage('entity_type_unregistered') as run:
         if run:
             findings.extend(_check_unregistered_entity_types(vault_root, pages))
+    with stage(RELATIONSHIP_ROLE_UNMAPPED) as run:
+        if run:
+            findings.extend(_check_unmapped_relationship_roles(vault_root, pages))
     with stage('unregistered_project_key') as run:
         if run:
             findings.extend(_check_unregistered_project_keys(vault_root, pages))
@@ -874,6 +895,15 @@ def audit(
     with stage('path_variants') as run:
         if run:
             findings.extend(_check_path_variants(vault_root))
+    with stage('skill_findings') as run:
+        if run:
+            from . import skill_findings
+
+            found, coverage, switched_off = skill_findings.check(vault_root)
+            findings.extend(found)
+            metadata.setdefault("coverage", {})[skill_findings.CATEGORY] = coverage
+            if switched_off is not None:
+                metadata[skill_findings.SWITCHED_OFF] = switched_off
     duplicate_categories = selected & set(DUPLICATE_CATEGORIES)
     with stage(duplicate_categories) as run:
         if run:
@@ -1003,7 +1033,7 @@ def _check_source_identity_conflicts(
         except source_corrections.SourceCorrectionUnavailable:
             # An unreadable receipt is the correction chain's own finding; it says nothing about this Source's identity.
             continue
-        identity = memory_refs.normalize_id(page.frontmatter.get(memory_refs.ID_FIELD))
+        identity = memory_refs.read_identity(page.frontmatter).id
         reference = memory_refs.memory_ref(identity) if identity else page.rel_path
         findings.append(
             AuditFinding(
@@ -2645,7 +2675,8 @@ def _custody_marked(content: bytes) -> bool:
         return False
     fm_match = find_module.FRONTMATTER_PATTERN.match(text)
     if fm_match is None:
-        return False
+        # A fence the grammar did not accept is undecided, as the bounded reader treats it.
+        return vault_module.opens_frontmatter_fence(text)
     try:
         frontmatter = vault_module.yaml_safe_load(fm_match.group(1)) or {}
     except vault_module.MALFORMED_FRONTMATTER_ERRORS + (yaml.YAMLError,):
@@ -3018,6 +3049,80 @@ def _check_unregistered_entity_types(
     return sorted(findings, key=lambda finding: (finding.path, finding.detail))
 
 
+# ---------------- check: relationship_role_unmapped ----------------
+
+
+def _check_unmapped_relationship_roles(
+    vault_root: Path,
+    pages: list[find_module.ParsedPage],
+) -> list[AuditFinding]:
+    """One finding per distinct `relationship` value that no role of the registry names.
+
+    A value that is deliberately not a family role (a colleague) is dismissed in attention; one that is a
+    relative or partner of the owner becomes a role or a form through the proposal the finding carries.
+    """
+    from .vocabulary import registry
+    from .working_set_index import is_entity_page, normalize
+
+    roles = relationship_roles_module.load(vault_root)
+    kb = managed_root_rel()
+    held: dict[str, tuple[str, list[str]]] = {}
+    for page in pages:
+        request_budget.checkpoint()
+        value = page.frontmatter.get("relationship")
+        # The index records `relationship` for the same pages, through the same predicate.
+        if (
+            not is_entity_page(page.rel_path, page.frontmatter, kb=kb)
+            or not isinstance(value, str)
+            or not value.strip()
+            or roles.role_of(value) is not None
+        ):
+            continue
+        held.setdefault(normalize(value), (value.strip(), []))[1].append(page.rel_path)
+    if not held:
+        return []
+    snapshot = registry.load(relationship_roles_module.SPEC, vault_root)
+    save = capabilities.active_call_text("schema_memory", {
+        "operation": "save", "subject": relationship_roles_module.SPEC.name, "proposal": "<meta.proposal>",
+        "why": "<reason>", "expected_hash": "<meta.expected_hash>",
+    })
+    findings: list[AuditFinding] = []
+    for folded, (spelling, paths) in sorted(held.items(), key=lambda item: (-len(item[1][1]), item[0])):
+        paths.sort()
+        # The item is the value's, not its pages': the signal version is the folded value and no page list joins the
+        # fingerprint, so a dismissal holds while pages with the value come and go. It anchors on the first page by
+        # path, which only a new page that sorts earlier, or the removal of that page, moves. `examples` is bounded.
+        meta: dict[str, Any] = {
+            "value": spelling,
+            "page_count": len(paths),
+            "examples": paths[:_UNMAPPED_ROLE_EXAMPLES],
+            "review_partition": folded,
+            "signal_version": content_hash(folded)[:16],
+        }
+        fix = (
+            "If this value is not a relative or partner of the vault owner (a colleague, a friend), dismiss this item: "
+            "recall leaves the value alone."
+        )
+        if (proposal := relationship_roles_module.role_proposal(spelling, snapshot.entries)) is not None:
+            meta["proposal"] = proposal
+            meta["expected_hash"] = snapshot.content_hash
+            fix = (
+                f"If it names a role of the owner, save `meta.proposal` via `{save}`, or add it as an alias of an "
+                "existing role with an `alias` delta. Otherwise dismiss this item: recall leaves the value alone."
+            )
+        findings.append(
+            AuditFinding(
+                category=RELATIONSHIP_ROLE_UNMAPPED,
+                severity="info",
+                path=paths[0],
+                detail=f"Unmapped relationship: {spelling}",
+                proposed_fix=fix,
+                meta=meta,
+            )
+        )
+    return findings
+
+
 # ---------------- checks: broken_wikilink / forward_reference ----------------
 
 
@@ -3204,7 +3309,7 @@ def _check_unresolved_source_citations(
     pages: list[find_module.ParsedPage],
 ) -> list[AuditFinding]:
     """Report explicit compiled source claims through the writer's validator."""
-    from . import record_governance
+    from . import memory_refs, record_governance
 
     root = Path(vault_root)
     authorize = record_governance.full_release_filter(root)
@@ -3230,7 +3335,7 @@ def _check_unresolved_source_citations(
         if inspection.closed:
             continue
         details = inspection.public_details()
-        identity = str(page.frontmatter.get("exomem_id") or page.rel_path)
+        identity = memory_refs.read_identity(page.frontmatter).id or page.rel_path
         finding_material = json.dumps(
             [identity, *inspection.unresolved_values],
             ensure_ascii=False,
@@ -3506,7 +3611,7 @@ def _check_unprocessed_sources(
         if custody:
             from . import memory_refs
 
-            identity = memory_refs.normalize_id(page.frontmatter.get(memory_refs.ID_FIELD))
+            identity = memory_refs.read_identity(page.frontmatter).id
             reference = memory_refs.memory_ref(identity) if identity else page.rel_path
             rows.append(
                 (
@@ -4060,14 +4165,22 @@ def _check_reference_identity(vault_root: Path) -> list[AuditFinding]:
         request_budget.checkpoint()
         kind = item["kind"]
         value = item["value"]
+        conflict = kind == "conflict"
         findings.append(
             AuditFinding(
             category="reference_identity",
             severity="error",
             path=item["path"],
-            detail=f"{kind} exomem_id: {value}",
+            detail=(
+                f"the note holds two different identities, so it resolves under neither: {value}"
+                if conflict
+                else f"{kind} exomem_id: {value}"
+            ),
             proposed_fix=(
-                "Assign a unique UUID in `exomem_id` and run `maintain_memory` "
+                f"Keep one value: delete {' or '.join(f'`{key}`' for key in memory_refs.IDENTITY_KEYS)} "
+                "from the note, so one identity remains."
+                if conflict
+                else "Assign a unique UUID in `exomem_id` and run `maintain_memory` "
                 "with mode `reconcile`."
             ),
             meta=item,
@@ -5605,7 +5718,7 @@ def declared_bindings(vault_root: Path, manifest: Any) -> list[dict[str, Any]]:
                 paths = []
             if len(paths) == 1:
                 target = str(paths[0])
-        elif str(link.reference).lower().startswith(("exomem://vault/", "exomem://source/")):
+        elif context_refs.encoded_path(str(link.reference)) is not None:
             try:
                 target = str(
                     memory_refs.resolve_identifier_read_only(vault_root, str(link.reference))
@@ -6091,7 +6204,7 @@ def _link_targets_observation(
     path_keys = {
         _relevance_canon(alias)
         for alias in aliases
-        if not alias.startswith("exomem://")
+        if context_refs.parse_ref(alias) is None
     }
     for raw in values:
         text = str(raw or "").strip()
@@ -6249,8 +6362,8 @@ def _check_unreflected_observations(
             or not status_basis.classify(page.frontmatter.get("status"), path=page.rel_path, frontmatter=page.frontmatter).live
         ):
             continue
-        exomem_id = str(page.frontmatter.get("exomem_id") or "")
-        observation_ref = memory_refs.memory_ref(exomem_id) if exomem_id else ""
+        identity = memory_refs.read_identity(page.frontmatter).id
+        observation_ref = memory_refs.memory_ref(identity) if identity else ""
         if not observation_ref:
             continue
         companion = page.frontmatter.get("governance_companion")
@@ -6524,8 +6637,8 @@ def _check_collection_candidate(
         moment = temporal.parse(page.frontmatter.get("created") or page.frontmatter.get("updated"))
         if moment is None:
             continue
-        exomem_id = str(page.frontmatter.get("exomem_id") or "")
-        parent_ref = memory_refs.memory_ref(exomem_id) if exomem_id else None
+        identity = memory_refs.read_identity(page.frontmatter).id
+        parent_ref = memory_refs.memory_ref(identity) if identity else None
         document = semantic_units.parse_semantic_units(
             page.body,
             path=page.rel_path,
@@ -6760,13 +6873,8 @@ def _page_ref(frontmatter: Mapping[str, Any] | None) -> str | None:
     """The linked page's stable reference, when it carries one."""
     from . import memory_refs
 
-    exomem_id = str((frontmatter or {}).get("exomem_id") or "")
-    if not exomem_id:
-        return None
-    try:
-        return memory_refs.memory_ref(exomem_id)
-    except ValueError:
-        return None
+    identity = memory_refs.read_identity(frontmatter).id
+    return memory_refs.memory_ref(identity) if identity else None
 
 
 def _link_needs_resolver(vault_root: Path, value: str) -> bool:
@@ -6778,11 +6886,11 @@ def _link_needs_resolver(vault_root: Path, value: str) -> bool:
     family untouched rather than count the row unlinked (determinism: the
     same row reads the same way in every context).
     """
-    from . import vault
+    from . import memory_refs, vault
 
     page, _anchor = vault.split_wikilink_target(str(value or ""))
     raw = page.strip()
-    if not raw or raw.lower().startswith("exomem://"):
+    if not raw or memory_refs.names_reference(raw):
         return False
     return "/" not in raw and not raw.endswith(".md")
 

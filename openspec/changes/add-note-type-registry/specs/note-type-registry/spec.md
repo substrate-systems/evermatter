@@ -18,7 +18,7 @@ Registry operations SHALL NOT change page bytes.
 
 ### Requirement: Note-type roles and attributes are closed
 
-An entry MAY declare note-type role `compiled`, `entity`, `source` or `evidence`; an entry without a role SHALL match no role predicate.
+An entry MAY declare note-type role `compiled`, `entity`, `source` or `evidence`, and only the shipped pack MAY declare `collection`; an entry without a role SHALL match no role predicate.
 `time_bounded` SHALL be a boolean, and `sources` SHALL be `required` or `optional`.
 A type's `folder` SHALL name an area: a single folder name whose parent the vault's layout supplies. A compiled type SHALL declare a single area that no other compiled type holds, and that the write gate's compiled router does not exempt. In `nested` layout a compiled area sits below `Notes/`, and in `root` layout it sits at the managed root. A `source`, `evidence` or `entity` type MAY declare an area, which sits at the managed root in both layouts, and the compiled-type rules in this paragraph do not bind it. A `folder` value that starts with `Notes/` SHALL read as the `nested` parent plus the area name, in either layout, and Exomem SHALL NOT rewrite it. Two `folder` values that give the same area name SHALL count as the same folder.
 A save SHALL refuse any other role or attribute value, and SHALL refuse to change `role`, `folder` or `time_bounded` on an existing entry.

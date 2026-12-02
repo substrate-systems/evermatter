@@ -3,9 +3,11 @@
 import hashlib
 import json
 import sqlite3
+import time
 from dataclasses import replace
 
 import pytest
+from test_identity_readers import flip_the_emitted_scheme
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, stored_body, writer  # noqa: F401
@@ -16,7 +18,9 @@ from exomem import (
     commands,
     find,
     held_operation,
+    memory_refs,
     observe_memory,
+    request_budget,
     reserved_paths,
     semantic_index,
     semantic_writes,
@@ -519,6 +523,36 @@ def test_supersede_refuses_a_relationship_that_lands_after_preflight(
     ]
 
 
+def test_a_save_whose_call_deadline_the_preparation_spent_still_proves_its_relationships(
+    served, writer,  # noqa: F811
+):
+    """A corpus build can outlast the call's deadline before the relationship proof begins.
+
+    The proof then keeps its own window. Cut to the spent deadline it refused at once, after the
+    preparation, and nothing saved.
+    """
+    page = "Knowledge Base/Notes/Observations/Tide.md"
+    original = (
+        b"---\ntitle: Tide\ntype: insight\nstatus: active\nupdated: 2026-07-15\n"
+        b"exomem_id: 03b68654-8da6-433f-82fa-b8239668e43a\n---\n\n# Tide\n\n"
+        b"## Claim\n- category: rule\n- id: tide\n\nThe ferry arrives at nine.\n\n"
+        b"## Claim\n- category: rule\n- id: candidate\n\nThe ferry arrives at ten.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the timetable.", puts=(write.PagePut(page, original),),
+    ))
+    spent = request_budget.RequestBudget(seconds=50.0, entry=time.monotonic() - 600.0)
+    token = request_budget.set_current(spent)
+    try:
+        commands.op_observe_memory(
+            served, path=page, operation="assess", unit="candidate", reason="Record the corrected time.",
+            relations=[{"kind": "supports", "target": "[[#tide]]"}],
+        )
+    finally:
+        request_budget.reset_current(token)
+    assert rows(served, "SELECT relation_type FROM store_relationships") == [("supports",)]
+
+
 def test_personal_recall_omits_a_claim_replaced_by_a_stored_link(served, writer, monkeypatch):  # noqa: F811
     from test_context_catalogue import _built
 
@@ -937,3 +971,30 @@ def test_relationships_can_read_endpoints_on_a_read_only_reference(served, write
     assert {(item.path, item.meta.get("anchor")) for item in report.findings} == {
         (manual, None), (manual, "lamp"),
     }
+
+
+def test_after_the_scheme_flips_a_linked_unit_keeps_its_stored_identity(
+    served, writer, monkeypatch,  # noqa: F811
+):
+    ids = {ALPHA: memory_refs.new_id(), BETA: memory_refs.new_id()}
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the rules.", puts=(
+        write.PagePut(ALPHA, f"---\nexomem_id: {ids[ALPHA]}\n---\n\n- [rule] Check the tide. ^tide\n".encode()),
+        write.PagePut(BETA, f"---\nexomem_id: {ids[BETA]}\n---\n\n- [rule] Light the lamp. ^lamp\n".encode()),
+    )))
+    vault_module.batch_atomic_write((), vault_root=served, _relationship_change=relationships.Change(
+        actor="owner",
+        identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide", memory_refs.memory_ref(ids[ALPHA])),
+                    relationships.UnitIdentity("lamp-id", BETA, "lamp", memory_refs.memory_ref(ids[BETA]))),
+        added=(relationships.Relationship("edge-id", "tide-id", "supports", "lamp-id"),),
+        reason="Link the two rules.",
+    ))
+
+    flip_the_emitted_scheme(monkeypatch)
+    plan = unit_edges.plan_change(
+        served, source=unit_edges.End(ALPHA, "tide", memory_refs.memory_ref(ids[ALPHA])),
+        targets=(("supports", unit_edges.End(BETA, "lamp", memory_refs.memory_ref(ids[BETA]))),),
+        visible=None, replacing=False, reason=None, writes=(), guards=(), preserved_types=frozenset(),
+    )
+
+    # The link already holds between the stored identities, so the unchanged pages get no second identity.
+    assert plan is not None and plan.change is None

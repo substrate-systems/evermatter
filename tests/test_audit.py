@@ -1341,6 +1341,18 @@ def test_a_custody_only_audit_never_admits_or_parses_an_unmarked_page(
     assert not [p for p in parsed if p in {vault / ordinary, note}]
 
 
+def test_a_custody_only_audit_keeps_a_page_whose_fence_sits_behind_repeated_marks(vault: Path) -> None:
+    """A fence behind two byte-order marks is undecided metadata: the selector keeps the page in both modes."""
+    raw = b"\xef\xbb\xbf\xef\xbb\xbf---\ntype: source\n---\n\nBody.\n"
+    rel = "Knowledge Base/Sources/repeated-marks.md"
+    (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+    (vault / rel).write_bytes(raw)
+    select = audit_module._custody_marked_selector(vault)
+    assert select(rel, None) is True
+    assert select(rel, raw) is True
+    assert select(rel, b"---\ntype: source\n---\n\nBody.\n") is False
+
+
 def test_a_mixed_selection_still_parses_the_corpus(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

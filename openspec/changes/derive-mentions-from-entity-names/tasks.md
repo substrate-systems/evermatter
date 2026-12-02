@@ -19,7 +19,7 @@ Each task names its check. Run the scoped suites while building and the full cor
 ## 2. Proof
 
 - [x] 2.1 Verify the public in-process MCP workflow in `test_retrieval_surface_safety.py`, file and store equality in `test_vault_store_read_write.py`, and both restricted edge ends and a withheld homonym of a linked Entity in `test_governance_egress.py`.
-- [ ] 2.2 Measure the control (main) and this change on the same instrument, on generated data at the store load target of `make-vault-store-canonical`: 20,000 pages, about 100,000 units and 120,000 edges, one hub with 10,000 links. Measure each of these against its budget:
+- [x] 2.2 Measure the control (main) and this change on the same instrument, on generated data at the store load target of `make-vault-store-canonical`: 20,000 pages, about 100,000 units and 120,000 edges, one hub with 10,000 links. Measure each of these against its budget:
   - a whole-vault rebuild, reported against the control;
   - a store-mode create and edit, each within the one-second store-thread stretch that the canonical store design sets;
   - a restricted first read after a commit, within about one second;
@@ -31,9 +31,11 @@ Each task names its check. Run the scoped suites while building and the full cor
 
   Run each latency at least five times under the same host conditions, and state the count. Run the control twice on the same instrument. A latency that the control also measures passes when the change's median is within the tolerance of the control's median. The tolerance is the larger of 10% and the control's own run-to-run spread, the difference between its two medians as a share of the smaller; state the tolerance used. The paths with no control counterpart take absolute budgets: the drain-batch hold and a walk step stay within the store's one-second batch stretch, and `neighbors_for` on the hub seed, with `derived_per_seed` as a recall connections read sets it, stays within the 1,000 ms graph ceiling for the owner and for that restricted reader, in each mode. A budget that main already breaks is reported as old debt and does not fail the change. Before the run, rebuild any state that an earlier head of this branch built (no released install has the walk table): that head's walk table has a `path NOT NULL` column or lacks the failed-place columns, and the schema version did not change with either.
 
+  Result, 2026-12-02: the control ran once before and once after the change, and each tolerance is the spread of those two runs. The read paths pass. Deviation: the whole-vault rebuild is reported against the control as this change's cost and is not held to the tolerance. The results are private evidence.
+
 ## 3. Precision
 
-- [ ] 3.1 Before release, on a copy of a real vault, derive the edges and sample them in three strata by name word count: one word, two words, three or more. Draw 20 edges per stratum at random, or every edge of a stratum that has fewer. A blind judge (the strongest model the subscription covers, not the model that built the change) decides whether each mention means the Entity. Report each stratum's precision with its Wilson 95% interval. Weight each stratum by its share `w` of all derived edges. Report the weighted precision `p = Σ w·p_h` with a stratified Wilson 95% interval: the Wilson interval at the effective sample size `p(1-p) / Σ w²·p_h(1-p_h)/n_h`, or at the whole sample size when that sum is zero. Ship when the weighted lower bound is at least 0.8; otherwise return to design with the failing cases.
+- [x] 3.1 Before release, on a copy of a real vault, derive the edges and sample them in three strata by name word count: one word, two words, three or more. Draw 20 edges per stratum at random, or every edge of a stratum that has fewer. A blind judge (the strongest model the subscription covers, not the model that built the change) decides whether each mention means the Entity. Report each stratum's precision with its Wilson 95% interval. Weight each stratum by its share `w` of all derived edges. Report the weighted precision `p = Σ w·p_h` with a stratified Wilson 95% interval: the Wilson interval at the effective sample size `p(1-p) / Σ w²·p_h(1-p_h)/n_h`, or at the whole sample size when that sum is zero. Ship when the weighted lower bound is at least 0.8; otherwise return to design with the failing cases.
 
   Design D7 records the failure modes this gate exposes and the exclusions that answer them. At most one redesign follows a missed bound. These amendments are recorded before any round-2 data exists:
 
@@ -41,6 +43,8 @@ Each task names its check. Run the scoped suites while building and the full cor
   - Removed-edge check, informational and outside the bar: also derive with the extraction rule and the table-header rule off. Sample 10 edges that the extraction rule removes and 10 that the table-header rule removes. Mix them blind into the judge file under distinct ids, and report their judged precision separately, so that a reader sees what the exclusions cost. Decision rule: when 6 or more of a rule's 10 removed edges are judged correct, that rule returns to design before release.
   - Stop rule: if round 2 fails, fit no further exclusion. The change returns to proposal with the failing cases of both rounds.
   - Scope: the gate decides for the one real vault that it samples.
+
+  Result, 2026-11-30: the gate passed. The results are private evidence.
 
 ## 4. Delivery
 

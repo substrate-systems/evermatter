@@ -38,6 +38,7 @@ from test_planning_mutation import _manifest as planning_manifest
 from exomem import (
     auth_sessions,
     call_ledger,
+    capabilities,
     client_artifacts,
     cloud_cell,
     cloud_origin,
@@ -910,6 +911,30 @@ def _unsettled_refs(reply: dict) -> list[str]:
     return [save["ref"] for save in reply.get("unsettled_writes", {}).get("saves", [])]
 
 
+def test_an_untitled_unsettled_save_is_named_by_the_tool_the_caller_sees(vault: Path, managers, drainer) -> None:
+    """Defect: the block's summary named an untitled save by its public tool, but `saves[].command` gave the internal
+    command name, which no tool list on that surface shows."""
+    _writer, holder = managers
+    page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
+    listed = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=("create_note", "edit_note"),
+        tool_shape="public")
+    with _Hold(holder, vault):
+        ref = _send(_command("edit_memory"), vault, {
+            "path": page, "why": "A source corrected the cohort steps.",
+            "operation": {"kind": "replace_string", "old_string": "1%, 5%, 25%, 100%",
+                          "new_string": "1%, 10%, 50%, 100%"},
+        })["queued_write"]["ref"]
+        time.sleep(0.4)  # longer than the intake wait
+        with capabilities.active_surface(listed):
+            waiting = _send(_command("remember"), vault, _remember_kwargs(vault, 43), scope="principal:session-c")
+    (save,) = [save for save in waiting["unsettled_writes"]["saves"] if save["ref"] == ref]
+    assert save["command"] == "edit_note"
+    assert "untitled (edit_note)" in waiting["user_summary"]
+    _wait_for_state(vault, ref, "applied")
+    _wait_for_state(vault, waiting["queued_write"]["ref"], "applied")
+
+
 def test_unsettled_saves_stay_on_every_reply_until_they_settle(vault: Path, managers, drainer, monkeypatch) -> None:
     # A notice named once was lost with a reply that never arrived. Every later reply of the login
     # must name a save that is still queued or failed, until it is applied or the owner dismisses it.
@@ -1028,6 +1053,54 @@ def test_a_resend_during_an_inline_source_capture_answers_as_before_when_no_atta
     assert resent.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
     assert waited < 10
     assert "queued_write" not in first["reply"] and fetched == ["file-a"]
+
+
+def test_an_acknowledgement_pending_source_receipt_keeps_no_signed_link_and_settles_once(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a Source resent while its identical claim ran kept the caller's signed download links in its receipt."""
+    writer, holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    fetched = _fetch_figures(monkeypatch, tmp_path)
+    stage, staging, release = client_artifacts.stage_artifact, threading.Event(), threading.Event()
+    monkeypatch.setattr(writer.idempotency, "wait_seconds", 0.3)
+    capture, schema = _command("capture_source"), schema_module.load_source_schema(vault)
+    real_drainer_for = write_intake.drainer_for
+    first: list = []
+
+    def other_process_send() -> None:
+        first.append(_send(capture, vault, _FIGURES_CAPTURE, principal=caller, scope=retry, injected=(schema,)))
+
+    # The first claim runs as another process would: its own lease manager, outside this process's intake.
+    other_process = threading.Thread(target=other_process_send)
+
+    def held_stage(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        if threading.current_thread() is other_process:
+            staging.set()
+            assert release.wait(_HOLD_SECONDS)
+        return stage(*args, **kwargs)
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", held_stage)
+    monkeypatch.setattr(writer_lease, "get_manager",
+                        lambda: holder if threading.current_thread() is other_process else writer)
+    monkeypatch.setattr(write_intake, "drainer_for",
+                        lambda root: None if threading.current_thread() is other_process else real_drainer_for(root))
+    other_process.start()
+    try:
+        assert staging.wait(_HOLD_SECONDS)
+        with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
+            receipt = _send(capture, vault, _FIGURES_CAPTURE, principal=caller, scope=retry, injected=(schema,))
+        assert receipt["state"] == "queued" and receipt["committed"] is None, receipt
+    finally:
+        release.set()
+        other_process.join(_HOLD_SECONDS)
+    ref = receipt["queued_write"]["ref"].removeprefix(write_intake.REF_PREFIX)
+    with write_intake._store(vault, mode="read") as database:
+        stored = database.execute("SELECT arguments FROM intake WHERE id = ?", (ref,)).fetchone()["arguments"]
+    assert "download_url" not in stored and "files.example" not in stored, stored
+    # The receipt settles through the first claim, which fetched the file once; it never fetches a link itself.
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    assert fetched == ["file-a"]
 
 
 def test_a_source_whose_class_the_vault_declares_later_is_accepted_and_applied(
@@ -1203,6 +1276,31 @@ def test_a_save_held_at_the_head_past_the_head_wait_fails_with_its_input_kept_an
     assert failed["arguments"]["content"] == observation["content"]
     _wait_for_state(vault, behind["queued_write"]["ref"], "applied")
     assert len(_pages_titled(vault, "Queued save 41")) == 1
+
+
+def test_a_queued_save_whose_prepared_basis_moved_is_retried_and_applies(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: another write that committed while a queued Records save prepared ended that save as failed, though the
+    refusal proved nothing was saved and the same call would run against the new state."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    real_invoke = write_intake.invoke_in_background
+    moved = []
+
+    def basis_moved_once(principal, descriptor, command, *args, **kwargs):
+        if command.name == "record_memory" and not moved:
+            moved.append(True)
+            raise OpError("COLLECTION_STORE_BASIS_MOVED", "record candidate basis changed", "Send the same call again.",
+                          details={"committed": False, "status": "retryable"})
+        return real_invoke(principal, descriptor, command, *args, **kwargs)
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", basis_moved_once)
+    with _Hold(holder, vault):
+        receipt = _send(_command("record_memory"), vault, _status_call(collection, "append", "draft"))
+    assert receipt["state"] == "queued", receipt
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    assert moved == [True]
 
 
 def _observation_that_gives_up_at_the_head(vault, holder, monkeypatch, refusal: str, committed: bool | None):
@@ -1504,6 +1602,38 @@ def test_a_record_call_with_arguments_its_action_refuses_behind_the_queue_is_nev
     _wait_for_state(vault, first["queued_write"]["ref"], "applied")
 
 
+@pytest.mark.parametrize(("command", "call", "refusal"), [
+    ("record_memory", {"action": "update", "collection": "Reading list", "item_id": "row-1",
+                       "expected_item_version": "v1", "changes": {"status": "read"}, "why": "mark it read"},
+     "item_id applies to update, retract or history and replaces item_key and both guards"),
+    ("record_memory", {"action": "update", "collection": "Reading list", "item_key": "row-1",
+                       "changes": {"status": "read"}, "why": "mark it read"},
+     "update requires item_id, or item_key with expected_container_hash and expected_item_version"),
+    ("plan_memory", {"action": "update", "collection": "Release plan", "item_id": "item-1", "plan_id": "P-1",
+                     "changes": {"priority": "high"}, "why": "raise it"},
+     "item_id applies to update and triage and replaces plan_id and both guards"),
+    ("plan_memory", {"action": "update", "collection": "Release plan", "plan_id": "P-1",
+                     "changes": {"priority": "high"}, "why": "raise it"},
+     "update and triage need item_id, or plan_id with both guards; missing: expected_container_hash, "
+     "expected_item_version"),
+], ids=["record-id-beside-a-guard", "record-key-without-guards", "plan-id-beside-the-key", "plan-key-without-guards"])
+def test_a_row_update_whose_row_selector_its_command_refuses_behind_the_queue_is_never_queued(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict, refusal: str,
+) -> None:
+    """Defect: an edit by item_id that the command refuses came back queued and failed only at its replay. How an update
+    names its row is the request's alone, so the refusal reads no page and comes before the save queues."""
+    _writer, holder = managers
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as refused:
+            _send(_command(command), vault, call, scope="principal:session-b")
+        assert refusal in refused.value.message
+        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
 def test_a_record_call_its_arguments_refuse_is_still_refused_when_the_egress_filter_faults(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1586,6 +1716,58 @@ def test_an_undeclared_record_append_is_refused_behind_an_ordinary_save(
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
+
+
+_BATCH_SOURCE = "Knowledge Base/Sources/Books/2026-05-03-elimination-diet.md"
+
+
+def _queue_a_batch(vault: Path, holder, collection: str, rows: list[dict]) -> str:
+    """Queue one `bulk_upsert` of `rows` under `on_reject: skip` behind a held boundary; return its reference."""
+    record = _command("record_memory")
+    snapshot = _send(record, vault, {"action": "inspect", "collection": collection})["snapshot"]
+    with _Hold(holder, vault):
+        receipt = _send(record, vault, {
+            "action": "bulk_upsert", "collection": collection, "rows": rows, "on_reject": "skip",
+            "source": _BATCH_SOURCE, "why": "record a batch of entries", "expected_container_hash": snapshot,
+        })
+    assert receipt["state"] == "queued", receipt
+    return receipt["queued_write"]["ref"]
+
+
+def test_a_queued_batch_that_skips_a_refused_row_fails_naming_it_and_keeps_every_row(
+    vault: Path, managers, drainer,
+) -> None:
+    """Defect: the batch stored its accepted row and settled as applied with its arguments dropped, so the refused
+    row's content was gone and nothing named it to send again."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    rows = [{"item": ledger_item(slug="kept-note", status="draft")},
+            {"item": ledger_item(slug="refused-note", status="resolved")}]
+    ref = _queue_a_batch(vault, holder, collection, rows)
+    failed = _wait_for_state(vault, ref, "failed")
+    assert (failed["error"]["code"], failed["error"]["committed"]) == ("SAVE_INCOMPLETE", True)
+    assert failed["error"]["unapplied"] == {"count": 1, "positions": [1]}
+    assert failed["error"]["rows"][1]["outcome"] == "rejected"
+    assert failed["arguments"]["rows"] == rows
+    assert write_intake.read(vault, ref=ref)["user_summary"].startswith("Partly saved: 1 of 2 rows was not saved.")
+
+
+def test_a_queued_batch_whose_reply_outgrows_the_receipt_still_names_its_refused_rows(
+    vault: Path, managers, drainer,
+) -> None:
+    """Defect: past the receipt's outcome budget only the reply's top-level values stayed, so the per-row list that
+    named the refused rows vanished from the receipt."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    # Each refused row names every field the collection does not declare, so the reply outgrows the budget.
+    undeclared = {f"undeclared_{'x' * 100}_{number}": "value" for number in range(8)}
+    rows = [{"item": ledger_item(slug="kept-note")}] + [
+        {"item": ledger_item(slug=f"refused-note-{number}", **undeclared)} for number in range(30)]
+    ref = _queue_a_batch(vault, holder, collection, rows)
+    failed = _wait_for_state(vault, ref, "failed")
+    assert "rows" not in failed["error"]
+    assert failed["error"]["unapplied"] == {"count": 30, "positions": list(range(1, 31))}
+    assert len(failed["arguments"]["rows"]) == 31
 
 
 @pytest.mark.parametrize("stale", [False, True], ids=["current-guard", "stale-guard"])
@@ -2578,6 +2760,424 @@ def test_a_failed_sources_kept_file_refuses_an_over_cap_save_until_it_is_dismiss
     finally:
         write_intake.stop(vault)
     assert [path.read_bytes()[:6] for path in vault.rglob("*.bin")] == [b"file-b"]
+
+
+def _stage_eight_files(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict[str, str]]:
+    """Stand in for the download of eight distinct caller files; returns their handles."""
+
+    def stage(file, _budget, **_kwargs):  # noqa: ANN001, ANN202
+        content = f"figures of {file['file_id']}".encode()
+        staged = tmp_path / f"staged-{file['file_id']}-{time.monotonic_ns()}.bin"
+        staged.write_bytes(content)
+        return client_artifacts.StagedArtifact(
+            file_id=file["file_id"], path=staged, size=len(content), sha256=hashlib.sha256(content).hexdigest(),
+            content_type="application/octet-stream", filename=f"{file['file_id']}.bin",
+        )
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", stage)
+    return [{"download_url": f"https://files.example/{n}", "file_id": f"file-{n}"} for n in range(8)]
+
+
+def _hold_from_the_fourth_file(writer: writer_lease.LeaseManager, hold: _Hold, monkeypatch) -> None:
+    """Start `hold` just before the fourth file's commit asks for the boundary, so three files store first."""
+    real_guard = writer.absorbing_mutation_guard
+    commits: list[str] = []
+
+    @contextmanager
+    def guard(vault_root, *, operation, request_id=None):  # noqa: ANN001, ANN202
+        if operation == "capture_source_artifacts_commit":
+            commits.append(operation)
+            if len(commits) == 4:
+                hold.__enter__()
+        with real_guard(vault_root, operation=operation, request_id=request_id) as mutation:
+            yield mutation
+
+    monkeypatch.setattr(writer, "absorbing_mutation_guard", guard)
+
+
+def _accept_capture(vault: Path, caller: RequestPrincipal, retry: str, capture: dict) -> dict:
+    deadline = time.monotonic() + _LAND_SECONDS
+    while True:
+        try:
+            with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
+                return _send(_command("capture_source"), vault, capture, principal=caller, scope=retry,
+                             injected=(schema_module.load_source_schema(vault),))
+        except OpError as error:
+            # While the drainer starts and enrolls its capacity accounting, the queue answers that it cannot
+            # check yet, or that its store is busy with nothing accepted; a client retries those, and only those.
+            unchecked = error.code == "QUEUED_WRITE_STATUS_UNAVAILABLE" or (
+                error.details.get("cause") == "write_intake_capacity_unavailable") or (
+                error.code == "MUTATION_BUSY" and error.details.get("coordinator_name") == "write-intake-store")
+            if not unchecked or time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
+
+
+def _kept_original_bytes(vault: Path) -> int:
+    from exomem import write_intake_capacity
+
+    with write_intake._store(vault, mode="read") as reader:
+        return write_intake_capacity.usage(reader).original_bytes
+
+
+def test_an_accepted_batch_retries_its_busy_files_on_its_receipt_until_every_file_is_stored(
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A batch that stored three files while the boundary refused five used to settle as applied with five
+    files lost; their outcome lived only in a replay record that expired. Now the receipt keeps each file's
+    outcome, the kept copies stay charged, and the service stores the five once the boundary frees."""
+    writer, holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.5")
+    monkeypatch.setattr(writer_lease, "_IMPLICIT_RETRY_TTL_SECONDS", 1.0)
+    files = _stage_eight_files(monkeypatch, tmp_path)
+    hold = _Hold(holder, vault)
+    _hold_from_the_fourth_file(writer, hold, monkeypatch)
+
+    write_intake.start(vault)
+    try:
+        receipt = _accept_capture(vault, caller, retry, {
+            "title": "Quarterly figures", "source_type": "research-report", "files": files,
+        })
+        ref = receipt["queued_write"]["ref"]
+        deadline = time.monotonic() + _LAND_SECONDS
+        while not hold.holding.is_set() or "outcome" not in write_intake.read(vault, ref=ref)["queued_write"]:
+            assert time.monotonic() < deadline, "the batch never recorded its first three files"
+            time.sleep(0.1)
+        time.sleep(1.5)  # past the replay window of the call that stored the first three files
+        partly = write_intake.read(vault, ref=ref)
+        assert partly["queued_write"]["state"] in ("queued", "applying"), partly
+        assert partly["user_summary"].startswith("Partly saved: 3 of 8 files are stored.")
+        outcomes = [(file["file_id"], file["outcome"], file.get("code")) for file in partly["queued_write"]["outcome"]["files"]]
+        assert outcomes == [(f"file-{n}", "stored", None) for n in range(3)] + [
+            (f"file-{n}", "failed", "MUTATION_BUSY") for n in range(3, 8)]
+        assert all("retries it" in file["reason"] for file in partly["queued_write"]["outcome"]["files"][3:])
+        assert _kept_original_bytes(vault) >= sum(len(f"figures of file-{n}") for n in range(3, 8))
+        hold.release.set()
+        applied = _wait_for_state(vault, ref, "applied")
+    finally:
+        hold.release.set()
+        write_intake.stop(vault)
+        if hold.thread.ident is not None:
+            hold.thread.join(timeout=_HOLD_SECONDS)
+    assert [file["outcome"] for file in applied["outcome"]["files"]] == ["stored"] * 8
+    kept = sorted(path.read_bytes() for path in vault.rglob("*.bin"))
+    assert kept == sorted(f"figures of file-{n}".encode() for n in range(8))
+
+
+def test_a_partly_stored_batch_fails_with_each_files_outcome_after_the_head_wait_and_dismissal_frees_its_copies(
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without this, a batch whose boundary never freed settled as applied and kept its refused files' copies
+    with no receipt to free them; now it fails naming each file, and its dismissal returns the bytes."""
+    writer, holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.5")
+    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "3")
+    files = _stage_eight_files(monkeypatch, tmp_path)
+    hold = _Hold(holder, vault)
+    _hold_from_the_fourth_file(writer, hold, monkeypatch)
+
+    write_intake.start(vault)
+    try:
+        receipt = _accept_capture(vault, caller, retry, {
+            "title": "Quarterly figures", "source_type": "research-report", "files": files,
+        })
+        ref = receipt["queued_write"]["ref"]
+        failed = _wait_for_state(vault, ref, "failed")
+        summary = write_intake.read(vault, ref=ref)["user_summary"]
+        assert _kept_original_bytes(vault) >= sum(len(f"figures of file-{n}") for n in range(3, 8))
+        write_intake.dismiss(vault, ref)
+        reclaimed = _kept_original_bytes(vault)
+    finally:
+        hold.release.set()
+        write_intake.stop(vault)
+        if hold.thread.ident is not None:
+            hold.thread.join(timeout=_HOLD_SECONDS)
+    # A failure that stored files is `SAVE_INCOMPLETE`, never a busy refusal that says it committed.
+    assert (failed["error"]["code"], failed["error"]["cause"], failed["error"]["committed"]) == (
+        "SAVE_INCOMPLETE", "MUTATION_BUSY", True)
+    assert failed["error"]["unapplied"] == {"count": 5, "positions": [3, 4, 5, 6, 7]}
+    assert [(file["file_id"], file["outcome"]) for file in failed["error"]["files"]] == [
+        (f"file-{n}", "stored") for n in range(3)] + [(f"file-{n}", "failed") for n in range(3, 8)]
+    assert all("Send the same save again" in file["reason"] for file in failed["error"]["files"][3:])
+    assert summary.startswith("Partly saved: 3 of 8 files are stored. Send the same save again to retry the rest")
+    assert reclaimed == 0
+    assert sorted(path.read_bytes() for path in vault.rglob("*.bin")) == sorted(
+        f"figures of file-{n}".encode() for n in range(3))
+
+
+def test_a_batch_that_stores_one_file_per_attempt_shares_one_head_wait_across_its_attempts(
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each partial attempt takes a new generation; a head wait keyed on it alone restarted on every attempt,
+    so a batch that stored one file per attempt held the queue for a full wait per file."""
+    writer, _holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
+    monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0.2)
+    files = _stage_eight_files(monkeypatch, tmp_path)
+    commits_this_attempt = [0]
+    real_invoke, real_guard = write_intake.invoke_in_background, writer.absorbing_mutation_guard
+
+    def one_attempt(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        commits_this_attempt[0] = 0
+        return real_invoke(*args, **kwargs)
+
+    @contextmanager
+    def one_file_per_attempt(vault_root, *, operation, request_id=None):  # noqa: ANN001, ANN202
+        if operation == "capture_source_artifacts_commit":
+            commits_this_attempt[0] += 1
+            if commits_this_attempt[0] > 1:
+                raise OpError("MUTATION_BUSY", "the vault boundary is busy", "Retry shortly.",
+                              details={"committed": False, "status": "retryable"})
+        with real_guard(vault_root, operation=operation, request_id=request_id) as mutation:
+            yield mutation
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", one_attempt)
+    monkeypatch.setattr(writer, "absorbing_mutation_guard", one_file_per_attempt)
+    write_intake.start(vault)
+    try:
+        receipt = _accept_capture(vault, caller, retry, {
+            "title": "Quarterly figures", "source_type": "research-report", "files": files,
+        })
+        failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
+    finally:
+        write_intake.stop(vault)
+    stored = [file["file_id"] for file in failed["error"]["files"] if file["outcome"] == "stored"]
+    assert 2 <= len(stored) < 8, failed["error"]["files"]
+    assert sorted(path.read_bytes() for path in vault.rglob("*.bin")) == sorted(
+        f"figures of {file_id}".encode() for file_id in stored)
+
+
+def test_a_partly_stored_batch_whose_login_ends_before_its_retry_still_names_the_files_it_stored(
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retry that fails before it writes anything, here because the login ended, must not hide the three
+    files an earlier pass stored behind a failure that says nothing was saved."""
+    writer, holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.5")
+    files = _stage_eight_files(monkeypatch, tmp_path)
+    hold = _Hold(holder, vault)
+    _hold_from_the_fourth_file(writer, hold, monkeypatch)
+
+    write_intake.start(vault)
+    try:
+        receipt = _accept_capture(vault, caller, retry, {
+            "title": "Quarterly figures", "source_type": "research-report", "files": files,
+        })
+        ref = receipt["queued_write"]["ref"]
+        deadline = time.monotonic() + _LAND_SECONDS
+        while "outcome" not in write_intake.read(vault, ref=ref)["queued_write"]:
+            assert time.monotonic() < deadline, "the batch never recorded its first three files"
+            time.sleep(0.1)
+        monkeypatch.setattr(write_intake, "login_state", lambda _principal: auth_sessions.OriginLogin.NOT_VALID)
+        failed = _wait_for_state(vault, ref, "failed")
+        summary = write_intake.read(vault, ref=ref)["user_summary"]
+    finally:
+        hold.release.set()
+        write_intake.stop(vault)
+        if hold.thread.ident is not None:
+            hold.thread.join(timeout=_HOLD_SECONDS)
+    assert (failed["error"]["code"], failed["error"]["cause"], failed["error"]["committed"]) == (
+        "SAVE_INCOMPLETE", write_intake.LOGIN_REVOKED, True)
+    assert failed["error"]["unapplied"] == {"count": 5, "positions": [3, 4, 5, 6, 7]}
+    assert [(file["file_id"], file["outcome"]) for file in failed["error"]["files"]] == [
+        (f"file-{n}", "stored") for n in range(3)] + [(f"file-{n}", "failed") for n in range(3, 8)]
+    assert summary.startswith("Partly saved: 3 of 8 files are stored.")
+
+
+@pytest.mark.parametrize("fourth_file", ["busy", "unreadable"])
+def test_a_partly_stored_batch_whose_retry_crashes_past_its_commit_gate_still_names_the_files_it_stored(
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch, fourth_file: str,
+) -> None:
+    """A retry that may have written before it crashed ends with its commit unconfirmed; that ending dropped
+    each file's outcome, so the receipt no longer said which three files an earlier pass had stored.
+
+    The retry sends every kept file that is not stored, so a fourth file that failed for its own reason is
+    unconfirmed too; the crash used to leave it with its first refusal, as if the retry had not sent it. Those
+    files go under `unconfirmed`, not `unapplied`, which keeps only a file that no attempt sent: here the last
+    one, whose link failed at acceptance."""
+    writer, _holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0.2)
+    files = _stage_eight_files(monkeypatch, tmp_path)
+    stage = client_artifacts.stage_artifact
+
+    def the_last_link_fails(file, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if file["file_id"] == "file-7":
+            raise client_artifacts.SafeFetchError("SOURCE_FETCH_FAILED", "the link could not be fetched")
+        return stage(file, *args, **kwargs)
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", the_last_link_fails)
+    attempts, commits_this_attempt = [0], [0]
+    real_invoke, real_guard = write_intake.invoke_in_background, writer.absorbing_mutation_guard
+
+    def count_attempts(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        attempts[0] += 1
+        commits_this_attempt[0] = 0
+        return real_invoke(*args, **kwargs)
+
+    @contextmanager
+    def three_files_then_a_crash(vault_root, *, operation, request_id=None):  # noqa: ANN001, ANN202
+        if operation == "capture_source_artifacts_commit":
+            commits_this_attempt[0] += 1
+            if attempts[0] > 1:
+                # The retry passes its commit gate, then dies before it can say what it wrote.
+                write_intake.mark_replay_reached_commit()
+                raise RuntimeError("the worker died during its commit")
+            if commits_this_attempt[0] == 4 and fourth_file == "unreadable":
+                raise client_artifacts.SafeFetchError("SOURCE_FILE_UNREADABLE", "the file could not be read")
+            if commits_this_attempt[0] > 3:
+                raise OpError("MUTATION_BUSY", "the vault boundary is busy", "Retry shortly.",
+                              details={"committed": False, "status": "retryable"})
+        with real_guard(vault_root, operation=operation, request_id=request_id) as mutation:
+            yield mutation
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", count_attempts)
+    monkeypatch.setattr(writer, "absorbing_mutation_guard", three_files_then_a_crash)
+    write_intake.start(vault)
+    try:
+        receipt = _accept_capture(vault, caller, retry, {
+            "title": "Quarterly figures", "source_type": "research-report", "files": files,
+        })
+        ref = receipt["queued_write"]["ref"]
+        failed = _wait_for_state(vault, ref, "failed")
+        summary = write_intake.read(vault, ref=ref)["user_summary"]
+        # A login whose access policy withholds stored details still reads why the batch ended: a code, no content.
+        monkeypatch.setattr(write_intake, "stored_receipt_details_admitted", lambda *_args: False)
+        restricted = write_intake.read(vault, ref=ref, principal=caller)["queued_write"]
+        with pytest.raises(OpError) as unchecked:
+            write_intake.dismiss(vault, ref)
+    finally:
+        write_intake.stop(vault)
+    assert (failed["error"]["code"], failed["error"]["cause"], failed["error"]["committed"]) == (
+        "SAVE_INCOMPLETE", "MUTATION_OUTCOME_UNKNOWN", True)
+    assert [(file["file_id"], file["outcome"], file.get("code")) for file in failed["error"].get("files", [])] == [
+        (f"file-{n}", "stored", None) for n in range(3)] + [
+        (f"file-{n}", "failed", "MUTATION_OUTCOME_UNKNOWN") for n in range(3, 7)] + [
+        ("file-7", "failed", "SOURCE_FETCH_FAILED")]
+    assert all("could not confirm" in file["reason"] for file in failed["error"]["files"][3:7])
+    assert failed["error"]["unconfirmed"] == {"count": 4, "positions": [3, 4, 5, 6]}
+    assert failed["error"]["unapplied"] == {"count": 1, "positions": [7]}
+    assert summary.startswith("Partly saved: 3 of 8 files are stored. The service could not confirm the rest.")
+    assert (restricted["committed"], restricted["error"]) == (
+        True, {"code": "SAVE_INCOMPLETE", "cause": "MUTATION_OUTCOME_UNKNOWN"})
+    # The unconfirmed files may have landed, so dismissing the receipt still asks for a check first.
+    assert unchecked.value.code == "QUEUED_WRITE_EFFECT_RETAINED", unchecked.value
+    assert sorted(path.read_bytes() for path in vault.rglob("*.bin")) == sorted(
+        f"figures of file-{n}".encode() for n in range(3))
+
+
+def test_a_partly_stored_batch_whose_retry_fails_before_its_commit_gate_names_the_rest_as_not_stored(
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retry that died before its commit gate wrote nothing, but its refusal left `committed` out, so the
+    receipt called each file it sent unconfirmed and told the owner to check files that were never stored."""
+    writer, _holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0.2)
+    files = _stage_eight_files(monkeypatch, tmp_path)
+    attempts, commits_this_attempt = [0], [0]
+    real_invoke, real_guard = write_intake.invoke_in_background, writer.absorbing_mutation_guard
+
+    def count_attempts(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        attempts[0] += 1
+        commits_this_attempt[0] = 0
+        return real_invoke(*args, **kwargs)
+
+    @contextmanager
+    def three_files_then_a_fault(vault_root, *, operation, request_id=None):  # noqa: ANN001, ANN202
+        if operation == "capture_source_artifacts_commit":
+            commits_this_attempt[0] += 1
+            if attempts[0] > 1:
+                # The retry dies before its commit gate, with a fault that says nothing about a commit.
+                raise RuntimeError("the worker died before its commit")
+            if commits_this_attempt[0] > 3:
+                raise OpError("MUTATION_BUSY", "the vault boundary is busy", "Retry shortly.",
+                              details={"committed": False, "status": "retryable"})
+        with real_guard(vault_root, operation=operation, request_id=request_id) as mutation:
+            yield mutation
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", count_attempts)
+    monkeypatch.setattr(writer, "absorbing_mutation_guard", three_files_then_a_fault)
+    write_intake.start(vault)
+    try:
+        receipt = _accept_capture(vault, caller, retry, {
+            "title": "Quarterly figures", "source_type": "research-report", "files": files,
+        })
+        ref = receipt["queued_write"]["ref"]
+        failed = _wait_for_state(vault, ref, "failed")
+        write_intake.dismiss(vault, ref)
+    finally:
+        write_intake.stop(vault)
+    assert (failed["error"]["code"], failed["error"]["committed"]) == ("SAVE_INCOMPLETE", True)
+    assert failed["error"]["cause"] != "MUTATION_OUTCOME_UNKNOWN"
+    assert [(file["file_id"], file["outcome"]) for file in failed["error"]["files"]] == [
+        (f"file-{n}", "stored") for n in range(3)] + [(f"file-{n}", "failed") for n in range(3, 8)]
+    assert all("was not stored" in file["reason"] and file["code"] != "MUTATION_OUTCOME_UNKNOWN"
+               for file in failed["error"]["files"][3:])
+    assert failed["error"]["unapplied"] == {"count": 5, "positions": [3, 4, 5, 6, 7]}
+    assert "unconfirmed" not in failed["error"]
+    assert sorted(path.read_bytes() for path in vault.rglob("*.bin")) == sorted(
+        f"figures of file-{n}".encode() for n in range(3))
+
+
+def test_a_resend_of_a_partly_stored_batch_that_gave_up_retries_only_its_failed_files_on_the_same_receipt(
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The give-up asked for a new save of the failed files while the receipt still kept and charged their
+    originals; the same save sent again now retries only those files, under the same receipt."""
+    writer, _holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
+    monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0.2)
+    files = _stage_eight_files(monkeypatch, tmp_path)
+    busy, commits_this_attempt = [True], [0]
+    real_invoke, real_guard = write_intake.invoke_in_background, writer.absorbing_mutation_guard
+
+    def one_attempt(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        commits_this_attempt[0] = 0
+        return real_invoke(*args, **kwargs)
+
+    @contextmanager
+    def one_file_per_attempt_while_busy(vault_root, *, operation, request_id=None):  # noqa: ANN001, ANN202
+        if operation == "capture_source_artifacts_commit":
+            commits_this_attempt[0] += 1
+            if busy[0] and commits_this_attempt[0] > 1:
+                raise OpError("MUTATION_BUSY", "the vault boundary is busy", "Retry shortly.",
+                              details={"committed": False, "status": "retryable"})
+        with real_guard(vault_root, operation=operation, request_id=request_id) as mutation:
+            yield mutation
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", one_attempt)
+    monkeypatch.setattr(writer, "absorbing_mutation_guard", one_file_per_attempt_while_busy)
+    capture = {"title": "Quarterly figures", "source_type": "research-report", "files": files}
+    write_intake.start(vault)
+    try:
+        ref = _accept_capture(vault, caller, retry, capture)["queued_write"]["ref"]
+        failed = _wait_for_state(vault, ref, "failed")
+        busy[0] = False
+        resent = _accept_capture(vault, caller, retry, capture)
+        applied = _wait_for_state(vault, ref, "applied")
+    finally:
+        write_intake.stop(vault)
+    stored_first = [file for file in failed["error"]["files"] if file["outcome"] == "stored"]
+    assert 1 <= len(stored_first) < 8, failed["error"]["files"]
+    assert "Send the same save again" in failed["error"]["remediation"]
+    assert (resent["state"], resent["queued_write"]["ref"]) == ("queued", ref)
+    assert [file["outcome"] for file in applied["outcome"]["files"]] == ["stored"] * 8
+    assert [file for file in applied["outcome"]["files"] if file.get("state") == "already_stored"] == []
+    assert sorted(path.read_bytes() for path in vault.rglob("*.bin")) == sorted(
+        f"figures of file-{n}".encode() for n in range(8))
 
 
 def test_a_file_capture_past_its_call_time_commits_with_the_file_it_fetched(

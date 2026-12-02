@@ -576,6 +576,32 @@ def test_the_command_action_runs_a_bulk_upsert(vault_root: Path) -> None:
         expected_container_hash=_hash(vault_root),
     )
     assert result["counts"]["inserted"] == 3
+    assert "unapplied" not in result
+
+
+@pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)
+@pytest.mark.parametrize(("on_reject", "unapplied"), [
+    ("skip", {"count": 1, "positions": [2]}),
+    ("abort", {"count": 4, "positions": [0, 1, 2, 3]}),
+])
+def test_the_command_reply_names_the_rows_it_did_not_apply(
+    vault_root: Path, on_reject: str, unapplied: dict[str, Any],
+) -> None:
+    """Defect: a queued batch that skipped a refused row, or that wrote nothing under abort, settled as applied
+    and dropped its rows, because its reply named the refused row only inside a per-row list."""
+    rows = _rows(4)
+    rows[2]["item"]["bogus"] = "undeclared"
+    result = record_memory(
+        vault_root,
+        action="bulk_upsert",
+        collection=LEDGER_COLLECTION_PATH,
+        rows=rows,
+        source=EVIDENCE,
+        why="import a normalised export",
+        expected_container_hash=_hash(vault_root),
+        on_reject=on_reject,
+    )
+    assert result["unapplied"] == unapplied
 
 
 @pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)

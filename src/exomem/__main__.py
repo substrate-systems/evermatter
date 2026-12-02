@@ -491,7 +491,17 @@ def _auth_main(argv: list[str]) -> int:
         "--output", required=True, help="new file to hold the token, created with mode 0600"
     )
     issue_local.add_argument("--json", action="store_true", help="emit stable JSON")
+
+    sign_out = subcommands.add_parser(
+        "sign-out",
+        help="revoke this command line's sign-in to a personal service and delete its token file",
+    )
+    sign_out.add_argument("--service", default=None, help="the service's MCP URL (default: your agent client's registration)")
     args = parser.parse_args(argv)
+
+    if args.command == "sign-out":
+        # Before the session authority is built: signing out needs no service-host authority.
+        return _sign_out_main(args.service)
 
     if args.command == "issue-local":
         if _LOCAL_CLIENT_LABEL.fullmatch(args.client) is None:
@@ -581,6 +591,71 @@ def _auth_main(argv: list[str]) -> int:
         print(f"Revoked session {result['session_id']}.")
     else:
         print(f"Session {result['session_id']} was not found.")
+    return 0
+
+
+def _sign_out_main(service: str | None) -> int:
+    from . import cli_sign_in
+
+    try:
+        print(asyncio.run(cli_sign_in.sign_out(service or cli_sign_in.registered_service_url())))
+    except cli_sign_in.SignInError as error:
+        print(f"Not signed out: {error.message}\nDiagnostics:\n  code: {error.code}", file=sys.stderr)
+        return 1
+    except ValueError as error:
+        print(f"Not signed out: the service address is invalid: {error}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _save_main(argv: list[str], *, client_factory=None, upload_transport=None) -> int:
+    """`evermatter save <link>`: fetch the media behind a link on this device and keep it as a Source."""
+    parser = argparse.ArgumentParser(
+        prog="evermatter save",
+        description=(
+            "Download the media behind a link on this device, with your browser login when asked, "
+            "and keep it as a Source in your personal service."
+        ),
+    )
+    parser.add_argument("link", help="the post's address")
+    parser.add_argument("--note", default="", help="your note, kept with the Source")
+    parser.add_argument("--browser", default=None, help="read your login from this browser, as NAME or NAME:PROFILE")
+    parser.add_argument("--service", default=None, help="the service's MCP URL (default: your agent client's registration)")
+    args = parser.parse_args(argv)
+
+    try:
+        from . import link_save
+    except ImportError:
+        from .package_skills import release_version
+
+        print(
+            "Not saved: the link extra is not installed.\nDiagnostics:\n  code: EXTRA_MISSING\n"
+            f"  fix: pip install 'evermatter[link]=={release_version()}'",
+            file=sys.stderr,
+        )
+        return 1
+    from . import cli_sign_in
+
+    try:
+        outcome = asyncio.run(link_save.run(
+            args.link, note=args.note, browser=args.browser, service=args.service,
+            client_factory=client_factory, upload_transport=upload_transport,
+        ))
+    except link_save.LinkSaveError as error:
+        print(f"Not saved: {error.message}\nDiagnostics:\n  code: {error.code}", file=sys.stderr)
+        return 1
+    except cli_sign_in.SignInError as error:
+        print(f"Not saved: {error.message}\nDiagnostics:\n  code: {error.code}", file=sys.stderr)
+        return 1
+    except Exception as error:  # noqa: BLE001 - a transport or OAuth failure's message can name addresses; its class name does not
+        print("Not saved: the service could not be reached or signed in to; check --service and run the command again.\n"
+              f"Diagnostics:\n  code: SERVICE_UNREACHABLE\n  cause: {type(error).__name__}", file=sys.stderr)
+        return 1
+    print(outcome.summary)
+    if outcome.diagnostics:
+        print("Diagnostics:")
+        for line in outcome.diagnostics:
+            print(f"  {line}")
     return 0
 
 
@@ -761,8 +836,15 @@ def _attach_main(argv: list[str], *, transport=None) -> int:
         return 1
 
 
-def _attach_handoff(args, *, transport=None) -> int:
-    """Read local bytes through retained handles and spend one MCP upload ticket."""
+def _print_receipt(receipt: dict) -> None:
+    print(json.dumps(receipt, ensure_ascii=False))
+
+
+def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
+    """Read local bytes through retained handles and spend one MCP upload ticket.
+
+    The receipt goes to `on_receipt`, which prints it for `attach`; `evermatter save` passes its own to take the held handle.
+    """
     import hashlib
     import mimetypes
 
@@ -786,9 +868,10 @@ def _attach_handoff(args, *, transport=None) -> int:
             raise ValueError("expected an upload handoff descriptor")
         token = descriptor["token"]
         resumable = upload_handoff.parse_ticket(token, resumable=True) is not None
-        expected_hold = not resumable
+        # A resumable ticket carries `hold` only when its upload ends as a held file instead of a Source.
+        held = resumable and descriptor["hold"] is True
         if (upload_handoff.parse_handoff_token(token) is None
-                or descriptor["hold"] is not expected_hold or descriptor["committed"] is not False
+                or descriptor["hold"] is not (held or not resumable) or descriptor["committed"] is not False
                 or descriptor["handoff_status"] != "handoff_prepared"
                 or descriptor["lane"] not in upload_tokens.UPLOAD_LANES
                 or type(descriptor["ttl_seconds"]) is not int
@@ -841,8 +924,9 @@ def _attach_handoff(args, *, transport=None) -> int:
                                 ) as client:
                                     return _send_upload_session(
                                         client, base, token, stream, name, {}, digest, size,
-                                        max_part_bytes=transfer["max_part_bytes"], delegated=True,
+                                        max_part_bytes=transfer["max_part_bytes"], delegated=True, as_held=held,
                                         current=lambda: handle.version() == version,
+                                        on_receipt=on_receipt,
                                     )
                             except httpx.HTTPError:
                                 print("attach: upload acknowledgement unavailable; use the same handoff to resume",
@@ -895,7 +979,7 @@ def _attach_handoff(args, *, transport=None) -> int:
                                or not held_uploads.is_held_reference(payload["file"].get("download_url"))))):
         print("attach: the upload receipt does not match the file bytes", file=sys.stderr)
         return 1
-    print(json.dumps(payload, ensure_ascii=False))
+    on_receipt(payload)
     return 0
 
 
@@ -937,6 +1021,18 @@ def _matches_source_receipt(receipt: object, sha256: str, size: int) -> bool:
         return False
 
 
+def _matches_held_handle(receipt: object, sha256: str, size: int) -> bool:
+    """Whether a committed held session returned the handle of exactly the bytes that were sent."""
+    from . import held_uploads
+
+    return (
+        isinstance(receipt, dict) and receipt.get("state") == "held" and receipt.get("hash_algorithm") == "sha256"
+        and receipt.get("hash") == sha256 and type(receipt.get("size")) is int and receipt["size"] == size
+        and isinstance(receipt.get("file"), dict)
+        and held_uploads.is_held_reference(receipt["file"].get("download_url"))
+    )
+
+
 def _attach_resumable(client, base: str, token: str, source: Path, name: str, fields: dict) -> int:
     """Send an ordinary local upload through the same session client."""
     import hashlib
@@ -949,7 +1045,8 @@ def _attach_resumable(client, base: str, token: str, source: Path, name: str, fi
 
 def _send_upload_session(
     client, base: str, token: str, handle, name: str, fields: dict, sha256: str, size: int,
-    *, max_part_bytes: int | None = None, delegated: bool = False, current=None,
+    *, max_part_bytes: int | None = None, delegated: bool = False, as_held: bool = False, current=None,
+    on_receipt=_print_receipt,
 ) -> int:
     """Send a file in bounded parts. The saved session can reconcile the last acknowledged offset."""
     import base64
@@ -1106,13 +1203,13 @@ def _send_upload_session(
             return _attach_refused(state, payload, retained_source=delegated)
         if payload.get("state") == upload_sessions.COMMITTED:
             receipt = payload.get("receipt")
-            if delegated and not _matches_source_receipt(receipt, sha256, size):
-                print("attach: the Source receipt does not match the file bytes", file=sys.stderr)
+            if delegated and not (_matches_held_handle if as_held else _matches_source_receipt)(receipt, sha256, size):
+                print("attach: the upload receipt does not match the file bytes", file=sys.stderr)
                 return 1
             if not delegated:
                 record_path.unlink(missing_ok=True)
             # The same command can recover a delegated receipt if stdout closes after commit.
-            print(json.dumps(receipt, ensure_ascii=False))
+            on_receipt(receipt)
             return 0
         if payload.get("state") == upload_sessions.FAILED:
             record_path.unlink(missing_ok=True)
@@ -2899,7 +2996,7 @@ def _intake_main(argv: list[str]) -> int:
     )
     args = parser.parse_args(argv)
 
-    from . import write_intake
+    from . import context_refs, write_intake
     from .cli_ops import OpError
     from .vault import resolve_vault
 
@@ -2908,7 +3005,8 @@ def _intake_main(argv: list[str]) -> int:
         if args.command == "list":
             result = write_intake.read(root, limit=args.limit, continuation=args.continuation)
         elif args.command == "show":
-            ref = args.ref if args.ref.startswith(write_intake.REF_PREFIX) else write_intake.ref_for(args.ref)
+            named = context_refs.parse_ref(args.ref, write_intake.NAMESPACE) is not None
+            ref = args.ref if named else write_intake.ref_for(args.ref)
             result = write_intake.read(root, ref=ref)
         else:
             result = write_intake.dismiss(root, args.ref, effect_checked=args.effect_checked)
@@ -3957,6 +4055,8 @@ def _install_hook_main(argv: list[str]) -> int:
                     destination = result["settings"] or "print-only output"
                     print(f"Installed hooks for {row['client']} into {destination}.")
                     print_alternates(result)
+                    if warning := hook_module.stamp_warning(result):
+                        print(f"evermatter install-hook: {warning}", file=sys.stderr)
                 else:
                     print(
                         f"Failed to install hooks for {row['client']}: {row['error']}",
@@ -3991,6 +4091,8 @@ def _install_hook_main(argv: list[str]) -> int:
     if report["wired"]:
         print(f"Wired into {report['settings']}.")
         print_alternates(report)
+        if warning := hook_module.stamp_warning(report):
+            print(f"evermatter install-hook: {warning}", file=sys.stderr)
         print(f"Restart {client_label} to activate. Triggers log to:")
         home = report["hook_home"] if args.activation_mode else (
             "~/.codex" if report["client"] == "codex" else "~/.claude"
@@ -4106,10 +4208,10 @@ def _activate_main(argv: list[str]) -> int:
         prog="evermatter activate",
         description=(
             "Compile durable context for a raw turn. Thin alias over "
-            "activate_context; pass the user's words verbatim, not a query."
+            "activate_context; pass the request to find context for, not a keyword query."
         ),
     )
-    parser.add_argument("turn", help="the user's turn, verbatim")
+    parser.add_argument("turn", help="the request to find context for")
     parser.add_argument("--trigger", choices=trigger.choices, default=None, help=trigger.help)
     parser.add_argument("--initiator", default=None, help="declared attribution; grants no authority")
     parser.add_argument(
@@ -5675,6 +5777,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "install-info": _install_info_main,
     "auth": _auth_main,
     "attach": _attach_main,
+    "save": _save_main,
     "status": _status_main,
     "warm": _warm_main,
     "mode": _mode_main,
@@ -5724,6 +5827,8 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "cell-media-manifest",
         "cell-media-collect",
         "activate",
+        # The process holds a browser login while it runs, so it writes no log file.
+        "save",
     }
 )
 # Subcommands `_dispatch_main` routes explicitly, before falling through to `_serve_main`: all of `_COMMANDS`

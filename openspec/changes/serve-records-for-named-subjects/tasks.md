@@ -26,10 +26,15 @@
 - [x] 2.3 Teach the declaration in the skill scaffold and add a user note.
   - Evidence: `src/exomem/_scaffold/_Schema/references/planning-records.md`; `user-notes/running-tallies-in-recall.md`; `tests/test_scaffold_no_leak.py` passes.
 
+- [x] 2.4 Hold back the block's room before the packet is composed when a readable ledger's claim is in the turn, so lanes that fill the packet cannot leave the sums no room.
+  - Evidence: `subject_records.reserve`, `RESERVE_SHARE` and `RESERVE_FLOOR`; the reserve joins `reserved_chars` in `commands.op_activate_context`, and the block is charged right after the capture policy. Tests in `tests/test_subject_records.py`: `test_a_packet_whose_lanes_spend_all_their_room_still_carries_the_named_persons_sums` (without the reserve the packet carries no entry), `test_a_turn_that_touches_no_ledger_holds_back_no_room`.
+
 ## 3. Delivery
 
-- [ ] 3.1 One blind independent review of the batch PR.
-- [ ] 3.2 Real-model round (`eval-loop`, subscription models only): a turn that asks what a named person owes, and one that names the person without the tally. Record whether the agent answers from `subject_records`, reports an unknown amount as unknown, and stays silent on the tally when the turn does not ask.
+- [ ] 3.1 One blind independent review of each PR of this change.
+  - Evidence so far: the blind review's APPROVE note on PR #3349 (https://github.com/substrate-systems/evermatter/pull/3349#issuecomment-7227709399), after two correction rounds; merged as 3a038b863. Task 2.4's PR needs its own review.
+- [x] 3.2 Real-model round (`eval-loop`, subscription models only): a turn that asks what a named person owes, and one that names the person without the tally. Record whether the agent answers from `subject_records`, reports an unknown amount as unknown, and stays silent on the tally when the turn does not ask.
+  - Evidence: one round on an invented store vault, Sonnet 5.5 and Opus 5.5, one draw each, with and without `subject` declared. The server served the tally only on the owe turn with `subject` declared, and no unknown amount read as 0. The silence criterion failed: on the turn that did not ask, both agents queried the ledger themselves and put the debts in the answer. The block did not change the answers: on the owe turn, the declared and undeclared runs gave the same net amount, and both queried the rows. The sign meaning comes from the field `description`, which both arms carry.
 - [ ] 3.3 Operator vault step after release:
   1. Declare `subject` on the target Records collection.
   2. Check that its storage is a Markdown-items collection or a typed-v2 summary collection, since any other encoding reads `unavailable`.

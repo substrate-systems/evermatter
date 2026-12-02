@@ -7,6 +7,8 @@ import hashlib
 import json
 import uuid
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -129,6 +131,20 @@ def legacy_origin(root, candidate):
         raise collections.CollectionError(error.code, error.reason) from error
 
 
+# Set while a request's guards were read for it from an `item_id`, which binds them again on every attempt.
+_GUARDS_REBOUND = ContextVar("record_guards_rebound", default=False)
+
+
+@contextmanager
+def guards_rebound():
+    """Mark the guards of the writes in this block as read for the caller, not pinned by it."""
+    token = _GUARDS_REBOUND.set(True)
+    try:
+        yield
+    finally:
+        _GUARDS_REBOUND.reset(token)
+
+
 def recheck_snapshot(writer, candidate):
     """Reauthorize and compare canonical data in the controller's fresh final snapshot."""
     row, manifest, declared = writer._collection(candidate.collection)
@@ -138,12 +154,21 @@ def recheck_snapshot(writer, candidate):
 def recheck_selected(writer, candidate, row, manifest, declared):
     """Recheck against the leaf's already authorized selection, without another snapshot."""
     writer._rows_writable(manifest, "append" if candidate.name == "append_record" else candidate.arguments["operation"])
-    if (views.store_identity(writer.connection) != candidate.store_identity
-            or writer._container(row) != candidate.container_hash
+    if views.store_identity(writer.connection) != candidate.store_identity:
+        raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record store instance changed")
+    current = writer._item(manifest.collection_id, candidate.key)
+    if not _GUARDS_REBOUND.get():
+        # A guard the caller pinned keeps its own refusal: a replay would only fail that guard again.
+        if candidate.arguments.get("expected_container_hash") is not None:
+            records._expect_hash(candidate.arguments["expected_container_hash"], writer._container(row), "container")
+        if candidate.name == "update_record":
+            records._expect_hash(candidate.arguments["expected_item_version"],
+                                 None if current is None else writer._version(current), "item")
+    if (writer._container(row) != candidate.container_hash
             or manifest.manifest_version != candidate.manifest.manifest_version
-            or writer._item(manifest.collection_id, candidate.key) != candidate.before
+            or current != candidate.before
             or writer._held(manifest.collection_id, candidate.arguments["held"], corrections=True) != candidate.held_basis):
-        raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record candidate basis changed")
+        raise connection.basis_moved("record candidate basis changed")
     if candidate.error is None:
         # Graph and policy reads can change without this collection's container changing.
         append = candidate.name == "append_record"
@@ -152,7 +177,7 @@ def recheck_selected(writer, candidate, row, manifest, declared):
             operation="append" if append else candidate.arguments["operation"],
             written=None if append else candidate.changes)
         if fresh != candidate.values:
-            raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record candidate values changed")
+            raise connection.basis_moved("record candidate values changed")
 
 
 def recheck_native(writer, candidate):
@@ -163,7 +188,7 @@ def recheck_native(writer, candidate):
         fresh = edit_back.dependency_inputs(writer.root, [{"path": observed.path, "kind": "item"}],
             limit=1, byte_limit=record_formats._MAX_ITEM_BYTES)
         if fresh != observed.native:
-            raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "detached source changed after observation")
+            raise connection.basis_moved("detached source changed after observation")
 
 
 def _canonical_links(links, candidate, *, written=None):

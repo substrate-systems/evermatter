@@ -539,10 +539,7 @@ def _page_ref(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     parent = value.partition("#")[0]
-    memory_id = memory_refs.parse_memory_ref(parent)
-    if memory_id is None or memory_refs.memory_ref(memory_id) != parent:
-        return None
-    return parent
+    return parent if memory_refs.is_canonical_ref(parent) else None
 
 
 def _check_decision_shape(proposal: Mapping[str, Any]) -> None:
@@ -585,7 +582,7 @@ def _home(vault_root: Path, target: Any, visible: Mapping[str, str]) -> str | No
     ref = _page_ref(target)
     if ref is not None:
         return visible.get(ref)
-    if not isinstance(target, str) or target.lower().startswith(memory_refs.REF_PREFIX):
+    if not isinstance(target, str) or memory_refs.has_ref_prefix(target):
         return None
     try:
         path = curation.normalize_target_path(target, field="target")
