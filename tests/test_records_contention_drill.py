@@ -1,15 +1,19 @@
 """The contended Records cell of the store load drill.
 
 OpenSpec serve-records-reads-from-the-last-commit, design Proof. One service holds a Records collection at each
-size while a synthetic maintenance job runs units back to back, some longer than the mutation timeout, saves
-arrive at the vault rate, and several clients read without pause, one of them restricted. Two arms alternate,
-with readers and without, so that readers' cost to a save shows as a paired difference. An idle cell reads the
-same bars with no job and no saves. The test reports measurements; it asserts none, so a bar that a stage has
-not reached yet reads as its "before". Dispatched through `.github/workflows/store-load-drill.yml`.
+size while a synthetic maintenance job runs units back to back, some longer than the mutation timeout. Saves
+arrive at the vault rate into each collection that the reads query. Several clients read without pause, one of
+them restricted. The owners rotate a filtered page, a title lookup and an inspection of link counts: a page
+read joins the outer snapshot and never compares commits, so the other two are the reads that read again.
+Two arms alternate, with readers and without, so that readers' cost to a save shows as a paired difference.
+An idle cell reads the same bars with no job and no saves. The test reports measurements; it asserts none,
+so a bar that a stage has not reached yet reads as its "before". Dispatched through
+`.github/workflows/store-load-drill.yml`.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import random
@@ -24,6 +28,8 @@ import pytest
 from test_collection_store_importer import ndjson, write_source
 from test_collection_store_service import CID, MAPPING, OWNER, SOURCE, call, imported, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
+from test_records_read_routes_agree import LINKED, a_collection_with_a_link
+from test_records_reads_last_commit import a_collection_with_title_lookup
 
 from exomem import access, call_spans
 from exomem.cli_ops import OpError
@@ -102,23 +108,28 @@ class Cell:
         self.coordinator_gets = []  # seconds each passive coordinator read held the one slot that they share
         self.refusal_examples = {}  # the first message of each refusal code, so a count can be read as a cause
 
-    def query(self, principal):
+    def queries(self, principal):
+        """The reads one client rotates through, by kind."""
         if principal is RESTRICTED:
             # A restricted caller's safe projection offers neither `title` nor `count`.
-            return dict(action="query", collection=CID, columns=["record_id"], limit=100)
-        return dict(action="query", collection=CID, columns=["title"], limit=100,
-                    filters=[{"column": "count", "op": "gte", "value": max(0, self.rows - 90)}])
+            return {"page": dict(action="query", collection=CID, columns=["record_id"], limit=100)}
+        return {
+            "page": dict(action="query", collection=CID, columns=["title"], limit=100,
+                         filters=[{"column": "count", "op": "gte", "value": max(0, self.rows - 90)}]),
+            "title": dict(action="find_title", title="Lead"),
+            "inspect": dict(action="inspect", collection=LINKED),
+        }
 
-    def read(self, principal):
+    def read(self, principal, kind, arguments):
         started = time.monotonic()
-        reply, error, spans = traced(lambda: call_as(self.root, principal, self.query(principal)))
+        reply, error, spans = traced(lambda: call_as(self.root, principal, arguments))
         code, returned = ("ok", len(reply.get("rows", ()))) if error is None else (outcome(error), 0)
         names = [span["name"].split("@", 1)[0] for span in spans]
         gate_wait = next((span["ms"] for span in spans if span["name"] == "store.reader_wait"), 0.0)
         beside = next((span for span in spans if span["name"].split("@", 1)[0] == "store.read_beside"), None)
         with self.lock:
             self.reads.append({
-                "client": "restricted" if principal is RESTRICTED else "owner",
+                "client": "restricted" if principal is RESTRICTED else "owner", "kind": kind,
                 "ms": (time.monotonic() - started) * 1000, "outcome": code, "rows": returned,
                 "gate_wait_ms": gate_wait,
                 "read_again": sum(name.startswith("store.read_again.") for name in names),
@@ -131,23 +142,29 @@ class Cell:
                 self.refusal_examples.setdefault(code, str(error)[:240])
 
     def client(self, principal):
-        while not self.stop.is_set():
-            self.read(principal)
+        for kind, arguments in itertools.cycle(self.queries(principal).items()):
+            if self.stop.is_set():
+                return
+            self.read(principal, kind, arguments)
 
     def saver(self):
         interval, next_at, number = 1 / self.rate, time.monotonic(), 0
         while not self.stop.is_set():
             number += 1
-            started = time.monotonic()
-            try:
-                call(self.root, "record_memory", action="append", collection=CID, why="drill save",
-                     item={"title": f"Drill save {id(self)}-{number}", "count": self.rows + number})
-                code = "ok"
-            except Exception as error:  # noqa: BLE001 - every outcome is a measurement
-                code = outcome(error)
-            with self.lock:
-                self.saves.append({"ms": (time.monotonic() - started) * 1000, "outcome": code})
-                self.wal_frames_held = max(self.wal_frames_held, self.server._wal_pending)
+            # Each collection that the reads query takes a save per tick, the case that moves a commit on a read's
+            # collection most often.
+            for collection, extra in ((CID, {"count": self.rows + number}), (LINKED, {})):
+                started = time.monotonic()
+                try:
+                    call(self.root, "record_memory", action="append", collection=collection, why="drill save",
+                         item={"title": f"Drill save {id(self)}-{number}", **extra})
+                    code = "ok"
+                except Exception as error:  # noqa: BLE001 - every outcome is a measurement
+                    code = outcome(error)
+                with self.lock:
+                    self.saves.append({"ms": (time.monotonic() - started) * 1000, "outcome": code,
+                                       "collection": collection})
+                    self.wal_frames_held = max(self.wal_frames_held, self.server._wal_pending)
             next_at += interval
             self.stop.wait(max(0.0, next_at - time.monotonic()))
 
@@ -231,6 +248,14 @@ class Cell:
                                             / len(self.reads) if self.reads else None),
             "reads_that_read_again": sum(read["read_again"] > 0 for read in self.reads),
             "read_again_tries": sum(read["read_again"] for read in self.reads),
+            # Only the kinds whose sessions compare commits can read again; a page read that shows zero here
+            # measures nothing about the bar.
+            "reads_by_kind": {kind: {
+                "reads": len(group), "outcomes": dict(Counter(read["outcome"] for read in group)),
+                "reads_that_read_again": sum(read["read_again"] > 0 for read in group),
+                "read_again_tries": sum(read["read_again"] for read in group),
+            } for kind in sorted({read["kind"] for read in self.reads})
+                for group in [[read for read in self.reads if read["kind"] == kind]]},
             "query_busy": sum(read["outcome"] == "QUERY_BUSY" for read in self.reads),
             "refusal_examples": self.refusal_examples,
             "filtered_page_ms": {"p50": percentile(filtered, 0.5), "p95": percentile(filtered, 0.95),
@@ -284,6 +309,8 @@ def test_records_contention_drill(service, monkeypatch):  # noqa: F811
                    saves_per_second=setting("SAVES_PER_SECOND", 2.4))
     repeats = setting("REPEATS", 3)
     report = {"sizes": sizes, "options": options, "repeats": repeats, "cells": [], "paired_save_latency": {}}
+    a_collection_with_a_link(service.root)
+    a_collection_with_title_lookup(service.root)
     have = 1  # the fixture's first row
     for rows in sizes:
         loading = time.monotonic()
@@ -297,7 +324,7 @@ def test_records_contention_drill(service, monkeypatch):  # noqa: F811
                 cell.run()
                 report["cells"].append(cell.summary())
                 saves["readers" if readers else "no readers"] += [save["ms"] for save in cell.saves]
-                have += len(cell.saves)
+                have += sum(save["collection"] == CID for save in cell.saves)
         report["paired_save_latency"][str(rows)] = paired_interval(saves["readers"], saves["no readers"])
         for _ in range(repeats):
             idle = Cell(service, rows, contended=False, readers=True, **options)
