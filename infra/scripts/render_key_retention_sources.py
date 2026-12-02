@@ -160,7 +160,7 @@ def _locked_bucket_window(bucket: Mapping[str, Any]) -> int:
     lock = bucket.get("fileLockConfiguration")
     value = lock.get("value") if isinstance(lock, dict) and lock.get("isClientAuthorizedToRead") is True else None
     enabled = isinstance(value, dict) and value.get("isFileLockEnabled") is True
-    retention = value.get("defaultRetention") if enabled else None
+    retention = value.get("defaultRetention") if enabled and isinstance(value, dict) else None
     period = retention.get("period") if isinstance(retention, dict) else None
     # B2's period units are days and years (its documented enum); only whole days add up to seconds.
     days = _whole_days(period.get("duration")) if isinstance(period, dict) and period.get("unit") == "days" else None
