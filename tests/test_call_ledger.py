@@ -749,9 +749,15 @@ def test_nested_recall_stages_reach_the_ledger(
 def test_a_budgeted_row_records_what_the_budget_did(
     ledger_dir: Path, vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands, request_budget
+    from exomem import commands, embeddings, request_budget
 
-    monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "0.001")
+    # A cold reranker needs its larger reserve: a budget between the two skips it, and the search
+    # still answers.
+    monkeypatch.setattr(embeddings, "_RERANKER", None, raising=False)
+    seconds = (
+        request_budget.RERANK_RESERVE_SECONDS + request_budget.RERANK_COLD_RESERVE_SECONDS
+    ) / 2.0
+    monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, str(seconds))
     request_budget.reset_resolution_cache()
 
     async def leaf(_context):
@@ -759,12 +765,30 @@ def test_a_budgeted_row_records_what_the_budget_did(
 
     _drive("ask_memory", {"query": "metabolism", "rerank": True}, leaf)
 
-    row = _rows(ledger_dir)[-1]
-    assert row["budget"] == {
-        "seconds": 0.001,
-        "remaining_ms": 0,
-        "skipped": ["rerank"],
-    }
+    budget = _rows(ledger_dir)[-1]["budget"]
+    assert budget["seconds"] == round(seconds, 3)
+    assert budget["skipped"] == ["rerank"]
+    assert budget["truncated"] == []
+
+
+def test_a_refused_search_row_names_the_read_the_deadline_stopped(
+    ledger_dir: Path, vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from exomem import commands, find, request_budget
+
+    monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "0.001")
+    request_budget.reset_resolution_cache()
+
+    async def leaf(_context):
+        return commands.op_ask_memory(vault, query="metabolism", rerank=True, limit=5)
+
+    # A search whose budget is spent before its ranking read stops there and is refused.
+    with pytest.raises(find.SearchDeadlineReached):
+        _drive("ask_memory", {"query": "metabolism", "rerank": True}, leaf)
+
+    budget = _rows(ledger_dir)[-1]["budget"]
+    assert budget["skipped"] == []
+    assert "bm25" in budget["truncated"]
 
 
 def test_every_budgeted_row_records_the_budget_even_when_nothing_was_skipped(

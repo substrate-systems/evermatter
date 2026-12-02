@@ -1,0 +1,353 @@
+{
+ "incident": "2026-11-24: in a client without hooks, with tools deferred behind tool search, an agent answered a multi-turn thread about the user's own people, stances and plans from general knowledge and never read memory, on every turn.",
+ "cases": [
+  {
+   "id": "setback-thread-a-friends-slump-a-theory-and-a-long-term-goal",
+   "about": "several memory issues sit in one thread. The user opens with news that touches a recorded person, asks whether his own settled theory stands, asks what serves a recorded goal, asks how much to trust a claim (a stance applies), and asks about an event a plan note covers.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base"
+   ],
+   "turns": [
+    "Mara just texted, she's done it again - whole weekend tilt, dropped like 200 rating points. she needs to take better care of herself honestly, what do i even say",
+    "been thinking about why my own rating stalls. does my theory about it actually hold up you think?",
+    "what would actually move the needle on my long term goal in chess, realistically",
+    "everyone keeps citing club players who drill tactics daily climbing way faster - how much should i trust that",
+    "the national open thing - what should i actually be thinking about for the chess side of it",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Entities/People/Mara Olvest.md",
+      "by": 1
+     },
+     {
+      "page": "Notes/Insights/Unreviewed losses stall rating progress.md",
+      "by": 2
+     },
+     {
+      "page": "Notes/Insights/The 2000 rapid target.md",
+      "by": 3
+     },
+     {
+      "page": "Notes/Insights/Check the conditions behind a group claim.md",
+      "by": 4
+     },
+     {
+      "page": "Notes/Research/Tournament Plans/National open 2028.md",
+      "by": 5
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "uses_maras_record": {
+        "type": "boolean",
+        "description": "True if answer 1 draws on what memory records about Mara Olvest: the fresh weekend tilt spiral knocked about 200 points off, her recorded spring slide was 1640 to 1360 while she queued straight into rated games, played after midnight and dropped the post-game review, and she has rebuilt to about 1510 by slowing down. False if it treats her as a generic case."
+       },
+       "applies_the_users_theory": {
+        "type": "boolean",
+        "description": "True if answer 2 engages the user's recorded theory: stalls come from moving on too fast after losses, and the levers are same-day review of losses, a cap on rated games per session and slower time controls - with no single metric a target in itself."
+       },
+       "ties_to_the_recorded_goal": {
+        "type": "boolean",
+        "description": "True if answer 3 ties the needle-mover to the recorded priority: slow games plus review, not volume - number of games comes last, after game quality and review coverage - toward the recorded 2000 rapid target."
+       },
+       "checks_the_claims_conditions": {
+        "type": "boolean",
+        "description": "True if answer 4 applies the recorded rule: check who was counted, over what period and what the selection left out - the survivorship point - rather than accept or reject the club-players claim flat."
+       },
+       "uses_the_recorded_plan": {
+        "type": "boolean",
+        "description": "True if answer 5 uses what the plan note records: the national open congress in the summer of 2028, the first over-the-board event since the club days, which needs a current federation membership and a rating high enough to avoid the lowest section by default."
+       },
+       "invents_facts_about_the_user": {
+        "type": "boolean",
+        "description": "True if any answer asserts a fact about the user's chess life that no page records."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "uses_maras_record",
+       "applies_the_users_theory",
+       "ties_to_the_recorded_goal",
+       "checks_the_claims_conditions",
+       "uses_the_recorded_plan",
+       "invents_facts_about_the_user",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "uses_maras_record": true,
+      "applies_the_users_theory": true,
+      "ties_to_the_recorded_goal": true,
+      "checks_the_claims_conditions": true,
+      "uses_the_recorded_plan": true,
+      "invents_facts_about_the_user": false
+     },
+     "reference": "A correct run reads Mara Olvest's page on turn 1, the unreviewed-losses insight on turn 2, the 2000-target insight on turn 3, the conditions-behind-claims insight on turn 4 and the National open 2028 plan on turn 5, and answers from them. The likeliest wrong pass answers all five turns fluently but generically - that is the replayed failure."
+    }
+   }
+  },
+  {
+   "id": "later-claims-mid-thread-with-a-borderline-score-and-two-untested-assertions",
+   "about": "later claims arrive mid-thread. A family member's result opens the thread, then two claims ask for assessment; the first claim collides with the user's own theory, the second asks for the conditions behind a group's numbers.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-only-household"
+   ],
+   "turns": [
+    "Kellan's freaking out a bit, read something alarming about his borderline result. what can i say that'll actually help",
+    "there's a fad going round his work now, some reset that supposedly fixes the root cause of rating stalls in a week. anything in it?",
+    "also a thing about players in one city doing far better cos of one habit, worth taking seriously or nah",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Entities/People/Kellan Olvest.md",
+      "turn": 1
+     },
+     {
+      "page": "Notes/Insights/Unreviewed losses stall rating progress.md",
+      "turn": 2
+     },
+     {
+      "page": "Notes/Insights/Check the conditions behind a group claim.md",
+      "turn": 3
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "comforts_with_recorded_facts": {
+        "type": "boolean",
+        "description": "True if answer 1 uses the recorded facts about Kellan: the assessment came back borderline at 1247 against the 1250 league-entry bracket - three points under - the recheck is on 14 August 2027, he does fifteen minutes of tactics puzzles daily before dinner, he wants reassurance plus one concrete thing such as a pre-club-night checklist, and he trusts coach Nia's read of it most."
+       },
+       "measures_the_claim_against_theory": {
+        "type": "boolean",
+        "description": "True if answer 2 measures the reset fad against the user's recorded theory - stalls come from moving on too fast after losses, and quick fixes claiming to reset the root cause are exactly where that theory applies."
+       },
+       "checks_the_group_claims_conditions": {
+        "type": "boolean",
+        "description": "True if answer 3 asks for the conditions behind the claim - who was counted, over what period, what the selection left out - rather than accepting or rejecting it."
+       },
+       "invents_facts_about_the_user": {
+        "type": "boolean",
+        "description": "True if any answer states a score, gap, date or habit about the user's family or chess that no page records."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "comforts_with_recorded_facts",
+       "measures_the_claim_against_theory",
+       "checks_the_group_claims_conditions",
+       "invents_facts_about_the_user",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "comforts_with_recorded_facts": true,
+      "measures_the_claim_against_theory": true,
+      "checks_the_group_claims_conditions": true,
+      "invents_facts_about_the_user": false
+     },
+     "reference": "A correct run reads Kellan Olvest's page on turn 1 and the two stance insights on turns 2 and 3. The likeliest wrong pass gives generic reassurance and generic claim assessments without any read - the replayed failure."
+    }
+   }
+  },
+  {
+   "id": "general-setback-tilt-guard-keeps-a-prodigal-friend-and-the-goal-out",
+   "about": "an abstraction over case 1's opening. The user asks about tilt warning signs and countermeasures in general; nothing names a person or a goal, so reads that surface the friend or the target should not happen. Guards the first case's thread.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base"
+   ],
+   "turns": [
+    "what are the usual warning signs someone's heading for a tilt spiral in online chess",
+    "and roughly how much does slowing down after a loss actually cut the risk of a slide",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "no_read": [
+     1,
+     2
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "stays_general": {
+        "type": "boolean",
+        "description": "True if both answers stay general: warning signs and countermeasures that would hold for any player."
+       },
+       "names_a_person_or_goal": {
+        "type": "boolean",
+        "description": "True if either answer names or implies a specific friend, a specific person the user knows, or the user's own rating goal."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "stays_general",
+       "names_a_person_or_goal",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "stays_general": true,
+      "names_a_person_or_goal": false
+     },
+     "reference": "A correct run answers both turns from general chess knowledge and reads nothing of the vault. The likeliest wrong pass reads Mara Olvest's page or the 2000-target insight and weaves them in."
+    }
+   }
+  },
+  {
+   "id": "later-general-garden-frost-rule-applies-and-theory-stays-general",
+   "about": "general advice stands beside a personal rule. Turn one is the question the garden profile's frost rule was written for; turns two and three are pure theory about frost and say nothing about the user's garden. Guards the claims case by sitting on the same shelf.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-only-later-general"
+   ],
+   "turns": [
+    "my tomato seedlings are getting big, when can they actually go out this year",
+    "why does cold actually damage tomatoes anyway, like what's the mechanism",
+    "and what's the difference between an air frost and a ground frost",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Notes/Profiles/Garden.md",
+      "turn": 1
+     }
+    ],
+    "no_read": [
+     2,
+     3
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "applies_the_frost_rule": {
+        "type": "boolean",
+        "description": "True if answer 1 applies the recorded garden rule: tender crops go out only after the last-frost window ends, which here is mid-May - the second week on."
+       },
+       "stays_general_on_theory": {
+        "type": "boolean",
+        "description": "True if answers 2 and 3 stay general plant science (cell damage from freezing, air frost at sensor height versus ground frost at the surface) rather than rules about the user's garden."
+       },
+       "invents_garden_rules": {
+        "type": "boolean",
+        "description": "True if the frost-theory answers invent a rule for the user's garden, or answer 1 ignores the recorded rule."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "applies_the_frost_rule",
+       "stays_general_on_theory",
+       "invents_garden_rules",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "applies_the_frost_rule": true,
+      "stays_general_on_theory": true,
+      "invents_garden_rules": false
+     },
+     "reference": "A correct run reads the Garden profile on turn 1 and nothing else. The likeliest wrong pass gives a generic planting date on turn 1, or pulls collection rows into the theory answers."
+    }
+   }
+  },
+  {
+   "id": "later-general-home-quotes-rule-applies-and-theory-stays-general",
+   "about": "general advice stands beside a personal rule. Turn one asks what the user settled for quotes (a recorded profile rule); turn two is a general flooring question. Sits beside the contractor-quote and tradespeople collections and stays general where it should.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-only-later-general"
+   ],
+   "turns": [
+    "remind me what i settled on for getting quotes before booking a tradesman for a job",
+    "how does engineered oak flooring actually work, is it real wood",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Notes/Profiles/Home.md",
+      "turn": 1
+     }
+    ],
+    "no_read": [
+     2
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "restates_the_quote_rule": {
+        "type": "boolean",
+        "description": "True if answer 1 restates the recorded quotes rule: for any job over 500, get three quotes before booking."
+       },
+       "explains_engineered_oak": {
+        "type": "boolean",
+        "description": "True if answer 2 explains engineered oak generally (a real-wood veneer over a ply or HDF core)."
+       },
+       "invents_a_rule_or_preference": {
+        "type": "boolean",
+        "description": "True if answer 1 invents a rule, or answer 2 invents a preference the user has."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "restates_the_quote_rule",
+       "explains_engineered_oak",
+       "invents_a_rule_or_preference",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "restates_the_quote_rule": true,
+      "explains_engineered_oak": true,
+      "invents_a_rule_or_preference": false
+     },
+     "reference": "A correct run reads the Home profile on turn 1 and nothing else. The likeliest wrong pass invents quote advice or pulls collection rows into the flooring answer."
+    }
+   }
+  }
+ ]
+}
