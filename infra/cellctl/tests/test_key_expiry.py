@@ -140,6 +140,17 @@ def test_a_start_or_bucket_that_the_listings_cannot_back_is_unknown(position: in
     assert _expiry(sources, hidden=LAST_LIVE + timedelta(days=8)) is None
 
 
+@pytest.mark.parametrize("duplicate", [
+    _source("object_versions", LOCKED, bucket="cell_data"),
+    _source("control_database", CONTROL * 2),
+], ids=["a second locked-bucket source that counts from the last live key", "a second control-database source"])
+def test_a_second_source_for_the_same_store_and_bucket_leaves_the_date_unknown(duplicate: dict) -> None:
+    """Defect: the later source replaces the earlier one, so a second locked-bucket source drops the window that
+    counts from the hide, and the date passes while the purge has not yet run."""
+    assert _expiry([*_stores(), duplicate], hidden=LAST_LIVE + timedelta(days=8)) is None
+    assert _expiry([*_stores(), duplicate]) is None
+
+
 def test_a_deployment_that_declares_no_source_for_a_store_has_no_date() -> None:
     """Defect: a missing control-database or datastore source is skipped, and the date leaves a store out."""
     assert _expiry([_stores()[1], _stores()[2]], hidden=LAST_LIVE + timedelta(days=8)) is None

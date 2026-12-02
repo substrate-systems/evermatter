@@ -4,7 +4,8 @@ The date is a forecast, `keys_expire_at`: the latest end among the deployed back
 that the provider enforces counts from the cell's last live key (`last_live_key`). The locked cell-data
 bucket's window depends on the purge job, so it counts from the hide that cellctl's own listing observed
 (`observed_hide`). Unknown stays unknown: an unobserved window, a source with no declaration for the cell's
-bucket, and a source that was too old at the last live key all leave the date empty.
+bucket, two sources for one store and bucket, and a source that was too old at the last live key all leave the
+date empty.
 
 Every window already includes the provider's delay: the render adds it when it writes the sources.
 """
@@ -65,22 +66,23 @@ def key_expiry(inventory: list, *, last_live_key: datetime, legacy_store: bool,
     that finds no version meets the cell-data window, so it needs no hide to end it."""
 
     store = LEGACY_BUCKET if legacy_store else CELL_DATA_BUCKET
-    kinds: set[str] = set()
+    # Two sources for one store and bucket leave unknown which window the deployment meant.
+    seen: set[tuple[str, str | None]] = set()
     own: _Source | None = None
     ends: list[datetime] = []
     try:
         for entry in inventory:
             source = _read(entry, last_live_key)
-            if source is None:
+            if source is None or (source.kind, source.bucket) in seen:
                 return None
-            kinds.add(source.kind)
+            seen.add((source.kind, source.bucket))
             if source.kind == OBJECT_VERSIONS:
                 if source.bucket != store:
                     continue
                 own = source
             if source.starts == LAST_LIVE_KEY:
                 ends.append(last_live_key + timedelta(seconds=source.seconds))
-        if own is None or not {CONTROL_DATABASE, CLUSTER_DATASTORE} <= kinds:
+        if own is None or not {(CONTROL_DATABASE, None), (CLUSTER_DATASTORE, None)} <= seen:
             return None
         if own.starts == OBSERVED_HIDE:
             if hidden_at is not None:
