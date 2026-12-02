@@ -130,8 +130,9 @@ def install(conn: sqlite3.Connection) -> None:
         conn.execute(f'CREATE TEMP VIEW {name} AS SELECT {columns} FROM "{inner}" WHERE {cut.format(**levels)}')
     for table, name in slot.trusted.items():
         # The predicate reads a column, so a count or an existence test over the view names the view to the store
-        # guard; with none, SQLite flattens the view and probes the table with no column and no view name.
-        conn.execute(f'CREATE TEMP VIEW "{name}" AS SELECT * FROM {table} WHERE path IS NOT NULL')
+        # guard; with none, SQLite flattens the view and probes the table with no column and no view name. It must be
+        # one SQLite cannot drop: `path IS NOT NULL` folds away on a key it knows is never NULL. No stored path is NULL.
+        conn.execute(f'CREATE TEMP VIEW "{name}" AS SELECT * FROM {table} WHERE path = path')
     conn.governed_slot = slot  # type: ignore[attr-defined] - a store connection class carries the slot
 
 

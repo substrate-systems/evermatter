@@ -122,18 +122,22 @@ def test_a_protected_read_outside_a_governed_view_is_recorded_and_still_answers(
         trusted = trusted_views.name(views, "store_pages")
         direct = "SELECT path FROM store_pages"
         views.execute(direct).fetchall()  # prepared before the recording starts, as a pooled reader keeps it
-        with store_guard.recording() as found:
-            answered = views.execute(direct).fetchall()
-            views.execute("SELECT count(*) FROM store_pages").fetchall()
-            views.execute("SELECT EXISTS (SELECT 1 FROM store_pages)").fetchall()
-            views.execute("SELECT path, level FROM named_pages").fetchall()
-            views.execute("SELECT count(*) FROM named_pages").fetchall()
-            views.execute(f'SELECT path, body FROM "{trusted}"').fetchall()
-            views.execute(f'SELECT count(*) FROM "{trusted}"').fetchall()
-            views.execute("SELECT name FROM sqlite_master").fetchall()
 
-    assert (OPEN,) in answered
-    assert found == [("store_pages", None)] * 3
+        def recorded(statement):
+            with store_guard.recording() as found:
+                rows = views.execute(statement).fetchall()
+            return found, rows
+
+        found, answered = recorded(direct)
+        assert (OPEN,) in answered
+        assert found == [("store_pages", None)]
+        for statement in ("SELECT count(*) FROM store_pages", "SELECT EXISTS (SELECT 1 FROM store_pages)"):
+            assert recorded(statement)[0] == [("store_pages", None)], statement
+        for statement in (
+            "SELECT path, level FROM named_pages", "SELECT count(*) FROM named_pages",
+            f'SELECT path, body FROM "{trusted}"', f'SELECT count(*) FROM "{trusted}"', "SELECT name FROM sqlite_master",
+        ):
+            assert recorded(statement)[0] == [], statement
 
 
 def test_a_denied_table_refuses_a_direct_read_and_the_views_still_read_it(stored, writer, monkeypatch):  # noqa: F811
@@ -147,7 +151,7 @@ def test_a_denied_table_refuses_a_direct_read_and_the_views_still_read_it(stored
         monkeypatch.setattr(store_guard, "DENIED", frozenset({"store_pages"}))
         with pytest.raises(sqlite3.DatabaseError, match="store_pages.path is prohibited"):
             views.execute("SELECT path FROM store_pages").fetchall()
-        with pytest.raises(sqlite3.DatabaseError, match="prohibited"):
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
             views.execute("SELECT count(*) AS total FROM store_pages").fetchall()
         trusted = trusted_views.name(views, "store_pages")
         assert (OPEN,) in views.execute("SELECT path FROM named_pages").fetchall()
