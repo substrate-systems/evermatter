@@ -741,3 +741,36 @@ def test_the_stand_in_traefik_routes_the_gateway_through_a_transport_that_closes
     http = platform.ingress_routing("ingress-source")["http"]
     transport = http["services"]["gateway"]["loadBalancer"]["serversTransport"]
     assert http["serversTransports"][transport]["forwardingTimeouts"]["idleConnTimeout"]
+
+
+def test_the_s3_double_lists_each_name_newest_first_so_a_purged_file_is_not_current() -> None:
+    """S3 returns a page's versions and delete markers in two lists. Sorted by name alone, a delete marker follows
+    the version it hides, so cellctl reads every purged file as current and a rehearsal deletion records no hide."""
+    from datetime import UTC, datetime
+
+    from botocore.stub import Stubber
+    from keycustodian.storage.interface import current_names
+
+    from cloud_rehearsal.cellctl_entry import S3BackedFakeB2
+
+    double = S3BackedFakeB2(endpoint="http://s3.invalid", bucket="cells", access_key="key", secret_key="secret")
+    uploaded, hidden, again = (datetime(2026, 1, day, tzinfo=UTC) for day in (1, 2, 3))
+    stub = Stubber(double._s3)
+    stub.add_response("list_object_versions", {
+        "IsTruncated": False,
+        "Versions": [
+            {"Key": "cells/a/purged", "VersionId": "v1", "IsLatest": False, "LastModified": uploaded, "Size": 5},
+            {"Key": "cells/a/restored", "VersionId": "v3", "IsLatest": True, "LastModified": again, "Size": 5},
+            {"Key": "cells/a/restored", "VersionId": "v2", "IsLatest": False, "LastModified": uploaded, "Size": 5},
+        ],
+        "DeleteMarkers": [
+            {"Key": "cells/a/purged", "VersionId": "d1", "IsLatest": True, "LastModified": hidden},
+            {"Key": "cells/a/restored", "VersionId": "d2", "IsLatest": False, "LastModified": hidden},
+        ],
+    }, {"Bucket": "cells", "Prefix": "cells/a/"})
+
+    with stub:
+        listed = list(double.iter_object_versions("cells/a/"))
+
+    assert [version.version_id for version in listed] == ["d1", "v1", "v3", "d2", "v2"]
+    assert current_names(listed) == ["cells/a/restored"]

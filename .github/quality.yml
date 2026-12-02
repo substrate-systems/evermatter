@@ -205,4 +205,5 @@ test_jobs:
   - "serial timing checks (py3.11)"
   - "Windows held filesystem (native NTFS)"
   - "terminal UI (textual, headless + snapshots)"
+  - "link capture (yt-dlp and PyAV, the link extra)"
   - "product E2E (installed wheel, stdio + HTTP)"

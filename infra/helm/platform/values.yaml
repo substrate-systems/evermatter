@@ -156,8 +156,15 @@ cellctl:
   accessRecord:
     enabled: false
     readerSecretName: ""
-  # Observed deployed retention policies; missing windows remain unknown.
+  # The deployed backup stores' retention windows, written by infra/scripts/render_key_retention_sources.py
+  # and passed after the private values file; missing windows remain unknown. Each window already includes
+  # the provider's delay. `starts` is `last_live_key` for a provider-enforced window and `observed_hide` for the
+  # locked bucket's, which counts from the hide that cellctl's listing observed.
   keyRetentionSources: []
+  # Whole seconds above zero: the longest a source may have been read back before a deleted cell's last live
+  # key. cellctl checks it once, at that moment. Keep it longer than the usual time between platform upgrades,
+  # each of which renders the sources again.
+  keyRetentionMaxAge: 2592000
   enabled: false
   # Operator-selected cells reserve agents carrying their own cell ID.
   dedicatedCellIds: []

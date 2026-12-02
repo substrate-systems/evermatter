@@ -396,6 +396,24 @@ class ClusterClient:
             raise ValueError("cellctl relays grants only into its deletions ConfigMap")
         self.apply(manifest)
 
+    def list_node_snapshots(self) -> list[datetime | None]:
+        """make-cloud-cells-operator-resistant D2: the creation time of each K3s etcd snapshot record that no
+        bucket holds, None where a record shows none or an unreadable one. A record with `spec.s3` is a copy in the
+        snapshot bucket, which has its own retention window. Raises on a failed page, so a partial list never
+        passes for the whole one. The chart grants `list` on `etcdsnapshotfiles`."""
+
+        taken: list[datetime | None] = []
+        continuation = None
+        while True:
+            page = self._custom.list_cluster_custom_object(
+                "k3s.cattle.io", "v1", "etcdsnapshotfiles", limit=500, _continue=continuation)
+            for record in page.get("items") or []:
+                if (record.get("spec") or {}).get("s3") is None:
+                    taken.append(_snapshot_creation_time(record))
+            continuation = (page.get("metadata") or {}).get("continue")
+            if not continuation:
+                return taken
+
     def media_edge_evidence(self, url: str) -> EdgeEvidence:
         return read_edge_evidence(url)
 
@@ -1755,6 +1773,15 @@ def _media_collection(message: str | None) -> MediaCollection | None:
         logger.warning("cellctl: a backup Job reported a media collection line that does not parse (%d characters)",
                        len(line))
     return None if parsed is None else MediaCollection(*parsed)
+
+
+def _snapshot_creation_time(record: dict) -> datetime | None:
+    created = (record.get("status") or {}).get("creationTime")
+    try:
+        parsed = datetime.fromisoformat(created) if isinstance(created, str) else None
+    except ValueError:
+        return None
+    return parsed if parsed is not None and parsed.tzinfo is not None else None
 
 
 def _report_line(message: str | None, index: int) -> str:

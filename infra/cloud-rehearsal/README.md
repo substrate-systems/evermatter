@@ -16,7 +16,9 @@ uv run --frozen exomem-cloud-rehearsal run --report cloud-rehearsal-report.json
 ```
 
 It needs Docker (privileged containers), Node 24 with npm, git, and the
-pinned `uv`. It needs egress to GitHub, Docker Hub, the npm registry, PyPI and
+pinned `uv`. Set `CELLCTL_SUBSTRATE_CONTRACT_ROOT` to a Substrate checkout that
+holds the commits in `infra/cellctl/tests/fixtures/substrate-contract.json`, as
+the cellctl live suite needs. It needs egress to GitHub, Docker Hub, the npm registry, PyPI and
 Hugging Face for the builds. The stack itself has no egress.
 
 The `Cloud rehearsal` workflow runs the same command on a GitHub runner.
@@ -46,7 +48,7 @@ With `--harness-check`, a failing step passes the check only when `known-finding
 | Piece | How it runs |
 |---|---|
 | Kubernetes | The pinned K3s image (the same gate contract the cellctl live suite reads), privileged in Docker. Traefik, servicelb and metrics-server are off, and secrets are encrypted at rest. |
-| Control database | PostgreSQL 17 with the four control-database roles. It runs Substrate's real `scripts/migrate.ts`, which also applies Substrate's real `scripts/exomem-cloud-grants.sql`. |
+| Control database | PostgreSQL 17 with the four control-database roles. It runs Substrate's real `scripts/migrate.ts`, which also applies Substrate's real `scripts/exomem-cloud-grants.sql`. It then runs the Substrate migrations that cellctl requires and the pin lacks, read from their own commits (`artifact_refs` in `infra/cellctl/tests/fixtures/substrate-contract.json`), with the same SQL as the cellctl live suite. |
 | Substrate | Cloned at a pinned commit (`substrate.SUBSTRATE_COMMIT`) and built with `next build`. `next start` runs in the gateway's pinned Node image on an `--internal` Docker network, so it can reach PostgreSQL and nothing else. A Traefik edge terminates TLS for `substrate.rehearsal.test`. |
 | Gateway | Built from Substrate's `Dockerfile.exomem-gateway`. It is deployed by the platform chart's `cloud-gateway.yaml` behind a Traefik stand-in that terminates TLS for `mcp.rehearsal.test`. |
 | cellctl | Deployed by the platform chart's `cellctl.yaml`, with its RBAC, admission policy and NetworkPolicies. It runs the real `run_loop`. |

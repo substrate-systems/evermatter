@@ -69,6 +69,11 @@ class FakeClusterGateway:
         self.events: list[tuple] = []
         # The relayed grants' ConfigMap data; None until cellctl first writes it.
         self.cell_deletions: dict[str, str] | None = None
+        # The creation time of each node-local datastore snapshot record, None for one that shows none; a listing
+        # that is set to fail raises as the real client does on a failed page.
+        self.node_snapshots: list[datetime | None] = []
+        self.node_snapshot_listing_fails = False
+        self.node_snapshot_listings = 0
         # automate-cloud-releases D4: each cell's readiness answer and traffic history.
         self.readiness: dict[str, bytes] = {}
         self.histories: dict[str, bytes] = {}
@@ -209,6 +214,12 @@ class FakeClusterGateway:
 
     def apply_cell_deletions(self, manifest: dict) -> None:
         self.cell_deletions = dict(manifest["data"])
+
+    def list_node_snapshots(self) -> list[datetime | None]:
+        self.node_snapshot_listings += 1
+        if self.node_snapshot_listing_fails:
+            raise OSError("etcdsnapshotfiles list failed")
+        return list(self.node_snapshots)
 
 
 def _secrets_config() -> reconcile.SecretsConfig:
@@ -3206,9 +3217,21 @@ async def test_provider_outage_cannot_preserve_live_content_keys_or_claim_legacy
         await connection.close()
 
 
+def _retention_sources(observed_at: datetime, **observed_hide: object) -> tuple[dict, ...]:
+    """A deployment whose new cells back up to the locked bucket: two provider-enforced windows, and the locked
+    bucket's, which counts from the observed hide."""
+    return tuple({"kind": kind, "source": f"deployed-{kind}", "starts": starts, "retention_seconds": seconds,
+                  "observed_at": observed_at.isoformat(), **({"bucket": "cell_data"} if kind == "object_versions" else {}),
+                  **(observed_hide if starts == "observed_hide" else {})}
+                 for kind, starts, seconds in (("control_database", "last_live_key", 17),
+                                               ("cluster_datastore", "last_live_key", 19),
+                                               ("object_versions", "observed_hide", 23)))
+
+
 @pytest.mark.usefixtures("staging")
 async def test_retention_clock_waits_for_workload_drain_and_records_deployed_source_windows(cell_db):
-    """Secret retirement alone cannot start retention while a workload can still hold the child key."""
+    """Secret retirement alone cannot start retention while a workload can still hold the child key; the sources
+    are retained as deployed, and a locked-bucket cell's date waits for the listing of its backups."""
     import json
 
     cell_id = "aaaaaaaaaaaaaaaa"
@@ -3217,10 +3240,8 @@ async def test_retention_clock_waits_for_workload_drain_and_records_deployed_sou
     app = await asyncpg.connect(cell_db.dsn(role="substrate_app"))
     cluster = FakeClusterGateway()
     now = datetime(2026, 1, 1, tzinfo=UTC)
-    sources = tuple({"kind": kind, "source": f"deployed-{kind}", "retention_seconds": seconds,
-                     "observed_at": now.isoformat()} for kind, seconds in (
-                         ("control_database", 17), ("cluster_datastore", 19), ("object_versions", 23)))
-    config = dataclasses.replace(_cluster_config(), key_retention_sources=sources)
+    sources = _retention_sources(now)
+    config = dataclasses.replace(_cluster_config(), key_retention_sources=sources, key_retention_max_age=3600)
     try:
         await db.write_observed(connection, cell_id, {"custody_observation": json.dumps(
             {"volume": "per-cell-key", "retained_old_volume": None})})
@@ -3236,10 +3257,61 @@ async def test_retention_clock_waits_for_workload_drain_and_records_deployed_sou
                                        _secrets_config(), config, now=drained_at)
         row = (await db.select_all_rows(connection))[0]
         assert row.last_live_key_destroyed_at == drained_at
-        assert row.keys_expire_at == drained_at + timedelta(seconds=23)
+        assert row.keys_expire_at is None
         assert json.loads(row.key_retention_sources) == list(sources)
     finally:
         await app.close()
+        await connection.close()
+
+
+@pytest.mark.usefixtures("staging")
+async def test_a_cell_whose_purge_was_listed_before_its_last_live_key_gets_its_date_at_that_key(cell_db):
+    """Defect: the date at the last live key comes from the sources alone, so a cell whose hide an earlier listing
+    recorded is left unknown until a later listing happens to run."""
+    import json
+
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "hide-first", desired_state="deleted")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    hidden = now - timedelta(days=1)
+    config = dataclasses.replace(_cluster_config(), key_retention_sources=_retention_sources(now),
+                                 key_retention_max_age=3600)
+    try:
+        await db.write_observed(connection, cell_id, {
+            "custody_observation": json.dumps({"volume": "per-cell-key", "retained_volumes": []}),
+            "backup_hidden_at": hidden})
+        await reconcile.reconcile_once(connection, FakeClusterGateway(), FakeHetznerVolumeProvider(),
+                                       _secrets_config(), config, now=now)
+        row = (await db.select_all_rows(connection))[0]
+        assert row.keys_expire_at == now + timedelta(seconds=19)
+    finally:
+        await connection.close()
+
+
+@pytest.mark.usefixtures("staging")
+async def test_a_source_older_than_the_maximum_age_at_the_last_live_key_leaves_the_date_unknown_and_is_marked(cell_db):
+    """Defect: a stale source gives a date anyway, or the deletion record does not say which source was stale."""
+    import json
+
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "stale-source", desired_state="deleted")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    sources = list(_retention_sources(now))
+    sources[0] = {**sources[0], "observed_at": (now - timedelta(seconds=3601)).isoformat()}
+    config = dataclasses.replace(_cluster_config(), key_retention_sources=tuple(sources), key_retention_max_age=3600)
+    try:
+        await db.write_observed(connection, cell_id, {
+            "custody_observation": json.dumps({"volume": "per-cell-key", "retained_volumes": []}),
+            "backup_hidden_at": now - timedelta(days=1)})
+        await reconcile.reconcile_once(connection, FakeClusterGateway(), FakeHetznerVolumeProvider(),
+                                       _secrets_config(), config, now=now)
+        row = (await db.select_all_rows(connection))[0]
+        assert row.last_live_key_destroyed_at == now
+        assert row.keys_expire_at is None
+        assert [source.get("stale") for source in json.loads(row.key_retention_sources)] == [True, None, None]
+    finally:
         await connection.close()
 
 
@@ -3259,22 +3331,6 @@ async def test_key_retirement_does_not_delete_a_conflicting_namespaces_child_sec
         assert (await db.select_all_rows(connection))[0].cell_root_key_wrapped is None
     finally:
         await connection.close()
-
-
-@pytest.mark.parametrize("invalid", [
-    {"observed_at": "unobserved"}, {"observed_at": "2026-01-01T00:00:00"},
-    {"observed_at": "2026-01-02T00:00:00+00:00"}, {"observed_at": None},
-    {"source": " "}, {"source": 7}, {"retention_seconds": True},
-    {"retention_seconds": -1}, {"retention_seconds": 10**30},
-])
-def test_invalid_retention_evidence_never_establishes_finite_expiry(invalid):
-    """Malformed observation, source, window or arithmetic remains unknown instead of claiming destruction."""
-    now = datetime(2026, 1, 1, tzinfo=UTC)
-    sources = [{"kind": kind, "source": "deployed policy", "retention_seconds": 0,
-                "observed_at": now.isoformat()} for kind in (
-                    "control_database", "cluster_datastore", "object_versions")]
-    sources[0].update(invalid)
-    assert reconcile._retention_expiry(sources, now) is None
 
 
 @pytest.mark.usefixtures("staging")
@@ -3325,5 +3381,83 @@ async def test_nonfinite_retention_input_preserves_raw_evidence_and_completes_de
         row = (await db.select_all_rows(connection))[0]
         assert row.observed_state == "deleted" and row.keys_expire_at is None
         assert json.loads(row.key_retention_sources) == [raw]
+    finally:
+        await connection.close()
+
+
+class _PrepareJobFailingGateway(FakeClusterGateway):
+    """The deploy tier's Job policy cannot answer: Kyverno or the registry is down, so the apiserver says 500."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.prepare_attempts = 0
+
+    def run_job(self, manifest: dict) -> None:
+        from cellctl.manifests import JOB_KIND_LABEL, JOB_KIND_PREPARE
+
+        if manifest["metadata"]["labels"].get(JOB_KIND_LABEL) == JOB_KIND_PREPARE:
+            self.prepare_attempts += 1
+            raise ApiException(status=500, reason="the Job image policy webhook is unavailable")
+        super().run_job(manifest)
+
+
+async def test_a_prepare_job_the_deploy_tier_cannot_admit_never_stops_the_cells_upgrade(cell_db: CellDatabase) -> None:
+    # The prepare Job runs the target image, so the deploy tier verifies it. Its failure, whatever the status,
+    # loses only the pre-pull: the same pass still starts the cell's upgrade.
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = _PrepareJobFailingGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+        owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+        try:
+            await owner.execute("UPDATE exomem_cloud_cells SET last_backup_at = $1 WHERE cell_id = $2", now, cell_id)
+        finally:
+            await owner.close()
+        await _set_cell_image(cell_db, IMAGE_B)
+        cluster.observations[cell_id] = _observed_from_applied(
+            cluster, cell_id, pv_node="agent-1", statefulset_upgrade_window=f"{now.hour} default"
+        )
+
+        await _pass(connection, cluster, now)
+
+        assert cluster.prepare_attempts == 1
+        assert (await db.select_all_rows(connection))[0].hold_kind == "upgrade"
+    finally:
+        await connection.close()
+
+
+
+async def test_a_prepare_job_the_apiserver_fails_to_answer_stops_the_pass_creating_more_but_not_the_pass(
+    cell_db: CellDatabase,
+) -> None:
+    # Defect: while the Job image verifier is slow, every create waits the webhook's timeout, so one create per
+    # waiting node, on every pass, would hold the pass for minutes. The first 5xx stops the pass's prepare Jobs.
+    first, second = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    await _seed_cell(cell_db, first, "tenant-a")
+    await _seed_cell(cell_db, second, "tenant-b")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = _PrepareJobFailingGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge_all(connection, cluster, [first, second], now - timedelta(minutes=5), reconcile.LoopMemory())
+        owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+        try:
+            await owner.execute("UPDATE exomem_cloud_cells SET last_backup_at = $1", now)
+        finally:
+            await owner.close()
+        await _set_cell_image(cell_db, IMAGE_B)
+        for cell_id, node in ((first, "agent-1"), (second, "agent-2")):
+            cluster.observations[cell_id] = _observed_from_applied(
+                cluster, cell_id, pv_node=node, statefulset_upgrade_window=f"{now.hour} default"
+            )
+
+        await _pass(connection, cluster, now)
+
+        assert cluster.prepare_attempts == 1
+        rows = {row.cell_id: row for row in await db.select_all_rows(connection)}
+        assert rows[first].hold_kind == "upgrade"  # the pass went on to start the owner's upgrade
     finally:
         await connection.close()

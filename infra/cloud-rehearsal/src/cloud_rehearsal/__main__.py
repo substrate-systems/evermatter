@@ -397,8 +397,7 @@ async def _run(args: argparse.Namespace) -> int:
         if args.home_import:
             home_plan = home_import.HomeImportPlan(run_id=run_id, workdir=workdir, cli_image=v1)
         with stage(report, "control_database"):
-            await substrate.bootstrap_database(stack)
-            report.stages["control_database"]["migrate_tail"] = substrate.migrate(stack, source)[-800:]
+            report.stages["control_database"]["migrate_tail"] = (await substrate.control_database(stack, source))[-800:]
         with stage(report, "substrate"):
             control = substrate.start(stack, source, pki, build.CELL_REPOSITORY,
                                       exports_enabled=args.owner_export)
