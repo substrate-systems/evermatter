@@ -3758,9 +3758,9 @@ def test_the_operator_access_runbook_on_real_k3s(
     }
     environment.pop("KUBECONFIG", None)
 
-    def _bash(script: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    def _bash(script: str, stdin: str | None = None, cwd: Path = tmp_path) -> subprocess.CompletedProcess[str]:
         result = subprocess.run(
-            ["bash", "-c", script], input=stdin, env=environment, cwd=tmp_path, capture_output=True, text=True, check=False,
+            ["bash", "-c", script], input=stdin, env=environment, cwd=cwd, capture_output=True, text=True, check=False,
         )
         assert result.returncode == 0, f"{script}\n--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}"
         return result
@@ -3771,8 +3771,16 @@ def test_the_operator_access_runbook_on_real_k3s(
         )
 
     cell = edge_platform.cell_namespace
-    _apply_server_side(k3s.name, [_probe_pod("runbook-probe", cell, edge_platform.image)])
+    cell_id = cell.removeprefix("exo-cell-")
+    scratch = f"exo-scratch-{cell_id}-{'0' * 8}"
+    environment["CELL_ID"], environment["SCRATCH"] = cell_id, scratch
+    _apply_server_side(k3s.name, [
+        _probe_pod("runbook-probe", cell, edge_platform.image),
+        {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": scratch}},
+        _probe_pod("scratch-probe", scratch, edge_platform.image),
+    ])
     _wait_pods_ready(k3s.name, cell, "runbook-probe")
+    _wait_pods_ready(k3s.name, scratch, "scratch-probe")
 
     print("[runbook] issue the routine reader from the chart's template")
     template = (REPO_ROOT / "infra/helm/platform/templates/routine-reader.yaml").read_text(encoding="utf-8")
@@ -3823,14 +3831,23 @@ def test_the_operator_access_runbook_on_real_k3s(
         time.sleep(1)
     assert "unauthorized" in after.stderr.lower(), after.stderr
 
-    print("[runbook] mint a one-hour break-glass identity, use it, end it, then find it in the audit log")
+    print("[runbook] mint a one-hour break-glass identity for the cell, bind a scratch namespace, use both, end it, "
+          "then find it in the audit log")
     session = "\n".join((
+        "set -e",
         _runbook_block("mint-break-glass"),
         'kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" auth whoami',
         f'kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" exec --namespace {cell} runbook-probe -- true',
-        # An admin impersonating the group is break-glass use too.
+        # The scratch namespace is not named by the mint, so the opening cannot exec there until the bind.
+        f'if kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" exec --namespace {scratch} scratch-probe -- true 2>/dev/null; '
+        "then echo 'exec reached a namespace the mint did not name' >&2; exit 1; fi",
+        _runbook_block("bind-break-glass"),
+        f'kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" exec --namespace {scratch} scratch-probe -- true',
+        # An admin impersonating the group is break-glass use too. The request is refused (no binding names
+        # that user) and is audited all the same.
         f'kubectl --kubeconfig "$ADMIN_KUBECONFIG" --as=impersonation-probe --as-group=exomem:break-glass '
-        f'get pods --namespace {cell} >/dev/null',
+        f'get pods --namespace {cell} >/dev/null 2>&1 || true',
+        _runbook_block("end-break-glass-early"),
         _runbook_block("end-break-glass"),
         # No file for the identity outlives the task.
         'test -z "$(ls -A "$BREAK_GLASS_TMP")"',
@@ -3838,27 +3855,34 @@ def test_the_operator_access_runbook_on_real_k3s(
         f"docker cp {k3s.name}:{K3S_AUDIT_LOG} \"$AUDIT_LOG\"",
         _runbook_block("audit-break-glass"),
     ))
-    result = _bash(session)
+    result = _bash(session, cwd=REPO_ROOT)
     lines = result.stdout.splitlines()
-    # The mint's own progress, notAfter included, goes to stderr: only the
-    # directory comes back on stdout.
+    # The mint's own progress, notAfter included, goes to stderr; the block prints the opening and the directory.
     progress = result.stderr.splitlines()
     print("[runbook] " + "\n[runbook] ".join([*progress, *(line for line in lines if not line.startswith("{"))]))
     enddate = next(line for line in progress if line.startswith("notAfter="))
     expires = time.mktime(time.strptime(enddate.removeprefix("notAfter="), "%b %d %H:%M:%S %Y %Z"))
     assert expires - time.time() <= 3600 + 120, enddate
+    opening_line = next(line for line in lines if line.startswith("opening="))
+    user = opening_line.split()[0].removeprefix("opening=")
+    assert re.fullmatch(rf"{BREAK_GLASS_VALUES['commonNamePrefix']}:{cell_id}:[0-9a-f]{{16}}", user), opening_line
+    # The early end set the TTL label of each of the opening's bindings to the present, and admission accepted it.
+    for namespace in (cell, scratch):
+        labels = json.loads(_kubectl(k3s.name, ["get", "rolebinding", "--namespace", namespace,
+                                                f"break-glass-{user.rsplit(':', 1)[1]}", "--output=json"]).stdout)["metadata"]["labels"]
+        assert labels[BREAK_GLASS_VALUES["ttlLabel"]] == "0s", (namespace, labels)
     audit = [json.loads(line) for line in lines if line.startswith("{")]
     csr_events = [event for event in audit if event["objectRef"].get("resource") == "certificatesigningrequests"]
     assert {event["objectRef"].get("subresource") for event in csr_events} >= {None, "approval"}, csr_events
     exec_events = [
         event for event in audit
-        if event["user"]["username"] == "exomem-break-glass" and event["objectRef"].get("subresource") == "exec"
+        if event["user"]["username"] == user and event["objectRef"].get("subresource") == "exec"
     ]
-    assert exec_events and exec_events[0]["objectRef"]["namespace"] == cell
-    assert exec_events[0]["objectRef"]["name"] == "runbook-probe"
-    assert "exomem:break-glass" in exec_events[0]["user"]["groups"]
+    assert {event["objectRef"]["namespace"] for event in exec_events} >= {cell, scratch}, exec_events
+    assert {event["objectRef"]["name"] for event in exec_events} >= {"runbook-probe", "scratch-probe"}
+    assert all("exomem:break-glass" in event["user"]["groups"] for event in exec_events)
     impersonated = [event for event in audit if "exomem:break-glass" in event.get("impersonatedUser", {}).get("groups", [])]
-    assert impersonated and impersonated[0]["user"]["username"] != "exomem-break-glass", audit
+    assert impersonated and impersonated[0]["user"]["username"] != user, audit
     for event in audit:
         assert event["level"] == "Metadata", event
         assert "requestObject" not in event and "responseObject" not in event, event

@@ -67,7 +67,7 @@ A `forward-only-held` cell (upgrade phase `exomem.io/upgrade-phase: forward-only
 
 ## How the script runs
 
-Both tools run on the K3s server, the node that holds `/etc/rancher/k3s/k3s.yaml`, as root, from a checkout of the reviewed release. The script refuses to start on any other node. It mints break-glass with that admin kubeconfig, and it removes the scratch namespace with it even after break-glass expires. They use break-glass ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)), because they read the cell's Secret and exec into cell and scratch pods, which the everyday identity cannot do. The script mints its own one-hour identity, and mints a new one when less than 20 minutes remain.
+Both tools run on the K3s server, the node that holds `/etc/rancher/k3s/k3s.yaml`, as root, from a checkout of the reviewed release. The script refuses to start on any other node. They run every read, write and log as that admin kubeconfig, including the scratch namespace's removal, which works after break-glass has expired. They use break-glass ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)) for exec alone, because cell admission admits exec into cell and scratch pods only for it. The script mints its own one-hour opening with `infra/scripts/cloud_break_glass.sh`, just before its first exec. It names the scratch namespace, and also the cell's own namespace for an in-place restore. A drill never execs into the live cell, so its opening never reaches it. The script mints a new opening when less than 20 minutes remain.
 
 The script copies its release files to `/var/lib/exomem-restore/<run ID>` and runs that copy as a transient systemd unit, `exomem-restore-<run ID>`.
 A dropped SSH session cannot interrupt it, and a later change to the checkout cannot reach it.
@@ -223,14 +223,14 @@ Delete that directory after recording the evidence. The restore Job's reason app
 
 The script leaves the cell stopped and cellctl paused when it cannot roll back, because a partly restored vault must not serve. The log then says `rollback did not run`. A run that was killed outright, by SIGKILL or a node restart, ran no recovery at all. The last `==` line in its log shows the step it reached. Such a run also leaves behind:
 
-- its break-glass kubeconfig in `/dev/shm/exomem-break-glass-<run ID>`, valid for up to an hour;
+- its break-glass kubeconfig in `/dev/shm/exomem-break-glass-<run ID>`, valid for up to an hour, and its RoleBindings, which the reaper deletes once their TTL lapses;
 - its restore Job and its helper pod `cell-restore-helper`, which the steps below delete;
 - its scratch namespace, if it stopped before the downtime.
 
 Run these steps on the K3s server, as root, in `/var/lib/exomem-restore/<run ID>`, the frozen copy of the release that the run used. The rollback takes the backed-up paths from cellctl's `BACKUP_PATHS` and runs the same `cloud_restore_volume.sh` that the script runs.
 
 1. If the log has a `serving again at` line, do not roll back: the restored cell already served. Resume cellctl with `kubectl -n exomem-cloud scale deployment cellctl --replicas=1`, then go to step 7.
-2. Mint a break-glass identity and set up `kubectl` as the import runbook's step 5 does.
+2. Mint a break-glass identity for the cell and set up `kubectl` and `opening` as the import runbook's step 5 does.
 3. Set `CELL_ID` and `RUN_ID`, the failed run's ID, then run the first block below. It stops the cell and deletes the run's restore Job and helper pod.
 4. Read the pod list that the block prints. Expect only pods in phase `Succeeded` or `Failed`. If another pod remains, wait and list again with `kubectl -n "$NS" get pods`.
 5. Run the second block. It starts a helper pod where the cell runs and moves the prior contents back. Expect `rolled back; continue`.
@@ -250,11 +250,11 @@ kubectl -n "$NS" get pods
 ```
 
 ```bash
-manifests helper-pod --context break-glass --cell-id "$CELL_ID" --name cell-restore-helper \
+manifests helper-pod --kubeconfig "$ADMIN_KUBECONFIG" --cell-id "$CELL_ID" --name cell-restore-helper \
     --field-manager cloud-operator-restore \
   && kubectl -n "$NS" wait --for=condition=Ready pod/cell-restore-helper --timeout=180s \
   && read -r -a paths <<< "$(manifests backup-paths)" \
-  && kubectl -n "$NS" exec -i cell-restore-helper -- sh -s rollback "$RUN_ID" "${paths[@]}" \
+  && opening -n "$NS" exec -i cell-restore-helper -- sh -s rollback "$RUN_ID" "${paths[@]}" \
     < infra/scripts/cloud_restore_volume.sh \
   && echo 'rolled back; continue'
 kubectl -n "$NS" delete pod cell-restore-helper --ignore-not-found --wait=true
@@ -286,13 +286,13 @@ It restores the whole snapshot, so it costs the scratch restore's time and volum
 The cell keeps serving throughout.
 
 1. Get the original's vault-relative path, kind and expected SHA-256 from the owner. Keep them out of every record.
-2. Mint a break-glass identity and set up `kubectl` as the import runbook's step 5 does.
+2. Mint a break-glass identity for the cell and set up `kubectl` and `opening` as the import runbook's step 5 does.
 3. Set `CELL_ID`, `SNAPSHOT`, `ORIGINAL` (the vault-relative path), `KIND` and `EXPECTED` (the SHA-256).
 4. Set `CELLCTL_PYTHON` as the export runbook does, and run every block from the reviewed release's checkout root.
 5. Restore the snapshot into scratch, as the export runbook's "Render and apply only scratch resources" does. Expect the Job to complete.
    The scratch volume takes the cell volume's storage class and passphrase. For a cell that the key custodian provisioned, the command copies the cell's `cell-object-store-key` Secret into the scratch namespace.
    The Job runs `restic restore <snapshot> --target / --delete --include /data/vault --include /data/host` on the scratch volume.
-6. Set `SCRATCH` to that scratch namespace, then run the first block. Expect `hash matches the binding`.
+6. Set `SCRATCH` to that scratch namespace. Bind the opening to it with the `bind-break-glass` block of [cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity). If the hour has passed, mint a new opening first. Then run the first block. Expect `hash matches the binding`.
 7. Run the second block. It writes the original outside the vault, checks its hash, then moves it into place. Expect `original restored`.
 8. Remove the scratch namespace as the export runbook's last block does.
 9. Wait for the cell's next fixity pass, up to one hour, then read the cell's readiness. Expect `originals.unresolved` one lower.
@@ -319,10 +319,10 @@ esac
 EOF
 )
 manifests() { "$CELLCTL_PYTHON" -I infra/scripts/cloud_restore_manifests.py "$@"; }
-manifests helper-pod --context break-glass --cell-id "$CELL_ID" --name original-helper \
+manifests helper-pod --kubeconfig "$ADMIN_KUBECONFIG" --cell-id "$CELL_ID" --name original-helper \
     --field-manager cloud-operator-restore --scratch "$SCRATCH" \
   && kubectl -n "$SCRATCH" wait --for=condition=Ready pod/original-helper --timeout=180s \
-  && FOUND=$(kubectl -n "$SCRATCH" exec original-helper -- sh -c "$DIGEST" sh "$KIND" "/data/vault/$ORIGINAL") \
+  && FOUND=$(opening -n "$SCRATCH" exec original-helper -- sh -c "$DIGEST" sh "$KIND" "/data/vault/$ORIGINAL") \
   && [ "$FOUND" = "$EXPECTED" ] && echo 'hash matches the binding'
 ```
 
@@ -333,8 +333,8 @@ It moves a damaged file at the path into that directory, never over it.
 ```bash
 NS="exo-cell-$CELL_ID"
 STAGE="/data/.original-restore-$(date -u +%Y%m%dT%H%M%SZ)"
-kubectl -n "$SCRATCH" exec original-helper -- cat -- "/data/vault/$ORIGINAL" \
-  | kubectl -n "$NS" exec -i cell-0 -c exomem -- sh -c '
+opening -n "$SCRATCH" exec original-helper -- cat -- "/data/vault/$ORIGINAL" \
+  | opening -n "$NS" exec -i cell-0 -c exomem -- sh -c '
       set -eu
       target="/data/vault/$1"; mkdir -p -- "$3/prior" "$(dirname -- "$target")"
       cat > "$3/restored"
@@ -344,7 +344,7 @@ kubectl -n "$SCRATCH" exec original-helper -- cat -- "/data/vault/$ORIGINAL" \
 kubectl -n "$SCRATCH" delete pod original-helper --ignore-not-found --wait=true
 ```
 
-Keep `$STAGE` until the owner accepts the restore. Then remove it with `kubectl -n "$NS" exec cell-0 -c exomem -- rm -rf -- "$STAGE"`.
+Keep `$STAGE` until the owner accepts the restore. Then remove it with `opening -n "$NS" exec cell-0 -c exomem -- rm -rf -- "$STAGE"`.
 Record the date, the cell ID, the snapshot ID and the hash check result.
 
 ## Record

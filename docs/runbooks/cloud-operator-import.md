@@ -19,7 +19,7 @@ Three machines take part:
 
 - **Source:** where the vault lives. It needs `tar`, `age` and `exomem`.
 - **Operator machine:** reaches the source and the node over SSH. It only ever carries ciphertext.
-- **Node:** holds the one-time key in `/dev/shm` and the ciphertext on disk, decrypts, and runs `kubectl` as break-glass.
+- **Node:** holds the one-time key in `/dev/shm` and the ciphertext on disk, decrypts, and runs `kubectl` as the admin kubeconfig. Only the helper pod's exec runs as break-glass.
 
 The cell is down from step 5 to step 7, which takes minutes for a vault of a few gigabytes. Everything that can refuse the archive runs before step 5, so a refusal never costs downtime. Run the node steps in an interactive shell **without** `set -e`: a failed gate must leave the shell and its variables in place so that [recovery](#if-a-step-fails-after-step-5) can run. A cell on a Hetzner volume is backed up between 02:00 and 05:00 UTC, so don't start then. A cell on local storage is backed up hourly; step 5 checks that no backup is in progress.
 
@@ -146,11 +146,11 @@ Both exit codes must be 0 and the line must say `"ok": true`. Anything else is f
 
 ## 5. Stop the cell
 
-Back on the node. Mint a break-glass identity first ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)), then set up `kubectl` the way the export runbook does:
+Back on the node. Mint a break-glass identity for the cell first ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)), then set up `kubectl` the way the export runbook does. Plain `kubectl` runs as the admin kubeconfig. `opening` runs as break-glass and serves the helper pod's exec alone. An opening lasts one hour, and the reaper restarts the cell's pods once when the last opening lapses, so finish the swap and the start inside the hour:
 
 ```bash
 : "${BREAK_GLASS_KUBECONFIG:?mint a break-glass identity first}"
-export KUBECONFIG="$BREAK_GLASS_KUBECONFIG"
+export ADMIN_KUBECONFIG="${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 IMPORT_BIN=$(mktemp -d /dev/shm/exomem-import-bin.XXXXXX)
 cat > "$IMPORT_BIN/kubectl" <<'SHIM'
 #!/bin/sh
@@ -158,7 +158,9 @@ exec k3s kubectl "$@"
 SHIM
 chmod 700 "$IMPORT_BIN/kubectl"
 export PATH="$IMPORT_BIN:$PATH"
-kubectl auth whoami | grep -qF 'exomem:break-glass'
+kubectl() { command kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
+opening() { command kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" "$@"; }
+opening auth whoami | grep -qF "exomem-break-glass:$CELL_ID:"
 NS="exo-cell-$CELL_ID"
 test "$(kubectl get namespace "$NS" -o jsonpath='{.metadata.labels.exomem\.io/cloud-cell}')" = "$CELL_ID"
 IMAGE=$(kubectl -n "$NS" get statefulset cell -o jsonpath='{.spec.template.spec.containers[0].image}')
@@ -246,7 +248,7 @@ spec:
 EOF
 fi
 kubectl -n "$NS" wait --for=condition=Ready pod/owner-restore --timeout=180s
-helper() { kubectl -n "$NS" exec -i owner-restore -- "$@"; }
+helper() { opening -n "$NS" exec -i owner-restore -- "$@"; }
 helper sh -c 'cat > /tmp/cloud_import.py' < "$WORK/cloud_import.py"
 helper df -B1 --output=avail /data | tail -1
 ```
@@ -334,9 +336,9 @@ rm -rf -- "$WORK"
 unset BREAK_GLASS_KUBECONFIG
 ```
 
-Then end the break-glass session as the access runbook describes.
+Then end the break-glass opening as the access runbook describes.
 
-Delete the prior directory only after cellctl's next scheduled backup of the cell succeeds. A cell on local storage is backed up hourly, and a cell on a Hetzner volume in the 02:00–05:00 UTC window. The backup has succeeded when `last_backup_at` on the cell's row moves past the swap time. Check that backup's duration against the backup Job's 900-second deadline. The owner's cell is the rollout canary, so a backup that cannot finish would stall every upgrade. Then, under a fresh break-glass identity and with the runtime stopped as in step 5, run the helper pod again and remove `/data/.restore-prior-$IMPORT_ID`.
+Delete the prior directory only after cellctl's next scheduled backup of the cell succeeds. A cell on local storage is backed up hourly, and a cell on a Hetzner volume in the 02:00–05:00 UTC window. The backup has succeeded when `last_backup_at` on the cell's row moves past the swap time. Check that backup's duration against the backup Job's 900-second deadline. The owner's cell is the rollout canary, so a backup that cannot finish would stall every upgrade. Then, under a fresh break-glass opening and with the runtime stopped as in step 5, run the helper pod again and remove `/data/.restore-prior-$IMPORT_ID`.
 
 ## If a step fails after step 5
 

@@ -57,6 +57,8 @@ from .infra import (
 from .shell import run, wait_for
 
 PLATFORM_CHART = images.REPO_ROOT / "infra/helm/platform"
+# The role that each break-glass opening binds, named once in the chart's values.
+BREAK_GLASS_ROLE = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text(encoding="utf-8"))["breakGlass"]["role"]
 CLOUD_NAMESPACE = "exomem-cloud"
 CUSTODY_NAMESPACE = "exomem-key-custody"
 PLATFORM_NAMESPACE = "exomem-platform"
@@ -227,10 +229,10 @@ def _render(stack: Stack, config: PlatformConfig) -> Platform:
             or (config.renders_local_storage
                 and (source == "templates/cell-local-storage.yaml" or source.startswith("charts/topolvm/"))))
         and (source != "templates/namespaces.yaml" or doc["metadata"]["name"] == PLATFORM_NAMESPACE)
-        # The opt-in runner mints the shipped break-glass identity. Applying
-        # the CONNECT guard would also block the ordinary rehearsal observer.
+        # The opt-in runner mints its own break-glass opening, which needs the one-cell role.
+        # Applying the CONNECT guard would also block the ordinary rehearsal observer.
         and (source != "templates/operator-access.yaml"
-             or (doc["kind"] == "ClusterRoleBinding" and doc["metadata"]["name"] == "exomem-break-glass"))
+             or (doc["kind"] == "ClusterRole" and doc["metadata"]["name"] == BREAK_GLASS_ROLE))
     ]
     hetzner = next(doc for source, doc in rendered if source == "templates/cloud-storage-class.yaml")
     documents += custodian_documents(stack, values, cells={"backupWindow": config.backup_window})
