@@ -180,7 +180,7 @@ The request SHALL build the admitted view once and hold it on the request scope.
 
 ### Requirement: Recall exclusion is a function of the admitted view, not a stored value
 
-A reader that filters recall exclusion SHALL call `_excluded_under` through a deterministic SQL function registered on the bound connection. The function SHALL read the admitted view's access configuration and SHALL memoize its answers for the request. While the access file is fail-closed, it SHALL exclude every path.
+A reader that filters recall exclusion SHALL call `_excluded_under` through a SQL function, not declared deterministic because its answer follows the request's binding, registered on the bound connection. The function SHALL read the admitted view's access configuration and SHALL memoize its answers for the request. While the access file is fail-closed, it SHALL exclude every path.
 
 #### Scenario: A fail-closed access file excludes every path for the reader that filters recall
 

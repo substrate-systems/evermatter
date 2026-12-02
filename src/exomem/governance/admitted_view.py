@@ -24,34 +24,24 @@ from __future__ import annotations
 
 import json
 import threading
-from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import access, state_paths
 from . import egress, lifecycle, page_admission, scope_sets
+from .principal import RequestPrincipal, effective_principal
 
 if TYPE_CHECKING:
     import sqlite3
 
-# `lifecycle.is_tombstoned_in` compares a path after it decodes percent escapes, turns backslashes into slashes and
-# strips whitespace and slashes from its ends. A stored path that none of that changes is a tombstone's exact key,
-# which SQL joins. This statement finds every other path, a superset of the ones that the normalization changes
-# (a store path holds no backslash and no empty part, so the middle terms only keep the statement safe on its own).
-_UNNORMALIZED = (
-    "SELECT path FROM store_pages WHERE instr(path, '%') > 0 OR instr(path, char(92)) > 0 "
-    "OR path GLOB '/*' OR path GLOB '*/' OR path <> trim(path, ?1)"
-)
-
-
-@cache
-def _whitespace() -> str:
-    """The characters that `str.strip` removes from a path's ends, from the language's own definition of whitespace."""
-    return "".join(char for char in map(chr, range(0x10000)) if char.isspace())
 
 
 class AdmittedViewUnbuilt(RuntimeError):
     """A governed statement ran before its view was built, or after its request ended."""
+
+
+class AdmittedViewCallerChanged(AdmittedViewUnbuilt):
+    """A governed statement ran for another caller than the one the request's view was built for."""
 
 
 class AdmittedView:
@@ -71,6 +61,8 @@ class AdmittedView:
         self._indexable = None
         self._excluded: dict[str, bool] = {}
         self._lookups: dict = {}
+        #: The caller the view was built for; None for the system view, which answers alike for every caller.
+        self._who: RequestPrincipal | None = None
 
     @classmethod
     def system(cls, root: Path) -> AdmittedView:
@@ -93,7 +85,8 @@ class AdmittedView:
             if self._built:
                 return
             basis = egress.release_basis(self._root)
-            current = scope_sets.current_basis(self._root)
+            # One policy compile for the levels and the epoch, so a policy edit between two loads cannot mix them.
+            current = scope_sets.current_basis(self._root, basis.policy)
             tombstones = basis.tombstones
             if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones or (
                 basis.filtering and (basis.withheld or current is None)
@@ -112,10 +105,11 @@ class AdmittedView:
                 }
             if tombstones and fill != egress.DISCLOSURE_MIN:
                 over.update(dict.fromkeys(tombstones, egress.DISCLOSURE_MIN))
-                for (path,) in conn.execute(_UNNORMALIZED, (_whitespace(),)):
+                for path in lifecycle.unnormalized_paths(conn):
                     if lifecycle.is_tombstoned_in(tombstones, path):
                         over[path] = egress.DISCLOSURE_MIN
             self._basis = basis
+            self._who = basis.who
             self._epoch = "" if current is None else current.epoch
             self._fill = fill
             self._sets = json.dumps(levels)
@@ -127,16 +121,14 @@ class AdmittedView:
     def _exceptions(self, conn: sqlite3.Connection, basis: egress.ReleaseBasis) -> dict[str, int]:
         """The named exceptions of a filtering caller, each with the level that the per-path chain gives it (D4)."""
         wanted = scope_sets.named_exception_paths(conn)
-        granted = egress.session_grant_paths(self._root, basis)
-        if granted is None:
-            # Grants that cannot be read leave any page possibly named, so the per-path chain decides all.
-            wanted = frozenset(path for (path,) in conn.execute("SELECT path FROM store_pages"))
-        else:
-            wanted = wanted | granted
-        return egress.path_levels(self._root, basis, wanted)
+        # Grants that cannot be read count as none, as the per-path chain counts an unavailable grant store
+        # (`_active_grants_for_snapshot`): each page keeps its scope set's level and no grant raises it.
+        granted = egress.session_grant_paths(self._root, basis) or frozenset()
+        return egress.path_levels(self._root, basis, wanted | granted)
 
     def close(self) -> None:
-        """End the request's view: it answers nothing afterwards, and holds nothing."""
+        """End the request's view and drop what it holds. A later `ensure_built` (a worker that kept the request's
+        context) builds it again for the same caller, so no other caller can read through it."""
         with self._lock:
             self._built = False
             self._basis = None
@@ -151,6 +143,10 @@ class AdmittedView:
     def require_built(self) -> None:
         if not self._built:
             raise AdmittedViewUnbuilt("the admitted view is not built for this request")
+        if self._who is not None and effective_principal() != self._who:
+            # A request that changes its caller (a loop over actors, a narrowed purpose) must not read the first
+            # caller's levels. A reader that decides for an explicit caller needs a view of its own (batch 4).
+            raise AdmittedViewCallerChanged("the governed views were built for another caller in this request")
 
     def epoch(self) -> str:
         """The epoch that the stored rows must carry to answer (D3, check 2); empty when none can."""

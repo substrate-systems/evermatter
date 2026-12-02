@@ -125,13 +125,13 @@ Batch 1 also measures the absence window after a release upgrade at the load tar
 
 ### D5. The admitted view
 
-The request builds the admitted view once and holds it on the request scope (`_RequestScope` in `src/exomem/vault_store/read.py:775`). It holds:
+The request builds the admitted view once and holds it on the request scope (`_RequestScope` in `src/exomem/vault_store/read.py:775`). It serves the caller it was built for: a governed statement for another caller in the same request is refused, so a request that loops over actors or narrows its purpose never reads the first caller's levels. A reader that decides for an explicit caller gets a view of its own for that identity before it converts (task 4.5). It holds:
 
 - **Filtering.** Whether `restricted_release_filter` returns a filter (`egress.py:9013`). That covers a fenced owner, RAW authority and a bound writer's collection views. For an unfiltered caller, the scope-set predicate is switched off once for each statement. Tombstones still apply.
 - **Blocked.** The policy is blocked (`policy.blocked`), the principal is unresolved, or the connector boundary is unavailable. A blocked filtering caller gets no rows from any governed view, because each egress site refuses first today (`egress.py:1241`, `egress.py:3549`).
 - A level for each scope set: `decide` once, with the connector's `permits_scopes`, the audience, the purpose, the standing grants and the organisation cap.
 - The named exceptions with their levels, the tombstone list and the sensitivity flag.
-- The parsed access configuration and its fail-closed state, read once for the request. A reader that filters recall exclusion calls `_excluded_under` (`src/exomem/access.py:340`) through a deterministic SQL function that is registered on the bound connection. The function reads this configuration and memoizes its answers for the request. While the access file is fail-closed, it excludes every path, as today: `find` and embedding refuse the whole vault (`is_indexable` at `access.py:350`, `access_tier` at `access.py:313`), and a reader that does not call it is unaffected. No stored row holds the answer, so recovery needs no pass.
+- The parsed access configuration and its fail-closed state, read once for the request. A reader that filters recall exclusion calls `_excluded_under` (`src/exomem/access.py:340`) through a SQL function, not declared deterministic because its answer follows the request's binding, that is registered on the bound connection. The function reads this configuration and memoizes its answers for the request. While the access file is fail-closed, it excludes every path, as today: `find` and embedding refuse the whole vault (`is_indexable` at `access.py:350`, `access_tier` at `access.py:313`), and a reader that does not call it is unaffected. No stored row holds the answer, so recovery needs no pass.
 
 One helper binds the admitted view wherever a request scope is installed: `request_snapshot`, `records_page_snapshot` (`read.py:803`) and `pinned`. `snapshot()` (`read.py:932`) binds the admitted view to every connection that it opens for the request, including the connections of inherited-context workers. It unbinds the view on release. On a connection with no bound admitted view, the view predicate raises an error and the statement fails. It never returns empty results, so a missing binding shows as a failure and not as an empty answer.
 
@@ -196,7 +196,7 @@ The authorizer guards against honest mistakes by code in this repository. It is 
 
 Batch 2 repeats each probe on the bundled SQLite. The existing action whitelist of `_head_only` (`connection.py:692`) is the pattern.
 
-**Trusted access.** Governance kernel reads and background builders use trusted system views. Only the governance module hands out their names.
+**Trusted access.** Governance kernel reads and background builders use trusted system views. Only the governance module hands out their names. The Records query reader (`open_query_reader`) binds the governed views but installs no authorizer, so record mode does not see a page read made through `records_page_snapshot`.
 
 **What is protected.** The guard covers the vault store database file only. In store mode that file holds the owner tables, the lexical catalogue, the graph, inbound and unit tables and the collection-schema store tables, Records tables included.
 

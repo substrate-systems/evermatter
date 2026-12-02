@@ -955,7 +955,7 @@ class ReaderPool:
         self._lock = threading.Lock()
         self._closed = False
         # Two protection classes, fixed by code and not a vocabulary: True is the head reader (authorizer
-        # ``_head_only``), False the plain one (no authorizer). A reader keeps its class for life.
+        # ``_head_only``), False the plain one (the store guard's authorizer once its governed views exist). A reader keeps its class for life.
         self._idle: dict[bool, list[_Idle]] = {True: [], False: []}
 
     @contextmanager

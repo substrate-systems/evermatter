@@ -59,6 +59,8 @@
   - Done when: the record-mode run reports no protected read outside a governed view for that family, and a test shows an unconverted read of a denied family errors.
 - [ ] 4.4 Delete, after D7: `_kept_many`, the store branches of `target_changes` and `_withheld_name_keys`, the restricted `_derive`, the homonym cache and the visibility loop of `_select_inbound_wikilinks`.
   - Done when: the equality check, the canary run and the registered-read run pass, and the drill shows no scalar decision for ordinary link candidates.
+- [ ] 4.5 Before a reader that passes an explicit caller converts, let `governed()` take that principal and purpose and keep one admitted view for each identity on the request scope.
+  - Done when: a request that reads for two callers gets each caller's levels, and a statement for a caller with no view of its own is refused.
 - [ ] 4.5 Narrow the evidence obligations: path evidence and authored-currency obligations stay with `add-graph-traversal-queries`. Point that change's design at `released_nodes` and `released_edges`.
   - Done when: a recursive query over the two views breaks a path at a withheld page in a test, and the traversal change cites the views by name.
 - [ ] 4.6 Confirm the declared store-load budgets after this batch.
