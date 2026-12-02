@@ -280,9 +280,9 @@ PYTHONPATH=benchmarks uv run python -m recall_parity reach-stability --private-d
   `--embedding-seed $SEED`: an arm-shaped directory that `exomem index --vault $S` filled once, with
   `EXOMEM_STATE_ROOT=$SEED/state` and the capture's other isolation settings. The seed must hold the
   index of one vault, found by its contents rather than its path. Every arm copies the same index, and
-  the manifest records its digest. The capture checks the copy with the indexer's dry run and verifies
-  that a semantic query returns a hit before recording results. Build the seed in a fresh directory
-  so that published chunks and the indexer's source-content coverage describe the same inputs.
+  the manifest records its digest. The capture checks the copy with the indexer's dry run, compares
+  stored passage text against the snapshot, and verifies a semantic hit before recording results.
+  Build the seed in a fresh directory from the frozen vault.
 - Each case gets one `recall_context` (`max_chars` 8000) and one `search_memory` (top 10, full detail).
   Raw results and timings stay in `captures.jsonl` under `$P`.
 - `reach-score` reports, per case and per arm, the share of decisive references at A, at A or B, and

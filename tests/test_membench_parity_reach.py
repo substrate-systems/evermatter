@@ -806,6 +806,7 @@ def test_current_embedding_seed_can_serve_the_captured_vault(
     import numpy as np
 
     from exomem import embeddings, semantic_index
+    from exomem import find as find_module
 
     vault, path = tmp_path / "small-vault", f"{NOTES}/shed.md"
     _page(vault, path, "Shed inspection", "The shed roof needs repair before winter.")
@@ -814,7 +815,9 @@ def test_current_embedding_seed_can_serve_the_captured_vault(
         index = embeddings.get_embedding_index(vault)
         vector = np.ones((1, index.dim), dtype=np.float32)
         mtime = (vault / path).stat().st_mtime
-        index.upsert_file(path, ["The shed roof needs repair before winter."], vector, mtime)
+        page = find_module._CACHE.get(vault / path, vault)
+        chunks = embeddings._chunks_for_page(vault, page)
+        index.upsert_file(path, chunks, np.repeat(vector, len(chunks), axis=0), mtime)
         parent = semantic_index.build_parent_index_state(vault, vault / path)
         index.upsert_semantic_units(parent, np.repeat(vector, len(parent.occurrences), axis=0), mtime)
         monkeypatch.setattr(embeddings, "encode_query", lambda *args: vector[0])
@@ -825,6 +828,14 @@ def test_current_embedding_seed_can_serve_the_captured_vault(
         _page(vault, path, "Shed inspection", "The roof was replaced last month.")
         os.utime(vault / path, (mtime, mtime))
         with pytest.raises(reach.ReachError, match="does not match the frozen vault"):
+            reach.check_embedding_seed(vault)
+
+        # A same-mtime incremental pass can refresh the semantic coverage
+        # while leaving the old passage rows untouched.
+        find_module.clear_cache()
+        parent = semantic_index.build_parent_index_state(vault, vault / path)
+        index.upsert_semantic_units(parent, np.repeat(vector, len(parent.occurrences), axis=0), mtime)
+        with pytest.raises(reach.ReachError, match="holds stale passage text"):
             reach.check_embedding_seed(vault)
 
 

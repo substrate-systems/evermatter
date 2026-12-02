@@ -164,6 +164,21 @@ def test_ignored_private_directory_inside_a_tracked_submodule_is_allowed(tmp_pat
     assert private.private_root(submodule / "private" / "run") == submodule / "private" / "run"
 
 
+def test_a_deeper_gitlink_does_not_exempt_the_enclosing_checkout(tmp_path):
+    repo = tmp_path / "outer"
+    checkout = repo / "inner"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},inner/deeper"],
+        check=True,
+    )
+    (checkout / ".git" / "info" / "exclude").write_text("private/\n", encoding="utf-8")
+
+    with pytest.raises(private.PrivateDirError, match="not git-ignored"):
+        private.private_root(checkout / "private" / "run")
+
+
 class _Client:
     """The two things ``ask`` needs from an MCP client: ``call_tool`` and its result shape."""
 

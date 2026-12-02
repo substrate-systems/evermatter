@@ -453,13 +453,28 @@ def _embeddings_profile(requested: bool) -> dict[str, Any]:
 def check_embedding_seed(vault: Path) -> None:
     """Use the indexer's own freshness check against the arm's snapshot."""
     from exomem import embeddings
+    from exomem import find as find_module
 
     index = embeddings.get_embedding_index(vault)
-    if not index.chunk_count():
+    paths = list(index.incremental_file_states())
+    if not paths:
         raise ReachError("the embedding seed holds no vectors; index the frozen vault before capture")
     drift = embeddings.index_incremental(vault, dry_run=True, log_fn=lambda _: None)
     if drift["files_to_embed"] or drift["unit_parents_to_embed"] or drift["files_pruned"]:
         raise ReachError("the embedding seed does not match the frozen vault; index that snapshot again")
+    # A same-mtime update can refresh parent coverage while leaving passage chunks stale.
+    # The dry run established the path set. Compare the actual passages in bounded batches.
+    batch_size = 128
+    for start in range(0, len(paths), batch_size):
+        expected: dict[str, list[str]] = {}
+        for path in paths[start : start + batch_size]:
+            page = find_module._CACHE.get(vault / path, vault)
+            chunks = embeddings._chunks_for_page(vault, page) if page is not None else None
+            if not chunks:
+                raise ReachError("the embedding seed names an unreadable passage source")
+            expected[path] = chunks
+        if index.verify_transcript_layout(expected, remember=False) != expected.keys():
+            raise ReachError("the embedding seed holds stale passage text; index the frozen vault in a fresh directory")
 
 
 def check_embedding_search(vault: Path, turn: str) -> None:

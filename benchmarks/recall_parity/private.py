@@ -102,10 +102,14 @@ def private_root(path: str | Path) -> Path:
 def _tracked_gitlink(checkout: Path, child: Path) -> bool:
     if not child.is_relative_to(checkout):
         return False
-    result = _git(checkout, "ls-files", "--format=%(objectmode)", "--", str(child))
+    relative = child.relative_to(checkout).as_posix()
+    result = _git(
+        checkout, "--literal-pathspecs", "ls-files", "-z", "--format=%(objectmode)%x09%(path)",
+        "--", relative,
+    )
     # Git's index stores a tracked submodule as one 160000 entry. The outer
     # checkout cannot stage its files; its own worktree has already checked them.
-    return result.returncode == 0 and result.stdout.strip() == "160000"
+    return result.returncode == 0 and result.stdout == f"160000\t{relative}\0"
 
 
 def open_new(path: Path, *, overwrite: bool = False) -> IO[str]:
