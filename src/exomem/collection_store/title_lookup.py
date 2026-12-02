@@ -123,12 +123,13 @@ def _names(selector, title, path, cid):
 def _visible_manifests(session, proof, selector, files):
     operation = session._authorization
     original = selector
+    named = selector is not None and collection_refs.names_a_manifest(selector.strip())
     # A delegated session may name individual rows. This lookup never widens a row-specific grant.
     if operation.context is not None:
         raise QueryError("TITLE_LOOKUP_UNSUPPORTED")
     if operation.failed or operation.policy.blocked or operation.access_blocked:
         raise QueryError("QUERY_UNAVAILABLE")
-    if selector is not None and collection_refs.names_a_manifest(selector.strip()):
+    if named:
         entry = proof.selected(operation.root, selector)
         entries = () if entry is None else (entry,)
         selector = None
@@ -136,6 +137,10 @@ def _visible_manifests(session, proof, selector, files):
         entries = proof.entries
     ids = tuple(entry["collection_id"] for entry in entries
                 if entry.get("semantic_profile") == "records" and entry["collection_id"] in proof.admitted)
+    # A named collection may have appeared after the outer pin. Track what the nested reader actually found.
+    if named:
+        for cid in ids:
+            connection.track_release_collection(session.connection, cid)
     store_id = proof.marker["store_id"]
     title_key = vault.title_key(selector) if selector is not None else None
     found = []
@@ -152,7 +157,7 @@ def _visible_manifests(session, proof, selector, files):
     if selector is not None and (len(found) > 1 or found and any(_names(original, *row) for row in files())):
         # A file collection with the same title makes the name ambiguous, as it does for a titled Records read.
         raise QueryError("AMBIGUOUS_COLLECTION", "Use a collection reference to select one collection with that name.")
-    if not found and (selector is not None or entries is not proof.entries):
+    if not found and (selector is not None or named):
         if any(_names(original, *row) for row in files()):  # Swept only once the store has no match.
             raise QueryError("TITLE_LOOKUP_UNSUPPORTED")
         # A withheld collection answers as an absent one.

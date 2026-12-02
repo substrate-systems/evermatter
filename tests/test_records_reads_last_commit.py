@@ -972,6 +972,31 @@ def test_a_scoped_title_lookup_ignores_commits_to_another_collection(service, mo
     assert [match["title"] for match in reply["matches"]] == ["Lead"]
 
 
+def test_a_scoped_title_lookup_repins_when_its_collection_is_created_after_the_pin(service, monkeypatch):
+    from exomem.query_engine import runtime as query_runtime
+
+    root = service.root
+    open_session = query_runtime.read_session
+    created = False
+
+    @contextmanager
+    def create_before_nested_open(*args, **kwargs):
+        nonlocal created
+        if not created:
+            created = True
+            with ThreadPoolExecutor(max_workers=1) as writer:
+                writer.submit(a_collection_with_title_lookup, root).result(timeout=15)
+        with open_session(*args, **kwargs) as session:
+            yield session
+
+    monkeypatch.setattr(query_runtime, "read_session", create_before_nested_open)
+    with commit_moves_seen(monkeypatch) as moves:
+        reply = call(root, "record_memory", action="find_title", collection=TITLED, title="Lead")
+
+    assert created and len(moves) == 1
+    assert [match["title"] for match in reply["matches"]] == ["Lead"]
+
+
 def test_a_scoped_title_lookup_releases_once_while_a_writer_holds_the_boundary(service):
     from exomem.governance import authorization_request
 
