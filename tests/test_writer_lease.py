@@ -6207,3 +6207,64 @@ def test_idempotency_store_holds_no_sqlite_handle_after_construction(tmp_path: P
 
     assert "idempotency.sqlite-wal" not in before
     assert before == after
+
+
+def _refuses_before_committing():  # noqa: ANN202
+    raise ValueError("LIFECYCLE_TRANSITION_STALE: the page's review record matches neither of its sides")
+
+
+def _stored_state(database: Path, key: str) -> str | None:
+    with sqlite3.connect(database) as conn:
+        row = conn.execute("SELECT state FROM mutations WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def test_a_refusal_kept_for_an_intake_retry_is_not_a_row_that_the_previous_release_reads_as_success(
+    tmp_path: Path,
+) -> None:
+    """Defect to avoid: a stored refusal in a `completed` row reads as the write's success after a downgrade
+    that reopens this database. The retry then reports `applied` for a page that never changed."""
+    database = tmp_path / "idempotency.sqlite"
+    store = IdempotencyStore(database)
+    marked: list[bool] = []
+
+    def refuses_once_the_intake_marked_the_identity():  # noqa: ANN202
+        # The first attempt outran the caller's wait, and the intake marked its identity meanwhile.
+        marked.append(True)
+        _refuses_before_committing()
+
+    with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
+        store.run("intake:1", "digest", refuses_once_the_intake_marked_the_identity, existing_only=lambda: bool(marked))
+
+    with pytest.raises(OpError) as replayed:
+        store.run("intake:1", "digest", lambda: pytest.fail("the refused leaf ran again"), existing_only=lambda: True)
+
+    assert (replayed.value.code, replayed.value.as_public_dict()["committed"]) == ("LIFECYCLE_TRANSITION_STALE", False)
+    # v0.217.0 decodes exactly these states and raises IDEMPOTENCY_IN_PROGRESS for any other.
+    previous_release_states = {
+        "pending", "reserved", "executing", "completed", "committed_failure", "committed_uncertain",
+        "graph_pending", "canonically_committed", "abandoned", "outcome_unknown",
+    }
+    assert _stored_state(database, "intake:1") not in previous_release_states
+
+
+def test_a_refusal_outside_an_intake_replay_leaves_no_row_so_the_retry_runs_the_leaf_again(tmp_path: Path) -> None:
+    store = IdempotencyStore(tmp_path / "idempotency.sqlite")
+    with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
+        store.run("explicit:1", "digest", _refuses_before_committing)
+
+    assert store.run("explicit:1", "digest", lambda: {"ok": True}) == {"ok": True}
+
+
+def test_an_expired_refusal_row_is_removed_like_any_other_terminal(tmp_path: Path) -> None:
+    now = [1000.0]
+    database = tmp_path / "idempotency.sqlite"
+    store = IdempotencyStore(database, clock=lambda: now[0])
+    with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
+        store.run("intake:1", "digest", _refuses_before_committing, existing_only=lambda: False)
+    assert _stored_state(database, "intake:1") == "refused"
+
+    now[0] += 3600
+    store.run("intake:2", "digest", lambda: {"ok": True}, expires_after=60)
+
+    assert _stored_state(database, "intake:1") is None

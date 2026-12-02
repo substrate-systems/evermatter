@@ -5654,11 +5654,13 @@ def test_an_uncertain_replay_marks_its_identity_and_waits_for_proof_before_anoth
     assert not _pages_titled(vault, "Queued save 32")
 
 
+@pytest.mark.parametrize("marker_first", [True, False], ids=["marker then refusal", "refusal then marker"])
 def test_a_clean_refusal_after_a_slow_first_attempt_is_what_the_retry_reports(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, marker_first: bool
 ) -> None:
     """Defect: the store thread kept running a save whose first attempt overran its wait, then refused it
-    with nothing committed. That refusal was never stored, so the retry ended as `MUTATION_OUTCOME_UNKNOWN`."""
+    with nothing committed. That refusal was never stored, so the retry ended as `MUTATION_OUTCOME_UNKNOWN`,
+    whether the refusal came after the intake marked the identity uncertain or before."""
     _writer, holder = managers
     observation = {
         "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
@@ -5689,8 +5691,15 @@ def test_a_clean_refusal_after_a_slow_first_attempt_is_what_the_retry_reports(
                             *args, **kwargs)
 
         # The leaf goes on, on another thread, after the request thread's wait for it has ended.
-        threading.Thread(target=contextvars.copy_context().run, args=(continue_as_the_store_thread,)).start()
+        store_thread = threading.Thread(target=contextvars.copy_context().run, args=(continue_as_the_store_thread,))
+        store_thread.start()
         assert leaf_running.wait(_LAND_SECONDS)
+        if not marker_first:
+            # The leaf refuses and the store records it before the request thread reports the overrun,
+            # which is when the intake marks the identity uncertain.
+            release.set()
+            store_thread.join(_LAND_SECONDS)
+            assert not store_thread.is_alive()
         raise OpError("MUTATION_ACKNOWLEDGEMENT_PENDING", "still running", "retry",
                       details={"status": "uncertain", "committed": None})
 
@@ -5698,7 +5707,7 @@ def test_a_clean_refusal_after_a_slow_first_attempt_is_what_the_retry_reports(
     with _Hold(holder, vault):
         ref = _send(_command("observe_memory"), vault, observation)["queued_write"]["ref"]
     deadline = time.monotonic() + _LAND_SECONDS
-    while not leaf_running.is_set() or not _commit_marked_for(vault, ref):
+    while marker_first and (not leaf_running.is_set() or not _commit_marked_for(vault, ref)):
         assert time.monotonic() < deadline, "the first attempt never overran its wait"
         time.sleep(0.05)
     release.set()

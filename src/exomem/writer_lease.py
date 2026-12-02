@@ -201,8 +201,6 @@ _IDEMPOTENCY_LEGACY_OWNER_GRACE_SECONDS = 600.0
 _IDEMPOTENCY_START_SWEEP_LIMIT = 64
 _OUTCOME_UNKNOWN_TERMINAL = ("exomem.outcome-unknown", 1)
 _OUTCOME_UNKNOWN_PAYLOAD = pickle.dumps(_OUTCOME_UNKNOWN_TERMINAL)
-#: Tag of a stored definite refusal: `(tag, 1, public refusal)`. See `IdempotencyStore._keep_refusal`.
-_REFUSED_TERMINAL_TAG = "exomem.definite-refusal"
 _WINDOWS_DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
 _WINDOWS_SECRET_ENVELOPE_MAGIC = b"EXID"
 _WINDOWS_SECRET_ENVELOPE_VERSION = 1
@@ -4179,7 +4177,7 @@ class IdempotencyStore:
                 and isinstance(error, Exception)
                 and (commit_observed is None or not commit_observed())
             ):
-                if not (existing_only is not None and existing_only() and self._keep_refusal(key, digest, error)):
+                if not (existing_only is not None and self._keep_refusal(key, digest, error, attempt)):
                     self._delete_executing(key, digest, attempt)
                 if commit_observed is not None and on_rollback is not None:
                     on_rollback(error)
@@ -4514,11 +4512,17 @@ class IdempotencyStore:
                     (expired_key,),
                 )
             close_rows(conn, kind="mutation", keys=tuple(closed_source_keys))
+            # A refused row answers the retry of one identity and holds no Source custody.
+            conn.execute(
+                "DELETE FROM mutations WHERE key LIKE ? AND state = 'refused' "
+                "AND typeof(updated_at) IN ('integer', 'real') AND updated_at >= 0 AND updated_at <= ?",
+                (key_pattern, cutoff),
+            )
         # `outcome_unknown` deliberately remains retained: expiry would turn
         # an unprovable canonical cut into permission to replay the leaf.
 
     def _expired_row(self, row: tuple[Any, ...], now: float, expires_after: float | None) -> bool:
-        if expires_after is None or row[1] not in {"completed", "committed_failure"}:
+        if expires_after is None or row[1] not in {"completed", "committed_failure", "refused"}:
             return False
         updated_at = row[3]
         if row[1] == "completed":
@@ -4565,8 +4569,6 @@ class IdempotencyStore:
                 return "committed_failure", failure
             if completed == _OUTCOME_UNKNOWN_TERMINAL:
                 return "outcome_unknown", None
-            if isinstance(completed, tuple) and completed[:1] == (_REFUSED_TERMINAL_TAG,):
-                return "refused", StoredRefusal(completed[2])
             return "completed", completed
         if state == "committed_failure":
             try:
@@ -4574,6 +4576,14 @@ class IdempotencyStore:
             except Exception:  # noqa: BLE001 - corrupt state blocks mutation
                 raise self._reconciliation_error("cached committed mutation state") from None
             return "committed_failure", failure
+        if state == "refused":
+            try:
+                refusal = json.loads(row[2])
+                if not isinstance(refusal, dict) or not isinstance(refusal.get("code"), str):
+                    raise ValueError("a stored refusal is a public error block")
+            except Exception:  # noqa: BLE001 - corrupt state blocks mutation
+                raise self._reconciliation_error("cached refused mutation state") from None
+            return "refused", StoredRefusal(refusal)
         if state == "committed_uncertain":
             if row[2] is not None:
                 raise self._reconciliation_error("cached committed mutation state")
@@ -4857,15 +4867,19 @@ class IdempotencyStore:
                 )
         _log_mutation_event("terminal", receipt=_receipt_tag(key))
 
-    def _keep_refusal(self, key: str, digest: str, error: Exception) -> bool:
+    def _keep_refusal(self, key: str, digest: str, error: Exception, attempt: _ExecutionAttempt) -> bool:
         """Store a leaf's definite refusal as the identity's terminal, and say whether it was stored.
 
-        Only a retry of an identity that an intake marked uncertain asks for this (`existing_only`):
-        its first attempt outran the caller's wait and the leaf refused afterwards. Deleting the row
-        then left the retry nothing to replay, and it may not run the leaf again, so it ended as
-        `MUTATION_OUTCOME_UNKNOWN`. The refusal was raised before any commit, so replaying it is exact.
-        A retryable refusal (busy, warming) is not an outcome and an uncertain or committed one is no
-        refusal, so those keep the row's deletion. A Source result keeps its own custody row.
+        Only a write intake's replay asks for this (it passes `existing_only`). Its first attempt can
+        outrun the caller's wait while the leaf goes on, and refuse before any commit, either before
+        or after the intake marks the identity uncertain. Deleting the row then left the retry nothing
+        to replay, and it may not run the leaf again, so it ended as `MUTATION_OUTCOME_UNKNOWN`. The
+        refusal was raised before any commit, so replaying it is exact. A refusal that asks for a
+        retry (busy, warming) is not an outcome, and an uncertain or committed one is no refusal, so
+        those keep the row's deletion. A Source result keeps its own custody row.
+
+        The row's state is `refused`, which no earlier release decodes: it reads as a row that needs
+        reconciliation, where a `completed` row would read as the write's success.
         """
         from . import source_result_custody
         from .cli_ops import public_refusal
@@ -4874,14 +4888,24 @@ class IdempotencyStore:
         if (
             refusal is None
             or refusal.get("status") == "retryable"
+            or refusal.get("retry_after_ms") is not None
             or refusal.get("committed", False) is not False
             or source_result_custody.current(self) is not None
         ):
             return False
         try:
-            self._persist_completed(key, digest, (_REFUSED_TERMINAL_TAG, 1, {**refusal, "committed": False}))
+            payload = json.dumps({**refusal, "committed": False}, allow_nan=False).encode("utf-8")
+            with self._connect() as conn:
+                cursor = conn.execute(
+                    "UPDATE mutations SET state = 'refused', result = ?, owner = NULL, updated_at = ? "
+                    "WHERE key = ? AND digest = ? AND state = 'executing' AND attempt_id = ?",
+                    (payload, self.clock(), key, digest, attempt.attempt_id),
+                )
+            if cursor.rowcount != 1:
+                return False
         except Exception:  # noqa: BLE001 - the unstored refusal is today's outcome: the row goes
             return False
+        _log_mutation_event("terminal", receipt=_receipt_tag(key))
         self._notify_waiters()
         return True
 
