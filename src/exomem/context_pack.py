@@ -907,10 +907,9 @@ def assemble_pack(
     frontmatter, wikilinks, and precomputed sidecar embeddings only — no mutation,
     no generative model, `find` ordering untouched.
 
-    `deadline` is a `time.monotonic` instant past which no further parent is
-    packed; what was packed stays a prefix of the full pack, in `find` order,
-    and `truncation` names `DEADLINE_TRUNCATION`. Reporting stays the caller's
-    job so this function keeps no side effect of its own.
+    `deadline` is a `time.monotonic` instant after which assembly starts no
+    more parent or enrichment work. The completed parents stay in `find`
+    order and `truncation` names `DEADLINE_TRUNCATION`.
 
     `strip_for` is the request's `egress.release_strip_resolver`, which `annotate_pack` must share so both
     decide a page once; without one this builds its own.
@@ -1039,6 +1038,13 @@ def assemble_pack(
             f"({total - len(packed_groups)} more not packed; raise EXOMEM_PACK_MAX_HITS)"
         )
 
+    def deadline_reached() -> bool:
+        if deadline is None or _monotonic() < deadline:
+            return False
+        if packed_groups and DEADLINE_TRUNCATION not in truncation:
+            truncation.append(DEADLINE_TRUNCATION)
+        return True
+
     packed_pages: list[ParsedPage] = []
     semantic_states: dict[str, semantic_index.SemanticParentIndexState] = {}
     selected_by_path: dict[str, list[tuple[int, int, str]]] = {}
@@ -1048,8 +1054,7 @@ def assemble_pack(
     # one opaque number, and a slow pack has to say which of its phases paid.
     with find_module._span(timings, "pack.parents"):
         for group in packed_groups:
-            if deadline is not None and _monotonic() >= deadline:
-                truncation.append(DEADLINE_TRUNCATION)
+            if deadline_reached():
                 break
             held = parent_reads.parents.get(str(group["path"])) if group["path"] in correction_paths else None
             snapshot = (
@@ -1067,6 +1072,7 @@ def assemble_pack(
     if missing:
         truncation.append(f"{missing} packed hit(s) unreadable or missing, not packed")
 
+    unit_pages = [] if deadline_reached() else packed_pages
     units_span = find_module._span(timings, "pack.units")
     with units_span:
         claims = {
@@ -1075,13 +1081,13 @@ def assemble_pack(
                 claim_chars=claim_chars,
                 whole=under_strip(p.rel_path),
             )
-            for p in packed_pages
+            for p in unit_pages
             if p.rel_path in original_paths
         }
         semantic_unit_map: dict[str, dict[str, Any]] = {}
         semantic_block_map: dict[str, list[dict]] = {}
         plans: list[_UnitPackPlan] = []
-        for page in packed_pages:
+        for page in unit_pages:
             document = semantic_states[page.rel_path].document
             units = find_results.prose_units(vault_root, page, document.units)
             by_ref = {
@@ -1227,20 +1233,25 @@ def assemble_pack(
                     f"{plan.page.rel_path}: {plan.dropped_fields} semantic-unit field value(s) omitted by bounds"
                 )
 
-    with find_module._span(timings, "pack.neighborhood"):
-        neighborhood, n_dropped, incomplete = _neighborhood(
-            vault_root, packed_pages, max_neighbors, under_strip=under_strip, purpose=purpose
-        )
-    truncation.extend(incomplete)
-    if n_dropped > 0:
-        truncation.append(
-            f"neighborhood capped at {max_neighbors} "
-            f"({n_dropped} more not shown; raise EXOMEM_PACK_MAX_NEIGHBORS)"
-        )
+    neighborhood: list[dict] = []
+    if not deadline_reached():
+        with find_module._span(timings, "pack.neighborhood"):
+            neighborhood, n_dropped, incomplete = _neighborhood(
+                vault_root, packed_pages, max_neighbors, under_strip=under_strip, purpose=purpose
+            )
+        truncation.extend(incomplete)
+        if n_dropped > 0:
+            truncation.append(
+                f"neighborhood capped at {max_neighbors} "
+                f"({n_dropped} more not shown; raise EXOMEM_PACK_MAX_NEIGHBORS)"
+            )
 
-    with find_module._span(timings, "pack.tension"):
-        superseded = _supersession_edges(packed_pages)
-        measured = _tension_pairs(vault_root, packed_pages, max_tension)
+    superseded: list[dict] = []
+    measured = _Tension([], 0, False, 0, False)
+    if not deadline_reached():
+        with find_module._span(timings, "pack.tension"):
+            superseded = _supersession_edges(packed_pages)
+            measured = _tension_pairs(vault_root, packed_pages, max_tension)
     tension, t_dropped = measured.pairs, measured.dropped
     embeddings_available, uncovered = measured.embeddings_available, measured.uncovered
     if measured.matrix_loading:

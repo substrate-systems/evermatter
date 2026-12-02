@@ -439,6 +439,32 @@ def test_the_deep_pack_truncates_at_the_deadline(
     assert result["budget"]["truncated"] == ["pack"]
 
 
+def test_a_deep_pack_that_expires_on_its_last_parent_keeps_the_parent(
+    vault: Path, bind_budget, budget_free, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    full = _pack(commands.op_find(vault, query=QUERY, pack=True, limit=1))
+    assert len(full["packed_paths"]) == 1
+    budget = bind_budget(3600.0)
+    clock = [budget.deadline - 90.0]
+    original = context_pack_module._load_parent_snapshot
+
+    def load_then_expire(*args, **kwargs):
+        snapshot = original(*args, **kwargs)
+        clock[0] = budget.deadline
+        return snapshot
+
+    monkeypatch.setattr(context_pack_module, "_load_parent_snapshot", load_then_expire)
+    monkeypatch.setattr(context_pack_module, "_monotonic", lambda: clock[0])
+
+    result = commands.op_find(vault, query=QUERY, pack=True, limit=1)
+
+    assert result["pack"]["packed_paths"] == full["packed_paths"]
+    assert result["budget"]["truncated"] == ["pack"]
+    assert result["pack"]["truncation"].count(context_pack_module.DEADLINE_TRUNCATION) == 1
+    assert result["pack"]["claims"] == {}
+    assert result["pack"]["neighborhood"] == []
+
+
 def test_a_call_that_fits_the_budget_is_unchanged(
     vault: Path, bind_budget, budget_free, reversing_reranker
 ) -> None:

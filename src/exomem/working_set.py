@@ -1720,7 +1720,7 @@ def task_candidates(
             call_spans.meter(call_spans.STATS_REBUILT, call_spans.UNIT_PARENTS_INTERPRETED) as measured,
             find_types.timing_span(timings, "working_set.task_context_methods", measured=measured),
             request_budget.leaving(kept),
-            lexstore.stopping_at_budget(),
+            lexstore.stopping_at_budget(bound_waits=True),
         ):
             methods = search_method_units(
                 vault_root, bm25.token_units(query_text, query=True), limit + 1,
