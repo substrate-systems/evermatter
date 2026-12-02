@@ -706,6 +706,9 @@ def unsigned_image(release_network: None) -> Iterator[str]:
                 disposable,
                 "--memory",
                 "256m",
+                # The image declares a volume at this path; tmpfs keeps its data off a volume nobody removes.
+                "--tmpfs",
+                "/var/lib/registry",
                 "--name",
                 name,
                 "--publish",
@@ -738,7 +741,7 @@ def unsigned_image(release_network: None) -> Iterator[str]:
         digest = _push_unsigned_image(f"http://127.0.0.1:{host_port}", "proof/unsigned")
         yield f"{address}:5000/proof/unsigned@{digest}"
     finally:
-        _run(["docker", "rm", "--force", name], check=False)
+        _run(["docker", "rm", "--force", "--volumes", name], check=False)
 
 
 @pytest.fixture(scope="module")
