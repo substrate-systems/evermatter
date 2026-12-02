@@ -271,13 +271,16 @@ PYTHONPATH=benchmarks uv run python -m recall_parity reach-stability --private-d
   `recall_context` answers instead of abstaining as warming or unavailable. The manifest records the wait
   and the final probe states. A run that never became ready is invalid and `reach-score` refuses it.
   The harness fingerprints the copied Records input before migrating it to the process's schema.
+  It saves the reference map before the product runs. A legacy capture without that map can be
+  scored only while a copy of the vault matches the capture's fingerprint.
 - The profile is lexical unless `--embeddings` is given, which refuses to run when the model cannot load,
   so a lexical run is never labelled as embeddings. The manifest names the profile.
 - The warm-up loads a semantic index but never builds one, so an embeddings run also takes
   `--embedding-seed $SEED`: an arm-shaped directory that `exomem index --vault $S` filled once, with
   `EXOMEM_STATE_ROOT=$SEED/state` and the capture's other isolation settings. The seed must hold the
   index of one vault, found by its contents rather than its path. Every arm copies the same index, and
-  the manifest records its digest.
+  the manifest records its digest. The capture checks the copy with the indexer's dry run and verifies
+  that a semantic query returns a hit before recording results.
 - Each case gets one `recall_context` (`max_chars` 8000) and one `search_memory` (top 10, full detail).
   Raw results and timings stay in `captures.jsonl` under `$P`.
 - `reach-score` reports, per case and per arm, the share of decisive references at A, at A or B, and

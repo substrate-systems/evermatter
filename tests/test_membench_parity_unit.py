@@ -140,6 +140,16 @@ def test_private_directory_inside_another_work_tree_must_be_git_ignored(tmp_path
             private.private_root(tracked_place)
 
 
+def test_private_directory_below_a_bare_repo_checks_the_enclosing_checkout(tmp_path):
+    repo = tmp_path / "outer"
+    bare = repo / "inner.git"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+
+    with pytest.raises(private.PrivateDirError, match="not git-ignored"):
+        private.private_root(bare / "private")
+
+
 class _Client:
     """The two things ``ask`` needs from an MCP client: ``call_tool`` and its result shape."""
 

@@ -14,6 +14,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -119,15 +120,23 @@ def _arm(
     snapshot_sha256: str | None = None,
     embedding_digest: str | None = None,
     records_digest: str | None = None,
+    legacy: bool = False,
+    freeze_references: bool = False,
 ) -> None:
     directory = reach.reach_dir(root, "r1", arm)
+    if not legacy:
+        snapshot_sha256 = snapshot_sha256 or reach.snapshot_digest(vault)
     private.write_json(
         directory / "manifest.json",
         {
             "valid": valid,
             "invalid_reason": None if valid else "the probes never became ready; nothing is scored",
             "vault": str(vault),
-            **({"snapshot_sha256": snapshot_sha256} if snapshot_sha256 else {}),
+            **({
+                "snapshot_sha256": snapshot_sha256,
+                "snapshot_digest_version": reach.SNAPSHOT_DIGEST_VERSION,
+            } if snapshot_sha256 else {}),
+            **({"reference_map": asdict(reach.build_resolver(vault, collections))} if freeze_references else {}),
             "cases_sha256": sha,
             "profile": "embeddings" if embedding_digest else "lexical",
             "embedding_seed": {"sha256": embedding_digest} if embedding_digest else None,
@@ -301,7 +310,7 @@ def test_exact_row_scoring_uses_the_canonical_collection_identity(tmp_path: Path
     [
         ({"collections": {ORDERS_ID: MANIFEST}}, {}, "different Records collection coverage"),
         ({"embedding_digest": "base"}, {"embedding_digest": "candidate"}, "same index seed"),
-        ({"snapshot_sha256": "a" * 64}, {}, "different snapshots"),
+        ({}, {"legacy": True}, "different snapshot digest versions"),
         (
             {"collections": {ORDERS_ID: MANIFEST}, "records_digest": "a" * 64},
             {"collections": {ORDERS_ID: MANIFEST}},
@@ -772,6 +781,74 @@ def test_snapshot_digest_records_file_boundaries(tmp_path: Path) -> None:
     (two_files / "b.md").write_bytes(b"y")
 
     assert reach.snapshot_digest(one_file) != reach.snapshot_digest(two_files)
+
+
+def test_embedding_seed_requires_current_vectors(tmp_path: Path, snapshot: Path) -> None:
+    import numpy as np
+
+    from exomem import embeddings
+
+    arm = reach.reach_dir(tmp_path / "private", "run", "base")
+    with reach.isolated_environment(arm, snapshot, embeddings=True):
+        index = embeddings.get_embedding_index(snapshot)
+        with pytest.raises(reach.ReachError, match="holds no vectors"):
+            reach.check_embedding_seed(snapshot)
+
+        vector = np.ones((1, index.dim), dtype=np.float32)
+        index.upsert_file(f"{NOTES}/only-in-another-vault.md", ["other vault"], vector, 1.0)
+        with pytest.raises(reach.ReachError, match="does not match the frozen vault"):
+            reach.check_embedding_seed(snapshot)
+
+
+def test_current_embedding_seed_can_serve_the_captured_vault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+
+    from exomem import embeddings
+
+    vault, path = tmp_path / "small-vault", f"{NOTES}/shed.md"
+    _page(vault, path, "Shed inspection", "The shed roof needs repair before winter.")
+    arm = reach.reach_dir(tmp_path / "private", "run", "base")
+    with reach.isolated_environment(arm, vault, embeddings=True):
+        index = embeddings.get_embedding_index(vault)
+        vector = np.ones((1, index.dim), dtype=np.float32)
+        index.upsert_file(path, ["The shed roof needs repair before winter."], vector, (vault / path).stat().st_mtime)
+        monkeypatch.setattr(embeddings, "encode_query", lambda *args: vector[0])
+
+        reach.check_embedding_seed(vault)
+        reach.check_embedding_search(vault, "When should the shed roof be repaired?")
+
+
+def test_scoring_retains_the_frozen_reference_map_after_a_page_changes(
+    tmp_path: Path, snapshot: Path
+) -> None:
+    key = f"{NOTES}/shed.md"
+    cases_path, sha = _cases(tmp_path, [{"id": "c1", "turn": "t", "decisive_refs": [key]}])
+    root = tmp_path / "private"
+    packet = _packet(leads=[_lead(memory_refs.memory_ref(SHED_ID))])
+    rows = [_row("c1", packet, [])]
+    for arm in ("base", "cand"):
+        _arm(root, arm, snapshot, sha, rows, freeze_references=True)
+    _page(snapshot, key, "Shed", identity=ORDERS_ID)
+
+    report = reach.score_reach(root, "r1", cases_path, base="base", cand="cand")
+
+    assert report["arms"]["base"]["recall_a"] == 1.0
+    assert report["arms"]["cand"]["recall_a"] == 1.0
+
+
+def test_an_old_capture_cannot_score_against_a_changed_vault(tmp_path: Path, snapshot: Path) -> None:
+    key = f"{NOTES}/shed.md"
+    cases_path, sha = _cases(tmp_path, [{"id": "c1", "turn": "t", "decisive_refs": [key]}])
+    root = tmp_path / "private"
+    rows = [_row("c1", _packet(leads=[_lead(memory_refs.memory_ref(SHED_ID))]), [])]
+    for arm in ("base", "cand"):
+        _arm(root, arm, snapshot, sha, rows)
+    _page(snapshot, key, "Shed", identity=ORDERS_ID)
+
+    with pytest.raises(reach.ReachError, match="legacy references changed"):
+        reach.score_reach(root, "r1", cases_path, base="base", cand="cand")
 
 
 def test_an_arm_serves_the_semantic_index_its_seed_holds(tmp_path: Path, snapshot: Path) -> None:

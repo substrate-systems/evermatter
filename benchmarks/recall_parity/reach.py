@@ -45,7 +45,7 @@ import time
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -205,13 +205,9 @@ def copy_records_store(records_db: Path, vault: Path) -> tuple[dict[str, str], s
     # The arm owns this copy alone, so its writer needs no lease.
     with connection.open_writer(target, lease_check=lambda: True):
         pass
-    check = sqlite3.connect(f"file:{quote(str(target))}?mode=ro", uri=True)
-    try:
-        version = check.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone()
-    finally:
-        check.close()
-    if version is None or int(version[0]) != schema.SCHEMA_VERSION:
-        raise ReachError(f"the Records store copy is at schema {version and version[0]}, "
+    version = connection.recorded_schema(target)
+    if version != schema.SCHEMA_VERSION:
+        raise ReachError(f"the Records store copy is at schema {version}, "
                          f"not {schema.SCHEMA_VERSION}; its reads would all refuse")
     return {str(collection_id): str(path) for collection_id, path in rows}, input_digest
 
@@ -454,17 +450,47 @@ def _embeddings_profile(requested: bool) -> dict[str, Any]:
     return {"profile": "embeddings", "embeddings": "on"}
 
 
-def snapshot_digest(vault: Path) -> str:
+def check_embedding_seed(vault: Path) -> None:
+    """Use the indexer's own freshness check against the arm's snapshot."""
+    from exomem import embeddings
+
+    index = embeddings.get_embedding_index(vault)
+    if not index.chunk_count():
+        raise ReachError("the embedding seed holds no vectors; index the frozen vault before capture")
+    drift = embeddings.index_incremental(vault, dry_run=True, log_fn=lambda _: None)
+    if drift["files_to_embed"] or drift["files_pruned"]:
+        raise ReachError("the embedding seed does not match the frozen vault; index that snapshot again")
+
+
+def check_embedding_search(vault: Path, turn: str) -> None:
+    from exomem import embeddings
+
+    index = embeddings.get_embedding_index(vault)
+    query = embeddings.encode_query(index, turn)
+    if not index.search(query, k=1, encoded_for=index.identity):
+        raise ReachError("the seed could not serve a semantic hit; index the frozen vault before capture")
+
+
+def snapshot_digest(vault: Path, *, version: int = SNAPSHOT_DIGEST_VERSION) -> str:
     """One digest of every file's path and bytes, so arms can show they read the same snapshot wherever it lies."""
+    if version != 1 and version != SNAPSHOT_DIGEST_VERSION:
+        raise ReachError("the vault snapshot uses an unknown digest version")
     digest = hashlib.sha256()
     for path in sorted(Path(vault).rglob("*")):
         if path.is_symlink():
             raise ReachError("the vault snapshot contains a symlink; supply a self-contained snapshot")
         if path.is_file():
             relative = path.relative_to(vault).as_posix().encode()
-            digest.update(len(relative).to_bytes(8, "big"))
-            digest.update(relative)
-            digest.update(bytes.fromhex(_file_digest(path)))
+            if version == 1:  # Older capture manifests used separators instead of framing.
+                digest.update(relative + b"\0")
+                with path.open("rb") as handle:
+                    for block in iter(lambda: handle.read(1 << 20), b""):
+                        digest.update(block)
+                digest.update(b"\0")
+            else:
+                digest.update(len(relative).to_bytes(8, "big"))
+                digest.update(relative)
+                digest.update(bytes.fromhex(_file_digest(path)))
     return digest.hexdigest()
 
 
@@ -505,7 +531,6 @@ def capture_arm(
         shutil.copytree(source_vault, vault, symlinks=True)
         snapshot_sha256 = snapshot_digest(vault)
         with isolated_environment(arm_dir, vault, embeddings=embeddings) as settings:
-            profile = _embeddings_profile(embeddings)
             from exomem import embeddings as embeddings_module
             from exomem import find as find_module
             from exomem import state_migration
@@ -516,11 +541,15 @@ def capture_arm(
             collections, records_input_sha256 = (
                 copy_records_store(records_db, vault) if records_db is not None else (None, None)
             )
+            resolver = build_resolver(vault, collections)
             seeded = (
                 copy_embedding_index(embedding_seed, vault) if embedding_seed is not None else None
             )
             find_module.clear_cache()
             embeddings_module.clear_embedding_indexes()
+            if seeded is not None:
+                check_embedding_seed(vault)
+            profile = _embeddings_profile(embeddings)
             from exomem.server import build_server
 
             call = ToolCaller(build_server(require_auth=False))
@@ -568,6 +597,8 @@ def capture_arm(
                 }
                 if warm.is_alive() or graph_ready is False or not identity_ready:
                     readiness["ready"] = False
+                if readiness["ready"] and seeded is not None:
+                    check_embedding_search(vault, cases[0]["turn"])
                 rows = _capture_cases(call, cases) if readiness["ready"] else []
             finally:
                 stop.set()
@@ -592,6 +623,7 @@ def capture_arm(
         "vault": str(source_vault),
         "snapshot_sha256": snapshot_sha256,
         "snapshot_digest_version": SNAPSHOT_DIGEST_VERSION,
+        "reference_map": asdict(resolver),
         "cases_sha256": hashlib.sha256(cases_bytes).hexdigest(),
         "case_ids": [case["id"] for case in cases],
         "recall_arguments": RECALL_ARGUMENTS,
@@ -614,14 +646,10 @@ def capture_arm(
 # ---------------------------------------------------------------------------
 
 
-def shared_snapshot(
+def paired_resolver(
     root: Path, run: str, arms: Mapping[str, Arm], *, records_variant: bool, cases_sha256: str | None = None
-) -> Path:
-    """Resolve references against the shared inputs, refusing unrelated captures.
-
-    Arms that recorded a snapshot digest match by it, so a snapshot may move; older arms match by path.
-    An arm's own copy is preferred, since it holds the snapshot's bytes wherever the source now lies.
-    """
+) -> Resolver:
+    """Verify paired inputs and resolve references against the captured view."""
     base, cand = [arm.manifest for arm in arms.values()]
     expected_cases = cases_sha256 if cases_sha256 is not None else base["cases_sha256"]
     for name, arm in arms.items():
@@ -643,16 +671,27 @@ def shared_snapshot(
         raise ReachError("embeddings arms must name the same index seed digest")
     digests = {arm.manifest.get("snapshot_sha256") for arm in arms.values()}
     versions = {arm.manifest.get("snapshot_digest_version", 1) for arm in arms.values()}
-    paths = {arm.manifest["vault"] for arm in arms.values()}
     if len(versions) != 1:
         raise ReachError("the two arms used different snapshot digest versions")
-    if len(digests) != 1 or (None in digests and len(paths) != 1):
+    if len(digests) != 1:
         raise ReachError("the two arms were captured against different snapshots")
-    for name in arms:
-        copy = reach_dir(root, run, name) / "vault"
-        if copy.is_dir():
-            return copy
-    return Path(next(iter(paths)))
+    [digest], [version] = digests, versions
+    if digest is None:
+        raise ReachError("these legacy arms did not fingerprint the vault; recapture both arms")
+    base_map, cand_map = base.get("reference_map"), cand.get("reference_map")
+    if base_map != cand_map:
+        raise ReachError("the two arms recorded different reference maps")
+    if base_map is not None:
+        return Resolver(
+            base_map["ids"], base_map["manifests"],
+            {title: tuple(ids) for title, ids in base_map["titles"].items()},
+        )
+    candidates = [Path(arm.manifest["vault"]) for arm in arms.values()]
+    candidates += [reach_dir(root, run, name) / "vault" for name in arms]
+    for candidate in dict.fromkeys(candidates):
+        if candidate.is_dir() and snapshot_digest(candidate, version=version) == digest:
+            return build_resolver(candidate, base.get("records_collections"))
+    raise ReachError("the vault snapshot that resolves these legacy references changed or is unavailable")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1073,8 +1112,7 @@ def score_reach(
     arms = {name: load_arm(root, run, name) for name in (base, cand)}
     cases = read_cases(cases_path)
     sha = hashlib.sha256(Path(cases_path).read_bytes()).hexdigest()
-    vault = shared_snapshot(root, run, arms, cases_sha256=sha, records_variant=records_variant)
-    resolver = build_resolver(vault, arms[base].manifest.get("records_collections"))
+    resolver = paired_resolver(root, run, arms, cases_sha256=sha, records_variant=records_variant)
 
     scored: list[dict[str, Any]] = []
     undecided = no_refs = 0
@@ -1206,7 +1244,7 @@ def stability(
         raise ReachError("--base and --cand must name two different arms")
     arms = {name: load_arm(root, run, name) for name in (base, cand)}
     cases = read_cases(cases_path)
-    resolver = build_resolver(shared_snapshot(root, run, arms, records_variant=records_variant), None)
+    resolver = paired_resolver(root, run, arms, records_variant=records_variant)
     case_ids = [case["id"] for case in cases]
     for name, arm in arms.items():
         if missing := set(case_ids).difference(arm.rows):

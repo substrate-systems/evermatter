@@ -74,10 +74,15 @@ def private_root(path: str | Path) -> Path:
         anchor = anchor.parent
     if not anchor.is_dir():
         anchor = anchor.parent
-    if _inside_work_tree(anchor):
+    # Git discovery can stop at an inner bare repository. An outer checkout
+    # still has a worktree marker and can stage files under that bare repository.
+    enclosing = [anchor, *(parent for parent in anchor.parents if (parent / ".git").exists())]
+    for directory in enclosing:
+        if not _inside_work_tree(directory):
+            continue
         # A trailing separator marks the target as a directory, so a rule such as
         # "private/" matches a directory that does not exist yet.
-        if _git(anchor, "check-ignore", "-q", f"{root}{os.sep}").returncode != 0:
+        if _git(directory, "check-ignore", "-q", f"{root}{os.sep}").returncode != 0:
             raise PrivateDirError(
                 "the private directory is inside a git work tree and is not git-ignored; "
                 "choose a directory outside every repository or one that .gitignore excludes"
