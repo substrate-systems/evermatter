@@ -45,6 +45,7 @@ def registry_specs() -> Mapping[str, RegistrySpec]:
         page_fields,
         planning_values,
         relation_registry,
+        relationship_roles,
         semantic_language_registry,
         sensitivity_classes,
         source_formats,
@@ -72,6 +73,7 @@ def registry_specs() -> Mapping[str, RegistrySpec]:
             page_fields.SPEC,
             source_formats.SPEC,
             sensitivity_classes.SPEC,
+            relationship_roles.SPEC,
         )
     }
 
