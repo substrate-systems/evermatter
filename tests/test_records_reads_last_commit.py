@@ -184,13 +184,16 @@ def test_a_restricted_caller_reads_a_file_collection_by_title_while_the_store_th
     from test_collection_store_writer import manifest_path
 
     from exomem import access
+    from exomem.kbdir import managed_split
 
     root, server = service.root, runtime._server(service.root)
     call(root, "record_memory", action="append", collection=A_PATH, item={"title": "Filed"}, why="file row")
     # Both collections have the title Work, but this caller may see only the file collection.
     access_path = access.access_config_path(root)
-    access_path.write_text(f"excluded: ['{manifest_path()}']\n", encoding="utf-8")
+    access_path.write_text(f"excluded: ['{managed_split(manifest_path())}']\n", encoding="utf-8")
     try:
+        assert access.refuse_if_excluded(root, manifest_path())
+        assert not access.refuse_if_excluded(root, A_PATH)
         by_path = read_as(root, GUEST, {**QUERY, "collection": A_PATH})
         assert [row["title"] for row in by_path["rows"]] == ["Filed"]
 
@@ -207,38 +210,58 @@ def test_a_restricted_caller_reads_a_file_collection_by_title_while_the_store_th
     assert "store.call" not in names
 
 
-def test_a_lease_move_during_title_resolution_withholds_ambiguous_candidates(service, monkeypatch):
+@pytest.mark.parametrize(("change", "code"), [
+    ("lease", "COLLECTION_STORE_BUSY"),
+    ("policy", "QUERY_RELEASE_CHANGED"),
+])
+def test_a_change_during_title_resolution_withholds_ambiguous_candidates_and_receipt(service, monkeypatch, change, code):
+    from test_collection_field_admission import GUEST
     from test_collection_store_s1_gate import A_PATH
     from test_collection_store_writer import manifest_path
+    from test_governance_egress import write_rule, write_scope
 
     from exomem import record_governance
+    from exomem.governance import receipts
 
     root, manager = service.root, service.manager
     released_manifest_paths = record_governance.released_manifest_paths
+    query = {**QUERY, "collection": "Work"}
 
-    def release_then_move(*args, **kwargs):
+    def disclosure_receipts():
+        return [event for event in receipts.event_records(root) if event["event_type"] == "disclosure"]
+
+    def select_then_change(*args, **kwargs):
         candidates = released_manifest_paths(*args, **kwargs)
         assert set(candidates) == {A_PATH, manifest_path()}
-        with manager._store_condition:
-            manager._store_handoff = manager._store_lease_moving = True
+        if change == "lease":
+            with manager._store_condition:
+                manager._store_handoff = manager._store_lease_moving = True
+        else:
+            write_scope(root, paths="Records/Work/**")
+            write_rule(root, ceiling=0, audience=GUEST.audience_id)
         return candidates
 
+    before = disclosure_receipts()
     with monkeypatch.context() as moving:
-        moving.setattr(record_governance, "released_manifest_paths", release_then_move)
+        moving.setattr(record_governance, "released_manifest_paths", select_then_change)
         try:
             with pytest.raises(OpError) as refused:
-                call(root, "record_memory", **{**QUERY, "collection": "Work"})
+                read_as(root, GUEST, query)
         finally:
-            with manager._store_condition:
-                manager._store_handoff = manager._store_lease_moving = False
-                manager._store_condition.notify_all()
+            if change == "lease":
+                with manager._store_condition:
+                    manager._store_handoff = manager._store_lease_moving = False
+                    manager._store_condition.notify_all()
 
-    assert refused.value.code == "COLLECTION_STORE_BUSY"
-    assert "candidates" not in refused.value.details
-    with pytest.raises(OpError) as ambiguous:
-        call(root, "record_memory", **{**QUERY, "collection": "Work"})
-    assert ambiguous.value.code == "AMBIGUOUS_COLLECTION"
-    assert set(ambiguous.value.details["candidates"]) == {A_PATH, manifest_path()}
+    assert refused.value.code == code
+    assert "candidates" not in refused.value.details and "collections are titled" not in refused.value.message
+    assert disclosure_receipts() == before
+    if change == "lease":
+        with pytest.raises(OpError) as ambiguous:
+            read_as(root, GUEST, query)
+        assert ambiguous.value.code == "AMBIGUOUS_COLLECTION"
+        assert set(ambiguous.value.details["candidates"]) == {A_PATH, manifest_path()}
+        assert len(disclosure_receipts()) == len(before) + 1
 
 
 def test_a_read_after_an_idle_release_sends_the_store_thread_one_empty_admission_unit(service, monkeypatch):

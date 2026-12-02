@@ -2,7 +2,7 @@
 
 OpenSpec serve-records-reads-from-the-last-commit, design Proof. One service holds a Records collection at each
 size while a synthetic maintenance job runs units back to back, some longer than the mutation timeout. The
-saver offers the vault's target rate to each collection and the report measures the rate it commits. Several
+saver targets the vault's rate in each collection and the report measures the rate it commits. Several
 clients read without pause, one of them restricted. The owners rotate a filtered page, a title lookup and an
 inspection of link counts: a page
 read joins the outer snapshot and never compares commits, so the other two are the reads that read again.
@@ -288,7 +288,7 @@ class Cell:
             "filtered_page_ms": latency("page"),
             "read_ms_by_kind": {kind: latency(kind) for kind in sorted({read["kind"] for read in self.reads})},
             "saves": len(self.saves), "saves_by_outcome": dict(Counter(save["outcome"] for save in self.saves)),
-            "offered_saves_per_second_per_collection": self.rate if self.contended else 0,
+            "target_saves_per_second_per_collection": self.rate if self.contended else 0,
             "acknowledged_commit_rates": save_rates,
             "save_ms": {"p50": percentile([s["ms"] for s in self.saves], 0.5),
                         "p95": percentile([s["ms"] for s in self.saves], 0.95)},

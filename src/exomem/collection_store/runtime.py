@@ -1119,9 +1119,10 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
         return collection_refs.resolve_collection(root, selector, profile=profile, unserved=unserved,
                                                   certain=certain)
 
+    title_preflight = (selector, profile)
     opened = server.runtime is not None
     if opened and not capability.records_summary_disabled(root):
-        path = server.read_beside(resolve, initial=proof, progress=False, borrow=False, title_preflight=True)
+        path = server.read_beside(resolve, initial=proof, progress=False, borrow=False, title_preflight=title_preflight)
     else:
         # A rolled-back store refuses every store collection until the owner restores it, so there a
         # file collection is the only one a write by title can reach, even while the store opens.
@@ -1132,7 +1133,8 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
             capability.require_not_disabled(root)
             if not server.await_open():
                 raise server.unserved()
-            return server.read_beside(resolve, initial=proof, progress=False, borrow=False, title_preflight=True)
+            return server.read_beside(
+                resolve, initial=proof, progress=False, borrow=False, title_preflight=title_preflight)
 
         path = resolve(unserved=resolve_once_open, certain=certain)
     return arguments if path == selector else {**arguments, "collection": path}
@@ -1832,7 +1834,7 @@ class StoreServer:
         return request.result
 
     def read_beside(self, work, *, initial, collection=None, progress=True, queue=True, records_query=False,
-                    row_list=False, borrow=True, title_preflight=False):
+                    row_list=False, borrow=True, title_preflight=None):
         """Run a read-only ``work`` on the caller's thread, over a pooled reader of the store's last commit.
 
         For import status, which must answer while a batch keeps the store thread busy. The
@@ -1854,8 +1856,8 @@ class StoreServer:
         snapshot route of every store read (design D2): the read takes no checkout and no reader of the writer
         handle, so only a move of the lease holds it, and it reads on a reader of its own.
 
-        Title preflight uses the snapshot writer's ordinary visibility decisions. The resolved path routes
-        the request internally, while an ambiguity names its candidates in the reply and needs a release check.
+        For title preflight, pass the selector and profile. A resolved path routes the request internally.
+        An ambiguity names its candidates in the reply and checks their release before emitting a receipt.
         """
         # The span carries the asking site and the counts `call` records, so a read moved beside the queue
         # stays attributable; a fallback onto the store thread also records its own `store.call` span.
@@ -1962,7 +1964,7 @@ class StoreServer:
             yield
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, exits, borrow=True,
-                     refreshing=False, refreshed, title_preflight=False):
+                     refreshing=False, refreshed, title_preflight=None):
         """One try of ``read_beside``. ``refreshing`` makes it a rerun, which never queues for the store thread.
 
         ``refreshed`` is shared by every try of one read, and holds a mark once a stale release gave the read its
@@ -2188,10 +2190,10 @@ class StoreServer:
                 return _StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
 
             @contextmanager
-            def pin_query_release():
+            def pin_release(refusal=authority_changed):
                 with request_budget.store_read_lock(manager._lock):
                     if not current_query_writer():
-                        raise authority_changed()
+                        raise refusal()
                     manager._store_release_pins += 1
                 try:
                     yield
@@ -2200,25 +2202,25 @@ class StoreServer:
                         manager._store_release_pins -= 1
                         manager._store_condition.notify_all()
 
-            def admit_query_release():
-                # Local continuity uses the same deadline as the coordinator and contributor proofs.
+            def admit_release(refusal=authority_changed):
                 with request_budget.store_read_lock(manager._lock):
                     if not current_query_writer() or manager.config.enabled and not manager._grant_fresh():
-                        raise authority_changed()
+                        raise refusal()
 
             snapshot.refreshing = bool(refreshed)
             if records_query:
                 snapshot.verify_release_writer = verify_release_writer
-                snapshot.pin_release = pin_query_release
-                snapshot.admit_release = admit_query_release
+                snapshot.pin_release = pin_release
+                snapshot.admit_release = admit_release
 
             if initial is not None or not borrow:
                 # Every snapshot read ends with the lease check, whether or not routing proved the binding first: a read
                 # with no proof (title lookup, the curation reads) proves it when its body asks, and is released after.
-                scope.enter_context(ownership.read_scope(
-                    # A Records query also asks the coordinator once more; every other snapshot read holds only the lease.
+                ownership_scope = scope.enter_context(ownership.read_scope(
+                    # A Records query and a title ambiguity also ask the coordinator again at release.
                     self.root, initial=initial,
-                    verify=None if borrow else verify_query_authority if records_query else verify_lease_held,
+                    verify=(None if borrow else verify_query_authority
+                            if records_query or title_preflight else verify_lease_held),
                     records_snapshot=snapshot if records_query else None,
                 ))
             if records_query:
@@ -2267,6 +2269,11 @@ class StoreServer:
                 snapshot.pinned_commit = connection.pin_commit(reader)
             from .governance import _StaleQueryHistoryProjection
 
+            if title_preflight:
+                from ..governance import egress
+
+                # The candidate authorizer joins this boundary. Only the title reply can emit it.
+                title_disclosure = scope.enter_context(egress.disclosure_boundary(self.root, "record_inspection"))
             moved = stale = False
             ambiguous = None
             try:
@@ -2305,8 +2312,33 @@ class StoreServer:
                 if reader.in_transaction:
                     reader.execute("ROLLBACK")
             if ambiguous is not None:
-                # Finalise outside the exception handler so a failed proof cannot expose the candidates as its cause.
-                ownership.finish_read(self.root)
+                from .. import access, record_governance
+
+                selector, profile = title_preflight
+
+                @contextmanager
+                def admit_title_disclosure():
+                    # The initial read transaction ended. Recheck only the candidates the error carries.
+                    with pin_release(lease_moved):
+                        ownership_scope.require_release_current()
+                        access_state = access.bounded_policy_state(self.root)
+                        if access_state is None:
+                            raise connection.release_changed("Access could not be verified before the title release")
+                        with (access.bind_bounded_policy(self.root, access_state),
+                              policy.outside_request_policy_snapshot(), policy.request_policy_snapshot(),
+                              egress.decide_without_receipt(self.root)):
+                            record_governance.require_current_title_candidates(
+                                self.root, ambiguous.details["candidates"], selector=selector, profile=profile)
+                        current_access = access.publication_policy_snapshot(self.root)
+                        if current_access is None or current_access.fingerprint != access_state[0]:
+                            raise connection.release_changed("Access changed before the title release")
+                        admit_release(lease_moved)
+                        ownership_scope.finish()
+                        yield
+
+                if not egress.emit_boundary_receipt(title_disclosure, admit=admit_title_disclosure):
+                    with admit_title_disclosure():
+                        pass  # The same proof releases a reply that needs no receipt.
                 raise ambiguous
             if moved:
                 scope.close()

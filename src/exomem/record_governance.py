@@ -2725,6 +2725,35 @@ def released_manifest_paths(vault_root: Path, paths: Iterable[str]) -> tuple[str
         return tuple(path for path in paths if _authorize(root, path, receipt=True))
 
 
+@canonical_read
+def require_current_title_candidates(vault_root: Path, paths: Sequence[str], *, selector: str, profile: str) -> None:
+    """Recheck the manifests and visibility that contribute to a title ambiguity."""
+    root = Path(vault_root)
+    key = vault.title_key(selector)
+    with authorization_pass(root):
+        try:
+            for path in paths:
+                request_budget.checkpoint()
+                if not _authorize(root, path):
+                    break
+                writer = selected_writer(root, path)
+                if writer is None:
+                    manifest = collections.load_manifest(root, path)
+                else:
+                    cid = ownership.current(root).selected(root, path)["collection_id"]
+                    if not writer._shown(cid, path, None):
+                        break
+                    manifest = writer._operation.field_manifest(cid)
+                if manifest.path != path or manifest.semantic_profile != profile or vault.title_key(manifest.title) != key:
+                    break
+            else:
+                if len(paths) > 1:
+                    return
+        except collections.CollectionError:
+            pass
+    raise connection.release_changed("the collection title candidates changed before the read could be released")
+
+
 @canonical_read(receipt_boundary="record_inspection")
 def inventory_collections(vault_root: Path, *, semantic_profile: str = "records") -> dict[str, Any]:
     """Return a bounded authorized inventory with a per-collection census.
