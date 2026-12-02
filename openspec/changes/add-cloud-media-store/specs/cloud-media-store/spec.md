@@ -464,7 +464,7 @@ A malformed potential companion or conflicting binding SHALL NOT prove that no r
 Offload SHALL check the allowance before encryption or provider upload, and SHALL recheck its proposed reference union before publication.
 In file mode, a batch of offloads SHALL take one owner census, not one per member. It SHALL charge each version that it newly references to that census. The batch SHALL reuse its census across guard releases, and SHALL NOT hold the mutation boundary for the whole batch. (Amended 2026-11-28: in store mode, offload reads the owner total from the binding projection, as `count-media-allowance-from-bindings` specifies, and that change's spec now holds the batch scenario.)
 A quota failure or unknown meter SHALL leave the original local with retryable demand.
-In file mode, a recorded census that says an upload does not fit SHALL cause a busy answer before the cell reads the body. The cell SHALL give a retry hint while one confirming census runs in the background. The upload link SHALL stay usable. The first upload check that reads the confirming census for the same declaration SHALL decide from it if the census is less than a minute old. Only a check for that declaration SHALL spend that confirmation. Any later over-limit attempt SHALL count again, so the cell notices media freed after a refusal. After the body has arrived, admission SHALL confirm the record with a census read at once. (Amended 2026-12-02: the busy answer keeps the whole-vault walk off the request.)
+In file mode, a recorded census that says an upload does not fit SHALL cause a busy answer before the cell reads the body. The cell SHALL give a retry hint while one confirming census runs in the background. The upload link SHALL stay usable. The first upload check that reads the confirming census for a waiting declaration SHALL decide from it if the census is less than a minute old. Waiting declarations SHALL each use the confirming census once. A later over-limit attempt with a spent or expired confirmation SHALL count again, so the cell notices media freed after a refusal. After the body has arrived, admission SHALL confirm the record with a census read at once. (Amended 2026-12-02: the busy answer keeps the whole-vault walk off the request.)
 
 #### Scenario: A recorded census meets an upload that does not fit
 
@@ -476,6 +476,11 @@ In file mode, a recorded census that says an upload does not fit SHALL cause a b
 
 - **WHEN** a different upload fits after the cell records the confirming census
 - **THEN** the cell admits that upload and leaves the confirmation for the declaration that caused the busy answer
+
+#### Scenario: Another upload needs a count before the first retry
+
+- **WHEN** two uploads wait for a confirming census
+- **THEN** the cell uses that census for each declaration's first retry
 
 #### Scenario: Media freed after a refusal
 

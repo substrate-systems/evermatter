@@ -55,6 +55,7 @@ on Evermatter Cloud.
 2. Read the file's SHA-256, exact size in bytes, and name without its folder.
 3. Call `upload_files` with `expected_sha256`, `size_bytes`, `filename`, and the lane from step 1.
    For proof, include `scope` and `category` to save on arrival and skip step 6.
+   If the service refuses the file name, retry without `size_bytes` or `filename`.
 4. Save the reply as JSON, for example `handoff.json`. Its token is a secret: never print it or put it
    in a message. Send within fifteen minutes; the token works once.
 5. Send the bytes. With the CLI, run `evermatter attach <file> --handoff-file handoff.json --root <dir>`

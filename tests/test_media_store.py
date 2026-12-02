@@ -2599,6 +2599,43 @@ def test_upload_confirmation_can_read_a_newer_recorded_census(vault: Path, selec
     assert isinstance(refused, str) and "exceed" in refused
 
 
+@pytest.mark.parametrize("join_running_count", [True, False])
+def test_two_over_limit_uploads_can_both_retry(vault: Path, selected_store, monkeypatch, join_running_count):
+    """A busy upload can retry even if another over-limit upload asks for a count first."""
+    from threading import Event
+
+    from exomem import media_store
+
+    used = _recorded_by_a_batch(vault)
+    values, config = selected_store
+    config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": used + 40}}}))
+    finish = Event()
+    count = media_store.take_census
+
+    def wait_then_count(path):
+        assert finish.wait(timeout=10)
+        return count(path)
+
+    monkeypatch.setattr(media_store, "take_census", wait_then_count)
+
+    def check(name):
+        return media_store.upload_refusal(vault, 41, name, "source", before_body=True)
+
+    assert isinstance(check("talk.mp4"), media_store.UploadBusy)
+    if not join_running_count:
+        finish.set()
+        _await_upload_census(vault)
+    try:
+        assert isinstance(check("interview.mp4"), media_store.UploadBusy)
+    finally:
+        finish.set()
+        _await_upload_census(vault)
+
+    for name in ("talk.mp4", "interview.mp4"):
+        refusal = check(name)
+        assert isinstance(refusal, str) and "exceed" in refusal
+
+
 def test_a_census_recorded_before_space_was_freed_counts_again_before_it_refuses(vault: Path, selected_store):
     """Defect: a fresh census refuses an upload after the stored original it counted has lost its last reference.
 
@@ -3896,7 +3933,8 @@ def _await_upload_census(vault: Path) -> None:
     """Wait for the census that an upload's busy answer started in the background, if one runs."""
     from exomem import media_store
 
-    confirm = media_store._confirms.get(vault.resolve())
+    state = media_store._upload_censuses.get(vault.resolve())
+    confirm = state.thread if state is not None else None
     if confirm is not None:
         confirm.join(timeout=30)
 

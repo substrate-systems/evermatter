@@ -571,6 +571,7 @@ _FILE_GUIDE = (
     "With no file handle, keep a file from this client's disk in four steps. "
     "1. Read the file's SHA-256, exact size in bytes, and name without its folder. "
     "2. Call upload_files with `expected_sha256`, `size_bytes`, `filename`, and lane `source` (an original) or `evidence` (proof). "
+    "If the service refuses the file name, retry with the digest and lane alone. "
     "The digest holds the upload for this session, so `hold` is optional. The reply is a handoff that stores nothing yet. "
     "3. Send the bytes: save the reply as JSON and run `evermatter attach <file> --handoff-file <json> --root .`, "
     "or, from a sandbox with no `evermatter`, run the `shell` line of the reply's `next` send step with `<token>` and `<file>` filled in. "
