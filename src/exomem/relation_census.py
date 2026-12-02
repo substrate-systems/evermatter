@@ -693,15 +693,11 @@ def census(
     detail: str = "counts",
     date_from: str | None = None,
     date_to: str | None = None,
-    duplicate_facts: bool = False,
     links: bool = True,
 ) -> dict[str, Any]:
     """Return the relation-quality census of the caller's view of the graph.
 
     `links=False` leaves out the `links` section, for a caller that never reads it.
-    `duplicate_facts` also scans the collection store for the `links` section's duplicate-fact count.
-    The scan reads the store once per batch of linked pages, and once more for each page a row cites.
-    Only a report that wants it asks.
     """
     detail = _validate_detail(detail)
     start, end = _date_bounds(date_from, date_to)
@@ -720,7 +716,6 @@ def census(
             end=end,
             date_from=date_from,
             date_to=date_to,
-            duplicate_facts=duplicate_facts,
             links=links,
         )
 
@@ -912,18 +907,6 @@ def links_lines(result: Mapping[str, Any]) -> list[str]:
     manifests = links["collection_manifests"]
     lines.append(
         f"  collection manifests with an inbound link: {manifests['with_inbound']['count']} of {manifests['manifests']}"
-    )
-    duplicates = links["duplicate_facts"]
-    lines.append(
-        "  duplicate-fact candidates: "
-        + (
-            f"unknown ({duplicates['reason']})"
-            if duplicates.get("state") == "unknown"
-            else f"{duplicates['candidates']} on {duplicates['pages_with_candidates']} pages"
-            f" ({duplicates['state']})"
-            if "pages_with_candidates" in duplicates
-            else f"{duplicates['candidates']} ({duplicates['note']})"
-        )
     )
     return lines
 
@@ -1283,7 +1266,6 @@ def _census_payload(
     end: dt.date | None,
     date_from: str | None,
     date_to: str | None,
-    duplicate_facts: bool,
     links: bool,
 ) -> dict[str, Any]:
     from .memory_schema import _normalize_indexed_relation
@@ -1519,8 +1501,6 @@ def _census_payload(
                     reader.pages,
                     author_ok=reader.author_ok,
                     detail=detail,
-                    duplicate_facts=duplicate_facts,
-                    whole=whole,
                 )
             }
             if links

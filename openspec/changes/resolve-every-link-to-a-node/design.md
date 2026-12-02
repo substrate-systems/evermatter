@@ -72,17 +72,18 @@ A part that fails its gate is removed before merge and the result is reported. A
 
 ### D4. The census reads the graph and shows unknown
 
-`relation_census.census` gains a `links` section, read in bounded batches from the graph sidecar. It names the generation it read, and it reports:
+`relation_census.census` reads one published graph snapshot and names its generation. The `links` section reports:
 
-- link pairs (distinct source page and target) by state: resolved; ambiguous; forward reference, a link that names no page; unresolved, a link that names a page but has no edge;
-- resolved links per page, split into written and derived;
+- link pairs by state in the caller's graph view. A resolved pair joins a source page and a target page. A pair without a resolved edge joins a source page and one spelling;
+- resolved links per page, with written and derived counts that can overlap;
 - orphan and isolated rates;
 - entity pages (activation's entity anchor kind) with an inbound edge;
 - forward references grouped by target, with referrer counts;
-- collection manifests with inbound links;
-- the number of duplicate-fact candidates.
+- collection manifests with inbound links.
 
-Page classes come from registry attributes: note-type role, anchor kind and the append-only trees. A count that the census cannot compute is "unknown" with its reason, never zero.
+Page classes come from registry attributes: note-type role, anchor kind and the append-only trees. A count that the census cannot compute is "unknown" with its reason, never zero. Use the same census implementation for the baseline and candidate graphs.
+
+Duplicate-fact review belongs to the consolidation pass.
 
 ### D5. Reach is measured against keys written by someone else
 
@@ -100,7 +101,7 @@ The load target is 20,000 pages, about 100,000 units and 120,000 edges, with a h
 
 - **D1:** one file read for a path value, plus the duplicate-identity check: over the borrowed corpus, or over today's capped walk when the corpus cannot be borrowed. A write is never slower than today's capped walk.
 - **D3:** a lead's link list keeps its cap of five, so ranking a collection link higher adds no read. The geometric mean of the per-query recall latency ratios may rise by at most 20% (D3 gate).
-- **D4:** part of the census report, which has no recall latency budget; the audit's census call skips it. It streams graph rows one page at a time, and the optional duplicate-fact scan probes the store in bounded batches of keys.
+- **D4.** The link counts run in the census report outside the recall latency budget. The census streams graph rows one page at a time. The audit skips this section.
 
 ## Risks / Trade-offs
 

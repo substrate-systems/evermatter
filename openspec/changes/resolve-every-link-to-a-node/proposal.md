@@ -15,7 +15,7 @@ Nothing in the product reports links per page, the broken rate or orphan pages, 
 
 This change is the first stage of a programme that makes the knowledge base densely interlinked (design, "Programme"). It changes no note text.
 
-- **A link-health census.** `evermatter relations census` gains a `links` section, computed from the graph sidecar: link pairs by state, links per page, orphan and isolated rates, entity pages with an inbound link, forward references grouped by target, collection manifests with inbound links and the number of duplicate-fact candidates. Page classes come from registry attributes. A count it cannot compute is reported as unknown.
+- **A link-health census.** `evermatter relations census` reports link pairs by state, links per page, and orphan and isolated rates. It counts entity pages and collection manifests that have an inbound link, and groups forward references by target. The census reads one graph snapshot, groups pages by registry attributes, and reports unavailable counts as unknown.
 - **Records links resolve on large vaults.** A path-shaped value resolves by the path and the page's own identity, with no vault index. A bare title still needs the search corpus or a walk of the whole vault; when neither can answer, the value is stored as written. A value that cannot be checked now says so instead of claiming that it names no page. This fixes new writes; values stored as written earlier stay until a later repair stage.
 - **Recall serves the links it has.** A lead's link to a collection ranks above generic links, so the link cap does not drop it behind them; the records lane's own change will take these links as a route. Each part ships only when its measured gate passes. Serving the notes that link a turn's entity did not pass its gate, so this change does not ship it.
 - **A reach benchmark.** `benchmarks/recall_parity` gains a key-scored reach measurement: for each keyed case, whether one recall call serves the case's decisive pages, and whether search finds them.
@@ -33,7 +33,7 @@ None.
 
 ## Impact
 
-- Code: `__main__.py` and `doctor.py` (the census command and check), `record_governance.py`, `collection_store/link_values.py` and `reference_index.py`, `working_set.py`, `working_set_index.py`, `context_catalogue.py`, `relation_registry.py`, `relation_census.py`, `duplicate_facts.py` and a new `link_health.py`, `benchmarks/recall_parity/`.
+- Code: `__main__.py` and `doctor.py` (the census command and check), `record_governance.py`, `collection_store/link_values.py`, `working_set.py`, `working_set_index.py`, `context_catalogue.py`, `relation_registry.py`, `relation_census.py`, a new `link_health.py`, and `benchmarks/recall_parity/`.
 - Stored data: none rewritten.
 - Tool surface: no new tool or argument. The relation census report gains a `links` section, the text of the Records link warning changes, and recall orders a lead's links differently.
 - Related changes: `link-records-and-plans-to-pages` (its citation index stays the row reader); `add-graph-traversal-queries` (its multi-hop recall part belongs to the programme's walk stage); `resolve-relation-fragment-targets` (`[[Target#Unit]]` targets resolve as today); `measure-real-note-connectivity` (the census covers its measurement; its relation-review work stays there).

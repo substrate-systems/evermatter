@@ -4,7 +4,7 @@
 
 - [x] 1.1 Add the `links` section to the relation census, with registry-defined page classes and unknown states.
 - [x] 1.2 Add the in-process reach capture, the key-scored scorer and the stability scorer to `benchmarks/recall_parity`.
-- [x] 1.3 Run the census and reach on main over a frozen snapshot, as the "before".
+- [x] 1.3 Run the new census and reach with main's graph and recall behaviour over a frozen snapshot.
 
 ## 2. Records links
 
@@ -20,5 +20,5 @@
 
 ## 4. Report
 
-- [ ] 4.1 Run the census and reach after, record both runs, and report to the owner before any bulk rewrite.
+- [ ] 4.1 Run the same census and reach on the candidate. Record both arms and give the owner the results before any bulk rewrite.
 - [x] 4.2 Add a user note.

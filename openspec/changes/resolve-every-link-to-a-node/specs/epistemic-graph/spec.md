@@ -25,7 +25,9 @@ A write SHALL say that a `link` value names no page only when a complete index f
 
 ### Requirement: The relation census reports link health
 
-The relation census SHALL report link pairs (distinct source page and target) from the graph sidecar by state: resolved; ambiguous; forward reference, naming no page; unresolved, naming a page with no edge. It SHALL also report resolved links per page split into written and derived, orphan and isolated rates, entity pages with an inbound edge, forward references by target with referrer counts, collection manifests with inbound links, and the duplicate-fact candidate count.
+The relation census SHALL count link pairs in the caller's graph view. It counts resolved pairs by source and target page. For pairs without a resolved edge, it counts each source page and spelling once. A spelling that matches several pages is ambiguous. A spelling with no match is a forward reference, except that a Records or Planning path without a resolved edge is unresolved. A spelling can also be unresolved when it matches a page and the graph holds no edge.
+
+The census SHALL report resolved links per page, including written and derived counts that can overlap. It SHALL also report orphan and isolated rates, entity pages and collection manifests with inbound links, and forward references by target with referrer counts.
 
 #### Scenario: A repaired link moves the counts
 
@@ -38,5 +40,5 @@ Each census count SHALL name the graph generation it read, and page classes SHAL
 
 #### Scenario: An unreadable count is unknown
 
-- **WHEN** the duplicate-fact detector cannot read the collection store
-- **THEN** the census reports the duplicate-fact candidate count as unknown with the reason
+- **WHEN** stored edges do not record which resolution stage chose their targets
+- **THEN** the census reports the count of links resolved by alias as unknown and gives the reason

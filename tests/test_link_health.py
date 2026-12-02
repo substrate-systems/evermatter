@@ -13,7 +13,6 @@ import pytest
 
 from exomem import doctor, epistemic_graph, link_health, relation_census
 from exomem.__main__ import main
-from exomem.collection_store import connection
 from exomem.governance.principal import library_scope
 
 NOTES = "Knowledge Base/Notes"
@@ -206,29 +205,6 @@ def test_an_edge_origin_no_writer_types_counts_as_derived() -> None:
     assert tally.inbound == {"q.md", "r.md"}
 
 
-def test_duplicate_facts_are_unknown_until_asked_and_when_the_store_is_unreadable(
-    linked_vault: Path,
-) -> None:
-    default = relation_census.census(linked_vault)["links"]["duplicate_facts"]
-    assert default["state"] == "unknown"
-    assert "did not ask" in default["reason"]
-
-    asked = relation_census.census(linked_vault, duplicate_facts=True)["links"]["duplicate_facts"]
-    assert asked == {
-        "state": "measured",
-        "pages_cited": 0,
-        "candidates": 0,
-        "note": "no collection store",
-    }
-
-    store = connection.store_path(linked_vault)
-    store.parent.mkdir(parents=True, exist_ok=True)
-    store.write_bytes(b"this is not a database")
-    broken = relation_census.census(linked_vault, duplicate_facts=True)["links"]["duplicate_facts"]
-    assert broken["state"] == "unknown"
-    assert "cannot be read" in broken["reason"]
-
-
 def test_cli_prints_the_links_section(
     linked_vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -247,7 +223,6 @@ def test_cli_prints_the_links_section(
     assert main(["relations", "census", "--json", "--vault", str(linked_vault)]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["links"]["link_pairs"]["resolved"] == 5
-    assert payload["links"]["duplicate_facts"]["state"] == "measured"
 
 
 def test_doctor_reports_the_link_counts(linked_vault: Path) -> None:

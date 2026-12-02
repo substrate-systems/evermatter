@@ -39,14 +39,14 @@ from .kbdir import managed_join, managed_splitter
 
 #: What the census counts, returned in the section so a reader of the numbers sees the unit.
 UNIT_MEANING = (
-    "link pair: a resolved pair joins one source page to one target page; an unresolved pair is one "
-    "source page and one authored spelling; repeats on one page count once"
+    "link pair: a resolved pair joins one source page to one target page. A pair without a resolved "
+    "edge is one source page and one authored spelling. Repeats on one page count once."
 )
 #: What each state means. The one definition: the section returns it, and no other text restates it.
 STATE_MEANINGS = {
     "resolved": "the graph holds an edge joining the source page to the target page",
     "ambiguous": "the spelling matches several pages in the view, and the graph kept no edge for it",
-    "forward_reference": "the spelling names no page in the view: the target is not written yet, or lies outside the managed tree",
+    "forward_reference": "the spelling matches no page in the view and uses no Records or Planning path",
     "unresolved": "the spelling names one page in the view, or a Records or Planning path, and the graph holds no edge to it",
 }
 #: Forward-reference spellings listed in `keys` detail. A bound for a reader to scan; the total sits beside it.
@@ -157,8 +157,6 @@ def measure(
     *,
     author_ok: Callable[[str], bool],
     detail: str,
-    duplicate_facts: bool,
-    whole: bool,
 ) -> dict[str, Any]:
     """The `links` section for the census view of one snapshot.
 
@@ -203,9 +201,6 @@ def measure(
         "page_classes": _page_classes(roles, anchors, population, tally.outbound, tally.inbound),
         "entity_pages": _entity_pages(anchors, population, tally.inbound),
         "collection_manifests": _manifests(vault_root, pages, tally.inbound),
-        "duplicate_facts": _duplicate_facts(
-            vault_root, connection, population, requested=duplicate_facts, whole=whole
-        ),
     }
     return section
 
@@ -440,78 +435,4 @@ def _manifests(vault_root: Path, pages: Mapping[str, Any], inbound: set[str]) ->
         "scope": "collection manifests that are graph nodes in this view",
         "manifests": len(manifests),
         "with_inbound": share(sum(path in inbound for path in manifests), len(manifests)),
-    }
-
-
-def _duplicate_facts(
-    vault_root: Path,
-    connection: sqlite3.Connection,
-    population: list[str],
-    *,
-    requested: bool,
-    whole: bool,
-) -> dict[str, Any]:
-    """Duplicate-fact candidates over the pages a Records row links, or why they cannot be counted.
-
-    Counts only: candidates, the pages that hold one, and the pages a row cites. No rate is derived, so no
-    denominator is chosen for a reader.
-    """
-    if not requested:
-        return unknown("this caller did not ask for the scan, which reads the collection store")
-    if not whole:
-        return unknown(
-            "the view is narrower than the vault, and the scan reads every page a row links"
-        )
-    from . import duplicate_facts, memory_refs, page_citations
-
-    try:
-        if not page_citations.applies(vault_root):
-            return {
-                "state": "measured",
-                "pages_cited": 0,
-                "candidates": 0,
-                "note": "no collection store",
-            }
-        if not duplicate_facts.indexes_ready(vault_root):
-            return unknown(
-                "the collection store cannot be read, or its link indexes are still building"
-            )
-        keep = set(population)
-        cited = candidates = pages_with = incomplete = unreadable = 0
-        # One row per page, as the page facts are; the probe then reads the store once per batch, not per page.
-        linked_pages: list[tuple[str, str]] = []
-        for path, exomem_id in connection.execute(
-            "SELECT path, exomem_id FROM graph_nodes WHERE kind = 'file' AND exomem_id IS NOT NULL"
-        ):
-            identity = memory_refs.normalize_id(exomem_id)
-            if path in keep and identity is not None:
-                linked_pages.append((path, memory_refs.memory_ref(identity)))
-        for start in range(0, len(linked_pages), duplicate_facts.PROBE_BATCH):
-            request_budget.checkpoint()
-            batch = linked_pages[start : start + duplicate_facts.PROBE_BATCH]
-            linked = duplicate_facts.cited_refs(vault_root, [ref for _path, ref in batch])
-            if linked is None:
-                unreadable += len(batch)
-                continue
-            for path, ref in batch:
-                if ref not in linked:
-                    continue
-                request_budget.checkpoint()
-                cited += 1
-                found = duplicate_facts.candidates(vault_root, path, ref)
-                if found is None:
-                    unreadable += 1
-                    continue
-                candidates += len(found.items)
-                pages_with += bool(found.items)
-                incomplete += not found.complete
-    except Exception as error:  # noqa: BLE001 - an optional scan must not fail the census
-        return unknown(f"the scan could not run ({type(error).__name__})")
-    return {
-        "state": "partial" if unreadable else "measured",
-        "pages_cited": cited,
-        "pages_with_candidates": pages_with,
-        "candidates": candidates,
-        "pages_compared_on_a_partial_row_set": incomplete,
-        "pages_unreadable": unreadable,
     }
