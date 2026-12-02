@@ -1,5 +1,5 @@
 {
- "incident": "A client whose sandbox has no network cannot run the upload send step, so file handles must reach the server's own fetch. These cases replay attachment custody over the HTTP session such a client has: Sources and Evidence kept from file handles, and a write whose acknowledgement is lost.",
+ "incident": "2026-11-23: A client whose sandbox has no network cannot run the upload send step, so file handles must reach the server's own fetch. These cases replay attachment custody over the HTTP session such a client has: Sources and Evidence kept from file handles, and a write whose acknowledgement is lost.",
  "library": {
   "recipe-card-1.png": {
    "kind": "remote",

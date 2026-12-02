@@ -31,7 +31,7 @@ import posixpath
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import partial
@@ -47,6 +47,7 @@ from . import (
     context_intents,
     context_roles,
     lifecycle_statuses,
+    published_admission,
     recap_folder,
     request_budget,
     semantic_units,
@@ -1542,27 +1543,16 @@ def task_candidates(
         bm25,
         collection_claims,
         context_task,
-        context_views,
         find,
         find_types,
         fusion,
         lexstore,
         record_governance,
     )
-    from .governance import egress
 
-    entries = []
     with find_types.timing_span(timings, "working_set.task_context_entries"):
-        page_visible = egress.release_walk_filter(vault_root, purpose=caller.purpose)
-        indexable = _store_indexable(vault_root)
         try:
-            for position, entry in enumerate(catalogue.task_entries()):
-                if position and not position % request_budget.CHECKPOINT_EVERY:
-                    budget_checkpoint("working_set.task_context_entries")
-                if (entry.path and context_views._admits(entry, caller.visible)
-                        and (page_visible is None or page_visible(entry.path))
-                        and (indexable is None or indexable(entry.path))):
-                    entries.append(entry)
+            entries = _task_entries(vault_root, catalogue, caller)
         except BudgetExhausted:
             # A prefix of the catalogue would quietly narrow the allowed set, so a stopped scan gives no lead.
             return [], [{"role": "task_context", "reason": "budget"}], {}
@@ -2287,6 +2277,33 @@ def reach_precedents(
             for owner in standing_owners[path]:
                 reached.setdefault(owner, set()).add(path)
     return frozenset(precedent), selected_standing
+
+
+def _task_entries(vault_root: Path, catalogue: Any, caller: Any) -> list[Any]:
+    """The catalogue entries the caller may be offered as task context, in catalogue order.
+
+    The release filter decides each admitted page. The pages are announced first, so the store decides its pages
+    on one request instead of one request per page. Raises `BudgetExhausted` when the request budget runs out.
+    """
+    from . import context_views
+    from .governance import egress
+
+    page_visible = egress.release_walk_filter(vault_root, purpose=caller.purpose)
+    indexable = _store_indexable(vault_root)
+    admitted = []
+    for position, entry in enumerate(catalogue.task_entries()):
+        if position and not position % request_budget.CHECKPOINT_EVERY:
+            budget_checkpoint("working_set.task_context_entries")
+        if entry.path and context_views._admits(entry, caller.visible):
+            admitted.append(entry)
+    entries = []
+    with published_admission.deciding(entry.path for entry in admitted) if page_visible is not None else nullcontext():
+        for position, entry in enumerate(admitted):
+            if position and not position % request_budget.CHECKPOINT_EVERY:
+                budget_checkpoint("working_set.task_context_entries")
+            if (page_visible is None or page_visible(entry.path)) and (indexable is None or indexable(entry.path)):
+                entries.append(entry)
+    return entries
 
 
 def _store_indexable(vault_root: Path) -> Callable[[str], bool] | None:

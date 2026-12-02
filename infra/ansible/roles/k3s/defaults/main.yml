@@ -134,6 +134,31 @@ k3s_topolvm_device_class: thin
 # node-label, where the kubelet's registration would be refused.
 k3s_topolvm_node_label: node-restriction.kubernetes.io/exomem-local-storage=true
 
+# make-cloud-cells-operator-resistant task 1.7: the node's own checks of swap and
+# core dumps, converged as Node labels that cellctl reads into each cell's custody
+# observation. Same prefix as the TopoLVM label, so a compromised node's kubelet
+# cannot claim a control it lacks. The keys and values repeat cellctl's state.py
+# (NODE_SWAP_LABEL and its siblings); infra/cellctl/tests/test_node_custody.py
+# checks that the two agree.
+k3s_custody_swap_label: node-restriction.kubernetes.io/exomem-node-swap
+k3s_custody_swap_inactive: inactive
+k3s_custody_swap_active: active
+k3s_custody_core_label: node-restriction.kubernetes.io/exomem-core-policy
+k3s_custody_core_controlled: controlled
+k3s_custody_core_absent: absent
+# The live pattern must equal the one files/99-exomem-k3s.conf installs; reading it
+# from that file leaves no second copy to drift. The match is a sysctl.d key line.
+k3s_custody_core_pattern: >-
+  {{ lookup('ansible.builtin.file', '99-exomem-k3s.conf')
+     | regex_search('(?m)^kernel\.core_pattern\s*=\s*(.+)$', '\1') | first | trim }}
+# K3s names a server's Node after its lower-cased host name; an agent's name is
+# its inventory name (templates/agent-config.yaml.j2).
+k3s_custody_node_name: >-
+  {{ inventory_hostname if k3s_node_role == 'agent' else ansible_facts['nodename'] | lower }}
+# The kubectl that labels the Node, run on the server. The contract test points it
+# at a stand-in.
+k3s_custody_kubectl: [/usr/local/bin/k3s, kubectl]
+
 # Every K3s node in the inventory; the host firewall admits inter-node
 # traffic only from their declared private addresses.
 k3s_cluster_hosts: "{{ groups['hosted_nodes'] | default([]) }}"
