@@ -98,7 +98,9 @@ def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored):
     assert lexstore.search_bm25(stored, "lighthouse", 3, scope="kb")
 
 
-def test_lexical_write_reports_incomplete_when_it_cannot_read_the_store_mode(vault, monkeypatch):
+def test_lexical_write_reports_incomplete_when_it_cannot_read_the_store_mode(
+    vault, monkeypatch,  # noqa: F811
+):
     from exomem import find_corpus, lexstore
 
     def unavailable(_vault):
