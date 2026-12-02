@@ -258,11 +258,12 @@ A pod keeps the MTU its sandbox started with. After an MTU rollout or a backend
 switch with the server as the only node, a pod that kept running can send
 packets larger than the new pod MTU. Nothing drops them while no pod traffic
 crosses nodes. Once an agent joins, the link drops each one that exceeds the new
-pod MTU. Run these steps before the first agent's run. On a server installed
-with the role's current values, step 2 finds no other MTU.
+pod MTU. Run these steps after the server's own window ends and before the first
+agent's run. On a server installed with the role's current values, step 2 finds
+no other MTU.
 
-1. Read the server's pod MTU: `ssh exomem-admin@<server> 'grep FLANNEL_MTU /run/flannel/subnet.env'`.
-2. Count the pod sandboxes on the server by interface MTU: `ssh exomem-admin@<server> 'set -eu; list=$(sudo ip netns list); n=0; for ns in $(echo "$list" | cut -d" " -f1); do link=$(sudo ip -n "$ns" -o link show eth0); echo "$link" | grep -o "mtu [0-9]*"; n=$((n+1)); done; echo "scanned $n"' | sort | uniq -c`. The scan stops at the first read that fails, and then prints no `scanned` line.
+1. Read the server's pod MTU: `ssh exomem-admin@<server> 'grep FLANNEL_MTU /run/flannel/subnet.env'`. If it is not the role's pod MTU, 1320 on `wireguard-native` or 1350 on `vxlan`, stop and finish the server's window first.
+2. Count the pod sandboxes on the server by interface MTU: `ssh exomem-admin@<server> 'set -eu; list=$(sudo ip netns list); n=0; for ns in $(echo "$list" | cut -d" " -f1 | grep "^cni-" || true); do link=$(sudo ip -n "$ns" -o link show eth0); echo "$link" | grep -o "mtu [0-9]*"; n=$((n+1)); done; echo "scanned $n"' | sort | uniq -c`. containerd names each pod sandbox's network namespace `cni-<id>`; host-network pods have none. The scan stops at the first read that fails, and then prints no `scanned` line.
 3. If step 2 shows an MTU other than step 1's, restart the platform workloads on the pod network with the loop of step 7 of [Roll out the flannel MTU](#roll-out-the-flannel-mtu). Do it outside cellctl's backup window, `cells.backupWindow` in the platform chart's values. Then run the same loop with `kubectl rollout status --timeout=10m` in place of `kubectl rollout restart`, and wait until each rollout reports success.
 4. Run step 2 again. If it still shows another MTU, a pod that no rollout replaced kept it, such as a cell pod. Stop, and join the first agent only after cellctl has rolled each such cell to another image, which recreates its pod. Do not delete a cell's pod by hand.
 
