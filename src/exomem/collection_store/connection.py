@@ -527,6 +527,47 @@ class RecordsSnapshotIneligible(Exception):
         self.beside = beside
 
 
+class CommitMoved(Exception):
+    """A reader opened inside a read saw a later commit than the commit that the read pinned (design D6).
+
+    Raised by ``session_at_pin``. It is a signal between the read body and ``StoreServer._read_beside``, never
+    a ``CollectionStoreError``: a query session turns those into ``QUERY_UNAVAILABLE`` on its way out.
+    """
+
+
+def commit_identity(conn: sqlite3.Connection) -> tuple:
+    """The commit that ``conn``'s open transaction reads, as the two counters that content writes advance.
+
+    ``store_meta`` holds the store head (``txns.commit_seq`` and its hash, advanced by every transaction row), and
+    ``store_mode.revision`` is the page revision (a page write advances it and never ``commit_seq``). Two readers
+    that return the same tuple read one commit of everything a Records read decides on. The query is the first
+    read of a deferred ``BEGIN`` on purpose: it is what pins that transaction's snapshot.
+    """
+    return tuple(conn.execute(
+        "SELECT (SELECT value FROM store_meta WHERE key = ?), (SELECT value FROM store_meta WHERE key = ?),"
+        " (SELECT revision FROM store_mode WHERE id = 1)",
+        (schema.META_COMMIT_SEQ, schema.META_STORE_HEAD_HASH),
+    ).fetchone())
+
+
+@contextmanager
+def session_at_pin(handle, root: Path, *, limits=None, deadline=None, snapshot=None):
+    """A query session for a body that already reads the commit ``handle`` pinned, or ``CommitMoved``.
+
+    A body on a snapshot writer opens its own query session beside the outer reader. A session that joins the
+    outer ``QuerySnapshot`` (``snapshot``) reads its commit by construction. Any other opens a second reader, whose
+    first read could land after a later commit, so it names its commit and compares it with the pin. A handle with
+    no pin (the writer's own handle on the store thread, where nothing else commits) is not compared.
+    """
+    from ..query_engine import runtime
+
+    pinned = getattr(handle, "pinned_commit", None)
+    with runtime.read_session(root, handle.path, limits=limits, deadline=deadline, snapshot=snapshot) as session:
+        if snapshot is None and pinned is not None and commit_identity(session.connection) != pinned:
+            raise CommitMoved
+        yield session
+
+
 def note_read_exit(reason: str) -> None:
     """Record, in the current call's spans, that a store read left the snapshot route for ``reason``."""
     from .. import call_spans
@@ -580,6 +621,9 @@ class SnapshotHandle:
         self.path = path
         self.connection = conn
         self.query_snapshot = query_snapshot
+        # The commit this reader's transaction reads, when the read opens other readers beside it
+        # (`StoreServer._read_beside` pins it, `session_at_pin` compares it).
+        self.pinned_commit = None
         self.query_deadline = None
         self.release_query_reader = release_query_reader
         self.verify_release_writer = None

@@ -129,6 +129,10 @@ class Deadline:
         conn.execute("PRAGMA busy_timeout=0")
         conn.set_progress_handler(lambda: int(self.expired() is not None), _PROGRESS_PERIOD)
 
+    def wall_until(self) -> float:
+        """The ``time.monotonic`` instant at which the wall-clock bound passes."""
+        return self._wall + self.wall_ms / 1000
+
     def expired(self) -> QueryError | None:
         """The refusal naming the bound that has passed, or None while both hold."""
         if self.elapsed_ms() >= self.cpu_ms:
@@ -150,6 +154,9 @@ class WallDeadline(Deadline):
     def __init__(self, seconds: float, cpu_ms: int) -> None:
         super().__init__(cpu_ms)
         self._until = time.monotonic() + max(0.0, seconds)
+
+    def wall_until(self) -> float:
+        return min(super().wall_until(), self._until)
 
     def expired(self) -> QueryError | None:
         found = super().expired()
@@ -701,18 +708,22 @@ def _sqlite_refusal(error: sqlite3.Error) -> QueryError:
 @contextmanager
 def query_snapshot(
     store_path: Path, *, limits: QueryLimits, deadline: Deadline | None = None, wait_for_lock: bool = True,
-    leave_free: int = 0,
+    leave_free: int = 0, gate_until: float | None = None,
 ) -> Iterator[QuerySnapshot]:
     """Own one slot of the store's reader gate and a transaction on a read-only main database.
 
     Inside a store read the reader is charged to that read's slot (`reader_gate.current`), which takes no second
     one. Any other caller is a short internal reader: it takes a free slot at once or is refused, and
     ``leave_free`` slots stay free for others (the gate takes the slot only while that many remain after it).
+    It never waits for a slot. While the store thread has the gate closed for its WAL copy, it waits for the gate
+    to reopen until ``gate_until`` or, without it, its ``deadline``'s wall bound (``ReaderGate.take_reserve``).
     """
     target = Path(store_path).resolve()
     analytics = limits.profile == "analytics"
     held = reader_gate.current()
-    slot = held or reader_gate.gate_for(target).take_reserve(leave_free=leave_free)
+    if gate_until is None and deadline is not None:
+        gate_until = deadline.wall_until()
+    slot = held or reader_gate.gate_for(target).take_reserve(leave_free=leave_free, until=gate_until)
     if slot is None:
         raise QueryError("QUERY_BUSY", "the store's query readers are in use; retry shortly")
     with _ANALYTICS_GUARD:
@@ -808,7 +819,8 @@ def read_session(root: Path, store_path: Path, *, limits: QueryLimits | None = N
     deadline = deadline or Deadline(limits.timeout_ms)
     if snapshot is not None and (snapshot.target != Path(store_path).resolve() or snapshot.profile != limits.profile):
         raise QueryError("QUERY_UNAVAILABLE", "the read snapshot belongs to a different query")
-    reader = query_snapshot(store_path, limits=limits) if snapshot is None else nullcontext(snapshot)
+    reader = (query_snapshot(store_path, limits=limits, gate_until=deadline.wall_until()) if snapshot is None
+              else nullcontext(snapshot))
     with reader as active:
         conn = active.connection
         session = ReadSession(Path(root), conn, limits, cancelled, deadline, visit_summary_rows=snapshot is None)

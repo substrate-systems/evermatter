@@ -16,6 +16,7 @@ from ..query_engine import cursors, ir, runtime, typed_sql
 from ..query_engine.errors import QueryError
 from ..query_engine.typed_rows import decode_item_key
 from . import (
+    connection,
     field_admission,
     governance,
     index_migrations,
@@ -444,7 +445,8 @@ def lookup(writer, values, *, private):
         raise QueryError("QUERY_VALUE_INVALID", f"Set limit between 1 and {_MAX_PAGE}.")
     request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {})
     try:
-        with runtime.read_session(writer.root, writer.handle.path, limits=_limits(), deadline=deadline()) as session:
+        with connection.session_at_pin(
+                writer.handle, writer.root, limits=_limits(), deadline=deadline()) as session:
             codec = cursors._codec(session)
             token = codec.open(values["continuation"]) if values.get("continuation") is not None else None
             if token is not None:
@@ -484,7 +486,11 @@ def lookup(writer, values, *, private):
 
 
 def revalidate(writer, payload, evidence):
-    """Reprove the whole release, including empty collections and the unseen lookahead."""
+    """Reprove the whole release, including empty collections and the unseen lookahead.
+
+    It opens its own session on purpose, at the latest commit, and does not compare it with the read's pin: a
+    reproof that read the pinned commit again would prove nothing (design D4).
+    """
     try:
         with (policy.outside_request_policy_snapshot(),
               runtime.read_session(writer.root, writer.handle.path, limits=_limits(), deadline=deadline()) as session):

@@ -3,15 +3,17 @@
 A read of the store's last commit opens a WAL snapshot and may hold up to the Records temporary allowance in
 memory, so the store admits a bounded number at once. Store reads (an owner's Records query) wait for a slot in
 FIFO order and never hold more than half of them for one client. The short internal readers (recall, page
-citations, field admission, title lookup, reference reports) draw on the same slots plus a reserve that store
-reads never take, so a burst of store reads cannot refuse a recall.
+citations, field admission, reference reports) draw on the same slots plus a reserve that store reads never
+take, so a burst of store reads cannot refuse a recall. Title lookup is a store read: it runs inside one.
 
 A read holds exactly one slot from admission to release. Every reader it opens inside, and every internal reader
 that runs inside it, reuses that slot (``current``), so an outer read never waits for a slot that only another
 outer read can free.
 
 The store thread closes the gate only while it attempts the truncating WAL copy (``closed_for_copy``): an open
-snapshot keeps the WAL from resetting, and only that thread copies it.
+snapshot keeps the WAL from resetting, and only that thread copies it. A short internal reader that meets the
+closed gate waits for it to reopen (``take_reserve(until=...)``), because the closure is short and refusing it
+would turn every closing into a burst of refusals; it still never waits for a slot.
 """
 
 from __future__ import annotations
@@ -34,6 +36,11 @@ def default_lifetime() -> float:
     from ..query_engine import runtime
 
     return runtime.WALL_BACKSTOP_MS / 1000
+
+
+#: Seconds past the drain bound that a closed gate is expected to stay closed for the copy itself. A reader that
+#: waits for the gate stops waiting here at the latest, so a copy that overruns refuses it as busy, not holds it.
+COPY_WAIT_SECONDS = 1.0
 
 
 def request_client() -> tuple:
@@ -76,6 +83,7 @@ class ReaderGate:
         self._held: list[ReadSlot] = []
         self._waiting: deque[_Waiter] = deque()
         self._closed = False
+        self._reopen_by = 0.0  # while closed: the instant past which a waiting reader gives up
 
     @property
     def per_client(self) -> int:
@@ -112,12 +120,18 @@ class ReaderGate:
                 self._waiting.remove(waiter)
                 self._condition.notify_all()
 
-    def take_reserve(self, *, leave_free: int = 0) -> ReadSlot | None:
-        """A slot for a short internal reader, or None at once: it never waits.
+    def take_reserve(self, *, leave_free: int = 0, until: float | None = None) -> ReadSlot | None:
+        """A slot for a short internal reader, or None: it never waits for a slot.
 
-        It may take any free slot, the reserve included, while ``leave_free`` slots remain after it.
+        It may take any free slot while ``leave_free`` slots remain after it, the reserve included: the whole of
+        ``slots + reserve`` for a caller that leaves none free, less ``leave_free`` for one that does. A
+        closed gate is the one wait: with ``until`` (a ``time.monotonic`` instant, the caller's deadline) the
+        reader waits for the gate to reopen, up to the copy's own bound, then takes a free slot at once or None.
         """
         with self._condition:
+            if until is not None:
+                while self._closed and (left := min(until, self._reopen_by) - time.monotonic()) > 0:
+                    self._condition.wait(left)
             if self._closed or len(self._held) >= self.slots + self.reserve - leave_free:
                 return None
             slot = ReadSlot(self, None, False)
@@ -142,6 +156,7 @@ class ReaderGate:
         until = time.monotonic() + max_wait
         with self._condition:
             self._closed = True
+            self._reopen_by = until + COPY_WAIT_SECONDS
             while self._held and (left := until - time.monotonic()) > 0:
                 self._condition.wait(left)
             drained = not self._held

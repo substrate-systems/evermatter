@@ -606,7 +606,8 @@ class CollectionWriter:
         """The ``links`` section of an inspection: only a collection that declares a link field has one."""
         if not collections.declared_links(visible.schema):
             return {}
-        return {"links": reference_report.check_links(self.root, self.handle.path, visible.collection_id)}
+        return {"links": reference_report.check_links(self.root, self.handle.path, visible.collection_id,
+                                                              handle=self.handle)}
 
     def inspect_collection(self, collection, *, facade_profile: str | None = None) -> dict[str, Any]:
         """Report the dark writer's canonical state without publishing or repairing.
@@ -661,7 +662,7 @@ class CollectionWriter:
             )
             # Recipient inspection cannot publish full-state guards or import provenance; owners retain them below.
             references = (reference_report.check_collection(self.root, self.handle.path,
-                                                          manifest.collection_id)
+                                                          manifest.collection_id, handle=self.handle)
                           if collections.declared_references(field_plan.manifest.schema) else [])
             return {"kind": "collection", "report_only": True,
                     "references": references,
@@ -793,7 +794,7 @@ class CollectionWriter:
         guards = {"expected_manifest_hash": manifest.manifest_version.hash,
                   "expected_container_hash": self._container(row) if complete else visible_snapshot}
         references = (reference_report.check_collection(self.root, self.handle.path,
-                                                        manifest.collection_id)
+                                                        manifest.collection_id, handle=self.handle)
                       if collections.declared_references(field_plan.manifest.schema) else [])
         payload = {
             "kind": "collection", "report_only": True,

@@ -394,6 +394,61 @@ def test_a_reader_opened_inside_a_store_read_reuses_its_slot_when_the_gate_is_fu
     assert reply["rows"] and inside == [True]
 
 
+@contextmanager
+def saves_before_each_nested_open(root, count):
+    """Land ``count`` saves, one before each query session that a read opens beside its own reader (design D6)."""
+    from test_records_read_routes_agree import LINKED
+
+    from exomem.query_engine import runtime as query_runtime
+
+    opened, landed = query_runtime.read_session, []
+
+    @contextmanager
+    def session_after_a_save(*args, **kwargs):
+        if len(landed) < count:
+            with ThreadPoolExecutor(max_workers=1) as writer:
+                landed.append(writer.submit(
+                    call, root, "record_memory", action="append", collection=LINKED,
+                    item={"title": f"Landed {len(landed) + 1}"}, why="a commit between two opens").result(timeout=15))
+        with opened(*args, **kwargs) as session:
+            yield session
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(query_runtime, "read_session", session_after_a_save)
+        yield landed
+
+
+def test_a_query_session_opened_beside_the_pinned_reader_reads_the_pinned_commit(service):
+    """A save lands between a read's pin and its query session: the read answers at one commit, never a mix.
+
+    Link projection runs the ordinary release beside the pinned reader and opens its own query session for the
+    rows, so before this check the rows came from the later commit and the pages and release from the pin.
+    """
+    from test_records_read_routes_agree import LINKED, a_collection_with_a_link, normalised
+
+    root = service.root
+    a_collection_with_a_link(root)
+    query = dict(action="query", collection=LINKED, columns=["title", "related"])
+    with saves_before_each_nested_open(root, 1) as landed:
+        reply = call(root, "record_memory", **query)
+    assert len(landed) == 1
+    assert normalised(reply) == normalised(call(root, "record_memory", **query))
+    assert "Landed 1" in str(reply)
+
+
+def test_a_commit_that_moves_twice_during_a_read_ends_it_as_release_changed(service):
+    from test_records_read_routes_agree import LINKED, a_collection_with_a_link
+
+    root = service.root
+    a_collection_with_a_link(root)
+    query = dict(action="query", collection=LINKED, columns=["title", "related"])
+    with saves_before_each_nested_open(root, 2) as landed, pytest.raises(OpError) as refused:
+        call(root, "record_memory", **query)
+    assert len(landed) == 2
+    assert refused.value.code == "QUERY_RELEASE_CHANGED"
+    assert refused.value.details == {"status": "retryable", "committed": False}
+
+
 def test_a_unit_that_holds_the_store_thread_past_the_wal_limit_does_not_close_the_gate(service):
     """No copy can run while a unit holds the thread, so a read still opens its snapshot (design D7)."""
     root, server = service.root, runtime._server(service.root)
@@ -429,3 +484,91 @@ def test_the_due_copy_closes_the_gate_waits_out_open_snapshots_and_empties_the_w
         assert late.result(timeout=15)["rows"]
     _until(lambda: not wal.exists() or wal.stat().st_size <= runtime.wal_limit_bytes())
     assert not gate._closed
+
+
+def a_closed_gate(gate, *, drain=5, hold=10):
+    """Close ``gate`` on a helper thread, as the store thread does for its copy, until the returned event is set."""
+    closed, reopen = threading.Event(), threading.Event()
+
+    def close():
+        with gate.closed_for_copy(drain):
+            closed.set()
+            reopen.wait(hold)
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    pool.submit(close)
+    assert closed.wait(5)
+    return reopen, pool
+
+
+def test_an_internal_reader_waits_for_a_closed_gate_to_reopen_and_never_for_a_full_one(service):
+    """Recall, citations and the other short readers ride out the copy's closure instead of being refused (D6, D7)."""
+    from exomem.collection_store import connection, reader_gate
+    from exomem.query_engine import runtime as query_runtime
+
+    root, store = service.root, connection.store_path(service.root)
+    gate = reader_gate.gate_for(store)
+    reopen, pool = a_closed_gate(gate)
+
+    def read():
+        with query_runtime.read_session(root, store) as session:
+            return session.connection.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
+
+    with pool, ThreadPoolExecutor(max_workers=1) as readers:
+        waiting = readers.submit(read)
+        time.sleep(0.3)
+        assert not waiting.done(), "the reader was refused or opened while the gate was closed"
+        reopen.set()
+        assert waiting.result(timeout=10) > 0
+    held = [gate.take_reserve() for _ in range(gate.slots + gate.reserve)]
+    started = time.monotonic()
+    try:
+        assert None not in held and gate.take_reserve(until=started + 5) is None
+        assert time.monotonic() - started < 1, "a reader waited for a slot of a full gate"
+    finally:
+        for slot in held:
+            slot.release()
+
+
+def test_an_internal_reader_stops_waiting_when_the_copy_overruns_its_bound(service, monkeypatch):
+    from exomem.collection_store import connection, reader_gate
+
+    monkeypatch.setattr(reader_gate, "COPY_WAIT_SECONDS", 0.0)
+    gate = reader_gate.gate_for(connection.store_path(service.root))
+    reopen, pool = a_closed_gate(gate, drain=0.2)
+    with pool:
+        started = time.monotonic()
+        try:
+            assert gate.take_reserve(until=started + 5) is None
+            assert time.monotonic() - started < 2, "the reader waited past the copy's bound"
+        finally:
+            reopen.set()
+
+
+def test_a_truncating_attempt_that_leaves_frames_is_not_retried_before_a_lifetime_and_a_backoff(service, monkeypatch):
+    """A retry on the short backoff alone closes the gate again before a read it admitted can end (design D7)."""
+    from exomem.collection_store import connection, reader_gate
+    from exomem.query_engine import runtime as query_runtime
+
+    monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 4)
+    monkeypatch.setattr(runtime, "WAL_RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(reader_gate, "default_lifetime", lambda: 0.3)
+    original, attempts = reader_gate.ReaderGate.closed_for_copy, []
+
+    @contextmanager
+    def timed(self, max_wait):
+        started = time.monotonic()
+        with original(self, max_wait) as drained:
+            yield drained
+        attempts.append((started, time.monotonic()))
+
+    monkeypatch.setattr(reader_gate.ReaderGate, "closed_for_copy", timed)
+    root, store = service.root, connection.store_path(service.root)
+    with query_runtime.query_snapshot(store, limits=query_runtime.QueryLimits()) as snapshot:
+        snapshot.connection.execute("SELECT count(*) FROM sqlite_master").fetchone()  # the snapshot stays open
+        for number in range(12):
+            call(root, "record_memory", action="append", collection=CID, item={"title": f"Row {number}"},
+                 why="grow the WAL behind the open snapshot")
+        _until(lambda: len(attempts) >= 3, seconds=15)
+    open_for = [later[0] - earlier[1] for earlier, later in zip(attempts, attempts[1:], strict=False)]
+    assert min(open_for) >= 0.3 + 0.05 - 0.02, f"the gate reopened for {min(open_for):.2f} s between attempts"

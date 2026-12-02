@@ -155,8 +155,8 @@ class StoreAdapter:
             else:
                 snapshot = operation.row_release(manifest.collection_id)[1]
             try:
-                with runtime.read_session(
-                    self.writer.root, self.writer.handle.path, limits=runtime.QueryLimits(profile="records"),
+                with connection.session_at_pin(
+                    self.writer.handle, self.writer.root, limits=runtime.QueryLimits(profile="records"),
                     deadline=runtime.current_deadline(), snapshot=query_snapshot,
                 ) as session:
                     if query_snapshot is not None:

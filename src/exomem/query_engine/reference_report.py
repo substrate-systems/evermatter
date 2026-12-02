@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import closing
 
-from ..collection_store import reference_index, typed_storage
+from ..collection_store import connection, reference_index, typed_storage
 from ..structured_collections import declared_links, declared_references, indexed_fields
 from . import reductions, reference_resolution, runtime
 from .errors import QueryError
@@ -59,14 +59,21 @@ def check_values(root, store_path, collection_id, rows) -> dict | None:
         return {"incomplete": error.code}
 
 
-def check_collection(root, store_path, collection_id) -> list:
+def _session(root, store_path, handle):
+    """The report's query session: at the commit that ``handle`` pinned when the report runs inside a read (design D6)."""
+    if handle is None:
+        return runtime.read_session(root, store_path)
+    return connection.session_at_pin(handle, root)
+
+
+def check_collection(root, store_path, collection_id, *, handle=None) -> list:
     """Resolution counts for every declaration of a collection, under the caller's view.
 
     A session-level refusal (busy readers, the deadline, the visit bound) reads as one ``incomplete``
     entry, so the inspect or import status that asked still answers.
     """
     try:
-        with runtime.read_session(root, store_path) as session:
+        with _session(root, store_path, handle) as session:
             return _check_collection(session, collection_id)
     except QueryError as error:
         return [{"incomplete": error.code}]
@@ -113,7 +120,7 @@ def _check_collection(session, collection_id) -> list:
     return report
 
 
-def check_links(root, store_path, collection_id) -> list:
+def check_links(root, store_path, collection_id, *, handle=None) -> list:
     """Per link field: the values the citation index holds and the values it does not, under the caller's view.
 
     A title or a path is not indexed (`reference_index.link_match`), so a field's ``not_indexed`` count
@@ -124,7 +131,7 @@ def check_links(root, store_path, collection_id) -> list:
     never holds, such as one of a derived collection, reads ``not_indexed`` and counts every value there.
     """
     try:
-        with runtime.read_session(root, store_path) as session:
+        with _session(root, store_path, handle) as session:
             return _check_links(session, collection_id)
     except QueryError as error:
         return [{"incomplete": error.code}]

@@ -2184,6 +2184,12 @@ class StoreServer:
                             raise OpError(refusal.code, refusal.reason, details=refusal.details) from None
             # One read transaction, so the job row and every check of it read the same commit.
             reader.execute("BEGIN")
+            if not borrow:
+                # Name the commit before the body opens a query session of its own (`connection.session_at_pin`).
+                snapshot.pinned_commit = connection.commit_identity(reader)
+            from .governance import _StaleQueryHistoryProjection
+
+            moved = False
             try:
                 return work()
             except connection.CollectionStoreError as error:
@@ -2191,9 +2197,23 @@ class StoreServer:
                 # the read, the read runs on the store thread and its exit reason names the path for the drill.
                 if borrow or error.code != "COLLECTION_STORE_SNAPSHOT_READ_ONLY":
                     raise
+            except (connection.CommitMoved, _StaleQueryHistoryProjection):
+                # A commit landed between this read's pin and a reader that its body opened (design D6), or its
+                # sources changed before it was released (D4). Read again from a fresh pin once; a second move
+                # ends the read. Each attempt keeps its own single commit, so the answer is never a mix.
+                if borrow:
+                    raise
+                moved = True
             finally:
                 if reader.in_transaction:
                     reader.execute("ROLLBACK")
+            if moved:
+                if refreshing:
+                    raise connection.release_changed("the collection changed again before the read could finish")
+                scope.close()
+                return self._read_beside(work, initial=initial, collection=collection, progress=progress,
+                                         queue=queue, records_query=False, exits=exits, borrow=False,
+                                         refreshing=True)
             return ordinary(scope, "read_wrote_store")
 
     def missed_read(self):
@@ -2388,7 +2408,6 @@ class StoreServer:
             if small and self._wal_recorded is None:
                 return
             changes = handle.connection.total_changes
-            over = self._wal_pending > CHECKPOINT_WAL_PAGES
             # SQLite reuses a checkpointed WAL without shrinking it, so its size alone would repeat a
             # copy that has nothing left to do: only a turn with new changes looks at it, and a turn
             # that is due to try the frames past the limit again.
@@ -2396,16 +2415,25 @@ class StoreServer:
                 return
             # Only a turn that attempts the truncating copy closes the gate to new snapshots, so a unit that holds
             # this thread never ties a read to it: no copy can run then, and the gate stays open (design D7).
-            truncating = over and not small
-            with (reader_gate.gate_for(runtime.path).closed_for_copy(reader_gate.default_lifetime())
-                  if truncating else nullcontext(),
-                  self._competing_maintenance(), preview_store(self.root, runtime) as writer,
-                  derivation.scope(self.root)):
+            # A turn that new changes bring, with the retry not yet due, copies passively instead: a truncating
+            # attempt closes the gate for up to one read lifetime, so it never repeats before its backoff.
+            truncating = retry_due and not small
+            with self._competing_maintenance(), preview_store(self.root, runtime) as writer, derivation.scope(self.root):
                 if small:
                     self._wal_pending = 0  # a file this small holds no frames past the limit
                 else:
-                    _, self._wal_pending = writer.handle.checkpoint_frames(passive=not over)
+                    # The gate is closed for the copy alone (design D7): the writer is bound and the record is
+                    # written with it open. A truncating attempt follows the passive copy of the last turn, so it
+                    # copies only the frames past the oldest snapshot's mark and the commits since.
+                    with (reader_gate.gate_for(runtime.path).closed_for_copy(reader_gate.default_lifetime())
+                          if truncating else nullcontext()):
+                        _, self._wal_pending = writer.handle.checkpoint_frames(passive=not truncating)
                 self._record_wal(writer.handle, runtime.path, now)
+            if truncating and self._wal_pending > CHECKPOINT_WAL_PAGES:
+                # Frames still wait, so a snapshot outlived the drain. Leave the gate open for one read lifetime plus
+                # the backoff, measured from here: a retry any sooner would close it again before a read it admitted
+                # could end, and every turn would shut readers out (design D7).
+                self._wal_retry_at = time.monotonic() + reader_gate.default_lifetime() + WAL_RETRY_SECONDS
             # Read after the record's own commit, which is no change that the next copy is owed for.
             self._checkpointed_changes = handle.connection.total_changes
         except Exception:  # noqa: BLE001 - the WAL keeps every commit; the next turn copies it

@@ -98,12 +98,13 @@ def run(writer, selector: str, raw, *, facade_profile: str,
     selected, aggregated or grouped, which read projected values, but cannot
     filter, sort or join, which would evaluate the stored ones.
     """
+    from ..collection_store import connection
     from ..record_governance import LinkText, _LinkProjector, links_without_page
 
     with writer.read_collection(selector, facade_profile=facade_profile) as manifest:
         collection_id = manifest.collection_id
     limits = QueryLimits(profile=_profile(raw))
-    with runtime.read_session(writer.root, writer.handle.path, limits=limits) as session:
+    with connection.session_at_pin(writer.handle, writer.root, limits=limits) as session:
         session.link_text = LinkText(writer.root)
         # The session's own authorization snapshot decides links, as it decides rows.
         operation = session._authorization
