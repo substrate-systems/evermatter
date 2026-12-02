@@ -84,7 +84,8 @@
       {{ k3s_flannel_device }} and in /run/flannel/subnet.env, and no
       {{ k3s_flannel_other_devices | join(' or ') }}; read
       {{ k3s_flannel_observed.stdout_lines | default([]) | join(', ') or k3s_flannel_observed.stderr | default('nothing') }}.
-      Run site.yml again: each run recreates a device that differs from the configuration.
+      Restart k3s (k3s-agent on an agent) on this node, check the device, then run site.yml
+      again: a run alone does not recreate a device that is missing.
 
 - name: Restart WireGuard
   ansible.builtin.systemd_service:

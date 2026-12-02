@@ -221,7 +221,7 @@ rules.
 1. Check that the server is the only node: `kubectl get nodes`. If it lists an agent, stop: this procedure does not switch a cluster with agents.
 2. On the server, check that flannel runs at the MTU rollout's 1350: `ssh exomem-admin@<server> 'cat /sys/class/net/flannel.1/mtu'`. If it does not, finish the MTU rollout first.
 3. Do not start a platform deploy, a cell image release or any other playbook until the last step is done.
-4. Merge the reviewed commit only now: after the merge, every `site.yml` run switches each node it reaches. Then, in the checkout you run the wrapper from, check out the merge and confirm it: `git fetch origin && git checkout --detach origin/main && git log -1 --format='%h %s'`. Expected result: it names that merge.
+4. Merge the reviewed commit only now: after the merge, every `site.yml` run switches each node it reaches. Then, in the checkout you run the wrapper from, check out that merge by its commit: `git fetch origin && git checkout --detach "$(gh pr view <PR> --json mergeCommit --jq .mergeCommit.oid)" && git rev-parse HEAD`. Expected result: it prints the PR's merge commit, not a later one.
 5. Converge the server, with the command of step 4 of the MTU rollout: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit exomem-alpha`. *Rehearsed: k3s-link check 13.*
 6. Read the server's flannel backend: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
 7. On the server, read flannel's WireGuard device: `ssh exomem-admin@<server> 'sudo wg show flannel-wg listen-port; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
@@ -248,10 +248,14 @@ MTUs, so those connections keep working. The rehearsal keeps one pod at the
 VXLAN pod MTU and starts one at the WireGuard pod MTU, and a no-fragment ping
 and a 256 KiB TCP body cross between them both ways (check 14).
 
-If a run fails at the device check, do not run it again: a rerun skips the
-recreation when neither device exists. Restart K3s on that node, which creates
-the device from the configuration on disk: `ssh exomem-admin@<node> 'sudo systemctl restart k3s'`, or `k3s-agent` on an agent.
-Then read the device again with step 7. If it still fails, roll the backend back.
+If a run fails at the device check, do not run it again first: a rerun skips
+the recreation when neither device exists. The failed run also stopped before
+the rest of the convergence.
+
+1. Restart K3s on that node, which creates the device from the configuration on disk: `ssh exomem-admin@<node> 'sudo systemctl restart k3s'`, or `k3s-agent` on an agent.
+2. Read the device again with step 7.
+3. If it still fails, roll the backend back.
+4. Otherwise, run step 5 again and repeat steps 6 to 9. Expected result: each passes.
 
 ### Roll the backend back
 
@@ -264,7 +268,7 @@ and deletes the rules for 51830. It recreates the device: it deletes
 `flannel-wg` and `flannel.1`, and K3s creates `flannel.1` again.
 
 1. Do not start a platform deploy, a cell image release or any other playbook until the last step is done.
-2. Merge the rollback commit only now. Then, in the checkout you run the wrapper from, check out the merge and confirm it: `git fetch origin && git checkout --detach origin/main && git log -1 --format='%h %s'`. Expected result: it names that merge.
+2. Merge the rollback commit only now. Then, in the checkout you run the wrapper from, check out that merge by its commit: `git fetch origin && git checkout --detach "$(gh pr view <PR> --json mergeCommit --jq .mergeCommit.oid)" && git rev-parse HEAD`. Expected result: it prints the PR's merge commit, not a later one.
 3. Converge every node in one run: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}"`. `site.yml` checks every node's backend and converges every node's firewall first, then the server, then each agent one at a time. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 17.*
 4. Read every node's flannel backend with the command of step 6 above. *Rehearsed: k3s-link check 17.*
 5. On each node, read the device: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 17.*
