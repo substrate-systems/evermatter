@@ -511,8 +511,9 @@ CA was rotated:
     fragmentation forbidden, and a 256 KiB HTTP body checked by its SHA-256,
     must cross between them both ways.
 15. **1.2:** the capture of check 12, on WireGuard. It must hold flannel's
-    WireGuard UDP and host-network traffic (ports 6443 and 10250) only: no
-    VXLAN packet, no other packet and no marker. The check times 20 requests
+    WireGuard UDP between the nodes. It may also hold host-network traffic
+    (ports 6443 and 10250) between the nodes, and nothing else: no VXLAN
+    packet, no packet with a pod address outside, and no marker. The check times 20 requests
     again; the report keeps both timings.
 16. **1.2:** a WireGuard private link, as on a host outside the provider's
     network. A second, internal Docker network at the role's
