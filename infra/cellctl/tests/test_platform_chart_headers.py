@@ -618,7 +618,12 @@ def test_only_a_labelled_cell_job_may_run_another_image_and_the_job_policy_selec
         "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
     )
     policy_names = sorted(doc["metadata"]["name"] for doc in documents if doc.get("kind") == "ImageValidatingPolicy")
-    assert policy_names == ["exomem-release-image-cellctl", "exomem-release-image-cloud-cell", "exomem-release-image-cloud-cell-job"]
+    assert policy_names == [
+        "exomem-release-image-cellctl",
+        "exomem-release-image-cloud-cell",
+        "exomem-release-image-cloud-cell-job",
+        "exomem-release-image-exomem-break-glass-reaper",
+    ]
 
     native = _find(documents, "ValidatingAdmissionPolicy", "exomem-cell-job-image")["spec"]
     (native_rule,) = native["validations"]
