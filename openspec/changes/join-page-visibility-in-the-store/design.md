@@ -312,7 +312,7 @@ Four cases stay exceptions to "as if absent", as they are today. They are not am
    - page commit, parent change, policy-document edit and release upgrade;
    - under a sensitivity policy, a parent's class rises with no byte change, and its part is absent until the pass re-derives it;
    - a filtering writer's write-path existence check sees a withheld page, as today, and a case-variant sibling is refused;
-   - a conflicted policy, a part during a pass, a page in pending lineage, a detached Records command and an inbound title link;
+   - a conflicted policy, an inheriting frame during a pass, a page in pending lineage, a detached Records command and an inbound title link;
    - sensitivity publication and pending lineage;
    - session grant and tombstone;
    - a RAW-marked page gets no row and is released only through its named exception;
@@ -422,7 +422,7 @@ The sensitivity change lives on its own branch and changes different requirement
 
 ## Open Questions
 
-The owner decided questions 1 and 2 on 2026-11-30. Question 3 is deferred until batch 1 has a measurement.
+The decisions below set the scope of the conversion and the upgrade behaviour.
 
 1. **Store-only graph and curation features. Decided: yes.** New graph and curation features ship for store-mode vaults only. A file-mode vault answers that the feature needs store mode. File-mode vaults include any vault not yet migrated, and a Windows vault until native acceptance. No batch pays for file-mode parity.
 2. **Withheld pages are absent as the single rule. Decided: yes (2026-11-30).** "Withheld pages are absent" is the only rule. It has five effects that a restricted caller can see:
@@ -436,9 +436,7 @@ The owner decided questions 1 and 2 on 2026-11-30. Question 3 is deferred until 
 
    After the decision, review clarified that a fenced owner is a filtering caller, and that a release upgrade under a sensitivity selector opens the same window as a policy-document edit. Both were reported to the owner on 2026-11-30.
 
-3. **Deferred: the absence window after a release upgrade.** If batch 1 shows that the pass takes too long at the load target, the owner decides what to do about it, with the measurement. The epoch keeps the release version until then. Two options exist:
-   - Keep the release version in the epoch and accept the window.
-   - Tie the existing scope-set version to the membership code, with a check that fails when the evaluation code changes and the version does not. The release version can then leave the epoch, and a release starts no pass.
+3. **Absence after a release upgrade. Decided: accept the window.** Keep the release version in the epoch. Each upgrade starts the background pass, and the affected pages stay absent until the pass re-derives them.
 
 Three points are decided and open to objection:
 
