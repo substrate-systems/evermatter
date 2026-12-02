@@ -839,16 +839,29 @@ def deploy_tier(unsigned_image: str, tier_k3s: str) -> DeployTier:
         )
     ]
     namespaces = [doc for doc in selected if doc["kind"] == "Namespace"]
-    # The workload's deploy Role lives in a namespace that the chart's other templates create.
+    # A Role's namespace that the chart's other templates create gets a bare Namespace here. A bare copy of a
+    # namespace that the selection already declares would strip its pod-security labels, so skip those.
+    declared = {doc["metadata"]["name"] for doc in namespaces}
     for role in (doc for doc in selected if doc["kind"] == "Role"):
-        namespaces.append(
-            {
-                "apiVersion": "v1",
-                "kind": "Namespace",
-                "metadata": {"name": role["metadata"]["namespace"]},
-            }
-        )
+        if role["metadata"]["namespace"] not in declared:
+            declared.add(role["metadata"]["namespace"])
+            namespaces.append(
+                {
+                    "apiVersion": "v1",
+                    "kind": "Namespace",
+                    "metadata": {"name": role["metadata"]["namespace"]},
+                }
+            )
     _kubectl(k3s, ["apply", "-f", "-"], documents=namespaces)
+    # Kyverno's pods start under the pod-security level that the chart sets on their namespace.
+    chart_namespace = next(doc for doc in namespaces if doc["metadata"]["name"] == namespace)
+    live_namespace = json.loads(
+        _kubectl(k3s, ["get", "namespace", namespace, "--output=json"]).stdout
+    )
+    chart_labels = chart_namespace["metadata"]["labels"]
+    live_labels = live_namespace["metadata"]["labels"]
+    assert chart_labels["pod-security.kubernetes.io/enforce"] == "restricted"
+    assert chart_labels.items() <= live_labels.items(), (chart_labels, live_labels)
     _kubectl(
         k3s,
         ["apply", "-f", "-"],
@@ -1291,8 +1304,9 @@ def test_image_admission_runtime_admits_a_labelled_job_on_an_attested_cell_image
     )
     assert admitted.returncode == 0, _errors(admitted)
     # The policy also refuses an image of another family.
-    other_family = _cellctl_creates(
-        deploy_tier, _labelled_job(evidence_cell, RELEASE_CELLCTL_IMAGE)
+    other_family = _settled(
+        lambda: _cellctl_creates(deploy_tier, _labelled_job(evidence_cell, RELEASE_CELLCTL_IMAGE)),
+        _denied_by(policy, family),
     )
     assert _denied_by(policy, family)(other_family), _errors(other_family)
     # The same Job without the label is refused by the native rule: the label is what sends it to the policy.
