@@ -25,6 +25,7 @@ from .vault import _FM_PATTERN as FRONTMATTER_PATTERN
 from .vault import CORPUS_EXCLUDED_DIR_NAMES, markdown_lf, opens_frontmatter_fence, relative_posix
 
 if TYPE_CHECKING:
+    from .note_types import Basis
     from .reserved_paths import GenericFileSnapshot
     from .vault_store.read import PageMeta, StoredPage
 
@@ -1103,6 +1104,7 @@ def _parse_page_after_checkpoint(
 def passes_filters(
     page: ParsedPage,
     *,
+    type_basis: Basis | None = None,
     vault_root: Path | None = None,
     types: list[str] | None,
     projects: list[str] | None,
@@ -1136,7 +1138,11 @@ def passes_filters(
     # File-type scoping (opt-in; default None/None lets every kind through — a
     # search must never hide an artifact type by default).
     if file_types or exclude_file_types:
-        kind = page.file_kind
+        if type_basis is None:
+            # The caller builds its note-type basis once per request; one per page would load the
+            # overlay once per page.
+            raise TypeError("file-type filters need the caller's note-type basis")
+        kind = page.file_kind_under(type_basis)
         if file_types and kind not in {ft.lower() for ft in file_types}:
             return False
         if exclude_file_types and kind in {ft.lower() for ft in exclude_file_types}:

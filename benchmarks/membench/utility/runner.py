@@ -56,8 +56,9 @@ MAX_CAP_USD = 2.0
 DEFAULT_PHASE_SECONDS = 180.0
 MAX_PHASE_SECONDS = 180.0
 PROFILES: tuple[str, ...] = ("semantic", "fixture")
-#: Markdown links inside the shipped skill: the documented reference set.
-_DOCUMENTED_LINK = re.compile(r"\]\((?!https?:|#)([^)\s]+)\)")
+#: Markdown links inside the shipped skill: the documented reference set. A heading anchor
+#: (`file.md#section`) still names the file, so the capture stops at `#`.
+_DOCUMENTED_LINK = re.compile(r"\]\((?!https?:|#)([^)\s#]+)(?:#[^)\s]*)?\)")
 _CREDENTIAL_ENVS = ("OPENAI_API_KEY", "OPENROUTER_API_KEY")
 _EPSILON = 1e-9
 

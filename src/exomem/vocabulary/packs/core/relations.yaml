@@ -37,6 +37,13 @@ relations:
   partner_of: {description: Is in a romantic partnership with; does not assert marriage, family: partnership, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
   friend_of: {description: Is a friend of, family: friendship, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
   colleague_of: {description: Works or has worked with, family: collegiality, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  # The kin an owner names most often. A directed relation names the subject's end: the mother's page
+  # carries `parent_of` to her child's page, and the child's page may carry `child_of` back. `kin_of` stays
+  # for other relatives, with the detail in the unit body. They follow `colleague_of` so a refusal menu keeps
+  # its first five options (`kin_of` to `colleague_of`) and still shows these three.
+  parent_of: {description: Is a parent of, family: kinship, direction: directed, inverse: child_of, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  child_of: {description: Is a child of, family: kinship, direction: directed, inverse: parent_of, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  sibling_of: {description: Is a brother or sister of, family: kinship, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
   manages: {description: Manages at work, family: management, direction: directed, inverse: reports_to, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
   reports_to: {description: Reports to at work, family: management, direction: directed, inverse: manages, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
   knows: {description: "Knows personally; use only when the evidence shows that they know each other and states no more specific relation", family: acquaintance, direction: symmetric, origins: [semantic_relation], behaviours: [fallback], endpoints: {subject: [entity:person], object: [entity:person]}}

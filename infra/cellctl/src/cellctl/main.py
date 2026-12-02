@@ -12,7 +12,10 @@ import json
 import logging
 import os
 import re
-from datetime import timedelta
+import sys
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from keycustodian.storage.b2 import B2Config, B2ObjectStorage
@@ -22,6 +25,7 @@ from kubernetes import config as k8s_config
 from .alerts import AlertThresholds
 from .backup_window import DEFAULT_BACKUP_WINDOW, parse_backup_window
 from .barriers import load_barriers
+from .break_glass import BreakGlassSettings, run_reaper
 from .capacity import CapacityConfig, SharedWorkerPolicy
 from .decide import ReconcileConfig
 from .k8s_client import ClusterClient
@@ -187,6 +191,22 @@ def _retention_sources() -> tuple[object, ...]:
     return tuple(parsed) if isinstance(parsed, list) else (parsed,)
 
 
+def _retention_max_age() -> int | None:
+    """The longest a retention source may have been observed before a cell's last live key, in whole seconds.
+    A value that is missing or not above zero leaves no source fresh, so a deleted cell's date stays unknown;
+    it never stops cellctl, because deleting a cell must not wait on a bad chart value."""
+    raw = os.environ.get("CELLCTL_KEY_RETENTION_MAX_AGE", "")
+    try:
+        seconds = int(raw)
+    except ValueError:
+        seconds = 0
+    if seconds <= 0:
+        logging.getLogger("cellctl").error("cellctl: CELLCTL_KEY_RETENTION_MAX_AGE is not whole seconds above zero; "
+                     "no retention source counts as fresh")
+        return None
+    return seconds
+
+
 def build_storage_config() -> StorageConfig:
     """Read the shared cap and optional local class; accept the earlier nested cap."""
 
@@ -233,6 +253,22 @@ def build_alert_thresholds() -> AlertThresholds:
         rollout_held_after=timedelta(seconds=_positive_integer_env("CELLCTL_ROLLOUT_HELD_WARN_SECONDS")),
         rollout_stalled_after=timedelta(seconds=_positive_integer_env("CELLCTL_ROLLOUT_STALLED_WARN_SECONDS")),
         canary_wait_after=timedelta(seconds=_positive_integer_env("CELLCTL_CANARY_WAIT_WARN_SECONDS")),
+    )
+
+
+def build_break_glass_settings(*, overdue_check: bool) -> BreakGlassSettings:
+    """The break-glass role, TTL label, the label's format and bounds, which the chart renders from `breakGlass` in values.yaml
+    for the reaper and for cellctl's overdue check alike. A missing value fails the process at startup:
+    with no default in code, the chart is the one place each lives. Only the check reads the grace."""
+
+    return BreakGlassSettings(
+        role=_required_env("CELLCTL_BREAK_GLASS_ROLE"),
+        ttl_label=_required_env("CELLCTL_BREAK_GLASS_TTL_LABEL"),
+        ttl_pattern=re.compile(_required_env("CELLCTL_BREAK_GLASS_TTL_PATTERN")),
+        max_ttl=timedelta(seconds=_positive_integer_env("CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS")),
+        overdue_after=(
+            timedelta(seconds=_positive_integer_env("CELLCTL_BREAK_GLASS_OVERDUE_SECONDS")) if overdue_check else None
+        ),
     )
 
 
@@ -380,6 +416,7 @@ def build_cluster_config() -> ClusterConfig:
         cell_data_staging_bucket=os.environ["CELLCTL_CELL_DATA_STAGING_BUCKET_NAME"],
         cell_data_endpoint=os.environ["CELLCTL_CELL_DATA_ENDPOINT"],
         key_retention_sources=_retention_sources(),
+        key_retention_max_age=_retention_max_age(),
         access_record_enabled=os.environ.get("CELLCTL_ACCESS_RECORD_ENABLED") == "true",
         resources=resources,
         model_env=model_env,
@@ -403,6 +440,7 @@ def build_cluster_config() -> ClusterConfig:
         storage=build_storage_config(),
         alert_delivery_secret=build_alert_delivery_secret(),
         alert_thresholds=build_alert_thresholds(),
+        break_glass=build_break_glass_settings(overdue_check=True),
         capacity=CapacityConfig(
             csi_driver=os.environ.get("CELLCTL_CSI_DRIVER", "csi.hetzner.cloud"),
             headroom=int(os.environ.get("CELLCTL_ATTACHMENTS_HEADROOM", "5")),
@@ -489,5 +527,47 @@ def run() -> None:
     asyncio.run(serve())
 
 
+def reap() -> None:
+    """The break-glass reaper (D6 amendment, task 4.8): the chart's small Deployment runs this under its
+    own ServiceAccount. It needs no database and no Secret, only the Kubernetes API, and every pass is
+    safe to repeat."""
+
+    logging.basicConfig(level=os.environ.get("CELLCTL_LOG_LEVEL", "INFO"))
+    logging.getLogger("kubernetes.client.rest").setLevel(logging.WARNING)
+    settings = build_break_glass_settings(overdue_check=False)
+    period = timedelta(seconds=_positive_integer_env("CELLCTL_BREAK_GLASS_REAP_PERIOD_SECONDS"))
+    heartbeat_path = _required_env("CELLCTL_HEARTBEAT_PATH")
+    if os.environ.get("KUBERNETES_SERVICE_HOST"):
+        k8s_config.load_incluster_config()
+    else:
+        k8s_config.load_kube_config()
+
+    def heartbeat() -> None:
+        try:
+            Path(heartbeat_path).touch()
+        except OSError as error:
+            logging.getLogger("cellctl").error("break-glass reaper could not touch %s: %s", heartbeat_path, error)
+
+    run_reaper(
+        ClusterClient(k8s.ApiClient()),
+        settings,
+        period,
+        heartbeat=heartbeat,
+        clock=lambda: datetime.now(UTC),
+        sleep=time.sleep,
+    )
+
+
+def main(argv: list[str]) -> None:
+    """No argument runs the controller. `reap` runs the break-glass reaper, which shares the image."""
+
+    if not argv:
+        run()
+    elif argv == ["reap"]:
+        reap()
+    else:
+        raise SystemExit("usage: python3 -m cellctl.main [reap]")
+
+
 if __name__ == "__main__":
-    run()
+    main(sys.argv[1:])

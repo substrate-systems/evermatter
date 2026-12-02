@@ -976,7 +976,9 @@ _UNIT_FIELDS: frozenset[str] = frozenset(
         "verdict",
         "check_by",
         "as_of",
+        "as_of_precision",
         "until",
+        "until_precision",
         "relations",
         "source_anchor",
         "source_span",
@@ -7569,6 +7571,7 @@ _COMMAND_PROJECTOR_KIND: dict[str, str] = {
     "overview": "structure",
     "inspect_captured_sources": "structure",
     "inspect_name_drift": "structure",
+    "inspect_source_url": "structure",
     "list_directory": "structure",
     "list_inbound_links": "structure",
     "evolution": "structure",
@@ -7620,6 +7623,7 @@ _COMMAND_OUTCOME_ADAPTER: dict[str, str] = {
     "plan_memory": "structure",
     "inspect_captured_sources": "structure",
     "inspect_name_drift": "structure",
+    "inspect_source_url": "structure",
     "schema_memory": "structure",
     "activate_context": "structure",
     "served_context": "structure",
@@ -8721,8 +8725,13 @@ class _ArtifactReferenceGate:
             return
         self._indexed = True
         if not self._policy_empty() or self.tombstones:
-            with call_spans.span("egress.artifact_gate.index"):
+            # Which census this request resolved against, so a slow index says whether it walked the vault: the
+            # call's span sums it, so a call's value counts its gates indexed from the published census.
+            # Left out when the index failed: an unknown branch is not 0.
+            fields: dict[str, int] = {}
+            with call_spans.span("egress.artifact_gate.index", fields):
                 self._index()
+                fields["published_census"] = int(self.census.published)
 
     def _index(self) -> None:
         self._index_entered = True

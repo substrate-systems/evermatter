@@ -72,9 +72,10 @@ ACCESS: dict[str, Declaration] = {
     # Reports; it names store mode itself and stays reachable where a vault is refused.
     "doctor": _NONE,
     "install-info": _NONE,
-    # Session administration and client attachment name no vault.
+    # Session administration, client attachment and link saves name no vault: they talk to a service.
     "auth": _NONE,
     "attach": _NONE,
+    "save": _NONE,
     # Reports resource posture and the store's own mode record.
     "status": _NONE,
     # With --vault it warms the vault's lexical caches, which are file-mode projections.

@@ -533,7 +533,8 @@ def commit_session(vault_root: Path, part: Path, record: dict) -> dict:
     from .cli_ops import OpError
 
     delegated = upload_sessions.delegated_source(record["id"])
-    capture = source_imports.resumable_capture(vault_root, record) if delegated else None
+    held = record["target"].get("hold") is True
+    capture = source_imports.resumable_capture(vault_root, record) if delegated and not held else None
     try:
         who = (_require_source_origin(vault_root, record) if delegated
                else principal_module.most_restrictive_principal(surface="transfer"))
@@ -586,6 +587,8 @@ def _commit_session(vault_root: Path, part: Path, record: dict) -> dict:
         lane = target.get("lane", upload_sessions.LANE)
         if lane not in upload_tokens.UPLOAD_LANES:
             raise upload_sessions.CommitFailed("INVALID_UPLOAD", "the upload session lane is invalid")
+        if target.get("hold"):
+            return _commit_held_session(vault_root, part, record)
         if lane == "source":
             receipt = _commit_source_session(vault_root, part, record)
         else:
@@ -605,6 +608,33 @@ def _commit_session(vault_root: Path, part: Path, record: dict) -> dict:
     except Exception:  # noqa: BLE001 - preserved originals remain recoverable
         log.warning("media reconciliation failed after upload; the original remains recoverable", exc_info=True)
     return receipt
+
+
+def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
+    """Hold a verified session's bytes for the issuing session and return the file handle.
+
+    The commit runs under the issuing session's principal, so `save_source` in that session redeems the handle.
+    A repeated commit finds its hold already named, so the quota counts the bytes once. The hold's limit is the
+    session maximum: a session's held total may not pass its largest single hold, so one session-sized file fits.
+    """
+    from . import held_uploads
+
+    target = record["target"]
+    secret = held_uploads.session_secret(record["id"])
+    if (handle := held_uploads.existing(vault_root, secret)) is not None:
+        return handle
+    try:
+        with part.open("rb") as stream:
+            return held_uploads.hold(
+                vault_root, stream, lane=target["lane"], filename=target["filename"],
+                content_type=target.get("content_type"), max_bytes=upload_sessions.max_bytes_from_env(),
+                expected_sha256=record["sha256"], secret=secret,
+            )
+    except held_uploads.HeldUploadError as exc:
+        # A quota or space refusal passes when the person's other holds are redeemed or expire; a mismatch does not.
+        raise upload_sessions.CommitFailed(
+            exc.code, exc.reason, retryable=exc.code not in ("SOURCE_HASH_MISMATCH", "TOO_LARGE", "INVALID_UPLOAD"),
+        ) from exc
 
 
 def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager: Any, preserve_module: Any) -> dict:
@@ -1763,9 +1793,15 @@ def register_transfer_routes(
         sha256 = metadata["sha256"].strip()
         ticket = None
 
-        async def check_destination() -> None:
+        async def check_destination(hold: bool = False) -> None:
             nonlocal target
-            if lane == "source":
+            if hold:
+                # A held session stores no Source: `save_source` redeems its handle with every field.
+                target = {
+                    "lane": lane, "hold": True, "filename": target["filename"], "raw_protection": False,
+                    "content_type": metadata.get("content_type", "").strip() or None,
+                }
+            elif lane == "source":
                 target = {
                     "lane": lane,
                     "filename": target["filename"],
@@ -1803,12 +1839,17 @@ def register_transfer_routes(
                     vault_root, declared, target["filename"], lane, before_body=True)) is not None:
                 raise _AllowanceSessionError(answer)
 
-        async def admit_source(who: principal_module.RequestPrincipal) -> None:
+        async def admit_source(who: principal_module.RequestPrincipal, ticket_record: dict) -> None:
             if declared > session_max_bytes:
                 raise upload_sessions.SessionError("TOO_LARGE", f"a session holds at most {session_max_bytes:,} bytes", 413)
+            held = ticket_record.get("hold") is True
+            if held and (raw_protection or diarize is not None):
+                # As the one-shot hold route refuses them: the redeeming `save_source` call sets both.
+                raise upload_sessions.SessionError(
+                    "INVALID_UPLOAD", "a held upload takes raw_protection and diarize when save_source redeems it", 400)
             with principal_module.request_scope(who):
                 try:
-                    await check_destination()
+                    await check_destination(held)
                 except (OpError, ValueError) as exc:
                     error = error_dict(exc)
                     raise upload_sessions.SessionError(error["code"], error["message"], 400) from exc
@@ -1895,7 +1936,8 @@ def register_transfer_routes(
         state = session.record["state"]
         if request.method == "GET":
             view = session.view()
-            if who is not None and state == upload_sessions.COMMITTED:
+            if (who is not None and state == upload_sessions.COMMITTED
+                    and session.record["target"].get("hold") is not True):
                 released = await run_in_threadpool(
                     _source_receipt_releasable, vault_root, who, view.get("receipt"), source_lifecycle,
                 )

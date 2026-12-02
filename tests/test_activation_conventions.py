@@ -148,6 +148,19 @@ def test_stopwords_add(vault: Path) -> None:
     assert registry.conventions.stopwords >= STOPWORDS
 
 
+def test_an_owner_marker_is_one_word_and_changes_only_the_turn_digest() -> None:
+    """A marker joins the turn digest, so adding one rebuilds no index; a marker of two words could never match."""
+    shipped = ac.shipped_conventions()
+    added = ac.load_conventions(
+        proposal={"schema_version": 1, "owner_markers": {"add": ["Mein", "my own"]}}
+    )
+
+    assert added.conventions.owner_markers == (*shipped.conventions.owner_markers, "mein")
+    assert [finding["code"] for finding in added.findings] == ["marker_not_one_word"]
+    assert added.conventions_hash == shipped.conventions_hash
+    assert added.turn_hash != shipped.turn_hash
+
+
 # --------------------------------------------------------------------------- #
 # Add-only: stopwords and skip folders cannot be dropped
 # --------------------------------------------------------------------------- #

@@ -160,8 +160,9 @@ def test_large_source_respects_the_session_limit_and_an_explicit_hold(upload_env
     monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(limit))
     with pytest.raises(ValueError, match=f"TOO_LARGE: a Source session holds at most {limit:,} bytes"):
         _prepare(upload_env, size_bytes=limit + 1)
-    with pytest.raises(ValueError, match=f"TOO_LARGE: this handoff holds at most {upload_handoff.MAX_BYTES:,} bytes"):
-        _prepare(upload_env, size_bytes=limit, held_only=True)
+    # A held request past the one-shot limit is a resumable session that ends as a held file.
+    held = _prepare(upload_env, size_bytes=limit, held_only=True)
+    assert held["hold"] is True and held["resumable"]["max_bytes"] == limit
     assert _prepare(upload_env)["hold"] is True
 
 
@@ -1915,3 +1916,62 @@ def test_uploads_status_reaches_the_inspect_door_for_the_bound_session(upload_en
 
     reply = asyncio.run(run())
     assert reply.get("state") == "not_received"
+
+
+def test_a_resumed_held_upload_ends_as_a_held_file_that_one_save_source_call_stores_with_its_link(
+    upload_env, tmp_path, monkeypatch, capsys,
+):
+    from fastmcp import Client
+
+    from exomem import server, upload_handoff, upload_sessions
+    from exomem.vault import parse_frontmatter
+
+    vault, who, *_ = upload_env
+    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 16)
+    monkeypatch.setattr(server, "load_dotenv", lambda *a, **kw: None)
+    monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
+    data = b"A complete recording arrives in many parts."
+    # A file as large as the session allows still fits the session's held-bytes quota.
+    monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(len(data)))
+    descriptor = _prepare(upload_env, data, size_bytes=len(data), held_only=True)
+    assert descriptor["hold"] is True and "resumable" in descriptor
+    handoff = tmp_path / "handoff.json"
+    handoff.write_text(json.dumps(descriptor))
+    original = tmp_path / "post.mp4"
+    original.write_bytes(data)
+
+    class InterruptedPart(_ASGISyncTransport):
+        interrupted = False
+
+        def handle_request(self, request):
+            response = super().handle_request(request)
+            if request.method == "PATCH" and response.status_code == 204 and not self.interrupted:
+                self.interrupted = True
+                raise httpx.ReadError("the part acknowledgement was lost", request=request)
+            return response
+
+    transport = InterruptedPart(upload_env[-1])
+    assert _attach_main(["--handoff-file", str(handoff), "--root", str(tmp_path), str(original)],
+                        transport=transport) == 0
+    assert transport.interrupted
+    handle = json.loads(capsys.readouterr().out)
+    assert handle["state"] == "held" and handle["hash"] == hashlib.sha256(data).hexdigest()
+    # Nothing is stored until the save call redeems the handle.
+    assert not list((vault / "Knowledge Base/Sources").rglob("*.mp4"))
+
+    record = {"provider": "ExampleProvider", "provider_id": "743933", "url": "https://example.test/posts/743933",
+              "uploader": "A Creator", "description": "A short post."}
+
+    async def save():
+        async with Client(server.build_server(require_auth=False)) as client:
+            return (await client.call_tool("save_source", {
+                "title": "A video post", "source_kind": "video", "files": [handle["file"]], "detail": "full",
+                "options": {"link": record, "transcriptions": [{"file_id": handle["file"]["file_id"], "text": "[0:00] Hello."}]},
+            })).structured_content
+
+    [receipt] = asyncio.run(save())["files"]
+    assert receipt["outcome"] == "stored" and receipt["hash"] == handle["hash"]
+    front = parse_frontmatter((vault / receipt["page"]).read_text(encoding="utf-8"))[0]
+    assert front["url"] == record["url"] and front["link_provider"] == "ExampleProvider"
+    assert front["extracted_by"] == "client-transcription"

@@ -39,6 +39,7 @@ from . import (
     find_results,
     freshness,
     media_store,
+    note_types,
     query_data,
     request_budget,
     reserved_paths,
@@ -304,7 +305,7 @@ def _store(conn: sqlite3.Connection, card: Card, rendering: source_inspection.Va
 # ------------------------------------------------------------------ the cards a request may see
 
 
-def _card_of(page: ParsedPage) -> Card | None:
+def _card_of(page: ParsedPage, type_basis: note_types.Basis) -> Card | None:
     """The card as a value-search candidate, or None when it does not qualify.
 
     A card qualifies when it is a dataset card, its inspection status is ready or limited, it
@@ -315,7 +316,7 @@ def _card_of(page: ParsedPage) -> Card | None:
     fm = page.frontmatter
     original, sha, size = fm.get("data_file"), fm.get("binary_sha256"), fm.get("binary_size")
     if (
-        not page.is_dataset_card
+        not page.is_dataset_card_under(type_basis)
         or fm.get("inspection_status") not in source_inspection.VALUE_STATUSES
         or not isinstance(original, str)
         or original != page.rel_path[: -len(".md")]
@@ -359,6 +360,9 @@ def _qualify(vault_root: Path, paths: Iterable[str]) -> tuple[list[Card], list[s
     paths of the recall projection."""
     from . import find as find_module
 
+    # Every caller shares the card cache, so a card qualifies under the owner's note types, as the
+    # catalogue classifies; each caller's admission applies when its request reads the cache.
+    type_basis = note_types.Basis(vault_root, owner_local=True)
     qualified: list[Card] = []
     unread: list[str] = []
     ordered = list(paths)
@@ -369,7 +373,7 @@ def _qualify(vault_root: Path, paths: Iterable[str]) -> tuple[list[Card], list[s
         if page is None:
             unread.append(path)
             continue
-        card = _card_of(page)
+        card = _card_of(page, type_basis)
         if card is not None and access.is_indexable(vault_root, card.original):
             qualified.append(card)
     return qualified, unread, []
@@ -834,7 +838,9 @@ def _window(lines: list[str], shown: list[int]) -> str:
     return emit(ordered)
 
 
-def _hit(vault_root: Path, card: Card, match: _Match, needles: _Needles) -> Hit | None:
+def _hit(
+    vault_root: Path, card: Card, match: _Match, needles: _Needles, type_basis: note_types.Basis
+) -> Hit | None:
     from .find_types import Hit
 
     rendering = _rendering_of(vault_root, card)
@@ -856,7 +862,7 @@ def _hit(vault_root: Path, card: Card, match: _Match, needles: _Needles) -> Hit 
     return Hit(
         path=card.original,
         type=page.page_type,
-        scope=page.scope,
+        scope=page.scope_under(type_basis),
         title=page.title,
         updated=page.updated,
         excerpt=find_results.collapse("\n".join(lines[shown[0] :]))[: find_results.EXCERPT_MAX_LEN],
@@ -928,11 +934,12 @@ def search(
     compact_only.sort(key=lambda entry: entry[0])
     compact_only.sort(key=lambda entry: updated(entry[0]), reverse=True)
     ordered = (word + compact_only)[: max(0, min(limit, MAX_VALUE_HITS))]
+    type_basis = note_types.Basis(vault_root)
     hits = []
     for original, match in ordered:
         if request_budget.cut_at_deadline(LANE):
             break
-        if (hit := _hit(vault_root, cards[original], match, needles)) is not None:
+        if (hit := _hit(vault_root, cards[original], match, needles, type_basis)) is not None:
             hits.append(hit)
     if _cut_at_deadline():
         return Lane(hits)
