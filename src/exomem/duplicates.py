@@ -326,21 +326,33 @@ def same_url_sources(vault_root, url: str, *, limit: int = 5) -> SameUrl | None:
     Nothing here reuses, supersedes or changes a page: it feeds an advisory only. A candidate counts after its
     page is read again and its own URL re-derives to the same canonical form.
     """
+    return sources_by_url(vault_root, url, limit=limit)[0]
+
+
+def sources_by_url(
+    vault_root, url: str, *, limit: int = 5, include_protected: bool = False
+) -> tuple[SameUrl | None, bool]:
+    """The readable Sources of `url`'s canonical form, and whether the index could answer.
+
+    `include_protected` also counts raw-protected Sources, which an advisory never names: only a caller that
+    may read them in full asks for it, and a page the caller may not read is dropped by `readable_page` anyway.
+    The second item is False when the index could not answer, so "no match" and "unknown" stay apart.
+    """
     from . import lexstore
 
     canonical = canonical_url(url)
     if canonical is None:
-        return None
+        return None, True
     candidates = lexstore.source_url_candidates(vault_root, canonical)
     found: list[Duplicate] = []
     for rel in candidates or ():
-        if vault.in_append_only_tree(rel) != SOURCES or raw_protection.marked(rel):
+        if vault.in_append_only_tree(rel) != SOURCES or (raw_protection.marked(rel) and not include_protected):
             continue
         payload = readable_page(vault_root, rel)
         if payload is None or payload.source_url != canonical or payload.ref is None:
             continue
         found.append(Duplicate(path=rel, ref=payload.ref, payload=payload))
     if not found:
-        return None
+        return None, candidates is not None
     found.reverse()  # the newest capture reads first
-    return SameUrl(sources=tuple(found[:limit]), count=len(found))
+    return SameUrl(sources=tuple(found[:limit]), count=len(found)), True

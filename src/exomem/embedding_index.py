@@ -148,6 +148,10 @@ STORE_CURSOR_REVISION = "store_revision_seen"
 STORE_CURSOR_SEQ = "store_audit_seq_seen"
 #: Beside the cursor: the picture-terms version that the cursor's picture stamps were cut with.
 STORE_PICTURE_TERMS = "store_picture_terms_seen"
+#: The attempts count of a parked stamp. The stamp table is never migrated (an older binary shares
+#: it), so a parked page is an owed page with this count rather than a new column; owed pages that
+#: merely keep failing stop one below it.
+PARKED_ATTEMPTS = 1 << 30
 #: Joins a page's byte hash to the picture-terms version in a picture page's stamp (`stamp_basis`).
 _BASIS_SEPARATOR = "+picture-terms-"
 #: Paths per `IN (...)` read of the stamp table, under SQLite's bound-parameter limit.
@@ -159,11 +163,14 @@ class StoreStamp(NamedTuple):
 
     ``owed`` marks a page whose attempt failed on exactly those bytes: its rows, kept only so a
     retry can reuse their vectors, do not match the store, and no reader may serve them.
+    ``parked`` marks an owed page whose bytes can never be indexed: it stays owed, so readers and
+    the inventory see the failure, but the retry turn skips it until its bytes change.
     """
 
     sha256: str
     revision: int
     owed: bool = False
+    parked: bool = False
 
     @property
     def bytes_hash(self) -> str:
@@ -233,9 +240,9 @@ class StoreRecord:
         return [
             path
             for (path,) in self._conn.execute(
-                "SELECT file_path FROM store_page_vectors WHERE owed = 1 "
+                "SELECT file_path FROM store_page_vectors WHERE owed = 1 AND attempts < ? "
                 "ORDER BY attempts, file_path LIMIT ?",
-                (limit,),
+                (PARKED_ATTEMPTS, limit),
             )
         ]
 
@@ -906,7 +913,11 @@ def _ensure_store_stamps(conn: sqlite3.Connection) -> None:
 
 
 def _write_store_stamps(conn: sqlite3.Connection, stamps: dict[str, StoreStamp]) -> None:
-    """Write the stamps, creating the table on the first. An owed stamp counts one more attempt."""
+    """Write the stamps, creating the table on the first.
+
+    An owed stamp counts one more attempt on the same bytes and starts again at one on new bytes. A
+    parked stamp records `PARKED_ATTEMPTS`, which the retry turn skips.
+    """
     if not stamps:
         return
     _ensure_store_stamps(conn)
@@ -914,9 +925,16 @@ def _write_store_stamps(conn: sqlite3.Connection, stamps: dict[str, StoreStamp])
         "INSERT INTO store_page_vectors(file_path, sha256, revision, owed, attempts) "
         "VALUES (?, ?, ?, ?, ?) ON CONFLICT(file_path) DO UPDATE SET "
         "sha256 = excluded.sha256, revision = excluded.revision, owed = excluded.owed, "
-        "attempts = CASE WHEN excluded.owed = 1 THEN store_page_vectors.attempts + 1 ELSE 0 END",
+        "attempts = CASE WHEN excluded.owed = 0 THEN 0 "
+        "WHEN excluded.attempts >= ? THEN excluded.attempts "
+        "WHEN store_page_vectors.sha256 = excluded.sha256 "
+        "THEN min(store_page_vectors.attempts + 1, ? - 1) ELSE 1 END",
         (
-            (path, stamp.sha256, stamp.revision, int(stamp.owed), int(stamp.owed))
+            (
+                path, stamp.sha256, stamp.revision, int(stamp.owed),
+                PARKED_ATTEMPTS if stamp.parked else int(stamp.owed),
+                PARKED_ATTEMPTS, PARKED_ATTEMPTS,
+            )
             for path, stamp in stamps.items()
         ),
     )

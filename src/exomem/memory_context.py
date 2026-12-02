@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import context_pack, epistemic_graph, get_page, memory_refs, vault
+from . import context_pack, epistemic_graph, get_page, memory_refs, note_types, vault
 from . import find as find_module
 from .find_types import Hit, ParsedPage
 from .governance import egress
@@ -207,7 +207,7 @@ def _context_hits(
         page = find_module._CACHE.get(vault_root / canonical_path, vault_root)
         if page is None:
             raise ValueError(f"NOT_FOUND: no readable page at {canonical_path}")
-        return [_hit_for_page(page)]
+        return [_hit_for_page(page, note_types.Basis(vault_root))]
     return find_module.find(
         vault_root,
         query=query or "",
@@ -226,11 +226,11 @@ def _context_hits(
     )
 
 
-def _hit_for_page(page: ParsedPage) -> Hit:
+def _hit_for_page(page: ParsedPage, type_basis: note_types.Basis) -> Hit:
     return Hit(
         path=page.rel_path,
         type=page.page_type,
-        scope=page.scope,
+        scope=page.scope_under(type_basis),
         title=page.title,
         updated=page.updated,
         excerpt="",
@@ -244,6 +244,7 @@ def _hits_for_graph_seeds(
 ) -> list[Hit]:
     hits: list[Hit] = []
     paths: set[str] = set()
+    type_basis = note_types.Basis(vault_root)
     for seed in graph.get("seeds", []):
         rel = str(seed.get("path") or "")
         if not rel or rel in paths:
@@ -251,7 +252,7 @@ def _hits_for_graph_seeds(
         paths.add(rel)
         page = find_module._CACHE.get(vault_root / rel, vault_root)
         if page is not None:
-            hits.append(_hit_for_page(page))
+            hits.append(_hit_for_page(page, type_basis))
         if len(hits) >= limit:
             break
     return hits

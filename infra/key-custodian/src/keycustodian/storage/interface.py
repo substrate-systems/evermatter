@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 # What a per-cell key must allow for restic to work through B2's S3 API.
@@ -48,28 +49,34 @@ class ObjectStorageKey:
 
 @dataclass(frozen=True)
 class ObjectVersion:
-    """One listed version. `size` and `action` are what the provider reported, and None when it
-    reported none: the physical meter (media_meter.py) treats a missing size as unknown, never as 0."""
+    """One listed version. `size`, `action` and `uploaded_at` are what the provider reported, and None when it
+    reported none: the physical meter (media_meter.py) treats a missing size as unknown, never as 0. For a
+    hide marker `uploaded_at` is the time of the hide, which the key-expiry date counts from."""
 
     key: str
     version_id: str
     size: int | None = None
     action: str | None = None
+    uploaded_at: datetime | None = None
 
 
 def current_names(versions: Iterable[ObjectVersion]) -> list[str]:
     """The names whose newest entry, apart from `start` entries, is an `upload` (D4). `versions` is in the
     provider's order: by name, and newest first within a name."""
 
-    current: list[str] = []
+    return list(iter_current_names(versions))
+
+
+def iter_current_names(versions: Iterable[ObjectVersion]) -> Iterator[str]:
+    """`current_names` one name at a time, so a caller that needs only the first one reads no further."""
+
     decided: str | None = None
     for version in versions:
         if version.key == decided or version.action == START_ACTION:
             continue
         decided = version.key
         if version.action == UPLOAD_ACTION:
-            current.append(version.key)
-    return current
+            yield version.key
 
 
 def holds_stored_entry(versions: Iterable[ObjectVersion]) -> bool:

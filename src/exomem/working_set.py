@@ -55,6 +55,7 @@ from . import (
     working_set_currency,
     working_set_heat,
     working_set_index,
+    working_set_kinship,
     working_set_resolve,
     working_set_state,
 )
@@ -1188,6 +1189,8 @@ def _pointer(item: LaneItem, reason: str) -> dict[str, Any]:
         "title": item.title,
         "why": item.why or f"{item.role} lane",
         "reason": reason,
+        # A connection to a relation that has ended says so, as a unit past its date does.
+        **({"history": True} if item.provenance.get("history") else {}),
     }
 
 
@@ -1482,7 +1485,16 @@ def search_method_units(
     )
 
 
-def warm_owner_method_units(vault_root: Path) -> str:
+class MethodUnitWarm(NamedTuple):
+    """What one warm of the method-unit statistics did."""
+
+    #: The line the warm logs.
+    note: str
+    #: The lexical catalogue, not the owner's setup, left the statistics unbuilt, so a later warm may build them.
+    retry: bool
+
+
+def warm_owner_method_units(vault_root: Path) -> MethodUnitWarm:
     """Build in this process the method-unit statistics an owner's first task context builds; say what happened.
 
     For a warm, which has no request to read from and must publish nothing. It reads the lexical
@@ -1502,22 +1514,22 @@ def warm_owner_method_units(vault_root: Path) -> str:
     # `effective_principal` leaves to a caller that declares it.
     with principal.library_scope():
         if not context_task.full_source_access(vault_root, context_views.CallerView.current(vault_root)):
-            return "skipped: the owner reads through a release filter"
+            return MethodUnitWarm("skipped: the owner reads through a release filter", retry=False)
         categories = method_unit_categories(vault_root)
         if not categories:
-            return "skipped: no category is projected as a method"
+            return MethodUnitWarm("skipped: no category is projected as a method", retry=False)
         store = lexstore.get_store(vault_root)
         published = store.published_recall_checkpoint("kb")
         allowed = None if published is None else store.recall_admitted_paths("kb", published)
         if published is None or allowed is None:
-            return "skipped: the catalogue publishes no recall projection"
+            return MethodUnitWarm("skipped: the catalogue publishes no recall projection", retry=True)
         result = search_method_units(
             vault_root, [], 1, categories=categories, allowed=set(allowed),
             fresh=published.triple, checkpoint=published,
         )
     if not result.readiness.complete:
-        return f"not built: the catalogue answered {result.readiness.status}"
-    return f"built over {len(allowed)} pages"
+        return MethodUnitWarm(f"not built: the catalogue answered {result.readiness.status}", retry=True)
+    return MethodUnitWarm(f"built over {len(allowed)} pages", retry=False)
 
 
 @governance_policy.request_policy_snapshot()
@@ -1793,6 +1805,7 @@ def attach_task_links(
                     "relation": connection.relation, "direction": connection.direction,
                     "target_ref": connection.target_ref, "title": connection.title,
                     "tier": connection.tier, "build_why": timed(connection.build_why),
+                    **({"history": True} if connection.history else {}),
                 }
                 for connection in listed
             ]
@@ -1820,12 +1833,30 @@ class Connection:
     why: str
     #: Builds `why` on demand when `read_connections` defers it; `why` is then "".
     build_why: Callable[[], str] | None = field(default=None, compare=False, repr=False)
+    #: The relation has ended: it is served marked as history, after every current connection.
+    history: bool = False
 
 
-def _connection_tier(registry: Any, relation: str, *, generic: bool, typed: bool, direction: str) -> int:
-    """A connection's rank from closed registry attributes only (C4/C6)."""
+def _connection_tier(
+    registry: Any,
+    relation: str,
+    *,
+    generic: bool,
+    typed: bool,
+    direction: str,
+    history: bool = False,
+    collection: bool = False,
+) -> int:
+    """A connection's rank from closed registry attributes only (C4/C6); an ended relation ranks after them all.
+
+    A link to a collection manifest (`collection`, the target's catalogue kind) never takes the last tier: it is the
+    route from a lead to the collection's rows, so it ranks above the generic links that would otherwise crowd it out
+    of `TASK_LINKS_PER_CANDIDATE`.
+    """
     from . import relation_registry
 
+    if history:
+        return 4
     behaviours = registry.behaviours_of(relation)
     if direction == "inbound" and relation_registry.has_behaviour(
         behaviours, _CONNECTION_INBOUND_REPLACES_BEHAVIOUR
@@ -1836,7 +1867,7 @@ def _connection_tier(registry: Any, relation: str, *, generic: bool, typed: bool
     if relation_registry.has_behaviour(behaviours, _CONNECTION_TIER_ONE_BEHAVIOUR):
         return 1
     if generic or not typed or behaviours & _CONNECTION_LAST_TIER_BEHAVIOURS:
-        return 3
+        return 2 if collection else 3
     return 2
 
 
@@ -2052,7 +2083,14 @@ def read_connections(
     `defer_why`, and each connection then carries `build_why` instead, to call once
     for a connection it is about to serve.
     """
-    from . import epistemic_graph, find, find_corpus, planning_values, relation_registry
+    from . import (
+        context_catalogue,
+        epistemic_graph,
+        find,
+        find_corpus,
+        planning_values,
+        relation_registry,
+    )
     from .governance import egress
 
     # A request never stacks the O(corpus) cold proof of an inherited sidecar (#1454), as in the find graph lane.
@@ -2079,15 +2117,21 @@ def read_connections(
     except epistemic_graph.GraphSnapshotUnavailable:
         # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
         return None
+    # A plain link beside an ended relation to the same page is the mention that relation sits in:
+    # the ended relation is the one served, so the connection says it ended.
+    ended_pairs = {(item.seed_rel, item.other_rel) for item in neighbors if item.history and item.typed}
     for position, neighbor in enumerate(neighbors):
         target = str(neighbor.other_rel)
         if target == neighbor.seed_rel or target not in by_path:
+            continue
+        if not neighbor.typed and (neighbor.seed_rel, neighbor.other_rel) in ended_pairs:
             continue
         direction = str(neighbor.direction)
         relation = str(neighbor.relation_type or neighbor.relation_label or "")
         tier = _connection_tier(
             registry, str(neighbor.relation_type or ""), generic=registry.is_generic(relation) if relation else False,
-            typed=bool(neighbor.typed), direction=direction,
+            typed=bool(neighbor.typed), direction=direction, history=neighbor.history,
+            collection=getattr(by_path[target], "kind", "") == context_catalogue.KIND_COLLECTION,
         )
         key = (tier, 0 if _open(target) else 1, position)
         entry = by_path[target]
@@ -2099,6 +2143,7 @@ def read_connections(
             title=str(getattr(entry, "title", "") or ""),
             tier=tier,
             why="",
+            history=neighbor.history,
         )
         best = ranked.setdefault(neighbor.seed_rel, {})
         if target not in best or key < best[target][:3]:
@@ -3145,7 +3190,7 @@ def _graph_lane(
                     lifecycle="active",
                     updated="",
                     anchor=anchor_ref_of.get(seed, seed),
-                    provenance={"source": "graph"},
+                    provenance={"source": "graph", **({"history": True} if connection.history else {})},
                     why=connection.why,
                 )
             )
@@ -3649,6 +3694,7 @@ def _carry_by_retrieval(
             recall_checkpoint=recall_checkpoint,
             status_basis=status_basis,
             visible=visible,
+            timings=timings,
         )
     if state != "available":
         return ()
@@ -3745,6 +3791,7 @@ def _carry_groups_by_retrieval(
             status_basis=status_basis,
             visible=visible,
             query_context=query_context,
+            timings=timings,
         )
     if state != "available":
         return ()
@@ -3925,6 +3972,7 @@ def _title_named_anchors(
             visible=visible,
             status_basis=status_basis or lifecycle_statuses.Basis(vault_root),
             query_context=query_context,
+            timings=timings,
         )
     if listing.state != "available":
         return (), None
@@ -5287,6 +5335,15 @@ def _compile_packet(
         # silently narrow an overridden packet to the anchor kind's default roles.
         analysis = working_set_resolve.analyze_turn(turn, vocabulary=conventions.referential)
         rows = working_set_resolve.facts_from_rows(index.anchors())
+        # The owner's relatives by role ("my mother"): counted over the whole catalogue, and
+        # only for the owner, whom "my" names (`working_set_kinship`).
+        kinship = (
+            working_set_kinship.lexicon(
+                root, rows, markers=conventions.owner_markers, index_token=index_token
+            )
+            if visible is None
+            else None
+        )
 
         # This is a whole-index count, so only the owner may see it; one
         # rejected name on a withheld page must look like no such page.
@@ -5391,6 +5448,7 @@ def _compile_packet(
                     row_lexicons=row_lexicons,
                     retrieval_without=retrieval_without if retrieval_paths else None,
                     checkpoint=lambda: budget_checkpoint("working_set.resolve"),
+                    kinship=kinship,
                 )
 
             candidates = _candidates(rows)
@@ -5458,6 +5516,7 @@ def _compile_packet(
                 term_anchor_counts=term_counts,
                 stopwords=conventions.stopwords,
                 rare_term_max_anchors=conventions.rare_term_max_anchors,
+                kinship=kinship,
             )
         if _origins is not None:
             by_id = {row.anchor_id: row for row in rows}

@@ -28,7 +28,7 @@
 
 ## 4. Platform boundary (after `contain-cloud-controller-compromise` and `require-attested-cloud-deploys` ship)
 
-- [ ] 4.1 Split the key custodian into its own package and image, built and attested by public CI.
+- [x] 4.1 Split the key custodian into its own package and image, built and attested by public CI.
 - [x] 4.2 Rewrite `docs/cloud-security-model.md` so every code link resolves to the trust set or the product, and label operator statements.
 - [ ] 4.3 Add a MODIFIED delta to `cloud-operator-access` so admission accepts the private controller image when the platform's release key signed it; keep public attestations for the trust-set images.
 - [ ] 4.4 Create the private fleet, operations and control-plane repositories with a self-hosted runner and a release key held in a hardware-backed or cloud key store.

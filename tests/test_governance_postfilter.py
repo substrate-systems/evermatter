@@ -1496,6 +1496,37 @@ def test_nested_adoption_payload_gates_every_existing_artifact_kind_once(
     assert set(measured["fields"]) == {"index_calls", "thread_cpu_us", "thread_cpu_calls"}
 
 
+def test_the_artifact_gate_index_span_says_whether_the_request_walked_the_vault(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow census build shows in the call's spans; its field says which census the request resolved against."""
+    from exomem import call_spans
+    from exomem import server as server_module
+    from exomem.governance import artifact_census
+
+    _as_external_connector_client(monkeypatch)
+    _govern_patterns_shut(vault)
+    root = vault / "Knowledge Base" / "Notes" / "Patterns" / "Private Artifacts"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "private report.pdf").write_bytes(b"governed-artifact")
+    payload = {"handoff": {"prompt_text": "Open private report.pdf"}}
+
+    def index_fields(token: str) -> dict[str, int]:
+        call_token = call_spans.MCP_CALL_TOKEN.set(token)
+        try:
+            server_module._gated_adoption_egress(vault, "adoption_run", payload)
+        finally:
+            call_spans.MCP_CALL_TOKEN.reset(call_token)
+            spans = call_spans.pop_call_spans(token)
+        return next(span for span in spans if span["name"] == "egress.artifact_gate.index")["fields"]
+
+    walked = index_fields("census-walk-fixture")
+    artifact_census.rebuild_published(vault, eager=True)
+    published = index_fields("census-published-fixture")
+
+    assert (walked["published_census"], published["published_census"]) == (0, 1)
+
+
 def test_nested_adoption_payload_gates_artifact_references_in_mapping_keys(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

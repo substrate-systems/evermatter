@@ -57,4 +57,8 @@ jobs:
           KEY_WATCHER_DELETIONS_URL: ${{ secrets.KEY_WATCHER_DELETIONS_URL }}
           B2_WATCHER_BACKUP_LIST_KEY_ID: ${{ secrets.B2_WATCHER_BACKUP_LIST_KEY_ID }}
           B2_WATCHER_BACKUP_LIST_KEY: ${{ secrets.B2_WATCHER_BACKUP_LIST_KEY }}
+          # make-cloud-cells-operator-resistant D2: the list-only key that reads the newest control-database
+          # backup's age. The key-retention render reads the same names.
+          B2_WATCHER_CONTROL_DB_KEY_ID: ${{ secrets.B2_WATCHER_CONTROL_DB_KEY_ID }}
+          B2_WATCHER_CONTROL_DB_KEY: ${{ secrets.B2_WATCHER_CONTROL_DB_KEY }}
         run: python3 infra/scripts/b2_key_watcher.py
