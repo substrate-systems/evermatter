@@ -771,13 +771,17 @@ def is_committed(data: Any) -> bool:
     return operational.get("state") == "committed" and operational.get("terminal") is True
 
 
+#: The product's own retry codes for a search that has no answer yet (each names `retry`): the index is
+#: still warming, or the search ran out of time reading it.
+NOT_YET_ANSWERED_CODES = ("RETRIEVAL_INDEX_WARMING", "SEARCH_DEADLINE_REACHED")
+
+
 async def await_warm(client: Any, bound: float = 240.0) -> float:
     """Wait until recall answers; a service that has just started refuses it for a while."""
     started = time.monotonic()
     while True:
         data = await call(client, "search_memory", {"query": "warm", "limit": 1})
-        # RETRIEVAL_INDEX_WARMING is the product's own retry token (it names `retry`).
-        if refusal_code(data) != "RETRIEVAL_INDEX_WARMING":
+        if refusal_code(data) not in NOT_YET_ANSWERED_CODES:
             return round(time.monotonic() - started, 1)
         if time.monotonic() - started > bound:
             raise TimeoutError(f"recall was still warming after {bound:.0f} s")
