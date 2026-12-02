@@ -119,9 +119,10 @@ def persist(
 def carry_floor(tx: Connection, execute: Callable, txn_id: int) -> None:
     """Keep the preceding version's current classes and add classes proved for the new version.
 
-    The preceding version's classes include those its sources hold now, so a later edit without
-    `sources` keeps a class a source gained after the row cited it. A preceding version whose
-    classes cannot be proven now leaves the new version unproven too.
+    An edit without `sources` keeps every class the row held at the edit, including classes its
+    sources gained before it. The new version binds no source it did not name, so a class gained
+    after the edit does not reach it. A preceding version whose classes cannot be proven now
+    leaves the new version unproven too.
     """
     if tx.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (FLOOR_TABLE,)).fetchone() is None:
         return

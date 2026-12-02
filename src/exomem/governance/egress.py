@@ -2733,8 +2733,8 @@ def _decide_path(
                     return None
                 scope_ids = found
             except membership_module.MembershipUnresolved:
-                # Fail closed: a page that vanished between stat and read has no decision. A class not yet
-                # proven withholds the page only from a caller that something can be withheld from.
+                # Fail closed without a class policy: no decision exists. A class not yet proven withholds
+                # the page only from a caller that something can be withheld from.
                 if not policy.sensitivity_scopes or caller_restricted(vault_root, principal=who, purpose=purpose):
                     return None
                 scope_ids = frozenset()
