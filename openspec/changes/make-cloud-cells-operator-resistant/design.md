@@ -277,36 +277,36 @@ These are descriptive single-host results, without confidence intervals. The blo
 
 The main risk is a provider that reports PRF as enabled and returns no output or a different output, not missing support. A passkey wrap therefore needs an enrolment round trip that unlocks twice, a key-check value, `userVerification: required`, and a per-credential salt. It never replaces a working wrap and is never the only one. The recovery code remains mandatory.
 
-**Raw-block attachment (2026-12-02).** The disposable provider test reproduced a stale mapper after physical detach with the previous driver. The official chart and driver release with the upstream fix reopened the same inner LUKS2 volume after physical reattach. The outer infrastructure key exposed only inner-layer ciphertext. This proves the storage primitive. Task 5.1 still measures a serving cell, and task 5.2 proves the path into a restricted pod. [Upstream CSI release](https://github.com/hetznercloud/csi-driver/releases/tag/v2.24.2)
+**Raw-block attachment (2026-12-02).** The disposable provider test reproduced a stale mapper after physical detach with the previous driver. The official chart and driver release with the upstream fix reopened the same inner LUKS2 volume after physical reattach. The outer infrastructure key exposed only inner-layer ciphertext. The same release passed standard-mode filesystem create, mount and remount. The tenant lock requires the platform to adopt and verify that pinned CSI release. Task 5.1 also tests a reattach with an inner mapping still in use. A busy prior mapping must prevent publication until it closes. [Upstream CSI release](https://github.com/hetznercloud/csi-driver/releases/tag/v2.24.2) · [Busy mapper handling](https://github.com/hetznercloud/csi-driver/pull/1364)
 
 #### Node-local unlock boundary
 
 - **Placement.** Keep the raw claim and its per-cell device consumer in a platform namespace. Give the node agent the outer raw device through Kubernetes `volumeDevices`. Validate the claim UID, volume and node against the cell's current storage binding before opening it. The tenant pod receives a filesystem claim and has no access to the raw claim, mount privileges or host paths.
-- **Filesystem publication.** Start with Kubernetes' built-in node-bound local PV for the agent's mounted filesystem. Prebind it to the cell's named claim and retain the data volume when the mount changes. If a replacement consumer can read a stale mount, use a node CSI publisher that binds publication to the authenticated consumer. Prove the replacement check before committing to either mount implementation. [Kubernetes local volumes](https://kubernetes.io/docs/concepts/storage/volumes/#local) · [Raw block claims](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#raw-block-volume-support)
-- **Routing.** The gateway derives the cell from the existing authenticated account-to-cell mapping. It verifies the agent's platform identity against that cell's assigned node before it returns an ephemeral public key. The browser trusts its authenticated control-plane session. cellctl assigns placement and publishes readiness and lock state. It has no client for the content-key channel. The Kubernetes API receives placement and state metadata.
-- **Key transfer.** Use a maintained HPKE implementation and one versioned suite across clients. Authenticate the agent's ephemeral public key and bind the envelope to cell ID, operation, attempt, recipient instance and expiry. The agent accepts an attempt once and only for the current placement. The browser and the agent hold the unwrapped root key. The gateway forwards the envelope without logging its body. [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180.html)
-- **Consumers.** Authorise runtime and job access against the current placement and consumer instance. The node agent hands an authorised job only the key for its purpose and the job holds it in memory. An unplanned restart of either a container or a pod must require a fresh tenant unlock before any content reader can start. Keep a dead instance's mount and local key channel closed to its replacement even when it uses the same claim or Pod UID.
+- **Filesystem publication.** Require a fresh Pod UID for every new content reader and a one-use publication grant before its first process starts. Test the built-in node-bound local PV with a prebound claim and per-container restart policy `Never`. Kubernetes can retry a container after it loses state. The proof must show a fresh Pod starts without the old mount and an unexpected restart under the old Pod cannot read its first byte. A local PV or a CSI plugin scoped only to a Pod UID cannot supply that check by itself. If the prototype fails, specify and prove a new publication mechanism before product implementation. [Kubernetes local volumes](https://kubernetes.io/docs/concepts/storage/volumes/#local) · [Kubernetes 1.35 restart rules](https://v1-35.docs.kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#container-restart-policy) · [CSI mount identity](https://kubernetes-csi.github.io/docs/pod-info.html)
+- **Routing.** The control plane checks a fresh owner session for enrolment, unlock and leaving the lock. The cached session path for ordinary requests cannot authorise those operations. The gateway derives the cell from the authenticated account-to-cell mapping. It verifies the agent's platform-issued node identity and the current placement before it returns an ephemeral public key. cellctl assigns placement and publishes readiness and lock state. It has no client for the content-key channel. The Kubernetes API receives placement and state metadata.
+- **Key transfer.** Use a maintained HPKE implementation and one versioned suite across clients. Bind the envelope to cell ID, operation, attempt, recipient instance, placement generation and expiry. The addressed agent accepts an attempt once and discards it on agent or placement replacement. The browser and the agent hold the unwrapped root key. The gateway forwards the envelope without logging its body. [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180.html)
+- **Consumers.** The agent checks the workload's authenticated identity and the current cell, Pod UID, container instance and purpose. A job receives only its purpose key and holds it in memory. On an unplanned stop, revoke the existing consumers and retire the publication. Stop any running content-reading job and confirm it has lost access before a new unlock publishes the filesystem.
 
-The local PV reuses kubelet's filesystem mounting and scheduling. A custom CSI publisher adds a privileged driver lifecycle and is justified only if the built-in mount cannot enforce consumer revocation. Cryptsetup and dm-crypt own disk encryption in either case. The agent owns the binding from the authorised key envelope to a live volume and consumer. Measure lock and unlock on a serving cell and keep the ordinary gateway route to its existing request path. The unlock path uses one indexed cell lookup, one node request at a time, and one in-flight attempt per cell.
+The local PV reuses kubelet's filesystem mounting and scheduling. A custom publisher adds a privileged lifecycle. Cryptsetup and dm-crypt own disk encryption. The agent owns the binding from the authorised key envelope to a live volume and consumer.
+
+The unlock path uses one indexed cell lookup per request, one active attempt per cell and a configured node-wide cap on concurrent unlocks. Return busy with a retry hint when the cap is reached. Qualify against the node's published cell-slot limit in the [plain-cell capacity design](../adopt-exomem-cloud-plain-cells/design.md). Fill a serving cell to the largest supported plan's data allowance. Record that size and compare SQLite write p95 against the same cell in standard mode. Budget at most 20% overhead. Time unlock separately and record its full elapsed time through ready. Ordinary gateway requests keep their existing route.
 
 **Enabling the lock**
-- The tenant's client generates a recovery code. A passkey adds a second wrap where the platform supports the WebAuthn PRF extension. Each derives a key-encryption key through HKDF, and the cell root key is wrapped under each.
-- The tenant confirms that they saved the recovery code. Only then does cellctl destroy the platform-wrapped copy.
-- The recovery code is mandatory, because PRF support across browsers and password managers is uneven (task 5.1).
-- A new cell can start tenant-locked.
+- The tenant's client generates 128 random bits with a cryptographic generator and encodes them as unpadded RFC 4648 Base32. The client derives the recovery wrap key with HKDF. It verifies an unwrap from the saved code before enrolment can proceed. A passkey adds an independent wrap and cannot replace the recovery wrap. [HKDF entropy requirements](https://www.rfc-editor.org/rfc/rfc5869.html#section-4)
+- The client generates the final tenant root. The platform stores only the tenant wraps for that root. A new locked cell waits for the saved-code check before the platform provisions it. Conversion leaves the old keys in force until the new storage verifies and the owner has confirmed the code.
 - **An existing cell converts with new keys.** It gets a new cell root key, new content keys and a new infrastructure key. Its data moves into the new inner layer through the restore path, a new backup repository starts, and stored media is re-encrypted under the new media key. The old repository and old media objects are deleted after the new ones verify.
 
-  Earlier keys still sit in platform backups (D2). So does the platform-wrapped copy that every cell holds until its tenant confirms the recovery code, a new cell included. Status therefore shows `lock_complete_at` for every tenant-locked cell: the time the last platform copy was destroyed, plus the longest platform backup retention. The privacy copy for that cell states the date.
+  Earlier keys can still open old data in backups, retained rollback volumes or other retired stores. The final tenant root was never wrapped for the platform. Calculate `lock_complete_at` for the old data from D2's observed store and provider windows. Keep it unknown while required retirement evidence is missing. Report old copies expired only after the date and D2's absence checks. The existing disclosure for readable owner exports also applies.
 
 **Unlocking.** The control plane serves the tenant's client the wrapped cell root key. The client unwraps it locally and encrypts it to the node agent as described above. Root on the node can still inspect an unlocked cell.
 
-**Planned restarts** (upgrade, rollout, a hold that stops the cell) let the node agent encrypt the running instance's key to its authorised replacement through the same channel. A handover:
+**Planned stops.** Before stopping the runtime, the node agent creates one in-memory grant for the current cell and exact hold. The grant binds the authorised sequence of consumers including the fresh backup Job, the candidate runtime and, if it fails, the restore Job and the prior runtime. Each receives only the purpose it needs. Each publication uses a fresh authenticated consumer identity. The grant:
 - is one per cell at a time;
 - expires within a configured bound;
-- is bound to the replacement instance's ephemeral key;
+- binds each transfer to that consumer's ephemeral key;
 - is never written to durable state.
 
-A handover that expires or fails leaves the cell locked, not unlocked.
+A grant that expires, loses its agent or crosses an unplanned placement change ends the handover and locks the cell. Keep a verified restore point. The next tenant unlock authorises a fresh recovery sequence. No step resumes from a stale grant.
 
 **Unplanned stops:** a crash, an eviction or a node failure locks the cell. While a cell is locked:
 - the gateway answers its requests from cellctl's recorded state, which works with no runtime, with a coded `CELL_LOCKED` state that names the unlock route. `CELL_LOCKED` is distinct from the retryable `CELL_WAKING` of `add-cloud-cell-sleep`;
@@ -317,7 +317,7 @@ A handover that expires or fails leaves the cell locked, not unlocked.
 
 **Sleep.** A tenant-locked cell never sleeps. Sleep drops the in-memory key, and the sleep contract promises automatic wakes, backups of sleeping cells and upgrades while asleep, none of which a locked cell can honour. Whichever change becomes canonical first, `add-cloud-cell-sleep` treats tenant-locked cells as set never to sleep (task 5.4). Each tenant-locked cell therefore holds its idle memory permanently, and capacity counts it as awake.
 
-**Leaving the lock.** While unlocked, the tenant may return to standard mode. cellctl then stores the platform-wrapped copy again.
+**Leaving the lock.** While unlocked, the owner may return to standard mode. Only after that transition may cellctl store a platform wrap of the active root.
 
 The unlock user interface lives in the control plane, in a separate repository. This repository owns the cellctl, gateway and runtime halves and the wire contract.
 
@@ -574,13 +574,13 @@ The claim about deploy credentials waits on the requirement "Deploys cannot reac
 - your cell's data is encrypted under keys for your cell alone;
 - deleting your cell destroys the live copies of those keys; the date shown is when the platform backups taken before then expire, and the status says your copies expired only once the platform has also confirmed that none of your cell's encrypted data remains.
 
-**Tenant-locked mode** adds, from `lock_complete_at`: stored data and backups cannot be decrypted without your key.
+**Tenant-locked mode** protects the active cell volume and its backups with your key. We report the old platform-readable copies expired only after the retention date and the verified retirement checks. Owner exports follow their existing disclosure below.
 
 Disclosures, beside the claims:
 - In standard mode, the operator holds your cell's keys on the serving infrastructure and could deliberately read content.
 - Root on a node can suppress or forge events before they leave it, so the record shows what it received, not everything that happened.
 - In tenant-locked mode, while your cell is unlocked, a deliberate attack on the node that runs it can still reach content.
-- A lost recovery code and passkey means lost data.
+- Losing every enrolled unlock method loses access. With passkeys off, losing the recovery code is enough.
 - The edge and gateway see requests and responses in transit.
 - Code merged to the repository can reach a release, so an agent or attacker with merge rights could ship code that reads content; that path is public and permanent.
 - Leftover bytes of your cell's wrapped keys can sit in platform backups taken after deletion, until their space is reused. They open nothing once your cell's encrypted data is gone, and the date does not bound them.
@@ -688,5 +688,5 @@ Task 7 checks the Scaleway row on a rented host. The other rows stay as read, wi
 ## Open Questions
 
 - Which FIDO2 authenticator works from the operator's workstation, and whether SOPS accepts a FIDO2 age plugin identity (tasks 4.2 and 4.5).
-- Which key channel the tenant lock uses: a node-local unlock agent or an in-pod FUSE layer (task 5.1). D3 records the measurements and a recommendation; the decision is open.
+- Whether a node-bound local PV and the fresh-reader barrier pass task 5.1. D3 records the selected node-local channel.
 - Whether AMD's Fabricked fix raises the attested TCB (task 7).
