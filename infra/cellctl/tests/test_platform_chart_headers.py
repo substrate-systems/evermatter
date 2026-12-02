@@ -599,6 +599,29 @@ def test_cell_image_admission_pairs_each_repository_with_the_repository_that_bui
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_every_deployment_on_the_cellctl_image_is_one_the_deploy_identity_updates() -> None:
+    # Catches a release that rolls cellctl and leaves a second Deployment (the break-glass reaper) on the
+    # old image: the deploy group can patch only the Deployments that operatorDeploy.workloads lists.
+    documents = _helm_template(
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=substrate-systems/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+    )
+    values = yaml.safe_load((PLATFORM_CHART / "values.validation.yaml").read_text(encoding="utf-8"))
+    repository = values["cellctl"]["image"].split("@")[0]
+    on_cellctl_image = {
+        document["metadata"]["name"] for document in documents if document.get("kind") == "Deployment"
+        and any(c["image"].startswith(repository + "@") for c in document["spec"]["template"]["spec"]["containers"])
+    }
+    assert {"cellctl", "exomem-break-glass-reaper"} <= on_cellctl_image
+    for name in on_cellctl_image:
+        role = _find(documents, "Role", f"exomem-image-deploy-{name}")
+        assert role["rules"][0]["resourceNames"] == [name]
+        policy = _find(documents, "ImageValidatingPolicy", f"exomem-release-image-{name}")["spec"]
+        assert any('predicate.family == "cellctl"' in v["expression"] for v in policy["validations"]), name
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_cloud_storage_class_uses_the_encryption_secret_and_deletes_volumes() -> None:
     from cellctl.manifests import STORAGE_CLASS
 

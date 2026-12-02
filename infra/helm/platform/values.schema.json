@@ -93,7 +93,7 @@
         "cellFamily": {"type": "string", "minLength": 1}, "registryReadSecretName": {"type": "string"},
         "workloads": {"type": "array", "items": {"type": "object", "additionalProperties": false,
           "required": ["name", "namespace", "family"], "properties": {
-            "name": {"type": "string", "enum": ["cellctl"]}, "namespace": {"type": "string", "minLength": 1},
+            "name": {"type": "string", "enum": ["cellctl", "exomem-break-glass-reaper"]}, "namespace": {"type": "string", "minLength": 1},
             "family": {"type": "string", "minLength": 1}
           }}}
       },

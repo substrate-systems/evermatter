@@ -196,10 +196,11 @@ pod traffic crosses a wire during the switch. A later agent joins with the
 backend already in force.
 
 The switch is a reviewed commit that sets `k3s_flannel_backend:
-wireguard-native` in `infra/ansible/roles/k3s/defaults/main.yml`. When the
-signing cap is ready (`make-cloud-cells-operator-resistant` task 4.8), the same
-commit also sets `k3s_cluster_signing_duration: 1h`. The cap also restarts the
-server, so the window pays for one restart.
+wireguard-native` in `infra/ansible/roles/k3s/defaults/main.yml`. The role's
+default already sets `k3s_cluster_signing_duration: 1h`, which caps every
+certificate that the CSR API signs at one hour. The first run that renders the
+cap restarts the server, so run the switch and the cap in the same window and
+pay for one restart.
 
 A node's run with the commit refuses a node whose kernel cannot load the
 `wireguard` module, before it changes anything there. It admits UDP 51830 from

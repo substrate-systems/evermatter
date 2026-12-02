@@ -802,6 +802,10 @@ operatorDeploy:
     - name: cellctl
       namespace: exomem-cloud
       family: cellctl
+    # The break-glass reaper runs the cellctl image, so a release that rolls cellctl rolls it too.
+    - name: exomem-break-glass-reaper
+      namespace: exomem-cloud
+      family: cellctl
 kyverno:
   namespaceOverride: exomem-admission
   fullnameOverride: kyverno
