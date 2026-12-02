@@ -238,7 +238,7 @@ def test_a_queued_reference_cannot_pin_a_later_page_version(stored, writer, monk
     assert fresh.unit_ref != first.unit_ref
     monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
     [request] = unit_anchors.pending(writer.connection, time.time())
-    unit_anchors.run(writer, request, who)
+    unit_anchors.run(writer, request, unit_anchors.prepare(stored, request, who, time.time()))
 
     assert not unit_anchors.pending(writer.connection, time.time())
     assert not unit_anchors.lookup(stored, first.unit_ref)
@@ -1424,7 +1424,7 @@ def _anchor_every_unit(served, writer, monkeypatch, *, who=None, path=LIFECYCLE_
     assert unit_anchors.persist(inbox, writer)
     monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
     for request in unit_anchors.pending(writer.connection, time.time()):
-        unit_anchors.run(writer, request, who)
+        unit_anchors.run(writer, request, unit_anchors.prepare(served, request, who, time.time()))
     return units
 
 
@@ -1569,6 +1569,92 @@ def test_stored_lifecycle_primary_authorization_does_not_grow_with_denied_histor
     assert small_history == large_history == ("prepared.json",)
     assert small_checks > 0
     assert large_checks == small_checks
+
+
+@pytest.mark.parametrize("operation", ["anchor", "observation", "edit"])
+def test_denied_lifecycle_history_is_scanned_away_from_the_writer(stored, monkeypatch, operation):  # noqa: F811
+    from exomem import access, relation_review
+    from exomem.collection_store import edit_back, preview
+    from exomem.kbdir import managed_split
+    from exomem.vault_store import read
+
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        token = preview._BOUND.set((stored.resolve(), writer, False))
+        try:
+            _page_with_a_lifecycle_record(stored, writer, related=True)
+            slot = relation_review.load_lifecycle_prepared(stored, LIFECYCLE_PAGE_ID)
+            directory = slot.reference.removesuffix("/prepared.json")
+            projector.Projector(stored, run=lambda work: work(writer)).run_pass()
+            denied = tuple(f"{directory}/withheld-{index:04d}.json" for index in range(read.KEYS_PER_QUERY + 1))
+            access.access_config_path(stored).write_text(
+                "excluded:\n" + "".join(f"  - {managed_split(path)}\n" for path in denied), encoding="utf-8",
+            )
+            assert not access.is_indexable(stored, denied[0])
+            write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, "Restore several pages of withheld history names.",
+                puts=tuple(write.PagePut(path, b"{}\n") for path in denied),
+            ))
+        finally:
+            preview._BOUND.reset(token)
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    census = relation_review._stored_slot_names
+    scan_threads = []
+    scanning, resume = threading.Event(), threading.Event()
+
+    def scan(view, relative, admission):
+        if relative == directory:
+            scan_threads.append(runtime.on_store_thread(stored))
+            if operation != "anchor":
+                scanning.set()
+                assert resume.wait(10)
+        return census(view, relative, admission)
+
+    monkeypatch.setattr(relation_review, "_stored_slot_names", scan)
+    with principal.library_scope():
+        units = semantic_index.selected_parent_index_state(stored, LIFECYCLE_PAGE).document.units
+        refs = tuple(unit.unit_ref for unit in units if unit.anchor is None)
+    assert refs
+
+    with store_thread(stored):
+        if operation == "anchor":
+            unit_anchors.hand_off(stored, refs, principal.owner_principal())
+            _until(lambda: all(unit_anchors.lookup(stored, ref) for ref in refs), seconds=18)
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+
+            from test_vault_store_served import call, commit
+
+            other_page = "Knowledge Base/Notes/Independent.md"
+            changed = "Log the tide table." if operation == "observation" else "Read about the dock in"
+            arguments = {"path": LIFECYCLE_PAGE, "idempotency_key": "tide-table"}
+            if operation == "observation":
+                tool = "observe_memory"
+                arguments.update(category="rule", content=changed)
+            else:
+                tool = "edit_memory"
+                arguments.update(why="Clarify the dock reference.", operation={
+                    "kind": "replace_string", "old_string": "The dock is described in", "new_string": changed,
+                })
+            with ThreadPoolExecutor(max_workers=1) as work:
+                save = work.submit(call, stored, tool, **arguments)
+                try:
+                    assert scanning.wait(8)
+                    commit(stored, puts=(write.PagePut(other_page, b"# Independent\n"),))
+                    assert not save.done()
+                finally:
+                    resume.set()
+                save.result(timeout=12)
+            bodies_after_first = stored_body(stored, LIFECYCLE_PAGE)
+            scans_after_first = len(scan_threads)
+            assert call(stored, tool, **arguments)["replayed"] is True
+            assert len(scan_threads) == scans_after_first
+            assert stored_body(stored, LIFECYCLE_PAGE) == bodies_after_first
+            assert changed.encode() in bodies_after_first
+            assert stored_body(stored, other_page) == b"# Independent\n"
+
+    assert scan_threads and not any(scan_threads)
+    assert stored_body(stored, denied[0]) == b"{}\n"
 
 
 @pytest.mark.parametrize("publication_check", [1, 2], ids=["entry", "completion"])

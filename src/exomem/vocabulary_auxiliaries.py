@@ -370,10 +370,21 @@ def validate(vault_root: Path, images: Iterable[Any], manifest: Any) -> dict[str
 
 
 @dataclass(frozen=True, slots=True)
+class PreparedAdmission:
+    """The exact Access and connector decision used to admit auxiliary paths."""
+
+    basis: tuple[str, str, frozenset[str]]
+    allows: Callable[[str], bool]
+
+    def __call__(self, path: str) -> bool:
+        return self.allows(path)
+
+
+@dataclass(frozen=True, slots=True)
 class PrimaryAdmission:
     """Prepare one primary proof for an auxiliary census, or recheck it for one path."""
 
-    prepare: Callable[[], Callable[[str], bool]]
+    prepare: Callable[[], PreparedAdmission]
 
     def __call__(self, path: str) -> bool:
         return self.prepare()(path)
@@ -433,11 +444,11 @@ def primary_admission(
             raise ValueError("WRITE_REFUSED: target is unavailable")
         return compiled, denied
 
-    def prepare() -> Callable[[str], bool]:
+    def prepare() -> PreparedAdmission:
         # A census reuses one live Access decision and one primary proof for all its children.
         with state_paths.resolution_scope():
             compiled, denied = check_primary()
-            _, indexable = access.indexable_filter(root)
+            access_basis, indexable = access.indexable_filter(root)
 
         def admit(path: str) -> bool:
             # The auxiliary adds its own path selectors to the primary's admitted metadata.
@@ -449,7 +460,7 @@ def primary_admission(
                 ))
             )
 
-        return admit
+        return PreparedAdmission((access_basis, compiled.fingerprint, denied), admit)
 
     return PrimaryAdmission(prepare)
 
@@ -469,10 +480,14 @@ def lifecycle_admission(
     identity = memory_refs.parse_memory_ref(memory_refs.ref_from_markdown(current_source))
     directory = relation_review.lifecycle_prepared_path(root, identity).parent.relative_to(root).as_posix()
 
-    def prepare() -> Callable[[str], bool]:
+    def prepare() -> PreparedAdmission:
         admit = primary.prepare()
         prefix = f"{directory}/"
-        return lambda path: admit(path) and path.startswith(prefix) and "/" not in path.removeprefix(prefix)
+
+        def direct_child(path: str) -> bool:
+            return path.startswith(prefix) and "/" not in path.removeprefix(prefix) and admit(path)
+
+        return replace(admit, allows=direct_child)
 
     # Missing or empty directories cannot invoke the census predicate.
     admit = PrimaryAdmission(prepare)

@@ -12,7 +12,7 @@ import stat
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Literal
@@ -55,6 +55,7 @@ _LIFECYCLE_MAX_DIRECTORY_ENTRIES = (
     _LIFECYCLE_MAX_DECISIONS + 1 + _LIFECYCLE_MAX_RESIDUE
 )
 _LIFECYCLE_MAX_IDENTITIES = 4_096
+_LIFECYCLE_AUDIT_RECHECK_LIMIT = 64
 _LIFECYCLE_TRASH_MAX_DIRECTORY_ENTRIES = 1_024
 _LIFECYCLE_TRASH_MAX_DIRECTORIES = 4_096
 _LIFECYCLE_TRASH_MAX_FILES = 16_384
@@ -1225,6 +1226,60 @@ def _stored_slot_names(
 @dataclass(frozen=True, slots=True)
 class _StoredLifecycleCensus(vault.DirectoryCensusGuard):
     admitted_names: tuple[str, ...] = ()
+    audit: _LifecycleAudit | None = field(default=None, compare=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _LifecycleAudit:
+    lineage: tuple[str, str]
+    seq: int
+    admission: tuple[str, str, frozenset[str]]
+
+    @classmethod
+    def capture(cls, view, admission) -> _LifecycleAudit | None:
+        from .collection_store.views import store_identity
+        from .vocabulary_auxiliaries import PreparedAdmission
+
+        if not isinstance(admission, PreparedAdmission):
+            return None
+        identity = store_identity(view.connection)
+        if not identity.get("store_id") or not identity.get("instance_id"):
+            return None
+        (seq,) = view.connection.execute("SELECT COALESCE(MAX(seq), 0) FROM store_audit").fetchone()
+        return cls((identity["store_id"], identity["instance_id"]), seq, admission.basis)
+
+    def proves_names(self, view, relative: str, admission) -> bool:
+        current = self.capture(view, admission)
+        if current is None or current.lineage != self.lineage or current.admission != self.admission:
+            return False
+        if current.seq == self.seq:
+            return True
+        # A long trail needs a new census. Keep the publication check to one short audit seek.
+        if not 0 < current.seq - self.seq <= _LIFECYCLE_AUDIT_RECHECK_LIMIT:
+            return False
+        prefix = f"{relative}/"
+        for path, previous in view.connection.execute(
+            "SELECT path, from_path FROM store_audit WHERE seq > ? ORDER BY seq", (self.seq,),
+        ):
+            if path is None:  # A migration or rollback does not name every changed path.
+                return False
+            for candidate in (path, previous):
+                if candidate is not None and candidate.startswith(prefix):
+                    direct = prefix + candidate.removeprefix(prefix).partition("/")[0]
+                    if admission(direct):
+                        return False
+        return True
+
+
+@dataclass(frozen=True, slots=True)
+class _StoredLifecycleScan:
+    result: tuple[str, ...] | RelationReviewError
+    guard: _StoredLifecycleCensus
+
+    def require_names(self) -> tuple[tuple[str, ...], _StoredLifecycleCensus]:
+        if isinstance(self.result, RelationReviewError):
+            raise self.result
+        return self.result, self.guard
 
 
 def _stored_lifecycle_census(
@@ -1236,6 +1291,14 @@ def _stored_lifecycle_census(
     The review folder is store-owned, so its files only project the store and trail a commit: a slot
     that a write just committed is listed at once, and one that was only deleted from the store is not.
     """
+    scanned = _scan_stored_lifecycle(root, relative, admission, join_request=join_request)
+    return scanned.require_names() if scanned is not None else None
+
+
+def _scan_stored_lifecycle(
+    root: Path, relative: str, admission: Callable[[str], bool] | None, *, join_request: bool,
+) -> _StoredLifecycleScan | None:
+    """Keep the same admission witness for a scanned refusal and for a list of admitted names."""
     from .vault_store import read
     from .vocabulary_auxiliaries import PrimaryAdmission
 
@@ -1245,18 +1308,32 @@ def _stored_lifecycle_census(
         if isinstance(admission, PrimaryAdmission):
             with read.pinned(root, view):
                 admission = admission.prepare()
-        names, admitted = _stored_slot_names(view, relative, admission)
+        audit = _LifecycleAudit.capture(view, admission)
+        admitted = ()
+        try:
+            result, admitted = _stored_slot_names(view, relative, admission)
+        except RelationReviewError as error:
+            result = error.with_traceback(None)
     census = _StoredLifecycleCensus.of_stored(
         relative, held=bool(admitted), max_entries=_LIFECYCLE_MAX_DIRECTORY_ENTRIES
     )
-    return names, replace(census, admitted_names=admitted)
+    return _StoredLifecycleScan(result, replace(census, admitted_names=admitted, audit=audit))
 
 
 def _recheck_stored_lifecycle_census(
     root: Path, census: vault.PathGuard | vault.DirectoryCensusGuard, admission: Callable[[str], bool],
+    *, permit_recount: bool = True,
 ) -> None:
     if not isinstance(census, _StoredLifecycleCensus):
         return
+    from .vault_store import read
+
+    if census.audit is not None and read.serves(root, f"{census.target}/prepared.json"):
+        with read.snapshot(root, join_request=False) as view:
+            if census.audit.proves_names(view, census.target, admission):
+                return
+    if not permit_recount:
+        raise vault.PathGuardError("PATH_GUARD_CHANGED", "lifecycle directory census changed")
     try:
         refreshed = _stored_lifecycle_census(root, census.target, admission, join_request=False)
     except RelationReviewError as error:
@@ -2603,13 +2680,11 @@ def _cleanup_stale_slots_in_store(
     return [], raced + [LifecyclePreparedIssue(code, item.prepared.page_identity) for item in ready]
 
 
-def _ensure_lifecycle_decision_capacity(
-    root: Path, page_identity: str, *, admission: Callable[[str], bool] | None = None,
-) -> None:
-    inspected = _inspect_lifecycle_identity(root, page_identity, admission=admission)
-    _, names, census = inspected
-    if not census.exists:
-        return
+def _plan_lifecycle_decision_install(
+    root: Path, decision: LifecycleDecision, names: tuple[str, ...],
+    *, admission: Callable[[str], bool] | None = None,
+) -> vault.PlannedWrite:
+    _require_artifact_admission(admission, decision.reference)
     count = sum(name != "prepared.json" for name in names)
     if count >= _LIFECYCLE_MAX_DECISIONS:
         raise RelationReviewError(
@@ -2617,14 +2692,6 @@ def _ensure_lifecycle_decision_capacity(
             "lifecycle review history already contains 256 decisions; clean it up "
             "through governed review tooling",
         )
-
-
-def _plan_lifecycle_decision_install(
-    root: Path, decision: LifecycleDecision,
-    *, admission: Callable[[str], bool] | None = None,
-) -> vault.PlannedWrite:
-    _require_artifact_admission(admission, decision.reference)
-    _ensure_lifecycle_decision_capacity(root, decision.page_identity, admission=admission)
     decision_path = lifecycle_decision_path(
         root, decision.page_identity, decision.after_fingerprint
     )
@@ -2844,6 +2911,7 @@ def plan_lifecycle_transition(
     current: LifecyclePrimaryBinding,
     trashed_committed: LifecycleTrashProof | None = None,
     admission: Callable[[str], bool] | None = None,
+    stored_history: tuple[tuple[str, ...], vault.DirectoryCensusGuard] | None = None,
 ) -> LifecycleTransitionPlan:
     """Plan decision/slot writes without mutating lifecycle or primary state."""
     _validate_lifecycle_prepared(prepared)
@@ -2862,7 +2930,13 @@ def plan_lifecycle_transition(
     if decision is not None:
         _require_artifact_admission(admission, decision.reference)
     read_guards: list[vault.PathGuard | vault.DirectoryCensusGuard] = []
-    _, _, identity_guard = _inspect_lifecycle_identity(root, prepared.page_identity, admission=admission)
+    if stored_history is None:
+        _, names, identity_guard = _inspect_lifecycle_identity(root, prepared.page_identity, admission=admission)
+    else:
+        names, identity_guard = stored_history
+        expected = _lifecycle_reference(prepared.page_identity, "").removesuffix("/")
+        if not isinstance(identity_guard, _StoredLifecycleCensus) or identity_guard.target != expected:
+            raise RelationReviewError("RELATION_REVIEW_SWAPPED", "review directory changed during access")
     read_guards.append(identity_guard)
     existing_prepared, prepared_guard = _load_lifecycle_prepared_bound(
         root, prepared.page_identity, admission=admission,
@@ -2950,7 +3024,7 @@ def plan_lifecycle_transition(
                 "new transition does not bind the current primary",
             )
         if decision is not None and existing_decision is None:
-            writes.append(_plan_lifecycle_decision_install(root, decision, admission=admission))
+            writes.append(_plan_lifecycle_decision_install(root, decision, names, admission=admission))
         writes.append(
             vault.PlannedWrite(
                 prepared_path,
@@ -2972,7 +3046,7 @@ def plan_lifecycle_transition(
             "next transition does not bind the committed primary",
         )
     if decision is not None and existing_decision is None:
-        writes.append(_plan_lifecycle_decision_install(root, decision, admission=admission))
+        writes.append(_plan_lifecycle_decision_install(root, decision, names, admission=admission))
     writes.append(
         vault.PlannedWrite(
             prepared_path,

@@ -26,8 +26,10 @@ from ..governance.principal import RequestPrincipal
 from . import mode, relationships
 
 if TYPE_CHECKING:
+    from .. import held_fs, vault
     from ..collection_store.writer import CollectionWriter
     from ..vault import PlannedWrite
+    from . import write
 
 # This mailbox size is the bounded hand-off in the anchor request contract.
 HANDOFF_LIMIT = 256
@@ -317,7 +319,19 @@ def _session_failure(root: Path, who: RequestPrincipal, now: int) -> Outcome | N
     return None
 
 
-def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrincipal | Outcome) -> frozenset[str] | None:
+@dataclass(frozen=True, slots=True)
+class PreparedAnchor:
+    who: RequestPrincipal
+    primary: PlannedWrite
+    version: held_fs.FileVersion
+    expect: write.Expect
+    writes: tuple[PlannedWrite, ...]
+    guards: tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...]
+    validate_bindings: Callable[[], None] | None
+    landings: tuple[AnchorLanding, ...]
+
+
+def run(writer: CollectionWriter, request: PendingAnchor, prepared: PreparedAnchor | Outcome) -> frozenset[str] | None:
     """Settle one due attempt and return refs landed by its commit."""
     from ..collection_store.edit_back import SETTLE_SECONDS
     from . import projector
@@ -332,12 +346,12 @@ def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrin
     outcome: Outcome | tuple[AnchorLanding, ...]
     if expires_at is not None and expires_at <= now:
         outcome = Outcome.EXPIRED
-    elif authority is Outcome.EXPIRED:
+    elif prepared is Outcome.EXPIRED:
         return  # A durable save renewed the previously expired request while it waited.
-    elif isinstance(authority, Outcome):
-        outcome = authority
+    elif isinstance(prepared, Outcome):
+        outcome = prepared
     else:
-        outcome = _apply(writer, request, authority, now)
+        outcome = _publish(writer, request, prepared, now)
     if isinstance(outcome, tuple):
         return frozenset(
             reference for landing in outcome for reference in (landing.old_ref, landing.legacy_ref)
@@ -364,101 +378,116 @@ def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrin
     return None
 
 
-def _apply(
-    writer: CollectionWriter, request: PendingAnchor, who: RequestPrincipal, now: float,
-) -> Outcome | tuple[AnchorLanding, ...]:
+def prepare(root: Path, request: PendingAnchor, who: RequestPrincipal, now: float) -> PreparedAnchor | Outcome:
+    """Prepare one exact page and its governed history on a detached reader."""
     from .. import (
         held_fs,
         memory_refs,
         request_budget,
         semantic_writes,
         vault,
-        vocabulary_auxiliaries,
     )
     from ..collection_store.edit_back import SETTLE_SECONDS
     from ..governance import egress, policy
-    from . import batch, ownership, projector, read, write
+    from . import ownership, projector, read, write
 
-    root = writer.root
     unit_ref = request.unit_ref
     parent = semantic_units.fingerprint_bound_parent(unit_ref)
-    if parent is None or writer.connection.execute(
-        "SELECT 1 FROM store_unit_aliases WHERE old_ref = ?", (unit_ref,),
-    ).fetchone():
+    if parent is None:
         return Outcome.ENDED
     try:
-        rel = memory_refs.resolve_identifier_read_only(root, parent)
-        vault._safe_guard_target(rel)
-    except (memory_refs.ReferenceError, vault.PathGuardError):
-        return Outcome.ENDED
-    if ownership.classify(rel) is not ownership.Ownership.PAGE or vault.in_append_only_tree(rel) is not None:
-        return Outcome.ENDED
-    with read.snapshot(root) as view:
-        page = view.page(rel)
-        manifest = view.connection.execute(
-            "SELECT sha256, size FROM store_manifest WHERE path = ?", (rel,),
-        ).fetchone()
-        if page is None:
-            return Outcome.ENDED
-        expect = write.Expect(revision=page.meta.revision, sha256=page.meta.sha256, projected=True)
-        if manifest is None or not write._projected(view.connection, rel, page.meta.revision, page.meta.sha256):
-            return Outcome.RETRY
-
-    try:
-        with held_fs.acquire(projector.anchor(root)).require() as filesystem, principal.request_scope(who):
-            # Commit from canonical bytes. A projected relationship block is a separate file image.
-            version = projector.witness(filesystem, rel)
-            if (version is None or version.size != manifest[1]
-                    or max(version.mtime_ns, version.change_time_ns) > (now - SETTLE_SECONDS) * 1e9):
-                return Outcome.RETRY
-            disk = projector.observe(filesystem, rel)
-            if disk is None or disk.version != version or disk.sha256 != manifest[0]:
-                return Outcome.RETRY
-            with policy.request_policy_snapshot():
-                if not egress.quick_page_visible(root, rel):
-                    return Outcome.ENDED
-                prepared = _prepare(root, writer.connection, rel, request, page.body, page.meta.revision, now)
-            if prepared is None:
+        with (principal.request_scope(who), read.request_snapshot(root, holder="unit-anchor"),
+              read.snapshot(root) as view, policy.request_policy_snapshot()):
+            if view.connection.execute("SELECT 1 FROM store_unit_aliases WHERE old_ref = ?", (unit_ref,)).fetchone():
                 return Outcome.ENDED
-            text, landings = prepared
-            with projector._holding_boundary(root, "unit-anchor"):
-                if failure := _session_failure(root, who, int(time.time())):
-                    return failure
-                if projector.witness(filesystem, rel) != version:
+            try:
+                rel = memory_refs.resolve_identifier_read_only(root, parent)
+                vault._safe_guard_target(rel)
+            except (memory_refs.ReferenceError, vault.PathGuardError):
+                return Outcome.ENDED
+            if ownership.classify(rel) is not ownership.Ownership.PAGE or vault.in_append_only_tree(rel) is not None:
+                return Outcome.ENDED
+            page = view.page(rel)
+            if page is None:
+                return Outcome.ENDED
+            manifest = view.connection.execute(
+                "SELECT sha256, size FROM store_manifest WHERE path = ?", (rel,),
+            ).fetchone()
+            if manifest is None or not write._projected(view.connection, rel, page.meta.revision, page.meta.sha256):
+                return Outcome.RETRY
+            # Commit from canonical bytes. A projected relationship block is a separate file image.
+            with held_fs.acquire(projector.anchor(root)).require() as filesystem:
+                version = projector.witness(filesystem, rel)
+                if (version is None or version.size != manifest[1]
+                        or max(version.mtime_ns, version.change_time_ns) > (now - SETTLE_SECONDS) * 1e9):
                     return Outcome.RETRY
-                primary = vault.PlannedWrite(root / rel, text, guard=vault.PathGuard.of_stored(rel, page.meta.sha256))
-                try:
-                    with read.request_snapshot(root), read.snapshot(root) as view:
-                        # History admission reuses the primary's bound bytes for every sibling.
-                        view.prefetch_pages((rel,))
-                        lifecycle_writes, lifecycle_guards, require_bindings = semantic_writes.plan_anchor_lifecycle(
-                            root, rel, page.body.decode("utf-8"), text, primary_guard=primary.guard,
-                        )
-                except semantic_writes.SemanticWriteError:
-                    # The page's lifecycle record is pending or stale, so anchored bytes would match neither
-                    # of its sides and fail every later write. Leave the page unanchored and try again later:
-                    # the pending write's retry or `maintenance reconcile` settles the record first.
+                disk = projector.observe(filesystem, rel)
+                if disk is None or disk.version != version or disk.sha256 != manifest[0]:
                     return Outcome.RETRY
-                auxiliaries = vocabulary_auxiliaries.seal(
-                    root, primary=primary, derived=(("lifecycle-review", item) for item in lifecycle_writes),
-                ) if lifecycle_writes else None
-                batch.commit_batch(
-                    writer, [*lifecycle_writes, primary], vault_root=root,
-                    required_guards=lifecycle_guards,
-                    vocabulary_auxiliaries=auxiliaries, validate_prepared_bindings=require_bindings,
-                    lifecycle=batch.Lifecycle(expect={rel: expect}), anchor_landings=landings,
-                    post_commit_fanout=False, commit_point=False,
-                )
-    except (held_fs.HeldFsError, OSError, projector.BoundaryBusy, write.StoreConflict,
-            vault.PathGuardError, request_budget.ReadBudgetExhausted):
+            if not egress.quick_page_visible(root, rel):
+                return Outcome.ENDED
+            anchors = _prepare(root, view.connection, rel, request, page.body, page.meta.revision, now)
+            if anchors is None:
+                return Outcome.ENDED
+            text, landings = anchors
+            primary = vault.PlannedWrite(root / rel, text, guard=vault.PathGuard.of_stored(rel, page.meta.sha256))
+            writes, guards, validate = semantic_writes.plan_anchor_lifecycle(
+                root, rel, page.body.decode("utf-8"), text, primary_guard=primary.guard,
+            )
+            expect = write.Expect(revision=page.meta.revision, sha256=page.meta.sha256, projected=True)
+            return PreparedAnchor(who, primary, version, expect, writes, guards, validate, landings)
+    except (held_fs.HeldFsError, OSError, vault.PathGuardError, request_budget.ReadBudgetExhausted,
+            semantic_writes.SemanticWriteError):
+        # A pending or stale lifecycle transition leaves the anchor queued for a fresh read.
         return Outcome.RETRY
-    except ValueError:  # The existing batch admission declined the original saver or their page.
+    except ValueError:  # Admission declined the original saver or the page.
         return Outcome.ENDED
     except OpError as error:
         if error.code != "DUPLICATE_SEMANTIC_ANCHOR":
             raise
         return Outcome.ENDED
-    return landings
+
+
+def _publish(writer: CollectionWriter, request: PendingAnchor, prepared: PreparedAnchor, now: float):
+    from .. import held_fs, request_budget, vault, vocabulary_auxiliaries
+    from ..governance import egress, policy
+    from . import batch, projector, write
+
+    root = writer.root
+    rel = prepared.primary.path.relative_to(root).as_posix()
+    try:
+        with (held_fs.acquire(projector.anchor(root)).require() as filesystem, principal.request_scope(prepared.who),
+              projector._holding_boundary(root, "unit-anchor"), policy.request_policy_snapshot()):
+            if failure := _session_failure(root, prepared.who, int(now)):
+                return failure
+            if projector.witness(filesystem, rel) != prepared.version:
+                return Outcome.RETRY
+            if writer.connection.execute(
+                "SELECT 1 FROM store_unit_aliases WHERE old_ref = ?", (request.unit_ref,),
+            ).fetchone():
+                return Outcome.ENDED
+            if not egress.quick_page_visible(root, rel):
+                return Outcome.ENDED
+            auxiliaries = vocabulary_auxiliaries.seal(
+                root, primary=prepared.primary, derived=(("lifecycle-review", item) for item in prepared.writes),
+            ) if prepared.writes else None
+            batch.commit_batch(
+                writer, [*prepared.writes, prepared.primary], vault_root=root,
+                required_guards=prepared.guards,
+                vocabulary_auxiliaries=auxiliaries, validate_prepared_bindings=prepared.validate_bindings,
+                lifecycle=batch.Lifecycle(expect={rel: prepared.expect}), anchor_landings=prepared.landings,
+                post_commit_fanout=False, commit_point=False,
+            )
+    except (held_fs.HeldFsError, OSError, projector.BoundaryBusy, write.StoreConflict,
+            vault.PathGuardError, request_budget.ReadBudgetExhausted):
+        return Outcome.RETRY
+    except ValueError:
+        return Outcome.ENDED
+    except OpError as error:
+        if error.code != "DUPLICATE_SEMANTIC_ANCHOR":
+            raise
+        return Outcome.ENDED
+    return prepared.landings
 
 
 def _prepare(

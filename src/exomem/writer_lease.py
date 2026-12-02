@@ -153,6 +153,17 @@ _NARROW_BOUNDARY_COMMANDS = frozenset(
         UPLOAD_MANIFEST,
     }
 )
+
+
+def _needs_lifecycle_history_request(command: Any, vault_root: Path) -> bool:
+    # These two public write commands make their one lifecycle transition in commit_existing.
+    if command.name not in ("edit_memory", "observe_memory") or os.environ.get("EXOMEM_WIDE_MUTATION_BOUNDARY"):
+        return False
+    from .vault_store import mode
+
+    return mode.store_mode_active(vault_root)
+
+
 _EXPLICIT_RETRY_TTL_SECONDS = 24 * 60 * 60.0
 _IDEMPOTENCY_WAIT_SECONDS = 5.0
 _IDEMPOTENCY_POLL_INTERVAL_SECONDS = 0.025
@@ -4558,12 +4569,17 @@ class IdempotencyStore:
                 open_receipts = unsettled_refusal_receipts(binding[0], tuple(row[2] for row in expired if row[2]))
                 if open_receipts is None:
                     return
-            conn.executemany(
-                "DELETE FROM mutations WHERE key = ? AND updated_at = ? AND state = 'refused' "
-                "AND refusal_scope IS ? AND refusal_receipt IS ?",
-                ((expired_key, timestamp, scope, receipt) for expired_key, timestamp, receipt in expired
-                 if receipt not in open_receipts),
-            )
+            settled = [(key, timestamp, receipt) for key, timestamp, receipt in expired if receipt not in open_receipts]
+            if settled:
+                conn.execute(
+                    "WITH settled AS (SELECT value->>0 AS key, value->>1 AS timestamp, value->>2 AS receipt "
+                    "FROM json_each(?)) "
+                    "DELETE FROM mutations WHERE key IN (SELECT key FROM settled) "
+                    "AND state = 'refused' AND refusal_scope IS ? "
+                    "AND EXISTS (SELECT 1 FROM settled WHERE settled.key = mutations.key "
+                    "AND settled.timestamp = mutations.updated_at AND settled.receipt IS mutations.refusal_receipt)",
+                    (json.dumps(settled), scope),
+                )
 
     def _expired_row(self, row: tuple[Any, ...], now: float, expires_after: float | None) -> bool:
         if expires_after is None or row[1] not in {"completed", "committed_failure"}:
@@ -6942,7 +6958,15 @@ class LeaseManager:
                     receipt_id=receipt,
                     principal=effective_principal(),
                 ) as gate_context:
-                    leaf_result = command.leaf(*injected, **kwargs)
+                    from .collection_store.source_dependencies import request_server
+
+                    server = request_server()
+                    if server is None or not _needs_lifecycle_history_request(command, server.root):
+                        leaf_result = command.leaf(*injected, **kwargs)
+                    else:
+                        from .semantic_writes import run_staged_lifecycle_leaf
+
+                        leaf_result = run_staged_lifecycle_leaf(server, lambda: command.leaf(*injected, **kwargs))
                     if vocabulary_binding is not None and not _ACTIVE_MUTATION_COMMITTED.get():
                         from . import vocabulary_application
 
@@ -8405,6 +8429,7 @@ class LeaseManager:
                 if server is None:
                     return run()
                 call = (server.call_record_request if needs_acquisition_request(command.name, kwargs)
+                        or _needs_lifecycle_history_request(command, server.root)
                         else partial(server.call, read_only=False))
                 return call(
                     run,
@@ -9734,7 +9759,8 @@ def _collection_store_thread(func):
                         return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
                                                   collection=kwargs.get("collection"), records_query=records_query)
                 if server is not None:
-                    if needs_acquisition_request(command.name, kwargs):
+                    if not read_only and (needs_acquisition_request(command.name, kwargs)
+                                          or _needs_lifecycle_history_request(command, server.root)):
                         return server.call_record_request(
                             lambda: func(command, *injected, **kwargs),
                             on_refusal=partial(_record_store_queue_refusal, command, kwargs, server.root),
