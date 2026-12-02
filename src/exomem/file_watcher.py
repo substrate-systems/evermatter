@@ -2072,7 +2072,7 @@ class FileWatcher:
         except Exception:  # noqa: BLE001 - a failed sweep is retried at the next interval
             log.exception("file watcher: the store sweep failed")
             return False
-        if self._census_thread is None:
+        if self._census_thread is None or not self._census_thread.is_alive():
             self._publish_census_if_needed()
         if self._seed_published.is_set():
             self._recover_bindings()
@@ -2150,13 +2150,15 @@ class FileWatcher:
         self._rebuild_census(self._stop)
 
     def _rebuild_census(self, stop: threading.Event) -> None:
+        from . import readiness
         from .governance import artifact_census
 
+        eager = self._optional_recovery_armed and not readiness.is_warming() and mode.preload_cpu_caches()
         try:
             with foreground_priority.bulk(stop=stop):
                 artifact_census.rebuild_published(
                     self._vault_root,
-                    eager=mode.preload_cpu_caches(),
+                    eager=eager,
                     between=foreground_priority.yield_to_foreground,
                     stop=stop,
                 )
@@ -2165,25 +2167,38 @@ class FileWatcher:
         except Exception:  # noqa: BLE001 - requests keep walking the vault
             log.exception("file watcher: free-text census rebuild failed")
 
-    def _start_census_publisher(self) -> None:
+    def start_census_publisher(self) -> None:
+        """Start the observing store publisher after runtime admission."""
         from .governance import artifact_census
 
-        wake = threading.Event()
-        thread = threading.Thread(
-            target=self._run_census_publisher,
-            args=(wake, self._stop),
-            name="artifact-census",
-            daemon=True,
-        )
-        artifact_census.register_demand_wake(self._vault_root, wake)
-        try:
-            thread.start()
-        except RuntimeError:
-            artifact_census.unregister_demand_wake(self._vault_root, wake)
-            log.exception("file watcher: census publisher could not start")
-            return
-        self._census_wake = wake
-        self._census_thread = thread
+        with self._lifecycle_lock:
+            observer = self._observer
+            if (
+                self._importer is None
+                or observer is None
+                or not observer.is_alive()
+                or self._stop.is_set()
+                or (self._census_thread is not None and self._census_thread.is_alive())
+            ):
+                return
+            # Observation supplies the overlay. Importing the changes takes
+            # a separate pass and supplies no file names.
+            wake = threading.Event()
+            thread = threading.Thread(
+                target=self._run_census_publisher,
+                args=(wake, self._stop),
+                name="artifact-census",
+                daemon=True,
+            )
+            artifact_census.register_demand_wake(self._vault_root, wake)
+            try:
+                thread.start()
+            except RuntimeError:
+                artifact_census.unregister_demand_wake(self._vault_root, wake)
+                log.exception("file watcher: census publisher could not start")
+                return
+            self._census_wake = wake
+            self._census_thread = thread
 
     def _run_census_publisher(self, wake: threading.Event, stop: threading.Event) -> None:
         from .governance.principal import library_scope
@@ -3012,10 +3027,6 @@ class FileWatcher:
             target=self._run_dispatch, name="kb-file-watcher", daemon=True
         )
         self._thread.start()
-        if self._importer is not None:
-            # The observer supplies the census overlay. Importing the changes
-            # into the store can take much longer and supplies no file names.
-            self._start_census_publisher()
         if self._runs_reconcile():
             self._start_reconcile_thread()
         log.info("file watcher started on %s", self._vault_root)

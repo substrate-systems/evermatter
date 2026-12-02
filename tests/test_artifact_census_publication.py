@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import create_file, move_file, preserve, reserved_paths
+from exomem import create_file, file_watcher, move_file, preserve, reserved_paths
 from exomem.file_watcher import FileWatcher
 from exomem.governance import artifact_census, egress, lifecycle, membership, policy
 from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
@@ -243,6 +243,8 @@ def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(
         assert walks == []
         text = "See orchid-pending-import.txt."
         assert _gate(vault, text) == "See [withheld]."
+        assert artifact_census.published_view(vault) is None
+        watcher.start_census_publisher()
 
         until = time.monotonic() + 10
         while artifact_census.published_view(vault) is None and time.monotonic() < until:
@@ -252,6 +254,56 @@ def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(
         walks.clear()
         assert _gate(vault, text) == "See [withheld]."
         assert walks == []
+    finally:
+        finish.set()
+        watcher.stop()
+
+
+def test_store_polling_publishes_after_an_observed_watcher_restarts(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/orchid-restart.txt")
+    completed_walk, finish = threading.Event(), threading.Event()
+    walk = artifact_census._walk_census
+
+    class QuietImporter(Importer):
+        def sweep(self) -> ImportReport:
+            return ImportReport()
+
+    def held_walk(*args, **kwargs):
+        result = walk(*args, **kwargs)
+        if threading.current_thread() is publisher:
+            completed_walk.set()
+            assert finish.wait(10)
+        return result
+
+    def observer_unavailable():
+        raise ImportError("fixture has no observer")
+
+    watcher = FileWatcher(vault, importer=QuietImporter(vault))
+    assert watcher.start()
+    watcher.start_census_publisher()
+    publisher = watcher._census_thread
+    assert publisher is not None
+    monkeypatch.setattr(artifact_census, "_walk_census", held_walk)
+    text = "See orchid-restart.txt."
+    try:
+        assert _gate(vault, text) == "See [withheld]."
+        assert completed_walk.wait(10)
+        watcher.stop()
+        assert publisher.is_alive(), "the stop must precede the end of the held walk"
+        finish.set()
+        publisher.join(timeout=10)
+        assert not publisher.is_alive()
+        assert artifact_census.published_view(vault) is None
+
+        monkeypatch.setattr(file_watcher, "_import_watchdog", observer_unavailable)
+        watcher.arm_optional_recovery()
+        assert watcher.start()
+        assert watcher.wait_until_seeded(timeout=10)
+        assert artifact_census.published_view(vault) is not None
+        assert _gate(vault, text) == "See [withheld]."
     finally:
         finish.set()
         watcher.stop()
