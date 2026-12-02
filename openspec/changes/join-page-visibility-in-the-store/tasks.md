@@ -46,8 +46,8 @@
   - Done when: a test covers the homonym set of task 3.5 of `make-vault-store-canonical` (stem, title, mixed, root-path, fully withheld and Unicode) and every case matches. If one differs, batch 4 keeps homonym-group re-resolution, and this task records why.
 - [ ] 3.2 Store `link_candidate(name_key, candidate_path, axis_rank)`, keyed by name key, and resolve for each view through `released_links`. State the placeholder rule: a reader that reads placeholders gets a placeholder, and a reader that drops them gets nothing.
   - Done when: the derivation test shows the rows equal one fresh derivation, a new homonym adds one row, and migration, rollback, the owner pass and a git revert are covered.
-- [ ] 3.3 Check whether the rows of the entity-mention change can serve as `link_candidate`, and record the result.
-  - Done when: this task names the reuse or the reason for a separate table.
+- [x] 3.3 Check whether the rows of the entity-mention change can serve as `link_candidate`, and record the result.
+  - `graph_name_mention_pass_entities` records which Entity changes started a name walk. Authored links need exact path, stem, title and prior-path lookup, plus the rank of each match. The name walk rows cannot supply these facts. `wikilink_keys` already stores the live path, stem and title keys. Use those keys when deriving authored link candidates.
 
 ## 4. Graph and inbound readers, production deny, deletions
 
