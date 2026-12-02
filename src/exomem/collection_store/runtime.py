@@ -2127,7 +2127,7 @@ class StoreServer:
         return _closed(self.manager)
 
     def _run(self):
-        from ..command_surface import canonical_request_id, mcp_request_id
+        from ..command_surface import canonical_request_id, peek_request_id
         from ..writer_lease import active_mutation_request_id
 
         try:
@@ -2151,7 +2151,7 @@ class StoreServer:
                 if request is not None:
                     request_id = canonical_request_id(request.context.run(active_mutation_request_id))
                     if request_id is None:
-                        request_id = canonical_request_id(request.context.run(mcp_request_id))
+                        request_id = canonical_request_id(request.context.run(peek_request_id))
                     with _store_thread_occupancy(request.execution, request.site, request_id):
                         if request.execution == "record":
                             self._start_record_request(request)

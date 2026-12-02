@@ -646,8 +646,9 @@ PLAN_REPORT = os.environ.get("EXOMEM_GRAPH_PLAN_REPORT")
 GENERATED = int(os.environ.get("EXOMEM_READERS_DRILL_PAGES", "40"))
 
 
-def linked_page(index, *, pages=GENERATED):
+def linked_page(index, *, pages=None):
     """A generated note that links to the claim and to its neighbour, as a vault's notes link."""
+    pages = GENERATED if pages is None else pages
     units = "".join(
         f"- [constraint] The keeper logs observation {unit} of lantern {index}. ^observation-{unit}\n"
         for unit in range(int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")))
@@ -671,7 +672,7 @@ def linked_page(index, *, pages=GENERATED):
     )
 
 
-def commit_linked(writer, pages, *, hub_links=None, sweep_degrees=(), link_cycle_pages=GENERATED):  # noqa: F811
+def commit_linked(writer, pages, *, hub_links=None, sweep_degrees=(), link_cycle_pages=None):  # noqa: F811
     for start in range(0, pages, 200):
         puts = []
         for index in range(start, min(pages, start + 200)):

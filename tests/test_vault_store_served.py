@@ -189,9 +189,11 @@ def test_store_occupancy_times_served_work_from_the_take(stored, service, caplog
         # A following take cannot start before the preceding occupancy record.
         server.call(lambda: None, read_only=True, wake_maintenance=False)
 
-    [entry] = [record.fields for record in caplog.records
-               if getattr(record, "event", None) == "store_thread_occupancy"
-               and record.fields["request_id"] == request_id]
+    occupancy = [record.fields for record in caplog.records
+                 if getattr(record, "event", None) == "store_thread_occupancy"]
+    [entry] = [fields for fields in occupancy if fields["request_id"] == request_id]
+    assert any(fields["execution"] == entry["execution"] and fields["request_id"] is None
+               for fields in occupancy)
     assert 0 <= entry["cpu_ms"] <= entry["elapsed_ms"] + 1
     assert entry["elapsed_ms"] < (releasing["taken"] - queued_at) * 1000
     assert any(histogram["name"] == "exomem_store_thread_occupancy_ms"
