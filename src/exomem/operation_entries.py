@@ -946,6 +946,7 @@ def _maintenance_rows():
             ("backfill-ids", "dry_run", True, (), ()),
             ("capture-metadata", "dry_run", True, ("recover", "originals_root"), ("recover", "originals_root")),
             ("convert-originals", "dry_run", True, (), ()),
+            ("markdown-originals", "dry_run", True, (), ()),
             ("reconcile", "dry_run", False, ("rebuild_graph",), ())):
         fields = ("categories", "dry_run", "rebuild_embeddings", "rebuild_graph", "detail", "legacy_sample_limit", *read_extra)
         for value in (True, False, None):

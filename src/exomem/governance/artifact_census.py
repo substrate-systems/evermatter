@@ -35,7 +35,7 @@ from re._casefix import _EXTRA_CASES as _SRE_EXTRA_CASES
 from types import MappingProxyType
 from urllib.parse import unquote
 
-from .. import held_fs, originals, request_budget, vault
+from .. import context_refs, held_fs, originals, request_budget, vault
 from ..kbdir import managed_join, managed_root_rel, managed_split, managed_splitter
 
 #: A literal alias starts and ends where the text does not continue a path.
@@ -865,7 +865,7 @@ def tombstone_aliases(
     table: dict[str, list[str]] = {}
     literal_aliases: set[str] = set()
     for rel in tombstones:
-        if rel.startswith(("exomem://", "sha256:")):
+        if context_refs.parse_ref(rel) is not None or rel.startswith("sha256:"):
             continue
         path = PurePosixPath(rel)
         aliases = {rel, unquote(rel), path.name, path.stem}

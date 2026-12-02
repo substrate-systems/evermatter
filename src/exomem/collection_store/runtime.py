@@ -2051,6 +2051,12 @@ class StoreServer:
         with self._condition:
             return self._request_active or self._maintenance_running or bool(self._requests)
 
+    def has_queued_requests(self):
+        """Whether a request waits for the store thread now. Work that visits the thread in units
+        ends its unit for one (``maintenance_jobs.hold_is_spent``)."""
+        with self._condition:
+            return bool(self._requests)
+
     def permits_records_snapshot(self):
         from ..governance.authorization_request import records_snapshot_principal
         from ..governance.egress import unrestricted_source_access

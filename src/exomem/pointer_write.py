@@ -221,7 +221,7 @@ def identity_at(vault_root: Path, rel: str) -> str | None:
     if raw is None:
         return None
     front, _body, block = vault.parse_frontmatter(raw.decode("utf-8", errors="replace"))
-    return memory_refs.normalize_id(front.get(memory_refs.ID_FIELD)) if block is not None else None
+    return memory_refs.read_identity(front).id if block is not None else None
 
 
 def page_matcher(

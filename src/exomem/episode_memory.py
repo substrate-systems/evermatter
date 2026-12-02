@@ -201,7 +201,7 @@ def group_pages(
 
 def _source(revision_path: str, frontmatter: dict[str, Any]) -> dict[str, str]:
     return {
-        "ref": memory_refs.memory_ref(str(frontmatter.get("exomem_id") or "")),
+        "ref": memory_refs.memory_ref(memory_refs.read_identity(frontmatter).id or ""),
         "path": revision_path,
         "title": str(frontmatter.get("title") or ""),
     }

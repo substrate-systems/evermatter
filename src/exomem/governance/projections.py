@@ -32,6 +32,7 @@ MAX_GOVERNED_CATALOG_ITEMS = 16_384
 MAX_GOVERNED_SEARCH_BYTES_PER_ITEM = 1_048_576
 MAX_GOVERNED_GRAPH_EDGES = 262_144
 
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _NAMESPACE_DOMAIN = b"exomem.authorization-projection-namespace-key.v1"
 _VARIANT_DOMAIN = b"exomem.authorization-projection.v1\0"
 _PART_DOMAIN = b"exomem.authorization-projection-part.v1"
