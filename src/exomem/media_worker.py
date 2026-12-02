@@ -69,7 +69,7 @@ from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .backfill import iter_kb_files
 from .capture_metadata import CaptureFacts
 from .cli_ops import OpError
-from .governance import projected_retrieval
+from .governance import principal, projected_retrieval
 from .kbdir import managed_root
 from .media_jobs import (
     BLOCKED,
@@ -1475,8 +1475,10 @@ class MediaWorker:
                 self._vault_root, operation=operation, holder_kind="background"
             )
 
+        # Background media writes originate in this process. Keep a request's principal when one is bound.
         try:
-            return store_media.holding_boundary(self._vault_root, operation, unit, guard)
+            with principal.library_scope():
+                return store_media.holding_boundary(self._vault_root, operation, unit, guard)
         except store_projector.BoundaryBusy:
             return _BUSY
 
