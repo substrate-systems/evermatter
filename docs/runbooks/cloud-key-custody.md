@@ -213,7 +213,7 @@ and write the set back. The receiver keeps the last state of each token until yo
 The control-database backup bucket hides backup sets and WAL files after the age that its rules pin, and
 deletes a hidden version one day later. A nightly backup that stopped would leave the last set to that rule
 after about 26 days. The key watcher therefore alerts when the newest finished backup set is older than the
-pinned age. pgBackRest writes a set's `backup.manifest` when the backup completes, so the watcher dates each set
+pinned age, and when the bucket's lifecycle rules differ from the pinned rules. pgBackRest writes a set's `backup.manifest` when the backup completes, so the watcher dates each set
 by that file.
 The alert needs the list-only key that the control-durability root creates for this bucket.
 
@@ -222,8 +222,9 @@ The alert needs the list-only key that the control-durability root creates for t
    The key-retention render reads the same two names.
 2. Read the bucket ID from the provider's bucket list for that key. The key sees one bucket.
 3. Open your copy of the current pinned set. Add the top-level object `control_backup`.
-   `prefix` is the backup sets' prefix, `<repository path>/backup/<stanza>/20`. `max_age_hours` is 36:
-   `"control_backup": {"bucket_id": "<bucket id>", "prefix": "<backup set prefix>", "key_id_env": "B2_WATCHER_CONTROL_DB_KEY_ID", "key_env": "B2_WATCHER_CONTROL_DB_KEY", "max_age_hours": 36}`
+   `prefix` is the backup sets' prefix, `<repository path>/backup/<stanza>/20`. `max_age_hours` is 36.
+   `lifecycle_rules` is the bucket's `lifecycleRules` array, copied as is from the bucket list of step 2:
+   `"control_backup": {"bucket_id": "<bucket id>", "prefix": "<backup set prefix>", "key_id_env": "B2_WATCHER_CONTROL_DB_KEY_ID", "key_env": "B2_WATCHER_CONTROL_DB_KEY", "max_age_hours": 36, "lifecycle_rules": [<the bucket's rules>]}`
 4. Parse the file with the watcher before you write it. Run this in `infra/scripts`:
    `python3 -c 'import sys, b2_key_watcher as w; w.parse_pinned_set(open(sys.argv[1]).read())' <your file>`
    Expect no output.
@@ -231,8 +232,8 @@ The alert needs the list-only key that the control-durability root creates for t
 6. Keep the written file as your current copy, and the copy before it for undo.
 7. Run the watcher once: `gh workflow run b2-key-watcher.yml`.
 
-Expected result: the run prints `control backup: clear`, and the receiver holds `CONTROL_BACKUP_STALE` and
-`CONTROL_BACKUP_LISTING_FAILURE` inactive. The log names no bucket, prefix or key.
+Expected result: the run prints `control backup: clear`, and the receiver holds `CONTROL_BACKUP_STALE`,
+`CONTROL_BACKUP_RULES_DRIFT` and `CONTROL_BACKUP_LISTING_FAILURE` inactive. The log names no bucket, prefix or key.
 
 A prefix with no finished backup counts as stale, so pin the watch only after the first nightly backup completes.
 A pinned set without `control_backup` still parses, and its watcher lists nothing. To undo, remove `control_backup`
@@ -241,6 +242,7 @@ and write the set back. The receiver keeps the last state of each token until yo
 | Alert | Meaning | Action |
 | --- | --- | --- |
 | `CONTROL_BACKUP_STALE` | The newest `backup.manifest` under the backup-set prefix is older than `max_age_hours`, or the prefix holds none | Check the nightly backup job and its last run. Fix it before the bucket's age rule reaches the last set. |
+| `CONTROL_BACKUP_RULES_DRIFT` | The bucket's lifecycle rules differ from the pinned `lifecycle_rules`, or the key no longer lists the bucket | Compare the rules with the control-durability root's last apply. A planned change updates the pinned rules in the same step. Otherwise restore the rules, then render the key retention sources again. |
 | `CONTROL_BACKUP_LISTING_FAILURE` | The watcher could not list the prefix: the key is missing, the provider refused it, or the listing failed. The run sends no `CONTROL_BACKUP_STALE`. | Check the secrets `B2_WATCHER_CONTROL_DB_KEY_ID` and `B2_WATCHER_CONTROL_DB_KEY`. |
 
 ## Clean up after a cell deletion

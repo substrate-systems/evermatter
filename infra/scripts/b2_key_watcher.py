@@ -23,7 +23,9 @@ than the retention period plus a day, which is the runaway extension that the ex
 
 The pinned set may also pin a control-database backup watch (`make-cloud-cells-operator-resistant` D2). With a
 list-only key on the control-database backup bucket, the watcher alerts when the newest finished backup under
-the pinned backup-set prefix is older than the pinned age, and when that listing fails. A bucket age rule ends the backups
+the pinned backup-set prefix is older than the pinned age, when the bucket's lifecycle rules differ from the
+pinned rules, and when either listing fails. The key has no right to list keys or read the bucket's other
+settings, so the rules are the only settings it compares. A bucket age rule ends the backups
 for good once the nightly backup has stopped for about 26 days, so the alert must come first.
 
 The pinned set is data, held in the `KEY_WATCHER_PINNED_SET` secret: this public
@@ -113,6 +115,7 @@ CELL_TOKENS = (CELL_DELETION_PENDING, CELL_DELETION_HIDDEN, CELL_DELETION_ANOMAL
 # make-cloud-cells-operator-resistant D2: only a pinned set with a control-database backup watch sends these.
 CONTROL_BACKUP_STALE = "CONTROL_BACKUP_STALE"
 CONTROL_BACKUP_LISTING_FAILURE = "CONTROL_BACKUP_LISTING_FAILURE"
+CONTROL_BACKUP_RULES_DRIFT = "CONTROL_BACKUP_RULES_DRIFT"
 # pgBackRest's repository format: it writes `<label>/backup.manifest` when a backup completes, and an unfinished
 # backup has only its files and `backup.manifest.copy`.
 FINISHED_BACKUP_SUFFIX = "/backup.manifest"
@@ -222,13 +225,15 @@ class DeletionWatch:
 class ControlBackupWatch:
     """The control-database backup bucket's freshness. Its key belongs to another account than any pinned
     account's, and lists one bucket only, so it is no `Account`. `prefix` is the backup sets' prefix; the
-    age is the nightly interval plus the slack that the operator accepts."""
+    age is the nightly interval plus the slack that the operator accepts. `lifecycle_rules` are the bucket's
+    rules as the provider returns them, which the key-retention render's windows rest on."""
 
     bucket_id: str
     prefix: str
     key_id_env: str
     key_env: str
     max_age_hours: int
+    lifecycle_rules: list[dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -365,7 +370,8 @@ def parse_pinned_set(raw: str) -> PinnedSet:
 
 def _parse_control_backup(value: Any) -> ControlBackupWatch:
     path = "control_backup"
-    item = _exact_object(value, {"bucket_id", "prefix", "key_id_env", "key_env", "max_age_hours"}, path)
+    item = _exact_object(value, {"bucket_id", "prefix", "key_id_env", "key_env", "max_age_hours", "lifecycle_rules"},
+                         path)
     for name in ("bucket_id", "prefix"):
         if not isinstance(item[name], str) or not item[name]:
             raise ConfigError(f"{path}.{name}: invalid")
@@ -374,8 +380,11 @@ def _parse_control_backup(value: Any) -> ControlBackupWatch:
             raise ConfigError(f"{path}.{name}: invalid environment name")
     if type(item["max_age_hours"]) is not int or item["max_age_hours"] < 1:
         raise ConfigError(f"{path}.max_age_hours: expected a whole number of hours, one or more")
+    rules = item["lifecycle_rules"]
+    if not isinstance(rules, list) or not rules or not all(isinstance(rule, dict) for rule in rules):
+        raise ConfigError(f"{path}.lifecycle_rules: expected the bucket's rules, one or more")
     return ControlBackupWatch(item["bucket_id"], item["prefix"], item["key_id_env"], item["key_env"],
-                              item["max_age_hours"])
+                              item["max_age_hours"], rules)
 
 
 def _parse_media(value: Any, buckets: Mapping[str, Any], path: str) -> MediaWatch:
@@ -640,8 +649,15 @@ def _cell_of(name: str) -> str | None:
     return match.group(1) if match else None
 
 
-def list_buckets(opener: Opener, session: Session) -> list[dict[str, Any]]:
-    page = _api_post(opener, session, "b2_list_buckets", {"accountId": session.account_id})
+def list_buckets(opener: Opener, session: Session, *, bucket_id: str | None = None,
+                 bucket_name: str | None = None) -> list[dict[str, Any]]:
+    """The account's buckets, or only the named one. A key restricted to one bucket must name it."""
+    body: dict[str, Any] = {"accountId": session.account_id}
+    if bucket_id is not None:
+        body["bucketId"] = bucket_id
+    if bucket_name is not None:
+        body["bucketName"] = bucket_name
+    page = _api_post(opener, session, "b2_list_buckets", body)
     entries = page.get("buckets")
     if not isinstance(entries, list) or not all(
         isinstance(entry, dict) and isinstance(entry.get("bucketId"), str) for entry in entries
@@ -1045,8 +1061,9 @@ def check_control_backup(
 
     The newest finished backup's manifest under the backup-set prefix sets the age, so the files of a backup
     that stopped halfway never read as fresh. The listing holds the sets that the backup tool keeps, so a full
-    read stays bounded. A prefix with no finished backup is stale: a pinned watch means the backup ran once. A failed listing sends no stale state, because "inactive" would clear a live alert
-    while the watcher is blind.
+    read stays bounded. A prefix with no finished backup is stale: a pinned watch means the backup ran once.
+    The bucket's lifecycle rules must equal the pinned rules; a missing bucket counts as drift. A failed listing
+    sends neither state, because "inactive" would clear a live alert while the watcher is blind.
     """
     key_id = environ.get(watch.key_id_env, "")
     key = environ.get(watch.key_env, "")
@@ -1054,6 +1071,11 @@ def check_control_backup(
         if not key_id or not key:
             raise ApiError("credential missing")
         session = authorize(opener, key_id, key)
+        found = [bucket for bucket in list_buckets(opener, session, bucket_id=watch.bucket_id)
+                 if bucket["bucketId"] == watch.bucket_id]
+        rules = found[0].get("lifecycleRules") if len(found) == 1 else None
+        # Each rule applies by its own prefix, so order carries no meaning (as in `_normalise`).
+        drift = not isinstance(rules, list) or sorted(rules, key=_dump) != sorted(watch.lifecycle_rules, key=_dump)
         newest_ms = max(
             (entry["uploadTimestamp"] for entry in iter_current_files(opener, session, watch.bucket_id, watch.prefix)
              if str(entry.get("fileName", "")).endswith(FINISHED_BACKUP_SUFFIX)),
@@ -1062,7 +1084,8 @@ def check_control_backup(
     except ApiError:
         return {CONTROL_BACKUP_LISTING_FAILURE: True}
     oldest_ok_ms = int(now.timestamp() * 1000) - watch.max_age_hours * 3_600_000
-    return {CONTROL_BACKUP_LISTING_FAILURE: False, CONTROL_BACKUP_STALE: newest_ms is None or newest_ms < oldest_ok_ms}
+    return {CONTROL_BACKUP_LISTING_FAILURE: False, CONTROL_BACKUP_RULES_DRIFT: drift,
+            CONTROL_BACKUP_STALE: newest_ms is None or newest_ms < oldest_ok_ms}
 
 
 # --- Receiver delivery ----------------------------------------------------------

@@ -1447,7 +1447,13 @@ CONTROL_BUCKET_ID = "fixturecontrolbucketid1"
 CONTROL_PREFIX = "fixture-repo/backup/main/20"
 CONTROL_KEY_ID_ENV, CONTROL_KEY_ENV = "WATCHER_FIXTURE_CONTROL_KEY_ID", "WATCHER_FIXTURE_CONTROL_KEY"
 CONTROL_KEY_ID, CONTROL_KEY = "0050000000000fixturecontrol1", "K005fixturecontrolsecret"
-CONTROL_TOKENS = {"CONTROL_BACKUP_STALE", "CONTROL_BACKUP_LISTING_FAILURE"}
+CONTROL_TOKENS = {"CONTROL_BACKUP_STALE", "CONTROL_BACKUP_LISTING_FAILURE", "CONTROL_BACKUP_RULES_DRIFT"}
+CONTROL_RULES = [
+    {"fileNamePrefix": f"{CONTROL_PREFIX}", "daysFromUploadingToHiding": 30, "daysFromHidingToDeleting": 1,
+     "daysFromStartingToCancelingUnfinishedLargeFiles": 1},
+    {"fileNamePrefix": "fixture-repo/backup/main/backup.", "daysFromUploadingToHiding": None,
+     "daysFromHidingToDeleting": 1, "daysFromStartingToCancelingUnfinishedLargeFiles": 1},
+]
 
 
 def control_backup_environment(**pinned: Any) -> dict[str, str]:
@@ -1455,15 +1461,17 @@ def control_backup_environment(**pinned: Any) -> dict[str, str]:
     document = json.loads(env["KEY_WATCHER_PINNED_SET"])
     document["control_backup"] = {"bucket_id": CONTROL_BUCKET_ID, "prefix": CONTROL_PREFIX,
                                   "key_id_env": CONTROL_KEY_ID_ENV, "key_env": CONTROL_KEY_ENV,
-                                  "max_age_hours": 36, **pinned}
+                                  "max_age_hours": 36, "lifecycle_rules": CONTROL_RULES, **pinned}
     return {**env, "KEY_WATCHER_PINNED_SET": json.dumps(document), CONTROL_KEY_ID_ENV: CONTROL_KEY_ID,
             CONTROL_KEY_ENV: CONTROL_KEY}
 
 
-def control_backup_transport(*pages: list[float], unfinished: list[float] = ()) -> FakeTransport:
+def control_backup_transport(*pages: list[float], unfinished: list[float] = (),
+                             rules: list[dict[str, Any]] | None = None) -> FakeTransport:
     """A clean account whose control-database backup prefix lists these pages of finished backups, each as its
     manifest's age in hours. `unfinished` adds, to the last page, a backup that stopped halfway: a data file
-    and a manifest copy of each age, with no manifest."""
+    and a manifest copy of each age, with no manifest. The control bucket answers only a listing that names it,
+    with `rules` (default: the pinned rules)."""
     outcomes = []
     for number, ages in enumerate(pages, start=1):
         last = number == len(pages)
@@ -1477,6 +1485,15 @@ def control_backup_transport(*pages: list[float], unfinished: list[float] = ()) 
         outcomes.append({"files": files, "nextFileName": None if last else f"{CONTROL_PREFIX}/page-{number}"})
     fake = transport()
     fake._outcomes["b2_list_file_names"] = outcomes or [{"files": [], "nextFileName": None}]
+    account_buckets = fake._outcomes["b2_list_buckets"][0]
+    control = {"bucketId": CONTROL_BUCKET_ID, "bucketName": "fixture-control-db",
+               "lifecycleRules": CONTROL_RULES if rules is None else rules}
+
+    def buckets(request: Any) -> dict[str, Any]:
+        named = json.loads(request.data).get("bucketId") == CONTROL_BUCKET_ID
+        return {"buckets": [control]} if named else account_buckets
+
+    fake._outcomes["b2_list_buckets"] = [buckets]
     return fake
 
 
@@ -1493,10 +1510,33 @@ def test_a_control_backup_older_than_the_pinned_age_alerts_and_a_newer_one_stays
 
     assert fake.alerts()["CONTROL_BACKUP_STALE"] is stale
     assert fake.alerts()["CONTROL_BACKUP_LISTING_FAILURE"] is False
+    assert fake.alerts()["CONTROL_BACKUP_RULES_DRIFT"] is False
     assert code == (1 if stale else 0)
     assert f"control backup: {'CONTROL_BACKUP_STALE' if stale else 'clear'}\n" in out
     listing = json.loads(next(raw for endpoint, _, raw in fake.sent if endpoint == "b2_list_file_names"))
     assert (listing["bucketId"], listing["prefix"]) == (CONTROL_BUCKET_ID, CONTROL_PREFIX)
+
+
+@pytest.mark.parametrize(("change", "drift"), [
+    ("the same rules in another order", False),
+    ("an age rule raised to 3650 days", True),
+    ("a rule removed", True),
+])
+def test_control_backup_rules_that_differ_from_the_pinned_rules_alert(change: str, drift: bool) -> None:
+    """Defect: a rule change between two renders leaves cellctl recording dates that no rule enforces, with no
+    alert. The key is restricted to the bucket, so its listing must name the bucket or the provider refuses it."""
+    rules = {"the same rules in another order": list(reversed(CONTROL_RULES)),
+             "an age rule raised to 3650 days": [{**CONTROL_RULES[0], "daysFromUploadingToHiding": 3650},
+                                                 CONTROL_RULES[1]],
+             "a rule removed": CONTROL_RULES[:1]}[change]
+    fake = control_backup_transport([20], rules=rules)
+
+    code, _, _ = run(control_backup_environment(), fake)
+
+    assert fake.alerts()["CONTROL_BACKUP_RULES_DRIFT"] is drift, change
+    assert code == (1 if drift else 0)
+    assert any(endpoint == "b2_list_buckets" and json.loads(raw).get("bucketId") == CONTROL_BUCKET_ID
+               for endpoint, _, raw in fake.sent)
 
 
 def test_a_backup_that_stopped_halfway_does_not_read_as_fresh() -> None:
@@ -1534,6 +1574,7 @@ def test_a_blind_control_backup_watch_alerts_and_clears_no_stale_state(blind: st
     assert code == 1
     assert fake.alerts()["CONTROL_BACKUP_LISTING_FAILURE"] is True
     assert "CONTROL_BACKUP_STALE" not in fake.alerts()
+    assert "CONTROL_BACKUP_RULES_DRIFT" not in fake.alerts()
     assert "control backup: CONTROL_BACKUP_LISTING_FAILURE\n" in out
 
 
@@ -1558,7 +1599,7 @@ def test_a_pinned_set_without_a_control_backup_watch_lists_nothing_and_sends_no_
 
 
 @pytest.mark.parametrize("pinned", [{"max_age_hours": 0}, {"max_age_hours": 36.5}, {"max_age_hours": True},
-                                    {"prefix": ""}, {"key_env": "not an env name"}])
+                                    {"prefix": ""}, {"key_env": "not an env name"}, {"lifecycle_rules": []}])
 def test_a_control_backup_watch_that_cannot_judge_age_fails_loudly(pinned: dict[str, Any]) -> None:
     """Defect: a zero or fractional age pins a watch that alerts on every run or never, instead of failing."""
     fake = transport()

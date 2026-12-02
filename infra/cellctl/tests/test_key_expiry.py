@@ -265,11 +265,11 @@ async def test_a_node_local_snapshot_taken_before_the_last_live_key_keeps_the_ce
         assert (await deletion.run(later)).node_snapshots_cleared_at == later
 
 
-async def test_a_failed_snapshot_listing_or_a_record_with_no_creation_time_clears_nothing(
+async def test_a_failed_or_empty_snapshot_listing_or_a_record_with_no_creation_time_clears_nothing(
     cell_db: CellDatabase,
 ) -> None:
-    """Defect: a failed list reads as no snapshots, or a record whose time is unknown reads as a recent one, and
-    the cell is cleared while an old snapshot may still hold its keys."""
+    """Defect: a failed or empty list reads as no snapshots, or a record whose time is unknown reads as a recent
+    one, and the cell is cleared while an old snapshot may still hold its keys."""
     async with Deletion(cell_db) as deletion:
         deletion.cluster.node_snapshot_listing_fails = True
         assert (await deletion.run(PURGE_AFTER)).node_snapshots_cleared_at is None
@@ -277,6 +277,9 @@ async def test_a_failed_snapshot_listing_or_a_record_with_no_creation_time_clear
         deletion.cluster.node_snapshot_listing_fails = False
         deletion.cluster.node_snapshots = [None]
         assert (await deletion.run(PURGE_AFTER + timedelta(hours=2))).node_snapshots_cleared_at is None
+
+        deletion.cluster.node_snapshots = []
+        assert (await deletion.run(PURGE_AFTER + timedelta(hours=4))).node_snapshots_cleared_at is None
 
 
 async def test_the_snapshot_records_are_listed_once_an_hour_and_only_while_a_cell_waits(cell_db: CellDatabase) -> None:

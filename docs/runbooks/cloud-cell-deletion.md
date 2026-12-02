@@ -92,8 +92,9 @@ Read the evidence with this read-only query on the control database:
 `SELECT cell_id, last_live_key_destroyed_at, backup_hidden_at, backup_absent_at, node_snapshots_cleared_at, keys_expire_at FROM exomem_cloud_cells WHERE cell_id = '<cell_id>';`
 
 Report the status as "the copies expired" once `keys_expire_at` has passed and both `backup_absent_at` and
-`node_snapshots_cleared_at` are set. By then the backups that held the cell's keys have expired and the buckets hold no
-version of its encrypted data. Never report the keys as destroyed. A row update leaves the old bytes in database pages
+`node_snapshots_cleared_at` are set. By then the platform backups taken before the last live key have expired, the
+backup and media buckets hold no version of the cell's encrypted data, and no node-local snapshot from before the last
+live key remains. Never report the keys as destroyed. A row update leaves the old bytes in database pages
 until the space is reused, and etcd keeps freed pages until a defragmentation. A backup taken after the last live key can
 copy those bytes. The date bounds the copies made before the last live key, not that residue.
 

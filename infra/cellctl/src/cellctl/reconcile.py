@@ -2888,7 +2888,8 @@ async def _record_node_snapshots(connection: asyncpg.Connection, cluster: Cluste
                                  memory: LoopMemory, now: datetime) -> None:
     """D2: a deleted cell's keys can still sit in a datastore snapshot that only a node holds, and no bucket
     rule bounds it. The cell is cleared once no node-local snapshot record is older than its last live key. A
-    record with no creation time might be older, so it clears no cell. A failed listing records nothing."""
+    record with no creation time might be older, so it clears no cell. A failed listing records nothing, and so does
+    an empty one: K3s takes scheduled snapshots, so a list with no record means the listing or the schedule is broken."""
 
     waiting = [row for row in rows if row.desired_state == "deleted" and row.last_live_key_destroyed_at is not None
                and row.node_snapshots_cleared_at is None]
@@ -2902,7 +2903,7 @@ async def _record_node_snapshots(connection: asyncpg.Connection, cluster: Cluste
         logger.error("cellctl could not list the node-local datastore snapshots: %s", _describe_error(error))
         return
     for row in waiting:
-        if all(created is not None and created >= row.last_live_key_destroyed_at for created in taken):
+        if taken and all(created is not None and created >= row.last_live_key_destroyed_at for created in taken):
             await db.write_observed(connection, row.cell_id, {"node_snapshots_cleared_at": now})
 
 

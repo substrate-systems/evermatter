@@ -90,7 +90,8 @@ def _read_back(account: Account, bucket_name: str, environ: Mapping[str, str],
     if not key_id or not key:
         raise Refusal("CREDENTIAL_MISSING")
     try:
-        buckets = watcher.list_buckets(opener, watcher.authorize(opener, key_id, key))
+        # The control-database key is restricted to its bucket, and such a key must name the bucket.
+        buckets = watcher.list_buckets(opener, watcher.authorize(opener, key_id, key), bucket_name=bucket_name)
     except watcher.ApiError:
         raise Refusal("READBACK_FAILED") from None
     found = [bucket for bucket in buckets if bucket.get("bucketName") == bucket_name]

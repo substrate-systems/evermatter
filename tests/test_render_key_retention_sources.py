@@ -120,8 +120,14 @@ class Provider:
                                          "apiInfo": {"storageApi": {"apiUrl": "https://api001.backblazeb2.com"}}}).encode())
         assert url == "https://api001.backblazeb2.com/b2api/v4/b2_list_buckets", url
         root = self._sessions[request.get_header("Authorization")]
-        assert json.loads(request.data)["accountId"] == ACCOUNT_IDS[root]
-        return _Response(json.dumps({"buckets": self._buckets[root]}).encode())
+        body = json.loads(request.data)
+        assert body["accountId"] == ACCOUNT_IDS[root]
+        # B2 refuses a key restricted to one bucket unless the listing names that bucket; the control-database
+        # key is restricted so.
+        if root == "control-durability" and "bucketName" not in body and "bucketId" not in body:
+            raise urllib.error.HTTPError(url, 401, "fixture", {}, None)  # type: ignore[arg-type]
+        named = [bucket for bucket in self._buckets[root] if body.get("bucketName") in (None, bucket["bucketName"])]
+        return _Response(json.dumps({"buckets": named}).encode())
 
 
 def write_outputs(directory: Path, *, retention: dict[str, Any] | None = None) -> dict[str, Path]:
