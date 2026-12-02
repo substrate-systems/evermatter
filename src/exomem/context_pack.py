@@ -752,7 +752,10 @@ def _asserted_tension(
         return pairs, keys  # no pair is possible — don't touch the graph at all
     if deadline_reached():
         return None
-    for a, b in contradiction_stance.asserted_pairs(vault_root):
+    asserted = contradiction_stance.asserted_pairs(vault_root)
+    if deadline_reached():
+        return None
+    for a, b in asserted:
         if deadline_reached():
             return None
         canon_a, canon_b = corpus_aware._canon(a), corpus_aware._canon(b)
@@ -770,7 +773,7 @@ def _asserted_tension(
             }
         )
     pairs.sort(key=lambda d: (d["a"], d["b"]))
-    return pairs, keys
+    return None if pairs and deadline_reached() else (pairs, keys)
 
 
 def _published_chunks_if_current(vault_root: Path, page: ParsedPage) -> list[str]:
@@ -878,6 +881,8 @@ def _tension_pairs(
             scores, covered = corpus_aware.pairwise_best_cosine_from_sidecar(vault_root, chunked)
         except recall_space.CorpusMatrixCold:
             scores, covered, matrix_loading = {}, set(), True
+        if deadline_reached():
+            return asserted_only
         embeddings_available = bool(covered)
         if covered:
             uncovered = sum(1 for rel, _chunks in chunked if rel not in covered)
@@ -912,6 +917,8 @@ def _tension_pairs(
             }
         )
     proximity.sort(key=lambda d: (-d["cosine"], d["a"], d["b"]))
+    if proximity and deadline_reached():
+        return asserted_only
     pairs = asserted + proximity
     shown = pairs[:max_tension] if max_tension > 0 else pairs
     dropped = len(pairs) - len(shown)

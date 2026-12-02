@@ -496,17 +496,19 @@ def test_a_deep_pack_that_expires_at_tension_keeps_earlier_claims(
     full = _pack(commands.op_find(vault, query=QUERY, pack=True, limit=5))
     budget = bind_budget(3600.0)
     clock = [budget.deadline - 90.0]
-    measure = context_pack_module._tension_pairs
 
-    def expire_then_measure(*args, **kwargs):
+    def finish_without_pairs(*args, **kwargs):
         clock[0] = budget.deadline
-        return measure(*args, **kwargs)
+        return {}, set()
 
     monkeypatch.setattr(context_pack_module, "_monotonic", lambda: clock[0])
-    monkeypatch.setattr(context_pack_module, "_tension_pairs", expire_then_measure)
+    monkeypatch.setattr(
+        context_pack_module.corpus_aware, "pairwise_best_cosine_from_sidecar", finish_without_pairs,
+    )
 
     result = commands.op_find(vault, query=QUERY, pack=True, limit=5)
 
+    assert clock[0] == budget.deadline
     assert result["pack"]["claims"] == full["claims"]
     assert result["budget"]["truncated"] == ["pack"]
 
