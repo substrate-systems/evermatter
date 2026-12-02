@@ -114,8 +114,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # 55 B to the two door enums (extract-legacy-markdown-originals); the wire measures 36,061 B, and the total and
 # `inspect_memory` round up to 10.
 # The `review` string of `create_note`, `edit_note` and `add_observation` now names a weak relation as well as a
-# profile page, 11 B each (name-every-relation); the total rounds up to 10.
-TOTAL_BUDGET = 36_100
+# profile page, 11 B each (name-every-relation); together with main's later growth the total rounds up to 10.
+TOTAL_BUDGET = 36_110
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
