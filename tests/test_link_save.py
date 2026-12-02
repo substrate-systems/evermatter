@@ -7,10 +7,12 @@ provider, and a test pack row gives it the `original` policy. Everything else is
 
 from __future__ import annotations
 
+import datetime as dt
 import io
 import json
 import sqlite3
 import threading
+import time
 import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -395,3 +397,46 @@ def test_a_post_with_only_separate_video_and_audio_files_is_refused_not_saved_as
 
     assert code == 1 and "code: NO_SINGLE_FILE_FORMAT" in err
     assert not list((vault / "Knowledge Base/Sources").rglob("*743935*"))
+
+
+def test_an_unreadable_cookie_store_is_named_as_such(site, service, capsys, tmp_path, monkeypatch):
+    """yt-dlp reads cookies lazily; the person who passed --browser must hear that the store failed, not the page."""
+    monkeypatch.setenv("HOME", str(tmp_path / "no-browser-here"))
+
+    code, _out, err = _save(site, service, capsys, "--browser", "firefox")
+
+    assert code == 1 and "code: COOKIES_UNREADABLE" in err and not site.media_requests
+
+
+def test_a_rerun_after_the_hold_expired_sends_the_file_again(site, service, capsys):
+    """The saved ticket replays the receipt of an expired hold; the rerun must take a fresh ticket, not refuse forever."""
+    vault = service[0]
+    index(vault)
+    code, _out, _err = _save(site, service, capsys, client=_FailsFirstSave(service[1]))
+    assert code == 1
+
+    # An hour passes: the service's hold and the client's copy of its receipt both expire.
+    past = time.time() - 60
+    for record_path in held_uploads._store(vault).glob("*.json"):
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record_path.write_text(json.dumps({**record, "expires": past}), encoding="utf-8")
+    expired = (
+        dt.datetime.fromtimestamp(past, tz=dt.UTC)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
+    for handle_path in (state_paths.state_store_root() / "link-save").glob("*/handle.json"):
+        handle = json.loads(handle_path.read_text(encoding="utf-8"))
+        handle_path.write_text(json.dumps({**handle, "expires_at": expired}), encoding="utf-8")
+    sessions = [upload_sessions._store(vault), upload_sessions._store(vault, delegated=True)]
+    for session_path in (path for store in sessions for path in store.rglob("*.json")):
+        session = json.loads(session_path.read_text(encoding="utf-8"))
+        if isinstance(session.get("receipt"), dict) and "expires_at" in session["receipt"]:
+            session["receipt"]["expires_at"] = (
+                expired  # the receipt the saved ticket replays names the same hold
+            )
+            session_path.write_text(json.dumps(session), encoding="utf-8")
+    code, out, err = _save(site, service, capsys)
+
+    assert code == 0, err
+    assert out.startswith("Saved:") and (vault / _source_path(out)).exists()

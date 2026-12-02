@@ -56,8 +56,11 @@ def validate(value: object) -> dict[str, str]:
     record["url"] = canonical
     if "published" in record:
         try:
-            dt.date.fromisoformat(record["published"])
-        except ValueError:
+            published = dt.date.fromisoformat(record["published"])
+        except (TypeError, ValueError):
+            published = None
+        # fromisoformat also takes 20261104 and week dates; the stored form is the one calendar date it prints.
+        if published is None or published.isoformat() != record["published"]:
             raise _refuse("`published` must be a date as YYYY-MM-DD") from None
     return record
 

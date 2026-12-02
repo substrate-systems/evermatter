@@ -38,6 +38,7 @@ from yt_dlp.utils import DownloadCancelled, clean_html
 from . import (
     cli_sign_in,
     client_artifacts,
+    client_config,
     guards,
     link_providers,
     link_record,
@@ -133,10 +134,14 @@ def find_extractor(url: str) -> Any | None:
 
 
 def _valid_link(link: str) -> str:
-    parts = urlsplit(link)
+    try:
+        parts = urlsplit(link)
+        hostname = parts.hostname
+    except ValueError:  # a malformed address, such as an unclosed IPv6 bracket
+        raise LinkSaveError("LINK_INVALID") from None
     if (
         parts.scheme not in ("http", "https")
-        or not parts.hostname
+        or not hostname
         or any(c.isspace() or ord(c) < 32 for c in link)
     ):
         raise LinkSaveError("LINK_INVALID")
@@ -168,11 +173,15 @@ def _new_downloader(options: dict[str, Any], cookies: tuple | None) -> yt_dlp.Yo
     }
     if cookies is not None:
         params["cookiesfrombrowser"] = cookies
-    try:
-        return yt_dlp.YoutubeDL(params)
-    except yt_dlp.utils.DownloadError as error:
-        # The cookie option is the only one that can fail while the downloader is built.
-        raise LinkSaveError("COOKIES_UNREADABLE") from error
+    ydl = yt_dlp.YoutubeDL(params)
+    if cookies is not None:
+        try:
+            # yt-dlp reads the browser's cookie store lazily, on the first request; read it now so a missing,
+            # locked or encrypted store is reported as such, not as an unreadable page.
+            ydl.cookiejar  # noqa: B018
+        except Exception as error:  # noqa: BLE001 - each browser's store fails with its own error types
+            raise LinkSaveError("COOKIES_UNREADABLE") from error
+    return ydl
 
 
 def _resolve(url: str, extractor_key: str, cookies: tuple | None) -> dict[str, Any]:
@@ -505,7 +514,13 @@ async def run(
     provider_id = extractor.get_temp_id(link) if extractor else None
     canonical = (link_providers.canonical_url(key, provider_id) if keeps_original else None) or link
 
-    mcp_url = service or cli_sign_in.registered_service_url()
+    try:
+        # The same canonical address that sign-in and sign-out key the token by, so all three reach one endpoint.
+        mcp_url = client_config.normalize_mcp_url(service or cli_sign_in.registered_service_url())
+    except ValueError as error:
+        raise LinkSaveError(
+            "SERVICE_UNREACHABLE", f"--service is not a usable address: {error}"
+        ) from None
     factory = client_factory or (lambda url: Client(url, auth=cli_sign_in.oauth(url), timeout=120))
     async with factory(mcp_url) as client:
         found = await _call(
@@ -669,11 +684,19 @@ async def _upload(
                 on_receipt=received.append,
             )
         descriptor_file.unlink(missing_ok=True)
-        if code == 0 and received:
+        if code == 0 and received and _still_held(received[0]):
             held = received[0]
             private_json.write_object(directory / "handle.json", held)
             return held
+        # A saved ticket can replay the receipt of a hold that has since expired; the fresh ticket sends again.
+        ticket_path.unlink(missing_ok=True)
     raise LinkSaveError("UPLOAD_FAILED")
+
+
+def _forget_upload(directory: Path) -> None:
+    """After a refused or unconfirmed save the hold may be gone: the next run sends the file on a fresh ticket."""
+    (directory / "handle.json").unlink(missing_ok=True)
+    (directory / "ticket.json").unlink(missing_ok=True)
 
 
 def _still_held(handle: dict[str, Any]) -> bool:
@@ -721,11 +744,11 @@ async def _save_held(
     try:
         saved = await _call(client, "save_source", arguments)
     except LinkSaveError:
-        # A refusal may mean the hold is gone or the handle is bad; the next run sends the file again.
-        (directory / "handle.json").unlink(missing_ok=True)
+        _forget_upload(directory)
         raise
     stored = (saved.get("files") or [{}])[0]
     if stored.get("outcome") not in ("stored", "replayed") or stored.get("hash") != meta["sha256"]:
+        _forget_upload(directory)
         raise LinkSaveError(
             "SAVE_REFUSED", "the service did not confirm the stored file; run the command again"
         )

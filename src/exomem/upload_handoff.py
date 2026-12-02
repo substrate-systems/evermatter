@@ -433,7 +433,7 @@ def prepare_upload(
             token = (RESUMABLE_PREFIX if resumable else TOKEN_PREFIX) + secret
         # Name the next step before writing a ticket.
         if resumable_hold:
-            steps = [{"step": "send", "text": "Send the original with evermatter save or evermatter attach. The upload resumes "
+            steps = [{"step": "send", "text": "Use evermatter attach with this handoff file and the original. The upload resumes "
                       "after an interruption and ends as a held file; pass that file to save_source."}]
         elif resumable:
             steps = [{"step": "send", "text": "Use evermatter attach with this handoff file and the Source original. "

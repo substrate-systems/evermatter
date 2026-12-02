@@ -84,6 +84,7 @@ def test_a_supplied_transcript_is_stored_as_the_client_transcription(vault: Path
         ({**LINK, "cookies": "x"}, "cookies"),
         ({**LINK, "description": "x" * (guards.MAX_TEXT_CONTENT_BYTES + 1)}, "description"),
         ({k: v for k, v in LINK.items() if k != "provider_id"}, "provider_id"),
+        ({**LINK, "published": "20261102"}, "published"),
     ],
 )
 def test_a_bad_link_record_is_refused_and_names_the_key(vault: Path, lease, record: dict, named: str) -> None:  # noqa: F811
