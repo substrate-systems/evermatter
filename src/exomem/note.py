@@ -61,6 +61,7 @@ from . import (
     sensitivity_classes,
     source_closure,
     source_coverage,
+    source_taxonomy,
     tag_variants,
     temporal,
     title_occupancy,
@@ -327,6 +328,8 @@ class _PreparedNote:
     #: Set when navigation is deferred; `commit_prepared_notes` plans it for the whole batch.
     navigation: _NavigationEntry | None = None
     finish: _NoteFinish | None = None
+    #: The domains this note registers; the committer records them as promotions.
+    topic_plan: source_taxonomy.TaxonomyPlan | None = None
 
 
 def _plan_navigation(root: Path, entries: Sequence[_NavigationEntry]) -> _NavigationPlan:
@@ -2030,6 +2033,7 @@ def note(
     home_set = homes_module.load(root)
     home_warnings = _homes_warnings(home_set)
     topic_writes: tuple[PlannedWrite, ...] = ()
+    topic_plan: source_taxonomy.TaxonomyPlan | None = None
     topic_warnings: list[str] = []
     if topics is not None:
         try:
@@ -2440,6 +2444,7 @@ def note(
                 identity,
                 destination,
                 encoded_token,
+                topic_plan=topic_plan,
             )
     # Feedback shares the candidate's selected definitions, without a post-commit page reread.
     feedback_registry = semantic_contract._authored_relations(
@@ -2481,6 +2486,7 @@ def note(
             encoded_token,
             navigation,
             finish,
+            topic_plan,
         )
     commit_started = time.perf_counter()
     from . import writer_lease
@@ -2501,6 +2507,8 @@ def note(
     except (semantic_writes.SemanticWriteError, relation_review.RelationReviewError) as error:
         raise _note_error(error) from error
     warnings.extend(committed.receipt_warnings())
+    if topic_plan is not None:
+        topic_plan.record_promotions(root)
     return _finish_note(
         root,
         finish,
@@ -2651,6 +2659,8 @@ def commit_prepared_notes(
         if isinstance(outcome, Exception):
             results.append(outcome)
             continue
+        if item.topic_plan is not None:
+            item.topic_plan.record_promotions(root)
         warnings = [*item.warnings, *navigation.warnings]
         if navigation.rotation_note is not None and index == len(prepared) - 1:
             warnings.append(navigation.rotation_note)

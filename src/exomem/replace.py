@@ -747,6 +747,8 @@ def replace(
         semantic_writes.SemanticWriteError,
     ) as error:
         raise ReplaceError(error.code, list(error.missing), error.reason) from error
+    if prepared.topic_plan is not None:
+        prepared.topic_plan.record_promotions(root)
     return ReplaceResult(
         rel_old_with_ext,
         prepared.destination,

@@ -243,6 +243,8 @@ class Resolution:
     selected_spec: vocabulary_registry.RegistrySpec | None = field(
         default=None, compare=False, repr=False
     )
+    #: The deprecated key a writer skipped to reach this resolution, for the finding it reports.
+    deprecated_from: str | None = field(default=None, compare=False)
 
     @property
     def requires_url(self) -> bool:
@@ -487,6 +489,46 @@ class SourceTaxonomy:
                     selected_spec=self.selected_spec,
                 )
         return resolution
+
+    def resolve_kind_for_write(self, raw: object) -> Resolution:
+        """`resolve_kind` for a writer: it never files a source under a deprecated kind."""
+        return self._for_write(self.resolve_kind(raw), self.kinds, self.kind_aliases)
+
+    def resolve_domain_for_write(self, raw: object) -> Resolution:
+        """`resolve_domain` for a writer: it never files a source under a deprecated domain."""
+        return self._for_write(self.resolve_domain(raw), self.domains, self.domain_aliases)
+
+    def _for_write(
+        self,
+        resolution: Resolution,
+        definitions: Mapping[str, Definition],
+        aliases: Mapping[str, str],
+    ) -> Resolution:
+        """A writer takes a deprecated key's active replacement, or records the value as
+        unregistered when the key has none. Readers keep resolving the deprecated key, because
+        pages still carry it."""
+        if resolution.status != "deprecated":
+            return resolution
+        seen = {resolution.key}
+        current = resolution
+        while current.status == "deprecated":
+            target = current.replaced_by
+            if target is not None:
+                target = aliases.get(target, target)
+            if target is None or target in seen or target not in definitions:
+                return Resolution(
+                    axis=resolution.axis,
+                    raw=resolution.raw,
+                    key=resolution.key,
+                    label=derive_label(resolution.key),
+                    path_label=derive_path_label(resolution.key),
+                    status="unregistered",
+                    selected_spec=self.selected_spec,
+                    deprecated_from=resolution.key,
+                )
+            seen.add(target)
+            current = self._resolve(resolution.axis, target, definitions, aliases)
+        return replace(current, raw=resolution.raw, deprecated_from=resolution.key)
 
     def domain_ancestors(self, key: str) -> tuple[str, ...]:
         """The domains above `key`, nearest first. The one resolver for a domain's parent chain.
@@ -920,6 +962,27 @@ class TaxonomyPlan:
 
         return vocabulary_contract.first_use_lines(self.added(), self.version)
 
+    def record_promotions(self, root: Path) -> None:
+        """Record the keys this plan registered, as a registry save does. Call it once the
+        plan's writes have committed."""
+        if not self.writes or self.version is None or self.selected_spec is None:
+            return
+        from . import promotions
+
+        rendered = self.writes[0].content
+        for axis in dict.fromkeys(item.axis for item in self.introductions):
+            spec = _spec_for_axis(axis)
+            # The two axes share one file; the selected binding decides where it lives.
+            spec = replace(
+                spec,
+                instance_id=self.selected_spec.instance_id,
+                binding_revision=self.selected_spec.binding_revision,
+                overlay=self.selected_spec.overlay,
+                stem=self.selected_spec.stem,
+            )
+            added = tuple(item.key for item in self.introductions if item.axis == axis)
+            promotions.record_registry(root, spec, added, rendered, version=self.version)
+
 
 _BOOTSTRAP_HEADER = f"""\
 # Source-taxonomy vocabulary for captured sources.
@@ -1333,6 +1396,20 @@ def _domain_removal_usage(vault_root: Path, snapshot: vocabulary_registry.Snapsh
 _LABEL_FIELDS = frozenset(
     {"label", "description", "aliases", "status", "replaced_by", "attributes"}
 )
+
+def deprecation_warning(resolution: Resolution) -> str:
+    """The finding a writer reports when it skipped a deprecated key (`Resolution.deprecated_from`)."""
+    axis = resolution.axis.upper()
+    if resolution.status == "unregistered":
+        return (
+            f"DEPRECATED_{axis}: {resolution.deprecated_from!r} is deprecated and has no "
+            "replacement; recorded as an unregistered value."
+        )
+    return (
+        f"DEPRECATED_{axis}: {resolution.deprecated_from!r} is deprecated; "
+        f"recorded as {resolution.key!r}."
+    )
+
 
 def _spec_for_axis(axis: str) -> vocabulary_registry.RegistrySpec:
     return KIND_SPEC if axis == "source_kind" else DOMAIN_SPEC

@@ -28,6 +28,7 @@ from . import (
     project_keys,
     semantic_writes,
     sensitivity_classes,
+    source_taxonomy,
     temporal,
     vocabulary_resolution,
 )
@@ -214,6 +215,7 @@ def set_frontmatter_field(
     )
 
     topic_writes: tuple[PlannedWrite, ...] = ()
+    topic_plan: source_taxonomy.TaxonomyPlan | None = None
     topic_warnings: list[str] = []
     if field == "topics":
         try:
@@ -322,6 +324,8 @@ def set_frontmatter_field(
         warnings.append(f"partial write — reconcile on desktop: {error}")
         raise
     warnings.extend(committed.receipt_warnings())
+    if topic_plan is not None:
+        topic_plan.record_promotions(vault_root)
 
     return SetFrontmatterResult(
         path=rel_path,

@@ -883,6 +883,73 @@ def test_a_deprecated_key_still_works_and_says_so(
     result = _capture(vault, source_schema, source_type="memo", title="Old memo")
     assert any("DEPRECATED_SOURCE_KIND" in warning for warning in result.warnings)
     assert any("correspondence" in warning for warning in result.warnings)
+    # The writer files the capture under the replacement, not under the deprecated key.
+    assert _frontmatter(vault, result.path)["source_type"] == "correspondence"
+
+
+def _promoted_keys(vault: Path) -> set[tuple[str, str]]:
+    from exomem import review_state
+
+    rows = review_state.ReviewStateStore(vault).load()["promotions"].values()
+    return {
+        (subject["registry"], subject["key"])
+        for row in rows
+        if row["kind"] == "registry"
+        for subject in row["subjects"]
+    }
+
+
+def test_a_capture_that_registers_keys_records_each_as_a_promotion(
+    vault: Path, source_schema: schema_module.SourceSchema
+) -> None:
+    """Catches a self-registering writer that adds keys with no promotion record, so the next
+    session never learns the capture grew the vocabulary and the owner cannot revert it."""
+    _capture(
+        vault, source_schema, source_type="field-notebook", domain="agroforestry",
+        document_form="field-log", title="Notebook entry",
+    )
+
+    assert _promoted_keys(vault) == {
+        ("source-kinds", "field-notebook"),
+        ("domains", "agroforestry"),
+        ("document-forms", "field-log"),
+    }
+
+
+def test_a_capture_does_not_file_under_a_deprecated_key_that_has_no_replacement(
+    vault: Path, source_schema: schema_module.SourceSchema
+) -> None:
+    """Catches a writer that keeps selecting a key the owner reverted: the value is recorded as
+    unregistered with a finding, and the registry is neither re-registered nor changed."""
+    from exomem import document_forms
+
+    st.registry_path(vault).parent.mkdir(parents=True, exist_ok=True)
+    st.registry_path(vault).write_text(
+        "schema_version: 1\nsource_kinds:\n  field-notebook:\n    label: Field notebook\n"
+        "    status: deprecated\ndomains: {}\n",
+        encoding="utf-8",
+    )
+    document_forms.registry_path(vault).write_text(
+        "schema_version: 1\nentries:\n  field-log:\n    label: Field log\n    status: deprecated\n",
+        encoding="utf-8",
+    )
+    before = (
+        st.registry_path(vault).read_text(encoding="utf-8"),
+        document_forms.registry_path(vault).read_text(encoding="utf-8"),
+    )
+
+    result = _capture(
+        vault, source_schema, source_type="field-notebook", document_form="field-log",
+        title="Notebook entry",
+    )
+
+    assert any("DEPRECATED_SOURCE_KIND" in warning and "unregistered" in warning for warning in result.warnings)
+    assert any("DEPRECATED_DOCUMENT_FORM" in warning for warning in result.warnings)
+    assert before == (
+        st.registry_path(vault).read_text(encoding="utf-8"),
+        document_forms.registry_path(vault).read_text(encoding="utf-8"),
+    )
+    assert _promoted_keys(vault) == set()
 
 
 def test_the_published_tool_schema_never_carries_a_vaults_own_vocabulary(

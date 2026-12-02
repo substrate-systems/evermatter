@@ -540,7 +540,7 @@ def _projection(
     lenient registry, as it did before the strict seam.
     """
     if not domain:
-        kind_resolution = taxonomy.resolve_kind(kind)
+        kind_resolution = taxonomy.resolve_kind_for_write(kind)
         return kind_resolution, None, _destination(vault_root, rel, kind_resolution, None)
     try:
         binding = vocabulary_resolution.resolve_source_domain(
@@ -549,8 +549,8 @@ def _projection(
     except vocabulary_resolution.VocabularyResolutionError as error:
         if supplied or error.code != "INVALID_DOMAIN_TAXONOMY":
             raise
-        kind_resolution = taxonomy.resolve_kind(kind)
-        domain_resolution = taxonomy.resolve_domain(domain)
+        kind_resolution = taxonomy.resolve_kind_for_write(kind)
+        domain_resolution = taxonomy.resolve_domain_for_write(domain)
         return (
             kind_resolution,
             domain_resolution,
@@ -686,7 +686,7 @@ def _propose(
     proposed_domain: str | None = None
     domain_evidence: list[str] = []
     if domain is not None:
-        proposed_domain = taxonomy.resolve_domain(domain).key
+        proposed_domain = taxonomy.resolve_domain_for_write(domain).key
         domain_evidence.append("supplied by the caller")
     elif current_domain is None:
         # `Sources/<Kind>/<Domain>/<file>.md` — the segment under the kind is a
@@ -707,7 +707,7 @@ def _propose(
     proposed_kind: str | None = None
     kind_evidence: list[str] = []
     if source_kind is not None:
-        proposed_kind = taxonomy.resolve_kind(source_kind).key
+        proposed_kind = taxonomy.resolve_kind_for_write(source_kind).key
         kind_evidence.append("supplied by the caller")
     elif current_kind in source_taxonomy.UNCHOSEN_KINDS:
         # Deliberately no title or content heuristics. A kind guessed from a
@@ -1571,6 +1571,7 @@ def reclassify(
         "domain": _recorded(front, "domain"),
     }
     plan: source_taxonomy.TaxonomyPlan | None = None
+    skipped_warnings: tuple[str, ...] = ()
     if pointer_only:
         # A pointer repair leaves the classification, and so the location, as stated.
         _refuse_episode_kind(current_kind, None)
@@ -1601,6 +1602,11 @@ def reclassify(
         )
         kind_key = kind_resolution.key
         corrected_domain = domain_resolution.key if domain_resolution else None
+        skipped_warnings = tuple(
+            source_taxonomy.deprecation_warning(resolution)
+            for resolution in (kind_resolution, domain_resolution)
+            if resolution is not None and resolution.deprecated_from is not None
+        )
     changed = bool(pointer_changes) or (rel, previous["kind"], previous["domain"]) != (
         destination,
         kind_key,
@@ -1652,6 +1658,9 @@ def reclassify(
         preview_digest=preview_digest,
         classification=(kind_key, corrected_domain),
     )
+    if plan:
+        # The correction has committed, so the keys it registered are promotions now.
+        plan.record_promotions(vault_root)
     return ReclassifyResult(
         old_path=rel,
         new_path=written.path,
@@ -1662,7 +1671,7 @@ def reclassify(
         references_updated=written.references_updated,
         path_mentions_updated=written.path_mentions_updated,
         pointer_repointed=written.pointer_repointed,
-        warnings=(*(_introduction_warnings(plan) if plan else ()), *written.warnings),
+        warnings=(*(_introduction_warnings(plan) if plan else ()), *skipped_warnings, *written.warnings),
         vocabulary_receipt=tuple(plan.receipt()) if plan else (),
         repointed=tuple(pointer_changes),
     )
