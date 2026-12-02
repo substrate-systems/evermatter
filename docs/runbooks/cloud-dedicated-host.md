@@ -232,20 +232,19 @@ rules.
     ```bash
     set -euo pipefail
     since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    sleep 1
     workloads="$(sudo k3s kubectl get deployments,daemonsets,statefulsets --all-namespaces \
       --selector 'app.kubernetes.io/name!=exomem-cell' \
-      -o go-template='{{range .items}}{{if not .spec.template.spec.hostNetwork}}{{.metadata.namespace}} {{.kind}}/{{.metadata.name}} {{with .spec.updateStrategy}}{{.type}}{{end}}{{"\n"}}{{end}}{{end}}')"
+      -o go-template='{{range .items}}{{if not .spec.template.spec.hostNetwork}}{{.metadata.namespace}} {{.kind}}/{{.metadata.name}}{{with .spec.updateStrategy}} {{.type}}{{with .rollingUpdate}}{{with .partition}} partition={{.}}{{end}}{{end}}{{end}}{{"\n"}}{{end}}{{end}}')"
     test -n "$workloads"
-    while read -r namespace workload strategy; do sudo k3s kubectl rollout restart --namespace "$namespace" "$workload"; done <<< "$workloads"
-    # rollout status refuses an OnDelete workload; the pod list below catches its pods.
-    while read -r namespace workload strategy; do
-      [ "$strategy" = OnDelete ] || sudo k3s kubectl rollout status --timeout=10m --namespace "$namespace" "$workload"
-    done <<< "$workloads"
+    if grep -E ' (OnDelete|partition=)' <<< "$workloads"; then echo "stop: a workload above keeps its pods on restart"; exit 1; fi
+    while read -r namespace workload _; do sudo k3s kubectl rollout restart --namespace "$namespace" "$workload"; done <<< "$workloads"
+    while read -r namespace workload _; do sudo k3s kubectl rollout status --timeout=10m --namespace "$namespace" "$workload"; done <<< "$workloads"
     sudo k3s kubectl get pods --all-namespaces --selector 'app.kubernetes.io/name!=exomem-cell' \
-      -o go-template='{{range .items}}{{if and (not .spec.hostNetwork) .status.podIP (ne .status.phase "Succeeded") (ne .status.phase "Failed") (lt .metadata.creationTimestamp "'"$since"'")}}{{.metadata.namespace}}/{{.metadata.name}} owner={{range .metadata.ownerReferences}}{{.kind}}{{end}}{{"\n"}}{{end}}{{end}}'
+      -o go-template='{{range .items}}{{if and (not .spec.hostNetwork) .status.podIP (ne .status.phase "Succeeded") (ne .status.phase "Failed") (le .metadata.creationTimestamp "'"$since"'")}}{{.metadata.namespace}}/{{.metadata.name}} owner={{range .metadata.ownerReferences}}{{.kind}}{{end}}{{"\n"}}{{end}}{{end}}'
     ```
 
-    The last command lists each unfinished pod on the pod network, other than a cell's, that has a network sandbox from before the restarts, with its namespace and its owner's kind. Delete a listed pod only when its owner is a `ReplicaSet`, `DaemonSet` or `StatefulSet` outside the cell namespaces (`exo-cell-*`); its controller starts a new one. Leave every other listed pod to finish: a pod with `owner=` empty, a Job's pod, or any pod in a cell namespace, which cellctl owns. Run the command again once they finish. Expected result: it lists nothing.
+    The block stops before any restart if a workload uses `OnDelete` or a partition, because a restart would keep its pods; restart such a workload by its own procedure first. `rollout status` then waits until each workload's new pods are ready. The last command lists each unfinished pod on the pod network, other than a cell's, whose network sandbox is older than the restarts, such as a Job's pod or a pod with no owner. Let each one finish, then run the last command again. Expected result: it lists nothing.
 
 Expected result: each run reports "Require the flannel device and new pods at
 the configured MTU" as passed. Step 6 prints `wireguard` for every node. Step 7
