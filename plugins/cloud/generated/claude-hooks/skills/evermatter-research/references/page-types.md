@@ -588,6 +588,12 @@ typed relation in `## Relations`, such as `- friend_of [[Other Person]]`, and do
 `relationship`. How this person relates to the user is also a typed relation, on this page and
 pointing at the owner's own page: see [People and the owner's page](writing.md#people-and-the-owners-page).
 
+`relationship` is relative to the vault's owner: `relationship: mother` says that this person is the owner's
+mother. Write the role as the owner's relative, never as the person's role towards someone else. Recall reads
+a value that equals a role in the `relationship-roles` registry as a name for the person ("my mother"), so a
+wrong role makes recall resolve the wrong person. [Recall](recall.md#relatives-named-by-role) covers the phrases,
+and [vocabulary](vocabulary.md#relationship-roles) covers adding a role.
+
 ```markdown
 # Jordan Lee
 

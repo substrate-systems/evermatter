@@ -256,9 +256,10 @@ TRANSPORTS = ("stdio", "http")
 ACTORS = ("claude", "claude-hookless", "openai", *skills_client.SKILL_CLIENT_MODES)
 #: What a Claude actor is shown: `full` is the shipped plugin, `mcp` only the arm's MCP server.
 SURFACES = ("full", "mcp")
-#: The actors that `--surface` reaches: the Claude Code actors that `play_claude` drives. The skills-only
-#: actors serve their own fixed surface, and the OpenAI actor has no plugin to leave out.
-SURFACE_ACTORS = ("claude", "claude-hookless")
+#: The Claude Code actors that `play_claude` drives: the only actors that `--surface` reaches and that read a
+#: project CLAUDE.md. The skills-only actors serve their own fixed surface and stand in for a chat app, which
+#: has no CLAUDE.md; the OpenAI actor has no plugin to leave out and never reads the work directory.
+CLAUDE_CODE_ACTORS = ("claude", "claude-hookless")
 #: A case file's `incident` line: the failure's date and its mechanism in neutral words.
 INCIDENT_LINE = re.compile(r"\d{4}-\d{2}-\d{2}: \S.*")
 #: The comparisons of a `current_source` or `collection_row` condition: the checks' own closed set, not a vocabulary.
@@ -2177,9 +2178,9 @@ def play_unit(
     **session,
 ) -> dict:
     """Seed the unit's vault, play its session and score it (``run_unit``, once its coordinator runs)."""
-    # The bare `mcp` surface measures the server's own instructions, and the skills-only classes stand in for a
-    # chat app, which has no project CLAUDE.md: neither session gets the learning instruction.
-    instruction = session.get("surface") != "mcp" and actor not in skills_client.SKILL_CLIENT_MODES
+    # Only a Claude Code actor reads a project CLAUDE.md, and its bare `mcp` surface measures the server's own
+    # instructions: every other session is seeded without the learning instruction.
+    instruction = actor in CLAUDE_CODE_ACTORS and session.get("surface") != "mcp"
     seeded, record, work = seed_unit(case, arm, root, arm_env, store, instruction=instruction)
     if store:
         # Every process of the unit from here serves or reads the store, so each carries the lease settings.
@@ -2541,10 +2542,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.surface != "full":
         # The skills-only and OpenAI actors serve their own fixed surface: refuse rather than skip.
         other = sorted(
-            {args.actor or case.get("client", "claude") for case in cases} - set(SURFACE_ACTORS)
+            {args.actor or case.get("client", "claude") for case in cases} - set(CLAUDE_CODE_ACTORS)
         )
         if other:
-            raise SystemExit(f"--surface {args.surface} reaches only {SURFACE_ACTORS}, not {other}")
+            raise SystemExit(f"--surface {args.surface} reaches only {CLAUDE_CODE_ACTORS}, not {other}")
     if not args.admit:
         # The replay set is its admission record: a case whose digest no line admits has never run.
         unadmitted = [case["id"] for case in cases if case["digest"] not in admitted]
@@ -2635,7 +2636,7 @@ def main(argv: list[str] | None = None) -> None:
             }
             if claude:
                 session["executable"] = envelope.executable
-            if actor in SURFACE_ACTORS:
+            if actor in CLAUDE_CODE_ACTORS:
                 session["surface"] = args.surface
             for name in list(arms) if rep % 2 else list(reversed(arms)):
                 # A neutral id: no session or judge directory carries the arm's name.
