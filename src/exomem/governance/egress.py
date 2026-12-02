@@ -2961,17 +2961,50 @@ def _visible_candidates(
 
 
 def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> memory_refs.ReferenceIndex:
-    """Create a reference lookup for caller-facing page and recall replies."""
+    """Create a reference lookup for caller-facing page and recall replies.
+
+    Proven scope facts decide ordinary duplicates. Read the session's named paths once,
+    then run the exact per-path check for those paths and any with unproven membership.
+    """
 
     if not caller_restricted(vault_root):
         return memory_refs.ReferenceIndex(vault_root)
 
-    def admit_owners(paths: Iterable[str]) -> Iterable[str]:
-        from ..vault_store import read as store_read
+    basis: ReleaseBasis | None = None
+    granted: frozenset[str] | None = None
+    levels: dict[frozenset[str], int] = {}
 
-        wanted = tuple(paths)
-        with store_read.snapshot(vault_root) as snapshot, snapshot.prefetch(wanted):
-            return _visible_candidates(vault_root, wanted, principal=None, purpose=purpose)
+    def admit_owners(paths: Iterable[str]) -> Iterable[str]:
+        from . import page_admission
+
+        nonlocal basis, granted
+        with release_decision_context(vault_root):
+            if basis is None:
+                basis = release_basis(vault_root, purpose=purpose)
+                granted = session_grant_paths(vault_root, basis)
+            if basis.withheld:
+                return ()
+            wanted = [
+                path for path in paths
+                if not reserved_paths.classify_logical(path).blocked
+                and not lifecycle.is_tombstoned_in(basis.tombstones, path)
+            ]
+            ordinary = [path for path in wanted if granted is not None and path not in granted]
+            scopes = page_admission.scopes_many(vault_root, ordinary, basis.policy)
+            visible = []
+            exceptional = []
+            for path in wanted:
+                memberships = scopes.get(path)
+                if memberships is None:
+                    exceptional.append(path)
+                else:
+                    if memberships not in levels:
+                        levels[memberships] = scope_set_level(basis, memberships)
+                    if levels[memberships] > LEVEL_NONE and _identity_path_accessible(vault_root, path):
+                        visible.append(path)
+            if exceptional:
+                visible.extend(_visible_candidates(vault_root, exceptional, principal=None, purpose=purpose))
+            return visible
 
     return memory_refs.ReferenceIndex(vault_root, admit_settled_owners=admit_owners)
 
@@ -9270,26 +9303,26 @@ class ReleaseBasis:
     grants_hash: str
 
 
-def release_basis(vault_root: Path) -> ReleaseBasis:
+def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBasis:
     """The basis for the caller bound to this context: the inputs `release_walk_filter` reads for it."""
     root = Path(vault_root)
     who = effective_principal()
     compiled = policy_module.load(root)
     tombstones = lifecycle.tombstoned_paths(root)
-    filtering = restricted_release_filter(root) is not None
+    filtering = restricted_release_filter(root, purpose=purpose) is not None
     withheld = compiled.blocked or not who.resolved
-    purpose: str | None = None
+    declared_purpose: str | None = None
     denied: frozenset[str] = frozenset()
     if not withheld:
         try:
-            purpose = _declared_purpose(root, who, None)
+            declared_purpose = _declared_purpose(root, who, purpose)
             denied = connector_boundary.admission_identity(root, who, compiled)[0]
         except (AuthorizationSessionDecisionUnavailable, connector_boundary.BoundaryUnavailable):
             withheld = True
     # `_decide_path` under a bound writer refuses another caller's operation, which a class decision would skip.
-    withheld = withheld or not _bound_operation_decides_as(root, compiled, who, purpose)
+    withheld = withheld or not _bound_operation_decides_as(root, compiled, who, declared_purpose)
     return ReleaseBasis(
-        filtering, withheld, compiled, who, purpose, denied, tombstones,
+        filtering, withheld, compiled, who, declared_purpose, denied, tombstones,
         "" if withheld else _grants_hash(compiled),
     )
 

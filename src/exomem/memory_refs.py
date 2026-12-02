@@ -979,13 +979,15 @@ class ReferenceIndex:
         }
         duplicate_ids: set[str] = set()
         if ids:
-            id_placeholders = ",".join("?" for _ in ids)
+            id_values = ",".join("(?)" for _ in ids)
+            source = _identities(conn)
             duplicate_ids = {
                 str(row[0])
                 for row in conn.execute(
-                    f"SELECT exomem_id FROM {_identities(conn)} "  # noqa: S608 - placeholders only
-                    f"WHERE status = 'valid' AND exomem_id IN ({id_placeholders}) "
-                    "GROUP BY exomem_id HAVING COUNT(*) > 1",
+                    f"WITH wanted(id) AS (VALUES {id_values}) "  # noqa: S608 - placeholders only
+                    "SELECT id FROM wanted WHERE EXISTS ("
+                    f"SELECT 1 FROM {source} WHERE status = 'valid' AND exomem_id = wanted.id "
+                    "LIMIT 1 OFFSET 1)",
                     sorted(ids),
                 ).fetchall()
             }
@@ -2017,20 +2019,41 @@ def _unique_admitted_owners(
     """Find each duplicated id's sole visible owner. None marks several visible owners."""
     owners: dict[str, str | None] = {}
     undetermined = set(ids)
-    with contextlib.closing(_query_indexed_owners(conn, ids)) as cursor:
-        while undetermined and (rows := cursor.fetchmany(REFS_QUERY_CHUNK)):
-            request_budget.checkpoint()
-            pending = [(key, path) for key, path in rows if key in undetermined]
-            if not pending:
-                continue
-            admitted = set(admit_owners(path for _, path in pending))
-            for identifier, path in pending:
-                if path in admitted:
-                    if identifier in owners:
-                        owners[identifier] = None
-                        undetermined.discard(identifier)
-                    else:
-                        owners[identifier] = path
+    source = _identities(conn)
+    row_key = "rowid" if source == "identities" else "identity_rowid"
+    select = f"SELECT exomem_id, path, {row_key} FROM {source} WHERE status = 'valid'"  # noqa: S608
+    after_id, after_row = "", 0
+    while undetermined:
+        request_budget.checkpoint()
+        rows = []
+        # A separate equality seek lets SQLite use rowid in the id index instead of rescanning
+        # earlier owners of this id for every page, as the compound inequality would.
+        if after_id in undetermined:
+            rows = conn.execute(
+                f"{select} AND exomem_id = ? AND {row_key} > ? ORDER BY {row_key} LIMIT ?",
+                (after_id, after_row, REFS_QUERY_CHUNK),
+            ).fetchall()
+        remaining = REFS_QUERY_CHUNK - len(rows)
+        later = sorted(identifier for identifier in undetermined if identifier > after_id)
+        if remaining and later:
+            placeholders = ",".join("?" for _ in later)
+            rows.extend(conn.execute(
+                f"{select} AND exomem_id IN ({placeholders}) ORDER BY exomem_id, {row_key} LIMIT ?",
+                (*later, remaining),
+            ).fetchall())
+        if not rows:
+            break
+        admitted = set(admit_owners(path for _, path, _ in rows))
+        for identifier, path, _ in rows:
+            if path in admitted:
+                if identifier in owners:
+                    owners[identifier] = None
+                    undetermined.discard(identifier)
+                else:
+                    owners[identifier] = path
+        if len(rows) < REFS_QUERY_CHUNK:
+            break
+        after_id, _, after_row = rows[-1]
     return owners
 
 

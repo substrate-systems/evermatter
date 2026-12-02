@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 from contextlib import closing
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
@@ -36,7 +38,7 @@ from test_vault_store_readers import EXTERNAL
 from exomem import memory_refs
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import egress
+from exomem.governance import authorization_session_authority, authorization_session_lifecycle, egress
 from exomem.governance.principal import request_scope
 from exomem.vault_store import derivation, read, rederive, write
 
@@ -132,24 +134,47 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
     assert CLAIM in named and not (twins & named)
     assert memory_refs.ReferenceIndex(vault).ref_for_path(CLAIM) is None
 
+    # Force more than one owner page to exercise the seek without a large migrated fixture.
+    monkeypatch.setattr(memory_refs, "REFS_QUERY_CHUNK", 4)
+    context = authorization_session_lifecycle.AuthorizationSessionContext(
+        session_id="authorization-session:0123456789abcdef0123456789abcdef",
+        principal_id=EXTERNAL.audience_id, issuer_family="mcp-oauth", cell_id="fixture-cell",
+        logical_vault_id="fixture-vault", keyring_id="fixture-keyring", credential_generation=1,
+        expires_at=1_900_000_000,
+    )
+    session = replace(EXTERNAL, purpose="support", verified_authorization_session=context)
+    grant_reads = []
+
+    def active_grants(**kwargs):
+        grant_reads.append(kwargs["path"])
+        return (), "no-grants"
+
+    def grant_candidates(_connection, **_kwargs):
+        grant_reads.append(None)  # one lookup of the session's named paths
+        return ()
+
     statements = []
-    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
-        snapshot.connection.set_trace_callback(statements.append)
-        try:
-            page = answer(command, vault, {**arguments, "links": False}, source_schema, store=True)
-        finally:
-            snapshot.connection.set_trace_callback(None)
+    with monkeypatch.context() as patch:
+        patch.setattr(egress.store, "open_authorization_session_read_connection",
+                      lambda _root: SimpleNamespace(close=lambda: None))
+        patch.setattr(authorization_session_authority, "active_session_grants", active_grants)
+        patch.setattr(authorization_session_authority, "active_session_grants_for_projection_resolver",
+                      grant_candidates)
+        with request_scope(session), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+            snapshot.connection.set_trace_callback(statements.append)
+            try:
+                page = answer(command, vault, {**arguments, "links": False}, source_schema, store=True)
+            finally:
+                snapshot.connection.set_trace_callback(None)
     assert page.get("ref") == memory_refs.memory_ref(identity)
-    metadata_reads = [
-        sql for sql in statements if "store_pages_meta" in sql and any(path in sql for path in twins)
-    ]
-    assert any(all(path in sql for path in twins) for sql in metadata_reads), metadata_reads
-    assert not [sql for sql in metadata_reads if "WHERE path = " in sql], metadata_reads
-    body_point_reads = [
+    assert grant_reads.count(None) == 1 and not (set(grant_reads) & twins), grant_reads
+    scope_reads = [sql for sql in statements if "page_admission" in sql and any(path in sql for path in twins)]
+    assert 1 < len(scope_reads) < len(twins), scope_reads
+    body_reads = [
         sql for sql in statements
-        if ", body FROM " in sql and " WHERE path = " in sql and any(path in sql for path in twins)
+        if "body FROM " in sql and "store_pages" in sql and any(path in sql for path in twins)
     ]
-    assert body_point_reads == []
+    assert body_reads == []
 
     def point_and_hit_refs():
         page = external_answer(command, vault, arguments, source_schema)

@@ -46,7 +46,8 @@ TRUSTED_SOURCES = {
     "store_pages": "SELECT * FROM store_pages WHERE path = path",
     "store_pages_meta": f"SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX} WHERE path = path",
     "page_admission": "SELECT * FROM page_admission WHERE path = path",
-    "identities": "SELECT * FROM identities WHERE path = path",
+    # The id index orders equal ids by rowid. The alias lets a keyed reader resume there.
+    "identities": "SELECT *, rowid AS identity_rowid FROM identities WHERE path = path",
     "prior_paths": "SELECT * FROM prior_paths WHERE path = path",
     "page_scope_set": "SELECT * FROM page_scope_set WHERE path = path",
     "scope_set": "SELECT * FROM scope_set WHERE scope_set_id = scope_set_id",
