@@ -26,11 +26,9 @@ _Decision = TypeVar("_Decision")
 #: Pages of rows read to find one id. A collection larger than this refuses rather than guess.
 _MAX_SCAN_PAGES = 20
 _SCAN_LIMIT = 500
-#: The reply fields that can carry a row's id, in order: the first one the collection does not declare.
-#: They are this tool's own reply names, not data, so code fixes them.
-_ID_SLOTS = ("id", "row_id")
 #: Where a reply puts a row's id, said once for each message that sends a caller to it.
-ID_SLOT_RULE = f"`{_ID_SLOTS[0]}` (`{_ID_SLOTS[1]}` where the collection declares its own `{_ID_SLOTS[0]}` field)"
+ID_SLOT_RULE = (f"`{page_ids.ROW_ID_SLOTS[0]}` (`{page_ids.ROW_ID_SLOTS[1]}` where the collection declares "
+                f"its own `{page_ids.ROW_ID_SLOTS[0]}` field)")
 
 
 def is_record_key(value: str) -> bool:
@@ -109,7 +107,7 @@ def mark_rows(result: Any, *, profile: str) -> Any:
     """`result` with an `id` on each row that carries its key and version.
 
     A field the collection declares is stored data and stays. The id goes under the first of
-    `_ID_SLOTS` that the collection does not declare, and a row that declares both has no short id.
+    `ROW_ID_SLOTS` that the collection does not declare, and a row that declares both has no short id.
     """
     rows = result.get("rows") if isinstance(result, Mapping) else None
     if not isinstance(rows, list):
@@ -117,7 +115,7 @@ def mark_rows(result: Any, *, profile: str) -> Any:
     for row in rows:
         if not isinstance(row, dict):
             continue
-        slot = next((name for name in _ID_SLOTS if name not in row), None)
+        slot = next((name for name in page_ids.ROW_ID_SLOTS if name not in row), None)
         if slot is not None and (found := row_id(profile, row)) is not None:
             row[slot] = found
     return result
@@ -132,7 +130,7 @@ def mark_receipt(receipt: dict[str, Any], key: object, version: object) -> None:
     commits no single row names none.
     """
     if isinstance(key, str) and isinstance(version, str):
-        receipt[_ID_SLOTS[0]] = page_ids.part_id(key, version)
+        receipt[page_ids.ROW_ID_SLOTS[0]] = page_ids.part_id(key, version)
 
 
 def id_head(item_id: str) -> str:

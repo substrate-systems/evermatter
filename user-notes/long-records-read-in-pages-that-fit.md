@@ -1,4 +1,4 @@
 ---
 title: Long records read in pages that fit
 ---
-When your assistant reads a big list of records, each reply now stays a safe size and leaves out very long text unless asked, and one huge record arrives in pieces instead of failing.
+Your assistant reads long lists of records in smaller replies, leaves out only text marked as long unless asked, and reads huge records in pieces.

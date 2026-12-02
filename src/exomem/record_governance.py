@@ -2140,12 +2140,15 @@ def _released_page_bytes(manifest: collections.CollectionManifest, candidate: re
     It runs the page through the release that the reply takes (the default-deny envelope and the terminal
     scrubber), so the reader's check and the caller's reply count the same bytes.
     """
+    from . import collection_refs
+
     reply = project_query_result(candidate, manifest, output_format=None)
     if not isinstance(reply.get("rows"), list):
         # A refusal has no row list. Halve the candidate when retrying its prefix.
         return 2 * record_page.BUDGET_BYTES
-    cleaned, _blocked = scrubber.scrub_value(reply)
-    return record_page.mcp_bytes(cleaned) + record_page.ROW_ID_BYTES * len(candidate.rows)
+    marked = collection_refs.mark_rows(reply, profile="records")
+    cleaned, _blocked = scrubber.scrub_value(marked)
+    return record_page.mcp_bytes(cleaned)
 
 
 def links_without_page(values: Sequence[str]) -> dict[str, Any]:

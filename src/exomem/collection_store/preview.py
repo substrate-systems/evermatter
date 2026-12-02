@@ -899,7 +899,7 @@ def dispatch(
                     result = record_governance.query_collection(
                         vault_root, manifest, **args,
                         page=record_page.flat_request(
-                            detail=detail, aggregate=args.get("aggregate"),
+                            manifest=manifest, detail=detail, aggregate=args.get("aggregate"),
                             output_format=args.get("output_format"), include_agent_history=include_history,
                             item_key=key))
                     output_format = args.get("output_format")

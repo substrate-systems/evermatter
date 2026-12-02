@@ -11,9 +11,12 @@ import hashlib
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import page_ids
+
+if TYPE_CHECKING:
+    from .structured_collections import CollectionManifest
 
 #: The most bytes of UTF-8 that the complete MCP tool result of a flat query may take. A local client
 #: shows a larger result as a file preview, and a hosted client may use another threshold, so this
@@ -48,10 +51,10 @@ def copy_cost(value: Any) -> int:
     return len(compact.encode("utf-8")) + len(json.dumps(compact, ensure_ascii=False)[1:-1].encode("utf-8"))
 
 
-#: The bytes that a row's `id` field and the comma before it add to the final result.
-ROW_ID_BYTES = copy_cost({"id": page_ids.part_id("k", "v")}) - copy_cost({}) + 2
-#: The bytes of a row's `id` and of the separator that a row after the first adds to the final result.
-ROW_OVERHEAD_BYTES = ROW_ID_BYTES + 2
+#: A conservative estimate for the short id and the separators around the field and the row.
+ROW_OVERHEAD_BYTES = (
+    max(copy_cost({slot: page_ids.part_id("k", "v")}) for slot in page_ids.ROW_ID_SLOTS) - copy_cost({}) + 4
+)
 
 
 #: The bytes that the MCP SDK adds to every tool result for a current client: the server's identity and the
@@ -87,8 +90,8 @@ def wrapper_reserve() -> int:
 
 
 def flat_request(
-    *, detail: str | None, view: Any = None, aggregate: Any = None, output_format: str | None = None,
-    include_agent_history: bool | None = None, item_key: str | None = None, dataset: bool = False,
+    *, manifest: CollectionManifest, detail: str | None, view: Any = None, aggregate: Any = None,
+    output_format: str | None = None, include_agent_history: bool | None = None, item_key: str | None = None,
 ) -> PageRequest | None:
     """The page request of a flat structured query on the MCP `query_records` seam, else None.
 
@@ -98,8 +101,9 @@ def flat_request(
     """
     from . import command_surface
 
-    if (not command_surface.serves_no_rendered() or view is not None or aggregate is not None or dataset
-            or output_format is not None or include_agent_history is True or item_key is not None):
+    if (not command_surface.serves_no_rendered() or view is not None or aggregate is not None
+            or output_format is not None or include_agent_history is True or item_key is not None
+            or manifest.storage.strategy == "dataset"):
         return None
     return PageRequest(detail=detail)
 

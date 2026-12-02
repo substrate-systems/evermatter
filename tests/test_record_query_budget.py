@@ -284,6 +284,50 @@ item_schema:
 """
 
 
+def test_a_page_fits_with_the_short_ids_next_to_stored_ids(build, vault) -> None:
+    from exomem import record_formats, structured_collections
+
+    directory = vault / "Knowledge Base/Records/Archive"
+    (directory / "Items").mkdir(parents=True)
+    path = directory / "_collection.md"
+    path.write_text("""---
+type: collection
+exomem_id: 4b90b34f-319f-4d8d-8c92-e45124501870
+title: Archive
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: markdown-items
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [edition]
+  fields:
+    edition: {type: string, required: true}
+    id: {type: string}
+    notes: {type: string}
+---
+""", encoding="utf-8")
+    manifest = structured_collections.load_manifest(vault, path)
+    entries = [{"edition": f"a{index}", "id": "publisher-id", "notes": "ordinary paragraph " * 90}
+               for index in range(8)]
+    for index, entry in enumerate(entries):
+        key = f"00000000-0000-4000-8000-{index:012d}"
+        (directory / "Items" / f"{index}.md").write_text(
+            record_formats.render_markdown_item(manifest, entry, key), encoding="utf-8")
+
+    async def scenario(client):
+        return await _read_all(client, {"collection": "Archive", "options": {"detail": "full"}})
+
+    rows = _joined(_session(build(), scenario))
+
+    expected = {entry["edition"]: (entry["id"], entry["notes"]) for entry in entries}
+    assert {row["edition"]: (row["id"], row["notes"]) for row in rows} == expected
+    assert len({row["row_id"] for row in rows}) == len(entries)
+
+
 def _serve_store(tmp_path, monkeypatch, scenario):
     """Run `scenario` on an MCP client of a vault that serves one store-backed collection."""
     from test_collection_store_service import _served_vault, coordinator, offline_create
