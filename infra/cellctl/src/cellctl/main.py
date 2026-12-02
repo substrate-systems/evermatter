@@ -12,7 +12,10 @@ import json
 import logging
 import os
 import re
-from datetime import timedelta
+import sys
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from keycustodian.storage.b2 import B2Config, B2ObjectStorage
@@ -22,6 +25,7 @@ from kubernetes import config as k8s_config
 from .alerts import AlertThresholds
 from .backup_window import DEFAULT_BACKUP_WINDOW, parse_backup_window
 from .barriers import load_barriers
+from .break_glass import BreakGlassSettings, run_reaper
 from .capacity import CapacityConfig, SharedWorkerPolicy
 from .decide import ReconcileConfig
 from .k8s_client import ClusterClient
@@ -252,6 +256,22 @@ def build_alert_thresholds() -> AlertThresholds:
     )
 
 
+def build_break_glass_settings(*, overdue_check: bool) -> BreakGlassSettings:
+    """The break-glass role, TTL label, the label's format and bounds, which the chart renders from `breakGlass` in values.yaml
+    for the reaper and for cellctl's overdue check alike. A missing value fails the process at startup:
+    with no default in code, the chart is the one place each lives. Only the check reads the grace."""
+
+    return BreakGlassSettings(
+        role=_required_env("CELLCTL_BREAK_GLASS_ROLE"),
+        ttl_label=_required_env("CELLCTL_BREAK_GLASS_TTL_LABEL"),
+        ttl_pattern=re.compile(_required_env("CELLCTL_BREAK_GLASS_TTL_PATTERN")),
+        max_ttl=timedelta(seconds=_positive_integer_env("CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS")),
+        overdue_after=(
+            timedelta(seconds=_positive_integer_env("CELLCTL_BREAK_GLASS_OVERDUE_SECONDS")) if overdue_check else None
+        ),
+    )
+
+
 def _json_env(name: str, default: str, kind: type, what: str):
     value = json.loads(os.environ.get(name, default))
     if not isinstance(value, kind):
@@ -420,6 +440,7 @@ def build_cluster_config() -> ClusterConfig:
         storage=build_storage_config(),
         alert_delivery_secret=build_alert_delivery_secret(),
         alert_thresholds=build_alert_thresholds(),
+        break_glass=build_break_glass_settings(overdue_check=True),
         capacity=CapacityConfig(
             csi_driver=os.environ.get("CELLCTL_CSI_DRIVER", "csi.hetzner.cloud"),
             headroom=int(os.environ.get("CELLCTL_ATTACHMENTS_HEADROOM", "5")),
@@ -506,5 +527,47 @@ def run() -> None:
     asyncio.run(serve())
 
 
+def reap() -> None:
+    """The break-glass reaper (D6 amendment, task 4.8): the chart's small Deployment runs this under its
+    own ServiceAccount. It needs no database and no Secret, only the Kubernetes API, and every pass is
+    safe to repeat."""
+
+    logging.basicConfig(level=os.environ.get("CELLCTL_LOG_LEVEL", "INFO"))
+    logging.getLogger("kubernetes.client.rest").setLevel(logging.WARNING)
+    settings = build_break_glass_settings(overdue_check=False)
+    period = timedelta(seconds=_positive_integer_env("CELLCTL_BREAK_GLASS_REAP_PERIOD_SECONDS"))
+    heartbeat_path = _required_env("CELLCTL_HEARTBEAT_PATH")
+    if os.environ.get("KUBERNETES_SERVICE_HOST"):
+        k8s_config.load_incluster_config()
+    else:
+        k8s_config.load_kube_config()
+
+    def heartbeat() -> None:
+        try:
+            Path(heartbeat_path).touch()
+        except OSError as error:
+            logging.getLogger("cellctl").error("break-glass reaper could not touch %s: %s", heartbeat_path, error)
+
+    run_reaper(
+        ClusterClient(k8s.ApiClient()),
+        settings,
+        period,
+        heartbeat=heartbeat,
+        clock=lambda: datetime.now(UTC),
+        sleep=time.sleep,
+    )
+
+
+def main(argv: list[str]) -> None:
+    """No argument runs the controller. `reap` runs the break-glass reaper, which shares the image."""
+
+    if not argv:
+        run()
+    elif argv == ["reap"]:
+        reap()
+    else:
+        raise SystemExit("usage: python3 -m cellctl.main [reap]")
+
+
 if __name__ == "__main__":
-    run()
+    main(sys.argv[1:])

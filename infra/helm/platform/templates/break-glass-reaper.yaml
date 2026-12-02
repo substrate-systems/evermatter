@@ -1,0 +1,199 @@
+{{- if .Values.cellctl.enabled }}
+{{- $name := include "exomem.breakGlass.reaperName" . }}
+{{- $user := include "exomem.breakGlass.reaperUser" . }}
+{{- $glass := .Values.breakGlass }}
+# make-cloud-cells-operator-resistant D6 amendment (task 4.8): the reaper ends break-glass
+# openings. Every period it deletes each break-glass RoleBinding whose TTL has passed. For the last
+# live binding in a namespace, one pass deletes every pod in that namespace, then the binding. The
+# binding is its own marker: a reaper that stops between the two calls leaves it past its TTL, and
+# the next pass repeats both. The reaper runs the cellctl image's `reap` subcommand under its own
+# ServiceAccount, with no database, no Secret and no right to change a binding.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.cellctl.namespace }}
+automountServiceAccountToken: true
+---
+# RBAC cannot scope a right to the cell and scratch namespaces, which exist only at run time, so
+# the reaper holds these two rights cluster-wide and its scope policy below confines both. A
+# compromised reaper can therefore restart cells, which costs availability, and it reads nothing.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["deletecollection"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Values.cellctl.namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.cellctl.namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/part-of: exomem-cloud
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/part-of: exomem-cloud
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 10
+      {{- with .Values.cellctl.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: reaper
+          image: {{ .Values.cellctl.image | quote }}
+          imagePullPolicy: IfNotPresent
+          args: ["reap"]
+          env:
+            - name: CELLCTL_BREAK_GLASS_ROLE
+              value: {{ $glass.role | quote }}
+            - name: CELLCTL_BREAK_GLASS_TTL_LABEL
+              value: {{ $glass.ttlLabel | quote }}
+            - name: CELLCTL_BREAK_GLASS_TTL_PATTERN
+              value: {{ include "exomem.breakGlass.ttlPattern" . | quote }}
+            - name: CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS
+              value: {{ mul (int $glass.maxTtlMinutes) 60 | quote }}
+            - name: CELLCTL_BREAK_GLASS_REAP_PERIOD_SECONDS
+              value: {{ int $glass.reaperPeriodSeconds | quote }}
+            - name: CELLCTL_HEARTBEAT_PATH
+              value: /tmp/break-glass-reaper-heartbeat
+          # The loop touches the heartbeat every pass, so a wedged one restarts after four periods.
+          livenessProbe:
+            exec:
+              command:
+                - python3
+                - -I
+                - -S
+                - -c
+                - "import os,sys,time; p='/tmp/break-glass-reaper-heartbeat'; sys.exit(0 if os.path.exists(p) and time.time()-os.path.getmtime(p) < {{ mul 4 (int $glass.reaperPeriodSeconds) }} else 1)"
+            periodSeconds: 30
+            failureThreshold: 3
+            initialDelaySeconds: 60
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+# exomem-cloud is default-deny (cellctl.yaml). The reaper reaches the Kubernetes API and DNS only.
+# The API server has no stable selector (443 on a managed control plane, 6443 on k3s), so both
+# ports stay open to any destination, as for cellctl's own policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.cellctl.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - ports:
+        - port: 443
+          protocol: TCP
+        - port: 6443
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+# Admission confines the reaper to what it is for: it deletes break-glass bindings, and pods in
+# cell and scratch namespaces, and it does nothing else. "*/*" covers every resource and every
+# subresource, and Kubernetes rejects it listed beside any other resource. Admission cannot see
+# whether a namespace holds an expired binding, so any pod there is in scope. When this fires
+# wrongly, a binding and its sessions stay until the operator acts, and the overdue check alerts.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: exomem-break-glass-reaper-scope
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources: ["*/*"]
+        scope: "*"
+  matchConditions:
+    - name: break-glass-reaper
+      expression: >-
+        request.userInfo.username == '{{ $user }}'
+  validations:
+    - expression: >-
+        request.operation == 'DELETE' && (!has(request.subResource) || request.subResource == '') &&
+        ((request.resource.group == 'rbac.authorization.k8s.io' && request.resource.resource == 'rolebindings' &&
+            oldObject.roleRef.name == '{{ $glass.role }}') ||
+          (request.resource.group == '' && request.resource.resource == 'pods' &&
+            has(request.namespace) && request.namespace.matches('{{ include "exomem.breakGlass.cellOrScratchNamespacePattern" . }}')))
+      message: the break-glass reaper may delete only bindings of {{ $glass.role }} and pods in a cell or scratch namespace.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: exomem-break-glass-reaper-scope
+spec:
+  policyName: exomem-break-glass-reaper-scope
+  validationActions: [Deny]
+{{- end }}

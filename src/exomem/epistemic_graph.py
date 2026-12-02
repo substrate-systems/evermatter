@@ -10808,10 +10808,12 @@ class EpistemicGraphIndex:
         )
         if page is None:
             return False
+        type_basis = type_basis or producer_type_basis(self.vault_root)
         state = semantic_index.current_parent_index_state(
             self.vault_root,
             path,
             source=raw,
+            owner_type_basis=type_basis,
         )
         rows = page_graph_rows(
             self.vault_root,
@@ -10820,7 +10822,7 @@ class EpistemicGraphIndex:
             page=page,
             state=state,
             resolver=resolver,
-            type_basis=type_basis or producer_type_basis(self.vault_root),
+            type_basis=type_basis,
             target_exists=_target_exists_on_disk(self.vault_root),
             landing=_landing_on_disk(self.vault_root),
             entity_names=entity_names,
@@ -15574,7 +15576,7 @@ def _file_node(
     metadata: dict[str, Any] = {
         "page_type": page.page_type,
         "status": frontmatter.get("status") if isinstance(frontmatter.get("status"), str) else None,
-        "scope": page.scope,
+        "scope": page.scope_under(type_basis),
         "origin": "file",
         # One versioned structural summary; readers interpret it per operation.
         STRUCTURAL_METADATA: {
@@ -15584,7 +15586,9 @@ def _file_node(
             **({_ENTITY_MENTION_NAMES: sorted(mention_names)} if mention_names else {}),
         },
     }
-    if page.page_type == "entity" and frontmatter.get("entity_type"):
+    if type_basis.selects(page.page_type, note_types.entity_role) and frontmatter.get(
+        "entity_type"
+    ):
         # The authored label only; each reader resolves it with its own definitions.
         metadata["entity_type_raw"] = str(frontmatter["entity_type"])
     return GraphNode(
@@ -17627,7 +17631,7 @@ class GraphView:
             return row
         metadata = dict(row.get("metadata") or {})
         served = {**row, "metadata": metadata}
-        if metadata.get("page_type") != "entity":
+        if not note_types.entity_hub(metadata.get("page_type")):
             return served
         parent = self.parent(path)
         if parent is None or parent.definitions is None:

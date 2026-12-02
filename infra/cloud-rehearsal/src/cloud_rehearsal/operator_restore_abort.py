@@ -212,7 +212,7 @@ def _start_operator(ctx: Context, snapshot: str, volume_path: str) -> str:
         "RUN if ! command -v openssl >/dev/null; then apt-get update "
         "&& apt-get install -y --no-install-recommends openssl "
         "&& rm -rf /var/lib/apt/lists/*; fi; "
-        "for tool in bash openssl python3 base64 sha256sum awk date seq od tr cut grep tail wc install cp; "
+        "for tool in bash openssl python3 base64 sha256sum awk date seq od tr cut sed grep tail wc install cp; "
         "do command -v \"$tool\" >/dev/null || exit 1; done\n"
         f"ADD --checksum=sha256:{binary['sha256']} --chmod=0755 "
         f"{binary['url']} /usr/local/bin/k3s\n"
@@ -233,9 +233,9 @@ def _start_operator(ctx: Context, snapshot: str, volume_path: str) -> str:
         "--mount", f"type=bind,source={images.REPO_ROOT / 'infra/cellctl/src'},target=/release/infra/cellctl/src,readonly",
         # cellctl's renderer takes the cell names from the key custodian package.
         "--mount", f"type=bind,source={images.REPO_ROOT / 'infra/key-custodian/src'},target=/release/infra/key-custodian/src,readonly",
-        "--tmpfs", "/var/lib/exomem-restore:rw,mode=700,size=64m",
-        # The shipped procedure executes its generated break-glass shim under /dev/shm.
-        "--tmpfs", "/dev/shm:rw,exec,mode=700,size=64m",
+        # The shipped procedure executes its generated kubectl shim in its run directory here.
+        "--tmpfs", "/var/lib/exomem-restore:rw,exec,mode=700,size=64m",
+        "--tmpfs", "/dev/shm:rw,mode=700,size=64m",
         tag, "/opt/restore-observer/observer.py", stack.run_id,
         json.dumps([Path(path).name for path in BACKUP_PATHS]), ctx.a.cell_id, snapshot,
     ])

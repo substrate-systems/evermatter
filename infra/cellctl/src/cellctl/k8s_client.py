@@ -26,6 +26,7 @@ from kubernetes.dynamic import DynamicClient
 
 from .backup_source import FAILURE_CODES as BACKUP_FAILURE_CODES
 from .backup_source import parse_media_census, parse_media_collection, parse_media_storage
+from .break_glass import OpeningBinding
 from .capacity import (
     AttachmentReservation,
     CapacityObservation,
@@ -241,6 +242,7 @@ class ClusterClient:
         self._storage = k8s.StorageV1Api(api_client)
         self._custom = k8s.CustomObjectsApi(api_client)
         self._admission = k8s.AdmissionregistrationV1Api(api_client)
+        self._rbac = k8s.RbacAuthorizationV1Api(api_client)
 
     # -- apply / delete (D4 imperative shell) --
 
@@ -704,6 +706,41 @@ class ClusterClient:
         # deleted without a policy orphans them.
         try:
             self._batch.delete_namespaced_job(name, namespace, propagation_policy="Background")
+        except ApiException as error:
+            if not _not_found(error):
+                raise
+
+    # -- break-glass openings (D6 amendment, task 4.8) --
+    # Like every call here, each request below carries API_REQUEST_TIMEOUT (_bound_requests in __init__).
+
+    def list_break_glass_bindings(self, role: str, ttl_label: str) -> list[OpeningBinding]:
+        """Every RoleBinding of `role` that carries the TTL label, in every namespace, a page at a time.
+        The selector is the label's bare key, so the list grows with openings and not with cells. Admission
+        refuses a binding of the role without the label, so one without it exists only while that policy is
+        absent, and this list does not show it."""
+
+        found = []
+        for binding in _list_labelled_pages(self._rbac.list_role_binding_for_all_namespaces, ttl_label):
+            if binding.role_ref.name == role:
+                found.append(OpeningBinding(
+                    namespace=binding.metadata.namespace,
+                    name=binding.metadata.name,
+                    created_at=binding.metadata.creation_timestamp,
+                    ttl=(binding.metadata.labels or {}).get(ttl_label),
+                ))
+        return found
+
+    def delete_pods_in_namespace(self, namespace: str) -> None:
+        """One call that deletes every pod in `namespace`. Their controllers recreate those that have one."""
+        try:
+            self._core.delete_collection_namespaced_pod(namespace)
+        except ApiException as error:
+            if not _not_found(error):
+                raise
+
+    def delete_break_glass_binding(self, namespace: str, name: str) -> None:
+        try:
+            self._rbac.delete_namespaced_role_binding(name, namespace)
         except ApiException as error:
             if not _not_found(error):
                 raise

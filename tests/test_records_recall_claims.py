@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from exomem import claims, embeddings, recall_policy
+from exomem import claims, embeddings
 from exomem import find as find_module
 
 
@@ -115,7 +115,7 @@ def test_all_claims_reads_only_admitted_source_paths(vault: Path) -> None:
             _row("Knowledge Base/Records/Health/session.md"),
             _row("Knowledge Base/Notes/Insights/ordinary.md"),
         ],
-        identity=recall_policy.recall_policy_identity(vault),
+        identity=claims.claim_identity(vault),
     )
 
     metadata, _matrix = index.all_claims()
@@ -164,7 +164,7 @@ def test_full_claim_rebuild_invalidates_complete_sidecar_when_admitted_page_appe
     index = claims.ClaimIndex(vault)
     index.replace_all(
         [_row("Knowledge Base/Notes/Insights/baseline.md")],
-        identity=recall_policy.recall_policy_identity(vault),
+        identity=claims.claim_identity(vault),
     )
     assert index._recall_identity_current() is True
 

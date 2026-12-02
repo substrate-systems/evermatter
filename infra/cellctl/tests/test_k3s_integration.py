@@ -122,6 +122,10 @@ IMAGE_DIR = CELLCTL_ROOT / "tests" / "_k3s_standin_image"
 BROKEN_IMAGE_DIR = CELLCTL_ROOT / "tests" / "_k3s_standin_image_broken"
 K3S_GATE = REPO_ROOT / "infra/contracts/exomem-hosted-runtime-k3s-gate-v1.json"
 AUDIT_POLICY = REPO_ROOT / "infra/ansible/roles/k3s/files/audit-policy.yaml"
+# The signing cap that the inventory gives the controller manager in the backend window (the `k3s` role's
+# k3s_cluster_signing_duration, empty by default so that no other run restarts the server). The disposable
+# K3s starts with it, as a node with the cap does.
+SIGNING_CAP = "1h"
 K3S_AUDIT_LOG = "/var/lib/rancher/k3s/server/logs/audit.log"
 
 RUN_LIVE = os.environ.get("RUN_CELLCTL_K3S_TEST") == "1"
@@ -259,7 +263,7 @@ def _wait_for(predicate, *, timeout: float, interval: float = 1.0, description: 
 
 
 def _exec_py(k3s_name: str, namespace: str, pod: str, source: str, *, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return _kubectl(k3s_name, [*BREAK_GLASS, "exec", "--namespace", namespace, pod, "--", "python3", "-c", source], check=check)
+    return _kubectl(k3s_name, [*_break_glass(k3s_name, namespace), "exec", "--namespace", namespace, pod, "--", "python3", "-c", source], check=check)
 
 
 def _print_job_diagnostics(k3s_name: str, namespace: str, job_kind: str) -> None:
@@ -371,6 +375,7 @@ def k3s(tmp_path_factory: pytest.TempPathFactory) -> Iterator[K3sCluster]:
                 K3S_IMAGE, "server",
                 "--disable=traefik", "--disable=servicelb",
                 "--write-kubeconfig-mode=600",
+                f"--kube-controller-manager-arg=cluster-signing-duration={SIGNING_CAP}",
                 "--kube-apiserver-arg=feature-gates=PodCertificateRequest=true",
                 "--kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true",
                 "--kube-apiserver-arg=audit-policy-file=/etc/rancher/k3s/audit-policy.yaml",
@@ -415,7 +420,7 @@ def k3s(tmp_path_factory: pytest.TempPathFactory) -> Iterator[K3sCluster]:
             # always exists in production; the chart puts namespaced objects
             # there (cellctl's alert-delivery Role and RoleBinding).
             _run(["docker", "exec", name, "kubectl", "create", "namespace", "exomem-platform"])
-            # Positive exec probes need normal break-glass RBAC even when selected alone.
+            # The break-glass role, its admission policies and the connect guard, which every exec probe below meets.
             _kubectl(name, ["apply", "--filename=-"], documents=_render_platform("templates/operator-access.yaml"))
             yield K3sCluster(
                 name=name,
@@ -3203,11 +3208,57 @@ def test_only_the_edge_namespace_may_name_the_cloud_cluster_issuer(k3s: K3sClust
         assert result.returncode == 0, (document, result.stderr)
 
 
+# make-cloud-cells-operator-resistant D6 amendment (task 4.8): an opening's identity and binding.
+# The chart holds no standing break-glass binding, so work in a cell or scratch namespace needs
+# one RoleBinding of the break-glass role for one user named after that cell, which the chart's
+# admission policy (operator-access.yaml) accepts only in that cell's namespaces. The chart's
+# values name the group, the role, the TTL label and the user-name prefix once.
+BREAK_GLASS_VALUES = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text(encoding="utf-8"))["breakGlass"]
+CELL_OR_SCRATCH_NAMESPACE = re.compile(r"exo-(?:cell-(?P<cell>[a-z2-7]{16})|scratch-(?P<scratch_cell>[a-z2-7]{16})-[0-9a-f]{8})")
+BINDING_POLICY = "exomem-break-glass-binding"
+OPENING_ID = "testopen"
+
+
+def _opening_user(cell_id: str, opening_id: str = OPENING_ID) -> str:
+    return f"{BREAK_GLASS_VALUES['commonNamePrefix']}:{cell_id}:{opening_id}"
+
+
+def _opening_binding(
+    namespace: str, user: str, *, ttl: str | None = "30m", name: str = "opening", role: str = BREAK_GLASS_VALUES["role"],
+    subjects: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    return {
+        "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
+        "metadata": {"name": name, "namespace": namespace,
+                     "labels": {} if ttl is None else {BREAK_GLASS_VALUES["ttlLabel"]: ttl}},
+        "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": role},
+        "subjects": subjects or [{"kind": "User", "name": user, "apiGroup": "rbac.authorization.k8s.io"}],
+    }
+
+
+def _as_opening(user: str) -> list[str]:
+    return [f"--as={user}", f"--as-group={BREAK_GLASS_VALUES['group']}"]
+
+
+def _break_glass(k3s_name: str, namespace: str) -> list[str]:
+    """kubectl's identity flags for work in `namespace`. A cell or scratch namespace is reached as
+    an opening, whose one binding this creates through the chart's own admission policy when it is
+    not there yet. Every other namespace lies outside the connect guard and is reached as the
+    cluster's admin."""
+
+    match = CELL_OR_SCRATCH_NAMESPACE.fullmatch(namespace)
+    if match is None:
+        return []
+    user = _opening_user(match["cell"] or match["scratch_cell"])
+    created = _kubectl(k3s_name, ["create", "--filename=-"], documents=[_opening_binding(namespace, user, ttl="55m")], check=False)
+    assert created.returncode == 0 or "already exists" in created.stderr, created.stderr
+    return _as_opening(user)
+
+
 # harden-exomem-cloud-operator-access tasks 2.2 and 2.3: the chart's D5
 # ValidatingAdmissionPolicy (operator-access.yaml, applied by k3s)
 # on the CONNECT operations it matches. It shipped because this probe showed
 # the API server enforcing it; a failure here means D4 must stand alone.
-BREAK_GLASS = ["--as=break-glass-probe", "--as-group=exomem:break-glass"]
 
 
 def _kubectl_bounded(k3s_name: str, args: list[str], *, seconds: int = 20) -> tuple[int | None, str]:
@@ -3282,21 +3333,473 @@ def test_cell_connect_admission_is_enforced_for_every_identity_but_break_glass(
     print(f"[connect]   exec in {other}: exit={outcome[0]} output={outcome[1]!r}")
     assert outcome[0] == 0, outcome
 
-    print("[connect] observed as the break-glass group:")
+    print("[connect] observed as an opening: the break-glass group and its one binding in the cell's namespaces:")
+    opening = _break_glass(k3s.name, cell)
+    scratch_opening = _break_glass(k3s.name, scratch)
     for described, args in (
-        ("exec", [*BREAK_GLASS, *exec_args]),
-        ("exec in scratch", [*BREAK_GLASS, "exec", "--namespace", scratch, "probe", "--", "true"]),
-        ("ephemeral container", [*BREAK_GLASS, *probes["ephemeral container"]]),
-        ("raw CONNECT portforward", [*BREAK_GLASS, *probes["raw CONNECT portforward"]]),
+        ("exec", [*opening, *exec_args]),
+        ("exec in scratch", [*scratch_opening, "exec", "--namespace", scratch, "probe", "--", "true"]),
     ):
         outcome = _kubectl_bounded(k3s.name, args)
         print(f"[connect]   {described}: exit={outcome[0]} output={outcome[1]!r}")
         assert "exomem-cell-connect-guard" not in outcome[1], (described, outcome)
-        if described != "raw CONNECT portforward":
-            assert outcome[0] == 0, (described, outcome)
+        assert outcome[0] == 0, (described, outcome)
+    # The break-glass role grants neither of these, and RBAC refuses a request before admission sees it.
+    for described, args in (
+        ("ephemeral container", [*opening, *probes["ephemeral container"]]),
+        ("raw CONNECT portforward", [*opening, *probes["raw CONNECT portforward"]]),
+    ):
+        outcome = _kubectl_bounded(k3s.name, args)
+        print(f"[connect]   {described}: exit={outcome[0]} output={outcome[1]!r}")
+        assert outcome[0] not in (None, 0) and "forbidden" in outcome[1].lower(), (described, outcome)
+        assert "exomem-cell-connect-guard" not in outcome[1], (described, outcome)
+
+
+@dataclass
+class OpeningCluster:
+    image: str
+    cell_id: str
+    namespace: str
+    other_namespace: str  # another cell's
+    scratch: str  # the first cell's export scratch namespace
+    outside: str  # not a cell namespace
+
+
+@pytest.fixture(scope="module")
+def opening_cluster(k3s: K3sCluster) -> OpeningCluster:
+    """Two cells' namespaces, one of them with a scratch namespace, and one namespace that is no cell's,
+    each holding one running pod."""
+
+    image = _import_image(k3s.name, _build_standin_image(IMAGE_DIR), repository=STANDIN_REPOSITORY)
+    cell_id, other_id = _cell_id(), _cell_id()
+    cluster = OpeningCluster(
+        image=image, cell_id=cell_id, namespace=f"exo-cell-{cell_id}", other_namespace=f"exo-cell-{other_id}",
+        scratch=f"exo-scratch-{cell_id}-{uuid.uuid4().hex[:8]}", outside="exomem-bg-outside",
+    )
+    namespaces = (cluster.namespace, cluster.other_namespace, cluster.scratch, cluster.outside)
+    _apply_server_side(k3s.name, [{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": name}} for name in namespaces])
+    _apply_server_side(k3s.name, [_probe_pod("probe", name, image) for name in namespaces])
+    for name in namespaces:
+        _wait_pods_ready(k3s.name, name, "probe")
+    return cluster
+
+
+def _create_binding(k3s_name: str, binding: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+    return _kubectl(k3s_name, ["create", "--filename=-"], documents=[binding], check=False)
+
+
+def _wait_for_binding_policy(k3s_name: str, namespace: str) -> None:
+    """Admission takes a moment to enforce a policy that was just applied: a binding that no policy
+    would accept, a group with no TTL, is refused only once it is."""
+
+    probe = _opening_binding(namespace, "unused", ttl=None, name="policy-probe",
+                             subjects=[{"kind": "Group", "name": BREAK_GLASS_VALUES["group"], "apiGroup": "rbac.authorization.k8s.io"}])
+
+    def refused() -> bool:
+        result = _create_binding(k3s_name, probe)
+        if result.returncode == 0:
+            _kubectl(k3s_name, ["delete", "rolebinding", "--namespace", namespace, "policy-probe"], check=False)
+        return result.returncode != 0 and BINDING_POLICY in result.stderr
+
+    _wait_for(refused, timeout=60, interval=2, description=f"the {BINDING_POLICY} policy to deny a group binding")
+
+
+def test_admission_refuses_each_malformed_break_glass_binding_with_its_own_reason(
+    k3s: K3sCluster, opening_cluster: OpeningCluster,
+) -> None:
+    cluster = opening_cluster
+    role, group = BREAK_GLASS_VALUES["role"], BREAK_GLASS_VALUES["group"]
+    _wait_for_binding_policy(k3s.name, cluster.namespace)
+    user = _opening_user(cluster.cell_id)
+    other_cell = cluster.other_namespace.removeprefix("exo-cell-")
+    named_group = [{"kind": "Group", "name": group, "apiGroup": "rbac.authorization.k8s.io"}]
+    refused = {
+        "another cell's namespace": (
+            _opening_binding(cluster.other_namespace, user),
+            "belongs in the namespace of the cell that its user's name names"),
+        "a namespace outside every cell": (
+            _opening_binding(cluster.outside, user),
+            "belongs in the namespace of the cell that its user's name names"),
+        "a user named for another cell": (
+            _opening_binding(cluster.namespace, _opening_user(other_cell)),
+            "belongs in the namespace of the cell that its user's name names"),
+        "the break-glass group as the subject": (
+            _opening_binding(cluster.namespace, user, subjects=named_group),
+            f"no binding may name the group {group}"),
+        "another group as the subject": (
+            _opening_binding(cluster.namespace, user, subjects=[
+                {"kind": "Group", "name": "some-other-team", "apiGroup": "rbac.authorization.k8s.io"}]),
+            "names exactly one subject, and that subject is a User, never a group"),
+        "a service account as the subject": (
+            _opening_binding(cluster.namespace, user, subjects=[
+                {"kind": "ServiceAccount", "name": "default", "namespace": cluster.namespace}]),
+            "names exactly one subject, and that subject is a User, never a group"),
+        "two subjects": (
+            _opening_binding(cluster.namespace, user, subjects=[
+                {"kind": "User", "name": user, "apiGroup": "rbac.authorization.k8s.io"},
+                {"kind": "User", "name": _opening_user(cluster.cell_id, "secondop"), "apiGroup": "rbac.authorization.k8s.io"}]),
+            "names exactly one subject, and that subject is a User, never a group"),
+        "a user that is no opening's name": (
+            _opening_binding(cluster.namespace, "someone-else"),
+            f"binds one user named {BREAK_GLASS_VALUES['commonNamePrefix']}:<cell id>:<opening id>"),
+        "no TTL label": (
+            _opening_binding(cluster.namespace, user, ttl=None),
+            f"carries the label {BREAK_GLASS_VALUES['ttlLabel']}"),
+        "a TTL that is not a duration": (
+            _opening_binding(cluster.namespace, user, ttl="soon"),
+            f"carries the label {BREAK_GLASS_VALUES['ttlLabel']}"),
+        "a TTL one minute over the bound": (
+            _opening_binding(cluster.namespace, user, ttl=f"{BREAK_GLASS_VALUES['maxTtlMinutes'] + 1}m"),
+            f"allows at most {BREAK_GLASS_VALUES['maxTtlMinutes']} minutes"),
+        "a TTL of an hour": (
+            _opening_binding(cluster.namespace, user, ttl="1h"),
+            f"allows at most {BREAK_GLASS_VALUES['maxTtlMinutes']} minutes"),
+        "the group bound to another role": (
+            _opening_binding(cluster.namespace, user, role="view", subjects=named_group, ttl=None),
+            f"no binding may name the group {group}"),
+    }
+    for described, (binding, reason) in refused.items():
+        result = _create_binding(k3s.name, binding)
+        print(f"[binding] {described}: exit={result.returncode} {result.stderr.strip()!r}")
+        assert result.returncode != 0, described
+        assert BINDING_POLICY in result.stderr and reason in result.stderr, (described, result.stderr)
+
+    # The mint takes its role from a ConfigMap. A binding of a wider role to an opening's user would
+    # also outlive it, because the reaper and the overdue check end only bindings of the chart's role.
+    for described, role_ref in (
+        ("a break-glass user bound to admin", {"kind": "ClusterRole", "name": "admin"}),
+        ("a break-glass user bound to edit", {"kind": "ClusterRole", "name": "edit"}),
+        ("a break-glass user bound to a Role of the chart role's name", {"kind": "Role", "name": role}),
+    ):
+        binding = _opening_binding(cluster.namespace, user, name="wider-role")
+        binding["roleRef"].update(role_ref)
+        result = _kubectl(k3s.name, ["create", "--dry-run=server", "--filename=-"], documents=[binding], check=False)
+        print(f"[binding] {described}: exit={result.returncode} {result.stderr.strip()!r}")
+        assert result.returncode != 0 and BINDING_POLICY in result.stderr, (described, result.stderr)
+        assert f"binds the ClusterRole {role} and no other role" in result.stderr, (described, result.stderr)
+
+    # A finalizer would keep a binding in force after the reaper deletes it, and an UPDATE may not remove one.
+    for described, metadata in (
+        ("a binding created with a finalizer", {"finalizers": ["example.test/keep"]}),
+        ("a binding created with an owner reference", {"ownerReferences": [{
+            "apiVersion": "v1", "kind": "ConfigMap", "name": "anchor", "uid": "00000000-0000-0000-0000-000000000001"}]}),
+    ):
+        binding = _opening_binding(cluster.namespace, user, name="held-open")
+        binding["metadata"].update(metadata)
+        result = _kubectl(k3s.name, ["create", "--dry-run=server", "--filename=-"], documents=[binding], check=False)
+        print(f"[binding] {described}: exit={result.returncode} {result.stderr.strip()!r}")
+        assert result.returncode != 0 and BINDING_POLICY in result.stderr, (described, result.stderr)
+        assert "created with no finalizer and no owner reference" in result.stderr, (described, result.stderr)
+
+    cluster_wide = _kubectl(k3s.name, ["create", "--filename=-"], check=False, documents=[{
+        "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding", "metadata": {"name": "opening-everywhere",
+        "labels": {BREAK_GLASS_VALUES["ttlLabel"]: "30m"}},
+        "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": role},
+        "subjects": [{"kind": "User", "name": user, "apiGroup": "rbac.authorization.k8s.io"}]}])
+    print(f"[binding] a cluster-wide binding: exit={cluster_wide.returncode} {cluster_wide.stderr.strip()!r}")
+    assert cluster_wide.returncode != 0 and "belongs in the namespace of the cell" in cluster_wide.stderr, cluster_wide.stderr
+
+    bound = f"{BREAK_GLASS_VALUES['maxTtlMinutes']}m"
+    for described, namespace, ttl in (
+        ("the cell's namespace at the bound", cluster.namespace, bound),
+        ("the cell's scratch namespace in seconds", cluster.scratch, f"{BREAK_GLASS_VALUES['maxTtlMinutes'] * 60}s"),
+    ):
+        result = _create_binding(k3s.name, _opening_binding(namespace, user, ttl=ttl, name=f"accepted-{namespace[-8:]}"))
+        print(f"[binding] {described}: exit={result.returncode} {result.stderr.strip()!r}")
+        assert result.returncode == 0, (described, result.stderr)
+
+
+def test_only_the_reaper_deletes_a_binding_and_an_update_can_only_shorten_it(
+    k3s: K3sCluster, opening_cluster: OpeningCluster,
+) -> None:
+    cluster = opening_cluster
+    _wait_for_binding_policy(k3s.name, cluster.namespace)
+    cell_id, namespace = _new_cell_namespace(k3s.name, cluster.image, pod=False)
+    user = _opening_user(cell_id, "updating")
+    created = _create_binding(k3s.name, _opening_binding(namespace, user, ttl="45m", name="updating"))
+    assert created.returncode == 0, created.stderr
+
+    deleted = _kubectl(k3s.name, ["delete", "rolebinding", "--namespace", namespace, "updating"], check=False)
+    print(f"[binding] the admin deleting an opening's binding: exit={deleted.returncode} {deleted.stderr.strip()!r}")
+    assert deleted.returncode != 0 and BINDING_POLICY in deleted.stderr
+    assert "only the break-glass reaper deletes an opening's binding" in deleted.stderr, deleted.stderr
+
+    def relabel(ttl: str) -> subprocess.CompletedProcess[str]:
+        return _kubectl(k3s.name, ["label", "rolebinding", "--namespace", namespace, "updating", "--overwrite",
+                                   f"{BREAK_GLASS_VALUES['ttlLabel']}={ttl}"], check=False)
+
+    wider = relabel("50m")
+    print(f"[binding] widening the TTL: exit={wider.returncode} {wider.stderr.strip()!r}")
+    assert wider.returncode != 0 and "changes in one way only, a shorter" in wider.stderr, wider.stderr
+    other_subject = _kubectl(k3s.name, ["patch", "rolebinding", "--namespace", namespace, "updating", "--type=json", "--patch",
+                                        json.dumps([{"op": "replace", "path": "/subjects/0/name", "value": _opening_user(cell_id, "someone2")}])],
+                             check=False)
+    print(f"[binding] changing the subject: exit={other_subject.returncode} {other_subject.stderr.strip()!r}")
+    assert other_subject.returncode != 0 and "changes in one way only, a shorter" in other_subject.stderr, other_subject.stderr
+    extra_label = _kubectl(k3s.name, ["label", "rolebinding", "--namespace", namespace, "updating", "extra=1"], check=False)
+    assert extra_label.returncode != 0 and "changes in one way only, a shorter" in extra_label.stderr, extra_label.stderr
+    shorter = relabel("40m")
+    assert shorter.returncode == 0, shorter.stderr
+    # Zero ends the opening on the reaper's next pass.
+    assert relabel("0s").returncode == 0
+
+    # A terminating namespace takes its bindings with it: only the namespace controller does that, and
+    # admission lets it. The binding still carries a TTL of zero, so no reaper is needed or running.
+    _kubectl(k3s.name, ["delete", "namespace", namespace, "--wait=false"])
+    _wait_for(lambda: _kubectl(k3s.name, ["get", "namespace", namespace], check=False).returncode != 0,
+              timeout=90, interval=2, description="the namespace and its binding to be removed")
+
+
+def test_an_opening_execs_in_its_own_cell_and_does_nothing_else(
+    k3s: K3sCluster, opening_cluster: OpeningCluster,
+) -> None:
+    cluster = opening_cluster
+    _wait_for_binding_policy(k3s.name, cluster.namespace)
+    user = _opening_user(cluster.cell_id, "working1")
+    created = _create_binding(k3s.name, _opening_binding(cluster.namespace, user, ttl="45m", name="working"))
+    assert created.returncode == 0, created.stderr
+    # A cell's Secret holds keys that outlive the opening, so the opening may neither read nor list one.
+    _kubectl(k3s.name, ["create", "secret", "generic", "cell-secret", "--namespace", cluster.namespace, "--from-literal=key=value"])
+    opening = _as_opening(user)
+
+    def as_opening(*args: str) -> subprocess.CompletedProcess[str]:
+        return _kubectl(k3s.name, [*opening, *args], check=False)
+
+    def forbidden(result: subprocess.CompletedProcess[str]) -> bool:
+        return result.returncode != 0 and "forbidden" in result.stderr.lower() and "exomem-cell-connect-guard" not in result.stderr
+
+    namespace = cluster.namespace
+    _wait_for(lambda: as_opening("exec", "--namespace", namespace, "probe", "--", "true").returncode == 0,
+              timeout=60, interval=2, description="the opening's binding to admit exec")
+    # `kubectl exec` reads the pod before it opens the stream, so the role grants that one read.
+    for described, args in (
+        ("get a pod", ("get", "pod", "probe", "--namespace", namespace)),
+        ("exec", ("exec", "--namespace", namespace, "probe", "--", "true")),
+    ):
+        result = as_opening(*args)
+        print(f"[opening] {described}: exit={result.returncode} {result.stderr.strip()!r}")
+        assert result.returncode == 0, (described, result.stderr)
+    for described, args in (
+        ("get a secret", ("get", "secret", "cell-secret", "--namespace", namespace)),
+        ("list secrets", ("get", "secrets", "--namespace", namespace)),
+        ("list pods", ("get", "pods", "--namespace", namespace)),
+        ("list claims", ("get", "persistentvolumeclaims", "--namespace", namespace)),
+        ("list jobs", ("get", "jobs", "--namespace", namespace)),
+        ("list statefulsets", ("get", "statefulsets", "--namespace", namespace)),
+        ("read logs", ("logs", "probe", "--namespace", namespace)),
+        ("delete a pod", ("delete", "pod", "probe", "--namespace", namespace)),
+        ("create a pod", ("run", "extra", "--namespace", namespace, f"--image={cluster.image}")),
+        ("exec in another cell", ("exec", "--namespace", cluster.other_namespace, "probe", "--", "true")),
+        ("get a secret in another cell", ("get", "secrets", "--namespace", cluster.other_namespace)),
+        ("exec outside every cell", ("exec", "--namespace", cluster.outside, "probe", "--", "true")),
+        ("list pods cluster-wide", ("get", "pods", "--all-namespaces")),
+        ("create a binding", ("create", "rolebinding", "widen", "--namespace", namespace, "--clusterrole=cluster-admin", f"--user={user}")),
+    ):
+        result = as_opening(*args)
+        print(f"[opening] {described}: exit={result.returncode} {result.stderr.strip()!r}")
+        assert forbidden(result), (described, result.stderr)
+    # The group alone, with no binding of any user, reaches nothing.
+    alone = _kubectl(k3s.name, ["--as=unbound-user", f"--as-group={BREAK_GLASS_VALUES['group']}", "exec", "--namespace", namespace,
+                                "probe", "--", "true"], check=False)
+    assert forbidden(alone), alone.stderr
+
+
+@pytest.fixture(scope="module")
+def cellctl_image(k3s: K3sCluster, tmp_path_factory: pytest.TempPathFactory) -> str:
+    """The production cellctl image, built from infra/cellctl as the chart's reaper runs it."""
+
+    # The image runs as UID 1000 and takes its files' modes from the build contexts, so a builder with a
+    # restrictive umask would build an image that cannot read its own code. Both contexts are staged
+    # world-readable, with only what the Dockerfile copies.
+    staged = tmp_path_factory.mktemp("cellctl-image")
+    for source, target in (
+        *((CELLCTL_ROOT / name, staged / "cellctl" / name) for name in ("Dockerfile", "pyproject.toml", "uv.lock", "src/cellctl")),
+        (REPO_ROOT / "LICENSE", staged / "repository" / "LICENSE"),
+        (REPO_ROOT / "infra/key-custodian/src/keycustodian", staged / "repository" / "infra/key-custodian/src/keycustodian"),
+    ):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
         else:
-            # Admitted, then refused by the kubelet proxy for want of an upgrade.
-            assert "Upgrade request required" in outcome[1] or "upgrade" in outcome[1].lower(), outcome
+            shutil.copy(source, target)
+    for path in staged.rglob("*"):
+        path.chmod(0o755 if path.is_dir() else 0o644)
+    tag = f"cellctl-standin/exomem-cellctl:{uuid.uuid4().hex[:12]}"
+    try:
+        _run(["docker", "build", "--build-context", f"repository={staged / 'repository'}", "--tag", tag, str(staged / "cellctl")])
+        return _import_image(k3s.name, tag, repository="cellctl-standin.test/exomem-cellctl")
+    finally:
+        _run(["docker", "image", "rm", tag], check=False)
+
+
+def _new_cell_namespace(k3s_name: str, image: str, *, pod: bool = True) -> tuple[str, str]:
+    cell_id = _cell_id()
+    namespace = f"exo-cell-{cell_id}"
+    _apply_server_side(k3s_name, [{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": namespace}}])
+    if pod:
+        _apply_server_side(k3s_name, [_probe_pod("probe", namespace, image)])
+        _wait_pods_ready(k3s_name, namespace, "probe")
+    return cell_id, namespace
+
+
+def _pod_uid(k3s_name: str, namespace: str, pod: str) -> str | None:
+    result = _kubectl(k3s_name, ["get", "pod", "--namespace", namespace, pod, "--output=jsonpath={.metadata.uid}"], check=False)
+    return result.stdout.strip() or None
+
+
+def test_the_reaper_ends_an_expired_opening_with_its_sessions_and_leaves_a_live_one(
+    k3s: K3sCluster, opening_cluster: OpeningCluster, cellctl_image: str,
+) -> None:
+    reaper = "exomem-break-glass-reaper"
+    reaper_user = f"system:serviceaccount:exomem-cloud:{reaper}"
+    ttl_label = BREAK_GLASS_VALUES["ttlLabel"]
+    documents = _render_platform("templates/cellctl.yaml", "templates/break-glass-reaper.yaml",
+                                 settings=("--set", f"cellctl.image={cellctl_image}"))
+    documents = [doc for doc in documents if not (doc["kind"] == "Deployment" and doc["metadata"]["name"] == "cellctl")
+                 and doc["metadata"].get("namespace") != "exomem-platform"]
+    order = {"Namespace": 0, "ServiceAccount": 1, "ClusterRole": 2, "Role": 2}
+    documents.sort(key=lambda doc: order.get(doc["kind"], 10))
+    _wait_for_binding_policy(k3s.name, opening_cluster.namespace)
+    session = None
+    try:
+        _apply_server_side(k3s.name, documents)
+        _kubectl(k3s.name, ["rollout", "status", "--namespace", "exomem-cloud", f"deployment/{reaper}", "--timeout=180s"])
+
+        # An opening with a session in progress, and a cell that has a live opening beside an expired one.
+        ended_id, ended_namespace = _new_cell_namespace(k3s.name, opening_cluster.image)
+        ended_user = _opening_user(ended_id)
+        assert _create_binding(k3s.name, _opening_binding(ended_namespace, ended_user, ttl="55m", name="ended")).returncode == 0
+        busy_id, busy_namespace = _new_cell_namespace(k3s.name, opening_cluster.image)
+        for opening_id, name in (("firstone1", "expired"), ("secondone", "live")):
+            created = _create_binding(k3s.name, _opening_binding(busy_namespace, _opening_user(busy_id, opening_id), ttl="55m", name=name))
+            assert created.returncode == 0, created.stderr
+
+        session = subprocess.Popen(
+            ["docker", "exec", k3s.name, "kubectl", *_as_opening(ended_user), "exec", "--namespace", ended_namespace, "probe",
+             "--", "sh", "-c", "echo up > /tmp/up; exec sleep 3600"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        _wait_for(lambda: _kubectl(k3s.name, [*_as_opening(ended_user), "exec", "--namespace", ended_namespace, "probe", "--",
+                                              "test", "-f", "/tmp/up"], check=False).returncode == 0,
+                  timeout=60, description="the opening's session to be running")
+        assert session.poll() is None
+        ended_uid, busy_uid = _pod_uid(k3s.name, ended_namespace, "probe"), _pod_uid(k3s.name, busy_namespace, "probe")
+        assert ended_uid and busy_uid
+
+        def execs_as(opening_id: str) -> subprocess.CompletedProcess[str]:
+            return _kubectl(k3s.name, [*_as_opening(_opening_user(busy_id, opening_id)), "exec", "--namespace", busy_namespace,
+                                       "probe", "--", "true"], check=False)
+
+        # Both openings reach the cell while both bindings stand.
+        _wait_for(lambda: execs_as("firstone1").returncode == 0 and execs_as("secondone").returncode == 0, timeout=60, interval=2,
+                  description="both openings of the cell to exec")
+
+        # Nothing has expired yet, so the reaper leaves both cells alone.
+        time.sleep(35)
+        assert _pod_uid(k3s.name, ended_namespace, "probe") == ended_uid and session.poll() is None
+
+        for namespace, name in ((ended_namespace, "ended"), (busy_namespace, "expired")):
+            shortened = _kubectl(k3s.name, ["label", "rolebinding", "--namespace", namespace, name, "--overwrite", f"{ttl_label}=0s"],
+                                 check=False)
+            assert shortened.returncode == 0, shortened.stderr
+
+        def binding_gone(namespace: str, name: str) -> bool:
+            return _kubectl(k3s.name, ["get", "rolebinding", "--namespace", namespace, name], check=False).returncode != 0
+
+        _wait_for(lambda: binding_gone(busy_namespace, "expired"), timeout=120, interval=2,
+                  description="the reaper to delete the expired binding beside a live one")
+        assert _pod_uid(k3s.name, busy_namespace, "probe") == busy_uid, "the live opening's cell kept its pods"
+        assert not binding_gone(busy_namespace, "live")
+        # The earlier opening's certificate is still valid, but no binding names its user now: a later opening in
+        # the same cell works and the earlier credential does not.
+        earlier = execs_as("firstone1")
+        print(f"[reaper] the earlier opening after its binding lapsed: exit={earlier.returncode} {earlier.stderr.strip()!r}")
+        assert earlier.returncode != 0 and "forbidden" in earlier.stderr.lower(), earlier.stderr
+        assert execs_as("secondone").returncode == 0
+        _wait_for(lambda: binding_gone(ended_namespace, "ended"), timeout=120, interval=2,
+                  description="the reaper to delete the last expired binding of a cell")
+        # The pods go first, and with them the session: the binding's deletion alone would end none. A
+        # pod leaves after its termination grace period, so both waits allow for it.
+        _wait_for(lambda: _pod_uid(k3s.name, ended_namespace, "probe") is None, timeout=90,
+                  description="the ended cell's pod to be gone")
+        _wait_for(lambda: session.poll() is not None, timeout=60, description="the opening's exec session to end")
+        print(f"[reaper] the session ended with exit {session.returncode}")
+
+        print("[reaper] what the reaper identity may and may not do")
+        as_reaper = ["--as", reaper_user]
+
+        def reaper_denied(args: list[str], reason: str, *, policy: str) -> None:
+            result = _kubectl(k3s.name, [*as_reaper, *args], check=False)
+            print(f"[reaper]   {' '.join(args)}: exit={result.returncode} {result.stderr.strip()!r}")
+            assert result.returncode != 0 and policy in result.stderr and reason in result.stderr, result.stderr
+
+        scope = "exomem-break-glass-reaper-scope"
+        # `kubectl delete pods --all` lists first and the reaper may not list pods, so the collection
+        # delete the reaper really sends goes through --raw.
+        outside_pods = ["delete", "--raw", f"/api/v1/namespaces/{opening_cluster.outside}/pods"]
+        _wait_for(lambda: scope in _kubectl(k3s.name, [*as_reaper, *outside_pods], check=False).stderr,
+                  timeout=60, interval=2, description="the reaper scope policy to take effect")
+        reaper_denied(outside_pods, "may delete only bindings of", policy=scope)
+        assert _pod_uid(k3s.name, opening_cluster.outside, "probe")
+        other_binding = {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
+                         "metadata": {"name": "not-an-opening", "namespace": busy_namespace},
+                         "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "view"},
+                         "subjects": [{"kind": "ServiceAccount", "name": "default", "namespace": busy_namespace}]}
+        _apply_server_side(k3s.name, [other_binding])
+        reaper_denied(["delete", "rolebinding", "--namespace", busy_namespace, "not-an-opening"], "may delete only bindings of", policy=scope)
+        for args in (["get", "secrets", "--all-namespaces"], ["get", "pods", "--namespace", busy_namespace],
+                     ["delete", "pod", "--namespace", busy_namespace, "probe"], ["label", "rolebinding", "--namespace", busy_namespace,
+                                                                                  "live", f"{ttl_label}=1m", "--overwrite"]):
+            result = _kubectl(k3s.name, [*as_reaper, *args], check=False)
+            print(f"[reaper]   {' '.join(args)}: exit={result.returncode} {result.stderr.strip()!r}")
+            assert result.returncode != 0 and "forbidden" in result.stderr.lower(), (args, result.stderr)
+
+        print("[reaper] what cellctl may do with the same bindings")
+        cellctl_user = "system:serviceaccount:exomem-cloud:cellctl"
+        can = lambda verb: _kubectl(k3s.name, ["auth", "can-i", verb, "rolebindings", "--all-namespaces", "--as", cellctl_user], check=False).stdout.strip()  # noqa: E731
+        assert (can("list"), can("delete"), can("create"), can("update"), can("get")) == ("yes", "no", "no", "no", "no")
+        listing = ClusterClient(_sa_api_client(k3s, token=_issue_sa_token(k3s, name="cellctl", namespace="exomem-cloud")))
+        found = {(binding.namespace, binding.name): binding.ttl
+                 for binding in listing.list_break_glass_bindings(BREAK_GLASS_VALUES["role"], ttl_label)}
+        assert found[(busy_namespace, "live")] == "55m" and (busy_namespace, "not-an-opening") not in found, found
+        assert (busy_namespace, "expired") not in found and (ended_namespace, "ended") not in found, found
+    finally:
+        if session is not None and session.poll() is None:
+            session.kill()
+        logs = _kubectl(k3s.name, ["logs", "--namespace", "exomem-cloud", f"deployment/{reaper}", "--tail=40"], check=False)
+        print(f"[reaper] its log:\n{logs.stdout}{logs.stderr}")
+        _kubectl(k3s.name, ["delete", "deployment", "--namespace", "exomem-cloud", reaper, "--ignore-not-found"], check=False)
+
+
+def test_a_certificate_requested_for_a_year_lasts_at_most_the_signing_cap(k3s: K3sCluster, tmp_path: Path) -> None:
+    """A break-glass certificate is bounded by the server, not by what its requester asks for."""
+
+    key, request = tmp_path / "key.pem", tmp_path / "request.pem"
+    user = _opening_user(_cell_id(), "yearlong")
+    _run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", str(key)])
+    _run(["openssl", "req", "-new", "-key", str(key), "-subj", f"/O={BREAK_GLASS_VALUES['group']}/CN={user}", "-out", str(request)])
+    year = 365 * 24 * 3600
+    document = {
+        "apiVersion": "certificates.k8s.io/v1", "kind": "CertificateSigningRequest", "metadata": {"name": "year-long-request"},
+        "spec": {"request": base64.b64encode(request.read_bytes()).decode(), "signerName": "kubernetes.io/kube-apiserver-client",
+                 "expirationSeconds": year, "usages": ["digital signature", "client auth"]},
+    }
+    _kubectl(k3s.name, ["apply", "--filename=-"], documents=[document])
+    _kubectl(k3s.name, ["certificate", "approve", "year-long-request"])
+    issued = ""
+
+    def certificate_ready() -> bool:
+        nonlocal issued
+        issued = _kubectl(k3s.name, ["get", "csr", "year-long-request", "--output=jsonpath={.status.certificate}"]).stdout
+        return bool(issued)
+
+    _wait_for(certificate_ready, timeout=60, interval=1, description="the signer to issue the certificate")
+    enddate = _run(["openssl", "x509", "-noout", "-enddate"], input_text=base64.b64decode(issued).decode()).stdout.strip()
+    not_after = datetime.strptime(enddate.removeprefix("notAfter="), "%b %d %H:%M:%S %Y %Z").replace(tzinfo=UTC)
+    remaining = (not_after - datetime.now(UTC)).total_seconds()
+    print(f"[signing cap] asked for {year} s, cap {SIGNING_CAP}: {enddate} ({remaining:.0f} s from now)")
+    # An hour, and the signer's few minutes of clock slack; a year would be 31536000.
+    assert 0 < remaining <= 3600 + 120, enddate
 
 
 # harden-exomem-cloud-operator-access task 2.4: the operator-access runbook's
@@ -3310,6 +3813,23 @@ def _runbook_block(marker: str) -> str:
     match = re.search(rf"<!-- rehearsed: {re.escape(marker)} -->\n```bash\n(.*?)\n```", text, flags=re.DOTALL)
     assert match, f"no rehearsed block {marker!r} in {OPERATOR_RUNBOOK}"
     return match.group(1)
+
+
+def _deploy_break_glass_bound(k3s_name: str, cell_namespace: str, minutes: int) -> None:
+    """Applies operator-access.yaml with this TTL bound, as a deployment that overrides
+    breakGlass.maxTtlMinutes does, and waits until admission enforces it."""
+
+    _kubectl(k3s_name, ["apply", "--filename=-"], documents=_render_platform(
+        "templates/operator-access.yaml", settings=("--set", f"breakGlass.maxTtlMinutes={minutes}")))
+    user = _opening_user(cell_namespace.removeprefix("exo-cell-"))
+    over, at = (_opening_binding(cell_namespace, user, ttl=f"{ttl}m", name="bound-probe") for ttl in (minutes + 1, minutes))
+
+    def enforced() -> bool:
+        refused = _kubectl(k3s_name, ["create", "--dry-run=server", "--filename=-"], documents=[over], check=False)
+        accepted = _kubectl(k3s_name, ["create", "--dry-run=server", "--filename=-"], documents=[at], check=False)
+        return f"at most {minutes} minutes" in refused.stderr and accepted.returncode == 0
+
+    _wait_for(enforced, timeout=60, interval=2, description=f"admission to enforce a {minutes}-minute TTL bound")
 
 
 def test_the_operator_access_runbook_on_real_k3s(
@@ -3333,9 +3853,9 @@ def test_the_operator_access_runbook_on_real_k3s(
     }
     environment.pop("KUBECONFIG", None)
 
-    def _bash(script: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    def _bash(script: str, stdin: str | None = None, cwd: Path = tmp_path) -> subprocess.CompletedProcess[str]:
         result = subprocess.run(
-            ["bash", "-c", script], input=stdin, env=environment, cwd=tmp_path, capture_output=True, text=True, check=False,
+            ["bash", "-c", script], input=stdin, env=environment, cwd=cwd, capture_output=True, text=True, check=False,
         )
         assert result.returncode == 0, f"{script}\n--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}"
         return result
@@ -3346,8 +3866,16 @@ def test_the_operator_access_runbook_on_real_k3s(
         )
 
     cell = edge_platform.cell_namespace
-    _apply_server_side(k3s.name, [_probe_pod("runbook-probe", cell, edge_platform.image)])
+    cell_id = cell.removeprefix("exo-cell-")
+    scratch = f"exo-scratch-{cell_id}-{'0' * 8}"
+    environment["CELL_ID"], environment["SCRATCH"] = cell_id, scratch
+    _apply_server_side(k3s.name, [
+        _probe_pod("runbook-probe", cell, edge_platform.image),
+        {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": scratch}},
+        _probe_pod("scratch-probe", scratch, edge_platform.image),
+    ])
     _wait_pods_ready(k3s.name, cell, "runbook-probe")
+    _wait_pods_ready(k3s.name, scratch, "scratch-probe")
 
     print("[runbook] issue the routine reader from the chart's template")
     template = (REPO_ROOT / "infra/helm/platform/templates/routine-reader.yaml").read_text(encoding="utf-8")
@@ -3398,14 +3926,26 @@ def test_the_operator_access_runbook_on_real_k3s(
         time.sleep(1)
     assert "unauthorized" in after.stderr.lower(), after.stderr
 
-    print("[runbook] mint a one-hour break-glass identity, use it, end it, then find it in the audit log")
+    # A deployment may set a shorter bound than the chart's default. The mint reads the deployed one from the
+    # chart's ConfigMap, so it still mints, and each binding lapses within that bound.
+    deployed_minutes = BREAK_GLASS_VALUES["maxTtlMinutes"] - 15
+    print(f"[runbook] deploy a {deployed_minutes}-minute bound; mint a one-hour break-glass identity for the cell, "
+          "bind a scratch namespace, use both, end it, then find it in the audit log")
     session = "\n".join((
+        "set -e",
         _runbook_block("mint-break-glass"),
         'kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" auth whoami',
         f'kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" exec --namespace {cell} runbook-probe -- true',
-        # An admin impersonating the group is break-glass use too.
+        # The scratch namespace is not named by the mint, so the opening cannot exec there until the bind.
+        f'if kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" exec --namespace {scratch} scratch-probe -- true 2>/dev/null; '
+        "then echo 'exec reached a namespace the mint did not name' >&2; exit 1; fi",
+        _runbook_block("bind-break-glass"),
+        f'kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" exec --namespace {scratch} scratch-probe -- true',
+        # An admin impersonating the group is break-glass use too. The request is refused (no binding names
+        # that user) and is audited all the same.
         f'kubectl --kubeconfig "$ADMIN_KUBECONFIG" --as=impersonation-probe --as-group=exomem:break-glass '
-        f'get pods --namespace {cell} >/dev/null',
+        f'get pods --namespace {cell} >/dev/null 2>&1 || true',
+        _runbook_block("end-break-glass-early"),
         _runbook_block("end-break-glass"),
         # No file for the identity outlives the task.
         'test -z "$(ls -A "$BREAK_GLASS_TMP")"',
@@ -3413,27 +3953,43 @@ def test_the_operator_access_runbook_on_real_k3s(
         f"docker cp {k3s.name}:{K3S_AUDIT_LOG} \"$AUDIT_LOG\"",
         _runbook_block("audit-break-glass"),
     ))
-    result = _bash(session)
+    _deploy_break_glass_bound(k3s.name, cell, deployed_minutes)
+    try:
+        started = datetime.now(UTC).replace(microsecond=0)
+        result = _bash(session, cwd=REPO_ROOT)
+    finally:
+        _deploy_break_glass_bound(k3s.name, cell, BREAK_GLASS_VALUES["maxTtlMinutes"])
     lines = result.stdout.splitlines()
-    # The mint's own progress, notAfter included, goes to stderr: only the
-    # directory comes back on stdout.
+    # The mint's own progress, notAfter included, goes to stderr; the block prints the opening and the directory.
     progress = result.stderr.splitlines()
     print("[runbook] " + "\n[runbook] ".join([*progress, *(line for line in lines if not line.startswith("{"))]))
     enddate = next(line for line in progress if line.startswith("notAfter="))
-    expires = time.mktime(time.strptime(enddate.removeprefix("notAfter="), "%b %d %H:%M:%S %Y %Z"))
-    assert expires - time.time() <= 3600 + 120, enddate
+    expires = datetime.strptime(enddate.removeprefix("notAfter="), "%b %d %H:%M:%S %Y %Z").replace(tzinfo=UTC)
+    assert (expires - datetime.now(UTC)).total_seconds() <= 3600 + 120, enddate
+    # The mint asked for the deployed bound, not the chart's default: its bindings lapse that long after the mint.
+    minted = next(line for line in progress if line.startswith("break-glass opening="))
+    lapses = datetime.strptime(minted.rsplit(" lapses=", 1)[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    assert abs((lapses - started - timedelta(minutes=deployed_minutes)).total_seconds()) <= 120, (started, minted)
+    opening_line = next(line for line in lines if line.startswith("opening="))
+    user = opening_line.split()[0].removeprefix("opening=")
+    assert re.fullmatch(rf"{BREAK_GLASS_VALUES['commonNamePrefix']}:{cell_id}:[0-9a-f]{{16}}", user), opening_line
+    # The early end set the TTL label of each of the opening's bindings to the present, and admission accepted it.
+    for namespace in (cell, scratch):
+        labels = json.loads(_kubectl(k3s.name, ["get", "rolebinding", "--namespace", namespace,
+                                                f"break-glass-{user.rsplit(':', 1)[1]}", "--output=json"]).stdout)["metadata"]["labels"]
+        assert labels[BREAK_GLASS_VALUES["ttlLabel"]] == "0s", (namespace, labels)
     audit = [json.loads(line) for line in lines if line.startswith("{")]
     csr_events = [event for event in audit if event["objectRef"].get("resource") == "certificatesigningrequests"]
     assert {event["objectRef"].get("subresource") for event in csr_events} >= {None, "approval"}, csr_events
     exec_events = [
         event for event in audit
-        if event["user"]["username"] == "exomem-break-glass" and event["objectRef"].get("subresource") == "exec"
+        if event["user"]["username"] == user and event["objectRef"].get("subresource") == "exec"
     ]
-    assert exec_events and exec_events[0]["objectRef"]["namespace"] == cell
-    assert exec_events[0]["objectRef"]["name"] == "runbook-probe"
-    assert "exomem:break-glass" in exec_events[0]["user"]["groups"]
+    assert {event["objectRef"]["namespace"] for event in exec_events} >= {cell, scratch}, exec_events
+    assert {event["objectRef"]["name"] for event in exec_events} >= {"runbook-probe", "scratch-probe"}
+    assert all("exomem:break-glass" in event["user"]["groups"] for event in exec_events)
     impersonated = [event for event in audit if "exomem:break-glass" in event.get("impersonatedUser", {}).get("groups", [])]
-    assert impersonated and impersonated[0]["user"]["username"] != "exomem-break-glass", audit
+    assert impersonated and impersonated[0]["user"]["username"] != user, audit
     for event in audit:
         assert event["level"] == "Metadata", event
         assert "requestObject" not in event and "responseObject" not in event, event
