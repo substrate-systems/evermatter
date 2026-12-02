@@ -107,9 +107,10 @@ def _version(entry: Any) -> CurrentVersion | None:
     if _dig(retention, "isClientAuthorizedToRead") is not True:
         raise Malformed("lock withheld")
     value = retention.get("value")
-    if not isinstance(value, dict) or "mode" not in value or "retainUntilTimestamp" not in value:
+    if not isinstance(value, dict) or "mode" not in value:
         raise Malformed("lock")
-    mode, until = value["mode"], value["retainUntilTimestamp"]
+    # Backblaze's SDK simulator omits the deadline for an explicit null mode.
+    mode, until = value["mode"], value.get("retainUntilTimestamp")
     if mode is None and until is None:
         return CurrentVersion(name, file_id, None, None)
     if isinstance(mode, str) and mode in _LOCK_MODES and type(until) is int and until >= 0:

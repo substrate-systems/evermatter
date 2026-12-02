@@ -483,6 +483,17 @@ def test_a_null_retention_value_cannot_authorize_an_irreversible_update() -> Non
     assert_refused(fake, run(fake), "listing")
 
 
+def test_an_explicit_unlocked_mode_needs_no_retention_deadline() -> None:
+    fake = FakeB2()
+    file_id = fake.add("cells/aaaa/unlocked")
+    del fake.files[0]["fileRetention"]["value"]["retainUntilTimestamp"]
+
+    report = run(fake)
+
+    assert (report.complete, report.extended) == (True, 1)
+    assert fake.retention_of(file_id)["mode"] == "compliance"
+
+
 @pytest.mark.parametrize("result", ["another version", "unchanged lock"])
 def test_only_the_requested_version_and_lock_confirm_an_extension(result: str) -> None:
     fake = FakeB2()

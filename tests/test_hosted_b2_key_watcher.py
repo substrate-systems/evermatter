@@ -1346,6 +1346,15 @@ def test_a_missing_lock_and_a_short_lock_in_one_run_raise_both_alerts() -> None:
     assert "backup lock: BACKUP_LOCK_MISSING, BACKUP_LOCK_SHORT\n" in out
 
 
+def test_an_explicit_unlocked_mode_without_a_deadline_alerts_missing() -> None:
+    unlocked = backup_version("data/unlocked", "upload", LOCK_NOW - timedelta(days=7))
+    del unlocked["fileRetention"]["value"]["retainUntilTimestamp"]
+
+    fake, _, _ = lock_platform(unlocked).run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_MISSING": True}
+
+
 def test_a_current_version_locked_beyond_the_retention_period_alerts_long() -> None:
     """Defect: a runaway extension that cannot be undone goes unseen until the storage bill shows it."""
     platform = lock_platform(locked_until(30), locked_until(32))

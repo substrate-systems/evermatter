@@ -955,10 +955,11 @@ def _lock_flags(
     if (
         entry["action"] != UPLOAD_ACTION
         or _dig(retention, "isClientAuthorizedToRead") is not True
-        or not (isinstance(value, dict) and "mode" in value and "retainUntilTimestamp" in value)
+        or not (isinstance(value, dict) and "mode" in value)
     ):
         return None
-    mode, until = value["mode"], value["retainUntilTimestamp"]
+    # Backblaze's SDK simulator omits the deadline for an explicit null mode.
+    mode, until = value["mode"], value.get("retainUntilTimestamp")
     if mode is None and until is None:
         return True, False, False
     if mode not in ("compliance", "governance") or type(until) is not int or until < 0:
