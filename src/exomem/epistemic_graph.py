@@ -18748,7 +18748,9 @@ def _read_edges(
     return False
 
 
-def _listed(rows: Iterable[dict[str, Any]], overflow: bool) -> Generator[dict[str, Any], None, bool]:
+def _listed(
+    rows: Iterable[dict[str, Any]], overflow: bool
+) -> Generator[dict[str, Any], None, bool]:
     """`rows`, as the stream `_serve_edges` takes."""
     yield from rows
     return overflow
