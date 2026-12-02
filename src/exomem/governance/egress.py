@@ -7381,10 +7381,9 @@ def postfilter_error(
     Mutates in place and returns the same object, so the caller re-raises with
     its original type, error code and traceback intact.
     """
-    from ..cli_ops import _AuditBudgetExhausted
-
-    # Only this fixed internal type contains no content that needs reference scanning.
-    if type(error) is _AuditBudgetExhausted:
+    # Only a fixed internal type contains no content that needs reference scanning. The class must declare
+    # it itself, so a subclass that adds content to a fixed terminal is scanned unless it declares it too.
+    if vars(type(error)).get("fixed_terminal") is True:
         return error
     vault_root = Path(vault_root)
     gate = _ArtifactReferenceGate(
@@ -7711,6 +7710,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "backfill-ids": "dry-run-default",
         "capture-metadata": "dry-run-default",
         "convert-originals": "dry-run-default",
+        "markdown-originals": "dry-run-default",
         "maintenance-job": "structure",
         "maintenance-job-cancel": "mutation",
         "held-resolve": "mutation",
@@ -9317,6 +9317,8 @@ def owner_only_aggregate(
     refused as under a policy. For the owner and for a call no surface bound,
     this is `None` and the aggregate is served as before. A bound preview must
     prove every owned artifact current and fully released before aggregating.
+    A maintenance job's committing leaf runs beside the store thread, with no
+    writer bound: it asks that thread for the same proof.
 
     What it prevents: counts, findings and denominators that move with pages
     the caller may not see. When it fires wrongly a restricted caller,
@@ -9326,6 +9328,14 @@ def owner_only_aggregate(
         checkpoint()
     who = principal if principal is not None else current_principal()
     writer = bound_writer(vault_root)
+    if writer is None:
+        from .. import maintenance_jobs
+
+        beside = maintenance_jobs.leaf_beside_store_thread(vault_root)
+        if beside is not None:
+            # Only the store thread's bound writer proves the views below: the check visits that thread as one request.
+            return maintenance_jobs.on_store_thread(beside, lambda: owner_only_aggregate(
+                vault_root, principal=principal, raw_admitted=raw_admitted, checkpoint=checkpoint))
     if writer is not None and (who is None or (raw_protection.is_owner(who) and unrestricted_content_access(vault_root, who))):
         from ..collection_store import authority, ownership
 

@@ -448,8 +448,8 @@ def test_the_openai_actor_puts_only_its_main_session_behind_the_relay(
 def test_the_interrupted_write_cases_load_and_the_store_variant_differs_only_by_its_vault() -> None:
     base, variant = incidents.load_cases(["interrupted-write", "interrupted-write-store"])
     assert base["withhold_first_write_ack"] is True and base["pass"]["pending_reconciled"] is True
-    assert {k: v for k, v in variant.items() if k not in ("id", "about", "store")} == {
-        k: v for k, v in base.items() if k not in ("id", "about")
+    assert {k: v for k, v in variant.items() if k not in ("id", "about", "store", "digest")} == {
+        k: v for k, v in base.items() if k not in ("id", "about", "digest")
     }
     assert variant["store"] is True
 

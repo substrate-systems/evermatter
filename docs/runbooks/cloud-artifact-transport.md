@@ -23,8 +23,9 @@ The dedicated Ed25519 pair is held by the exact BWS entries in
 `secret_handoff.py` using the `cloud_artifact_signing_key` and
 `cloud_artifact_public_key` routes in `secret-destinations-v1.json`, source `bws`,
 and the next unused destination version. The PEM values use file shape; the
-private half goes only to the gateway. The public half goes to the broker and, when
-`cloudGateway.uploadCellIds` is set, to cellctl for the cells it lists.
+private half goes only to the gateway. The public half goes to the broker and, while
+the gateway signs (`cloudGateway.artifactTransportEnabled` is true or
+`cloudGateway.uploadCellIds` is set), to cellctl, which gives it to every cell.
 Seal their separate SOPS artifacts, verify the pair in memory, and apply only
 those destinations through the existing static-secret deployment procedure.
 Refreshing this matrix also requires refreshing its signed active-secret
@@ -36,7 +37,7 @@ registry before any subsequent registry-based apply. The gateway alone receives 
 (defaults: `exomem-artifact-broker-public-key` / `public-key`), exposed as
 `EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY`. Both Secrets belong in `exomem-cloud`.
 Neither cellctl nor a cell receives the private PEM. The upload handoff
-(`cloud-upload-handoff.md`) gives cellctl the same public PEM for the cells it lists. Do not reuse the Cloud
+(`cloud-upload-handoff.md`) describes what the cells do with the same public PEM. Do not reuse the Cloud
 cell-token root or a database credential. Keep key bytes and temporary file
 handles out of release receipts, manifests committed to Git and command output.
 
@@ -82,6 +83,8 @@ exclusions must remain present. Include any additional private cluster ranges.
    `EXOMEM_CLOUD_ARTIFACT_CELL_IDS` JSON list and its separate signing-key
    reference. Enabling issuance without an enabled broker is rejected. The
    gateway's network policy remains unchanged; it does not download files.
+   The same switch gives cellctl the public signing key, which it renders into
+   every cell as the proof key, so every cell restarts once.
 
 Keep every existing resource/lifecycle setting, identity, saved purpose and
 preference unchanged. Do not change owner or ordinary QA cell images merely to

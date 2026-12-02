@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .embedding_index import ChunkRef
 
-from . import find_policy, find_results, find_types
+from . import find_policy, find_results, find_types, request_budget
 from .find_types import FindTimings, GraphProvenance, ParsedPage, RankingInputs
 from .ranking_config import LANE_ORDER, RankingConfig
 
@@ -537,6 +537,15 @@ def collect_candidates(
             timings.skipped("vector")
         if degraded_out is not None:
             degraded_out.append("embeddings")
+    elif request_budget.skipped_at_deadline("vector"):
+        if capture_trace:
+            lane_statuses["vector"] = {
+                "status": "unavailable",
+                "reason": "request_budget",
+                "model": embeddings.MODEL_NAME,
+            }
+        if timings is not None:
+            timings.skipped("vector")
     else:
         try:
             with _span(timings, "vector"):
@@ -721,6 +730,15 @@ def collect_candidates(
             timings.skipped("clip")
         if degraded_out is not None:
             degraded_out.append("clip")
+    elif request_budget.skipped_at_deadline("clip"):
+        if capture_trace:
+            lane_statuses["clip"] = {
+                "status": "unavailable",
+                "reason": "request_budget",
+                "model": embeddings.CLIP_MODEL_NAME,
+            }
+        if timings is not None:
+            timings.skipped("clip")
     else:
         try:
             with _span(timings, "clip"):
@@ -831,6 +849,9 @@ def collect_candidates(
                     )
                     if not catalog_result.readiness.complete:
                         _mark_source(timings, "bm25", find_types.SOURCE_DECLINED)
+                        if lexstore.stopped_in_search(catalog_result.readiness):
+                            # The search ends with a retry, and its budget names the lane.
+                            request_budget.note_truncated("bm25")
                         raise lexstore.CatalogUnavailable(catalog_result.readiness)
                     _mark_source(timings, "bm25", find_types.SOURCE_INDEX)
                     bm25_hits = list(catalog_result.value or [])
@@ -862,7 +883,10 @@ def collect_candidates(
                             "caveat": "diagnostic; not comparable across backends or corpora",
                         },
                     }
-        except lexstore.CatalogUnavailable:
+        except lexstore.CatalogUnavailable as unavailable:
+            if lexstore.stopped_in_search(unavailable.readiness):
+                # The search ends with a retry, and its budget names the lane.
+                request_budget.note_truncated("bm25")
             raise
         except ImportError as e:
             if capture_trace:
@@ -936,6 +960,8 @@ def collect_candidates(
             )
         if hint_result.readiness.complete:
             parent_hints = hint_result.value
+        elif lexstore.stopped_in_search(hint_result.readiness):
+            request_budget.note_truncated("parent_hints")
 
     ranking_pages: dict[str, RankingInputs | None] = {}
     # An explain request reports every candidate's multipliers, so it reads every row up front.
@@ -1101,6 +1127,15 @@ def collect_candidates(
                 "status": "non_applicable",
                 "reason": "request_disabled",
             }
+    elif request_budget.skipped_at_deadline("graph"):
+        graph = False
+        if capture_trace:
+            lane_statuses["graph"] = {
+                "status": "unavailable",
+                "reason": "request_budget",
+            }
+        if timings is not None:
+            timings.skipped("graph")
     if graph:
         # A restricted caller resolves links over the pages it may see, as in a
         # vault without the others; `recall_paths` is already that view. The
