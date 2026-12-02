@@ -74,3 +74,12 @@
   - Done when: the deleted routes are gone, the terminal postfilter still decides each path that a result names, and the parity checks pass.
 - [ ] 5.4 Confirm the declared store-load budgets after this batch.
   - Done when: a drill dispatch at the load target passes every declared cell.
+
+## 6. Label filtering and the remaining name leaks
+
+- [ ] 6.1 Release class selection once the sensitivity change has merged: set `CLASS_SELECTORS_RELEASED` in `governance/policy.py`, delete the test fixture and marker that hold it, and replace the governance-kernel requirement that holds class selection until restricted reads join page visibility.
+  - Done when: the class-policy tests pass without the fixture, and a store vault accepts a sensitivity scope.
+- [ ] 6.2 Answer a restricted caller's read of the generated listings (`log.md`, `index.md`, `Sources/index.md`) from its admitted view: omit each entry that names a withheld page, and keep the page itself readable where the caller's scopes grant it.
+  - Done when: a test shows a restricted caller's listing names no withheld page, a restricted writer still reads the activity log its scopes grant, and a confined Records writer still writes its audit entry.
+- [ ] 6.3 Make the owner's rename link repair write no withheld title into a page that a restricted reader can see: keep the link target, and give that reader the old label or an opaque one.
+  - Done when: a test renames a withheld page and shows that no page a restricted reader can see gains its new title, under a path scope and under a class scope.
