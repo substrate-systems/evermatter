@@ -47,7 +47,7 @@ k3s_wireguard_mtu: 1420
 # that sets it, run in an operator window (docs/runbooks/cloud-dedicated-host.md).
 # Never unset it once set: a plain restart keeps flannel.1 at the old MTU. Undo
 # by setting the Cloud network's 1450, which is what flannel derives when unset.
-k3s_flannel_mtu: null
+k3s_flannel_mtu: 1400
 # The flannel backend that carries pod traffic between nodes
 # (encrypt-cloud-pod-traffic D1): vxlan sends it in the clear on the private
 # link, wireguard-native encrypts it. A change recreates the flannel device on
