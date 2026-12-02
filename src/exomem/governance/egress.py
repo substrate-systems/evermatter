@@ -2963,10 +2963,15 @@ def _visible_candidates(
 def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> memory_refs.ReferenceIndex:
     """Create a reference lookup for caller-facing page and recall replies."""
 
+    if not caller_restricted(vault_root):
+        return memory_refs.ReferenceIndex(vault_root)
+
     def admit_owners(paths: Iterable[str]) -> Iterable[str]:
-        if not caller_restricted(vault_root):
-            return paths
-        return _visible_candidates(vault_root, paths, principal=None, purpose=purpose)
+        from ..vault_store import read as store_read
+
+        wanted = tuple(paths)
+        with store_read.snapshot(vault_root) as snapshot, snapshot.prefetch(wanted):
+            return _visible_candidates(vault_root, wanted, principal=None, purpose=purpose)
 
     return memory_refs.ReferenceIndex(vault_root, admit_settled_owners=admit_owners)
 

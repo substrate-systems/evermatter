@@ -15,7 +15,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 from urllib.parse import unquote
 
-from . import call_spans, context_refs, foreground_priority, reserved_paths, state_paths
+from . import (
+    call_spans,
+    context_refs,
+    foreground_priority,
+    request_budget,
+    reserved_paths,
+    state_paths,
+)
 from . import vault as vault_module
 from .kbdir import managed_join, managed_root, managed_split
 
@@ -851,7 +858,10 @@ class ReferenceIndex:
         underived = _underived_identities(conn, self.vault_root, wanted)
         lagging = [path for path in wanted if path in underived]
         derived = [path for path in wanted if path not in underived]
-        refs = self._refs_from_connection(conn, derived, admit_owners=self._admit_settled_owners)[0] if derived else {}
+        refs = (
+            self._refs_from_connection(conn, derived, admit_owners=self._admit_settled_owners)[0]
+            if derived else {}
+        )
         if not lagging:
             return refs
         ids: dict[str, str] = {}
@@ -984,21 +994,14 @@ class ReferenceIndex:
             if duplicate_ids and admit_owners is not None else {}
         )
         indexed_paths = {str(row[0]) for row in db_rows}
-        id_by_path = {
-            str(path): str(exomem_id)
-            for path, exomem_id, status in db_rows
-            if str(status) == "valid" and exomem_id is not None
+        unique_ids = {
+            str(path): str(identifier)
+            for path, identifier, status in db_rows
+            if status == "valid" and identifier is not None
+            and (identifier not in duplicate_ids or admitted_owners.get(identifier) == path)
         }
         return (
-            {
-                path: (
-                    memory_ref(id_by_path[path])
-                    if path in id_by_path
-                    and (id_by_path[path] not in duplicate_ids or admitted_owners.get(id_by_path[path]) == path)
-                    else None
-                )
-                for path in wanted
-            },
+            {path: memory_ref(unique_ids[path]) if path in unique_ids else None for path in wanted},
             indexed_paths,
         )
 
@@ -1983,7 +1986,9 @@ def _owners_at(
     rows: list[tuple[str, str]] = []
     for start in range(0, len(wanted), REFS_QUERY_CHUNK):
         chunk = wanted[start : start + REFS_QUERY_CHUNK]
-        rows.extend((str(exomem_id), str(path)) for exomem_id, path in _query_indexed_owners(conn, chunk))
+        rows.extend(
+            (str(identifier), str(path)) for identifier, path in _query_indexed_owners(conn, chunk)
+        )
     # The rows name few pages (one per owner of a wanted id): a keyed read finds the pending ones.
     pending = _underived_identities(conn, root, {path for _id, path in rows})
     for exomem_id, path in rows:
@@ -2005,17 +2010,27 @@ def _query_indexed_owners(conn: sqlite3.Connection, ids: list[str]) -> sqlite3.C
 
 
 def _unique_admitted_owners(
-    conn: sqlite3.Connection, ids: list[str], admit_owners: Callable[[Iterable[str]], Iterable[str]],
+    conn: sqlite3.Connection,
+    ids: list[str],
+    admit_owners: Callable[[Iterable[str]], Iterable[str]],
 ) -> dict[str, str | None]:
     """Find each duplicated id's sole visible owner. None marks several visible owners."""
     owners: dict[str, str | None] = {}
-    cursor = _query_indexed_owners(conn, ids)
-    while rows := cursor.fetchmany(REFS_QUERY_CHUNK):
-        admitted = set(admit_owners(str(path) for _, path in rows))
-        for identifier, path in rows:
-            if str(path) in admitted:
-                key = str(identifier)
-                owners[key] = None if key in owners else str(path)
+    undetermined = set(ids)
+    with contextlib.closing(_query_indexed_owners(conn, ids)) as cursor:
+        while undetermined and (rows := cursor.fetchmany(REFS_QUERY_CHUNK)):
+            request_budget.checkpoint()
+            pending = [(key, path) for key, path in rows if key in undetermined]
+            if not pending:
+                continue
+            admitted = set(admit_owners(path for _, path in pending))
+            for identifier, path in pending:
+                if path in admitted:
+                    if identifier in owners:
+                        owners[identifier] = None
+                        undetermined.discard(identifier)
+                    else:
+                        owners[identifier] = path
     return owners
 
 
@@ -2052,7 +2067,7 @@ def store_owners_by_prefix(vault_root: Path, prefix: str) -> tuple[str, ...] | N
 
 
 def _identities(conn: sqlite3.Connection) -> str:
-    """What a read of the id rows names: a trusted view on a store reader, the table on a sidecar or writer."""
+    """Read id rows from a trusted view on a store reader, or the table on a sidecar or writer."""
     from .governance import trusted_views
 
     return trusted_views.source(conn, "identities")

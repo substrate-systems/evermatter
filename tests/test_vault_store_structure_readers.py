@@ -48,6 +48,15 @@ def test_structure_reads_unprojected_subtrees_without_opening_oversized_pages(
     assert len(events["snapshots"]) == 1
 
 
+def test_capped_overview_keeps_empty_folders_in_the_owner_count(stored):  # noqa: F811
+    """The owner still counts an empty folder in the children below the depth cap."""
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+    before = invoke_command(command, stored, max_depth=0)["tree"][0]["children_omitted"]
+    (stored / "Empty folder").mkdir()
+    after = invoke_command(command, stored, max_depth=0)["tree"][0]["children_omitted"]
+    assert after == before + 1
+
+
 def test_semantic_census_batches_pages_and_keeps_file_and_byte_limits(
     stored, writer, monkeypatch, record_property,  # noqa: F811
 ):

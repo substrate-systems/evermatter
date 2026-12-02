@@ -115,20 +115,41 @@ def external_answer(command, root, arguments, source_schema):
 
 
 def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkeypatch, request):  # noqa: F811
-    """A stored duplicate of a visible page's id must have no effect when the caller cannot see it."""
+    """Withheld duplicates must neither suppress the ref nor cause one store read per owner."""
     command, arguments, source_schema = prepare_sample(vault, monkeypatch, request, "get")
-    twin = "Knowledge Base/Notes/Hidden/Twin.md"
-    write_pages(vault, {twin: "---\ntitle: Twin\ntype: note\ntags: [secret]\n---\n\nHidden twin.\n"})
+    twins = {f"Knowledge Base/Notes/Hidden/Twin {index}.md" for index in range(8)}
+    write_pages(vault, {
+        path: "---\ntitle: Twin\ntype: note\ntags: [secret]\n---\n\nHidden twin.\n" for path in twins
+    })
     identity = memory_refs.new_id()
-    for path in (CLAIM, twin):
+    for path in (CLAIM, *sorted(twins)):
         page = vault / path
         updated, _ = memory_refs.add_id_to_markdown(page.read_text(), identity)
         page.write_text(updated)
     build_indexes(vault)
     assert migrate_apply(vault) == 0
     _, named = page_titles(vault)
-    assert CLAIM in named and twin not in named
+    assert CLAIM in named and not (twins & named)
     assert memory_refs.ReferenceIndex(vault).ref_for_path(CLAIM) is None
+
+    statements = []
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(statements.append)
+        try:
+            page = answer(command, vault, {**arguments, "links": False}, source_schema, store=True)
+        finally:
+            snapshot.connection.set_trace_callback(None)
+    assert page.get("ref") == memory_refs.memory_ref(identity)
+    metadata_reads = [
+        sql for sql in statements if "store_pages_meta" in sql and any(path in sql for path in twins)
+    ]
+    assert any(all(path in sql for path in twins) for sql in metadata_reads), metadata_reads
+    assert not [sql for sql in metadata_reads if "WHERE path = " in sql], metadata_reads
+    body_point_reads = [
+        sql for sql in statements
+        if ", body FROM " in sql and " WHERE path = " in sql and any(path in sql for path in twins)
+    ]
+    assert body_point_reads == []
 
     def point_and_hit_refs():
         page = external_answer(command, vault, arguments, source_schema)
@@ -139,7 +160,7 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
         return page.get("ref"), hit.get("ref")
 
     with_twin = point_and_hit_refs()
-    delete_pages(vault, {twin})
+    delete_pages(vault, twins)
     expected = memory_refs.memory_ref(identity)
     assert with_twin == point_and_hit_refs() == (expected, expected)
 

@@ -393,7 +393,7 @@ def overview(
     # select shown folders: depth cap rolls deeper folders into ancestors,
     # breadth cap keeps the busiest children with an explicit omitted count
     shown: dict[str, int] = {}
-    filter_depth_counts = release_keep is not None and store_mode.store_mode_for_reads(root)
+    filter_depth_counts = store_mode.store_mode_for_reads(root) and _egress.caller_restricted(root)
 
     def _select(rp: str) -> None:
         st = dirstats[rp]
