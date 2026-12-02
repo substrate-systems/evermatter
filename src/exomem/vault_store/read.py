@@ -41,7 +41,6 @@ T = TypeVar("T")
 # body's overflow pages (the body precedes the hash in the row). SQLite prefers the primary key for
 # a point lookup, so the hint is what keeps the read off the body.
 _META_COLUMNS = governed_views.META_COLUMNS
-_META_FROM = f"store_pages INDEXED BY {governed_views.META_INDEX}"
 #: The last code point sorts after every character: ``path < prefix + AFTER`` ends a prefix range.
 AFTER = "\U0010ffff"
 
@@ -224,7 +223,7 @@ class StoreSnapshot:
 
     def pages(self, prefix: str = "") -> Iterator[PageMeta]:
         """The metadata of every page whose path starts with ``prefix``, in path order."""
-        select = f"SELECT {_META_COLUMNS} FROM {_META_FROM}"
+        select = f"SELECT {_META_COLUMNS} FROM {self._trusted('store_pages_meta')}"
         if prefix:
             rows = self.connection.execute(
                 f"{select} WHERE path >= ? AND path < ? ORDER BY path", (prefix, prefix + AFTER)
@@ -253,7 +252,7 @@ class StoreSnapshot:
             counts: dict[str, int] = {}
             while True:
                 rows = self.connection.execute(
-                    "SELECT path FROM store_pages WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
+                    f"SELECT path FROM {self._trusted('store_pages')} WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
                     (lower, upper, KEYS_PER_QUERY),
                 ).fetchall()
                 for (path,) in rows:
