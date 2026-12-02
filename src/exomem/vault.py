@@ -9745,26 +9745,29 @@ def store_inbound_wikilinks(
 
     The governed reader fetches admitted owned links and basename competitors in one statement.
     It checks keyed unowned candidates separately. The legacy route reads links and competitors per
-    target chunk. Both use the file index's selection rule. A page whose rows trail
-    its stored bytes gives its links from those bytes (``_underived_inbound``). The links come in
-    path order, then scan order, which is deterministic across runs. A store that an older build
+    target chunk. Both use the file index's selection rule. A page whose rows trail its stored bytes
+    gives its links from those bytes (``_underived_inbound``). A restricted governed read does that
+    only for a failed derivation. It omits ordinary waiting pages. The links come in path order,
+    then scan order, which is deterministic across runs. A store that an older build
     set up raises ``VAULT_STORE_DERIVED_BEHIND`` until its pass has derived every page's rows: a
-    partial or empty answer would say that fewer pages, or none, link to the page. So does more than
-    ``UNDERIVED_CAP`` pages whose rows wait: any of them could add a link, and the check reads them
-    all, so it refuses before it reads one.
+    partial or empty answer would say that fewer pages, or none, link to the page. For a check
+    that must read waiting pages too, more than ``UNDERIVED_CAP`` such pages causes a refusal
+    before the check reads any of their bytes.
     """
+    from .governance import egress
     from .vault_store import read as store_read
 
     wanted = list(dict.fromkeys(targets))
     if not wanted:
         return {}
     store_read.require_link_rows(conn)
-    underived = _underived_inbound(conn)
+    restricted = governed_root is not None and egress.caller_restricted(governed_root)
+    underived = _underived_inbound(conn, failed_only=restricted)
     forms = {target: _inbound_target_forms(target) for target in wanted}
     keys = list(dict.fromkeys(key for form in forms.values() for key in form[1:]))
     stems = list(dict.fromkeys(form[3] for form in forms.values()))
     if governed_root is not None:
-        rows, sources = _released_inbound_candidates(conn, governed_root, keys, stems, underived, visible)
+        rows, sources = _released_inbound_candidates(conn, governed_root, keys, stems, visible)
         visible_pending = visible
         visible = None  # The source rows and basename competitors have already been admitted.
     else:
@@ -9838,12 +9841,13 @@ def store_inbound_wikilinks(
 
 
 def _released_inbound_candidates(
-    conn, root: Path, keys: list[str], stems: list[str], underived: Mapping[str, object],
+    conn, root: Path, keys: list[str], stems: list[str],
     visible: Callable[[str], bool] | None,
 ) -> tuple[list[tuple], dict[str, str]]:
     """Read owned candidates through the release views and admit keyed unowned candidates separately."""
     from .governance import egress, trusted_views
-    from .vault_store import governed_views, read as store_read
+    from .vault_store import derivation, governed_views
+    from .vault_store import read as store_read
 
     conn = governed_views.ready(conn)
     pages = trusted_views.source(conn, "store_pages_meta")
@@ -9852,7 +9856,8 @@ def _released_inbound_candidates(
     admitted_rows = []
     unowned_candidates = []
     for row in conn.execute(f"""
-        WITH link_keys AS (SELECT value FROM json_each(?)), stems AS (SELECT value FROM json_each(?))
+        WITH link_keys AS (SELECT value FROM json_each(?)), stems AS (SELECT value FROM json_each(?)),
+        candidates(path, seq, line, context, raw_target, bucket_key, owned) AS (
         SELECT source_path, seq, line, context, raw_target, bucket_key, 1 FROM released_inbound
         WHERE bucket_key IN link_keys
         UNION ALL
@@ -9864,9 +9869,12 @@ def _released_inbound_candidates(
         UNION ALL
         SELECT s.path, NULL, NULL, NULL, NULL, s.stem, 0 FROM {names} AS s
         WHERE s.stem IN stems AND NOT EXISTS (SELECT 1 FROM {pages} AS p WHERE p.path = s.path)
-    """, (json.dumps(keys), json.dumps(stems))):
-        if row[0] not in underived:
-            (admitted_rows if row[-1] else unowned_candidates).append(row[:-1])
+        )
+        SELECT * FROM candidates AS c WHERE NOT EXISTS (
+            SELECT 1 FROM store_derivation_queue AS d WHERE d.path = c.path AND d.operation = ?
+        )
+    """, (json.dumps(keys), json.dumps(stems), derivation.DERIVE)):
+        (admitted_rows if row[-1] else unowned_candidates).append(row[:-1])
 
     # An absent owned sender is stale evidence. Actual unowned paths can still contribute rows.
     owned_as_page = store_read.owned_as_pages(root, {row[0] for row in unowned_candidates})
@@ -9898,12 +9906,12 @@ def store_inbound_sources(conn, rels: Iterable[str]) -> frozenset[str]:
 
 
 def _underived_inbound(
-    conn, paths: Iterable[str] | None = None
+    conn, paths: Iterable[str] | None = None, *, failed_only: bool = False,
 ) -> dict[str, tuple[str, tuple[tuple[int, str, str, str], ...]] | None]:
     """The rows that each page whose derivation trails its stored bytes will hold, from those bytes.
 
-    A failed or waiting derivation leaves a page's inbound rows describing bytes that the store no
-    longer holds, so every read of the rows takes these in their place: ``inbound_rows`` of the
+    A failed or waiting derivation can leave a page's inbound rows describing bytes that the store
+    no longer holds. A read that needs the current content takes ``inbound_rows`` of the
     bytes, or None for a page that gives no rows (the store holds none there, the walk does not
     reach it, or its bytes are not UTF-8), as the drain writes them once it succeeds. No link guard
     or link rewrite then trusts a row that its page no longer gives. With ``paths`` the read covers
@@ -9924,7 +9932,7 @@ def _underived_inbound(
 
     # A failed page stays pending for as long as it fails: each page is parsed once while its bytes
     # stay the same, not on every check (``derivation.underived_parsed``).
-    return derivation.underived_parsed(conn, paths, "inbound", rows)
+    return derivation.underived_parsed(conn, paths, "inbound", rows, failed_only=failed_only)
 
 
 def _store_inbound(

@@ -339,7 +339,7 @@ The change keeps the declared store-load budgets (`store-load-drill` and its fou
 - **Per request.** One decision for each distinct scope set, plus the named exceptions, which are memoized.
 - **Per row.** SQL index probes. Python runs only for rows on the stale route and for named exceptions, and after the first touch those are memo lookups. A reader that filters recall exclusion also calls the recall-exclusion function for each candidate path, as today's `indexable_filter` (`access.py:355`) is called.
 - **Writes.** One membership evaluation for each derived page. A pass costs one for each page, on the store thread and outside the warm-up. A release upgrade or a policy-document edit starts a pass. Each sweep of the retry evaluates every `unresolved` row again, including the frames of a removed parent. A session grant, the purpose and audience that a caller presents, and a tombstone start none.
-- **Statement count.** A hub's visible inbound count is one statement.
+- **Statement count.** One statement reads a hub's admitted owned rows. Eligible unowned sources and failed intents keep their separate admission decisions.
 
 ## What it deletes
 

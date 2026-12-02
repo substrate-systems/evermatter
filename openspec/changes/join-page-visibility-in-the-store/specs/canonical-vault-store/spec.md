@@ -219,10 +219,11 @@ Every place that installs a request scope SHALL bind the admitted view. The snap
 
 Converted store readers SHALL use governed views where no trusted access rule applies. A governed view SHALL expose only identity and metadata. `released_inbound` SHALL expose the link line and `raw_target` if the source reaches the release floor. `named_pages` and `notice_pages` SHALL expose path and level only. An edge SHALL require release of both ends and its author page.
 
-#### Scenario: A hub's visible inbound count is one statement
+#### Scenario: A hub reads its admitted owned rows in one statement
 
-- **WHEN** a restricted caller counts the visible inbound links of a page that thousands of pages link to
-- **THEN** one statement returns the count through the governed views, with no per-link decision in the request's code
+- **WHEN** a restricted caller counts links from thousands of owned pages to one page
+- **THEN** one statement reads the hub's admitted owned rows through the governed views, with no per-link decision for ordinary owned rows
+- **AND** eligible unowned sources and failed intents contribute through their admission decisions
 - **AND** the count equals that of the vault without the caller's withheld pages
 
 #### Scenario: An inbound line follows its source page's level

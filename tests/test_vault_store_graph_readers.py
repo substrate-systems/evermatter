@@ -70,6 +70,7 @@ from exomem.governance import egress, lifecycle, page_admission, scope_sets
 from exomem.governance import policy as policy_module
 from exomem.governance.principal import library_scope, request_scope
 from exomem.vault_store import (
+    derivation,
     mode,
     ownership,
     read,
@@ -622,6 +623,36 @@ def test_governed_inbound_keeps_unowned_lines_and_basename_competitors(vault):  
     assert {raw for _path, _line, _context, raw in external[1]} == {"Knowledge Base/Notes/Beacon", "Beacon"}
     assert {path for path, _line, _context, _target in external[1]} == {source}
     assert owner[0] == external[0] == 2
+
+
+def test_governed_inbound_omits_waiting_pages_and_recovers_failed_sources(vault):  # noqa: F811
+    target = "Knowledge Base/Notes/Beacon.md"
+    waiting = "Knowledge Base/Notes/Waiting.md"
+    failed = "Knowledge Base/Notes/Failed.md"
+    hidden = "Knowledge Base/Notes/Hidden failure.md"
+    link = f"See [[{target[:-3]}]].\n"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        target: "# Beacon\n",
+        waiting: link,
+        failed: link,
+        hidden: f"---\ntags: [secret]\n---\n{link}",
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    with store_writer(vault) as bound, bound.handle.transaction() as tx:
+        derivation.enqueue(tx, [waiting, failed, hidden], [], 1, "2000-01-01T00:00:00Z")
+        for path in (failed, hidden):
+            tx.execute(
+                "UPDATE store_derivation_queue SET attempts = 1, failed_code = ? WHERE path = ?",
+                (derivation.FAILED, path),
+            )
+            tx.execute("DELETE FROM inbound_links WHERE source_path = ?", (path,))
+
+    with request_scope(EXTERNAL):
+        assert [(row[0], row[3]) for row in inbound(vault, target)[1]] == [(failed, target[:-3])]
+    with library_scope():
+        assert {row[0] for row in inbound(vault, target)[1]} == {waiting, failed, hidden}
 
 
 def test_inbound_target_refusal_does_not_depend_on_the_inbound_index(vault):  # noqa: F811
