@@ -238,6 +238,37 @@ def test_a_broken_semantic_language_override_does_not_fabricate_a_category(vault
     assert "zusammenfassung" not in matches[0].categories
 
 
+def test_a_broken_semantic_language_override_keeps_every_core_category(vault: Path) -> None:
+    """A vault override with an error must not cost a heading its core category.
+
+    Core aliases (`Decisions`, `Risks`, `Open questions`) and heading-only
+    spellings (`Next steps`, `Summary`, `Methods`) both still earn theirs.
+    """
+    from exomem import semantic_language_registry as slr
+
+    kb = vault / kb_dirname()
+    _write(
+        kb / "Products" / "lantern.md",
+        "---\ntitle: Lantern\nstatus: active\n---\n\n# Lantern\n\n"
+        "## Decisions\n\nUse brass.\n\n## Risks\n\nIt tarnishes.\n\n"
+        "## Open questions\n\nWhich wick?\n\n## Next steps\n\nOrder parts.\n\n"
+        "## Summary\n\nA lamp.\n\n## Methods\n\nSolder the seams.\n",
+    )
+    slr_path = slr.registry_path(vault)
+    slr_path.parent.mkdir(parents=True, exist_ok=True)
+    slr_path.write_text("schema_version: 1\ncategories:\n  fact: {}\n", encoding="utf-8")
+    assert slr.load_registry(vault).resolve_category("Decisions").status == "registry_invalid"
+
+    index = working_set_index.WorkingSetIndex(vault)
+    index.rebuild()
+
+    matches = [a for a in index.anchors() if a.path.endswith("Products/lantern.md")]
+    assert matches
+    assert matches[0].categories == (
+        "action", "decision", "fact", "question", "risk", "technique",
+    )
+
+
 # --------------------------------------------------------------------------- #
 # 2.4 — stopwords and the rarity threshold, read once, shared by both users
 # --------------------------------------------------------------------------- #

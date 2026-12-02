@@ -962,34 +962,42 @@ def _categories(
 
     The product owns this vocabulary, vault-overridably, in the registry's
     categories and their aliases (the shipped ones are the `categories.yaml`
-    pack, whose `heading_labels` add heading-only spellings): a vault that heads its sections in another language earns
-    categories once its owner adds the aliases there, in the registry they
-    already use for semantic units. The registry's result is taken only
-    when its status names a genuine match (`core`, `alias`, `extension` or
-    `deprecated`) — never `unregistered`, `registry_invalid` or
-    `scope_violation`, each of which sets `resolved` to the raw label's own
-    key rather than to nothing, and would otherwise inject that key as a
-    fabricated "category" the moment a vault's own semantic-language
-    override happened to be broken. An excluded label still earns its category
-    through a core `heading_labels` spelling. `semantic_registry` defaults to the
-    shipped registry with no vault override; the real build passes the
-    vault's own effective registry, loaded once per build.
+    pack, whose `heading_labels` add heading-only spellings): a vault that
+    heads its sections in another language earns categories once its owner
+    adds the aliases there, in the registry they already use for semantic
+    units. A registry's result is taken only when its status names a genuine
+    match (`core`, `alias`, `extension` or `deprecated`) — never
+    `unregistered`, `registry_invalid` or `scope_violation`, each of which
+    sets `resolved` to the raw label's own key rather than to nothing, and
+    would otherwise inject that key as a fabricated "category" the moment a
+    vault's own semantic-language override happened to be broken. An
+    excluded label falls back to the shipped core registry, then to a core
+    `heading_labels` spelling, so a broken vault override costs no core
+    category. `semantic_registry` defaults to the shipped registry with no
+    vault override; the real build passes the vault's own effective
+    registry, loaded once per build.
     """
     from . import semantic_language_registry
 
-    registry = (
-        semantic_registry if semantic_registry is not None else semantic_language_registry.load_registry(None)
-    )
+    core = semantic_language_registry.core_registry()
+    registry = semantic_registry if semantic_registry is not None else core
     excluded_statuses = frozenset({"unregistered", "registry_invalid", "scope_violation"})
+
+    def matched(source: Any, label: str) -> str | None:
+        resolution = source.resolve_category(label)
+        if resolution.status in excluded_statuses:
+            return None
+        return resolution.resolved or None
+
     found: dict[str, None] = {}
     for label in (*sections, *tags):
-        resolution = registry.resolve_category(label)
-        if resolution.status not in excluded_statuses and resolution.resolved:
-            found.setdefault(resolution.resolved, None)
-            continue
-        heading_category = semantic_language_registry.core_heading_category(label)
-        if heading_category is not None:
-            found.setdefault(heading_category, None)
+        category = (
+            matched(registry, label)
+            or matched(core, label)
+            or semantic_language_registry.core_heading_category(label)
+        )
+        if category is not None:
+            found.setdefault(category, None)
     return tuple(sorted(found))
 
 
