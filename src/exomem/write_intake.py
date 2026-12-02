@@ -621,6 +621,7 @@ class _Replay:
     claim: _Claim
     commit_reached: bool = False
     rolled_back_error: Exception | None = None
+    proved_retry_refusal: Exception | None = None
     requested_commit_confirmed: bool = False
     closed: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -675,6 +676,19 @@ def replay_stopping() -> bool:
     """
     stop = replay_stop_event()
     return stop is not None and stop.is_set()
+
+
+def note_proved_retry_refusal(error: Exception) -> None:
+    """Link an exact idempotency refusal to this replay, never to a later error."""
+    replay = _REPLAY.get()
+    if replay is not None:
+        replay.proved_retry_refusal = error
+
+
+def replay_can_reclaim() -> bool:
+    """A worker left over from an ended replay may settle its claim but cannot take another."""
+    replay = _REPLAY.get()
+    return replay is None or not replay.closed
 
 
 def mark_replay_reached_commit() -> None:
@@ -1521,8 +1535,10 @@ def _apply_in_context(
         _with_store_retry(lambda: _finish_applied(vault_root, claim, outcome[1]))
         _prune_applied(vault_root)
     elif outcome[0] == QUEUED:
-        if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], head_wait=head_wait)):
-            _with_store_retry(lambda: _finish_gave_up(vault_root, claim, outcome[1]))
+        proved_no_effect = len(outcome) == 3 and outcome[2] is True
+        if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], head_wait=head_wait,
+                                                   proved_no_effect=proved_no_effect)):
+            _with_store_retry(lambda: _finish_gave_up(vault_root, claim, outcome[1], proved_no_effect=proved_no_effect))
     elif claim.progress is not None and not isinstance(outcome[2].get("files"), list):
         _with_store_retry(lambda: _finish_failed_pass(vault_root, claim, outcome))
     else:
@@ -1657,7 +1673,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
     Every step from the command lookup to the dispatcher sits in one try, so any error ends
     in a recorded outcome and the row never stays applying behind the queue.
     """
-    from . import auth_sessions, cli_ops
+    from . import auth_sessions, cli_ops, mutation_journal
     from .writer_lease import StoredRefusal
 
     replay = _Replay(vault_root, claim, commit_reached=claim.commit_reached, stop=stop)
@@ -1729,6 +1745,8 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             if code in UNCERTAIN_REFUSALS:
                 # Before the replay closes: its work may still commit late, and must find the mark.
                 _mark_uncertain(replay)
+            elif any(cause is replay.proved_retry_refusal for cause in mutation_journal._causes(error)):
+                return (QUEUED, code, True)
             return (QUEUED, code)
         if (
             stop is not None and stop.is_set() and refusal is not None
@@ -1822,7 +1840,9 @@ class _HeadWait:
             self._held = ((claim.id, generation), self._held[1])
 
 
-def _requeue(vault_root: Path, claim: _Claim, code: str, *, head_wait: _HeadWait | None = None) -> bool:
+def _requeue(
+    vault_root: Path, claim: _Claim, code: str, *, head_wait: _HeadWait | None = None, proved_no_effect: bool = False,
+) -> bool:
     """Queue the claim again after a retryable refusal; False, leaving it applying, once the head wait has passed.
 
     Only the drainer passes `head_wait`; a direct replay without one never gives up.
@@ -1834,16 +1854,17 @@ def _requeue(vault_root: Path, claim: _Claim, code: str, *, head_wait: _HeadWait
     with _write(vault_root) as conn:
         conn.execute(
             "UPDATE intake SET state = ?, owner = NULL, updated_at = ?, next_attempt_at = ?, error_code = ?, "
-            "commit_reached = CASE WHEN ? THEN 1 ELSE commit_reached END "
+            "commit_reached = CASE WHEN ? THEN 1 WHEN ? THEN 0 ELSE commit_reached END "
             "WHERE id = ? AND state = ? AND generation = ?",
-            (QUEUED, now, now + delay, code, code in UNCERTAIN_REFUSALS, claim.id, APPLYING, claim.generation),
+            (QUEUED, now, now + delay, code, code in UNCERTAIN_REFUSALS, proved_no_effect,
+             claim.id, APPLYING, claim.generation),
         )
     return True
 
 
-def _finish_gave_up(vault_root: Path, claim: _Claim, code: str) -> None:
+def _finish_gave_up(vault_root: Path, claim: _Claim, code: str, *, proved_no_effect: bool = False) -> None:
     """Record a give-up from the commit marker as the attempt left it; the attempt can set it after the claim."""
-    if _commit_marked(vault_root, claim) or code in UNCERTAIN_REFUSALS:
+    if code in UNCERTAIN_REFUSALS or (not proved_no_effect and _commit_marked(vault_root, claim)):
         unknown = _unproved_replay_effect()
         failure = unknown.code, unknown.as_public_dict()
         if claim.progress is not None:
@@ -1855,7 +1876,7 @@ def _finish_gave_up(vault_root: Path, claim: _Claim, code: str) -> None:
         _give_up_source_rest(vault_root, claim, claim.progress, _busy_source_files(claim, claim.progress), code)
         return
     # With no effect, the retry binding stays open until the owner dismisses the save, so the text holds after any wait.
-    _finish_failed(vault_root, claim, code, _gave_up(code), keep_binding=True)
+    _finish_failed(vault_root, claim, code, _gave_up(code), keep_binding=True, effect_proved=proved_no_effect)
 
 
 def _gave_up(code: str) -> dict[str, Any]:

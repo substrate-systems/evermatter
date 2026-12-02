@@ -5654,14 +5654,15 @@ def test_an_uncertain_replay_marks_its_identity_and_waits_for_proof_before_anoth
     assert not _pages_titled(vault, "Queued save 32")
 
 
-@pytest.mark.parametrize(("marker_first", "leaf_error"), [
-    pytest.param(True, "LIFECYCLE_TRANSITION_STALE", id="marker then refusal"),
-    pytest.param(False, "LIFECYCLE_TRANSITION_STALE", id="refusal then marker"),
-    pytest.param(True, "BATCH_ROLLBACK_INCOMPLETE", id="incomplete rollback"),
-    pytest.param(True, "COLLECTION_STORE_BUSY", id="retryable after marker"),
+@pytest.mark.parametrize(("marker_first", "leaf_error", "give_up"), [
+    pytest.param(True, "LIFECYCLE_TRANSITION_STALE", False, id="marker then refusal"),
+    pytest.param(False, "LIFECYCLE_TRANSITION_STALE", False, id="refusal then marker"),
+    pytest.param(True, "BATCH_ROLLBACK_INCOMPLETE", False, id="incomplete rollback"),
+    pytest.param(True, "COLLECTION_STORE_BUSY", False, id="retryable after marker"),
+    pytest.param(True, "COLLECTION_STORE_BUSY", True, id="still busy at the head deadline"),
 ])
 def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, marker_first: bool, leaf_error: str,
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, marker_first: bool, leaf_error: str, give_up: bool,
 ) -> None:
     """Defect: the store thread kept running a save whose first attempt overran its wait, then refused it
     with nothing committed. That refusal was never stored, so the retry ended as `MUTATION_OUTCOME_UNKNOWN`,
@@ -5678,12 +5679,15 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
     retryable = leaf_error == "COLLECTION_STORE_BUSY"
     real_invoke = write_intake.invoke_in_background
     leaf_running, release, attempts = threading.Event(), threading.Event(), []
+    if give_up:
+        monkeypatch.setattr(write_intake._HeadWait, "held_for",
+                            lambda *_args: write_intake.head_wait_seconds() if len(attempts) >= 2 else 0)
 
     def overrun_the_first_attempt(principal, descriptor, command, *args, **kwargs):
         if command.name != "observe_memory":
             return real_invoke(principal, descriptor, command, *args, **kwargs)
         attempts.append(kwargs["idempotency_key"])
-        if len(attempts) > 1:
+        if len(attempts) > 1 and not give_up:
             return real_invoke(principal, descriptor, command, *args, **kwargs)
 
         @wraps(command.leaf)
@@ -5707,6 +5711,9 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
                 real_invoke(principal, descriptor, replace(command, leaf=leaf_that_refuses_once_released),
                             *args, **kwargs)
 
+        if len(attempts) > 1:
+            return real_invoke(principal, descriptor, replace(command, leaf=leaf_that_refuses_once_released),
+                               *args, **kwargs)
         # The leaf goes on, on another thread, after the request thread's wait for it has ended.
         store_thread = threading.Thread(target=contextvars.copy_context().run, args=(continue_as_the_store_thread,))
         store_thread.start()
@@ -5729,9 +5736,13 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
         time.sleep(0.05)
     release.set()
 
-    settled = _wait_for_state(vault, ref, "applied" if retryable else "failed")
+    settled = _wait_for_state(vault, ref, "applied" if retryable and not give_up else "failed")
 
-    if retryable:
+    if give_up:
+        assert (settled["error"]["code"], settled["error"]["committed"]) == (leaf_error, False)
+        assert not _commit_marked_for(vault, ref)
+        assert page.read_bytes() == before
+    elif retryable:
         assert page.read_text(encoding="utf-8").count(observation["content"]) == 1
     elif partial_effect:
         assert (settled["error"]["code"], settled["error"]["committed"]) == ("MUTATION_OUTCOME_UNKNOWN", None)

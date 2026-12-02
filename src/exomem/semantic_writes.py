@@ -4403,8 +4403,9 @@ def _carry_lifecycle(
     root: Path,
     *,
     operation: str,
-    before: semantic_contract.SemanticPageState,
-    after: semantic_contract.SemanticPageState,
+    identity: str,
+    before: relation_review.LifecyclePrimaryBinding,
+    after: relation_review.LifecyclePrimaryBinding,
     token: str,
     decision: relation_review.LifecycleDecision | None,
     carried_from: relation_review.LifecycleDecision | None,
@@ -4420,7 +4421,7 @@ def _carry_lifecycle(
         prepared = relation_review.build_lifecycle_prepared_transition(
             transition_id=_existing_transition_id(token),
             operation=operation,
-            page_identity=after.identity,
+            page_identity=identity,
             before_path=before.path,
             before_source_hash=before.source_hash,
             after_path=after.path,
@@ -4435,9 +4436,7 @@ def _carry_lifecycle(
             root,
             decision=decision,
             prepared=prepared,
-            current=relation_review.LifecyclePrimaryBinding(
-                before.path, before.source_hash, before.review_fingerprint,
-            ),
+            current=before,
             admission=admission,
             carry_review=carry_review,
         )
@@ -4478,8 +4477,13 @@ def _plan_relocation_lifecycle(
         plan = _carry_lifecycle(
             root,
             operation="move",
-            before=item.before,
-            after=item.after,
+            identity=item.after.identity,
+            before=relation_review.LifecyclePrimaryBinding(
+                item.before.path, item.before.source_hash, item.before.review_fingerprint,
+            ),
+            after=relation_review.LifecyclePrimaryBinding(
+                item.after.path, item.after.source_hash, item.after.review_fingerprint,
+            ),
             token=item.transition_token,
             decision=item.requested_decision,
             carried_from=item.carried_from,
@@ -4816,32 +4820,25 @@ def plan_anchor_lifecycle(
     is an interrupted write that its own retry finishes first, and a stale one is
     for reconcile to settle: both refuse here, and the caller leaves the page unanchored.
     """
-    from . import vocabulary_auxiliaries
+    from . import memory_refs, vocabulary_auxiliaries
 
     root = Path(vault_root)
-    registry = relation_registry.load_registry(root)
-    language = semantic_language_registry.load_registry(root)
-    status_basis = lifecycle_statuses.Basis(root)
+    # A caller's filtered vocabulary does not decide which exact review records bind the page.
+    identity = memory_refs.identity_from_markdown(before_text)
+    if identity is None:
+        return (), (), None
+    if identity != memory_refs.identity_from_markdown(after_text):
+        raise SemanticWriteError("LIFECYCLE_TRANSITION_MISMATCH", "anchoring changed the page identity")
     before, after = (
-        semantic_contract.build_page_state(
-            root, rel, text,
-            relation_registry=registry, language_registry=language, status_basis=status_basis,
-        )
+        relation_review.LifecyclePrimaryBinding(rel, vault.content_hash(text),
+                                                semantic_contract.review_content_fingerprint(identity, text))
         for text in (before_text, after_text)
     )
-    if (
-        not before.eligible_compiled
-        or before.identity_kind != "exomem_id"
-        or before.review_fingerprint is None
-        or after.identity != before.identity
-        or after.review_fingerprint is None
-    ):
-        return (), (), None
     admission = vocabulary_auxiliaries.lifecycle_admission(
         root, primary_path=rel, current_source=before_text, proposed_source=after_text,
         primary_guard=primary_guard,
     )
-    slot = relation_review.lifecycle_prepared_path(root, before.identity).relative_to(root).as_posix()
+    slot = relation_review.lifecycle_prepared_path(root, identity).relative_to(root).as_posix()
     checked_paths = {slot}
 
     def require_bindings() -> None:
@@ -4849,11 +4846,11 @@ def plan_anchor_lifecycle(
             raise ValueError("WRITE_REFUSED: target is unavailable")
 
     try:
-        prior, slot_guard = relation_review._load_lifecycle_prepared_bound(root, before.identity, admission=admission)
+        prior, slot_guard = relation_review._load_lifecycle_prepared_bound(root, identity, admission=admission)
         if slot_guard is None and prior is None:
             slot_guard = vault.PathGuard.capture(root, slot, leaf_policy="absent")
         carried_from, review_guards = relation_review.bound_decision_for_carry(
-            root, before.identity, before.review_fingerprint, None if prior is None else prior.carried_from,
+            root, identity, before.review_fingerprint, None if prior is None else prior.carried_from,
             admission=admission,
         )
         checked_paths.update(guard.target for guard in review_guards)
@@ -4867,6 +4864,7 @@ def plan_anchor_lifecycle(
     plan = _carry_lifecycle(
         root,
         operation="edit",
+        identity=identity,
         before=before,
         after=after,
         token=_existing_transition_token(

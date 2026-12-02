@@ -4210,7 +4210,7 @@ class IdempotencyStore:
         reconcile_abandoned: bool = False,
         existing_only: Callable[[], bool] | None = None,
     ) -> tuple[str, Any]:
-        from .write_intake import ACCEPTED_REFUSALS
+        from .write_intake import ACCEPTED_REFUSALS, replay_can_reclaim
 
         now = self.clock()
         retry_refused = False
@@ -4245,7 +4245,7 @@ class IdempotencyStore:
                         source_result.pin(conn, source_result_custody.mutation_pointer(key, row), row[1])
                     disposition = self._decode_disposition(row, digest, commit_evidence=commit_evidence)
                     retry_refused = (existing_only is not None and disposition[0] == "refused"
-                                     and disposition[1].code in ACCEPTED_REFUSALS)
+                                     and disposition[1].code in ACCEPTED_REFUSALS and replay_can_reclaim())
                     if not retry_refused:
                         if disposition[0] != "outcome_unknown" or not reconcile_abandoned:
                             return disposition
@@ -4900,7 +4900,7 @@ class IdempotencyStore:
         """
         from . import source_result_custody
         from .cli_ops import public_refusal
-        from .write_intake import ACCEPTED_REFUSALS, UNCERTAIN_REFUSALS
+        from .write_intake import ACCEPTED_REFUSALS, UNCERTAIN_REFUSALS, note_proved_retry_refusal
 
         refusal = public_refusal(error)
         # A batch can miss its commit point and still leave bytes after an incomplete rollback.
@@ -4908,13 +4908,16 @@ class IdempotencyStore:
         if (
             refusal is None
             or refusal["code"] in UNCERTAIN_REFUSALS
-            or (refusal["code"] not in ACCEPTED_REFUSALS
-                and (refusal.get("status") == "retryable" or refusal.get("retry_after_ms") is not None))
             or refusal.get("committed", False) is not False
             or (isinstance(outcome, Mapping)
                 and (outcome.get("committed", False) is not False or outcome.get("incomplete") is True))
-            or _moved_planned_write(error)
             or source_result_custody.current(self) is not None
+        ):
+            return False
+        if _moved_planned_write(error):
+            refusal = mutation_lock.planned_write_moved_busy().as_public_dict()
+        elif refusal["code"] not in ACCEPTED_REFUSALS and (
+            refusal.get("status") == "retryable" or refusal.get("retry_after_ms") is not None
         ):
             return False
         try:
@@ -4929,6 +4932,8 @@ class IdempotencyStore:
                 return False
         except Exception:  # noqa: BLE001 - the unstored refusal is today's outcome: the row goes
             return False
+        if refusal["code"] in ACCEPTED_REFUSALS:
+            note_proved_retry_refusal(error)
         _log_mutation_event("terminal", receipt=_receipt_tag(key))
         self._notify_waiters()
         return True

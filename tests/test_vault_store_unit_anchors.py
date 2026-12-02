@@ -1364,19 +1364,19 @@ LIFECYCLE_PAGE = "Knowledge Base/Notes/Insights/Tide.md"
 LIFECYCLE_PAGE_ID = "00000000-0000-4000-8000-000000000321"
 
 
-def _page_with_a_lifecycle_record(served, writer, *, related):  # noqa: F811
+def _page_with_a_lifecycle_record(served, writer, *, related, path=LIFECYCLE_PAGE, note_type="insight"):  # noqa: F811
     """A page past the activation boundary whose observations left its lifecycle record.
 
     A page with a link needs no relation review; one without records a reviewed-none decision.
     """
     activation_manifest.ensure_manifest(served)
     page = (
-        f"---\ntitle: Tide\ntype: insight\nstatus: active\nexomem_id: {LIFECYCLE_PAGE_ID}\n"
+        f"---\ntitle: Tide\ntype: {note_type}\nstatus: active\nexomem_id: {LIFECYCLE_PAGE_ID}\n"
         "updated: 2026-07-15\nproject: public-project\n---\n\n# Tide\n\n"
         + ("The dock is described in [[Dock]].\n\n" if related else "")
         + "## Observations\n\n- [rule] Check the tide.\n- [rule] Inspect the dock.\n"
     )
-    puts = [write.PagePut(LIFECYCLE_PAGE, page.encode())]
+    puts = [write.PagePut(path, page.encode())]
     if related:
         puts.append(write.PagePut(
             "Knowledge Base/Notes/Insights/Dock.md",
@@ -1386,17 +1386,17 @@ def _page_with_a_lifecycle_record(served, writer, *, related):  # noqa: F811
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Save a page with a lifecycle record.", puts=tuple(puts),
     ))
-    _observe_with_its_review(served, "Moor the boat.", related=related)
-    reviewed = stored_body(served, LIFECYCLE_PAGE)
+    _observe_with_its_review(served, "Moor the boat.", related=related, path=path)
+    reviewed = stored_body(served, path)
     with principal.library_scope():
-        commands.op_observe_memory(served, path=LIFECYCLE_PAGE, category="rule", content="Wash the deck.")
+        commands.op_observe_memory(served, path=path, category="rule", content="Wash the deck.")
     assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) is not None
     return reviewed
 
 
-def _observe_with_its_review(served, content, *, related):  # noqa: F811
+def _observe_with_its_review(served, content, *, related, path=LIFECYCLE_PAGE):  # noqa: F811
     """An observation as a caller makes it: validated first, with the review that an unlinked page needs."""
-    proposal = {"path": LIFECYCLE_PAGE, "category": "rule", "content": content}
+    proposal = {"path": path, "category": "rule", "content": content}
     with principal.library_scope():
         preview = commands.op_observe_memory(served, **proposal, operation="validate")["semantic"]
         review = {} if related else {
@@ -1408,7 +1408,7 @@ def _observe_with_its_review(served, content, *, related):  # noqa: F811
         )
 
 
-def _anchor_every_unit(served, writer, monkeypatch, *, who=None):  # noqa: F811
+def _anchor_every_unit(served, writer, monkeypatch, *, who=None, path=LIFECYCLE_PAGE):  # noqa: F811
     """Run the background anchor writer over the page's units, as the store thread does for a served page."""
     from exomem.collection_store import edit_back
 
@@ -1416,7 +1416,7 @@ def _anchor_every_unit(served, writer, monkeypatch, *, who=None):  # noqa: F811
     assert project.run_pass().held == 0
     with principal.library_scope():
         units = [unit for unit in semantic_index.selected_parent_index_state(
-            served, LIFECYCLE_PAGE).document.units if unit.anchor is None]
+            served, path).document.units if unit.anchor is None]
     assert len(units) == 2, "the two seeded observations are the unanchored ones"
     who = who or principal.owner_principal()
     inbox = unit_anchors.AnchorInbox()
@@ -1498,6 +1498,40 @@ def test_anchoring_carries_an_exact_review_whose_lifecycle_slot_was_removed(serv
     assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units)
     anchored = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
     assert anchored is not None and anchored.carried_from == prior.carried_from
+
+
+def test_a_withheld_note_type_does_not_bypass_anchor_admission(
+    served, writer, monkeypatch, public_matter_writer,  # noqa: F811
+):
+    from test_note_type_registry import MEETING_TYPE
+
+    from exomem import note_types, semantic_contract
+    from exomem.governance import connector_boundary
+
+    _, authenticate = public_matter_writer
+    path = "Knowledge Base/Notes/Meetings/Tide.md"
+    with principal.library_scope():
+        inspected = commands.op_schema_memory(served, subject="note-types", operation="inspect")
+        saved = commands.op_schema_memory(
+            served, subject="note-types", operation="save", proposal={"upsert": {"meeting-note": MEETING_TYPE}},
+            expected_hash=inspected["content_hash"], why="compile meeting outcomes",
+        )
+        assert saved["saved"]
+    _page_with_a_lifecycle_record(served, writer, related=True, path=path, note_type="meeting-note")
+    before = stored_body(served, path)
+    slot = relation_review.lifecycle_prepared_path(served, LIFECYCLE_PAGE_ID)
+    prior = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    _deny_paths(served, slot.relative_to(served).as_posix(), note_types.overlay_path(served).relative_to(served).as_posix())
+    who = authenticate("limited")
+    with principal.request_scope(who):
+        connector_boundary.require_write(served, path, content=before)
+        assert not semantic_contract.build_page_state(served, path, before.decode()).eligible_compiled
+
+    units = _anchor_every_unit(served, writer, monkeypatch, who=who, path=path)
+
+    assert all(unit_anchors.lookup(served, unit.unit_ref) is None for unit in units)
+    assert stored_body(served, path) == before
+    assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) == prior
 
 
 @pytest.mark.parametrize("related", [True, False], ids=["a linked page", "a page with a standing review"])
