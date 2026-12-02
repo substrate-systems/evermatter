@@ -598,6 +598,50 @@ def test_cell_image_admission_pairs_each_repository_with_the_repository_that_bui
         assert f'{prefix} && extractPayload(image,attestations.family).predicate.source.repository == "{source["builder"]}"' in built
 
 
+def test_cellctl_labels_its_target_image_jobs_with_the_key_and_value_the_chart_selects_on() -> None:
+    # The chart cannot be read from cellctl's image, so cellctl holds a copy of the profile row. A drift
+    # would send a Job to the native rule unlabelled, which refuses any image but the cell's own.
+    from cellctl import manifests
+
+    row = json.loads((PLATFORM_CHART / "files/image-admission-v1.json").read_text(encoding="utf-8"))["jobImageCheck"]
+    assert (manifests.JOB_IMAGE_CHECK_LABEL, manifests.JOB_IMAGE_CHECK_RELEASE) == (row["label"], row["value"])
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_only_a_labelled_cell_job_may_run_another_image_and_the_job_policy_selects_exactly_those_jobs() -> None:
+    # Catches the label exempting a Job from the native image rule without the Job policy verifying it,
+    # which would let cellctl's identity run an unverified image in a cell namespace.
+    row = json.loads((PLATFORM_CHART / "files/image-admission-v1.json").read_text(encoding="utf-8"))["jobImageCheck"]
+    documents = _helm_template(
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=substrate-systems/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+    )
+    policy_names = sorted(doc["metadata"]["name"] for doc in documents if doc.get("kind") == "ImageValidatingPolicy")
+    assert policy_names == ["exomem-release-image-cellctl", "exomem-release-image-cloud-cell", "exomem-release-image-cloud-cell-job"]
+
+    native = _find(documents, "ValidatingAdmissionPolicy", "exomem-cell-job-image")["spec"]
+    (native_rule,) = native["validations"]
+    assert f'"{row["label"]}"' in native_rule["expression"] and f'"{row["value"]}"' in native_rule["expression"]
+
+    cell = _find(documents, "ImageValidatingPolicy", "exomem-release-image-cloud-cell")["spec"]
+    job = _find(documents, "ImageValidatingPolicy", "exomem-release-image-cloud-cell-job")["spec"]
+    assert job["matchConstraints"]["objectSelector"] == {"matchLabels": {row["label"]: row["value"]}}
+    assert job["matchConstraints"]["namespaceSelector"] == cell["matchConstraints"]["namespaceSelector"]
+    # A Job's pod template is immutable, so its create is the only moment its image is chosen.
+    assert job["matchConstraints"]["resourceRules"] == [
+        {"apiGroups": ["batch"], "apiVersions": ["v1"], "operations": ["CREATE"], "resources": ["jobs"]}
+    ]
+    # The Job policy trusts what the cell policy trusts: the same signers, builders, family and credentials.
+    for key in ("failurePolicy", "validationActions", "images", "validationConfigurations", "credentials",
+                "attestors", "attestations", "validations"):
+        assert job[key] == cell[key], key
+    # Both rules see the same two identities, cellctl and the deploy group, so neither judges another producer.
+    (native_producers,) = [c["expression"] for c in native["matchConditions"] if c["name"] == "confined-producer"]
+    (job_producers,) = [c["expression"] for c in job["matchConditions"] if c["name"] == "expected-producer"]
+    assert job_producers.split() == native_producers.split()
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_cloud_storage_class_uses_the_encryption_secret_and_deletes_volumes() -> None:
     from cellctl.manifests import STORAGE_CLASS
