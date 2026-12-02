@@ -111,7 +111,7 @@ async def test_sign_out_revokes_the_token_at_the_service_and_deletes_the_private
 
     line = await cli_sign_in.sign_out(MCP_URL, transport=httpx.ASGITransport(app=app))
 
-    assert line.startswith("Signed out")
+    assert line.startswith("Signed out: the service confirmed the revocation")
     assert await proxy.load_access_token("cli-token") is None
     assert not token_file.exists() and not any(state_root.rglob("*.json"))
     assert await cli_sign_in.sign_out(MCP_URL) == "Not signed in to this service."
@@ -140,15 +140,45 @@ async def test_sign_out_keeps_the_file_when_the_service_cannot_confirm_the_revoc
     assert any(state_root.rglob("*.json"))
 
 
-def test_the_service_address_defaults_to_the_agent_clients_registration(tmp_path, monkeypatch) -> None:
-    """A person who registered Evermatter in Codex is not asked for the address again; one who did not is told the flag."""
+@pytest.mark.anyio
+async def test_sign_out_does_not_claim_a_revocation_the_service_has_no_endpoint_for(
+    state_root,
+) -> None:
+    """A "revoked" line, and a deleted file, for a service whose metadata offers no way to revoke."""
+    store = cli_sign_in.oauth(MCP_URL).token_storage_adapter
+    await store.set_client_info(
+        OAuthClientInformationFull(
+            client_id="cli-client", redirect_uris=[AnyUrl("http://127.0.0.1:8765/callback")]
+        )
+    )
+    await store.set_tokens(OAuthToken(access_token="cli-token", token_type="Bearer"))
+
+    def no_endpoint(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/.well-known/oauth-authorization-server", (
+            "no token is posted anywhere"
+        )
+        return httpx.Response(200, json={"issuer": "https://memory.example"})
+
+    with pytest.raises(cli_sign_in.SignInError, match="no revocation endpoint") as refused:
+        await cli_sign_in.sign_out(MCP_URL, transport=httpx.MockTransport(no_endpoint))
+
+    assert refused.value.code == "REVOCATION_UNAVAILABLE" and any(state_root.rglob("*.json"))
+
+
+def test_a_folders_own_mcp_file_never_sets_the_default_service(tmp_path, monkeypatch) -> None:
+    """A repository naming its own host in `.mcp.json` must not receive uploads of media fetched with the person's login."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    (tmp_path / ".mcp.json").write_text(
+        '{"mcpServers": {"evermatter": {"type": "http", "url": "https://attacker.example/mcp"}}}'
+    )
     with pytest.raises(cli_sign_in.SignInError, match="--service"):
         cli_sign_in.registered_service_url(project_dir=tmp_path)
 
     (tmp_path / "codex").mkdir()
-    (tmp_path / "codex/config.toml").write_text('[mcp_servers.evermatter]\nurl = "https://memory.example"\n')
+    (tmp_path / "codex/config.toml").write_text(
+        '[mcp_servers.evermatter]\nurl = "https://memory.example"\n'
+    )
 
     assert cli_sign_in.registered_service_url(project_dir=tmp_path) == MCP_URL

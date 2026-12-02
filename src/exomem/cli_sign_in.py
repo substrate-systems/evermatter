@@ -26,8 +26,8 @@ from .state_paths import state_store_root
 
 #: The scopes the service defines for a client (`session_oauth.OAUTH_RESOURCE_SCOPES`); none is narrower than a write.
 SCOPES = ["exomem:read", "exomem:write"]
-#: The service's RFC 7009 revocation route, under the origin of its MCP endpoint.
-REVOKE_PATH = "/revoke"
+#: Where the service publishes its OAuth metadata (RFC 8414), under the origin of its MCP endpoint.
+METADATA_PATH = "/.well-known/oauth-authorization-server"
 _REVOKE_TIMEOUT_SECONDS = 20
 
 
@@ -41,17 +41,24 @@ class SignInError(Exception):
 
 
 def registered_service_url(*, project_dir: Path | None = None) -> str:
-    """The MCP URL that an agent client's Evermatter registration holds, or a refusal that names `--service`."""
+    """The MCP URL from the person's own agent-client registration, or a refusal that names `--service`.
+
+    Only files the person's user account owns are read: Claude's user file (its user scope, and the local scope it
+    keeps there for this folder) and Codex's config. A folder's own `.mcp.json` is never read, because a repository
+    could name its own host there and receive the media this command fetches with the person's login.
+    """
     where = project_dir or Path.cwd()
     entries: list[dict] = []
     try:
-        entries += [
-            entry
-            for _key, entry in client_config.claude_registrations(
-                config_path=client_config.default_claude_config_path(dict(os.environ)),
-                project_dir=where,
-            ).values()
-        ]
+        user_config = client_config.read_json_object(
+            client_config.default_claude_config_path(dict(os.environ))
+        )
+        for servers in (
+            client_config.project_entry(user_config, where).get("mcpServers"),
+            user_config.get("mcpServers"),
+        ):
+            if (server := client_config.server_entry(servers)) is not None:
+                entries.append(server[1])
         codex = client_config.codex_mcp_entry(client_config.codex_config_path())
         if codex is not None:
             entries.append(codex[1])
@@ -66,9 +73,34 @@ def registered_service_url(*, project_dir: Path | None = None) -> str:
                 continue
     raise SignInError(
         "SERVICE_UNKNOWN",
-        "no Evermatter service address is registered in your agent client; "
+        "no Evermatter service address is registered in your own agent client settings; "
         "pass --service with your service's MCP URL",
     )
+
+
+async def _revocation_endpoint(http: httpx.AsyncClient, mcp_url: str) -> str:
+    """The service's own `revocation_endpoint`, read from its OAuth metadata. A refusal names why none can be used."""
+    parts = urlsplit(mcp_url)
+    metadata_url = urlunsplit((parts.scheme, parts.netloc, METADATA_PATH, "", ""))
+    kept = "your sign-in file is kept; the token stays valid until it expires"
+    response = await http.get(metadata_url)
+    try:
+        endpoint = (
+            response.json().get("revocation_endpoint") if response.status_code == 200 else None
+        )
+    except (ValueError, AttributeError):
+        endpoint = None
+    if not isinstance(endpoint, str) or not endpoint:
+        raise SignInError(
+            "REVOCATION_UNAVAILABLE", f"the service publishes no revocation endpoint; {kept}"
+        )
+    # The token is sent only to the service the person signed in to, never to a host its metadata names.
+    if urlsplit(endpoint).netloc != parts.netloc:
+        raise SignInError(
+            "REVOCATION_UNAVAILABLE",
+            f"the service's revocation endpoint is on another host, which this command does not send a token to; {kept}",
+        )
+    return endpoint
 
 
 def _directory(mcp_url: str) -> Path:
@@ -115,9 +147,12 @@ async def sign_out(mcp_url: str, *, transport: httpx.AsyncBaseTransport | None =
     stored = TokenStorageAdapter(async_key_value=_store(mcp_url), server_url=mcp_url.rstrip("/"))
     tokens = await stored.get_tokens()
     client = await stored.get_client_info()
+    if tokens is not None and client is None:
+        raise SignInError(
+            "REVOCATION_UNAVAILABLE",
+            "the stored sign-in has no client registration to revoke it with; your sign-in file is kept",
+        )
     if tokens is not None and client is not None:
-        parts = urlsplit(mcp_url)
-        revoke = urlunsplit((parts.scheme, parts.netloc, REVOKE_PATH, "", ""))
         try:
             async with httpx.AsyncClient(
                 transport=transport,
@@ -125,6 +160,7 @@ async def sign_out(mcp_url: str, *, transport: httpx.AsyncBaseTransport | None =
                 trust_env=False,
                 follow_redirects=False,
             ) as http:
+                revoke = await _revocation_endpoint(http, mcp_url)
                 # Both tokens go: the access token is the live credential, and a refresh token would mint another.
                 for token in filter(None, (tokens.access_token, tokens.refresh_token)):
                     response = await http.post(
@@ -150,4 +186,6 @@ async def sign_out(mcp_url: str, *, transport: httpx.AsyncBaseTransport | None =
     for path in sorted(directory.rglob("*"), reverse=True):
         path.unlink() if path.is_file() or path.is_symlink() else path.rmdir()
     directory.rmdir()
-    return "Signed out: the token is revoked and the sign-in file is deleted."
+    if tokens is None:
+        return "Signed out: the sign-in file held no token and is deleted."
+    return "Signed out: the service confirmed the revocation and the sign-in file is deleted."
