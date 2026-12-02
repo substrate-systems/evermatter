@@ -20,8 +20,8 @@ Tasks 4.9 and 4.10 are new in this change. Task 4.10 closes the evidence of task
   - a workflow pushed on a branch cannot read the App key or create a `v*` tag;
   - an agent credential cannot create, move or delete a `v*` tag, or change a ruleset or environment;
   - a normal release from `main` still publishes and attests.
-- [ ] 4.9 Build how the deploy tier admits the cellctl Jobs that it refused (design, "Jobs that run another image (task 4.9)"): the native rule and the Job policy in `infra/helm/platform/templates/operator-deploy.yaml`, the label in cellctl's prepare and catalogue renderers, the export check in `should_attempt_upgrade`, and isolated failures for labelled Jobs, with chart render tests, cellctl unit tests and tests in `tests/test_hosted_k3s_admission.py`. Evidence: on the disposable K3s with `operatorDeploy.enabled` true, each of these runs to completion and no admission policy refuses it:
-  - an export's pack, upload and verification Jobs, with an upgrade of the cell landing between the pause and the upload;
+- [ ] 4.9 Build how the deploy tier admits the cellctl Jobs that it refused (design, "Jobs that run another image (task 4.9)"): the native rule and the Job policy in `infra/helm/platform/templates/operator-deploy.yaml`, the label in cellctl's prepare and catalogue renderers, the export check in `should_attempt_upgrade` (with the read of exporting cells moved before the upgrade selection), and isolated failures for labelled Jobs, with chart render tests, cellctl unit tests and tests in `tests/test_hosted_k3s_admission.py`. Evidence: on the disposable K3s with `operatorDeploy.enabled` true, each of these runs to completion and no admission policy refuses it:
+  - an export's pack, upload and verification Jobs, while an upgrade of the cell falls due between the pause and the upload: the upgrade waits until the verification Job ends, then starts;
   - a catalogue build Job for a target release, while the cell serves its current release;
   - the prepare Job for a target release.
 
