@@ -2172,3 +2172,165 @@ CATEGORY_SPEC = vocabulary_registry.RegistrySpec(
     cap=512,
     usage=_category_usage,
 )
+
+
+# --------------------------------------------------------------------------- #
+# Kinds and label registries on the shared contract (`promote-vocabulary-with-domain-registers`)
+#
+# These registries share the categories' file and history, so they read the one parse of it.
+# This release reads a saved kind or label section only: the writers, and each registry's entry
+# in `vocabulary.registry_specs`, ship one release later, so that older code never meets a
+# section it cannot read. Until then a save here is refused and the categories save is the one
+# route that writes these sections.
+# --------------------------------------------------------------------------- #
+
+_WRITER_NOT_SHIPPED = (
+    "REGISTRY_READ_ONLY: {name} is read through the registry contract and saves through "
+    "the categories save, which keeps the reviewed kind and label sections as it always did"
+)
+
+
+class _SectionReader:
+    """The registry contract's read side for one section of the semantic-language file."""
+
+    def __init__(self, name: str, section: str) -> None:
+        self._name, self._section = name, section
+        self._file = _CategoryAdapter()
+
+    def parse(self, text: str | None, digest: str) -> SemanticLanguageRegistry:
+        return self._file.parse(text, digest)
+
+    def parse_document(self, document: Mapping[str, Any]) -> SemanticLanguageRegistry:
+        return self._file.parse_document(document)
+
+    def document(self, text: str | None) -> dict[str, Any]:
+        return self._file.document(text)
+
+    def render(self, document: Mapping[str, Any]) -> str:
+        return self._file.render(document)
+
+    def findings(self, typed: SemanticLanguageRegistry) -> tuple[dict[str, str], ...]:
+        """The findings under this section; the categories registry reports the whole file's."""
+        return tuple(
+            item.as_dict()
+            for item in typed.findings
+            if item.path == self._section or item.path.startswith(f"{self._section}.")
+        )
+
+    def put(
+        self, document: dict[str, Any], key: str, entry: vocabulary_registry.Entry, *, existing: bool
+    ) -> None:
+        raise vocabulary_registry.RegistryError(_WRITER_NOT_SHIPPED.format(name=self._name))
+
+    def remove(self, document: dict[str, Any], key: str) -> None:
+        raise vocabulary_registry.RegistryError(_WRITER_NOT_SHIPPED.format(name=self._name))
+
+
+class _KindAdapter(_SectionReader):
+    def __init__(self) -> None:
+        super().__init__("kinds", "kinds")
+
+    def entries(self, typed: SemanticLanguageRegistry) -> dict[str, vocabulary_registry.Entry]:
+        labelled = typed.kind_label_definitions()
+        shipped_aliases: dict[str, list[str]] = {}
+        for alias, canonical in sorted(_core_heading_aliases().items()):
+            shipped_aliases.setdefault(canonical, []).append(alias)
+        out: dict[str, vocabulary_registry.Entry] = {}
+        for origin, definitions in (("pack", typed.core_kinds), ("vault", typed.kinds)):
+            for key, definition in definitions.items():
+                attributes: dict[str, Any] = {}
+                if definition.traits:
+                    attributes["traits"] = sorted(definition.traits)
+                labels = labelled.get(key)
+                if labels is not None and labels.labels:
+                    attributes["labels"] = dict(labels.labels)
+                if definition.heading_aliases:
+                    attributes["heading_aliases"] = sorted(definition.heading_aliases)
+                scope = {
+                    name: sorted(getattr(definition, name))
+                    for name in ("projects", "page_types")
+                    if getattr(definition, name)
+                }
+                if scope:
+                    attributes["scope"] = scope
+                out[key] = vocabulary_registry.Entry(
+                    key=key,
+                    description=definition.description,
+                    aliases=tuple(definition.aliases) or tuple(shipped_aliases.get(key, ())),
+                    status=definition.status,
+                    replaced_by=definition.replaced_by,
+                    attributes=MappingProxyType(attributes),
+                    origin=origin,
+                )
+        return out
+
+    def normalize_key(self, raw: str) -> str:
+        key = normalize_label(raw)
+        if not _valid_label(key):
+            raise vocabulary_registry.RegistryError(
+                f"INVALID_REGISTRY_KEY: {raw!r} is not a semantic kind label"
+            )
+        return key
+
+
+class _LabelRegistryAdapter(_SectionReader):
+    def __init__(self, labels: LabelRegistry) -> None:
+        super().__init__(labels.section.replace("_", "-"), labels.section)
+        self._labels = labels
+
+    def entries(self, typed: SemanticLanguageRegistry) -> dict[str, vocabulary_registry.Entry]:
+        out: dict[str, vocabulary_registry.Entry] = {}
+        for key, definition in typed.label_definitions(self._labels).items():
+            attributes: dict[str, Any] = {}
+            if definition.labels:
+                attributes["labels"] = dict(definition.labels)
+            if definition.members:
+                attributes["members"] = {name: list(values) for name, values in definition.members}
+            if definition.display:
+                attributes["display"] = list(definition.display)
+            out[key] = vocabulary_registry.Entry(
+                key=key,
+                description=definition.description,
+                attributes=MappingProxyType(attributes),
+                origin="pack" if definition.core else "vault",
+            )
+        return out
+
+    def normalize_key(self, raw: str) -> str:
+        key = raw.strip()
+        if not semantic_labels.KEY_RE.match(key) or len(key) > semantic_labels.MAX_SPELLING:
+            raise vocabulary_registry.RegistryError(
+                f"INVALID_REGISTRY_KEY: {raw!r} is not a {self._labels.entry_words} key; use "
+                "lower-case letters, digits and underscores"
+            )
+        return key
+
+
+KIND_SPEC = vocabulary_registry.RegistrySpec(
+    name="kinds",
+    stem=CATEGORY_SPEC.stem,
+    overlay=registry_path,
+    adapter=_KindAdapter(),
+    fields=frozenset({"description", "aliases", "status", "replaced_by", "attributes"}),
+    attributes=frozenset({"traits", "heading_aliases", "labels", "scope"}),
+    cap=512,
+    summarize_keys=False,
+)
+
+# A label registry's entries carry labels and a description, and no behaviour code reads.
+LABEL_SPECS = {
+    labels.section: vocabulary_registry.RegistrySpec(
+        name=labels.section.replace("_", "-"),
+        stem=CATEGORY_SPEC.stem,
+        overlay=registry_path,
+        adapter=_LabelRegistryAdapter(labels),
+        fields=frozenset({"description", "attributes"}),
+        attributes=(
+            frozenset({"labels", "members", "display"}) if labels.has_members else frozenset({"labels"})
+        ),
+        promotion="auto-register",
+        cap=512,
+        summarize_keys=False,
+    )
+    for labels in semantic_labels.REGISTRIES
+}

@@ -932,3 +932,36 @@ def test_a_saved_vault_dimension_keeps_its_members_and_display(tmp_path: Path) -
     assert language_registry.registry_proposal(reloaded) == proposal
 
 
+
+
+def test_saved_kind_and_label_sections_load_through_the_registry_contract(tmp_path: Path) -> None:
+    """Catches a reader that rejects a section a later release saves: a vault with a promoted
+    kind, a German label on a shipped kind and a new verdict must load without an error."""
+    from exomem.vocabulary import registry as vocabulary_registry
+
+    overlay = language_registry.registry_path(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(
+        yaml.safe_dump(
+            _proposal(
+                kinds={
+                    "protocol": {"description": "A fixed procedure", "traits": ["assertion"]},
+                    "claim": {"labels": {"de": "Behauptung"}},
+                },
+                verdicts={"parked": {"labels": {"en": "Parked"}, "description": "Set aside"}},
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    kinds = vocabulary_registry.load(language_registry.KIND_SPEC, tmp_path)
+    verdicts = vocabulary_registry.load(language_registry.LABEL_SPECS["verdicts"], tmp_path)
+
+    assert [item for item in kinds.findings if item["severity"] == "error"] == []
+    assert kinds.entries["protocol"].origin == "vault"
+    assert kinds.entries["protocol"].attributes["traits"] == ["assertion"]
+    assert kinds.entries["claim"].origin == "pack"
+    assert kinds.entries["claim"].attributes["labels"]["de"] == "Behauptung"
+    assert verdicts.entries["parked"].origin == "vault"
+    assert verdicts.entries["refuted"].origin == "pack"
+    assert language_registry.load_registry(tmp_path).findings == ()

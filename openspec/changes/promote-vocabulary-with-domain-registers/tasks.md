@@ -26,7 +26,7 @@ Dependency: tasks 3.6 and 4.3 and the `heard_of` scenario need `name-every-relat
 
 ## 3. Kinds and labels
 
-- [ ] 3.1 Read saved kind and label sections through the shared contract; ship this reader one release before 3.2. Check: a registry with a saved kind section loads without an error.
+- [x] 3.1 Read saved kind and label sections through the shared contract; ship this reader one release before 3.2. Check: a registry with a saved kind section loads without an error.
 - [ ] 3.2 Save kinds and labels as deltas through `schema.save`, remove the leg that refuses an added kind, and record promotions. Ships with 3.6. Check: an added kind commits on an existing registry and parses its heading.
 - [ ] 3.3 Refuse a heading spelling (a kind's key, an alias or a language label) that matches the relation-section heading the grammar declares; make a kind deprecated with no replacement capture no heading. Check: a kind `relations`, the alias `relations` and a vault label `Relations` are each refused and name the heading; a reverted used kind leaves plain Markdown; a kind deprecated with a replacement still parses.
 - [ ] 3.4 Before 3.2 ships, measure on a generated vault at the load target the re-parse after a kind save and after a label save, with read and save latency while it runs. Record the result in the eval-runs collection. Check: reads and saves keep their budgets, or 3.5 runs first.
