@@ -1605,6 +1605,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
 
 @pytest.mark.parametrize(("command", "call", "code"), [
     ("remember", {**_NOTE, "note_type": "experiment"}, "INVALID_NOTE"),
+    ("remember", {**_NOTE, "note_type": "entity"}, "INVALID_NOTE"),
     ("remember", {**_NOTE, "note_type": "insight", "project": "alpha", "status": "bogus"}, "INVALID_NOTE"),
     ("remember", {**_NOTE, "sensitivity": _NO_SUCH_CLASS}, "SENSITIVITY_CLASS_UNKNOWN"),
     ("preserve_evidence", {"scope": "case-1", "category": "notes", "filename": "n.txt", "content": "text",
@@ -1625,7 +1626,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md",
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
 ], ids=[
-    "note-missing-its-experiment-fields", "note-with-a-lone-project-and-a-bad-status", "note-unknown-sensitivity", "evidence-unknown-sensitivity",
+    "note-missing-its-experiment-fields", "note-of-an-unsupported-type", "note-with-a-lone-project-and-a-bad-status", "note-unknown-sensitivity", "evidence-unknown-sensitivity",
     "recap-unknown-sensitivity", "assess-without-a-target", "observation-without-content",
     "observation-unknown-relation-disposition", "observation-outside-the-kb",
     "record-append-item-key", "record-update-item-key", "plan-collection-outside-the-vault",

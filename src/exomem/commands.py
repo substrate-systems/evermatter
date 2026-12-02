@@ -16653,7 +16653,10 @@ def _note_type_value_refusal(
     except note_types.NoteTypeUnavailable as error:
         return error
     refusal = note_types.write_refusal(basis, note_type, definition)
-    return None if refusal is None else ValueError(f"INVALID_NOTE: {refusal}")
+    if refusal is None:
+        return None
+    # The commit's own error for this refusal (`note._validate`), so the busy reply names the same field.
+    return ValueError(_leaf_error_message(note_module.NoteError("INVALID_NOTE", ["note_type"], refusal)))
 
 
 def _remember_value_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
