@@ -66,7 +66,7 @@ import time
 import uuid
 import zipfile
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -83,6 +83,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from kubernetes import client as k8s
 from kubernetes import config as k8s_config
+from kubernetes.client.exceptions import ApiException
 
 from cellctl.capacity import CapacityConfig
 from cellctl.decide import ReconcileConfig
@@ -95,6 +96,7 @@ from cellctl.manifests import (
     JOB_IMAGE_CHECK_LABEL,
     JOB_KIND_BACKUP,
     JOB_KIND_LABEL,
+    JOB_KIND_PREPARE,
     JOB_KIND_RESTIC_VERIFY,
     JOB_KIND_RESTORE,
     OBJECT_STORE_KEY_ID_FIELD,
@@ -102,6 +104,8 @@ from cellctl.manifests import (
     OBJECT_STORE_KEY_SECRET_FIELD,
     RESTIC_VERIFICATION_ANNOTATION,
     ROW_GENERATION_ANNOTATION,
+    UPGRADE_WINDOW_ANNOTATION,
+    UPGRADE_WINDOW_AT_ANNOTATION,
     CellManifestSpec,
     hold_job_name,
     namespace_name,
@@ -114,8 +118,10 @@ from cellctl.state import (
     NODE_CORE_LABEL,
     NODE_SWAP_ACTIVE,
     NODE_SWAP_LABEL,
+    ClusterObservation,
 )
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
+from cellctl.upgrade_window import DEFAULT, Window, WindowConfig
 
 from .conftest import CellDatabase
 from .test_key_custodian_chart import CUSTODIAN
@@ -346,6 +352,19 @@ def _bootstrap_backup_bucket(network: str, minio_ip: str) -> None:
 
 @pytest.fixture(scope="module")
 def k3s(tmp_path_factory: pytest.TempPathFactory) -> Iterator[K3sCluster]:
+    with _disposable_k3s(tmp_path_factory) as cluster:
+        yield cluster
+
+
+@pytest.fixture
+def outage_k3s(tmp_path_factory: pytest.TempPathFactory) -> Iterator[K3sCluster]:
+    # Keep the dead webhook and its admission bindings out of the platform suite's shared cluster.
+    with _disposable_k3s(tmp_path_factory) as cluster:
+        yield cluster
+
+
+@contextmanager
+def _disposable_k3s(tmp_path_factory: pytest.TempPathFactory) -> Iterator[K3sCluster]:
     if not RUN_LIVE:
         pytest.skip("set RUN_CELLCTL_K3S_TEST=1 to run the real-cluster 3.10 integration test")
     if HELM is None:
@@ -1159,15 +1178,17 @@ def test_owner_export_packs_the_real_volume_and_serves_one_verified_archive(
         (tmp_path / "export.zip").unlink(missing_ok=True)
 
 
+@pytest.mark.skipif(not RUN_LIVE, reason="set RUN_CELLCTL_K3S_TEST=1 to run the real-cluster test")
 @pytest.mark.parametrize(
     ("verification", "verifier_outage"),
     [(False, False), (True, False), (False, True)],
     ids=["lifecycle", "restic_verification", "image_verifier_outage"],
 )
 def test_cellctl_against_a_real_k3s_cluster(
-    k3s: K3sCluster, cell_db: CellDatabase, monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest, cell_db: CellDatabase, monkeypatch: pytest.MonkeyPatch,
     verification: bool, verifier_outage: bool,
 ) -> None:
+    k3s: K3sCluster = request.getfixturevalue("outage_k3s" if verifier_outage else "k3s")
     # === setup: images, RBAC/VAP/StorageClass, the real cellctl identity ===
 
     print("[3.10] building and importing the stand-in cell images (good + never-ready)")
@@ -1350,11 +1371,11 @@ def test_cellctl_against_a_real_k3s_cluster(
     # MinIO's one root credential.
     fake_hetzner = FakeHetznerVolumeProvider()
 
-    async def _pass() -> None:
+    async def _pass(now: datetime | None = None, config: ReconcileConfig = LIVE_CONFIG) -> None:
         connection = await asyncpg.connect(app_dsn)
         try:
-            await reconcile_once(connection, cluster, fake_hetzner, secrets_config, cluster_config, config=LIVE_CONFIG,
-                                 now=datetime.now(UTC))
+            await reconcile_once(connection, cluster, fake_hetzner, secrets_config, cluster_config,
+                                 config=config, now=now or datetime.now(UTC))
         finally:
             await connection.close()
 
@@ -1488,19 +1509,55 @@ def test_cellctl_against_a_real_k3s_cluster(
     # restic snapshot id recorded, and a desired-state flip to read_only
     # honored only once the hold ends. ===
 
+    outage_pass_at = None
+    outage_config = LIVE_CONFIG
+    prepare_errors: list[ApiException] = []
     if verifier_outage:
         # Use the same Kyverno installation as the attestations suite. The cell above already serves
         # its current image, as it would when enabling the tier on a cluster with existing cells.
         monkeypatch.syspath_prepend(str(REPO_ROOT / "tests"))
         from test_hosted_k3s_admission import install_deploy_tier, stop_image_admission
 
-        from cellctl.manifests import CellManifestSpec, render_prepare_job
-
         assert HELM and broken_image
         tier = install_deploy_tier(k3s.name, HELM, [{"repository": repository, "builder": "example/standin"}])
         _wait_for_policies_to_type_check(k3s.name, "exomem-cell-job-image")
         probe_spec = CellManifestSpec(cell_id=cell_id, image=broken_image, replicas=0, read_only=False)
         stop_image_admission(tier, render_prepare_job(probe_spec, node=node_name, image=broken_image))
+
+        observe_cells = cluster.observe_cells
+        run_job = cluster.run_job
+
+        def observe_disposable_pin(cells: dict[str, str]) -> dict[str, ClusterObservation | Exception]:
+            observations = observe_cells(cells)
+            observation = observations.get(cell_id)
+            # The local-path stand-in binds this claim to the serving pod's node. Keep the nightly
+            # backup path while supplying that placement to the prepare scheduler.
+            if isinstance(observation, ClusterObservation):
+                observations[cell_id] = replace(observation, pv_node=node_name)
+            return observations
+
+        def observe_api_refusal(manifest: dict) -> None:
+            try:
+                run_job(manifest)
+            except ApiException as error:
+                if manifest["metadata"].get("labels", {}).get(JOB_KIND_LABEL) == JOB_KIND_PREPARE:
+                    prepare_errors.append(error)
+                raise
+
+        monkeypatch.setattr(cluster, "observe_cells", observe_disposable_pin)
+        monkeypatch.setattr(cluster, "run_job", observe_api_refusal)
+        # Prepare before the next window, leaving this pass free to start the due backup.
+        outage_pass_at = datetime.now(UTC)
+        next_hour = (outage_pass_at.hour + 1) % 24
+        outage_config = replace(LIVE_CONFIG, upgrade_window=WindowConfig(
+            enabled=True, lookback_days=1, min_coverage=0.5, default_hour_start=next_hour,
+            default_hour_end=(next_hour + 1) % 24, idle_minutes=5, force_minutes=30,
+        ))
+        cluster.patch_statefulset_annotations(namespace, {
+            UPGRADE_WINDOW_ANNOTATION: Window(next_hour, DEFAULT).annotation(),
+            UPGRADE_WINDOW_AT_ANNOTATION: outage_pass_at.date().isoformat(),
+        })
+        asyncio.run(_exec_admin("UPDATE exomem_cloud_settings SET value=$1 WHERE key='cell_image'", json.dumps(broken_image)))
 
     print("[3.10] scenario: nightly backup hold begins; flip desired_state to read_only mid-hold")
     # Task 1.7: with swap active on the cell's node, the custody observation says so and
@@ -1509,7 +1566,7 @@ def test_cellctl_against_a_real_k3s_cluster(
     _kubectl(k3s.name, ["label", "node", node_name, f"{NODE_SWAP_LABEL}={NODE_SWAP_ACTIVE}",
                         f"{NODE_CORE_LABEL}={NODE_CORE_CONTROLLED}", "--overwrite"])
     try:
-        asyncio.run(_pass())  # last_backup_at IS NULL -> nightly-due fires now
+        asyncio.run(_pass(outage_pass_at, outage_config))  # last_backup_at IS NULL -> nightly-due fires now
         row = asyncio.run(_row())
         custody = json.loads(row["custody_observation"])
         assert (custody["node_swap"], custody["node_core_policy"], custody["compliance"]) == (
@@ -1517,6 +1574,10 @@ def test_cellctl_against_a_real_k3s_cluster(
     finally:
         _kubectl(k3s.name, ["label", "node", node_name, f"{NODE_SWAP_LABEL}-", f"{NODE_CORE_LABEL}-"])
     assert row["hold_kind"] == "backup", dict(row)
+    if verifier_outage:
+        (prepare_error,) = prepare_errors
+        assert prepare_error.status == 500 and "failed calling webhook" in (prepare_error.body or ""), prepare_error
+        asyncio.run(_exec_admin("UPDATE exomem_cloud_settings SET value=$1 WHERE key='cell_image'", json.dumps(good_image)))
     asyncio.run(_exec_admin("UPDATE exomem_cloud_cells SET desired_state = 'read_only' WHERE cell_id = $1", cell_id))
 
     def _backup_hold_cleared_as_read_only() -> bool:
