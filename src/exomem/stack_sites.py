@@ -38,14 +38,18 @@ def log_label(value: object, *, limit: int = 64) -> str:
     return re.sub(r"[^A-Za-z0-9._:-]", "_", str(value))[:limit] or "unknown"
 
 
-def caller_site(frame: FrameType | None, *, skip_modules: frozenset[str], limit: int = 16) -> str:
-    """The nearest caller outside ``skip_modules``, as a labelled ``module:function:line``."""
+def caller_site(
+    frame: FrameType | None, *, skip_modules: frozenset[str], limit: int = 16, module_prefix: str | None = None,
+) -> str:
+    """The nearest matching caller outside ``skip_modules``, as ``module:function:line``."""
     try:
         for _ in range(limit):
             if frame is None:
                 break
             module = frame.f_globals.get("__name__")
-            if module not in skip_modules:
+            if isinstance(module, str) and module not in skip_modules and (
+                module_prefix is None or module.startswith(module_prefix)
+            ):
                 return log_label(f"{module}:{frame.f_code.co_name}:{frame.f_lineno}", limit=96)
             frame = frame.f_back
         return "unknown"

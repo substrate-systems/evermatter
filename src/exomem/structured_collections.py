@@ -43,18 +43,20 @@ PLAN_REF_PREFIX = f"{context_refs.SCHEME}://{PLAN_NAMESPACE}"
 _SUPPORTED_PROFILES = frozenset({"records", "planning"})
 #: The collection store holds the rows; storage.source names the folder of its bounded summary pages.
 SQLITE_STORAGE = "sqlite"
+#: The strategy whose items are one Markdown file each, in the folder that storage.source names.
+MARKDOWN_ITEMS_STORAGE = "markdown-items"
 # The manifest schema fixes this closed set; each value names an adapter or the store, not a vocabulary.
 # A vault with a collection store creates only sqlite collections; one without keeps file storage until it has one.
-SUPPORTED_STORAGE = frozenset({"markdown-log", "markdown-items", "dataset", SQLITE_STORAGE})
+SUPPORTED_STORAGE = frozenset({"markdown-log", MARKDOWN_ITEMS_STORAGE, "dataset", SQLITE_STORAGE})
 #: The strategies that keep each item as one row of whole values, an item file's frontmatter or a store row,
 #: so a value may hold a line break and a declared table names an array field's child rows. A closed subset
 #: of SUPPORTED_STORAGE; markdown-log renders values into a line grammar and dataset keeps foreign files.
-ITEM_ROW_STORAGE = frozenset({"markdown-items", SQLITE_STORAGE})
+ITEM_ROW_STORAGE = frozenset({MARKDOWN_ITEMS_STORAGE, SQLITE_STORAGE})
 # The manifest schema fixes these field names: each recipe renders one item view, which summary mode has not.
 # Only the record_presentation tables outlive summary mode: they declare child rows, not a rendering.
 PER_ITEM_RECIPES = ("record_presentation", "item_filename", "item_presentation")
 #: The strategies whose rows Evermatter writes as Markdown files; a vault with a collection store creates none of them.
-MARKDOWN_ROW_STORAGE = frozenset({"markdown-items", "markdown-log"})
+MARKDOWN_ROW_STORAGE = frozenset({MARKDOWN_ITEMS_STORAGE, "markdown-log"})
 _SUPPORTED_FIELD_TYPES = frozenset(
     {
         "string",

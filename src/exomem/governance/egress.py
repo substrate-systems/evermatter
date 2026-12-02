@@ -2533,9 +2533,13 @@ def _refused_by_its_reader(vault_root: Path, rel_path: str) -> bool:
     from .. import structured_collections as collections
 
     try:
-        raw, digest = _item_page_bytes(vault_root, rel_path)
+        # Not `_item_page_bytes`: its whole-page fallback would read an item that the reader refuses (over
+        # its byte cap, or reached through a link) and so clear it; the guard error is the reader's refusal.
+        raw, digest, _guard = record_item_cache.read_item(
+            vault_root, rel_path, limit=record_formats._MAX_ITEM_BYTES
+        )
         record_item_cache.parsed_frontmatter(digest, record_formats._decode_item_bytes(raw))
-    except (OSError, collections.CollectionError, vault.FrontmatterError):
+    except (vault.PathGuardError, OSError, collections.CollectionError, vault.FrontmatterError):
         return True
     return False
 

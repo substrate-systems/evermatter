@@ -117,3 +117,40 @@ jobs:
           path: ${{ runner.temp }}/records-contention-drill.json
           if-no-files-found: warn
           retention-days: 7
+
+  served-write-load:
+    name: served save load drill
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          prune-cache: true
+      - name: Record the served save baseline
+        env:
+          KB_MCP_DISABLE_EMBEDDINGS: "1"
+          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
+          EXOMEM_DISABLE_CLIP: "1"
+          EXOMEM_DISABLE_EMBEDDINGS: "1"
+          PYTHONDONTWRITEBYTECODE: "1"
+          EXOMEM_READERS_DRILL_PAGES: ${{ inputs.pages }}
+          EXOMEM_ADMISSION_DRILL_LINKS: ${{ inputs.hub_links }}
+          EXOMEM_ADMISSION_DRILL_UNITS: "5"
+          EXOMEM_SERVED_WRITE_DRILL_REQUIRE_TARGET: "1"
+          EXOMEM_SERVED_WRITE_DRILL_REPORT: ${{ runner.temp }}/served-write-load.json
+        run: >-
+          uv run --frozen --python 3.13 python -m pytest tests/test_served_write_load.py
+          -p no:randomly -q -rP
+      - name: Upload the served save report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: served-write-load
+          path: ${{ runner.temp }}/served-write-load.json
+          if-no-files-found: warn
+          retention-days: 7

@@ -2,12 +2,12 @@
 
 S0 lands and its "before" is recorded before S1 merges, so the before and the after use the same instrument.
 
-- [ ] 1.1 Record one content-free occupancy record per take and per tick in the store server's `_serve` and `_run`: request id, execution mode, call site and seconds on the store thread and the thread's CPU seconds. Start timing at the take, so queue wait stays separate.
-- [ ] 1.2 Add sub-spans inside the preflight for the time that no span attributes today.
-- [ ] 1.3 Export the occupancy through the existing metrics registry, as `exomem_boundary_hold_ms` is. Export the WAL frames that open snapshots hold and the publications refused. Label by execution mode and call site only, never by content.
+- [x] 1.1 Record one content-free occupancy record per take and per tick in the store server's `_serve` and `_run`: request id, execution mode, call site and seconds on the store thread and the thread's CPU seconds. Start timing at the take, so queue wait stays separate.
+- [x] 1.2 Add sub-spans inside the preflight for the time that no span attributes today.
+- [x] 1.3 Export the occupancy through the existing metrics registry, as `exomem_boundary_hold_ms` is. Export the WAL frames that open snapshots hold and the publications refused. Label by execution mode and call site only, never by content.
 - [ ] 1.4 Build a served write harness. It drives saves through `StoreServer` and the governed save path, not through the leaf in process. It reads the switch of 2.13 per save, so that both arms interleave in one job from one fixed save script and each case pairs with its counterpart by index. It also reports the process's CPU per wall-clock second and the CPU per save of the workers.
 - [ ] 1.5 Add the cells to the store load drill (`.github/workflows/store-load-drill.yml`, read-only today): one uncontended, one contended, and one conflict cell. The fixed save script runs `observe`, `remember` and `edit`, a refresh commit, and an edit of a file that the store does not own. Run at least 200 saves per arm per cell. The generated vault has 20,000 pages, a 10,000-link hub and seeded Records collections. An overlay change lands mid-run. The contended cell is open-loop at the absolute rate of 2.4 saves per second, spread over 8 clients. That is the rate recorded in the load target of `make-vault-store-canonical` (D13). The CPU budget of both threads follows from it (derivation in `design.md`, D6).
-- [ ] 1.6 Declare each bar as a new row in `request_latency_contract.json`, provisional until S1 passes. Each row cites its requirement. The values follow from one derivation in `design.md` (D6), so the bars cannot conflict:
+- [x] 1.6 Declare each bar as a new row in `request_latency_contract.json`, provisional until S1 passes. Each row cites its requirement. The values follow from one derivation in `design.md` (D6), so the bars cannot conflict:
   - mean store-thread seconds per save at or under 128 ms in the uncontended cell. It is the total store-thread seconds of the cell, ticks included, divided by the saves committed in it;
   - store-thread service time per save at or under 385 ms at p95 in the uncontended cell;
   - request queue wait at or under 340 ms at p95 in the contended cell (the unit's queue wait after S2);

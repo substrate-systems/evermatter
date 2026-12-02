@@ -19,7 +19,7 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored  # noqa: F401
 from test_vault_store_served import NOTES, commit, derived, store_thread
 
-from exomem import writer_lease
+from exomem import metrics, writer_lease
 from exomem.collection_store import connection, runtime
 from exomem.vault_store import mode as store_mode
 from exomem.vault_store import read, write
@@ -55,6 +55,11 @@ def _wal_record(root):
     return figure if isinstance(figure, dict) else None
 
 
+def _last_checkpoint_frames():
+    return next((entry["value"] for entry in metrics.snapshot()["gauges"]
+                 if entry["name"] == "exomem_store_wal_frames_last_copy"), None)
+
+
 def _save_pages(root, count):
     for number in range(count):
         body = f"# Page {number}\n\n" + "".join(f"- [finding] Line {k} of page {number}.\n" for k in range(80))
@@ -80,6 +85,7 @@ def test_the_wal_returns_under_its_limit_and_the_file_shrinks_once_the_reader_th
                 lambda: (record := _wal_record(stored)) and record["pending_frames"] > LIMIT and record,
                 "status never reported frames waiting past the limit",
             )
+            measured = _last_checkpoint_frames()
             held_size = _wal_bytes(stored)
         finally:
             release.set()
@@ -92,10 +98,13 @@ def test_the_wal_returns_under_its_limit_and_the_file_shrinks_once_the_reader_th
             lambda: (record := _wal_record(stored)) and record["pending_frames"] <= LIMIT and record,
             "status kept reporting frames waiting past the limit",
         )
+        final_measurement = _last_checkpoint_frames()
 
     assert waiting["oldest_pin"] == "slow_tool" and waiting["limit_frames"] == LIMIT
+    assert measured is not None and measured > LIMIT
     assert held_size > LIMIT * PAGE_BYTES
     assert cleared["oldest_pin"] is None
+    assert final_measurement is not None and final_measurement <= LIMIT
 
 
 def test_a_store_that_no_reader_holds_never_reports_frames_waiting(stored):
