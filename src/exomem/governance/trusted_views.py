@@ -23,3 +23,16 @@ def name(conn: sqlite3.Connection, table: str) -> str:
     if view is None:
         raise TrustedViewMissing(f"this connection has no trusted view over {table}")
     return view
+
+
+def source(conn: sqlite3.Connection, table: str) -> str:
+    """The connection's trusted view over `table`, or `table` itself on a connection with no governed views.
+
+    A head reader and a write connection carry no views and no guard, so they read the table directly.
+    """
+    slot = getattr(conn, "governed_slot", None)
+    if slot is not None:
+        return name(conn, table)
+    from ..vault_store.governed_views import UNGUARDED_SOURCES
+
+    return UNGUARDED_SOURCES.get(table, table)

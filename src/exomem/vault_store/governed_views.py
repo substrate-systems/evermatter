@@ -38,9 +38,17 @@ _PUBLIC = {
     "notice_pages": ("path, level", "level >= {named} AND level < {released}"),
 }
 PUBLIC_VIEWS = frozenset(_PUBLIC)
-#: The tables that a trusted view lets governance kernel reads and background builders read whole. A table joins when
-#: a reader that no governed view can serve needs it; each view costs a statement at every connection open.
-TRUSTED_TABLES = ("store_pages",)
+#: The trusted views, by the name a reader asks for: what each reads whole, for governance kernel reads, background
+#: builders and the byte chokepoint, which no request's visibility cuts. A view joins when a reader that no governed
+#: view can serve needs it; each costs a statement at every connection open. `store_pages_meta` keeps the covering
+#: index that metadata reads use, so they never touch a body.
+TRUSTED_SOURCES = {
+    "store_pages": "SELECT * FROM store_pages",
+    "store_pages_meta": f"SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX}",
+    "page_admission": "SELECT * FROM page_admission",
+}
+#: What a trusted name reads on a connection with no views, where a FROM clause names the table itself.
+UNGUARDED_SOURCES = {"store_pages_meta": f"store_pages INDEXED BY {META_INDEX}"}
 
 
 class GovernedViewUnbound(RuntimeError):
@@ -78,7 +86,7 @@ def install(conn: sqlite3.Connection) -> None:
     from ..governance.egress import LEVEL_FULL, LEVEL_NOTICE, RELEASE_FLOOR
 
     inner = f"gv_{secrets.token_hex(8)}_pages"
-    slot = Slot(inner, {table: f"tv_{secrets.token_hex(8)}_{table}" for table in TRUSTED_TABLES})
+    slot = Slot(inner, {table: f"tv_{secrets.token_hex(8)}_{table}" for table in TRUSTED_SOURCES})
 
     def bound() -> Admitted:
         admitted = slot.admitted
@@ -129,7 +137,7 @@ def install(conn: sqlite3.Connection) -> None:
     for name, (columns, cut) in _PUBLIC.items():
         conn.execute(f'CREATE TEMP VIEW {name} AS SELECT {columns} FROM "{inner}" WHERE {cut.format(**levels)}')
     for table, name in slot.trusted.items():
-        conn.execute(f'CREATE TEMP VIEW "{name}" AS SELECT * FROM {table}')
+        conn.execute(f'CREATE TEMP VIEW "{name}" AS {TRUSTED_SOURCES[table]}')
     conn.governed_slot = slot  # type: ignore[attr-defined] - a store connection class carries the slot
 
 
