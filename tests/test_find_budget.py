@@ -302,6 +302,41 @@ def test_a_mixed_search_whose_widening_ranking_read_is_cut_names_the_widening(
     assert budget.truncated == [find_module._OUTSIDE_KB_STAGE]
 
 
+@library_scope()
+def test_a_mixed_search_whose_unit_window_proof_is_cut_names_that_proof(
+    vault: Path, warm_managed_cell, bind_budget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mixed search proves its unit candidate window with one structure read of the pages it kept. The
+    deadline there only withdraws the proof: the search answers and says the window is unproven. Its budget
+    named `search`, as if a needed read had ended the call, though the call did not end."""
+    notes = vault / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    for name, units in (("dominant", 170), ("trailing", 1)):
+        body = "\n".join(f"- [config] windowproofmarker reading {index} ^reading-{index}" for index in range(units))
+        (notes / f"{name}.md").write_text(
+            f"---\ntype: insight\nupdated: 2026-07-16\n---\n\n# {name}\n\n{body}\n", encoding="utf-8"
+        )
+    warm_managed_cell(vault)
+    search = {
+        "query": "windowproofmarker", "mode": "keyword", "scope": "kb-only", "graph": False,
+        "result_level": "mixed", "limit": 4,
+    }
+    budget = bind_budget(3600.0)
+    read = lexstore.eligibility_metadata_result
+
+    def at_the_deadline(vault_root, paths, *, scope, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        if kwargs.get("include_structure"):  # the window proof's read
+            budget.deadline = time.monotonic()
+        return read(vault_root, paths, scope=scope, **kwargs)
+
+    monkeypatch.setattr(lexstore, "eligibility_metadata_result", at_the_deadline)
+    cut = commands.op_find(vault, **search)
+
+    assert cut["hits"]
+    assert "semantic_units_candidate_window" in cut.get("degraded", [])
+    assert budget.truncated == ["semantic_units_candidate_window"]
+
+
 def test_a_warm_reranker_runs_inside_the_same_budget(
     vault: Path, bind_budget, reversing_reranker, monkeypatch: pytest.MonkeyPatch
 ) -> None:

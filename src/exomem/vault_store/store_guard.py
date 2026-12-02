@@ -85,7 +85,10 @@ REGISTRY: dict[str, Mapped | Excluded] = {
                 "store_audit", "store_projection_queue", "store_derivation_queue", "graph_dependency_pass",
                 "catalogue_changes"),
     **_excluded("holds indexed text, and FTS5's own shadow reads look like direct reads to an authorizer",
-                "fts", "title_fts", "tri", "unit_fts"),
+                "fts", "title_fts", "tri", "unit_fts", "name_mention_fts"),
+    **_excluded("a name walk's bookkeeping: name keys, spellings and Entity paths; the builder reads it, and a status "
+                "read looks a walk up by an Entity path or name the caller already holds",
+                "graph_name_mention_pass", "graph_name_mention_pass_entities"),
     **_excluded("names no page", "graph_meta", "meta", "store_meta", "store_mode", "store_mode_objects"),
     **_excluded("belongs to SQLite or to the schema migrations", "sqlite_schema", "sqlite_sequence", "alembic_version"),
     **_excluded(

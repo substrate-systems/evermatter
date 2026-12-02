@@ -46,6 +46,7 @@ from . import (
 from .kbdir import managed_root
 from .media_jobs import (
     OFFLOAD_MEDIA_TYPE,
+    REARMABLE_OFFLOAD_STATES,
     STATUS_JOB_LIMIT,
     MediaJob,
     MediaJobStore,
@@ -1233,24 +1234,67 @@ def enqueue_offload(vault: Path, path: Path) -> int:
     return _enqueue_offload(vault, path)
 
 
-def _enqueue_offload(
-    vault: Path, path: Path, *, usage: media_allowance.ReferenceUsage | None = None, census: bool = True,
-    explicit: bool = False,
-) -> int:
+@dataclass(frozen=True, slots=True)
+class _RefusalVerdict:
+    """What the offload scan decided about one original's recorded refusal before it took that original's hold."""
+
+    snapshot: OriginalSnapshot
+    code: str | None
+
+    def holds_for(self, current: OriginalSnapshot) -> bool:
+        """Whether the hold's own read still names the bytes and store reference that this verdict judged."""
+        return ((self.snapshot.binary_sha256, self.snapshot.binary_size, self.snapshot.reference)
+                == (current.binary_sha256, current.binary_size, current.reference))
+
+
+def _queueable_original(vault: Path, path: Path) -> tuple[dict[str, object], OriginalSnapshot] | None:
+    """The offload policy and the snapshot of an original that is local and offloadable now; else none."""
     config = originals.configuration(vault)
     if config is None:
-        return 0
+        return None
     snapshot = original_state(vault, path)
     if snapshot.state != "local" or snapshot.binary_sha256 is None or not snapshot.offloadable:
+        return None
+    return config, snapshot
+
+
+def _decide_refusal(
+    vault: Path, path: Path, store: MediaJobStore, *, usage: media_allowance.ReferenceUsage | None, census: bool,
+) -> _RefusalVerdict | None:
+    """Decide one original's refusal outside its hold: an allowance refusal re-checks the allowance, which
+    selects reuse and reads the ledger under the admission's own hold, and a save waits behind any hold."""
+    found = _queueable_original(vault, path)
+    if found is None:
+        return None
+    config, snapshot = found
+    return _RefusalVerdict(snapshot, _refused(store, snapshot, config, usage=usage, census=census))
+
+
+def _enqueue_offload(
+    vault: Path, path: Path, *, census: bool = True, explicit: bool = False, store: MediaJobStore | None = None,
+    decided: _RefusalVerdict | None = None,
+) -> int:
+    found = _queueable_original(vault, path)
+    if found is None:
         return 0
-    store = MediaJobStore(vault)
-    if _refused(store, snapshot, config, usage=usage, census=census) or _resident(vault, snapshot, config):
+    config, snapshot = found
+    store = store or MediaJobStore(vault)
+    if decided is not None and decided.holds_for(snapshot):
+        refused = decided.code
+    else:
+        # No verdict, or one for other bytes: never admit on it. The scan passes `census=False`, so a refusal
+        # that nothing here can re-check stands until the next scan decides it before its hold.
+        refused = _refused(store, snapshot, config, census=census)
+    if refused or _resident(vault, snapshot, config):
         return 0
-    current = store.get_by_binary(snapshot.path, media_type=OFFLOAD_MEDIA_TYPE)
+    # A read-only connection: this read takes no ledger write lock, which a hold must not wait for.
+    current = store.get_by_binary(snapshot.path, media_type=OFFLOAD_MEDIA_TYPE, readonly=True)
     if current is not None and current.do_offload:
         # An outage or a disabled store fails the attempt but keeps its demand;
         # an enabled store returns it to the queue. A disabled one keeps it parked.
-        return int(config.get("enabled") is True and store.rearm_offload(current, explicit=explicit))
+        # `current` was read just above, so a row that cannot re-arm skips the update and its ledger write lock.
+        rearmable = current.state in REARMABLE_OFFLOAD_STATES
+        return int(config.get("enabled") is True and rearmable and store.rearm_offload(current, explicit=explicit))
     # A separate row keeps offload runnable without changing extraction verdicts.
     store.enqueue(MediaJob(snapshot.path, snapshot.sidecar_path,
                            OFFLOAD_MEDIA_TYPE,
@@ -1285,15 +1329,20 @@ def enqueue_offloads(vault: Path) -> int:
     # With no census taken above, an allowance refusal recorded during the walk stays refused until the
     # next scan, instead of taking a whole-vault census inside an enqueue's hold.
     queued = 0
+    store: MediaJobStore | None = None
     with foreground_priority.bulk():  # the progress floor keeps a busy foreground from parking every item
         usage = None
         if rows and allowance is not None:
             usage = (_projected_census(vault, config) if projected
                      else media_allowance.advisory_reference_usage(vault))
         for path in foreground_priority.yielding(_offload_candidates(vault)):
+            if store is None:
+                # One ledger handle per scan, built outside every hold: its setup takes the ledger's write lock.
+                store = MediaJobStore(vault)
+            decided = _decide_refusal(vault, path, store, usage=usage, census=usage is not None)
             # Its own name: a hold log then tells one original's enqueue from the scan's allowance read.
             with get_manager().consistency_guard(vault, operation="media_offload_enqueue", holder_kind="background"):
-                queued += _enqueue_offload(vault, path, usage=usage, census=usage is not None)
+                queued += _enqueue_offload(vault, path, census=False, store=store, decided=decided)
     return queued
 
 
@@ -1856,11 +1905,12 @@ def _offload_admission(
 class UploadBusy:
     """Upload admission found the projection too far behind the store to count now (D5): retry after a while.
 
+    In file mode it means a confirming census of the owner's media is running instead, and `rows` is None.
     `retry_after` is in whole seconds; `rows` is the audit suffix that the projection has not followed yet.
     """
 
     retry_after: int
-    rows: int
+    rows: int | None
 
 
 #: The expected time to follow one round of audit rows, which sets an upload's retry hint (design, Cost).
@@ -1902,6 +1952,71 @@ def _store_upload_decision(vault: Path, declared_bytes: int, allowance_bytes: ob
                                   datetime.now(UTC).isoformat())
 
 
+#: How long the census that a busy answer's confirm recorded may decide the client's retry without a fresh walk.
+#: The first upload check that reads it spends it, so any later over-limit attempt counts again and media freed
+#: after that check is counted. Media freed between the confirm and that first check is counted one attempt later.
+_CONFIRMED_CENSUS_SECONDS = 60.0
+#: The retry hint before this process has timed a confirming census. A first guess only: each confirm's own
+#: time replaces it, and a retry that arrives early is answered busy again at the cost of one record read.
+_FIRST_CONFIRM_SECONDS = 5.0
+_confirms: dict[Path, threading.Thread] = {}
+_confirm_seconds: dict[Path, float] = {}
+#: The `observed_at` of the census each vault's last confirm recorded, until one refusal uses it.
+_confirmed_census: dict[Path, str] = {}
+#: When each vault's last confirm failed to record a census.
+_confirm_failed: dict[Path, float] = {}
+_confirms_lock = threading.Lock()
+
+
+def _spend_confirmed_census(vault: Path, recorded: RecordedCensus) -> bool:
+    """Whether `recorded` is the unspent census that this process's confirm recorded; any check that reads it spends it."""
+    with _confirms_lock:
+        if _confirmed_census.get(vault) != recorded.observed_at or recorded.older_than(_CONFIRMED_CENSUS_SECONDS):
+            return False
+        del _confirmed_census[vault]
+        return True
+
+
+def _confirm_census_in_background(vault: Path) -> UploadBusy | None:
+    """Start one confirming census of `vault` unless one runs, and hint a retry after its expected time.
+
+    None when the last confirm could not record a census within the confirmed window: the upload is admitted as
+    unknown instead of answering busy for ever. Offload rechecks before publication.
+    """
+    with _confirms_lock:
+        running = _confirms.get(vault)
+        if running is None:
+            failed = _confirm_failed.get(vault)
+            if failed is not None and time.monotonic() - failed < _CONFIRMED_CENSUS_SECONDS:
+                return None
+
+            def confirm() -> None:
+                started, kept = time.monotonic(), None
+                try:
+                    census = take_census(vault)
+                    recorded = recorded_census(vault)
+                    if recorded is not None and recorded.observed_at == census.observed_at:
+                        kept = census.observed_at
+                except Exception as error:  # noqa: BLE001 - the next answer after this admits as unknown
+                    log.warning("the upload allowance census failed: %s", type(error).__name__)
+                finally:
+                    with _confirms_lock:
+                        ended = time.monotonic()
+                        _confirm_seconds[vault] = ended - started
+                        if kept is None:
+                            _confirm_failed[vault] = ended
+                            _confirmed_census.pop(vault, None)
+                        else:
+                            _confirmed_census[vault] = kept
+                            _confirm_failed.pop(vault, None)
+                        del _confirms[vault]
+
+            running = _confirms[vault] = threading.Thread(target=confirm, name="media-upload-census", daemon=True)
+            running.start()
+        expected = _confirm_seconds.get(vault, _FIRST_CONFIRM_SECONDS)
+    return UploadBusy(math.ceil(max(1.0, expected)), None)
+
+
 def upload_refusal(
     vault: Path, declared_bytes: int, filename: str | None, lane: str, *, most_bytes: int | None = None,
     before_body: bool = False,
@@ -1914,8 +2029,10 @@ def upload_refusal(
     a Source upload whose name is not known yet is charged. An Evidence upload whose name is not known yet
     (`filename` None) is admitted. A size known only as a range, at least `declared_bytes` and at most
     `most_bytes`, is refused only when every size in it is. An artifact too large to offload stays on the volume in either lane. The recorded
-    census decides first. Only a record that says the upload does not fit is confirmed by a census read now,
-    and only the confirmed figure refuses. No record, an unknown figure, or a configuration, volume or ledger
+    census decides first. A record that says the upload does not fit is confirmed by a census: after the body has
+    arrived, read now; before the body (`before_body`), read in the background behind an `UploadBusy` answer, so
+    that the walk never holds the request. That confirm's census decides the first check that reads it while it is
+    younger than `_CONFIRMED_CENSUS_SECONDS`; any other over-limit record counts again. Only a confirmed figure refuses. No record, an unknown figure, or a configuration, volume or ledger
     that cannot be read admits the upload: its original stays local with retryable offload demand, and offload
     rechecks the allowance before publication. The declared size counts as a new version, because nothing
     shows a duplicate of a stored version before the bytes arrive.
@@ -1924,7 +2041,7 @@ def upload_refusal(
     A projection too far behind to count now answers `UploadBusy`, which admits nothing, only for a check that
     runs before the body arrives (`before_body`). After the body has arrived, it admits the upload as unknown (D5).
     """
-    from . import held_uploads, media_bindings, source_inspection
+    from . import held_uploads, media_bindings, preserve, source_inspection
 
     vault = Path(vault).resolve()
     try:
@@ -1934,6 +2051,9 @@ def upload_refusal(
         bounds = media_capacity.bounds_for(config, vault)
         # An import archive is unpacked into a stage and released, so it is never an offloaded original. `evidence` is
         # the upload lane token (upload_tokens.UPLOAD_LANES) whose filing keeps notes and datasets.
+        if lane == "evidence" and filename is not None:
+            # Classify the name the Evidence writer will use, including its extension.
+            filename = preserve._sanitize_filename(filename)
         stays = lane == held_uploads.IMPORT_LANE or (lane == "evidence" and (
             filename is None or originals.is_note_path(filename) or source_inspection.is_dataset_name(filename))) or (
             filename is not None and originals.resident_suffixless(vault, filename))
@@ -1952,8 +2072,12 @@ def upload_refusal(
             recorded = recorded_census(vault)
             if recorded is None:
                 return None
+            confirmed = _spend_confirmed_census(vault, recorded)
             decision = _upload_decision(recorded, declared_bytes, config.get("allowance_bytes"))
-            if decision.code == media_allowance.MEDIA_ALLOWANCE_EXCEEDED:
+            if decision.code == media_allowance.MEDIA_ALLOWANCE_EXCEEDED and not confirmed:
+                if before_body:
+                    # Busy before the body keeps the walk off the request; the retry reads the confirm's record.
+                    return _confirm_census_in_background(vault)
                 decision = _upload_decision(take_census(vault), declared_bytes, config.get("allowance_bytes"))
     except (OSError, ValueError, TypeError, MediaStoreError, held_fs.HeldFsError) as error:  # An unreadable policy, volume, ledger or pool marker.
         log.warning("the upload allowance check admits an upload as unknown: %s", type(error).__name__)

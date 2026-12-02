@@ -34,7 +34,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import relation_registry, request_budget, vault
+from . import epistemic_graph, relation_registry, request_budget, vault
 from .kbdir import managed_join, managed_splitter
 
 #: What the census counts, returned in the section so a reader of the numbers sees the unit.
@@ -119,7 +119,8 @@ class _Tally:
                     kept_raw.add(raw_target)
                 if target != source:
                     reached.setdefault(target, set()).add(origin)
-            elif origin not in _SPELLED_ORIGINS:
+            elif origin in relation_registry.WRITTEN_ORIGINS and origin not in _SPELLED_ORIGINS:
+                # A derived edge names nothing the page wrote, and its withheld target stays unnamed.
                 edge_named.add(vault.wikilink_page_key(target))
         kept_spellings = {_page_part(raw) for raw in kept_raw}
         written = sum(
@@ -246,7 +247,7 @@ def _by_source(
     )
     dependencies = itertools.groupby(
         connection.execute(
-            "SELECT source_path, raw_target FROM graph_dependencies ORDER BY source_path"
+            "SELECT source_path, lookup_key, raw_target FROM graph_dependencies ORDER BY source_path"
         ),
         key=operator.itemgetter(0),
     )
@@ -261,7 +262,12 @@ def _by_source(
             edge_rows = list(next_edges[1])
             next_edges = next(edges, None)
         if next_dependencies is not None and next_dependencies[0] == source:
-            dependency_rows = list(next_dependencies[1])
+            # A derived name-mention row records a name the page mentions, not a link it wrote.
+            dependency_rows = [
+                (path, raw)
+                for path, key, raw in next_dependencies[1]
+                if not epistemic_graph.is_name_mention_dependency(key, raw)
+            ]
             next_dependencies = next(dependencies, None)
         if author_ok(source):
             yield source, edge_rows, dependency_rows

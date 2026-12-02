@@ -214,11 +214,19 @@ from .governance import principal as principal_module
 from .governance import projection_runtime as projection_runtime_module
 from .governance import projection_timing as projection_timing_module
 from .governance import tool as governance_tool_module
-from .kbdir import is_in_managed_root, kb_page_target, managed_join, managed_root, managed_root_rel
+from .kbdir import (
+    is_in_managed_root,
+    kb_page_target,
+    managed_join,
+    managed_root,
+    managed_root_rel,
+    managed_split,
+)
 from .query_compat import public_filter_annotation as _public_filter_annotation
 from .vault import (
     VaultPathError,
     admit_write_target,
+    inbound_pages_named,
     latest_operation_id,
     read_bytes_without_pinning,
     resolve_under_vault,
@@ -6884,7 +6892,12 @@ def op_recover_from_trash(
 
 
 @_reads_one_store_snapshot
-def op_list_inbound_links(vault_root: Path, target: str) -> dict:
+def op_list_inbound_links(
+    vault_root: Path,
+    target: str,
+    continuation: _OptionalRelationText = None,
+    limit: _RelationCandidateLimit = 20,
+) -> dict:
     """Tier 2: find files whose wikilinks resolve to `target`. Read-only.
 
     Useful before `move_file` (preview what update_wikilinks will touch)
@@ -6895,22 +6908,29 @@ def op_list_inbound_links(vault_root: Path, target: str) -> dict:
 
     Args:
         target: Vault-relative path or bare basename. `.md` optional.
+        continuation: Continue the target's derived mentions at the returned cursor.
+        limit: Maximum derived mentions to return in one page.
 
     Returns: {target, inbound: [{path, line_number, context, raw_target}],
-             count}. A caller that some page is withheld from gets no `target`.
+             count, derived_mentions?}. `count` measures wikilinks. An Entity
+             can also have a page of derived mentions with their own origin.
+             Continuation returns only the next page of derived mentions.
+             A caller that some page is withheld from gets no `target`.
     Errors: INVALID_TARGET; INVALID_PATH.
     """
+    relation_vocabulary_module.validate_candidate_limit(limit)
     target = _resolve_memory_identifier(vault_root, target)
     # The caller's view (`None` for the owner): a bare link counts when the
     # target's basename is unique among the pages the caller may see.
     visible = egress_module.visible_page_filter(vault_root)
     try:
-        result = list_inbound_links_module.list_inbound_links(
-            vault_root, target=target, visible=visible
-        )
+        if continuation is None:
+            result = list_inbound_links_module.list_inbound_links(vault_root, target=target, visible=visible)
+            payload = result.as_dict()
+        else:
+            payload = {"target": list_inbound_links_module.normalize_target(vault_root, target)}
     except list_inbound_links_module.ListInboundLinksError as e:
         raise ValueError(f"{e.code}: {e.reason}") from e
-    payload = result.as_dict()
     # Release gate on the TARGET (finding N2). The dispatcher's entry filter
     # cannot reach this one: every inbound row's own `path` is the PERMITTED
     # source note, so nothing about the row looks withheld — while
@@ -6935,7 +6955,18 @@ def op_list_inbound_links(vault_root: Path, target: str) -> dict:
     # links the release gate drops; the caller reads those links verbatim
     # elsewhere, so only this answer could disclose which of the two exists.
     governed = not egress_module.gate_state(Path(vault_root))[0].empty
-    pages = _link_target_pages(vault_root, target) if governed else []
+    from . import entity_recurrence
+
+    entity_prefix = entity_recurrence.entities_prefix()
+    match_target = payload["target"]
+    if match_target.startswith(managed_split(entity_prefix) or entity_prefix):
+        match_target = managed_join(match_target)
+    if governed or match_target.startswith(entity_prefix):
+        pages = _link_target_pages(vault_root, match_target)
+    elif "/" not in match_target:
+        pages = inbound_pages_named(vault_root, match_target.removesuffix(".md"))
+    else:
+        pages = []
     # Only a restricted caller hears a missing target as a withheld one; the filter, which a bound
     # store applies to every caller, decides the target pages that exist.
     restricted = egress_module.caller_restricted(vault_root)
@@ -6943,12 +6974,13 @@ def op_list_inbound_links(vault_root: Path, target: str) -> dict:
         (restricted and not pages)
         or (visible is not None and not all(visible(page) for page in pages))
     )
-    if unseen or (
+    refused = unseen or (
         governed and not all(_link_target_released(vault_root, page) for page in pages)
-    ):
+    )
+    if refused and continuation is None:
         payload["inbound"] = []
         payload["count"] = 0
-    elif visible is not None:
+    elif visible is not None and continuation is None:
         # The count is the length of the list the caller receives: a link from
         # a page it may not see is decided here, before counting, rather than
         # left for the entry filter to drop beside a count that still includes it.
@@ -6956,6 +6988,13 @@ def op_list_inbound_links(vault_root: Path, target: str) -> dict:
             row for row in payload["inbound"] if visible(str(row.get("path") or ""))
         ]
         payload["count"] = len(payload["inbound"])
+    for row in payload.get("inbound", ()):
+        row["origin"] = "wikilink"
+    admitted = [] if refused else [page for page in pages if visible is None or visible(page)]
+    if len(admitted) == 1 and admitted[0].startswith(entity_prefix):
+        payload["derived_mentions"] = epistemic_graph_module.EpistemicGraphIndex(
+            vault_root,
+        ).inbound_name_mentions(admitted[0], after=continuation or "", limit=limit, reader=visible)
     if restricted:
         # The echoed `target` is the normalised form, which can be strictly
         # more specific than the input (a bare basename resolves to a full
@@ -7303,10 +7342,12 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
         ):
             return _SEARCH_NOTICE_RECENT
         return _SEARCH_NOTICE_WARMING
-    if envelope.get("degraded"):
-        return _SEARCH_NOTICE_DEGRADED
+    # The time limit comes before a failed method: a cut search can fall back to keyword and report it
+    # failed, though time ran out, and retrying is the remedy.
     if envelope.get("budget"):
         return _SEARCH_NOTICE_BUDGET
+    if envelope.get("degraded"):
+        return _SEARCH_NOTICE_DEGRADED
     if envelope.get("dimension_check") or envelope.get("partial_coverage"):
         return _SEARCH_NOTICE_DIMENSION
     return None
@@ -10692,6 +10733,7 @@ def op_transfer_artifact(
     scope: str | None = None,
     category: str | None = None,
     description: str | None = None,
+    filename: str | None = None,
     status: str | None = None,
 ) -> dict:
     """Prepare a file transfer, cancel owned waiting uploads or read one ticket's status.
@@ -10709,7 +10751,8 @@ def op_transfer_artifact(
         expected_sha256: Intended original SHA-256.
         hold: One-use upload bound to this session; requires expected_sha256.
         import_identity: Durable external ID for a held Source upload.
-        size_bytes: Exact Source size in bytes to select resumable upload.
+        size_bytes: Exact file size for admission; give the filename too.
+        filename: Name of the file to upload with the declared size.
         lane: Upload target: source (raw) or evidence (proof); token-bound.
             Ignored for downloads.
         uploads: Cancellation only: held-upload references owned by this authenticated session.
@@ -10727,7 +10770,7 @@ def op_transfer_artifact(
                 ("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
                 ("expected_sha256", expected_sha256), ("hold", True if hold else None),
                 ("import_identity", import_identity), ("size_bytes", size_bytes),
-                ("scope", scope), ("category", category), ("description", description),
+                ("filename", filename), ("scope", scope), ("category", category), ("description", description),
             ) if value is not None),
             None,
         )
@@ -10746,11 +10789,11 @@ def op_transfer_artifact(
     ):
         raise ValueError("INVALID_IMPORT_IDENTITY: use a held Source upload with expected_sha256")
 
-    if size_bytes is not None and (
-        operation != "upload" or lane != "source" or expected_sha256 is None
+    if (size_bytes is not None or filename is not None) and (
+        operation != "upload" or (expected_sha256 is None and scope is None)
         or artifact is not None or artifacts is not None or uploads is not None
     ):
-        raise ValueError("INVALID_MODE: size_bytes needs a Source upload with expected_sha256")
+        raise ValueError("INVALID_MODE: declare the file on a held upload or an Evidence upload with scope and category")
     held_only = hold
     destination = None
     if scope is not None or category is not None or description is not None:
@@ -10763,7 +10806,7 @@ def op_transfer_artifact(
                 "remove it, or pass both scope and category with lane evidence"
             )
         for name, value in (("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
-                            ("import_identity", import_identity), ("size_bytes", size_bytes)):
+                            ("import_identity", import_identity)):
             if value is not None:
                 raise ValueError(
                     f"INVALID_MODE: an evidence upload that saves on arrival takes no `{name}`; remove it"
@@ -10843,6 +10886,7 @@ def op_transfer_artifact(
         # A ticket that saves on arrival is the held route with its destination fixed now; the digest is optional.
         return upload_handoff.prepare_upload(
             vault_root, lane=lane, expected_sha256=expected_sha256, destination=destination,
+            size_bytes=size_bytes, filename=filename,
         )
     if cloud_cell.cloud_mode_enabled() and not hold:
         # A Cloud cell has the gateway's held-upload receiver and its proved exact-original download: no credential route.
@@ -10865,7 +10909,7 @@ def op_transfer_artifact(
 
         return upload_handoff.prepare_upload(
             vault_root, lane=lane, expected_sha256=expected_sha256, import_identity=import_identity,
-            size_bytes=size_bytes, held_only=held_only,
+            size_bytes=size_bytes, filename=filename, held_only=held_only,
         )
     if artifact is not None or expected_sha256 is not None:
         if operation != "download" or not artifact:
@@ -13048,7 +13092,9 @@ def op_connect_memory(
         target_path = target or path
         if not target_path:
             raise ValueError("INVALID_TARGET: inbound-links requires `target` or `path`")
-        return op_list_inbound_links(vault_root, target=target_path)
+        return op_list_inbound_links(
+            vault_root, target=target_path, continuation=continuation, limit=limit,
+        )
     if operation == "resolve-entity":
         if not name:
             raise ValueError("INVALID_TARGET: resolve-entity requires `name`")
