@@ -16741,9 +16741,8 @@ def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> E
     fail only later. Each check reads no page, so a save that depends on an earlier queued
     save is never refused for what that save has not written yet.
     """
-    if command.name == "observe_memory":
-        if reserved := reserved_paths_module.reserved_preflight(command, arguments):
-            return reserved_paths_module.mutation_refusal(reserved)
+    if reserved := reserved_paths_module.reserved_preflight(command, arguments):
+        return reserved_paths_module.mutation_refusal(reserved)
     rules = _ARGUMENT_RULES.get(command.name)
     operations = None if rules is None else operation_entries.register_operations(command.name)
     if rules is not None and operations is not None and operations.selector is not None:

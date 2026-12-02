@@ -118,6 +118,9 @@ _ITEM_KEY_IDENTITY = "item_key is the internal UUID identity of an item, not its
 _APPEND_KEY_REMEDIATION = (
     f"{_ITEM_KEY_IDENTITY}. To derive it from a declared natural key, omit item_key and supply that key's fields."
 )
+_EDIT_KEY_REMEDIATION = (
+    f"{_ITEM_KEY_IDENTITY}. Read the row, then use its versioned item_id, or its item_key with both current guards."
+)
 
 
 class ArtifactDeliveryProof(TypedDict):
@@ -5741,10 +5744,11 @@ def _validate_item_key(
     *,
     manifest: collections.CollectionManifest | None = None,
     candidate: Mapping[str, Any] | None = None,
+    for_edit: bool = False,
 ) -> str:
     normalized = _normalized_item_key(key)
     if normalized is None:
-        raise _invalid_item_key(key, manifest, candidate)
+        raise _invalid_item_key(key, manifest, candidate, for_edit=for_edit)
     return normalized
 
 
@@ -5774,13 +5778,15 @@ def _validate_update_item_key(
         )
     except (collections.CollectionError, OSError, ValueError):
         manifest = None
-    raise _invalid_item_key(item_key, manifest, changes if isinstance(changes, Mapping) else None)
+    raise _invalid_item_key(item_key, manifest, changes if isinstance(changes, Mapping) else None, for_edit=True)
 
 
 def _invalid_item_key(
     key: Any,
     manifest: collections.CollectionManifest | None,
     candidate: Mapping[str, Any] | None,
+    *,
+    for_edit: bool,
 ) -> collections.CollectionError:
     """Refuse a non-UUID item key, naming the natural key when that is the mistake.
 
@@ -5792,6 +5798,8 @@ def _invalid_item_key(
     if manifest is not None and _reads_as_natural_key(manifest, candidate, key):
         details["natural_key"] = list(manifest.schema.natural_key)
         details["remediation"] = _APPEND_KEY_REMEDIATION
+    if for_edit:
+        details["remediation"] = _EDIT_KEY_REMEDIATION
     return collections.CollectionError("INVALID_RECORD_ID", "record ID must be a UUID", details)
 
 

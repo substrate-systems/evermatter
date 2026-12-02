@@ -686,6 +686,23 @@ def _field_refusal_details(
         return {**details, "retry_unavailable": unavailable.message}
 
 
+def _validate_new_fields(
+    action: object, values: Mapping[str, Any], names: Any, new_collection: Any,
+) -> Mapping[str, Any]:
+    carried_key = "item" if action == "append" else "changes"
+    carried = values.get(carried_key)
+    if new_collection is not None:
+        _invalid_arguments("new_fields adds fields to an existing collection, and new_collection starts one")
+    if not (
+        isinstance(names, list) and names and all(isinstance(name, str) and name for name in names)
+        and len(set(names)) == len(names)
+    ):
+        _invalid_arguments("new_fields is a list of distinct field names")
+    if not isinstance(carried, Mapping) or any(name not in carried for name in names):
+        _invalid_arguments(f"new_fields names fields that {carried_key} does not carry")
+    return carried
+
+
 def _with_new_fields(
     vault_root: Path, action: str, values: dict[str, Any], names: Any, new_collection: Any
 ) -> dict[str, Any]:
@@ -696,17 +713,7 @@ def _with_new_fields(
     the row's own validation judges its value, so a replay of the call, or a second call with the same row, writes only the row. The fields
     commit before the row, and a failure of the row leaves them declared; the retry adds nothing twice.
     """
-    carried_key = "item" if action == "append" else "changes"
-    carried = values[carried_key]
-    if new_collection is not None:
-        _invalid_arguments("new_fields adds fields to an existing collection, and new_collection starts one")
-    if not (
-        isinstance(names, list) and names and len(set(names)) == len(names)
-        and all(isinstance(name, str) and name for name in names)
-    ):
-        _invalid_arguments("new_fields is a list of distinct field names")
-    if not isinstance(carried, Mapping) or [name for name in names if name not in carried]:
-        _invalid_arguments(f"new_fields names fields that {carried_key} does not carry")
+    carried = _validate_new_fields(action, values, names, new_collection)
     manifest, text, store_created = _current_manifest(vault_root, values["collection"])
     added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
     if added:
@@ -1217,7 +1224,12 @@ def value_refusal(
 
 
 def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
-    """Refuse an invalid collection path without reading the manifest."""
+    """Check facade fields and collection spelling without reading the manifest."""
+    if (names := arguments.get("new_fields")) is not None:
+        try:
+            _validate_new_fields(arguments.get("action"), arguments, names, arguments.get("new_collection"))
+        except OpError as error:
+            return error
     return collection_refs.unspellable_path_refusal(arguments.get("collection"))
 
 

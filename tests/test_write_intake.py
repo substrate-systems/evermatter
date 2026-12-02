@@ -1603,6 +1603,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
 
 @pytest.mark.parametrize(("command", "call", "code"), [
     ("remember", {**_NOTE, "summary": "Two\nlines"}, "INVALID_NOTE"),
+    ("remember", {**_NOTE, "summary": "Two\nlines", "sources": ["_Governance/control.md"]}, "RESERVED_PATH"),
     ("remember", {**_NOTE, "note_type": "entity"}, "INVALID_NOTE"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "assess", "verdict": "confirmed"}, "INVALID_OBSERVE_INPUT"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint"},
@@ -1615,11 +1616,14 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
                      "why": "plan it"}, "INVALID_COLLECTION_PATH"),
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md",
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
+    ("record_memory", {"action": "append", "collection": "../outside/_collection.md", "new_fields": [],
+                       "item": ledger_item(), "why": "record an entry"}, "INVALID_RECORD_ARGUMENTS"),
 ], ids=[
-    "note-with-a-multiline-summary", "note-of-an-unsupported-type", "assess-without-a-target", "observation-without-content",
+    "note-with-a-multiline-summary", "note-with-a-reserved-source", "note-of-an-unsupported-type",
+    "assess-without-a-target", "observation-without-content",
     "observation-compact-verdict-before-disposition", "reserved-observation-path", "observation-outside-the-kb",
     "plan-collection-outside-the-vault",
-    "record-collection-outside-the-vault",
+    "record-collection-outside-the-vault", "record-facade-before-collection-path",
 ])
 def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_queue_and_never_queued(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict, code: str,
