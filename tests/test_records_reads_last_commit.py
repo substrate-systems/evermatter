@@ -178,6 +178,69 @@ def test_reads_that_open_no_row_snapshot_answer_while_an_export_flush_waits(serv
     assert flushed and flushed[0], "the export flush finishes after the hold ends"
 
 
+def test_a_restricted_caller_reads_a_file_collection_by_title_while_the_store_thread_is_held(service, monkeypatch):
+    from test_collection_field_admission import GUEST
+    from test_collection_store_s1_gate import A_PATH
+    from test_collection_store_writer import manifest_path
+
+    from exomem import access
+
+    root, server = service.root, runtime._server(service.root)
+    call(root, "record_memory", action="append", collection=A_PATH, item={"title": "Filed"}, why="file row")
+    # Both collections have the title Work, but this caller may see only the file collection.
+    access_path = access.access_config_path(root)
+    access_path.write_text(f"excluded: ['{manifest_path()}']\n", encoding="utf-8")
+    try:
+        by_path = read_as(root, GUEST, {**QUERY, "collection": A_PATH})
+        assert [row["title"] for row in by_path["rows"]] == ["Filed"]
+
+        with store_thread_held(server) as (holder, _release), monkeypatch.context() as short:
+            short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
+            by_title, spans = with_spans(lambda: read_as(root, GUEST, {**QUERY, "collection": "Work"}))
+            assert not holder.done()
+    finally:
+        access_path.unlink()
+
+    assert (by_title["collection_id"], by_title["rows"]) == (by_path["collection_id"], by_path["rows"])
+    names = {span["name"].split("@", 1)[0]: span for span in spans}
+    assert names["store.read_beside"]["fields"]["served"] == 1
+    assert "store.call" not in names
+
+
+def test_a_lease_move_during_title_resolution_withholds_ambiguous_candidates(service, monkeypatch):
+    from test_collection_store_s1_gate import A_PATH
+    from test_collection_store_writer import manifest_path
+
+    from exomem import record_governance
+
+    root, manager = service.root, service.manager
+    released_manifest_paths = record_governance.released_manifest_paths
+
+    def release_then_move(*args, **kwargs):
+        candidates = released_manifest_paths(*args, **kwargs)
+        assert set(candidates) == {A_PATH, manifest_path()}
+        with manager._store_condition:
+            manager._store_handoff = manager._store_lease_moving = True
+        return candidates
+
+    with monkeypatch.context() as moving:
+        moving.setattr(record_governance, "released_manifest_paths", release_then_move)
+        try:
+            with pytest.raises(OpError) as refused:
+                call(root, "record_memory", **{**QUERY, "collection": "Work"})
+        finally:
+            with manager._store_condition:
+                manager._store_handoff = manager._store_lease_moving = False
+                manager._store_condition.notify_all()
+
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert "candidates" not in refused.value.details
+    with pytest.raises(OpError) as ambiguous:
+        call(root, "record_memory", **{**QUERY, "collection": "Work"})
+    assert ambiguous.value.code == "AMBIGUOUS_COLLECTION"
+    assert set(ambiguous.value.details["candidates"]) == {A_PATH, manifest_path()}
+
+
 def test_a_read_after_an_idle_release_sends_the_store_thread_one_empty_admission_unit(service, monkeypatch):
     root, manager, server = service.root, service.manager, runtime._server(service.root)
     assert manager._release_collection_store(manager._fencing_token, deadline=time.monotonic() + 10, release=True)

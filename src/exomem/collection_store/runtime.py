@@ -1121,7 +1121,7 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
 
     opened = server.runtime is not None
     if opened and not capability.records_summary_disabled(root):
-        path = server.read_beside(resolve, initial=proof, progress=False, borrow=False)
+        path = server.read_beside(resolve, initial=proof, progress=False, borrow=False, title_preflight=True)
     else:
         # A rolled-back store refuses every store collection until the owner restores it, so there a
         # file collection is the only one a write by title can reach, even while the store opens.
@@ -1132,7 +1132,7 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
             capability.require_not_disabled(root)
             if not server.await_open():
                 raise server.unserved()
-            return server.read_beside(resolve, initial=proof, progress=False, borrow=False)
+            return server.read_beside(resolve, initial=proof, progress=False, borrow=False, title_preflight=True)
 
         path = resolve(unserved=resolve_once_open, certain=certain)
     return arguments if path == selector else {**arguments, "collection": path}
@@ -1832,7 +1832,7 @@ class StoreServer:
         return request.result
 
     def read_beside(self, work, *, initial, collection=None, progress=True, queue=True, records_query=False,
-                    row_list=False, borrow=True):
+                    row_list=False, borrow=True, title_preflight=False):
         """Run a read-only ``work`` on the caller's thread, over a pooled reader of the store's last commit.
 
         For import status, which must answer while a batch keeps the store thread busy. The
@@ -1853,6 +1853,9 @@ class StoreServer:
         reads on the detached Records snapshot under its release proof (a Records query is both). ``borrow`` False is the
         snapshot route of every store read (design D2): the read takes no checkout and no reader of the writer
         handle, so only a move of the lease holds it, and it reads on a reader of its own.
+
+        Title preflight uses the snapshot writer's ordinary visibility decisions. The resolved path routes
+        the request internally, while an ambiguity names its candidates in the reply and needs a release check.
         """
         # The span carries the asking site and the counts `call` records, so a read moved beside the queue
         # stays attributable; a fallback onto the store thread also records its own `store.call` span.
@@ -1893,7 +1896,7 @@ class StoreServer:
                 kept_changing = "the collection kept changing until this read's deadline"
                 answer = self._read_beside(work, initial=initial, collection=collection, progress=progress,
                                            queue=queue, records_query=records_query, exits=exits, borrow=borrow,
-                                           refreshed=refreshed)
+                                           refreshed=refreshed, title_preflight=title_preflight)
                 attempt = 0
                 while answer is _COMMIT_MOVED:
                     # A commit moved a collection this read opened a second reader on (design D6). Read again from a
@@ -1912,7 +1915,8 @@ class StoreServer:
                         held.enter_context(self._read_slot(until=until))
                         answer = self._read_beside(
                             work, initial=initial, collection=collection, progress=progress, queue=queue,
-                            records_query=False, exits=exits, borrow=False, refreshing=True, refreshed=refreshed)
+                            records_query=False, exits=exits, borrow=False, refreshing=True, refreshed=refreshed,
+                            title_preflight=title_preflight)
                     except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
                         # The deadline ended inside a try that a commit made necessary: the read did not time out
                         # on its own work, the collection kept changing under it.
@@ -1958,7 +1962,7 @@ class StoreServer:
             yield
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, exits, borrow=True,
-                     refreshing=False, refreshed):
+                     refreshing=False, refreshed, title_preflight=False):
         """One try of ``read_beside``. ``refreshing`` makes it a rerun, which never queues for the store thread.
 
         ``refreshed`` is shared by every try of one read, and holds a mark once a stale release gave the read its
@@ -2006,7 +2010,7 @@ class StoreServer:
         borrow = borrow and not records_query
         with ExitStack() as scope:
             scope.enter_context(state_paths.resolution_scope())
-            if not borrow:
+            if not borrow and not title_preflight:
                 from .. import access
 
                 access_state = access.bounded_policy_state(self.root)
@@ -2264,8 +2268,13 @@ class StoreServer:
             from .governance import _StaleQueryHistoryProjection
 
             moved = stale = False
+            ambiguous = None
             try:
-                return work()
+                answer = work()
+            except OpError as error:
+                if not title_preflight or error.code != "AMBIGUOUS_COLLECTION":
+                    raise
+                ambiguous = error
             except connection.CollectionStoreError as error:
                 # A read path that writes is a defect of that path (design D3). Until it moves its write out of
                 # the read, the read runs on the store thread and its exit reason names the path for the drill.
@@ -2288,9 +2297,17 @@ class StoreServer:
                         "the release changed again before this read could be answered") from None
                 refreshed.append(True)
                 stale = True
+            else:
+                if title_preflight:
+                    verify_lease_held()  # The routed request proves its own binding before it releases content.
+                return answer
             finally:
                 if reader.in_transaction:
                     reader.execute("ROLLBACK")
+            if ambiguous is not None:
+                # Finalise outside the exception handler so a failed proof cannot expose the candidates as its cause.
+                ownership.finish_read(self.root)
+                raise ambiguous
             if moved:
                 scope.close()
                 return _COMMIT_MOVED
@@ -2298,7 +2315,7 @@ class StoreServer:
                 scope.close()
                 return self._read_beside(work, initial=initial, collection=collection, progress=progress,
                                          queue=queue, records_query=False, exits=exits, borrow=False,
-                                         refreshing=True, refreshed=refreshed)
+                                         refreshing=True, refreshed=refreshed, title_preflight=title_preflight)
             return ordinary(scope, "read_wrote_store")
 
     def missed_read(self):

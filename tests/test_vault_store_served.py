@@ -21,6 +21,7 @@ import statistics
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -1022,6 +1023,60 @@ def test_a_read_does_not_wait_for_rows_that_a_cut_slice_derives_only_after_the_q
     assert uncut_wait >= derivation.READ_WAIT_SECONDS * 0.9, "a thread that derives first is waited for its whole bound"
     assert cut_wait < derivation.READ_WAIT_SECONDS / 2, "a read waited for rows that come after the queue"
     assert uncut_held_back and cut_held_back, "a read that did not wait still marks the rows that lag"
+
+
+def test_a_read_already_waiting_for_rows_returns_when_the_cut_slice_yields(stored, service, monkeypatch):
+    from test_collection_store_s1_gate import _until
+
+    root = stored.resolve()
+    server = runtime._server(root)
+    derived(stored)
+    commit_backlog(stored, monkeypatch, 1)
+    deriving, waiting, cut, serving, release = (threading.Event() for _ in range(5))
+    drain, caught_up = derivation.drain, derivation.caught_up
+
+    def cut_slice(*args, **kwargs):
+        if cut.is_set():
+            return drain(*args, **kwargs)
+        deriving.set()
+        assert cut.wait(10)
+        return derivation.Drained(cut=True)
+
+    def watch_wait(still_held_back, seconds, **kwargs):
+        def look():
+            behind = still_held_back()
+            if behind:
+                waiting.set()
+            return behind
+
+        return caught_up(look, seconds, **kwargs)
+
+    def occupy():
+        serving.set()
+        assert release.wait(10)
+
+    def answer():
+        with read.request_snapshot(stored, catch_up=True):
+            return read._REQUEST.get().held_back
+
+    with monkeypatch.context() as nothing_derives, ThreadPoolExecutor(max_workers=2) as workers:
+        nothing_derives.setattr(derivation, "drain", cut_slice)
+        nothing_derives.setattr(derivation, "caught_up", watch_wait)
+        nothing_derives.setattr(derivation, "READ_WAIT_SECONDS", 6.0)
+        try:
+            derivation.owe(root)
+            assert deriving.wait(5)
+            holder = workers.submit(server.call, occupy, wake_maintenance=False)
+            _until(server.has_queued_requests)
+            reading = workers.submit(answer)
+            assert waiting.wait(5)
+            cut.set()
+            assert serving.wait(5), "the cut slice must yield to the queued unit"
+            assert reading.result(timeout=2), "the reply must mark the rows still owed"
+            assert not holder.done(), "the read must answer while the queued unit still holds the store thread"
+        finally:
+            cut.set()
+            release.set()
 
 
 def test_a_governed_trash_and_its_recovery_settle_exactly_behind_a_derivation_backlog(

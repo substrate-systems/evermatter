@@ -1,9 +1,10 @@
 """The contended Records cell of the store load drill.
 
 OpenSpec serve-records-reads-from-the-last-commit, design Proof. One service holds a Records collection at each
-size while a synthetic maintenance job runs units back to back, some longer than the mutation timeout. Saves
-arrive at the vault rate into each collection that the reads query. Several clients read without pause, one of
-them restricted. The owners rotate a filtered page, a title lookup and an inspection of link counts: a page
+size while a synthetic maintenance job runs units back to back, some longer than the mutation timeout. The
+saver offers the vault's target rate to each collection and the report measures the rate it commits. Several
+clients read without pause, one of them restricted. The owners rotate a filtered page, a title lookup and an
+inspection of link counts: a page
 read joins the outer snapshot and never compares commits, so the other two are the reads that read again.
 Two arms alternate, with readers and without, so that readers' cost to a save shows as a paired difference.
 An idle cell reads the same bars with no job and no saves. The test reports measurements; it asserts none,
@@ -156,13 +157,14 @@ class Cell:
             for collection, extra in ((CID, {"count": self.rows + number}), (LINKED, {})):
                 started = time.monotonic()
                 try:
-                    call(self.root, "record_memory", action="append", collection=collection, why="drill save",
-                         item={"title": f"Drill save {id(self)}-{number}", **extra})
-                    code = "ok"
+                    reply = call(self.root, "record_memory", action="append", collection=collection, why="drill save",
+                                 item={"title": f"Drill save {id(self)}-{number}", **extra})
+                    code = reply["outcome"]
                 except Exception as error:  # noqa: BLE001 - every outcome is a measurement
                     code = outcome(error)
+                finished = time.monotonic()
                 with self.lock:
-                    self.saves.append({"ms": (time.monotonic() - started) * 1000, "outcome": code,
+                    self.saves.append({"ms": (finished - started) * 1000, "outcome": code, "finished_at": finished,
                                        "collection": collection})
                     self.wal_frames_held = max(self.wal_frames_held, self.server._wal_pending)
             next_at += interval
@@ -212,6 +214,7 @@ class Cell:
         threads = [threading.Thread(target=self.client, args=(principal,)) for principal in principals]
         if self.contended:
             threads += [threading.Thread(target=self.saver), threading.Thread(target=self.job)]
+        self.started_at = time.monotonic()
         for thread in threads:
             thread.start()
         try:
@@ -222,6 +225,7 @@ class Cell:
                 self.policy_changed_at = time.monotonic()
             self.stop.wait(self.seconds / 2)
         finally:
+            self.stopped_at = time.monotonic()
             self.stop.set()
             for thread in threads:
                 thread.join(timeout=self.seconds + 120)
@@ -234,6 +238,23 @@ class Cell:
             return {"p50": percentile(times, 0.5), "p95": percentile(times, 0.95),
                     "max": max(times, default=None), "samples": len(times)}
 
+        def save_rate(start, end):
+            """Count saves acknowledged as committed during this window."""
+            seconds = end - start
+            committed = Counter(save["collection"] for save in self.saves
+                                if save["outcome"] == "committed" and start <= save["finished_at"] < end)
+            return {
+                "seconds": seconds, "committed": committed.total(),
+                "committed_per_second": committed.total() / seconds,
+                "by_collection": {collection: {
+                    "committed": committed[collection], "committed_per_second": committed[collection] / seconds,
+                } for collection in (CID, LINKED)},
+            }
+
+        save_rates = {"cell": save_rate(self.started_at, self.stopped_at)}
+        if self.policy_changed_at is not None:
+            save_rates["before_policy_change"] = save_rate(self.started_at, self.policy_changed_at)
+            save_rates["after_policy_change"] = save_rate(self.policy_changed_at, self.stopped_at)
         exits = Counter(exit for read in self.reads if read["route"] == "queue" for exit in read["exits"] or ["none"])
         return {
             "rows": self.rows, "cell": "contended" if self.contended else "idle",
@@ -248,7 +269,7 @@ class Cell:
                 for exit in read["exits"] or ["none"])),
             "query_release_changed": sum(read["outcome"] == "QUERY_RELEASE_CHANGED" for read in self.reads),
             # A commit on another collection refuses nothing, and a commit on the read's own collection makes it
-            # read again until its deadline. At the load target's save rate the refusal share is the bar to watch.
+            # read again until its deadline. Interpret the refusal share at the measured commit rate.
             "query_release_changed_share": (sum(read["outcome"] == "QUERY_RELEASE_CHANGED" for read in self.reads)
                                             / len(self.reads) if self.reads else None),
             "reads_that_read_again": sum(read["read_again"] > 0 for read in self.reads),
@@ -267,6 +288,8 @@ class Cell:
             "filtered_page_ms": latency("page"),
             "read_ms_by_kind": {kind: latency(kind) for kind in sorted({read["kind"] for read in self.reads})},
             "saves": len(self.saves), "saves_by_outcome": dict(Counter(save["outcome"] for save in self.saves)),
+            "offered_saves_per_second_per_collection": self.rate if self.contended else 0,
+            "acknowledged_commit_rates": save_rates,
             "save_ms": {"p50": percentile([s["ms"] for s in self.saves], 0.5),
                         "p95": percentile([s["ms"] for s in self.saves], 0.95)},
             "units": len(self.units), "units_refused": sum("refused" in unit for unit in self.units),
@@ -330,7 +353,7 @@ def test_records_contention_drill(service, monkeypatch):  # noqa: F811
                 cell.run()
                 report["cells"].append(cell.summary())
                 saves["readers" if readers else "no readers"] += [save["ms"] for save in cell.saves]
-                have += sum(save["collection"] == CID for save in cell.saves)
+                have += sum(save["collection"] == CID and save["outcome"] == "committed" for save in cell.saves)
         report["paired_save_latency"][str(rows)] = paired_interval(saves["readers"], saves["no readers"])
         for _ in range(repeats):
             idle = Cell(service, rows, contended=False, readers=True, **options)
