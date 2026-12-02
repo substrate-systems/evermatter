@@ -6268,6 +6268,23 @@ def test_a_busy_intake_attempt_can_run_again_after_the_handoff(tmp_path: Path) -
     assert store.run("intake:1", "digest", lambda: {"ok": True}, existing_only=lambda: False) == {"ok": True}
 
 
+def test_intake_replans_a_server_auxiliary_after_its_guard_moves(tmp_path: Path) -> None:
+    from exomem.relation_review import AuxiliaryGuardMoved
+
+    store = IdempotencyStore(tmp_path / "idempotency.sqlite")
+
+    def refused_by_guard() -> None:
+        try:
+            raise AuxiliaryGuardMoved("PATH_GUARD_CONTENT", "guarded content changed")
+        except AuxiliaryGuardMoved as error:
+            raise OpError(error.code, error.reason) from error
+
+    with pytest.raises(OpError, match="PATH_GUARD_CONTENT"):
+        store.run("intake:1", "digest", refused_by_guard, existing_only=lambda: False)
+
+    assert store.run("intake:1", "digest", lambda: {"ok": True}, existing_only=lambda: False) == {"ok": True}
+
+
 def test_an_expired_refusal_row_is_removed_like_any_other_terminal(tmp_path: Path) -> None:
     now = [1000.0]
     database = tmp_path / "idempotency.sqlite"

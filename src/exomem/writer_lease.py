@@ -4896,12 +4896,17 @@ class IdempotencyStore:
         from .write_intake import RETRY_REFUSALS
 
         refusal = public_refusal(error)
+        # A batch can miss its commit point and still leave bytes after an incomplete rollback.
+        outcome = refusal.get("outcome") if refusal is not None else None
         if (
             refusal is None
             or refusal["code"] in RETRY_REFUSALS
             or refusal.get("status") == "retryable"
             or refusal.get("retry_after_ms") is not None
             or refusal.get("committed", False) is not False
+            or (isinstance(outcome, Mapping)
+                and (outcome.get("committed", False) is not False or outcome.get("incomplete") is True))
+            or _moved_planned_write(error)
             or source_result_custody.current(self) is not None
         ):
             return False
