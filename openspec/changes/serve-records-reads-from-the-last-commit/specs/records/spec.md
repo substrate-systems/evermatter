@@ -63,7 +63,7 @@ A snapshot read SHALL keep a writer that refuses every write bound for the whole
 
 ### Requirement: A Read Answers From One Commit
 
-A store read SHALL read one commit through each reader that its body opens beside its pinned one: title lookup, and the reference reports of `links` and `inspect`. A commit on a collection that such a reader reads SHALL make the read start again, until its deadline, then answer `QUERY_RELEASE_CHANGED`. A commit elsewhere MUST NOT refuse it. Title lookup's revalidation and the short internal readers read their own data and MAY read a later commit.
+A store read SHALL read one commit through each reader that its body opens beside its pinned one: title lookup, the reference reports of `links` and `inspect`, and a Records query that reads beside the store. A commit on a collection that such a reader reads SHALL make the read start again, until its deadline, then answer `QUERY_RELEASE_CHANGED`. A commit elsewhere MUST NOT refuse it. Title lookup's revalidation and the short internal readers read their own data and MAY read a later commit.
 
 #### Scenario: A commit lands on the read's collection between its pin and a reader that its body opens
 
@@ -75,6 +75,12 @@ A store read SHALL read one commit through each reader that its body opens besid
 
 - **WHEN** commits on the read's collection keep landing until the read's deadline
 - **THEN** the read answers `QUERY_RELEASE_CHANGED` at its deadline, not before
+
+#### Scenario: A release is stale on a route that reads from a pin of its own
+
+- **WHEN** the release of a title lookup or an inspection is stale at its first try and again at the fresh snapshot
+- **THEN** the read answers `QUERY_RELEASE_CHANGED` after those two tries
+- **AND** it does not read again until its deadline
 
 #### Scenario: Saves land in another collection throughout a read
 
@@ -104,7 +110,7 @@ A store read SHALL answer `COLLECTION_STORE_BUSY` only when a move of the lease 
 
 ### Requirement: Snapshot Reads Pass One Bounded Reader Gate
 
-Each store read SHALL hold exactly one slot of one gate per store, and every reader it opens, nested ones included, SHALL reuse it. The runtime resource policy SHALL set the slots and an internal-reader reserve. A store read MUST NOT take the reserve, nor one client over half the slots. A read SHALL wait for a slot within its acceptance deadline, then answer `QUERY_BUSY` with a retry hint. It SHALL end within its read lifetime. The gate SHALL close only during the truncating WAL copy.
+A store read SHALL hold one slot of one gate per store, and every reader it opens SHALL reuse it. The resource policy SHALL set the slots and an internal-reader reserve. A store read MUST NOT take the reserve, nor one client over half the slots. It SHALL wait for a slot within its acceptance deadline, then answer `QUERY_BUSY` with a retry hint. It SHALL give its slot back while it waits to try again, and end all its tries within its read lifetime. The gate SHALL close only for the WAL copy.
 
 #### Scenario: One client fans out
 
@@ -122,6 +128,19 @@ Each store read SHALL hold exactly one slot of one gate per store, and every rea
 - **WHEN** every store-read slot holds a title lookup or a link projection that opens its own read session
 - **THEN** each nested read reuses its outer read's slot
 - **AND** every read answers without `QUERY_BUSY`
+
+#### Scenario: A collection under constant writes does not hold the readers of the others
+
+- **WHEN** two reads of a collection that is written without pause keep reading again
+- **THEN** each holds a slot only while a try runs
+- **AND** a read of another collection gets a slot and answers
+
+#### Scenario: A read that reads again ends at its read lifetime
+
+- **WHEN** commits on its collection keep a read reading again
+- **THEN** a Records or Planning query ends at the Records deadline
+- **AND** any other read ends at its completion budget until task 3.2 gives its class a lifetime
+- **AND** for an MCP read that budget ends 45 s after the request began: the request budget of 50 s less its delivery reserve of 5 s
 
 #### Scenario: Every slot stays busy
 
