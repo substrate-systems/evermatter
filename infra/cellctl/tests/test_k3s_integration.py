@@ -104,6 +104,12 @@ from cellctl.manifests import (
     namespace_name,
 )
 from cellctl.reconcile import ClusterConfig, SecretsConfig, reconcile_once
+from cellctl.state import (
+    NODE_CORE_CONTROLLED,
+    NODE_CORE_LABEL,
+    NODE_SWAP_ACTIVE,
+    NODE_SWAP_LABEL,
+)
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
 
 from .conftest import CellDatabase
@@ -1313,6 +1319,16 @@ def test_cellctl_against_a_real_k3s_cluster(k3s: K3sCluster, cell_db: CellDataba
     assert len(pvcs) == 1
     assert pvcs[0]["status"]["phase"] == "Bound", pvcs[0]["status"]
 
+    # Task 1.7: the real Node of the cell's pod, read through the cellctl identity's own node list.
+    # The converging passes above ran without the labels the node role converges, so the custody
+    # observation already says unknown. An extra pass here would be the first to see the cell
+    # running and would start the nightly backup hold below early, so the labelled read rides on
+    # that pass instead, which observes the live pod before it applies the hold.
+    node_name = json.loads(_kubectl(k3s.name, ["get", "pod", "--namespace", namespace, "cell-0", "--output=json"]).stdout)[
+        "spec"]["nodeName"]
+    unlabelled = json.loads(asyncio.run(_row())["custody_observation"])
+    assert (unlabelled["node_swap"], unlabelled["node_core_policy"]) == ("unknown", "unknown")
+
     pod_name = _pod_name()
     write_source = (
         "import urllib.request; "
@@ -1356,8 +1372,19 @@ def test_cellctl_against_a_real_k3s_cluster(k3s: K3sCluster, cell_db: CellDataba
     # honored only once the hold ends. ===
 
     print("[3.10] scenario: nightly backup hold begins; flip desired_state to read_only mid-hold")
-    asyncio.run(_pass())  # last_backup_at IS NULL -> nightly-due fires now
-    row = asyncio.run(_row())
+    # Task 1.7: with swap active on the cell's node, the custody observation says so and
+    # compliance reads unmet, never met.
+    print("[1.7] scenario: the cell's node labels reach its custody observation")
+    _kubectl(k3s.name, ["label", "node", node_name, f"{NODE_SWAP_LABEL}={NODE_SWAP_ACTIVE}",
+                        f"{NODE_CORE_LABEL}={NODE_CORE_CONTROLLED}", "--overwrite"])
+    try:
+        asyncio.run(_pass())  # last_backup_at IS NULL -> nightly-due fires now
+        row = asyncio.run(_row())
+        custody = json.loads(row["custody_observation"])
+        assert (custody["node_swap"], custody["node_core_policy"], custody["compliance"]) == (
+            NODE_SWAP_ACTIVE, NODE_CORE_CONTROLLED, "unmet")
+    finally:
+        _kubectl(k3s.name, ["label", "node", node_name, f"{NODE_SWAP_LABEL}-", f"{NODE_CORE_LABEL}-"])
     assert row["hold_kind"] == "backup", dict(row)
     asyncio.run(_exec_admin("UPDATE exomem_cloud_cells SET desired_state = 'read_only' WHERE cell_id = $1", cell_id))
 

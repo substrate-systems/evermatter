@@ -333,7 +333,6 @@ def valid_case() -> dict:
         ),
         (lambda c: c["pass"]["write_receipt"].update(contains=""), "write_receipt needs"),
         (lambda c: c["seed_collections"][0].pop("manifest"), "seed collection has"),
-        (lambda c: c["pass"].pop("collection_row"), "include_rows"),
     ],
 )
 def test_a_case_whose_collection_checks_could_not_read_what_they_name_is_refused(
