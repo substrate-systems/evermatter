@@ -116,9 +116,9 @@ entities with `UNTYPED_ENTITY_RELATION_REFUSED`. Both refusals list the candidat
 A weak relation (`knows`, or `mentions`: this page mentions that one) is refused with
 `FALLBACK_RELATION_NEEDS_REVIEW` until you preview the same write and send the preview's
 `review_token` as `review`. A token from another write is refused. A vault extension of either
-names a more specific meaning and needs no review. `manage_memory` operations `files.create`,
-`files.overwrite` and `files.append`, `create_entity` and `supersede_note` take no review: add the weak relation afterwards
-through `edit_note`.
+names a more specific meaning and needs no review. `manage_memory` operations `files.create` (also
+with `overwrite`) and `files.append`, `create_entity` and `supersede_note` take no review: add the weak
+relation afterwards through `edit_note`.
 An edge a page already carried is not judged again.
 
 Once the vault holds a compiled page, each new compiled page carries a typed relation or records
