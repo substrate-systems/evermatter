@@ -257,3 +257,59 @@ class _Selecting:
         by_key = {record.identity.key: record for record in parsed.records}
         keys = {item["row_id"]: item["item_key"] for item in items}
         return replace(parsed, records=tuple(by_key[keys[row_id]] for row_id in row_ids))
+
+    @contextmanager
+    def stream_records(self, row_ids: Sequence[int]):
+        """Use one ordered cursor and decode a record only when the page asks for it."""
+        from ..query_engine import runtime
+
+        if not row_ids:
+            yield iter(())
+            return
+        admitted = self.admitted
+        admitted.check()
+        session, layout = admitted.session, admitted.layout
+        conn = session.connection
+        cost = 1 if layout is None else 2  # row header and, for typed storage, its current payload
+        # A small ordinal table drives indexed row lookups in answer order. Sorting payloads would read the entire
+        # requested window before the first row, even when the page stops after one.
+        conn.execute("CREATE TEMP TABLE IF NOT EXISTS query_record_page(ordinal INTEGER PRIMARY KEY, row_id INTEGER)")
+        conn.execute("DELETE FROM temp.query_record_page")
+        conn.execute("INSERT INTO temp.query_record_page SELECT key*2+1,value FROM json_each(?)", (json.dumps(row_ids),))
+        if session.queued_records:
+            # sqlite3 steps ahead before returning a row. A null slot between payloads lets a queued reader
+            # charge each lookup before the step that reads it without spending the projection's allowance.
+            conn.execute("INSERT INTO temp.query_record_page SELECT ordinal-1,NULL FROM temp.query_record_page")
+        fields = ",".join(f"i.{name}" for name in _RECORD_COLUMNS)
+        join, metadata = "", None
+        if layout is not None:
+            fields += ",t.row_version," + ",".join(f"t.{name}" for name in (*layout.value_columns, "r"))
+            join = f" LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id"
+            metadata = typed_storage.shared_metadata(conn, layout)
+        sql = (f"SELECT {fields} FROM temp.query_record_page p "  # noqa: S608 - relations and columns are schema names
+               f"LEFT JOIN {admitted.items} i ON i.row_id=p.row_id AND i.collection_id=?{join} ORDER BY p.ordinal")
+        cursor = conn.execute(sql, (admitted.collection_id,))
+        width = len(_RECORD_COLUMNS)
+
+        def records(measured):
+            for _ in row_ids:
+                session.check()
+                if session.queued_records:
+                    session.charge_visits(cost)
+                    next(cursor)  # consume the null slot and read the charged payload
+                row = next(cursor)
+                item = dict(zip(_RECORD_COLUMNS, row[:width], strict=True))
+                if item["row_id"] is None:
+                    raise runtime.QueryError("QUERY_UNAVAILABLE")
+                if layout is not None:
+                    values = typed_storage.decode_current_row(
+                        conn, layout, item["row_version"], row[width], row[width + 1:], metadata=metadata)
+                    item["values_json"] = typed_storage.canonical_json(values)
+                measured["items"] += 1
+                yield self.adapter._snapshot(self.manifest, (item,), self.snapshot)
+
+        try:
+            with call_spans.span("store.materialize", {"items": 0}) as measured:
+                yield records(measured)
+        finally:
+            cursor.close()

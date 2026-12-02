@@ -7039,6 +7039,10 @@ def postfilter(
     ):
         request_budget.checkpoint()
         value = _postfilter(command_name, result, vault_root, request_kwargs=request_kwargs)
+        if command_name == "record_memory":
+            from ..record_governance import finish_query_fragment
+
+            value = finish_query_fragment(value)
         request_budget.checkpoint()
         if reprove_aggregate:
             # Filtering cannot remove a withheld page's contribution from aggregate counts.

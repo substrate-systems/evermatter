@@ -12,7 +12,7 @@ An unfiltered query over a synthetic collection with long text fields can return
 
 Use the flat query's governed selection, ordering and snapshot checks before the legacy response caps. Bind the continuation to a fixed-length fingerprint of the complete normalized query, including its projection and resolved collection. The caller resends the same query. Keep the fingerprint in the reply in place of the raw query echo. The transport projection can then fit even when the caller supplies a long valid predicate.
 
-Select the bounded page from one admitted read. On the store selection path, hydrate completed rows and at most one lookahead row. A short byte page advances by the rows it delivers. Keep the existing compatibility fallback for store query shapes that require the whole read.
+Select the bounded page from one admitted read. On the store selection path, use one ordered cursor for the selected row payloads. Decode completed rows and at most one lookahead row, with the rows for default column inference read in their existing batch. A short byte page advances by the rows it delivers. Keep the existing fallback for store query shapes that require the whole read.
 
 ## A row larger than a page
 
@@ -20,7 +20,7 @@ Pass the MCP row budget and projection into the flat query path. Reuse its canon
 
 Return a whole row when it fits. If the next row cannot fit on an empty page, return consecutive fragments of its governed JSON. Include its provenance and unresolved link fields in the fragment payload when they cannot fit with the whole row. Tag the fragment with its row identity and position. Move to the next row when the current row is complete. Keep fragment progress distinct from the count of complete objects in `rows`.
 
-Emit bytes only after the whole row passes the terminal release and secret-scrubbing checks. On each fragment request, release the row again and verify a digest of its deterministic released serialization before applying the stored offset. A change to a released link or field invalidates that continuation even when the source snapshot is unchanged.
+Run the whole row through the dispatcher's terminal release and secret-scrubbing checks. Then serialize it once and cut each fragment from that released text. The MCP wrapper preserves the text and counts its JSON escaping against the page budget. On each fragment request, release the row again and verify the digest before applying the stored offset. A change to a released link or field invalidates that continuation even when the source snapshot is unchanged.
 
 ## Verification and release
 

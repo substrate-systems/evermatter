@@ -23,12 +23,6 @@ BUDGET_BYTES = 32 * 1024
 #: The only value of `options.detail`: all released columns, exactly.
 DETAIL_FULL = "full"
 
-#: The most bytes the notices that a cloud gateway adds after the leaf can take: a service notice's header is
-#: bound by `cloud_cell.SERVICE_NOTICE_MAX_HEADER_BYTES`, and an update notice is a version and a sentence of
-#: `cloud_cell.SERVICE_NOTICE_MAX_SAY_CHARS` characters of at most four bytes each.
-_UPDATE_NOTICE_SAMPLE = {"update_notice": {"version": "0" * 32, "say": "\U0001f600" * 400}}
-
-
 def mcp_bytes(reply: Mapping[str, Any]) -> int:
     """The bytes of the MCP tool result that FastMCP builds from a structured `reply`.
 
@@ -82,7 +76,13 @@ def wrapper_reserve() -> int:
     if (notice := command_surface.gateway_service_notice()) is not None:
         reserve += copy_cost({"service_notice": notice})
     if command_surface.gateway_app_id() is not None:
-        reserve += copy_cost(_UPDATE_NOTICE_SAMPLE)
+        from . import cloud_cell, release_notes
+
+        # A notice can be skipped but must fit if the wrapper adds it. A NUL takes the longest JSON escape,
+        # including the escaped backslash in the second encoding.
+        reserve += copy_cost({"update_notice": {
+            "version": release_notes.running_version(), "say": "\0" * cloud_cell.SERVICE_NOTICE_MAX_SAY_CHARS,
+        }})
     return reserve
 
 

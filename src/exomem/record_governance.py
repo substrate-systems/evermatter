@@ -47,7 +47,7 @@ from .collection_store.preview import (
     selected_writer,
 )
 from .governance import egress, scrubber
-from .governance.principal import OWNER_AUDIENCE, effective_principal
+from .governance.principal import OWNER_AUDIENCE, effective_principal, invocation_served
 from .kbdir import managed_join, managed_split
 
 _PUBLIC_LINK_INDEX_RAW_CANDIDATES = 512
@@ -966,7 +966,6 @@ egress.register_projector(
         "unresolved_links",
         "links_without_page",
         "projection",
-        "fragment",
     ),
 )
 egress.register_projector(
@@ -3515,8 +3514,13 @@ def project_query_result(
         }
     )
     released = egress.project(payload, egress.LEVEL_FULL, kind="record_query") or {}
+    invocation = invocation_served()
     if typed.page is not None and typed.page.fragment is not None:
-        return _fragment_reply(released, typed, manifest)
+        if invocation is None:
+            return _withheld_query()
+        invocation[_PENDING_FRAGMENT] = (typed.collection_id, typed.snapshot, typed.page)
+    elif invocation is not None:
+        invocation.pop(_PENDING_FRAGMENT, None)
     return released
 
 
@@ -3546,6 +3550,8 @@ _BROWSE_HINT = ('A browse leaves out the collection\'s long-text columns. Pass o
 _FRAGMENT_HINT = ("One row arrives in fragments. Resend the same query with more until continuation ends, join the "
                   "text of the fragments in order of start, and parse the JSON; the row is its row member.")
 
+_PENDING_FRAGMENT = object()
+
 
 def _page_projection(page: record_page.PageInfo) -> dict[str, Any]:
     """What a flat reply states about its projection: the mode, and the released columns it omitted."""
@@ -3555,48 +3561,46 @@ def _page_projection(page: record_page.PageInfo) -> dict[str, Any]:
     return projection
 
 
-def _fragment_reply(
-    released: dict[str, Any], typed: record_formats.RecordQueryResult, manifest: collections.CollectionManifest,
-) -> dict[str, Any]:
-    """The reply that carries the next fragment of a row that does not fit a page.
+def finish_query_fragment(released: Any) -> Any:
+    """Frame the pending fragment after the dispatcher has released and scrubbed the whole row."""
+    invocation = invocation_served()
+    pending = invocation.pop(_PENDING_FRAGMENT, None) if invocation is not None else None
+    if pending is None or not isinstance(released, dict) or released.get("withheld"):
+        return released
+    from .cli_ops import OpError
 
-    `released` is the whole row's reply after the default-deny envelope. The row gets its id and passes the
-    terminal scrubber before any byte is cut from it, so no fragment boundary can hide a credential from
-    it. The fragments are cut from one deterministic text of the released row, its source versions and its
-    link notes. A continuation holds that text's digest, and a resumed fragment is released again and
-    compared with it first: a row that is released differently now, by any field or link, is refused.
-    """
-    from . import collection_refs
-
-    page = typed.page
-    assert page is not None and page.fragment is not None
+    collection_id, snapshot, page = pending
+    assert page.fragment is not None
     rows = released.get("rows")
-    if not isinstance(rows, list) or len(rows) != 1 or "source_versions" not in released:
-        return released if released.get("withheld") else _withheld_query()
-    marked, _blocked = scrubber.scrub_value(collection_refs.mark_rows(released, profile=manifest.semantic_profile))
-    row = marked["rows"][0]
+    if (released.get("collection_id") != collection_id or released.get("snapshot") != snapshot
+            or released.get("query") != {"fingerprint": page.fingerprint}
+            or not isinstance(rows, list) or len(rows) != 1 or "source_versions" not in released):
+        return _withheld_query()
+    row = rows[0]
+    # Keep value context until the terminal scrub. Scrubbing JSON slices as prose can change a released ID
+    # or path and invalidate the digest. Every slice is cut from exactly these already released bytes.
     text = record_page.serialize_released({
         "row": row,
-        "source_versions": marked["source_versions"],
-        **{name: marked[name] for name in ("unresolved_links", "links_without_page") if name in marked},
+        "source_versions": released["source_versions"],
+        **{name: released[name] for name in ("unresolved_links", "links_without_page") if name in released},
     })
     digest = record_page.digest(text)
     start = page.fragment.start
     if (page.fragment.digest is not None and page.fragment.digest != digest) or start >= len(text):
-        raise collections.CollectionError(
+        raise OpError(
             "INVALID_RECORD_CONTINUATION",
             "the row is released differently than when this continuation was issued; query again from the start")
     offset = page.offset
-    around = {name: value for name, value in marked.items()
-              if name not in {"rows", "unresolved_links", "links_without_page"}}
+    around = {name: value for name, value in released.items()
+              if name not in {"rows", "source_versions", "unresolved_links", "links_without_page"}}
 
     def frame(end: int) -> dict[str, Any]:
         if end < len(text):
             token = record_formats.mint_flat_continuation(
-                typed.collection_id, typed.snapshot, page.fingerprint, offset, (end, digest))
-        elif offset + 1 < typed.total_matched:
+                collection_id, snapshot, page.fingerprint, offset, (end, digest))
+        elif offset + 1 < released["total_matched"]:
             token = record_formats.mint_flat_continuation(
-                typed.collection_id, typed.snapshot, page.fingerprint, offset + 1)
+                collection_id, snapshot, page.fingerprint, offset + 1)
         else:
             token = None
         return {
@@ -3608,11 +3612,11 @@ def _fragment_reply(
     budget = record_page.BUDGET_BYTES - record_page.wrapper_reserve()
     length = record_page.longest_fit(
         text, start,
-        lambda piece: record_page.mcp_bytes(scrubber.scrub_value(frame(start + len(piece)))[0]) <= budget)
+        lambda piece: record_page.mcp_bytes(frame(start + len(piece))) <= budget)
     if length == 0:
-        raise collections.CollectionError(
+        raise OpError(
             "RECORD_RESPONSE_TOO_LARGE", "the reply around one fragment exceeds the response budget")
-    return scrubber.scrub_value(frame(start + length))[0]
+    return frame(start + length)
 
 
 def _valid_saved_view(value: Any, manifest: collections.CollectionManifest) -> bool:

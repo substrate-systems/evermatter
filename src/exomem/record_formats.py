@@ -2710,11 +2710,14 @@ def _selected_query(
     """
     from .query_engine import legacy, runtime
 
-    def rows_of(row_ids):
+    def values_of(parsed):
         # `_selection_roots` admits no child table, so presentation leaves these values as they are.
+        return _query_rows(parsed.records, False, selected_child=None,
+                           include_item_version=adapter.mutable, item_id_property=item_id_property)
+
+    def rows_of(row_ids):
         parsed = store.records(row_ids)
-        return parsed, _query_rows(parsed.records, False, selected_child=None,
-                                   include_item_version=adapter.mutable, item_id_property=item_id_property)
+        return parsed, values_of(parsed)
 
     def inferred(row_ids):
         # The default columns are the leading rows' keys after projection, as the whole read infers them.
@@ -2751,17 +2754,17 @@ def _selected_query(
                 fill.omitted = tuple(name for name in drop if name in (cols or ()))
                 fill.columns = list(columns) if columns else [name for name in cols or [] if name not in fill.omitted]
 
-                def feed():
-                    for position, row_id in enumerate(selection.row_ids):
-                        part, built = rows_of((row_id,))
+                def feed(candidates):
+                    for position, part in enumerate(candidates):
                         shown = query_data.present_rows(
-                            [(offset + position, built[0])], offset=offset + position, columns=columns,
+                            [(offset + position, values_of(part)[0])], offset=offset + position, columns=columns,
                             available=cols or [], project_values=staged_projector, bound_response=False,
                             **{**common, "warnings": []}).rows[0]
                         yield ({name: value for name, value in shown.items() if name not in fill.omitted},
                                [part.records[0].source], part)
 
-                fill.take(feed())
+                with store.stream_records(selection.row_ids) as candidates:
+                    fill.take(feed(candidates))
                 parts = fill.kept_parts()
                 parsed = rows_of(())[0] if not parts else replace(
                     parts[0],
@@ -3005,7 +3008,8 @@ class _FlatPlan:
         self, result: query_data.QueryDataResult, parsed: AdapterSnapshot, *, item_id_property: str,
     ) -> None:
         """Offer the rows of a whole read, which the evaluator already windowed, to the fill."""
-        fill = self.fill
+        # A selected read can give part of its page to the fill before it falls back to the whole read.
+        fill = self.fill = _PageFill(self.room_for, self.resume)
         fill.omitted = tuple(name for name in self.drop if name in result.columns)
         fill.columns = [name for name in result.columns if name not in fill.omitted]
         sources = {record.identity.key: record.source for record in parsed.records}

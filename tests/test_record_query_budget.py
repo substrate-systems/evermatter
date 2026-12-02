@@ -31,6 +31,7 @@ AWKWARD = 'He said "stop" \\ and left.\nTab\u00e9 \u4e2d\u6587 \U0001f600 end. '
 
 
 PROSE = "Paragraph of prose. " * 1500
+CATALOGUE_ID = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz"
 
 
 def _entry(slug: str, text: str, **extra: object) -> dict[str, object]:
@@ -101,7 +102,9 @@ def _entries() -> list[dict[str, object]]:
         _entry("small", "Short."),
         _entry("awkward", AWKWARD, details={"nested": {"deep": ["a", {"b": "ü\"\\"}]}, "revision": 3}),
         # One stored value holds at most 32 KiB, so a row past the old 64 KiB cap spreads over several values.
-        _entry("huge", PROSE, channels=[f"{n} {PROSE}" for n in range(3)]),
+        # A catalogue identifier is safe in its field. Scanning serialized fragments as prose can redact it.
+        _entry("huge", PROSE, channels=[f"{n} {PROSE}" for n in range(3)],
+               details={"catalogue_id": CATALOGUE_ID}),
         _entry("tail", "Last.", channels=["digest"]),
     ]
 
@@ -189,6 +192,7 @@ item_schema:
     edition: {{type: string, required: true}}
     notes: {{type: string}}
     tags: {{type: array, items: {{type: string}}}}
+    catalogue_id: {{type: string}}
 ---
 """
 
@@ -222,19 +226,41 @@ def test_a_store_collection_page_stops_at_the_last_row_that_fits_and_reads_no_fu
     from exomem.collection_store import reader
 
     rows = [{"edition": f"e{n:02d}", "notes": f"{n} " + "Archive prose with \"quotes\" and é. " * 300} for n in range(12)]
-    rows.append({"edition": "huge", "notes": PROSE, "tags": [f"{n} {PROSE}" for n in range(3)]})
+    rows.append({"edition": "huge", "notes": PROSE, "tags": [f"{n} {PROSE}" for n in range(3)],
+                 "catalogue_id": CATALOGUE_ID})
     hydrated: list[int] = []
-    original = reader._Selecting.records
+    statements: list[str] = []
+    original_init = reader._Selecting.__init__
+    original_span = reader.call_spans.span
 
-    def counting(self, row_ids):
-        hydrated.append(len(row_ids))
-        return original(self, row_ids)
+    def trace(self, adapter, manifest, snapshot, admitted):
+        original_init(self, adapter, manifest, snapshot, admitted)
+        admitted.session.connection.set_trace_callback(statements.append)
+
+    @contextmanager
+    def count_rows(name, fields=None):
+        with original_span(name, fields) as measured:
+            yield measured
+        if name == "store.materialize":
+            hydrated.append(measured["items"])
 
     async def scenario(client):
         await _add_store_rows(client, rows)
-        monkeypatch.setattr(reader._Selecting, "records", counting)
+        monkeypatch.setattr(reader._Selecting, "__init__", trace)
+        monkeypatch.setattr(reader.call_spans, "span", count_rows)
+        compact = {"collection": "Archive", "columns": ["edition"]}
+        lookup_counts = []
+        for limit in (1, len(rows)):
+            statements.clear()
+            reply, size = await _query(client, {**compact, "limit": limit})
+            assert reply["returned"] == limit and size <= BUDGET
+            # SQL statement verbs are fixed. Count reads at the connection, including typed lookups.
+            lookup_counts.append(sum(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in statements))
+        assert 0 < lookup_counts[1] <= lookup_counts[0] + 2, lookup_counts
+        hydrated.clear()
         # Naming the columns skips the default-column inference, which reads its own leading rows.
-        return await _read_all(client, {"collection": "Archive", "columns": ["edition", "notes", "tags"], "limit": 100})
+        return await _read_all(client, {"collection": "Archive", "columns": ["edition", "notes", "tags", "catalogue_id"],
+                                        "limit": 100})
 
     replies = _serve_store(tmp_path, monkeypatch, scenario)
 
@@ -242,6 +268,7 @@ def test_a_store_collection_page_stops_at_the_last_row_that_fits_and_reads_no_fu
     assert set(got) == {row["edition"] for row in rows}
     assert all(got[row["edition"]]["notes"] == row["notes"] for row in rows)
     assert got["huge"]["tags"] == rows[-1]["tags"]
+    assert got["huge"]["catalogue_id"] == CATALOGUE_ID
     assert len(replies) > 3 and replies[0]["returned"] < len(rows)
     # Each page reads the rows it returns and one more to see that the next does not fit.
     delivered = sum(len(reply["rows"]) for reply in replies) + sum(1 for reply in replies if reply.get("fragment"))
