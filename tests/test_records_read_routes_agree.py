@@ -224,3 +224,28 @@ def test_the_same_title_lookup_is_refused_when_its_nested_reader_cannot_reuse_th
         reply = call(service.root, "record_memory", action="find_title", title="Canonical")
     # The lookup reports the refusal of its own reader as an unavailable check, never as a miss.
     assert reply["coverage"] == "unavailable" and reply["diagnostics"]["code"] == "QUERY_BUSY"
+
+
+def test_a_planning_query_answers_under_the_row_visit_allowance_of_a_records_query(service, monkeypatch):
+    """A Planning query reads its rows beside the store thread, so it spends the Records allowance as a Records query does."""
+    from exomem.cli_ops import OpError
+    from exomem.query_engine import runtime as query_runtime
+
+    root = service.root
+    a_plan_with_an_item(root)
+    call(root, "plan_memory", action="add", collection=PLAN, why="plan it", item={
+        "title": "Announce the release", "kind": "outcome", "status": "active", "commitment": "committed",
+        "horizon": "week"})
+    call(root, "record_memory", action="append", collection=CID, why="a second row", item={"title": "Second", "count": 2})
+    records_query = dict(action="query", collection=CID, columns=["title"])
+    plan_query = dict(action="query", collection=PLAN)
+    assert len(call(root, "record_memory", **records_query)["rows"]) == 2
+    assert len(call(root, "plan_memory", **plan_query)["rows"]) == 2
+
+    with monkeypatch.context() as tight:
+        tight.setitem(query_runtime.PROFILES["records"], "max_row_visits", 1)
+        with pytest.raises(OpError) as records:
+            call(root, "record_memory", **records_query)
+        with pytest.raises(OpError) as plans:
+            call(root, "plan_memory", **plan_query)
+    assert records.value.code == plans.value.code == "QUERY_COST_LIMIT"

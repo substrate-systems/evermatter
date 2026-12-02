@@ -16501,17 +16501,18 @@ def accepted_before_dispatch(command: Command, arguments: Mapping[str, Any]) -> 
     return operations.accepted_before_dispatch(action, arguments)
 
 
-def row_list_route(command: Command, arguments: Mapping[str, Any]) -> tuple[bool, str | None]:
-    """Whether this read lists a collection's rows (`OperationEntry.row_list`), and the argument that queues it.
+def row_list_route(command: Command, arguments: Mapping[str, Any]) -> tuple[bool, bool, str | None]:
+    """Whether this read lists a collection's rows (`OperationEntry.row_list`), has a release proof, and is queued.
 
-    A row list answers under the Records deadline and release proof. The second value names the argument whose
-    shape has no such proof yet, so the list stays on the store thread's queue; None when nothing holds it.
+    A row list answers under the Records deadline. The second value says it also reads on the detached Records
+    snapshot (`OperationEntry.release_proof`). The third names the argument whose shape has no such proof yet,
+    so the list stays on the store thread's queue; None when nothing holds it.
     """
     from . import operation_entries
 
     operations = operation_entries.register_operations(command.name)
     if operations is None or operations.selector is None:
-        return False, None
+        return False, False, None
     action = _resolved_invocation_selector(command, dict(arguments), operations.selector)
     return operations.row_list_route(action, arguments)
 

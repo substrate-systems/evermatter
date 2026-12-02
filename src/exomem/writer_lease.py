@@ -9604,15 +9604,15 @@ def _collection_store_thread(func):
                 )
                 server = routing.server
                 # Every read that the store serves runs on one snapshot of its last commit, whether or not the
-                # store thread has work. A row list answers under the Records deadline and release proof. An
-                # argument whose shape has no such proof yet keeps the list on the queue, and the exit records
-                # why. Import status keeps its generic read, which borrows the checkout.
-                records_query = False
+                # store thread has work. A row list answers under the Records deadline, and under its release proof
+                # where it has one. An argument whose shape has no such proof yet keeps the list on the queue, and
+                # the exit records why. Import status keeps its generic read, which borrows the checkout.
+                row_list = records_query = False
                 queued_because = None
                 if server is not None and read_only and not import_status:
                     from .commands import row_list_route
 
-                    records_query, held_by = row_list_route(command, kwargs)
+                    row_list, records_query, held_by = row_list_route(command, kwargs)
                     if held_by is not None:
                         queued_because = "unserved_shape"
                     elif records_query:
@@ -9628,7 +9628,7 @@ def _collection_store_thread(func):
                     with disclosure_retry_scope(Path(injected[0])) if records_query else nullcontext():
                         return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
                                                   collection=kwargs.get("collection"), records_query=records_query,
-                                                  borrow=import_status)
+                                                  row_list=row_list, borrow=import_status)
                 if server is not None:
                     if needs_acquisition_request(command.name, kwargs):
                         return server.call_record_request(

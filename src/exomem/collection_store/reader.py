@@ -61,7 +61,12 @@ class StoreAdapter:
             with self._deadline_scope(), self.writer.read_collection(self.manifest) as manifest:
                 return self._read(manifest)
         except runtime.RecordVisitLimit as error:
-            raise runtime.records_refusal(error, self.deadline, rows_fit=self.rows_fit_records_query()) from error
+            # A whole-collection read, as Planning makes before its query, never began a query of its own: the
+            # request's Records deadline is the one that it spent.
+            deadline = self.deadline or runtime.records_deadline()
+            if deadline is None:
+                raise
+            raise runtime.records_refusal(error, deadline, rows_fit=self.rows_fit_records_query()) from error
 
     def rows_fit_records_query(self) -> bool | None:
         """Whether this collection's stored rows fit one Records query's row visits, or None when unknown.
