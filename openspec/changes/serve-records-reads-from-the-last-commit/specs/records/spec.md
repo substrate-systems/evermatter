@@ -90,7 +90,15 @@ A store read SHALL read one commit through each reader that its body opens besid
 
 ### Requirement: A Store Read Refuses With Its Own Codes
 
-A store read SHALL answer `COLLECTION_STORE_BUSY` only when a move of the lease outlasts its deadline; a step that keeps the lease, such as an export flush, MUST NOT cause it. A release that changed twice, or a collection that kept changing until the read's deadline, SHALL answer `QUERY_RELEASE_CHANGED`, a full reader gate or a locked release read `QUERY_BUSY` with a retry hint, and a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each SHALL name the next step.
+A store read SHALL answer `COLLECTION_STORE_BUSY` only when a move of the lease outlasts its deadline; a step that keeps the lease MUST NOT cause it. A release that changed twice, a rerun that finds the rules or the collection changed, or a collection that kept changing until the read's deadline SHALL answer `QUERY_RELEASE_CHANGED`; no free reader or a locked release read `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each SHALL name the next step.
+
+#### Scenario: A fresh snapshot cannot be served
+
+- **WHEN** the fresh snapshot of a read finds no free reader
+- **THEN** the read answers `QUERY_BUSY`
+- **WHEN** it finds that the collection no longer suits the snapshot route
+- **THEN** the read answers `QUERY_RELEASE_CHANGED`
+- **AND** neither answers `COLLECTION_STORE_BUSY`
 
 #### Scenario: Authority changes twice during a read
 
@@ -138,9 +146,10 @@ A store read SHALL hold one slot of one gate per store, and every reader it open
 #### Scenario: A read that reads again ends at its read lifetime
 
 - **WHEN** commits on its collection keep a read reading again
-- **THEN** a Records or Planning query ends at the Records deadline
-- **AND** any other read ends at its completion budget until task 3.2 gives its class a lifetime
-- **AND** for an MCP read that budget ends 45 s after the request began: the request budget of 50 s less its delivery reserve of 5 s
+- **THEN** the read answers `QUERY_RELEASE_CHANGED` when its lifetime ends, also while it waits for a slot for its next try
+- **AND** that lifetime is the Records deadline for a Records or Planning query
+- **AND** it is the completion budget for any other read until task 3.2 gives its class a lifetime
+- **AND** outside an active `request_budget.checking` scope, that budget for an MCP read ends 45 s after the request began: the request budget of 50 s less its delivery reserve of 5 s
 
 #### Scenario: Every slot stays busy
 
