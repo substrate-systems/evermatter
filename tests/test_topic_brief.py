@@ -32,6 +32,7 @@ from exomem import (
     commands,
     embeddings,
     epistemic_graph,
+    freshness,
     index_sync,
     lexstore,
     readiness,
@@ -917,7 +918,11 @@ def test_the_mcp_surface_serves_the_brief_the_library_serves(vault: Path, monkey
     assert {k: v for k, v in over_mcp.items() if k not in drop} == {k: v for k, v in in_process.items() if k not in drop}
 
 
-def test_a_topic_brief_reports_its_deadline_during_a_held_title_lookup(vault: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("lock", [
+    pytest.param(find_module._RESOLVER_LOCK, id="resolver"),
+    pytest.param(freshness._lock, id="freshness"),
+])
+def test_a_topic_brief_reports_its_deadline_during_a_held_title_lookup(vault: Path, monkeypatch, lock) -> None:
     from fastmcp import Client
 
     monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
@@ -928,28 +933,37 @@ def test_a_topic_brief_reports_its_deadline_during_a_held_title_lookup(vault: Pa
     release = threading.Event()
     seconds = 2.0
 
-    def hold_resolver() -> None:
-        with find_module._RESOLVER_LOCK:
+    def hold_lock() -> None:
+        with lock:
             holding.set()
-            # Keep the actual resolver lock beyond the call's delivery reserve.
+            # Keep the lookup waiting past the call's delivery reserve.
             release.wait(seconds + request_budget.DELIVERY_RESERVE_SECONDS + 2)
 
     async def read_both() -> None:
         async with Client(mcp) as client:
             assert epistemic_graph.EpistemicGraphIndex(vault).validate_startup_snapshot() is True
             find_module._evict_resolver(vault)
-            holder = threading.Thread(target=hold_resolver, daemon=True)
-            holder.start()
-            assert holding.wait(2.0)
+            holder = threading.Thread(target=hold_lock, daemon=True)
+            resolve = find_module.shared_resolver
+
+            def resolve_with_lock_held(root):
+                # Start the hold inside title resolution so it tests the lookup, rather than request setup.
+                if not holding.is_set():
+                    holder.start()
+                    assert holding.wait(2.0)
+                return resolve(root)
+
             try:
                 with monkeypatch.context() as patch:
+                    patch.setattr(find_module, "shared_resolver", resolve_with_lock_held)
                     patch.setenv("EXOMEM_MCP_REQUEST_BUDGET_SECONDS", str(seconds))
                     started = time.monotonic()
                     cut = await client.call_tool("read_page", {"page": "hub", "part": "brief"})
                     assert time.monotonic() - started < seconds + request_budget.DELIVERY_RESERVE_SECONDS
             finally:
                 release.set()
-                holder.join()
+                if holding.is_set():
+                    holder.join()
             brief = cut.structured_content
             assert brief["state"] == "unavailable" and brief["items"] == [] and brief["continuation"] is None
             assert brief["budget"]["truncated"] == ["topic_brief.subject"]

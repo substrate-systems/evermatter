@@ -69,7 +69,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple, overload
 
-from . import build_record
+from . import build_record, request_budget
 from .kbdir import managed_root
 
 log = logging.getLogger(__name__)
@@ -1830,7 +1830,7 @@ def triple(vault_root: Path, scope: str) -> tuple[int, int, str] | None:
     if not event_indexes_enabled():
         return None
     key = _key(vault_root, scope)
-    with _lock:
+    with request_budget.locked(_lock):
         if key not in _live:
             return None
         cached = _triples.get(key)
@@ -1848,7 +1848,7 @@ def consumer_checkpoint(vault_root: Path, scope: str) -> FreshnessCheckpoint:
     a consumer stores and later hands back to `delta_since`.
     """
     key = _key(vault_root, scope)
-    with _lock:
+    with request_budget.locked(_lock):
         generation = _generations.get(key, 0)
         derived = triple(vault_root, scope)
         return FreshnessCheckpoint(_instance_id, generation, derived)
