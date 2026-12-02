@@ -2175,11 +2175,8 @@ def _preflight_existing(
             "LIFECYCLE_TRANSITION_INVALID_OPERATION",
             "existing semantic write operation is unsupported",
         )
-    if relation_disposition not in {None, "reviewed_none"}:
-        raise SemanticWriteError(
-            "INVALID_RELATION_REVIEW",
-            "relation disposition must be 'reviewed_none' or 'reviewed-none'",
-        )
+    if (refused := relation_review.disposition_refusal(relation_disposition)) is not None:
+        raise SemanticWriteError("INVALID_RELATION_REVIEW", refused)
     root = Path(vault_root)
     # Idempotent backstop, deliberately kept: every caller today already hands
     # over a canonical rel (the Tier 2 writers via `resolve_under_vault`,
@@ -5539,11 +5536,8 @@ def _preflight_creation(
     root = Path(vault_root)
     origin_inputs = _prepare_origin_inputs(root, path, source)
     relation_disposition = relation_review.normalize_relation_disposition(relation_disposition)
-    if relation_disposition not in {None, "reviewed_none"}:
-        raise SemanticWriteError(
-            "INVALID_RELATION_REVIEW",
-            "relation disposition must be 'reviewed_none' or 'reviewed-none'",
-        )
+    if (refused := relation_review.disposition_refusal(relation_disposition)) is not None:
+        raise SemanticWriteError("INVALID_RELATION_REVIEW", refused)
     supplied_review_fields = {
         "relation_disposition": relation_disposition,
         "relation_review_hash": relation_review_hash,

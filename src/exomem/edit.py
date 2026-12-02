@@ -582,6 +582,36 @@ class _Editable:
     has_frontmatter: bool
 
 
+def append_only_refusal(vault_root: Path, rel_path: str) -> EditError | None:
+    """The refusal for an edit of a page in an append-only tree (Sources, Evidence), or None.
+
+    `load_editable` raises it once the page resolves; the busy intake raises it for the path the caller
+    spelled, so a save that the replay would refuse is refused in the reply. It depends on the path alone,
+    and reads at most the one page that its correction advice names.
+    """
+    append_only = in_append_only_tree(rel_path)
+    if append_only is None:
+        return None
+    from . import source_corrections
+
+    # A captured Source has a governed correction; other append-only material keeps the general advice.
+    route = source_corrections.correction_route(vault_root, rel_path) or (
+        "Add a corrective source instead, or compile a downstream note that supersedes the framing."
+    )
+    return EditError(
+        code="INVALID_EDIT",
+        missing=["path"],
+        reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
+    )
+
+
+def append_only_target_refusal(vault_root: Path, path: str) -> EditError | None:
+    """`append_only_refusal` for a page path as the caller spelled it, without resolving or statting it."""
+    if not path or not path.strip():
+        return None
+    return append_only_refusal(vault_root, kb_page_target(vault_root, path)[1])
+
+
 def load_editable(
     vault_root: Path,
     path: str,
@@ -600,19 +630,8 @@ def load_editable(
     """
     abs_path, rel_path = _resolve(vault_root, path)
 
-    append_only = in_append_only_tree(rel_path)
-    if append_only is not None:
-        from . import source_corrections
-
-        # A captured Source has a governed correction; other append-only material keeps the general advice.
-        route = source_corrections.correction_route(vault_root, rel_path) or (
-            "Add a corrective source instead, or compile a downstream note that supersedes the framing."
-        )
-        raise EditError(
-            code="INVALID_EDIT",
-            missing=["path"],
-            reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
-        )
+    if (refusal := append_only_refusal(vault_root, rel_path)) is not None:
+        raise refusal
 
     try:
         snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path)

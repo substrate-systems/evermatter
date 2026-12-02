@@ -26,6 +26,7 @@ from . import (
     page_ids,
     provenance,
     relation_registry,
+    relation_review,
     request_budget,
     semantic_blocks,
     semantic_contract,
@@ -70,6 +71,17 @@ _RICH_ONLY_ARGUMENT_KEYS = ("verdict", "check_by")
 # nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
 _DATE_ARGUMENT_KEYS = ("as_of", "until")
 _GOVERNED_ARGUMENT_KEYS = (*_RICH_ONLY_ARGUMENT_KEYS, *_DATE_ARGUMENT_KEYS)
+#: The arguments of an edit that `_require_edit_request` reads beside the unit reference and the guards.
+# nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
+_REQUEST_ARGUMENTS = (
+    "category", "content", "kind", "tags", "context", "relations", "verdict", "check_by", "as_of", "until", "id",
+)
+#: The arguments that an embed or a move refuses, because it takes only the destination and the home unit.
+# nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
+_RELOCATION_FORBIDDEN = (
+    *_REQUEST_ARGUMENTS, "relation_disposition", "relation_review_hash", "relation_review_reason",
+    "transition_token", "target_fingerprints",
+)
 
 #: Metadata rows this module renders from its own arguments. Every *other*
 #: authored row is carried through a reconstruction with its value intact.
@@ -155,45 +167,11 @@ def observe_memory(
     the reply carries the transition token that the same call then commits with.
     """
     op = str(operation or "").strip().lower()
-    if op not in _OPERATIONS:
-        raise ObserveMemoryError(
-            "INVALID_OBSERVE_OPERATION",
-            f"operation must be one of: {', '.join(_OPERATIONS)}",
-        )
+    _require_operation(op)
     if op in {"embed", "move"}:
         from . import unit_embeds, unit_moves
 
-        if (
-            not unit_ref
-            or unit
-            or span
-            or validate_only
-            or any(
-                value is not None
-                for value in (
-                    category,
-                    content,
-                    kind,
-                    tags,
-                    context,
-                    relations,
-                    verdict,
-                    check_by,
-                    as_of,
-                    until,
-                    id,
-                    relation_disposition,
-                    relation_review_hash,
-                    relation_review_reason,
-                    transition_token,
-                    target_fingerprints,
-                )
-            )
-        ):
-            raise ObserveMemoryError(
-                "INVALID_OBSERVE_INPUT",
-                f"{op} requires the destination path and exact home unit reference",
-            )
+        _require_relocation_request(op, locals())  # `locals()` is the call's own arguments here
         relocate = unit_embeds.embed if op == "embed" else unit_moves.move
         return relocate(
             vault_root,
@@ -204,116 +182,15 @@ def observe_memory(
             expected_fingerprint=expected_fingerprint,
             reason=reason,
         )
-    # Only these operations have a preview entry; elsewhere the surface would queue
-    # and report a preview as a write.
-    if validate_only and op not in {"supersede", "assess"}:
-        raise ObserveMemoryError(
-            "INVALID_OBSERVE_INPUT",
-            f"validate_only previews a supersede or assess; preview {op} as operation validate",
-        )
     previewing = op == "validate" or bool(validate_only)
     store_edges = store_mode.store_mode_for_reads(vault_root)
-    if op == "insert" and not store_edges:
-        raise ObserveMemoryError(
-            "UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault"
-        )
-    if unit is not None and unit_ref:
-        raise ObserveMemoryError(
-            "INVALID_OBSERVE_INPUT",
-            "give the unit id in `unit`, or unit_ref with its guards, not both",
-        )
-    if op in {"supersede", "assess"}:
-        # The claim these operations correct is named exactly once: a unit id
-        # or anchor, a raw unit_ref, or the exact text of one list item.
-        named = sum(
-            bool(target)
-            for target in (unit, unit_ref, span and str(span).strip())
-        )
-        if named != 1:
-            raise ObserveMemoryError(
-                "INVALID_OBSERVE_INPUT",
-                f"{op} names its target exactly once: `unit`, `unit_ref`, "
-                "or an exact `span`",
-            )
-    if op == "supersede":
-        if content is None or not str(content).strip():
-            raise OpError(
-                "INVALID_OBSERVE_INPUT",
-                "The supersession is missing required fields.",
-                "Provide the missing fields shown in the retry call.",
-                details={"retry_with": {"content": "<text>"}},
-            )
-        if any(value is not None for value in (verdict, check_by, until, id)):
-            raise ObserveMemoryError(
-                "INVALID_OBSERVE_INPUT",
-                "supersede takes no verdict, check_by, until, or id",
-            )
-    if op == "assess":
-        if verdict is None and check_by is None and relations is None:
-            raise ObserveMemoryError(
-                "INVALID_OBSERVE_INPUT",
-                "assess changes verdict, check_by, or relations; name at least one",
-            )
-        if any(
-            value is not None
-            for value in (category, content, tags, context, as_of, until, id)
-        ):
-            raise ObserveMemoryError(
-                "INVALID_OBSERVE_INPUT",
-                "assess changes only a unit's verdict, check_by, and relations; "
-                "its text and other fields stay as they are",
-            )
-    # A unit id names the unit and the version the caller saw; the guards are filled from the
-    # page the write reads under the lease, once the unit id has matched it.
-    if op in {"update", "remove"} and not (unit_ref or unit):
-        raise ObserveMemoryError(
-            "UNIT_REFERENCE_REQUIRED",
-            f"{op} requires the current unit_ref",
-        )
-    if not store_edges and op in {"update", "remove"} and unit is None and (
-        not expected_hash or not expected_fingerprint
-    ):
-        raise ObserveMemoryError(
-            "DRIFT_GUARDS_REQUIRED",
-            f"{op} requires the current parent hash and unit fingerprint",
-            "Re-read the parent and exact unit, then echo both expected_hash "
-            "and expected_fingerprint.",
-        )
-    if op == "remove" and any(
-        value is not None
-        for value in (
-            category,
-            content,
-            kind,
-            tags,
-            context,
-            relations,
-            verdict,
-            check_by,
-            as_of,
-            until,
-            id,
-        )
-    ):
-        raise ObserveMemoryError(
-            "INVALID_OBSERVE_INPUT",
-            "remove accepts only the parent, unit reference, and drift guards",
-        )
+    _require_edit_request(
+        op, store_edges=store_edges, validate_only=validate_only, unit=unit, unit_ref=unit_ref, span=span,
+        category=category, content=content, kind=kind, tags=tags, context=context, relations=relations,
+        verdict=verdict, check_by=check_by, as_of=as_of, until=until, id=id,
+        expected_hash=expected_hash, expected_fingerprint=expected_fingerprint,
+    )
     proposal_mode = _proposal_mode(op, unit_ref=unit_ref, unit=unit)
-    if proposal_mode in {"add", "insert", "update"}:  # nosemgrep: ep-word-membership -- enum.
-        # These are the closed required argument fields, spelled by the serving surface.
-        missing = {}
-        if category is None or not str(category).strip():
-            missing["category"] = "<category>"
-        if content is None:
-            missing["content"] = "<text>"
-        if missing:
-            raise OpError(
-                "INVALID_OBSERVE_INPUT",
-                "The observation is missing required fields.",
-                "Provide the missing fields shown in the retry call.",
-                details={"retry_with": missing},
-            )
 
     origin_block = None
     if content is not None:
@@ -2126,8 +2003,200 @@ def _compact_metadata_refusal(
     )
 
 
-def argument_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | None:
-    """The compact-metadata refusal that a call's arguments alone decide, or None.
+def _require_operation(op: str) -> None:
+    if op not in _OPERATIONS:
+        raise ObserveMemoryError(
+            "INVALID_OBSERVE_OPERATION",
+            f"operation must be one of: {', '.join(_OPERATIONS)}",
+        )
+
+
+def _require_relocation_request(op: str, arguments: Mapping[str, Any]) -> None:
+    """Refuse an embed or move that carries more than the destination and the exact home unit."""
+    if (
+        not arguments.get("unit_ref")
+        or arguments.get("unit")
+        or arguments.get("span")
+        or arguments.get("validate_only")
+        or any(arguments.get(name) is not None for name in _RELOCATION_FORBIDDEN)
+    ):
+        raise ObserveMemoryError(
+            "INVALID_OBSERVE_INPUT",
+            f"{op} requires the destination path and exact home unit reference",
+        )
+
+
+def _require_edit_request(
+    op: str,
+    *,
+    store_edges: bool | None,
+    validate_only: bool,
+    unit: str | None,
+    unit_ref: str | None,
+    span: str | None,
+    category: str | None,
+    content: str | None,
+    kind: str | None,
+    tags: list[str] | None,
+    context: str | None,
+    relations: list[dict[str, Any]] | None,
+    verdict: str | None,
+    check_by: str | None,
+    as_of: str | None,
+    until: str | None,
+    id: str | None,
+    expected_hash: str | None,
+    expected_fingerprint: str | None,
+) -> None:
+    """Refuse a call whose own arguments its operation cannot take, in the order `observe_memory` checks them.
+
+    The busy intake runs this too (`request_refusal`), with `store_edges` None: whether the vault keeps its
+    pages in the store is state, so the two checks that depend on it are left to the commit.
+    """
+    # Only these operations have a preview entry; elsewhere the surface would queue
+    # and report a preview as a write.
+    if validate_only and op not in {"supersede", "assess"}:
+        raise ObserveMemoryError(
+            "INVALID_OBSERVE_INPUT",
+            f"validate_only previews a supersede or assess; preview {op} as operation validate",
+        )
+    if op == "insert" and store_edges is False:
+        raise ObserveMemoryError(
+            "UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault"
+        )
+    if unit is not None and unit_ref:
+        raise ObserveMemoryError(
+            "INVALID_OBSERVE_INPUT",
+            "give the unit id in `unit`, or unit_ref with its guards, not both",
+        )
+    if op in {"supersede", "assess"}:
+        # The claim these operations correct is named exactly once: a unit id
+        # or anchor, a raw unit_ref, or the exact text of one list item.
+        named = sum(
+            bool(target)
+            for target in (unit, unit_ref, span and str(span).strip())
+        )
+        if named != 1:
+            raise ObserveMemoryError(
+                "INVALID_OBSERVE_INPUT",
+                f"{op} names its target exactly once: `unit`, `unit_ref`, "
+                "or an exact `span`",
+            )
+    if op == "supersede":
+        if content is None or not str(content).strip():
+            raise OpError(
+                "INVALID_OBSERVE_INPUT",
+                "The supersession is missing required fields.",
+                "Provide the missing fields shown in the retry call.",
+                details={"retry_with": {"content": "<text>"}},
+            )
+        if any(value is not None for value in (verdict, check_by, until, id)):
+            raise ObserveMemoryError(
+                "INVALID_OBSERVE_INPUT",
+                "supersede takes no verdict, check_by, until, or id",
+            )
+    if op == "assess":
+        if verdict is None and check_by is None and relations is None:
+            raise ObserveMemoryError(
+                "INVALID_OBSERVE_INPUT",
+                "assess changes verdict, check_by, or relations; name at least one",
+            )
+        if any(
+            value is not None
+            for value in (category, content, tags, context, as_of, until, id)
+        ):
+            raise ObserveMemoryError(
+                "INVALID_OBSERVE_INPUT",
+                "assess changes only a unit's verdict, check_by, and relations; "
+                "its text and other fields stay as they are",
+            )
+    # A unit id names the unit and the version the caller saw; the guards are filled from the
+    # page the write reads under the lease, once the unit id has matched it.
+    if op in {"update", "remove"} and not (unit_ref or unit):
+        raise ObserveMemoryError(
+            "UNIT_REFERENCE_REQUIRED",
+            f"{op} requires the current unit_ref",
+        )
+    if store_edges is False and op in {"update", "remove"} and unit is None and (
+        not expected_hash or not expected_fingerprint
+    ):
+        raise ObserveMemoryError(
+            "DRIFT_GUARDS_REQUIRED",
+            f"{op} requires the current parent hash and unit fingerprint",
+            "Re-read the parent and exact unit, then echo both expected_hash "
+            "and expected_fingerprint.",
+        )
+    if op == "remove" and any(
+        value is not None
+        for value in (
+            category,
+            content,
+            kind,
+            tags,
+            context,
+            relations,
+            verdict,
+            check_by,
+            as_of,
+            until,
+            id,
+        )
+    ):
+        raise ObserveMemoryError(
+            "INVALID_OBSERVE_INPUT",
+            "remove accepts only the parent, unit reference, and drift guards",
+        )
+    if _proposal_mode(op, unit_ref=unit_ref, unit=unit) in {"add", "insert", "update"}:  # nosemgrep: ep-word-membership -- enum.
+        # These are the closed required argument fields, spelled by the serving surface.
+        missing = {}
+        if category is None or not str(category).strip():
+            missing["category"] = "<category>"
+        if content is None:
+            missing["content"] = "<text>"
+        if missing:
+            raise OpError(
+                "INVALID_OBSERVE_INPUT",
+                "The observation is missing required fields.",
+                "Provide the missing fields shown in the retry call.",
+                details={"retry_with": missing},
+            )
+
+
+def request_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpError | None:
+    """The refusal that a call's own arguments get from `observe_memory` before it reads a page, or None.
+
+    The busy intake raises it instead of queueing a save that its replay would refuse, with the code and
+    message that the commit gives the same call. It reads no page and no vault state; the commit's order
+    of refusals is kept, so a call with two mistakes names the first one that the commit names too.
+    """
+    op = str(arguments.get("operation", "add") or "").strip().lower()
+    unit_ref, unit, span = arguments.get("unit_ref"), arguments.get("unit"), arguments.get("span")
+    validate_only = bool(arguments.get("validate_only"))
+    fields = {name: arguments.get(name) for name in _REQUEST_ARGUMENTS}
+    try:
+        _require_operation(op)
+        if op in {"embed", "move"}:
+            _require_relocation_request(op, arguments)
+        else:
+            _require_edit_request(
+                op, store_edges=None, validate_only=validate_only, unit=unit, unit_ref=unit_ref, span=span,
+                expected_hash=arguments.get("expected_hash"),
+                expected_fingerprint=arguments.get("expected_fingerprint"), **fields,
+            )
+            _require_relation_disposition(arguments.get("relation_disposition"))
+    except (ObserveMemoryError, OpError) as error:
+        return error
+    return None
+
+
+def _require_relation_disposition(value: Any) -> None:
+    """Refuse a relation disposition that no review can take, by the check that the semantic write applies."""
+    if (reason := relation_review.disposition_refusal(value)) is not None:
+        raise ObserveMemoryError("INVALID_RELATION_REVIEW", reason)
+
+
+def argument_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | OpError | None:
+    """The refusal that a call's arguments alone decide, or None: the request's, then the compact metadata's.
 
     The busy intake queues a save and replays it later, so a save that is certain to be
     refused would otherwise come back as a queued receipt and fail only at the replay. This
@@ -2135,6 +2204,8 @@ def argument_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | None:
     page knows, so that call is left to the replay. So is a call with dates and no `kind`:
     the page's registry says whether one kind takes the dates.
     """
+    if (request := request_refusal(arguments)) is not None:
+        return request
     passed = _compact_names_passed(arguments)
     if not passed:
         return None
