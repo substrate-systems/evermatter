@@ -5,6 +5,97 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.216.0](https://github.com/substrate-systems/evermatter/compare/v0.215.0...v0.216.0) (2026-12-01)
+
+
+### What's new
+
+- **Updates can install while you are away**
+
+  An update of Evermatter on your own computer can now finish without you at the keyboard\. If it cannot finish safely\, it stops and leaves a report saying what to do next\.
+
+- **Find photos by album and date**
+
+  Asking for photos from an album\, a folder or a month now finds them even when they hold no text\, each result names its album and date\, and a found note shows the photos in it\.
+
+- **Saves take less time in big vaults**
+
+  Saving to a vault with many record collections now takes less time\, and a save no longer waits for optional suggestions or stops after a slow start\.
+
+- **Old assistant helpers get flagged**
+
+  After you next refresh the helpers in your coding assistant by hand\, Evermatter tells you when they fall behind your memory service\.
+
+- **Running totals show in busy memories**
+
+  Asking what someone owes you now shows their running total even when your memory has a lot of other context to offer for the same question\.
+
+- **Pages show who cites them again**
+
+  A page again shows the records and plan items that cite it\.
+
+- **Attached files save faster**
+
+  Saving several attached files at once is now quick even in a large memory\, so other saves no longer wait behind it or come back busy\.
+
+- **Moves and renames finish reliably**
+
+  A move or rename now finishes instead of stopping partway\, a page that quotes a link to the moved page inside code no longer stops it\, and a large batch keeps its progress and goes on\.
+
+- **Saves that wait their turn finish cleanly**
+
+  A save that waited its turn now finishes when an unrelated change landed first\, says when a link names no page yet\, and a batch that saves only part names what it left out and keeps it to send again\.
+
+- **Notes can point to their record collection**
+
+  Your assistant can now link a note to the collection of records or plan items that holds its entries\, and that link counts as a real connection for the note\.
+
+- **Assistants fix a refused call at once**
+
+  Your assistant can change a record it just saved without looking it up first\, and a refused request names everything to fix at once instead of one problem per try\.
+
+- **Files sent by link are kept**
+
+  A file you or your assistant send through an upload link is now kept on arrival\, instead of being held with a save that failed\.
+
+- **Small saves work when disk space runs low**
+
+  Saving a short note or a small file no longer stops with a busy message while your disk still has room\. Large uploads still wait when space is short\.
+
+
+### Features
+
+* **hooks:** tell a session when its hooks are older than the service ([#3510](https://github.com/substrate-systems/evermatter/issues/3510)) ([ff17c68](https://github.com/substrate-systems/evermatter/commit/ff17c68287d868dbadd1c918905d72a6129569b1))
+* name every problem in one refusal and return the record's id ([#3495](https://github.com/substrate-systems/evermatter/issues/3495)) ([dbecd9e](https://github.com/substrate-systems/evermatter/commit/dbecd9e4e62c4a7a8721b85b813cac6c76ceadcb))
+* **relations:** let a page name the collection that holds its entries ([#3488](https://github.com/substrate-systems/evermatter/issues/3488)) ([f3ad8ed](https://github.com/substrate-systems/evermatter/commit/f3ad8ed5a4655c056cacbabaee8dee59dffd4348))
+* **search:** find and show photos by album, folder and date ([#3466](https://github.com/substrate-systems/evermatter/issues/3466)) ([a0d7547](https://github.com/substrate-systems/evermatter/commit/a0d754761976ad45bda6828a179950bfcb256166))
+* **store:** store each page's scope set and keep it current ([#3524](https://github.com/substrate-systems/evermatter/issues/3524)) ([a9f8899](https://github.com/substrate-systems/evermatter/commit/a9f88997e7f629c333895e8202b613a2cb81951b))
+* **upgrade:** install a managed release unattended ([#3518](https://github.com/substrate-systems/evermatter/issues/3518)) ([c14fdfa](https://github.com/substrate-systems/evermatter/commit/c14fdfa16cb31ce779976237a110a87ac96dd00f))
+
+
+### Bug Fixes
+
+* **capture:** keep saving many attached files fast as the vault grows ([#3497](https://github.com/substrate-systems/evermatter/issues/3497)) ([940336c](https://github.com/substrate-systems/evermatter/commit/940336c8968c0dead8282e3a9a6ea8d5c9c65297))
+* **curation:** finish moves and renames that stopped partway ([#3511](https://github.com/substrate-systems/evermatter/issues/3511)) ([7cffdef](https://github.com/substrate-systems/evermatter/commit/7cffdefb71851172793ad9b80b8cb9b9bacf8361))
+* **governance:** withhold pages behind repeated byte-order marks ([#3536](https://github.com/substrate-systems/evermatter/issues/3536)) ([b4a302c](https://github.com/substrate-systems/evermatter/commit/b4a302cf9c89a4d91b88e7dadffb308b7f5848f5))
+* Keep partly applied saves and retry saves that lost a race ([#3486](https://github.com/substrate-systems/evermatter/issues/3486)) ([ecdaa83](https://github.com/substrate-systems/evermatter/commit/ecdaa8381c8583a5ed0419d0e073dad8394d9274))
+* **mcp:** ask memory tools for the request, not the user's words ([#3530](https://github.com/substrate-systems/evermatter/issues/3530)) ([dc39111](https://github.com/substrate-systems/evermatter/commit/dc3911168b39060108f16db39347e9c364d61097))
+* **media:** keep small saves above the media upload floor ([#3499](https://github.com/substrate-systems/evermatter/issues/3499)) ([47424f5](https://github.com/substrate-systems/evermatter/commit/47424f5b1234a19cefcc3e48b718992d06bd1dda))
+* **media:** stop the allowance rebuild from holding the store's write log open ([#3490](https://github.com/substrate-systems/evermatter/issues/3490)) ([fd677c6](https://github.com/substrate-systems/evermatter/commit/fd677c6ee9a3a559459ca1dbf699c03227b54047))
+* **recall:** show a named person's running total when recall is busy ([#3521](https://github.com/substrate-systems/evermatter/issues/3521)) ([bd65170](https://github.com/substrate-systems/evermatter/commit/bd651702ce5f2e22b73e6b69c6c7b5985233f8d2))
+* **service:** read every service environment file a unit declares ([#3502](https://github.com/substrate-systems/evermatter/issues/3502)) ([bd8d403](https://github.com/substrate-systems/evermatter/commit/bd8d403c6f8df6fefd31b073de972dc8b9bed195))
+* **store:** lend the link snapshot from the store-mode proof ([#3508](https://github.com/substrate-systems/evermatter/issues/3508)) ([7458a59](https://github.com/substrate-systems/evermatter/commit/7458a595dfee9f8f77b24659b09be5860a9d0347))
+* **store:** queue scope-set children only when their parent changes them ([#3535](https://github.com/substrate-systems/evermatter/issues/3535)) ([9396350](https://github.com/substrate-systems/evermatter/commit/9396350e98598be625739e528116a4f32c2e0545))
+* **upload:** save files sent over HTTP in a store-mode vault ([#3501](https://github.com/substrate-systems/evermatter/issues/3501)) ([e5019ec](https://github.com/substrate-systems/evermatter/commit/e5019ec4ad6bd06e0746153a26a60cc275626406))
+
+
+### Performance
+
+* **find:** keep a store hub find and the warm-up within their budgets ([#3519](https://github.com/substrate-systems/evermatter/issues/3519)) ([7040a6d](https://github.com/substrate-systems/evermatter/commit/7040a6d9973cd28f392e734068271b947a479322))
+* **records:** decide a guest's linked pages together and limit timeline indexes ([#3522](https://github.com/substrate-systems/evermatter/issues/3522)) ([930ad1a](https://github.com/substrate-systems/evermatter/commit/930ad1a455d96111c4b1daa3a1981b7c8573218e))
+* **store:** spend less store-thread time on each save ([#3514](https://github.com/substrate-systems/evermatter/issues/3514)) ([a7878a6](https://github.com/substrate-systems/evermatter/commit/a7878a68dc4bf358788c9e2ab5b465bf7f6c24ff))
+
+
 ## [0.215.0](https://github.com/substrate-systems/evermatter/compare/v0.214.0...v0.215.0) (2026-11-30)
 
 

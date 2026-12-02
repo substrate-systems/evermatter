@@ -3262,8 +3262,13 @@ def test_an_offload_batch_refreshes_its_allowance_after_an_independent_publish(
         return version
 
     monkeypatch.setattr(media_store.FilesystemStore, "upload", publish_another_filing)
+    batch = media_store.OffloadBatch(vault)
+    with pytest.raises(media_store.MediaStoreError) as returned:
+        media_store.offload(vault, first, batch=batch)
+    # The publication cannot count again under its hold, so the member returns to the queue and counts on its next try.
+    assert returned.value.code == media_store.STORE_BUSY_CODE
     with pytest.raises(media_store.MediaStoreError) as refused:
-        media_store.offload(vault, first, batch=media_store.OffloadBatch(vault))
+        media_store.offload(vault, first, batch=batch)
 
     assert refused.value.code == "MEDIA_ALLOWANCE_EXCEEDED"
     assert originals.original_state(vault, first).reference is None

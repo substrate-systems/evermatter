@@ -6,11 +6,11 @@ import logging
 from datetime import timedelta
 
 import pytest
+from keycustodian.storage.interface import cell_object_prefix
 
 from cellctl import alerts, main, media_meter
 from cellctl.media_meter import PhysicalFigure
 from cellctl.storage.fake_b2 import FakeB2
-from cellctl.storage.interface import cell_object_prefix
 
 from . import test_media_edge, test_reconcile
 from .test_media_edge import CANARY, NOW, OTHER, _alerting, _delete, _fleet

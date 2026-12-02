@@ -33,6 +33,8 @@ The design follows the rule of the agent-facing rename, which cites "Writing eff
 
 A salt, token tag, audience, issuer, hash domain, stored fence or schema id is part of the data it protects or identifies. Changing one makes every stored session record unreadable, every cell token invalid, every derived id different or every old backup unverifiable. Such a constant therefore keeps its bytes, whatever name it carries. Each one gets a one-line comment that says so, and the package rename leaves it unchanged.
 
+A stored key that holds a reference keeps the `exomem://` spelling for the same reason: tombstones, unit identities, aliases, erasure progress and every other store or cache keyed by a reference. Every reader and writer of such a key maps a reference in either scheme to that stored spelling through one function in `context_refs`. The writer flip in D4 then changes only emitted text and needs no data migration.
+
 The in-vault `.exomem` directory keeps its name for a related reason. Machines that share a vault through sync run different versions, and an older machine would recreate the old directory beside the new one.
 
 ### D1. Readers first, writers second, data last

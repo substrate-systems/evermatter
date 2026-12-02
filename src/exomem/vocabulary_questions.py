@@ -174,7 +174,7 @@ def _canonical_ref(
     """Return a memory URI only when the current graph proves unique ownership."""
     if not isinstance(frontmatter, dict):
         return None
-    identity = memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD))
+    identity = memory_refs.read_identity(frontmatter).id
     if identity is None:
         return None
     from . import epistemic_graph

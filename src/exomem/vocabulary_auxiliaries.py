@@ -334,10 +334,10 @@ def validate(vault_root: Path, images: Iterable[Any], manifest: Any) -> dict[str
     lifecycle = tuple(path for path, role in roles.items() if role == "lifecycle-review")
     if lifecycle:
         from . import find_corpus, relation_review, semantic_contract
-        from .memory_refs import ID_FIELD, normalize_id
+        from .memory_refs import read_identity
 
         page = find_corpus.parse_page(root / manifest.primary_path, 0, root, content=primary.after)
-        identity = normalize_id(page.frontmatter.get(ID_FIELD)) if page is not None else None
+        identity = read_identity(page.frontmatter).id if page is not None else None
         if identity is None:
             raise ValueError("VOCABULARY_AUXILIARY_CHANGED")
         slot = relation_review.lifecycle_prepared_path(root, identity).relative_to(root).as_posix()
@@ -381,7 +381,7 @@ def primary_admission(
     from . import access, context_refs, find_corpus, state_paths, vault
     from .governance import connector_boundary, membership, policy
     from .governance.principal import effective_principal
-    from .memory_refs import ID_FIELD, memory_ref, normalize_id
+    from .memory_refs import memory_ref, read_identity
 
     root = Path(vault_root).resolve()
     who = effective_principal()
@@ -389,7 +389,7 @@ def primary_admission(
     identity = None
     for source in (current_source, proposed_source):
         page = find_corpus.parse_page(root / primary_path, 0, root, content=source.encode("utf-8"))
-        found = normalize_id(page.frontmatter.get(ID_FIELD)) if page is not None else None
+        found = read_identity(page.frontmatter).id if page is not None else None
         if page is None or require_identity and (found is None or identity is not None and found != identity):
             raise ValueError("WRITE_REFUSED: target is unavailable")
         identity = found

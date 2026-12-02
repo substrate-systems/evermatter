@@ -74,11 +74,12 @@ def output_text(output: object) -> str:
     return str(output)
 
 
-def tool_calls(items: list) -> list[dict]:
+def tool_calls(items: list, turn: int | str | None = None) -> list[dict]:
     """Every tool call of the run in order, paired by call id with the result that came back.
 
     The shape is the Claude actor's: ``name``, ``input``, ``result`` (None when none came back) and ``is_error``
     (None, because the SDK hands a tool's failure back as its result, which is the server's own error envelope).
+    ``turn`` is the 1-based user turn the calls answered, or ``"follow_up"`` in the second session.
     """
     calls: list[dict] = []
     for item in items:
@@ -87,6 +88,7 @@ def tool_calls(items: list) -> list[dict]:
             calls.append(
                 {
                     "name": getattr(raw, "name", None),
+                    "turn": turn,
                     "input": arguments_of(getattr(raw, "arguments", None)),
                     "call_id": getattr(raw, "call_id", None),
                     "result": None,
@@ -154,10 +156,12 @@ async def run_turns(run, turns: list[str], trace: dict) -> list[str]:
     """
     answers: list[str] = []
     conversation: object = turns[0]
-    for later in [*turns[1:], None]:
+    turn_items = trace.setdefault("turn_items", [])
+    for turn_number, later in enumerate([*turns[1:], None], start=1):
         result = await run(conversation)
         trace["responses"] += result.raw_responses
         trace["items"] += result.new_items
+        turn_items.append((turn_number, result.new_items))
         answers.append(str(result.final_output or "").strip())
         if later is not None:
             conversation = result.to_input_list() + [{"role": "user", "content": later}]
@@ -256,7 +260,17 @@ def keep_run(
     follow-up's when the case has one.
     """
     usage = usage_of([response for trace in traces for response in trace["responses"]])
-    sessions = [tool_calls(trace["items"]) for trace in traces]
+    main_items = traces[0].get("turn_items") or [(None, traces[0]["items"])]
+    sessions = [
+        [
+            call
+            for turn_number, items in main_items
+            for call in tool_calls(items, turn=turn_number)
+        ]
+    ]
+    sessions += [
+        tool_calls(trace["items"], turn="follow_up") for trace in traces[1:]
+    ]
     record |= {
         "seconds": round(time.monotonic() - started, 1),
         "model_reported": model,

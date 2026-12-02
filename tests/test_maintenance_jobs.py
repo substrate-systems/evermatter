@@ -428,6 +428,7 @@ _DOOR_OPERATIONS = {
     "backfill-ids": "maintenance.backfill_ids",
     "capture-metadata": "maintenance.capture_metadata",
     "convert-originals": "maintenance.convert_originals",
+    "markdown-originals": "maintenance.markdown_originals",
     "fix": "maintenance.fix",
     "path-variants": "maintenance.path_variants",
     "reconcile": "maintenance.reconcile",

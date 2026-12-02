@@ -22,6 +22,15 @@ from urllib.parse import urlsplit
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+# The key custodian package defines a cell's namespace name and the Secret that holds its
+# object-store key. cellctl reads them from there, so the two cannot drift.
+from keycustodian.cells import (
+    OBJECT_STORE_KEY_ID_FIELD,
+    OBJECT_STORE_KEY_SECRET,
+    OBJECT_STORE_KEY_SECRET_FIELD,
+    namespace_name,
+)
+
 from .backup_source import (
     MEDIA_COLLECT_START,
     MEDIA_MANIFEST_PATH,
@@ -55,15 +64,6 @@ logger = logging.getLogger("cellctl")
 # already converged.
 RENDER_VERSION = 3
 
-NAMESPACE_PREFIX = "exo-cell-"
-# The one pattern of a cell namespace: the prefix and a base32 cell id. The key custodian and
-# the cellctl admission policy read the same shape.
-CELL_NAMESPACE_RE = re.compile(re.escape(NAMESPACE_PREFIX) + r"[a-z2-7]{16}")
-# contain-cloud-controller-compromise D9: the key custodian writes this Secret in a new
-# cell's namespace, and the backup and restore Jobs read it. cellctl never writes it.
-OBJECT_STORE_KEY_SECRET = "cell-object-store-key"
-OBJECT_STORE_KEY_ID_FIELD = "keyId"
-OBJECT_STORE_KEY_SECRET_FIELD = "applicationKey"
 GATEWAY_NAMESPACE = "exomem-cloud"
 GATEWAY_POD_LABEL = "app.kubernetes.io/name"
 GATEWAY_POD_LABEL_VALUE = "exomem-cloud-gateway"
@@ -203,17 +203,6 @@ def upgrade_start_annotations(started_at: str, previous_image: str, target: str)
 # The keys that patch writes, read from the function itself so the ownership
 # check in ClusterClient.observe_cells cannot drift from what the patch writes.
 UPGRADE_START_ANNOTATION_KEYS = frozenset(upgrade_start_annotations("", "", ""))
-
-
-def namespace_name(cell_id: str) -> str:
-    return f"{NAMESPACE_PREFIX}{cell_id}"
-
-
-def cell_id_from_namespace(namespace: str | None) -> str | None:
-    """The cell id of a cell namespace, or None for any other namespace."""
-    if namespace and CELL_NAMESPACE_RE.fullmatch(namespace):
-        return namespace[len(NAMESPACE_PREFIX):]
-    return None
 
 
 def _check_literal_service_url(endpoint: str, port: int, name: str) -> None:

@@ -162,7 +162,7 @@ def locate(
     if not target:
         return None
     try:
-        if target.lower().startswith(memory_refs.REF_PREFIX):
+        if memory_refs.has_ref_prefix(target):
             relative = memory_refs.resolve_identifier_read_only(root, target)
         else:
             if _EXTERNAL_LOCATOR.match(target):

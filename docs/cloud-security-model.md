@@ -107,33 +107,37 @@ into the cell.
 
 ## What operators can do day to day
 
-**Claim.** Everyday operator access cannot read your data or its keys. It cannot open a session inside
-your cell.
+**Claim.** Nobody reaches your content by accident; reaching it is a deliberate act. As the privacy page
+says, administrator access to the server that runs your cell can reach your data and its keys.
 
-**Enforced.** [operator-access.yaml](../infra/helm/platform/templates/operator-access.yaml#L8-L33)
-grants read access to workload status and logs, with no Secrets and no exec, attach or port-forward. The
-admission policy `exomem-cell-connect-guard`
-([L74-L102](../infra/helm/platform/templates/operator-access.yaml#L74-L102)) refuses those operations in
-cell namespaces outside the break-glass group.
+**Enforced.** The chart binds the routine reader, the ServiceAccount `exomem-routine-reader`
+([routine-reader.yaml](../infra/helm/platform/templates/routine-reader.yaml)), to the read-only role
+`exomem-operator-read` ([operator-access.yaml](../infra/helm/platform/templates/operator-access.yaml#L7-L32)),
+with no Secrets and no exec, attach, port-forward or proxy. The admission policy
+`exomem-cell-connect-guard` ([L60-L88](../infra/helm/platform/templates/operator-access.yaml#L60-L88)) refuses
+exec, attach, port-forward and ephemeral containers in cell namespaces to every identity outside the
+break-glass group, the cluster administrator included. Both act only on requests to the cluster API.
+Root on the server reaches a cell without that API.
 
 **Check.** Run `helm template` on `infra/helm/platform` and read both objects.
 
-**Limits.** The everyday role reads every pod's logs, so this claim depends on content-free logging. A
-cluster administrator can delete the admission policy, so the policy stops accidents, not intent.
+**Limits.** Root on the server can read what a running cell holds, including its open volume, and the
+cluster audit log records only requests to the cluster API. A cluster administrator can delete the
+admission policy, so the policy stops accidents, not intent. The read-only role reads every pod's
+logs, so the claim also depends on content-free logging.
 
 **Changing.** [`make-cloud-cells-operator-resistant`](../openspec/changes/make-cloud-cells-operator-resistant/)
-adds an opt-in tenant lock under the owner's own key.
+issues the routine reader on the Cloud node, and adds an opt-in tenant lock under the owner's own key.
 
 ## Break-glass
 
-**Claim.** Reaching your content needs an emergency credential that the procedure issues for at most an
-hour, or administrator access to the server. The cluster does not yet enforce that limit.
+**Claim.** Reaching your content takes administrator access to the server, or an emergency credential
+that the procedure issues for at most an hour. The cluster does not yet enforce that limit.
 
 **Enforced.** The group `exomem:break-glass` maps to `cluster-admin`
-([L51-L62](../infra/helm/platform/templates/operator-access.yaml#L51-L62)), and no standing credential
-carries it. The issue procedure, not the cluster, sets certificate lifetimes: one hour for break-glass
-([L48-L50](../infra/helm/platform/templates/operator-access.yaml#L48-L50)) and 30 days for everyday
-access ([design](../openspec/changes/archive/2026-09-28-harden-exomem-cloud-operator-access/design.md)).
+([L37-L48](../infra/helm/platform/templates/operator-access.yaml#L37-L48)), and no standing credential
+carries it. The issue procedure, not the cluster, sets the break-glass certificate's lifetime of one
+hour ([L34-L36](../infra/helm/platform/templates/operator-access.yaml#L34-L36)).
 
 **Check.** Read the binding.
 
@@ -195,7 +199,7 @@ recipients that you supply.
 **Enforced.** [cloud_restore_manifests.py](../infra/scripts/cloud_restore_manifests.py) restores a
 backup into a scratch namespace. [cloud_operator_portability.py](../src/exomem/cloud_operator_portability.py)
 builds the archive from it. The connect guard covers scratch namespaces, so a session there needs
-break-glass ([L64-L66](../infra/helm/platform/templates/operator-access.yaml#L64-L66)).
+break-glass ([L77-L79](../infra/helm/platform/templates/operator-access.yaml#L77-L79)).
 
 **Check.** Read the namespace pattern in the guard's expression.
 
@@ -273,7 +277,7 @@ refs/tags/v<version>`.
 [operator-deploy.yaml](../infra/helm/platform/templates/operator-deploy.yaml) is off by default.
 Substrate's admin token can set an image without the deploy check.
 
-**Changing.** `make-cloud-cells-operator-resistant` makes admission verify each image's attestation.
+**Changing.** `require-attested-cloud-deploys` makes admission verify each image's attestation.
 
 ## Secret-key leak detection
 

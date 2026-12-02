@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import asyncpg
+from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
 
 from . import alerts, cell_readiness, db
@@ -168,6 +169,8 @@ from .state import (
     GROWTH_PLANNED,
     MANIFEST_IMMUTABLE,
     MOVE,
+    NODE_CORE_ABSENT,
+    NODE_SWAP_ACTIVE,
     RELOCATION_REFUSED,
     RESTORE_FAILED,
     SNAPSHOT_BACKUP,
@@ -179,7 +182,6 @@ from .state import (
     MediaCensus,
     row_hold_kind,
 )
-from .storage.interface import cell_object_prefix
 from .storage.topolvm import (
     FamilyRequest,
     LocalVolumeState,
@@ -3117,10 +3119,15 @@ async def _reconcile_row(
                        else "legacy-shared-key" if storage_class == LEGACY_CLASS else "unknown"),
             "retained_volumes": retained,
             "scratch": "configured" if observation.statefulset_render_digest == render_digest else "unknown",
-            "node_swap": "unknown",
-            "node_core_policy": "unknown",
-            "compliance": "unmet" if storage_class != cluster_config.storage.per_cell_class or
-                          retained else "unknown",
+            # Task 1.7: the node's own evidence; "unknown" when the pod has no node or the node's role
+            # has not converged a label. Safe evidence never makes compliance "met": only unsafe
+            # evidence changes it.
+            "node_swap": observation.pod_node_custody.swap,
+            "node_core_policy": observation.pod_node_custody.core_policy,
+            "node_source": "node-labels-converged-by-role",
+            "compliance": "unmet" if storage_class != cluster_config.storage.per_cell_class or retained
+                          or observation.pod_node_custody.swap == NODE_SWAP_ACTIVE
+                          or observation.pod_node_custody.core_policy == NODE_CORE_ABSENT else "unknown",
             "source": "controller-manifest-and-pvc",
             "core_dumps": "configured" if observation.statefulset_render_digest == render_digest else "unknown",
         }

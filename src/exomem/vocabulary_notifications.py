@@ -14,7 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from . import review_state, vocabulary_notice_index
+from . import context_refs, review_state, vocabulary_notice_index
 from .governance.principal import effective_principal
 from .vocabulary_signals import compact_advisory
 from .vocabulary_workflow import WorkItem, _hash
@@ -101,13 +101,14 @@ def reconcile_legacy(vault_root: Path) -> dict[str, int]:
                 continue
             ref = row.get("item_ref")
             fingerprint = row.get("fingerprint")
-            item = section["items"].get(ref) if isinstance(ref, str) else None
+            # Items and decisions are keyed by the stored spelling (`VocabularyState.observe`).
+            item = section["items"].get(context_refs.stored(ref)) if isinstance(ref, str) else None
             if (
                 not isinstance(ref, str)
                 or not isinstance(fingerprint, str)
                 or not isinstance(item, dict)
                 or item.get("fingerprint") != fingerprint
-                or f"{ref}:{fingerprint}" in section["decisions"]
+                or f"{context_refs.stored(ref)}:{fingerprint}" in section["decisions"]
             ):
                 dropped += 1
                 continue
@@ -170,30 +171,31 @@ def take_advisory(vault_root: Path, items: Sequence[WorkItem]) -> dict[str, Any]
     with owner.locked():
         payload = owner.load()
         section = payload["vocabulary"]
-        observed = tuple(item.ref for item in items)
+        # Items and decisions are keyed by the stored spelling, as `VocabularyState.observe` does.
+        observed = tuple(context_refs.stored(item.ref) for item in items)
         before = {ref: section["items"].get(ref) for ref in observed}
         now = dt.datetime.now(dt.UTC)
         selected = None
-        for item in items:
-            section["items"][item.ref] = item.to_dict()
+        for item, ref in zip(items, observed, strict=True):
+            section["items"][ref] = item.to_dict()
         changed = any(section["items"].get(ref) != before[ref] for ref in observed)
         if section["notifications"]:
             if changed:
                 owner._write(
                     payload,
-                    vocabulary_refs=tuple(item.ref for item in items),
+                    vocabulary_refs=observed,
                     vocabulary_families=(),
                 )
             return None
         if changed:
             owner._write(
                 payload,
-                vocabulary_refs=tuple(item.ref for item in items),
+                vocabulary_refs=observed,
                 vocabulary_families=(),
             )
         expires_at = (now + dt.timedelta(days=RETENTION_DAYS)).timestamp()
-        for item in items:
-            decision_key = f"{item.ref}:{item.fingerprint}"
+        for item, ref in zip(items, observed, strict=True):
+            decision_key = f"{ref}:{item.fingerprint}"
             origin = origin_review_status(vault_root, item.to_dict(), payload=payload)
             if (
                 selected is not None

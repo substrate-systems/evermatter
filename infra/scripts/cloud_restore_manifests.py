@@ -35,8 +35,9 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 # The renderer comes from the same release tree as this file, never from an
-# installed cellctl, so one reviewed commit fixes both.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cellctl" / "src"))
+# installed cellctl, so one reviewed commit fixes both. cellctl takes the cell
+# names from the key custodian package, which the same tree holds.
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / package / "src") for package in ("cellctl", "key-custodian")]
 
 from cellctl.backup_window import (  # noqa: E402
     DEFAULT_BACKUP_WINDOW,

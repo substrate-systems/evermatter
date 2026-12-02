@@ -15,6 +15,7 @@ import re
 from datetime import timedelta
 
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from keycustodian.storage.b2 import B2Config, B2ObjectStorage
 from kubernetes import client as k8s
 from kubernetes import config as k8s_config
 
@@ -29,7 +30,6 @@ from .media_edge import MediaEdgeConfig
 from .reconcile import ClusterConfig, SecretsConfig, run_loop
 from .restic_verification import VerificationConfig
 from .setting_alias import setting
-from .storage.b2 import B2Config, B2ObjectStorage
 from .storage.hetzner import HetznerVolumeProvider
 from .storage_config import StorageConfig, parse_storage_config
 from .upgrade_window import WindowConfig, check_default_range

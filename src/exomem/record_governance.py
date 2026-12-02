@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from math import isfinite
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast, get_args
 from urllib.parse import quote, unquote
 
@@ -21,6 +21,7 @@ from . import (
     call_spans,
     capabilities,
     collection_claims,
+    context_refs,
     find_corpus,
     freshness,
     memory_refs,
@@ -899,7 +900,7 @@ def _inspection_coverage(value: Any) -> dict[str, Any] | None:
         or len(pending_refs) > pending
         or value.get("state") not in {"complete", "partial", "blocked", "unknown"}
         or not all(
-            isinstance(ref, str) and ref.startswith("exomem://") and len(ref) <= 256
+            context_refs.parse_ref(ref) is not None and len(ref) <= 256
             for ref in [*unreflected_refs, *pending_refs]
         )
     ):
@@ -1020,7 +1021,7 @@ egress.register_projector(
 #: Item entries a Records operation will enumerate before it refuses.
 _MAX_ITEM_ENTRIES = 2_000
 
-def full_release_filter(vault_root: Path) -> Callable[[str], bool]:
+def full_release_filter(vault_root: Path, *, items_under: str | None = None) -> Callable[[str], bool]:
     """Return the Records full-content gate without the normal L5 walk floor.
 
     The policy is loaded ONCE for the life of the filter and handed to every
@@ -1042,14 +1043,32 @@ def full_release_filter(vault_root: Path) -> Callable[[str], bool]:
     tombstones = egress.lifecycle.tombstoned_paths(root)
 
     def allowed(relative: str) -> bool:
-        return not _access_refused(root, relative) and (
-            egress.release_level_for_path_only(
-                root, relative, policy=policy, tombstones=tombstones
-            )
-            == egress.LEVEL_FULL
+        return not _access_refused(root, relative) and _file_mode_full(
+            root, relative, policy=policy, tombstones=tombstones, item=_within(relative, items_under)
         )
 
     return allowed
+
+
+def _file_mode_full(
+    root: Path, relative: str, *, policy: Any | None, tombstones: frozenset[str] | None,
+    receipt: bool = False, item: bool = False,
+) -> bool:
+    """Whether a vault without a bound store writer releases `relative` whole to the caller.
+
+    A Markdown page is placed by its bytes, as a read of it places it; this is the one place that
+    asks, so the full-content filter and the per-item authorizer cannot disagree. `item` marks a
+    Records item reader, the one caller for which the owner keeps an item whose bytes it refuses.
+    Debt: inventory counts, audit sweeps and planning validation snapshots still read items with the
+    plain verdict, so they skip such an item for its owner instead of reporting its error.
+    """
+    return (
+        egress.release_level_for_file(
+            root, relative, receipt_decision="release_authorized" if receipt else None,
+            policy=policy, tombstones=tombstones, keep_unreadable_for_owner=item,
+        )
+        == egress.LEVEL_FULL
+    )
 
 
 #: The policy and tombstone set one Records operation decided against, keyed by
@@ -1096,8 +1115,15 @@ def authorization_pass(vault_root: Path) -> Iterator[None]:
 
 
 def _authorize(
-    root: Path, relative: str, *, receipt: bool = False, policy: Any | None = None
+    root: Path, relative: str, *, receipt: bool = False, policy: Any | None = None,
+    items_under: str | None = None,
 ) -> bool:
+    """Whether the caller may read `relative` whole.
+
+    `items_under` is the item folder of the collection a Records item reader reads; a path inside it is
+    decided as that reader's item (`_file_mode_full`), and any other path, such as a link target the same
+    authorizer is handed, gets the plain verdict.
+    """
     writer = bound_writer(root)
     if writer is not None:
         with writer.read_snapshot():
@@ -1110,16 +1136,13 @@ def _authorize(
         if policy is None:
             policy = active[1]
         tombstones = active[2]
-    return (
-        egress.release_level_for_path_only(
-            root,
-            relative,
-            receipt_decision="release_authorized" if receipt else None,
-            policy=policy,
-            tombstones=tombstones,
-        )
-        == egress.LEVEL_FULL
-    )
+    return _file_mode_full(root, relative, policy=policy, tombstones=tombstones, receipt=receipt,
+                           item=_within(relative, items_under))
+
+
+def _within(relative: str, folder: str | None) -> bool:
+    """Whether vault-relative `relative` lies inside vault-relative `folder`."""
+    return folder is not None and PurePosixPath(relative).is_relative_to(PurePosixPath(folder))
 
 
 def released_collection(vault_root: Path, path: str) -> collections.CollectionManifest | None:
@@ -1472,7 +1495,7 @@ class _LinkProjector:
                 display_title = vault.resolve_display_title(frontmatter, body, path)
                 title = display_title.lower() if display_title else None
                 if managed_split(relative) is not None:
-                    identity = memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD))
+                    identity = memory_refs.read_identity(frontmatter).id
             except (UnicodeDecodeError, vault.PathGuardError, vault.FrontmatterError):
                 complete = False
                 break
@@ -1571,12 +1594,12 @@ class _LinkProjector:
         for raw in fresh:
             if collections.parse_row_ref(raw) is not None:
                 continue
-            if raw.lower().startswith(memory_refs.REF_PREFIX):
+            if memory_refs.has_ref_prefix(raw):
                 identity = memory_refs.parse_memory_ref(raw)
                 if identity is None or not self._lent_index():
                     continue
                 pages.update(dict.fromkeys(self.borrowed.reference_owners.get(identity, ())))
-            elif "/" in raw and not raw.startswith(("/", "\\", "exomem://")):
+            elif "/" in raw and not raw.startswith(("/", "\\")) and context_refs.parse_ref(raw) is None:
                 key = vault.wikilink_page_key(vault.split_wikilink_target(raw)[0])
                 if "/" in key:
                     pages.update(dict.fromkeys((f"{key}.md", f"{managed_join(key)}.md")))
@@ -1650,11 +1673,11 @@ class _LinkProjector:
 
     def _decide(self, raw: str) -> bool:
         try:
-            if raw.lower().startswith(memory_refs.REF_PREFIX):
+            if memory_refs.has_ref_prefix(raw):
                 if not self._candidate_index_available():
                     return self._unchecked(raw)
-                identity = memory_refs.parse_memory_ref(raw)
-                if identity is None or raw != memory_refs.memory_ref(identity):
+                identity = memory_refs.canonical_id(raw)
+                if identity is None:
                     return False
                 target = self._memory_target(identity)
                 if target is None:
@@ -1662,14 +1685,15 @@ class _LinkProjector:
             elif (row := collections.parse_row_ref(raw)) is not None:
                 # A canonical row ref names a row, not a page. It resolves under this reader's own visibility of
                 # that row, and a withheld row, a missing row and an unreadable collection answer alike.
-                if self.row_label is None or raw != collections._profile_item_ref(*row):  # noqa: SLF001
+                canonical = collections._profile_item_ref(*row)  # noqa: SLF001
+                if self.row_label is None or context_refs.stored(raw) != context_refs.stored(canonical):
                     return False
                 label = self.row_label(row)
                 if label is None:
                     return False
                 self.named_rows[raw] = label
                 return True
-            elif raw.lower().startswith(("exomem://vault/", "exomem://source/")):
+            elif context_refs.encoded_path(raw) is not None:
                 target = memory_refs.resolve_identifier_read_only(self.root, raw)
             elif (match := re.fullmatch(r"\[\[([^\[\]]+)\]\]", raw)) is not None:
                 inner = match.group(1).strip()
@@ -1944,6 +1968,9 @@ def query_collection_and_links(
                 def authorize_path(path: str) -> bool:
                     return _authorize(root, path, receipt=True, policy=policy)
 
+                def authorize_item(path: str) -> bool:
+                    return _authorize(root, path, receipt=True, policy=policy, items_under=manifest.storage.source)
+
                 def visible_path(path: str) -> bool:
                     # A page only consulted to resolve a link is not released by it.
                     return _authorize(root, path, policy=policy)
@@ -2004,7 +2031,7 @@ def query_collection_and_links(
                     root,
                     manifest,
                     readable=readable,
-                    authorize_path=authorize_path,
+                    authorize_path=authorize_path if writer is not None else authorize_item,
                     project_values=links,
                     project_child_value=links.project_presentation_value,
                     late_link_projection=late_link_projection,
@@ -2335,7 +2362,7 @@ def inspect_collection(
         refused = [False]
 
         def authorize_path(path: str) -> bool:
-            allowed = _authorize(root, path, receipt=True)
+            allowed = _authorize(root, path, receipt=True, items_under=manifest.storage.source)
             if not allowed:
                 refused[0] = True
             return allowed
@@ -2370,7 +2397,7 @@ def inspect_collection(
             audit = records.inspect_audit_gap(
                 root,
                 manifest,
-                authorize_path=lambda path: _authorize(root, path, receipt=True),
+                authorize_path=lambda path: _authorize(root, path, receipt=True, items_under=manifest.storage.source),
                 snapshot=shared,
                 snapshot_denied=read_refused,
             )
@@ -2385,7 +2412,9 @@ def inspect_collection(
                     else record_formats.load_adapter(
                         root,
                         manifest,
-                        authorize_path=lambda path: _authorize(root, path, receipt=True),
+                        authorize_path=lambda path: _authorize(
+                            root, path, receipt=True, items_under=manifest.storage.source
+                        ),
                     ).read()
                 )
                 if not snapshot.diagnostics and all(
@@ -3757,13 +3786,9 @@ def _opaque_plan_reference(reference: object) -> str | None:
     """Validate a manifest-authored Planning descriptor without resolving it."""
     if type(reference) is not str or not 1 <= len(reference.encode("utf-8")) <= 2_048:
         return None
-    stable_id = memory_refs.parse_memory_ref(reference)
-    if reference.startswith(memory_refs.REF_PREFIX):
-        return reference if stable_id and reference == memory_refs.memory_ref(stable_id) else None
-    for prefix in ("exomem://vault/", "exomem://source/"):
-        if not reference.startswith(prefix):
-            continue
-        encoded = reference[len(prefix) :]
+    if memory_refs.has_ref_prefix(reference):
+        return reference if memory_refs.is_canonical_ref(reference) else None
+    if (encoded := context_refs.encoded_path(reference)) is not None:
         decoded = unquote(encoded)
         if (
             not encoded
@@ -3979,6 +4004,7 @@ def _require_mutation_visibility(
     census: Sequence[vault.DirectoryCensusGuard] | None,
 ) -> None:
     allowed = full_release_filter(root)
+    item_allowed = full_release_filter(root, items_under=manifest.storage.source)
     if not all(allowed(path) for path in (manifest.path, manifest.storage.source, *planned_paths)):
         raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
     if manifest.storage.strategy != "markdown-items":
@@ -3995,7 +4021,7 @@ def _require_mutation_visibility(
                     raise collections.CollectionError(
                         "RECORD_ITEM_LIMIT", "collection has too many item entries"
                     )
-                if not allowed(entry.relative_path):
+                if not item_allowed(entry.relative_path):
                     raise collections.CollectionError(
                         "COLLECTION_NOT_FOUND", "collection was not found"
                     )
@@ -4016,7 +4042,7 @@ def _require_mutation_visibility(
                 raise collections.CollectionError(
                     "RECORD_ITEM_LIMIT", "collection has too many item entries"
                 )
-            if not allowed(entry.relative_path):
+            if not item_allowed(entry.relative_path):
                 raise collections.CollectionError(
                     "COLLECTION_NOT_FOUND", "collection was not found"
                 )
@@ -4072,7 +4098,7 @@ def require_proposed_manifest_visibility(
     if any(
         (reference := _opaque_plan_reference(plan.reference)) is None
         or (
-            reference.lower().startswith(("exomem://vault/", "exomem://source/"))
+            context_refs.encoded_path(reference) is not None
             and not links._allowed(reference)
         )
         for plan in manifest.links.plans

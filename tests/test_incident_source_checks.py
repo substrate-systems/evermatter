@@ -215,7 +215,7 @@ def test_a_case_that_could_pass_on_nothing_is_refused_before_a_session_starts(
         "pass": {"source_saved": ["paper.pdf"]},
     } | change
     (tmp_path / "c.json").write_text(
-        json.dumps({"library": {"paper.pdf": SPECS["paper.pdf"]}, "cases": [case]})
+        json.dumps({"incident": "2026-11-29: a test", "library": {"paper.pdf": SPECS["paper.pdf"]}, "cases": [case]})
     )
     monkeypatch.setattr(incidents, "CASES_DIR", tmp_path)
     with pytest.raises(SystemExit, match=message):

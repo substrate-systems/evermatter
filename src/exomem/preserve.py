@@ -1523,7 +1523,7 @@ def _render_sidecar(
     if dataset_format and governance_artifact_path is None:
         raise ValueError("dataset card requires an exact artifact binding")
     lines.append("type: source")
-    lines.append(f"exomem_id: {memory_refs.new_id()}")
+    lines.append(": ".join(memory_refs.identity_entry(memory_refs.new_id())))
     label = _ARTIFACT_TREE_LABELS.get(tree, "Evidence")
     display_title = f"{label}: {artifact_name}"
     lines.append(f"title: {yaml_scalar(display_title)}")

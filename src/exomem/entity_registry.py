@@ -84,7 +84,7 @@ def _build_registry(
             if registered is None:
                 continue
             rel_path = page.rel_path
-            exomem_id = str(frontmatter.get("exomem_id") or "").strip()
+            identity = memory_refs.read_identity(frontmatter).id
             records[rel_path] = EntityRecord(
                 path=rel_path,
                 title=str(frontmatter.get("title") or page.title or path.stem).strip(),
@@ -101,7 +101,7 @@ def _build_registry(
                     if field not in {"relationship", "affiliation"}
                     for item in _attribute_strings(frontmatter.get(field))
                 ),
-                ref=memory_refs.memory_ref(exomem_id) if exomem_id else None,
+                ref=memory_refs.memory_ref(identity) if identity else None,
             )
     return MappingProxyType(dict(sorted(records.items())))
 

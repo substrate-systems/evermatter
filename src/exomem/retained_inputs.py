@@ -11,7 +11,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import lifecycle_statuses, memory_refs, reserved_paths, semantic_unit_read, semantic_units
+from . import (
+    context_refs,
+    lifecycle_statuses,
+    memory_refs,
+    reserved_paths,
+    semantic_unit_read,
+    semantic_units,
+)
 from .collection_store.ownership import reader
 from .get_page import GetError, GetResult, get_page, prepare_page_read
 from .governance import authorization_custody, authorization_session_lifecycle, egress, store
@@ -59,13 +66,17 @@ def _principal() -> RequestPrincipal:
 
 
 def parse_reference(value: object) -> tuple[str, str | None]:
-    """Validate the existing bounded canonical page/optional exact unit spelling."""
+    """Validate the existing bounded canonical page/optional exact unit spelling, in either scheme.
+
+    The page and unit come back in the emitted scheme. Compare them with a recorded reference
+    through `context_refs.stored`, since a recorded reference keeps the scheme it was written in.
+    """
     if not isinstance(value, str) or not value.strip() or len(value) > 2048:
         raise RetainedInputError("RETAINED_INPUT_INVALID", "input reference is invalid")
     parent, marker, fragment = value.partition("#")
-    canonical_id = memory_refs.parse_memory_ref(parent)
+    canonical_id = memory_refs.canonical_id(parent)
     canonical = memory_refs.memory_ref(canonical_id) if canonical_id is not None else None
-    if canonical is None or parent != canonical or (marker and (not fragment or "#" in fragment)):
+    if canonical is None or (marker and (not fragment or "#" in fragment)):
         raise RetainedInputError("RETAINED_INPUT_INVALID", "input reference is invalid")
     return canonical, f"{canonical}#{fragment}" if marker else None
 
@@ -92,7 +103,8 @@ def _read_snapshot(
         reserved_paths.ReservedPathLeafError,
     ) as error:
         raise _unavailable() from error
-    if memory_refs.ref_from_markdown(page.content) != canonical:
+    page_ref = memory_refs.ref_from_markdown(page.content)
+    if context_refs.stored(page_ref) != context_refs.stored(canonical):
         if committed_path is not None:
             raise RetainedInputError(
                 "RETAINED_INPUT_INVALID", "the page at that path holds another ref"
@@ -166,7 +178,8 @@ def _release_snapshot(
             if (
                 selected.status != "found"
                 or selected.unit is None
-                or selected.parent.ref != snapshot.canonical
+                or context_refs.stored(selected.parent.ref)
+                != context_refs.stored(snapshot.canonical)
             ):
                 raise _unavailable()
             unit = selected.unit
@@ -178,7 +191,7 @@ def _release_snapshot(
         outcome.value
         for outcome in collector.outcomes
         if outcome.value.get("decision") == "released"
-        and outcome.value.get("ref") == snapshot.canonical
+        and context_refs.stored(outcome.value.get("ref")) == context_refs.stored(snapshot.canonical)
     ]
     if len(authorization) > 1:
         raise _unavailable()
