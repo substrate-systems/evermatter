@@ -1903,41 +1903,62 @@ def _store_upload_decision(vault: Path, declared_bytes: int, allowance_bytes: ob
                                   datetime.now(UTC).isoformat())
 
 
-#: A recorded census younger than this refuses an upload without a fresh walk: it is as current as the
-#: confirming census that a busy answer starts, which the client's retry then reads (D10, 2026-12-02).
+#: How long the census that a busy answer's confirm recorded may refuse the client's retry without a fresh walk.
+#: It refuses once: a further over-limit attempt counts again, so space freed after a refusal is never missed.
 _CONFIRMED_CENSUS_SECONDS = 60.0
 #: The retry hint before this process has timed a confirming census. A first guess only: each confirm's own
 #: time replaces it, and a retry that arrives early is answered busy again at the cost of one record read.
 _FIRST_CONFIRM_SECONDS = 5.0
 _confirms: dict[Path, threading.Thread] = {}
 _confirm_seconds: dict[Path, float] = {}
-_confirm_ended: dict[Path, float] = {}
+#: The `observed_at` of the census each vault's last confirm recorded, until one refusal uses it.
+_confirmed_census: dict[Path, str] = {}
+#: When each vault's last confirm failed to record a census.
+_confirm_failed: dict[Path, float] = {}
 _confirms_lock = threading.Lock()
+
+
+def _refuses_from_confirm(vault: Path, recorded: RecordedCensus) -> bool:
+    """Whether `recorded` is the unused census that this process's confirm recorded; using it spends it."""
+    with _confirms_lock:
+        if _confirmed_census.get(vault) != recorded.observed_at or recorded.older_than(_CONFIRMED_CENSUS_SECONDS):
+            return False
+        del _confirmed_census[vault]
+        return True
 
 
 def _confirm_census_in_background(vault: Path) -> UploadBusy | None:
     """Start one confirming census of `vault` unless one runs, and hint a retry after its expected time.
 
-    None when a confirm ended within the confirmed window yet left the record old: it could not record a census,
-    so the upload is admitted as unknown instead of answering busy for ever. Offload rechecks before publication.
+    None when the last confirm could not record a census within the confirmed window: the upload is admitted as
+    unknown instead of answering busy for ever. Offload rechecks before publication.
     """
     with _confirms_lock:
         running = _confirms.get(vault)
         if running is None:
-            ended = _confirm_ended.get(vault)
-            if ended is not None and time.monotonic() - ended < _CONFIRMED_CENSUS_SECONDS:
+            failed = _confirm_failed.get(vault)
+            if failed is not None and time.monotonic() - failed < _CONFIRMED_CENSUS_SECONDS:
                 return None
 
             def confirm() -> None:
-                started = time.monotonic()
+                started, kept = time.monotonic(), None
                 try:
-                    take_census(vault)
+                    census = take_census(vault)
+                    recorded = recorded_census(vault)
+                    if recorded is not None and recorded.observed_at == census.observed_at:
+                        kept = census.observed_at
                 except Exception as error:  # noqa: BLE001 - the next answer after this admits as unknown
                     log.warning("the upload allowance census failed: %s", type(error).__name__)
                 finally:
                     with _confirms_lock:
-                        _confirm_ended[vault] = time.monotonic()
-                        _confirm_seconds[vault] = _confirm_ended[vault] - started
+                        ended = time.monotonic()
+                        _confirm_seconds[vault] = ended - started
+                        if kept is None:
+                            _confirm_failed[vault] = ended
+                            _confirmed_census.pop(vault, None)
+                        else:
+                            _confirmed_census[vault] = kept
+                            _confirm_failed.pop(vault, None)
                         del _confirms[vault]
 
             running = _confirms[vault] = threading.Thread(target=confirm, name="media-upload-census", daemon=True)
@@ -1958,10 +1979,10 @@ def upload_refusal(
     a Source upload whose name is not known yet is charged. An Evidence upload whose name is not known yet
     (`filename` None) is admitted. A size known only as a range, at least `declared_bytes` and at most
     `most_bytes`, is refused only when every size in it is. An artifact too large to offload stays on the volume in either lane. The recorded
-    census decides first. A record that says the upload does not fit refuses at once while it is younger than
-    `_CONFIRMED_CENSUS_SECONDS`. An older one is confirmed by a census: after the body has arrived, read now; before
-    the body (`before_body`), read in the background behind an `UploadBusy` answer, so that the walk never holds
-    the request and its retry reads the fresh record. Only a confirmed figure refuses. No record, an unknown figure, or a configuration, volume or ledger
+    census decides first. A record that says the upload does not fit is confirmed by a census: after the body has
+    arrived, read now; before the body (`before_body`), read in the background behind an `UploadBusy` answer, so
+    that the walk never holds the request. That confirm's census refuses the retry, once, while it is younger than
+    `_CONFIRMED_CENSUS_SECONDS`; any other over-limit record counts again. Only a confirmed figure refuses. No record, an unknown figure, or a configuration, volume or ledger
     that cannot be read admits the upload: its original stays local with retryable offload demand, and offload
     rechecks the allowance before publication. The declared size counts as a new version, because nothing
     shows a duplicate of a stored version before the bytes arrive.
@@ -2003,7 +2024,7 @@ def upload_refusal(
                 return None
             decision = _upload_decision(recorded, declared_bytes, config.get("allowance_bytes"))
             if (decision.code == media_allowance.MEDIA_ALLOWANCE_EXCEEDED
-                    and recorded.older_than(_CONFIRMED_CENSUS_SECONDS)):
+                    and not _refuses_from_confirm(vault, recorded)):
                 if before_body:
                     # Busy before the body keeps the walk off the request; the retry reads the confirm's record.
                     return _confirm_census_in_background(vault)

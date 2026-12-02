@@ -2435,7 +2435,8 @@ def test_a_source_ticket_upload_that_its_length_shows_above_the_allowance_is_ref
         vault: Path, selected_store, upload_env):
     """Defect: a Source ticket upload far above the remaining allowance is received whole before its refusal.
 
-    Its Content-Length alone shows that the file cannot fit, so no body byte is read and nothing is held. An
+    Its Content-Length alone shows that the file cannot fit, so no body byte is read and nothing is held: the
+    first send answers busy while a census confirms the figure, and its retry with the same ticket is refused. An
     Evidence dataset of the same length is still received and held, because only its name, in the body, decides.
     """
     import asyncio
@@ -2463,6 +2464,9 @@ def test_a_source_ticket_upload_that_its_length_shows_above_the_allowance_is_ref
                 "Authorization": "Bearer " + token, "Content-Type": "multipart/form-data; boundary=part",
                 "Content-Length": "5000000"})
 
+    busy = asyncio.run(send())
+    assert busy.status_code == 503 and int(busy.headers["Retry-After"]) >= 1, busy.text
+    _await_upload_census(vault)
     refused = asyncio.run(send())
 
     assert refused.status_code == 413, refused.text
@@ -2478,7 +2482,10 @@ def test_a_source_ticket_upload_that_its_length_shows_above_the_allowance_is_ref
 def test_cloud_upload_files_checks_the_declaration_before_issuing_a_ticket(
     vault: Path, selected_store, cell,
 ):
-    """File size and Evidence name reach admission through the public MCP call."""
+    """File size and name reach admission through the public MCP call, and refuse before any ticket.
+
+    Each refusal follows one busy answer while a census confirms the recorded figure.
+    """
     used = _recorded_by_a_batch(vault)
     values, config = selected_store
     config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": used + 40}}}))
@@ -2490,10 +2497,15 @@ def test_cloud_upload_files_checks_the_declaration_before_issuing_a_ticket(
         origin = _mcp_origin(key, LOGIN_A)
         unnamed = await _tool(client, "upload_files", {**arguments, "lane": "source"}, origin)
         assert unnamed["error"]["code"] == "INVALID_UPLOAD_HANDOFF" and "token" not in unnamed
-        source = await _tool(client, "upload_files", {**arguments, "lane": "source", "filename": "talk.mp4"}, origin)
-        evidence = await _tool(client, "upload_files", {
-            **arguments, "lane": "evidence", "filename": "photo.jpg",
-        }, origin)
+
+        async def refused_after_its_count(declared):
+            busy = await _tool(client, "upload_files", {**arguments, **declared}, origin)
+            assert busy["error"]["code"] == "MEDIA_STORE_BUSY" and "token" not in busy
+            _await_upload_census(vault)
+            return await _tool(client, "upload_files", {**arguments, **declared}, origin)
+
+        source = await refused_after_its_count({"lane": "source", "filename": "talk.mp4"})
+        evidence = await refused_after_its_count({"lane": "evidence", "filename": "photo.jpg"})
         dataset = await _tool(client, "upload_files", {
             **arguments, "lane": "evidence", "filename": "table.c?sv",
         }, origin)
@@ -2547,9 +2559,7 @@ def test_cloud_upload_files_on_an_old_census_answers_busy_and_its_retry_refuses_
         assert busy["error"]["code"] == "MEDIA_STORE_BUSY"
         assert busy["error"]["retry"]["after_s"] >= 1
         assert "token" not in busy
-        confirm = media_store._confirms.get(vault.resolve())
-        if confirm is not None:
-            confirm.join(timeout=30)
+        _await_upload_census(vault)
         refused = await _tool(client, "upload_files", arguments, origin)
         assert refused["error"]["code"] == "MEDIA_ALLOWANCE_EXCEEDED"
         assert "token" not in refused
@@ -2559,8 +2569,35 @@ def test_cloud_upload_files_on_an_old_census_answers_busy_and_its_retry_refuses_
     assert walked_on == ["media-upload-census"]
 
 
+def test_a_census_recorded_before_space_was_freed_counts_again_before_it_refuses(vault: Path, selected_store):
+    """Defect: a fresh census refuses an upload after the stored original it counted has lost its last reference.
+
+    Only the census that a busy answer's own confirm recorded may refuse without a new count, and only once.
+    """
+    from exomem import media_allowance, media_store
+
+    path = _filed(vault, 1, category="recorded")[0]
+    media_store.offload(vault, path, batch=media_store.OffloadBatch(vault))
+    used = path.stat().st_size
+    values, config = selected_store
+    config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": used + 40}}}))
+
+    assert media_store.upload_refusal(vault, 41, "talk.mp4", "source") is not None  # counted now: it does not fit
+    originals.sidecar_path(path).unlink()
+    assert media_allowance.reference_usage(vault).used_bytes == 0
+
+    assert media_store.upload_refusal(vault, 41, "talk.mp4", "source") is None  # after the body: counts again
+    busy = media_store.upload_refusal(vault, 41, "talk.mp4", "source", before_body=True)
+    assert busy is None or isinstance(busy, media_store.UploadBusy)
+    _await_upload_census(vault)
+    assert media_store.upload_refusal(vault, 41, "talk.mp4", "source", before_body=True) is None
+
+
 def test_a_prepared_ticket_checks_a_lower_allowance_before_reading_the_upload(vault, selected_store, upload_env):
-    """A ticket issued earlier still refuses without reading bytes if the remaining space is now smaller."""
+    """A ticket issued earlier still refuses without reading bytes if the remaining space is now smaller.
+
+    The first send answers busy while a census confirms the figure; the ticket stays usable for the retry.
+    """
     import asyncio
 
     import httpx
@@ -2583,6 +2620,9 @@ def test_a_prepared_ticket_checks_a_lower_allowance_before_reading_the_upload(va
                 "Authorization": "Bearer " + ticket["token"], "Content-Type": "multipart/form-data; boundary=part",
             })
 
+    busy = asyncio.run(send())
+    assert busy.status_code == 503, busy.text
+    _await_upload_census(vault)
     response = asyncio.run(send())
     assert response.status_code == 413
     assert response.json()["code"] == "MEDIA_ALLOWANCE_EXCEEDED"
@@ -3820,6 +3860,15 @@ def test_a_status_call_records_and_renews_a_demand_for_each_series_and_ignores_o
 
     assert ignored["demand"]["recorded"] is False
     assert set(leases()) == {"series-a", "series-b"}
+
+
+def _await_upload_census(vault: Path) -> None:
+    """Wait for the census that an upload's busy answer started in the background, if one runs."""
+    from exomem import media_store
+
+    confirm = media_store._confirms.get(vault.resolve())
+    if confirm is not None:
+        confirm.join(timeout=30)
 
 
 def _recorded_by_a_batch(vault: Path) -> int:

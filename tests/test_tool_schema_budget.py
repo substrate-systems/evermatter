@@ -116,7 +116,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The read door's `sources.by_url` operation (add-link-capture) took the wire to 36,078 B and inspect_memory to
 # 2,345 B; both round up to 10. With recall_context's later growth the total again rounds the wire up to 10.
 # `upload_files` declares an Evidence file name with an exact size for allowance admission before the ticket
-# is issued, adding 65 B; the wire measures 36,165 B and the total rounds it up to 10.
+# is issued, adding 77 B; the wire measures 36,162 B and the total rounds it up to 10.
 TOTAL_BUDGET = 36_170
 
 #: Per-tool ceilings for the tools that discovery lists.
