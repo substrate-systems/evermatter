@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from exomem import find as find_module
+from exomem import note_types
 
 
 def test_query_substring_hits_body(vault: Path) -> None:
@@ -444,12 +445,13 @@ def _mk_page(fm: dict):
 
 
 def test_file_kind_classification() -> None:
-    assert _mk_page({}).file_kind == "note"
-    assert _mk_page({"type": "insight"}).file_kind == "note"
-    assert _mk_page({"media_type": "pdf"}).file_kind == "pdf"
-    assert _mk_page({"media_type": "image"}).file_kind == "image"
-    assert _mk_page({"type": "dataset", "format": "csv"}).file_kind == "csv"
-    assert _mk_page({"type": "dataset"}).file_kind == "dataset"
+    shipped = note_types.Basis(None)
+    assert _mk_page({}).file_kind_under(shipped) == "note"
+    assert _mk_page({"type": "insight"}).file_kind_under(shipped) == "note"
+    assert _mk_page({"media_type": "pdf"}).file_kind_under(shipped) == "pdf"
+    assert _mk_page({"media_type": "image"}).file_kind_under(shipped) == "image"
+    assert _mk_page({"type": "dataset", "format": "csv"}).file_kind_under(shipped) == "csv"
+    assert _mk_page({"type": "dataset"}).file_kind_under(shipped) == "dataset"
 
 
 def test_passes_filters_default_allows_all_kinds() -> None:
@@ -462,12 +464,14 @@ def test_passes_filters_file_types_include_and_exclude() -> None:
     pdf = _mk_page({"media_type": "pdf"})
     note = _mk_page({"type": "insight"})
     ds = _mk_page({"type": "dataset", "format": "csv"})
+    shipped = note_types.Basis(None)
+    unfiltered = {"types": None, "projects": None, "tags": None, "type_basis": shipped}
     # include: only listed kinds pass
-    assert find_module._passes_filters(pdf, types=None, projects=None, tags=None, file_types=["pdf"])
-    assert not find_module._passes_filters(note, types=None, projects=None, tags=None, file_types=["pdf"])
+    assert find_module._passes_filters(pdf, **unfiltered, file_types=["pdf"])
+    assert not find_module._passes_filters(note, **unfiltered, file_types=["pdf"])
     # exclude: listed kinds drop, others pass
-    assert not find_module._passes_filters(ds, types=None, projects=None, tags=None, exclude_file_types=["csv"])
-    assert find_module._passes_filters(note, types=None, projects=None, tags=None, exclude_file_types=["csv"])
+    assert not find_module._passes_filters(ds, **unfiltered, exclude_file_types=["csv"])
+    assert find_module._passes_filters(note, **unfiltered, exclude_file_types=["csv"])
 
 
 # ---------------- speaker filter (diarized media; default = no speaker scoping) ----------------

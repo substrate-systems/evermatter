@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import find_corpus, foreground_priority, freshness, sidecar_store, vault
+from . import find_corpus, foreground_priority, freshness, note_types, sidecar_store, vault
 from .collection_store.preview import (
     QUERY_RECEIPT_BOUNDARY,
     bound_writer,
@@ -1628,9 +1628,9 @@ def _folded_relationship(frontmatter: Mapping[str, Any]) -> str:
 
 
 def is_entity_page(rel: str, frontmatter: Mapping[str, Any], *, kb: str) -> bool:
-    """Whether a vault page is an entity page: under the managed `Entities` folder with `type: entity`."""
+    """Whether a vault page is an entity page: under the managed `Entities` folder with an entity-hub type."""
     inside = rel.removeprefix(f"{kb}/")
-    return inside.split("/", 1)[0] == "Entities" and normalize(frontmatter.get("type")) == "entity"
+    return inside.split("/", 1)[0] == "Entities" and note_types.entity_hub(frontmatter.get("type"))
 
 
 def _page_anchor_kind(
@@ -1646,8 +1646,9 @@ def _page_anchor_kind(
     and `hub` membership; the one caller (`_walk_page_entries`) loads it once
     per build and passes it here for every page, so the effective registry
     is never re-read per page. `entity` stays keyed on the hardcoded
-    `Entities` folder plus a `type: entity` frontmatter value — that kind is
-    not configurable through this registry (design.md decision 3).
+    `Entities` folder plus a `type` value that `note_types.entity_hub`
+    selects — that kind is not configurable through this registry (design.md
+    decision 3).
     """
     from . import activation_conventions, vault
 

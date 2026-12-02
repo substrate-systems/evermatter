@@ -50,7 +50,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
-from . import foreground_priority, markdown_relations
+from . import foreground_priority, markdown_relations, note_types
 from .entity_candidates import _aliases as alias_values
 from .entity_candidates import identity_key
 from .entity_types import EntityTypeRegistry
@@ -592,7 +592,7 @@ def registry_from_facts(
             continue
         if name.casefold() == "index.md":
             continue
-        if fields["type"].casefold() != "entity":
+        if not note_types.entity_hub(fields["type"]):
             continue
         if fields["status"].casefold() != "active":
             continue
