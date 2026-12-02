@@ -37,7 +37,24 @@ def _short_path(path: Path) -> Path:
     return Path(result.value)
 
 
+def _filesystem_name(path: Path) -> str:
+    name = ctypes.create_unicode_buffer(261)
+    root = path.drive + "\\"
+    assert ctypes.windll.kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, len(name))
+    return name.value
+
+
 def _alternate_volume_directory(tmp_path: Path) -> Path:
+    # The NTFS CI gate names its second volume, so a missing or non-NTFS one fails here
+    # instead of the test quietly crossing to whatever other drive the runner offers.
+    named = os.environ.get("EXOMEM_HELD_ALTERNATE_DIR")
+    if named:
+        named_root = Path(named)
+        assert named_root.drive.casefold() != tmp_path.drive.casefold(), named
+        assert _filesystem_name(named_root) == "NTFS", f"{named} is not on an NTFS volume"
+        directory = named_root / f"exomem-held-fs-{uuid.uuid4().hex}"
+        directory.mkdir(parents=True)
+        return directory
     candidates: list[Path] = []
     for variable in ("USERPROFILE", "RUNNER_TEMP", "TEMP"):
         value = os.environ.get(variable)
