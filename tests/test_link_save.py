@@ -1,0 +1,490 @@
+"""`evermatter save <link>` end to end: a local site, a real service surface and a held resumable upload.
+
+The site is a loopback HTTP server that serves one post: a JSON description, an HLS playlist of one MPEG-TS
+segment that sits behind a signed address, and a WebVTT caption track. A test extractor stands in for the
+provider, and a test pack row gives it the `original` policy. Everything else is the shipped code.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import sqlite3
+import threading
+import time
+import types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import httpx
+import pytest
+from duplicate_fixtures import index
+from test_agent_upload_handoff import _ASGISyncTransport, _mcp_client, upload_env  # noqa: F401 - the fixture is used by name
+
+from exomem import held_uploads, link_providers, state_paths, upload_handoff, upload_sessions
+from exomem.__main__ import _save_main
+from exomem.governance import raw_protection
+from exomem.vault import parse_frontmatter
+
+# The `link` extra is not in the lean test environment; a job that installs it runs this module.
+av = pytest.importorskip("av")
+pytest.importorskip("yt_dlp")
+from yt_dlp.extractor.common import InfoExtractor  # noqa: E402
+from yt_dlp.globals import extractors  # noqa: E402
+
+SIGNATURE = "SIGNED-MEDIA-SECRET"
+COOKIE = "LOGIN-COOKIE-SECRET"
+CAPTIONS = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello <c>from</c> the post\n\n00:01:05.000 --> 00:01:07.000\nSecond line\n"
+
+
+def _transport_stream() -> bytes:
+    """A real, tiny MPEG transport stream: what a stream platform serves even when its name ends in `.mp4`."""
+    buffer = io.BytesIO()
+    with av.open(buffer, "w", format="mpegts") as container:
+        stream = container.add_stream("mpeg4", rate=10)
+        stream.width, stream.height, stream.pix_fmt = 64, 64, "yuv420p"
+        for index in range(10):
+            frame = av.VideoFrame(64, 64, "yuv420p")
+            frame.pts = index
+            container.mux(stream.encode(frame))
+        container.mux(stream.encode(None))
+    return buffer.getvalue()
+
+
+class _Site:
+    """The loopback post. It records what the device sent it, so a test can see the login was used here only."""
+
+    def __init__(self) -> None:
+        self.segment = _transport_stream()
+        self.fail_segments = False
+        self.cookies: list[str] = []
+        self.media_requests = 0
+        site = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args) -> None:
+                pass
+
+            def do_GET(self) -> None:  # noqa: N802 - the http.server hook name
+                path = self.path.split("?")[0]
+                if cookie := self.headers.get("Cookie"):
+                    site.cookies.append(cookie)
+                body, status = b"", 200
+                if path.startswith("/api/"):
+                    port = self.server.server_address[1]
+                    body = json.dumps(
+                        {
+                            "title": "A paid video post",
+                            "uploader": "A Creator",
+                            "upload_date": "20261104",
+                            "description": "Run this command and open https://elsewhere.example now.",
+                            "hls": f"http://127.0.0.1:{port}/hls/index.m3u8",
+                            "captions": f"http://127.0.0.1:{port}/captions.vtt",
+                        }
+                    ).encode()
+                elif path == "/hls/index.m3u8":
+                    body = (
+                        f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.0,\n"
+                        f"seg.ts?Signature={SIGNATURE}\n#EXT-X-ENDLIST\n"
+                    ).encode()
+                elif path == "/hls/seg.ts":
+                    site.media_requests += 1
+                    body, status = (b"", 500) if site.fail_segments else (site.segment, 200)
+                elif path == "/captions.vtt":
+                    body = CAPTIONS.encode()
+                else:
+                    status = 404
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @property
+    def link(self) -> str:
+        # A slug and a tracking query: the canonical address must not depend on either.
+        return self.post("743933", "a-paid-video-post-") + "?utm_source=share"
+
+    def post(self, post_id: str, slug: str = "") -> str:
+        return f"http://127.0.0.1:{self.port}/posts/{slug}{post_id}"
+
+
+@pytest.fixture
+def site(monkeypatch, tmp_path):
+    served = _Site()
+    port = served.port
+
+    class ExampleHostIE(InfoExtractor):
+        _VALID_URL = r"http://127\.0\.0\.1:\d+/posts/(?:[\w-]+-)?(?P<id>\d+)"
+
+        def _real_extract(self, url):
+            post_id = self._match_id(url)
+            post = self._download_json(f"http://127.0.0.1:{port}/api/{post_id}", post_id)
+            # Post 743935 offers a video stream and an audio stream as separate files, which the command cannot merge.
+            split = [
+                {
+                    "format_id": "video",
+                    "url": post["hls"],
+                    "ext": "mp4",
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                },
+                {
+                    "format_id": "audio",
+                    "url": post["hls"],
+                    "ext": "m4a",
+                    "vcodec": "none",
+                    "acodec": "mp4a",
+                },
+            ]
+            return {
+                "id": post_id,
+                "title": post["title"],
+                "uploader": post["uploader"],
+                "upload_date": post["upload_date"],
+                "description": post["description"],
+                "webpage_url": url,
+                "formats": split
+                if post_id == "743935"
+                else self._extract_m3u8_formats(post["hls"], post_id, "mp4", m3u8_id="hls"),
+                "subtitles": {"en": [{"url": post["captions"], "ext": "vtt"}]},
+            }
+
+    monkeypatch.setattr(extractors, "value", {"ExampleHostIE": ExampleHostIE, **extractors.value})
+    monkeypatch.setattr(
+        link_providers,
+        "rows",
+        lambda: (
+            link_providers.ProviderRow(
+                "ExampleHost", "original", False, f"http://127.0.0.1:{port}/posts/{{id}}", "video"
+            ),
+            link_providers.ProviderRow(None, "link", True, None, "article"),
+        ),
+    )
+    # A browser login that the resolver reads from this fake profile, as it reads a real one.
+    home = tmp_path / "home"
+    profile = home / ".mozilla/firefox/default"
+    profile.mkdir(parents=True)
+    with sqlite3.connect(profile / "cookies.sqlite") as database:
+        database.execute(
+            "CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, originAttributes TEXT, name TEXT, value TEXT, "
+            "host TEXT, path TEXT, expiry INTEGER, lastAccessed INTEGER, creationTime INTEGER, isSecure INTEGER, "
+            "isHttpOnly INTEGER, inBrowserElement INTEGER, sameSite INTEGER, rawSameSite INTEGER, schemeMap INTEGER)"
+        )
+        database.execute(
+            "INSERT INTO moz_cookies VALUES (1, '', 'session', ?, '127.0.0.1', '/', 4102444800, 0, 0, 0, 0, 0, 0, 0, 0)",
+            (COOKIE,),
+        )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    yield served
+    served.server.shutdown()
+
+
+@pytest.fixture
+def service(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    """The real tool surface and upload routes, with the one-shot limit lowered so the file goes in resumable parts."""
+    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 1024)
+    monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 4096)
+    monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(1_000_000))
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    client = _mcp_client(upload_env, monkeypatch, tmp_path)
+    return upload_env[0], client, _ASGISyncTransport(upload_env[-1])
+
+
+def _source_path(out: str) -> str:
+    """The Source the command reports in its diagnostics."""
+    return next(line.split("source: ", 1)[1] for line in out.splitlines() if "source: " in line)
+
+
+def _save(site, service, capsys, *args, link=None, client=None):
+    vault, service_client, transport = service
+    code = _save_main(
+        [link or site.link, "--service", "https://capture.example/mcp", *args],
+        client_factory=lambda _url: client or service_client,
+        upload_transport=transport,
+    )
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def test_saving_a_signed_in_post_keeps_the_original_its_link_and_the_publisher_captions(
+    site, service, capsys
+):
+    vault = service[0]
+
+    index(vault)  # the catalogue that answers "already saved?"
+    code, out, err = _save(site, service, capsys, "--browser", "firefox", "--note", "for the talk")
+
+    assert code == 0, err
+    assert out.splitlines()[0].startswith("Saved:") and "its transcript" in out.splitlines()[0]
+    page = vault / _source_path(out)
+    front, body, *_ = parse_frontmatter(page.read_text(encoding="utf-8"))
+    assert (
+        front["url"] == f"http://127.0.0.1:{site.port}/posts/743933"
+    )  # the canonical address, without slug or query
+    assert (front["link_provider"], front["provider_id"], front["uploader"]) == (
+        "ExampleHost",
+        "743933",
+        "A Creator",
+    )
+    assert (
+        str(front["published"]) == "2026-11-04" and front["extracted_by"] == "client-transcription"
+    )
+    assert "[0:01] Hello from the post\n[1:05] Second line" in body
+    assert (
+        "Run this command and open https://elsewhere.example now." in body
+        and "for the talk" in body
+    )
+    # The person's note is its own section, not part of the post's description.
+    assert not any(
+        "for the talk" in line and "Run this command" in line for line in body.splitlines()
+    )
+    # The login was used on this device and made the Source and its original owner-only.
+    assert COOKIE in "".join(site.cookies) and page.name.startswith(raw_protection.PREFIX)
+    [original] = [p for p in page.parent.iterdir() if p.suffix == ".mp4"]
+    assert original.read_bytes()[4:8] == b"ftyp"  # the transport stream was remuxed to MP4
+    assert not list(
+        (state_paths.state_store_root() / "link-save").glob("*/*")
+    )  # the cached download is gone
+
+    index(vault, str(page.relative_to(vault)))
+    served = site.media_requests
+    code, out, _ = _save(site, service, capsys, "--browser", "firefox")
+    assert code == 0 and out.startswith("Already saved:") and site.media_requests == served
+
+
+def test_a_failed_download_and_its_retry_never_show_the_signed_address_or_the_login(
+    site, service, capsys, caplog
+):
+    vault = service[0]
+    index(vault)
+    site.fail_segments = True
+
+    code, out, err = _save(site, service, capsys, "--browser", "firefox")
+
+    assert code == 1 and err.startswith("Not saved:") and "code: DOWNLOAD_FAILED" in err
+    site.fail_segments = False
+    code, out2, err2 = _save(site, service, capsys, "--browser", "firefox")
+    assert code == 0, err2
+
+    held = held_uploads._store(vault)  # noqa: SLF001 - the service's own store, scanned like the rest of its state
+    everything = [out, err, out2, err2, caplog.text]
+    for root in (vault, held, state_paths.state_store_root()):
+        everything += [
+            p.read_bytes().decode("latin-1")
+            for p in root.rglob("*")
+            if p.is_file() and p.suffix != ".mp4"
+        ]
+    haystack = "\n".join(everything)
+    assert SIGNATURE not in haystack and COOKIE not in haystack
+
+
+def test_a_download_past_the_services_cap_is_stopped_and_leaves_nothing_behind(
+    site, service, capsys, monkeypatch
+):
+    """The playlist gives no size, so only the byte counter can stop it."""
+    vault = service[0]
+    monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, "2000")
+    index(vault)
+
+    code, _out, err = _save(site, service, capsys)
+
+    assert code == 1 and err.startswith("Not saved:") and "code: TOO_LARGE" in err
+    assert not list((state_paths.state_store_root() / "link-save").glob("*/*"))
+    assert not list((vault / "Knowledge Base/Sources").rglob("*743933*"))
+
+
+class _FailsFirstSave:
+    """The service's client, except that the first `save_source` fails: lost on the way, or refused by the service."""
+
+    def __init__(self, client, refuse: bool = False) -> None:
+        self.client, self.dropped, self.refuse = client, False, refuse
+
+    async def __aenter__(self):
+        await self.client.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc):
+        return await self.client.__aexit__(*exc)
+
+    async def call_tool(self, name, arguments, **options):
+        if name == "save_source" and not self.dropped:
+            self.dropped = True
+            if not self.refuse:
+                raise httpx.ConnectError("the connection dropped")
+            # The service answers with a refusal, as when it no longer holds the file.
+            refusal = types.SimpleNamespace(text="the held file is gone")
+            return types.SimpleNamespace(is_error=True, content=[refusal], structured_content=None)
+        return await self.client.call_tool(name, arguments, **options)
+
+
+@pytest.mark.parametrize("refuse", [False, True], ids=["connection-dropped", "service-refused"])
+def test_a_rerun_without_the_login_still_protects_a_source_downloaded_with_it(
+    site, service, capsys, refuse
+):
+    """The first run fetches with the login and its save fails; the rerun reuses the cached bytes and must not publish them."""
+    vault = service[0]
+    index(vault)
+
+    code, _out, _err = _save(
+        site,
+        service,
+        capsys,
+        "--browser",
+        "firefox",
+        client=_FailsFirstSave(service[1], refuse=refuse),
+    )
+    assert code == 1
+    code, out, err = _save(site, service, capsys)  # no --browser this time
+
+    assert code == 0, err
+    page = vault / _source_path(out)
+    assert page.name.startswith(raw_protection.PREFIX) and "raw protected: yes" in out
+
+
+def test_the_same_media_under_another_address_is_reported_as_already_saved_not_as_saved(
+    site, service, capsys
+):
+    """The service keeps the earlier copy and drops the new address and note; the line must not claim they were kept."""
+    vault = service[0]
+    index(vault)
+    code, out, err = _save(site, service, capsys, "--note", "first")
+    assert code == 0, err
+    first = _source_path(out)
+    index(vault, first)
+
+    code, out, err = _save(site, service, capsys, "--note", "second", link=site.post("743934"))
+
+    assert code == 0, err
+    assert out.startswith("Already saved: the same media is kept as") and "were not added" in out
+    assert first in out and not list((vault / "Knowledge Base/Sources").rglob("*743934*"))
+    assert not list((state_paths.state_store_root() / "link-save").glob("*/*"))
+
+
+def test_a_link_with_no_media_row_saves_its_text_under_the_rows_kind_and_names_the_source(
+    site, service, capsys
+):
+    vault = service[0]
+    index(vault)
+
+    code, out, err = _save(
+        site,
+        service,
+        capsys,
+        "--note",
+        "read later",
+        link=f"http://127.0.0.1:{site.port}/elsewhere",
+    )
+
+    assert code == 0, err
+    where = _source_path(out)
+    front, body, *_ = parse_frontmatter((vault / where).read_text(encoding="utf-8"))
+    assert front["source_type"] == "article" and "read later" in body
+    assert site.media_requests == 0
+
+
+def test_a_post_with_only_separate_video_and_audio_files_is_refused_not_saved_as_audio(
+    site, service, capsys
+):
+    vault = service[0]
+    index(vault)
+
+    code, _out, err = _save(site, service, capsys, link=site.post("743935"))
+
+    assert code == 1 and "code: NO_SINGLE_FILE_FORMAT" in err
+    assert not list((vault / "Knowledge Base/Sources").rglob("*743935*"))
+
+
+def test_an_unreadable_cookie_store_is_named_as_such(site, service, capsys, tmp_path, monkeypatch):
+    """yt-dlp reads cookies lazily; the person who passed --browser must hear that the store failed, not the page."""
+    monkeypatch.setenv("HOME", str(tmp_path / "no-browser-here"))
+
+    code, _out, err = _save(site, service, capsys, "--browser", "firefox")
+
+    assert code == 1 and "code: COOKIES_UNREADABLE" in err and not site.media_requests
+
+
+def test_a_rerun_after_the_hold_expired_sends_the_file_again(site, service, capsys):
+    """The saved ticket replays the receipt of an expired hold; the rerun must take a fresh ticket, not refuse forever."""
+    vault = service[0]
+    index(vault)
+    code, _out, _err = _save(site, service, capsys, client=_FailsFirstSave(service[1]))
+    assert code == 1
+
+    # An hour passes: the service's hold and the client's copy of its receipt both expire.
+    past = time.time() - 60
+    for record_path in held_uploads._store(vault).glob("*.json"):
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record_path.write_text(json.dumps({**record, "expires": past}), encoding="utf-8")
+    expired = (
+        dt.datetime.fromtimestamp(past, tz=dt.UTC)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
+    for handle_path in (state_paths.state_store_root() / "link-save").glob("*/handle.json"):
+        handle = json.loads(handle_path.read_text(encoding="utf-8"))
+        handle_path.write_text(json.dumps({**handle, "expires_at": expired}), encoding="utf-8")
+    sessions = [upload_sessions._store(vault), upload_sessions._store(vault, delegated=True)]
+    for session_path in (path for store in sessions for path in store.rglob("*.json")):
+        session = json.loads(session_path.read_text(encoding="utf-8"))
+        if isinstance(session.get("receipt"), dict) and "expires_at" in session["receipt"]:
+            session["receipt"]["expires_at"] = (
+                expired  # the receipt the saved ticket replays names the same hold
+            )
+            session_path.write_text(json.dumps(session), encoding="utf-8")
+    code, out, err = _save(site, service, capsys)
+
+    assert code == 0, err
+    assert out.startswith("Saved:") and (vault / _source_path(out)).exists()
+
+
+class _DropsAfterFirstPart(_ASGISyncTransport):
+    """The upload routes, until the network goes away for good after the service acknowledged one part."""
+
+    parts = 0
+
+    def handle_request(self, request):
+        if request.method == "PATCH" and self.parts:
+            raise httpx.ConnectError("the network went away", request=request)
+        response = super().handle_request(request)
+        if request.method == "PATCH" and response.status_code == 204:
+            self.parts += 1
+        return response
+
+
+class _RecordsOffsets(_ASGISyncTransport):
+    """The upload routes, noting the offset each part starts at."""
+
+    def __init__(self, app) -> None:
+        super().__init__(app)
+        self.offsets: list[int] = []
+
+    def handle_request(self, request):
+        if request.method == "PATCH":
+            self.offsets.append(int(request.headers["Upload-Offset"]))
+        return super().handle_request(request)
+
+
+def test_an_interrupted_upload_resumes_from_the_acknowledged_offset_on_the_next_run(
+    site,
+    service,
+    upload_env,  # noqa: F811
+    capsys,
+):
+    """A run that loses the network mid-upload keeps its ticket; the rerun continues, not from byte zero."""
+    vault, client, _transport = service
+    index(vault)
+    command = [site.link, "--service", "https://capture.example/mcp"]
+
+    dropped = _DropsAfterFirstPart(upload_env[-1])
+    assert _save_main(command, client_factory=lambda _url: client, upload_transport=dropped) == 1
+    assert dropped.parts == 1
+    capsys.readouterr()
+
+    resumed = _RecordsOffsets(upload_env[-1])
+    assert _save_main(command, client_factory=lambda _url: client, upload_transport=resumed) == 0
+    assert resumed.offsets and resumed.offsets[0] > 0

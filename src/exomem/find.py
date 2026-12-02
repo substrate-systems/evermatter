@@ -26,7 +26,7 @@ from functools import partial, wraps
 from inspect import signature as inspect_signature
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from . import (
     call_spans,
@@ -823,8 +823,10 @@ class FreshnessSnapshot:
                     pending=self._pending, parents_only=True,
                 )
                 parents = {path: row.parent for path, row in metadata.items()}
-        except RetrievalIndexWarming:
-            if _managed_reader():
+        except RetrievalIndexWarming as error:
+            # A deadline refusal is no catalogue still being built: the offline file reads would
+            # run on past the deadline for an answer the search no longer has time to give.
+            if _managed_reader() or isinstance(error, SearchDeadlineReached):
                 raise
             if self._timings is not None and (stage := self._timings.current_stage()) is not None:
                 self._timings.mark_source(stage, find_types.SOURCE_COMPUTED)
@@ -2794,7 +2796,8 @@ def find(
                     if outside_selection.select is None or outside_selection.hydrate is None:
                         return set(paths)
                     try:
-                        outside_paths = outside_selection.select(set(paths))
+                        with _optional_lane(_OUTSIDE_KB_STAGE):
+                            outside_paths = outside_selection.select(set(paths))
                     except RetrievalIndexWarming:
                         return set(paths)
                     if outside_paths is None:
@@ -2802,11 +2805,12 @@ def find(
                 strong_paths: set[str] = set()
                 if outside_paths:
                     try:
-                        metadata = _managed_page_metadata(
-                            vault_root, set(paths), scope="vault",
-                            freshness_key=snapshot.for_scope("vault"), pending=pending,
-                            include_ranking=True,
-                        )
+                        with _optional_lane(_OUTSIDE_KB_STAGE):
+                            metadata = _managed_page_metadata(
+                                vault_root, set(paths), scope="vault",
+                                freshness_key=snapshot.for_scope("vault"), pending=pending,
+                                include_ranking=True,
+                            )
                     except RetrievalIndexWarming:
                         return set(paths)
                     if any(row.view is None or row.ranking is None for row in metadata.values()):
@@ -3000,8 +3004,9 @@ def find(
                     scope=annotation_scope, freshness_key=snapshot.for_scope(annotation_scope),
                     plan=filter_plan, pending=pending,
                 )
-            except (RetrievalIndexWarming, structured_filters.FilterError):
-                if managed_runtime:
+            except (RetrievalIndexWarming, structured_filters.FilterError) as error:
+                # As for the parents read: the offline fallback never follows a deadline refusal.
+                if managed_runtime or isinstance(error, SearchDeadlineReached):
                     raise
                 # Keep held pending views on their frozen descriptors; only
                 # sidecar rows take the offline canonical fallback.
@@ -3571,6 +3576,7 @@ def _select_indexed_unit_records(
     except (RetrievalIndexWarming, structured_filters.FilterError):
         if _managed_reader():
             raise
+        # Kept after a deadline refusal too: it reads only the found hits' parents, a bounded read.
         return _hydrate_indexed_unit_records(
             vault_root, indexed, plan=plan, stale_out=stale_out, parent_reads=parent_reads,
         )
@@ -4154,7 +4160,6 @@ def _search_semantic_units_ending_at_deadline(vault_root: Path, query: str, **kw
         if lexstore.stopped_in_search(unavailable.readiness):
             request_budget.note_truncated("semantic_units")
         _raise_catalog_outcome(unavailable.readiness)
-        raise
 
 
 def _find_semantic_units(
@@ -5176,9 +5181,16 @@ class RetrievalIndexWarming(cli_ops.OpError):
     Carries the warming fields both as direct attributes (``complete``,
     ``status``, ``retry_after_ms``) and inside ``OpError.details`` so the shared
     envelope projects them unchanged.
+
+    The message is the class's own fixed text and the details hold only the closed ``site``, the
+    status and the retry and wait fields (the dispatcher adds a request id), so the terminal filter
+    has nothing in them to scan (``OpError.fixed_terminal``) and no census walk of a governed vault
+    precedes the refusal.
     """
 
     CODE = "RETRIEVAL_INDEX_WARMING"
+    fixed_terminal = True
+    MESSAGE = "the maintained semantic recall index is still warming; retry the exact recall shortly"
 
     def __init__(
         self,
@@ -5187,9 +5199,6 @@ class RetrievalIndexWarming(cli_ops.OpError):
         status: str = "warming",
         retry_after_ms: int = _RETRIEVAL_WARMING_RETRY_MS,
         waited_ms: int | None = None,
-        message: str = (
-            "the maintained semantic recall index is still warming; retry the exact recall shortly"
-        ),
     ) -> None:
         # The vocabulary is enforced HERE, not by a test reading source shapes.
         # This envelope reaches REST and MCP verbatim, so a site built from an
@@ -5229,7 +5238,7 @@ class RetrievalIndexWarming(cli_ops.OpError):
             "n/a" if waited_ms is None else waited_ms,
             request_id or "unbound",
         )
-        super().__init__(self.CODE, message, details=details)
+        super().__init__(self.CODE, self.MESSAGE, details=details)
 
 
 #: How long a caller waits before it asks again. The retry meets the same cold read, which the cut read
@@ -5248,24 +5257,40 @@ class SearchDeadlineReached(RetrievalIndexWarming):
     """
 
     CODE = cli_ops.SEARCH_DEADLINE_REACHED
+    # Declared again: the terminal filter reads each class's own declaration, not an inherited one.
     fixed_terminal = True
+    MESSAGE = f"This search ran out of time before it finished reading the index. {cli_ops.remediation_for(CODE)}"
 
     def __init__(self, *, site: str) -> None:
-        super().__init__(
-            site=site,
-            status="temporarily_unavailable",
-            retry_after_ms=_DEADLINE_RETRY_MS,
-            message=f"This search ran out of time before it finished reading the index. {cli_ops.remediation_for(self.CODE)}",
-        )
+        super().__init__(site=site, status="temporarily_unavailable", retry_after_ms=_DEADLINE_RETRY_MS)
+
+
+#: The optional lane that is reading, whose stage a deadline refusal names in place of the read's own.
+_OPTIONAL_LANE: ContextVar[str | None] = ContextVar("find_optional_lane", default=None)
+
+
+@contextmanager
+def _optional_lane(stage: str) -> Iterator[None]:
+    """Read an optional lane that the search answers without, as `_widening_allowed_paths` does.
+
+    A deadline refusal raised inside ends only that lane, which the caller catches and declines, so the
+    budget names the lane and not the search: the search answered.
+    """
+    token = _OPTIONAL_LANE.set(stage)
+    try:
+        yield
+    finally:
+        _OPTIONAL_LANE.reset(token)
 
 
 def _deadline_refusal(site: str, stage: str) -> SearchDeadlineReached:
     """The refusal of a search whose required read `stage` the request's deadline stopped.
 
     Only a search that a bound budget stops gets here (`reading_within_budget`): its client is about to
-    stop listening, so the call ends now and its budget names the cut stage.
+    stop listening, so the call ends now and its budget names the cut stage, or the optional lane
+    that was reading (`_optional_lane`).
     """
-    request_budget.note_truncated(stage)
+    request_budget.note_truncated(_OPTIONAL_LANE.get() or stage)
     return SearchDeadlineReached(site=site)
 
 
@@ -5285,7 +5310,7 @@ def reading_within_budget() -> Iterator[None]:
         yield
 
 
-def _raise_catalog_outcome(readiness: object) -> None:
+def _raise_catalog_outcome(readiness: object) -> NoReturn:
     outcome = str(getattr(readiness, "status", "stale"))
     from . import lexstore
 
@@ -8324,28 +8349,29 @@ def _widening_allowed_paths(
     from . import lexstore
 
     try:
-        if plan is not None:
-            eligible = _resolve_eligible_filter_paths(
-                vault_root,
-                scope="vault",
-                plan=plan,
-                snapshot=snapshot,
-            )
-        else:
-            empty = structured_filters.compile_filter(None)
-            result = lexstore.search_eligible_parent_paths_result(
-                vault_root,
-                structured_filters.plan_index_eligibility(empty),
-                scope="vault",
-                freshness=freshness,
-            )
-            if lexstore.stopped_in_search(result.readiness):
-                request_budget.note_truncated(_OUTSIDE_KB_STAGE)
-            if not result.readiness.complete or result.value is None:
-                return None
-            eligible = set(result.value)
+        with _optional_lane(_OUTSIDE_KB_STAGE):
+            if plan is not None:
+                eligible = _resolve_eligible_filter_paths(
+                    vault_root,
+                    scope="vault",
+                    plan=plan,
+                    snapshot=snapshot,
+                )
+            else:
+                empty = structured_filters.compile_filter(None)
+                result = lexstore.search_eligible_parent_paths_result(
+                    vault_root,
+                    structured_filters.plan_index_eligibility(empty),
+                    scope="vault",
+                    freshness=freshness,
+                )
+                if lexstore.stopped_in_search(result.readiness):
+                    request_budget.note_truncated(_OUTSIDE_KB_STAGE)
+                if not result.readiness.complete or result.value is None:
+                    return None
+                eligible = set(result.value)
     except SearchDeadlineReached:
-        request_budget.note_truncated(_OUTSIDE_KB_STAGE)
+        # The refusal named this stage already (`_optional_lane`); the search answers without the widening.
         return None
     except RetrievalIndexWarming:
         return None
@@ -8556,6 +8582,12 @@ def _find_outside_kb(
             return []
         raise
     except Exception as e:  # noqa: BLE001 — widening must never break find
+        if isinstance(e, lexstore.CatalogUnavailable) and lexstore.stopped_in_search(e.readiness):
+            # The deadline stopped the older path's query: the widening is optional, so the search answers
+            # without it and its budget names the lane, as the maintained branch above does.
+            request_budget.note_truncated(_OUTSIDE_KB_STAGE)
+            _mark_source(timings, stage_name, find_types.SOURCE_DECLINED)
+            return []
         log.warning("requested widening lexical sidecar failed: %s", e)
         if managed:
             # `declined` is the managed reader's contract: it asked an index
@@ -8932,15 +8964,22 @@ def _keyword_match_paths(
         if not catalog_result.readiness.complete:
             _raise_catalog_outcome(catalog_result.readiness)
         return _merged(list(catalog_result.value or []))
-    indexed = lexstore.search_substring(
-        vault_root,
-        query_norm,
-        scope=scope,
-        freshness=freshness,
-        repair=repair,
-        k=persistent_k,
-        allowed_paths=allowed_paths,
-    )
+    try:
+        indexed = lexstore.search_substring(
+            vault_root,
+            query_norm,
+            scope=scope,
+            freshness=freshness,
+            repair=repair,
+            k=persistent_k,
+            allowed_paths=allowed_paths,
+        )
+    except lexstore.CatalogUnavailable as unavailable:
+        # The older path's query stopped at the deadline: the same retry and stage as the maintained branch.
+        if not lexstore.stopped_in_search(unavailable.readiness):
+            raise
+        request_budget.note_truncated("keyword")
+        _raise_catalog_outcome(unavailable.readiness)
     if indexed is not None:
         return _merged(indexed)
     if lexstore.backend() != "python":

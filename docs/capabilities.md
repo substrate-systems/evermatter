@@ -8,12 +8,12 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 
 ## Summary
 
-- Product commands: 45
-- Tier 1 commands: 40
+- Product commands: 46
+- Tier 1 commands: 41
 - Tier 2 commands: 5
-- Public MCP tools: 36
-- REST commands: 41
-- CLI commands: 41
+- Public MCP tools: 37
+- REST commands: 42
+- CLI commands: 42
 - Hand-registered MCP tools: none
 
 ## Hosted Cell Capability Boundary
@@ -53,6 +53,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | govern_memory | Direct inputs | govern_memory |
 | import_memory | file, start, select, plan, apply, cancel, finish, propose, apply-proposal, acknowledge | adoption_studio |
 | inspect_name_drift | Direct inputs | inspect_name_drift |
+| inspect_source_url | Direct inputs | inspect_source_url |
 | maintain_memory | Direct inputs | maintain_memory |
 | manage_faces | Direct inputs | manage_faces |
 | manage_memory_file | Direct inputs | manage_memory_file |
@@ -87,6 +88,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | inspect_captured_sources | 1 | MCP, REST, CLI | read | no | - | inspect_captured_sources | system*, record_id, cursor, limit | List canonical captured revisions with complete-publication and exact-index observations. |
 | inspect_capture_erasure_policy | 1 | MCP, REST, CLI | read | no | - | - | system* | Read whether current host policy enables erasure for one opaque identity system. |
 | erase_captured_source | 1 | MCP, REST, CLI | write | no | - | - | operation_id*, source_identity*, expected_source_ref*, expected_source_hash*, response_detail | Advance retirement of one captured Source incarnation and report each component's progress. |
+| inspect_source_url | 1 | MCP, REST, CLI | read | no | - | inspect_source_url | url* | List the Sources you may read that hold one web address, at most five, and the largest file the service accepts. |
 | inspect_name_drift | 1 | MCP, REST, CLI | read | no | - | inspect_name_drift | cursor, limit | List pages whose file name no longer follows their title, with the name each would get today. |
 | coordination_status | 1 | MCP, REST, CLI | read | no | - | coordination_status | - | Read writer-lease health during outages. |
 | bootstrap | 1 | MCP, REST, CLI | read | no | - | bootstrap | profile, workflow, skill_contract, section, topic | Read Evermatter's contract and live settings when missing or changed; reuse while current. |
@@ -101,7 +103,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | supersede_note | 1 | MCP, REST, CLI | write | yes | old_path | replace | old_path*, content*, title*, slug, note_type, reason, project, projects, sources, tags, status, severity, pattern_type, domain, started, duration, hypothesis, n, concluded, outcome, medium, recorded, published, host, editor, bridge_of, bridge_scope, bridge_review, project_category, validate_only, draft_id, draft_hash, draft_token, relation_disposition, relation_review_hash, relation_review_reason, vocabulary_decision, response_detail | Supersede compiled memory with a new version. |
 | reserve_source_capture | 1 | MCP, REST, CLI | write | no | - | - | source_identity*, request_sha256*, capture_wire_version, response_detail | Reserve exact text-capture admission without sending or retaining its content. |
 | settle_source_capture | 1 | MCP, REST, CLI | write | no | - | - | reservation*, retire_owned, response_detail | Close local capture admission or observe its retained receipt under the canonical boundary. |
-| capture_source | 1 | MCP, REST, CLI | write | no | - | add, propose_compilation | title*, content, slug, source_type, url, tags, why_captured, compile_guidance, suggested_title, source_kind, domain, projects, files, adoption, raw_protection, source_identity, expected_sha256, correction, passages, capture_reservation, document_form, custody_only, import_identity, sensitivity, response_detail | Save Source text or original files. |
+| capture_source | 1 | MCP, REST, CLI | write | no | - | add, propose_compilation | title*, content, slug, source_type, url, tags, why_captured, compile_guidance, suggested_title, source_kind, domain, projects, files, adoption, raw_protection, source_identity, expected_sha256, correction, passages, capture_reservation, document_form, custody_only, import_identity, sensitivity, link, transcriptions, response_detail | Save Source text or original files. |
 | episode_memory | 1 | MCP, REST, CLI | write | yes | - | episode_memory | action*, episode, subject, summary, worked_on, decided, open, said, about, client, candidate, proposal, disposition, reason, input_revision, journal_digest, materials, material_key, order, max_leaves, postcommit, sensitivity, response_detail | Save a recap for later sessions. |
 | prepare_note | 1 | MCP, REST, CLI | read | no | - | propose_compilation | sources*, suggested_title | Prepare a sourced note without saving. |
 | preserve_evidence | 1 | MCP, REST, CLI | write | no | - | preserve | scope*, category*, filename*, content*, description, raw_protection, sensitivity, response_detail | Preserve text as append-only proof. |

@@ -102,6 +102,14 @@ frame-codecs = [
     # until a faster-whisper release carries SYSTRAN/faster-whisper#1495.
     "av>=11,<19",
 ]
+# `evermatter save <link>`: resolves and downloads media on the person's own device. Plain
+# yt-dlp (Unlicense), never `yt-dlp[default]`, whose extra pulls a GPL library. Only a minimum
+# version, because extractor fixes ship upstream. PyAV remuxes a transport stream to MP4 with
+# no ffmpeg install; it shares the bound of `frame-codecs`.
+link = [
+    "yt-dlp>=2026.11.23",
+    "av>=11,<19",
+]
 embeddings = [
     "sentence-transformers>=2.7",
     "torch>=2.12",

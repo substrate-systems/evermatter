@@ -149,3 +149,51 @@ def test_a_malformed_policy_value_refuses_the_render(value: str) -> None:
 
     assert result.returncode != 0
     assert "cellDeletion" in result.stderr
+
+
+def _cellctl_env(*args: str) -> dict[str, Any]:
+    pod = _pod(_helm_template(*args), "cellctl")
+    return _env(pod)
+
+
+def test_cellctl_gets_the_retention_sources_and_maximum_age_and_may_only_list_snapshot_records() -> None:
+    """Defect: the sources or the maximum age never reach cellctl, so every deleted cell's date stays unknown;
+    or the snapshot records are listed with a wider verb than the read that dates them."""
+    sources = [{"kind": "cluster_datastore", "source": "datastore snapshots", "starts": "last_live_key",
+                "retention_seconds": 1_000_000_000, "observed_at": "2026-01-01T00:00:00+00:00"}]
+    arguments = ("--set-json", f"cellctl.keyRetentionSources={json.dumps(sources)}",
+                 "--set-json", "cellctl.keyRetentionMaxAge=7200")
+
+    documents = _helm_template(*arguments)
+    env = _env(_pod(documents, "cellctl"))
+
+    assert json.loads(env["CELLCTL_KEY_RETENTION_SOURCES"]) == sources
+    assert env["CELLCTL_KEY_RETENTION_MAX_AGE"] == "7200"
+    rules = _find(documents, "ClusterRole", "cellctl")["rules"]
+    assert [rule["verbs"] for rule in rules if "etcdsnapshotfiles" in rule["resources"]] == [["list"]]
+
+
+@pytest.mark.parametrize("age", ["0", "-1", "1.5", '"a day"'])
+def test_the_chart_refuses_a_maximum_age_that_is_not_whole_seconds_above_zero(age: str) -> None:
+    """Defect: a zero or negative age renders, and cellctl reads every source as stale at a cell's last live
+    key, so no deleted cell ever gets a date."""
+    result = _helm_render("--set-json", f"cellctl.keyRetentionMaxAge={age}")
+
+    assert result.returncode != 0
+    assert "keyRetentionMaxAge" in result.stderr
+
+
+@pytest.mark.parametrize("source", [
+    {"kind": "control_database", "source": "backups", "retention_seconds": 1, "observed_at": "2026-01-01T00:00:00Z"},
+    {"kind": "control_database", "source": "backups", "starts": "observed_hide", "retention_seconds": 1,
+     "observed_at": "2026-01-01T00:00:00Z"},
+    {"kind": "object_versions", "source": "backups", "starts": "last_live_key", "retention_seconds": 1,
+     "observed_at": "2026-01-01T00:00:00Z"},
+], ids=["no start", "a hide start on a store with no hide listing", "a bucket source naming no bucket"])
+def test_the_chart_refuses_a_retention_source_that_cellctl_would_read_as_unknown(source: dict) -> None:
+    """Defect: a source without its start, or one that counts from a hide that nothing records, renders; cellctl
+    then reads the whole set as unknown and no deleted cell gets a date, which only an upgrade's report shows."""
+    result = _helm_render("--set-json", f"cellctl.keyRetentionSources={json.dumps([source])}")
+
+    assert result.returncode != 0
+    assert "keyRetentionSources" in result.stderr

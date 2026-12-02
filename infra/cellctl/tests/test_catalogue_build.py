@@ -207,6 +207,30 @@ async def test_second_candidate_cannot_occupy_same_nodes_build_slot():
     assert len(cluster.jobs) == 1
 
 
+async def test_a_build_job_the_deploy_tier_cannot_admit_never_stops_another_cells_build():
+    """The build Job runs the target image, so the deploy tier's Job policy can refuse it or, with Kyverno down,
+    fail it. Only that cell's build is lost."""
+    from kubernetes.client.rest import ApiException
+
+    class RefusingCluster(BuildCluster):
+        def run_job(self, manifest):
+            if manifest["metadata"]["namespace"] == namespace_name(CELL):
+                raise ApiException(status=500)
+            super().run_job(manifest)
+
+    other = "bbbbbbbbbbbbbbbb"
+    canary = replace(_row("cccccccccccccccc"), rollout_priority=-1)
+    rows = [canary, _row(), _row(other)]
+    observations = {CELL: _observation(), other: _observation(pod_node="worker-two", ready_pod_ip="10.42.0.3")}
+    observations[canary.cell_id] = _observation(statefulset_image=IMAGE_B, ready_pod_image=IMAGE_B)
+    cluster = RefusingCluster()
+
+    await reconcile._sync_catalogue_builds(cluster, rows, observations, RolloutRow(), IMAGE_B, NOW, WINDOWS,
+                                          CONFIG, allow_schedule=True)
+
+    assert [job["metadata"]["namespace"] for job in cluster.jobs] == [namespace_name(other)]
+
+
 @pytest.mark.parametrize("skip", ["tenant-locked", "unlocked-tenant-locked", "not-running", "flag-off", "identity-conflict", "malformed-custody"])
 async def test_ineligible_cells_receive_no_build_job(skip):
     """Unlocking must not erase tenant-locked custody or let the builder consume its key channel."""

@@ -35,7 +35,9 @@ from . import (
     duplicates,
     indexes,
     lexstore,
+    link_record,
     memory_refs,
+    page_fields,
     project_keys,
     schema,
     sensitivity_classes,
@@ -563,6 +565,8 @@ def add(
     ingested_into: Sequence[str] = (),
     custody_only: bool | None = None,
     sensitivity: Sequence[str] | None = None,
+    link: Mapping[str, str] | None = None,
+    transcript: str | None = None,
     _allocation: Mapping[str, str | None] | None = None,
     _prepare: Callable[[dict], None] | None = None,
     _validate_inputs: Callable[[], None] | None = None,
@@ -610,6 +614,10 @@ def add(
     `correction` is the call's correction, or the `CorrectionPlan` a caller already prepared for it. Preparing scans
     every canonical Source, so a caller that read the predecessor first passes its plan; the plan's guards still fail
     the commit when the predecessor page or its receipt changed since.
+
+    `link` is a validated link record (`link_record.validate`) that comes with an artifact: the page's provider
+    fields and its inert description. `transcript` is a text the client supplied for the artifact; the page records
+    it as `client-transcription`.
 
     `today` is dependency-injectable for tests; defaults to dt.date.today().
     """
@@ -697,6 +705,9 @@ def add(
         source_capture.verify_sha256(expected_sha256, artifact_digest)
         if not content or not content.strip():
             content = _describe_artifact(safe_name, artifact_digest, artifact_size)
+            description = link_record.description_block(link) if link else None
+            if description:
+                content = f"{description}\n\n{content}"
 
     prepared = prepare_source_metadata(
         vault_root, source_schema, content=content, title=title, source_type=source_type,
@@ -908,6 +919,8 @@ def add(
         memory_refs.parse_memory_ref(_import_resume[0].ref) if _import_resume is not None else memory_refs.new_id()
     )
 
+    sidecar_shaped = bool(transcript and artifact is not None)
+    capture_content = content
     source_md = _render_source(
         title=title,
         source_type=kind.key,
@@ -915,7 +928,7 @@ def add(
         url=url,
         tags=tags_clean,
         why_captured=why_captured,
-        content=content,
+        content="" if sidecar_shaped else content,
         exomem_id=exomem_id,
         domain=domain_resolution.key if domain_resolution else None,
         projects=project_keys_clean,
@@ -936,6 +949,11 @@ def add(
         passages=passages,
         extra_lines=(*(episode_lines or ()), *(
             (f"supersedes: {yaml_scalar(correction_plan.old_ref)}",) if correction_plan is not None else ()
+        ), *(
+            f"{name}: {yaml_scalar(value)}"
+            for name, value in link_record.frontmatter_values(
+                link or {}, page_fields.provenance_fields(vault_root)
+            ).items()
         )),
         document_form=form_plan.key,
         identity_check=identity_check,
@@ -946,6 +964,18 @@ def add(
     supersede_writes = _supersede_writes(
         vault_root, supersede_targets, new_path=source_path, stamp_iso=stamp_iso
     )
+    if transcript and artifact is not None:
+        from .preserve import SIDECAR_PRESERVED_NOTES_SENTINEL, render_sidecar_extraction
+
+        # The page takes the shape media reconciliation gives it: the transcript owns `## Extracted text`
+        # and the capture text follows the sentinel. A provider description that holds that heading or the
+        # sentinel is then notes, never the boundary of the transcript. This runs before raw protection
+        # and the preview stamp, which describe the finished page.
+        source_md = render_sidecar_extraction(source_md, text=transcript, engine="client-transcription")
+        source_md = (
+            source_md.rstrip("\n")
+            + f"\n\n{SIDECAR_PRESERVED_NOTES_SENTINEL}\n## Preserved notes\n\n{capture_content.strip()}\n"
+        )
     if artifact is not None:
         from .preserve import set_diarize_pin, set_speech_tracks_pin
 

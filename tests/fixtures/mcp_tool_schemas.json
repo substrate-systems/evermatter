@@ -727,6 +727,7 @@
             "plans.history",
             "writer.status",
             "maintenance.name_drift",
+            "sources.by_url",
             "graph.map",
             "files.overview",
             "files.folders",
