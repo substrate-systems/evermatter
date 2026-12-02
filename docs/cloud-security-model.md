@@ -334,11 +334,11 @@ key watcher; the key custodian limits the locked backups.
   reads that rule back from the provider. The age rule needs the nightly backup to run, so the key watcher
   alerts when the newest finished backup set is older than 36 hours, and when the bucket's rules change.
 - Snapshots on the server node keep copies until K3s prunes them. `node_snapshots_cleared_at` records when
-  none taken before the last live key remain.
+  none taken before the last live key remain. No public policy limits the pruning.
 - Locked backups stay about 31 days by default, plus the provider's delay, because their 30-day lock
   outlasts the 7-day grace. The bucket setting allows a lock of up to 60 days.
 - With the key custodian off, no component purges backups. An old cell's backups in the legacy bucket
-  wait for an operator to empty them.
+  wait for an operator to empty them. No public policy limits how long they stay.
 
 **Changing.** `automate-cell-storage-deletion` still needs its final live verification.
 
