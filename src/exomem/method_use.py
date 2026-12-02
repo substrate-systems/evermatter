@@ -103,6 +103,10 @@ class _Events:
         """Whether the log holds events from `start` on: an earlier first event means no rotation hid one after it."""
         return self.earliest is not None and self.earliest <= start
 
+    def first_covered(self, starts: Sequence[float]) -> int:
+        """The index of the first of the sorted `starts` that `covers` accepts; the others began before the log."""
+        return len(starts) if self.earliest is None else bisect.bisect_left(starts, self.earliest)
+
 
 def _is_skill_page(path: str) -> bool:
     return path.rpartition("/")[2] == vault_skills.SKILL_FILE
@@ -205,16 +209,26 @@ def _resolve_paths(root: Path, references: Iterable[str]) -> dict[str, str | Non
     return paths
 
 
-def _linked_skill_refs(root: Path, path: str, caller: Any) -> list[str]:
-    """The references of the live skills that the skill page at `path` links, as the `skill` block resolves them now."""
+def _linked_skill_paths(root: Path, paths: Iterable[str], caller: Any) -> dict[str, list[str]]:
+    """The page paths of the live skills that each skill page of `paths` links, as the `skill` block resolves them now.
+
+    The links of every page resolve in one `skill_block.linked_batch`, so the catalogue is read once however many
+    skills were read. A page that cannot be read, or links that cannot be resolved, leave `linked_opened` unknown.
+    """
     from . import skill_block
 
+    bodies: dict[str, str] = {}
+    for path in paths:
+        try:
+            _frontmatter, bodies[path], _text = vault.parse_frontmatter((root / path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            log.warning("method use links unreadable: %s", path, exc_info=True)
     try:
-        _frontmatter, body, _text = vault.parse_frontmatter((root / path).read_text(encoding="utf-8"))
-        return [item["ref"] for item in skill_block.linked(root, path, body, caller=caller)]
-    except Exception:  # noqa: BLE001 - the evidence is advisory: links that cannot be read leave linked_opened unknown
-        log.warning("method use links unreadable", exc_info=True)
-        return []
+        batch = skill_block.linked_batch(root, bodies, caller=caller)
+    except Exception:  # noqa: BLE001 - the evidence is advisory: links that cannot be resolved leave linked_opened unknown
+        log.warning("method use links unresolved", exc_info=True)
+        return {}
+    return {path: [linked_path for linked_path, _item in pairs] for path, pairs in batch.items()}
 
 
 def _counted_reads(
@@ -242,44 +256,70 @@ def _linked_opened(
     """How many of the `counted` reads a read of a linked skill followed within the window, with the state of that count.
 
     It is not observed only when a counted read's window has closed inside the log and none followed it; a skill that
-    links no other skill, or that was never read, is unknown.
+    links no other skill, or that was never read, is unknown, and an unknown state has no count.
     """
     if counted is None:
         return {"state": UNKNOWN, "count": None}
     targets = [_read_target(path) for path in linked_paths]
     followed = sum(events.any_between(targets, read, read + _WINDOW_SECONDS) for read in counted)
     closed = any(events.covers(read) and now >= read + _WINDOW_SECONDS for read in counted)
-    return {"state": OBSERVED if followed else NOT_OBSERVED if targets and closed else UNKNOWN, "count": followed}
+    state = OBSERVED if followed else NOT_OBSERVED if targets and closed else UNKNOWN
+    return {"state": state, "count": None if state == UNKNOWN else followed}
 
 
 def _offered_skills(
     rows: Sequence[tuple[float, str | None, str]], offers: dict[str, list[str]], paths: dict[str, str | None],
 ) -> tuple[dict[str, dict[str, Any]], int]:
-    """Each offered skill by page with the times of the responses that offered it, and the responses with no recorded offers."""
-    offered: dict[str, dict[str, Any]] = {}
+    """Each offered skill by page with the sorted times of the responses that offered it, and the responses with no recorded offers.
+
+    One page is one skill however its reference was spelled, and a response offers it once. Rows run newest first, so
+    the reference kept for a page is the newest. Rows share generations, so each generation's references resolve to
+    pages once, and a page's times merge the rows of the generations that offered it, once per distinct set of them.
+    """
+    pages: dict[str, dict[str, str]] = {}  # generation -> page -> the reference the generation lists it by
+    carried: dict[str, list[float]] = {}  # generation -> the times of the rows that carried it
+    generations: dict[str, list[str]] = {}  # page -> the generations that offered it
+    turns: dict[str, list[float]] = {}  # page -> the times of the rows that chose it for their turn and offered it no other way
+    references: dict[str, str] = {}  # page -> its newest reference
     unrecorded = 0
     for at, generation, turn_json in rows:
-        if generation and generation not in offers:
+        listed: dict[str, str] = {}
+        if generation in offers:
+            if generation not in pages:
+                pages[generation] = {}
+                for reference in offers[generation]:
+                    pages[generation].setdefault(paths.get(reference) or reference, reference)
+                for page, reference in pages[generation].items():
+                    references.setdefault(page, reference)
+                    generations.setdefault(page, []).append(generation)
+            carried.setdefault(generation, []).append(float(at))
+            listed = pages[generation]
+        elif generation:
             unrecorded += 1
-        seen = set()
-        for reference in [*offers.get(generation or "", ()), *json.loads(turn_json)]:
-            # One page is one skill, however its reference was spelled, and a response offers it once. Rows run newest
-            # first, so the reference kept is the newest.
-            key = paths.get(reference) or reference
-            if key not in seen:
-                seen.add(key)
-                offered.setdefault(key, {"ref": reference, "starts": []})["starts"].append(float(at))
+        chosen = set()
+        for reference in json.loads(turn_json):
+            page = paths.get(reference) or reference
+            references.setdefault(page, reference)
+            if page not in listed and page not in chosen:
+                chosen.add(page)
+                turns.setdefault(page, []).append(float(at))
+    merged: dict[tuple[str, ...], list[float]] = {}
+    offered: dict[str, dict[str, Any]] = {}
+    for page, reference in references.items():
+        offering = tuple(generations.get(page, ()))
+        if offering not in merged:
+            merged[offering] = sorted(time for generation in offering for time in carried[generation])
+        starts = sorted([*merged[offering], *turns[page]]) if page in turns else merged[offering]
+        offered[page] = {"ref": reference, "starts": starts}
     return offered, unrecorded
 
 
 def _offer_windows(events: _Events, starts: Sequence[float], now: float, *, logging_off: bool) -> tuple[int, int, int]:
-    """How many of `starts` are open, uncovered and closed: each offer is in one, the uncovered first."""
-    open_ = uncovered = 0
-    for start in starts:
-        if logging_off or not events.covers(start):
-            uncovered += 1
-        elif now < start + _WINDOW_SECONDS:
-            open_ += 1
+    """How many of the sorted `starts` are open, uncovered and closed: each offer is in one, the uncovered first."""
+    if logging_off:
+        return 0, len(starts), 0
+    uncovered = events.first_covered(starts)
+    open_ = len(starts) - max(uncovered, bisect.bisect_right(starts, now - _WINDOW_SECONDS))
     return open_, uncovered, len(starts) - open_ - uncovered
 
 
@@ -339,28 +379,27 @@ def report(
         for reference, entry in methods.items()
     }
     counted_offers = {
-        key: _counted_reads(reads, paths.get(entry["ref"]), sorted(entry["starts"]), logging_off=logging_off)
+        key: _counted_reads(reads, paths.get(entry["ref"]), entry["starts"], logging_off=logging_off)
         for key, entry in offered.items()
     }
-    # A skill's links matter only to a skill that was read, and every read skill's links resolve in a second batch.
+    # A skill's links matter only to a skill that was read, and every read skill's links resolve together.
     counted_pages = [
         *((methods[reference]["path"], times) for reference, times in counted_methods.items()),
         *((paths.get(offered[key]["ref"]), times) for key, times in counted_offers.items()),
     ]
     read_skills = sorted({path for path, times in counted_pages if times and path and _is_skill_page(path)})
     caller = context_views.CallerView.current(root) if read_skills else None
-    linked_refs = {path: _linked_skill_refs(root, path, caller) for path in read_skills}
-    paths.update(_resolve_paths(root, {ref for refs in linked_refs.values() for ref in refs} - paths.keys()))
+    linked_paths = _linked_skill_paths(root, read_skills, caller) if read_skills else {}
 
     def linked(path: str | None) -> list[str]:
-        return [linked_path for ref in linked_refs.get(path or "", ()) if (linked_path := paths.get(ref))]
+        return linked_paths.get(path or "", [])
 
     for reference, entry in methods.items():
         entry["linked_opened"] = _linked_opened(reads, counted_methods[reference], linked(entry["path"]), now)
     skills = []
     for key, entry in offered.items():
         path = paths.get(entry["ref"])
-        open_, uncovered, closed = _offer_windows(reads, sorted(entry["starts"]), now, logging_off=logging_off)
+        open_, uncovered, closed = _offer_windows(reads, entry["starts"], now, logging_off=logging_off)
         counted = counted_offers[key]
         skills.append({
             "ref": entry["ref"], "path": path, "offered": len(entry["starts"]),

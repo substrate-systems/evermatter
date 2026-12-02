@@ -9,6 +9,7 @@ those links as the caller may read them.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -97,46 +98,73 @@ def linked(
     root: Path, path: str, body: str, *, caller: context_views.CallerView | None = None, purpose: str | None = None,
     basis: lifecycle_statuses.Basis | None = None,
 ) -> list[dict[str, str]]:
-    """The live skills `body` links, by name and ref, for the caller.
+    """The live skills `body` links, by name and ref, for the caller; see `linked_batch` for the rules."""
+    batch = linked_batch(root, {path: body}, caller=caller, purpose=purpose, basis=basis)
+    return [item for _path, item in batch[path]]
 
-    At most `MAX_LINKS` distinct links are resolved; a path to a file that is not a skill page costs no lookup. A
-    link the caller may not read, a link that egress withholds as a unit, a page that is no skill and a switched-off
-    skill are all left out.
 
-    A link that names a skill page by its exact path is read from the catalogue's current row: one query and one
-    stat. Any other link, and any page the catalogue has no current row for, resolves without building the title
-    resolver (a bare title that only a build could resolve is left out) and is read from the page.
+def linked_batch(
+    root: Path, bodies: Mapping[str, str], *, caller: context_views.CallerView | None = None,
+    purpose: str | None = None, basis: lifecycle_statuses.Basis | None = None,
+) -> dict[str, list[tuple[str, dict[str, str]]]]:
+    """For each page path and body of `bodies`, the live skills the body links as `(path, {name, ref})` pairs.
+
+    At most `MAX_LINKS` distinct links of a body are resolved; a path to a file that is not a skill page costs no
+    lookup. A link the caller may not read, a link that egress withholds as a unit, a page that is no skill and a
+    switched-off skill are all left out.
+
+    A link that names a skill page by its exact path is read from the catalogue's current row, and the rows of every
+    body come from one catalogue query. Any other link, and any page the catalogue has no current row for, resolves
+    without building the title resolver (a bare title that only a build could resolve is left out) and is read from
+    the page.
     """
+    targets = {path: _targets(body) for path, body in bodies.items()}
+    wanted = list(dict.fromkeys(target for pages in targets.values() for target in pages))
+    if not wanted:
+        return {path: [] for path in bodies}
+    known = _catalogued(root, wanted)
+    # The caller's view is built once, as the catalogue builds it: the owner's costs nothing per link.
+    view = caller or context_views.CallerView.current(root, purpose=purpose)
+    found: dict[str, list[tuple[str, dict[str, str]]]] = {}
+    for path, pages in targets.items():
+        seen = {path}
+        found[path] = []
+        for target in pages:
+            hit = known.get(target)
+            if hit is None:
+                basis = basis or lifecycle_statuses.Basis(root)
+                hit = _read(root, target, seen, view, basis)
+            if hit is None:
+                continue
+            resolved, name, ref, off = hit
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            if not off and view.sees(resolved):
+                found[path].append((resolved, {"name": name, "ref": ref or resolved}))
+    if not view.restricted:
+        # A caller that nothing can be withheld from (the owner with unrestricted content access) needs no unit decision.
+        return found
+    # The same unit decision that admits a catalogue line, so a release-gated vault withholds a name as it does there.
+    pairs = [(path, pair) for path, linked_pages in found.items() for pair in linked_pages]
+    if not pairs:
+        return found
+    verdicts = egress.classify_units(
+        root, [skills_context.served_unit(item, linked_path) for _path, (linked_path, item) in pairs], purpose=view.purpose,
+    )
+    kept: dict[str, list[tuple[str, dict[str, str]]]] = {path: [] for path in found}
+    for (path, pair), verdict in zip(pairs, verdicts, strict=True):
+        if verdict == egress.UNIT_KEPT:
+            kept[path].append(pair)
+    return kept
+
+
+def _targets(body: str) -> list[str]:
+    """The links of `body` that may name a skill page, at most `MAX_LINKS` of them."""
     if "[[" not in body:
         return []
     # A path to any other file is no skill, so it costs no lookup; a bare title may name a skill page, so it does.
-    targets = [page for page in vault_skills.linked_pages(body) if "/" not in page or vault_skills.names_skill_file(page)]
-    targets = targets[:MAX_LINKS]
-    if not targets:
-        return []
-    known = _catalogued(root, targets)
-    seen = {path}
-    found: list[tuple[str, dict[str, str]]] = []
-    # The caller's view is built once, as the catalogue builds it: the owner's costs nothing per link.
-    view = caller or context_views.CallerView.current(root, purpose=purpose)
-    for target in targets:
-        hit = known.get(target) or _read(root, target, seen, view, basis)
-        if hit is None:
-            continue
-        resolved, name, ref, off = hit
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        if not off and view.sees(resolved):
-            found.append((resolved, {"name": name, "ref": ref or resolved}))
-    if not found or not view.restricted:
-        # A caller that nothing can be withheld from (the owner with unrestricted content access) needs no unit decision.
-        return [item for _path, item in found]
-    # The same unit decision that admits a catalogue line, so a release-gated vault withholds a name as it does there.
-    verdicts = egress.classify_units(
-        root, [skills_context.served_unit(item, linked_path) for linked_path, item in found], purpose=view.purpose,
-    )
-    return [item for (_path, item), verdict in zip(found, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
+    return [page for page in vault_skills.linked_pages(body) if "/" not in page or vault_skills.names_skill_file(page)][:MAX_LINKS]
 
 
 def _catalogued(root: Path, targets: list[str]) -> dict[str, tuple[str, str, str | None, bool]]:

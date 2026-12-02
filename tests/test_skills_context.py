@@ -665,6 +665,22 @@ def test_an_unchanged_response_records_its_generation_and_turn_skills_and_no_sec
     assert _offered(skills_vault)[generation] == [ALPHA]
 
 
+def test_the_owner_readout_resolves_and_counts_the_skills_a_response_chose_for_its_turn(skills_vault):
+    whole = _activate(skills_vault, turn=NO_SKILL_NAMED)["skills"]
+    _one_item_bound(skills_vault, whole["items"])
+    first = _activate(skills_vault, turn=NO_SKILL_NAMED)
+    second = _activate(skills_vault, turn=NO_SKILL_NAMED, continuity=first["continuity"])
+    assert _turn(second["skills"]) == ["zeta"]
+
+    receipt = served_context.read(skills_vault, served_context_id=second["served_context_id"])
+    occurrences = served_context.read(skills_vault)["ref_occurrences"]
+    with closing(sqlite3.connect(served_context.sidecar_path(skills_vault))) as connection, connection:
+        connection.execute("UPDATE served_context SET skills_turn_refs = '[]' WHERE id = ?", (second["served_context_id"],))
+
+    assert {"ref": ZETA, "state": "resolved", "path": ZETA} in receipt["current_resolution"]
+    assert served_context.read(skills_vault)["ref_occurrences"] == occurrences - 1
+
+
 def test_an_unchanged_response_fills_an_offers_row_that_was_never_written(skills_vault):
     first = _activate(skills_vault)
     with closing(sqlite3.connect(served_context.sidecar_path(skills_vault))) as connection, connection:

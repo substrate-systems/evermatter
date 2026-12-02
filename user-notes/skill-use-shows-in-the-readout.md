@@ -1,4 +1,4 @@
 ---
-title: See which skills your assistant uses
+title: See which skills were offered and opened
 ---
-The usage report now shows which of your skills your assistant was told about, which it opened, and which linked skills it then opened, so you can see what it actually uses.
+The usage report now lists which of your skills were offered to your assistant and which were opened afterwards, including the skills that those skills link.

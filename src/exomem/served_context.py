@@ -316,7 +316,7 @@ def read(root: Path, *, served_context_id: str | None = None) -> dict[str, Any]:
             task_items = [*task.get("candidates", ()), *((task.get("methods") or {}).get("items", ()))]
             refs = [*record["stance_refs"], *(item["ref"] for item in record["slice_refs"]),
                     *(item["read_ref"] for item in task_items if item.get("read_ref")),
-                    *record["positions"].get("refs", ())]
+                    *record["positions"].get("refs", ()), *record["skills_turn_refs"]]
             return {"state": "ready", "record": record, "current_resolution": [_current(root, ref) for ref in refs],
                     "served_context_evidence": _composition_evidence(),
                     "meaning": "Composed authorized response metadata; not proof of client receipt or use. Refs retain no historical text.",
@@ -326,9 +326,11 @@ def read(root: Path, *, served_context_id: str | None = None) -> dict[str, Any]:
                       " + COALESCE(json_array_length(task_context, '$.methods.items'), 0)"
                       if "task_context" in columns else "")
         positions_count = " + COALESCE(json_array_length(positions, '$.refs'), 0)" if "positions" in columns else ""
+        # The offers table holds each generation's refs once, not once per row, so only the turn refs count as occurrences.
+        turn_count = " + COALESCE(json_array_length(skills_turn_refs), 0)" if "skills_turn_refs" in columns else ""
         row = connection.execute(
             "SELECT COUNT(*), COALESCE(SUM(json_array_length(stance_refs) + json_array_length(slice_refs)"
-            + task_count + positions_count + "), 0), "
+            + task_count + positions_count + turn_count + "), 0), "
             "MIN(timestamp), MAX(timestamp), COUNT(DISTINCT session_key), SUM(session_key IS NULL) FROM served_context"
         ).fetchone()
         missing = int(row[5] or 0)

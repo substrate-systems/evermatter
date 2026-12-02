@@ -276,6 +276,19 @@ def test_a_row_whose_generation_has_no_offers_row_counts_as_unrecorded(vault: Pa
     assert _skill(catalogue, SKILL)["offered"] == 1  # the lost row is not counted as offering it, nor as offering nothing
 
 
+def test_a_response_offers_a_skill_once_however_it_lists_and_chooses_it(vault: Path, logs: Path) -> None:
+    _vault(vault)
+    now = time.time()
+    _offered(vault, "gen-a", [SKILL])
+    _offer(vault, "listed-and-chosen", now - 3 * HOUR, "gen-a", turn_refs=(SKILL,))
+    _offer(vault, "chosen-twice", now - 2 * HOUR, None, turn_refs=(SKILL, SKILL))
+    _log(logs, "reads.jsonl", "read_path", [(now - 5 * HOUR, ITEM_NOTE)])
+
+    entry = _skill(_catalogue(vault), SKILL)
+
+    assert entry["offered"] == 2
+
+
 def test_the_catalogue_joins_at_most_the_newest_rows_and_says_so(vault: Path, logs: Path) -> None:
     _vault(vault)
     now = time.time()
@@ -317,7 +330,41 @@ def test_a_skill_that_links_no_skill_reports_linked_opened_unknown(vault: Path, 
 
     entry = _skill(_catalogue(vault), TAIL)
 
-    assert entry["opened"]["state"] == "observed" and entry["linked_opened"]["state"] == "unknown"
+    assert entry["opened"]["state"] == "observed"
+    assert entry["linked_opened"] == {"state": "unknown", "count": None}
+
+
+def test_the_links_of_many_read_skills_cost_one_catalogue_query(
+    vault: Path, logs: Path, owner: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The catalogue was queried once per read skill, so the readout slowed with every skill the owner had read."""
+    from test_context_catalogue import _built
+
+    from exomem import context_catalogue
+
+    paths = [f"Knowledge Base/Skills/chain-{index:02d}/SKILL.md" for index in range(12)]
+    for index, path in enumerate(paths):
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        step = f"1. Then [[{paths[index + 1].removesuffix('.md')}]].\n" if index + 1 < len(paths) else "1. Done.\n"
+        (vault / path).write_text(f"---\nname: chain-{index:02d}\ndescription: Step {index}.\n---\n\n{step}", encoding="utf-8")
+    _built(vault).close()
+    now = time.time()
+    _offered(vault, "gen-a", paths)
+    _offer(vault, "row", now - 3 * HOUR, "gen-a")
+    # Every skill is read after the offer, each a minute after the skill before it, which links it.
+    reads = [(now - 3 * HOUR + 300 + 60 * index, path) for index, path in enumerate(paths)]
+    _log(logs, "reads.jsonl", "read_path", [(now - 5 * HOUR, ITEM_NOTE), *reads])
+    queries = []
+    real = context_catalogue.ContextCatalogue.current_skill_rows
+    monkeypatch.setattr(
+        context_catalogue.ContextCatalogue, "current_skill_rows", lambda self, spellings: queries.append(spellings) or real(self, spellings),
+    )
+
+    catalogue = _catalogue(vault)
+
+    assert len(queries) == 1
+    assert _skill(catalogue, paths[0])["linked_opened"] == {"state": "observed", "count": 1}
+    assert _skill(catalogue, paths[-1])["linked_opened"] == {"state": "unknown", "count": None}  # it links no skill
 
 
 def test_a_served_method_skill_reports_linked_opened_as_a_catalogue_skill_does(vault: Path, logs: Path, owner: None) -> None:
@@ -440,8 +487,15 @@ def test_the_catalogue_section_carries_its_meaning_with_every_limit(vault: Path,
 
     meaning = _catalogue(vault)["meaning"].lower()
 
-    for limit in (
-        "any work on this host", "responses, not conversations", "appear under methods", "collections are not counted",
-        "first had", "method contract", "before the release",
-    ):
-        assert limit in meaning
+    # Each limit is named by the word a reader needs to understand it, any of which a rewording may use instead.
+    limits = {
+        "reads come from any work on the host": ("host", "machine"),
+        "offers count responses, not conversations": ("conversation",),
+        "a skill can also appear under methods": ("also", "both", "each section"),
+        "catalogue collections are not counted": ("collection",),
+        "a named skill keeps its first reference within a generation": ("first",),
+        "a skill delivered as a method contract is never read": ("contract",),
+        "responses from before the release count nothing": ("release",),
+    }
+    missing = [limit for limit, words in limits.items() if not any(word in meaning for word in words)]
+    assert missing == []
