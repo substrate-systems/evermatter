@@ -48,5 +48,8 @@ Each task names its check. Run the scoped suites while building and the full cor
 
 ## 4. Delivery
 
-- [ ] 4.1 Run the scoped suites, the full corpus, ruff, the OpenSpec strict gate and the privacy gate; obtain one independent review with C4, C6 and scale verdicts, and the single-store owner's review of the store-mode part; merge and release.
-- [ ] 4.2 Synchronize the delta and archive this change with `openspec archive` when every task above has evidence.
+- [x] 4.1 Run the scoped suites, the full corpus, ruff, the OpenSpec strict gate and the privacy gate; obtain one independent review with C4, C6 and scale verdicts, and the single-store owner's review of the store-mode part; merge and release.
+
+  [Full CI](https://github.com/substrate-systems/evermatter/actions/runs/46922606319) passed for the merged source. The change shipped in [v0.219.0](https://github.com/substrate-systems/evermatter/releases/tag/v0.219.0).
+
+- [x] 4.2 Synchronize the delta and archive this change with `openspec archive` when every task above has evidence.
