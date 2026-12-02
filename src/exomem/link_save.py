@@ -684,19 +684,17 @@ async def _upload(
                 on_receipt=received.append,
             )
         descriptor_file.unlink(missing_ok=True)
-        if code == 0 and received and _still_held(received[0]):
+        if code == 0 and received:
             held = received[0]
+            if attempt is not None and not _still_held(held):
+                # The saved ticket replayed the receipt of a hold that has since expired: send on a fresh ticket.
+                # A fresh receipt is trusted as issued, so a skewed device clock cannot refuse it.
+                ticket_path.unlink(missing_ok=True)
+                continue
             private_json.write_object(directory / "handle.json", held)
             return held
-        # A saved ticket can replay the receipt of a hold that has since expired; the fresh ticket sends again.
-        ticket_path.unlink(missing_ok=True)
+        # A failed transfer keeps the saved ticket, so the next run resumes from the acknowledged offset.
     raise LinkSaveError("UPLOAD_FAILED")
-
-
-def _forget_upload(directory: Path) -> None:
-    """After a refused or unconfirmed save the hold may be gone: the next run sends the file on a fresh ticket."""
-    (directory / "handle.json").unlink(missing_ok=True)
-    (directory / "ticket.json").unlink(missing_ok=True)
 
 
 def _still_held(handle: dict[str, Any]) -> bool:
@@ -744,11 +742,12 @@ async def _save_held(
     try:
         saved = await _call(client, "save_source", arguments)
     except LinkSaveError:
-        _forget_upload(directory)
+        # The next run asks the saved ticket again: a live hold is replayed, an expired one is sent afresh.
+        (directory / "handle.json").unlink(missing_ok=True)
         raise
     stored = (saved.get("files") or [{}])[0]
     if stored.get("outcome") not in ("stored", "replayed") or stored.get("hash") != meta["sha256"]:
-        _forget_upload(directory)
+        (directory / "handle.json").unlink(missing_ok=True)
         raise LinkSaveError(
             "SAVE_REFUSED", "the service did not confirm the stored file; run the command again"
         )

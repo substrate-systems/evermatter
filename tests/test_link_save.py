@@ -440,3 +440,51 @@ def test_a_rerun_after_the_hold_expired_sends_the_file_again(site, service, caps
 
     assert code == 0, err
     assert out.startswith("Saved:") and (vault / _source_path(out)).exists()
+
+
+class _DropsAfterFirstPart(_ASGISyncTransport):
+    """The upload routes, until the network goes away for good after the service acknowledged one part."""
+
+    parts = 0
+
+    def handle_request(self, request):
+        if request.method == "PATCH" and self.parts:
+            raise httpx.ConnectError("the network went away", request=request)
+        response = super().handle_request(request)
+        if request.method == "PATCH" and response.status_code == 204:
+            self.parts += 1
+        return response
+
+
+class _RecordsOffsets(_ASGISyncTransport):
+    """The upload routes, noting the offset each part starts at."""
+
+    def __init__(self, app) -> None:
+        super().__init__(app)
+        self.offsets: list[int] = []
+
+    def handle_request(self, request):
+        if request.method == "PATCH":
+            self.offsets.append(int(request.headers["Upload-Offset"]))
+        return super().handle_request(request)
+
+
+def test_an_interrupted_upload_resumes_from_the_acknowledged_offset_on_the_next_run(
+    site,
+    service,
+    upload_env,  # noqa: F811
+    capsys,
+):
+    """A run that loses the network mid-upload keeps its ticket; the rerun continues, not from byte zero."""
+    vault, client, _transport = service
+    index(vault)
+    command = [site.link, "--service", "https://capture.example/mcp"]
+
+    dropped = _DropsAfterFirstPart(upload_env[-1])
+    assert _save_main(command, client_factory=lambda _url: client, upload_transport=dropped) == 1
+    assert dropped.parts == 1
+    capsys.readouterr()
+
+    resumed = _RecordsOffsets(upload_env[-1])
+    assert _save_main(command, client_factory=lambda _url: client, upload_transport=resumed) == 0
+    assert resumed.offsets and resumed.offsets[0] > 0
