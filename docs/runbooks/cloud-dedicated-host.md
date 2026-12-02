@@ -227,15 +227,16 @@ rules.
 7. On each node, read flannel's WireGuard device and its peers: `ssh exomem-admin@<node> 'sudo wg show flannel-wg listen-port; sudo wg show flannel-wg endpoints; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
 8. On each node, list the inter-node UDP rules: `ssh exomem-admin@<node> 'sudo ufw show added' | grep 'Exomem K3s inter-node' | grep udp`.
 9. List the cell pods: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell`. For a pod that is not `Running` and `1/1` ready, follow [Cell unavailable](#cell-unavailable).
-10. Outside cellctl's backup window, `cells.backupWindow` in the platform chart's values, restart every workload on the pod network except the cells, then wait until each rollout reports success. A failed list stops the loop. *Rehearsed: k3s-link check 14.*
+10. Outside cellctl's backup window, `cells.backupWindow` in the platform chart's values, restart every workload on the pod network except the cells, then wait until each rollout reports success. Run the block on the server, after `ssh exomem-admin@<server>`, with `sudo k3s kubectl`, as the scripted procedures of [Cloud operator access](cloud-operator-access.md) do. A failed or empty list stops it. *The rehearsal recreates pods and checks their MTU (k3s-link check 14); it does not run this block.*
 
     ```bash
     set -euo pipefail
-    workloads="$(kubectl get deployments,daemonsets,statefulsets --all-namespaces \
-      --selector 'app.kubernetes.io/name!=exomem-cell' -o json \
-      | jq -r '.items[] | select(.spec.template.spec.hostNetwork != true) | "\(.metadata.namespace) \(.kind | ascii_downcase)/\(.metadata.name)"')"
-    while read -r namespace workload; do kubectl rollout restart --namespace "$namespace" "$workload"; done <<< "$workloads"
-    while read -r namespace workload; do kubectl rollout status --timeout=10m --namespace "$namespace" "$workload"; done <<< "$workloads"
+    workloads="$(sudo k3s kubectl get deployments,daemonsets,statefulsets --all-namespaces \
+      --selector 'app.kubernetes.io/name!=exomem-cell' \
+      -o go-template='{{range .items}}{{if not .spec.template.spec.hostNetwork}}{{.metadata.namespace}} {{.kind}}/{{.metadata.name}}{{"\n"}}{{end}}{{end}}')"
+    test -n "$workloads"
+    while read -r namespace workload; do sudo k3s kubectl rollout restart --namespace "$namespace" "$workload"; done <<< "$workloads"
+    while read -r namespace workload; do sudo k3s kubectl rollout status --timeout=10m --namespace "$namespace" "$workload"; done <<< "$workloads"
     ```
 
 Expected result: each run reports "Require the flannel device and new pods at
