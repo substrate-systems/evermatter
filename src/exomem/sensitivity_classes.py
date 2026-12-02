@@ -94,6 +94,15 @@ def validated(vault_root: Path | None, supplied: object) -> tuple[str, ...]:
     return tuple(classes)
 
 
+def refusal(vault_root: Path | None, supplied: object) -> SensitivityError | None:
+    """The refusal that `validated` gives `supplied`, or None: for a busy save that is refused before it queues."""
+    try:
+        validated(vault_root, supplied)
+    except SensitivityError as error:
+        return error
+    return None
+
+
 def _example(vault_root: Path | None) -> str:
     return ", ".join(active_keys(vault_root)[:2])
 

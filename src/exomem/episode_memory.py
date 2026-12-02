@@ -438,6 +438,19 @@ def argument_refusal(arguments: dict[str, Any]) -> EpisodeError | None:
     return None
 
 
+def sensitivity_refusal(
+    vault_root: Path, arguments: dict[str, Any], budget: object = None
+) -> sensitivity_classes.SensitivityError | None:
+    """The refusal that a `record` call's `sensitivity` gets from the vault's registered classes, or None.
+
+    `commands.declared_refusal_before_queueing` raises it instead of queueing a recap that its replay would
+    refuse. The registry changes only through `schema_memory`, which never queues.
+    """
+    if arguments.get("action") != "record":
+        return None
+    return sensitivity_classes.refusal(vault_root, arguments.get("sensitivity"))
+
+
 def record(
     vault_root: Path,
     source_schema: Any,

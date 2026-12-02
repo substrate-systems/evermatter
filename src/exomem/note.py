@@ -646,10 +646,7 @@ def _legacy_note(
 
     # Apply per-type default status if caller didn't specify.
     if status is None:
-        if note_type == "production-log":
-            status = "planned"
-        else:
-            status = "active"
+        status = _default_status(note_type)
 
     # Auto-register unknown project keys BEFORE validation. This is usually
     # driven through an LLM, so the writer shouldn't force a hand-edit of
@@ -1067,6 +1064,73 @@ def note_type_refusal(note_type: Any) -> NoteError | None:
     return None if unsupported is None else NoteError(unsupported.code, unsupported.missing, unsupported.reason)
 
 
+def _validated_sensitivity(vault_root: Path, supplied: Any) -> tuple[str, ...]:
+    try:
+        return sensitivity_classes.validated(vault_root, supplied)
+    except sensitivity_classes.SensitivityError as error:
+        raise NoteError(error.code, ["sensitivity"], error.reason) from error
+
+
+def sensitivity_refusal(vault_root: Path, supplied: Any) -> NoteError | None:
+    """The refusal that a note's `sensitivity` gets from the vault's registered classes, or None.
+
+    A busy save is refused with this before it queues. The registry changes only through `schema_memory`,
+    which never queues, so no queued save can change what this reads.
+    """
+    try:
+        _validated_sensitivity(vault_root, supplied)
+    except NoteError as error:
+        return error
+    return None
+
+
+def _default_status(note_type: str) -> str:
+    """The status a note of this type takes when the call names none."""
+    return "planned" if note_type == "production-log" else "active"
+
+
+def _summary_error(summary: Any) -> NoteError | None:
+    if summary is not None and (
+        not isinstance(summary, str)
+        or len(summary) > 1_024
+        or (summary and summary.splitlines() != [summary])
+    ):
+        return NoteError("INVALID_NOTE", ["summary"], "summary must be one line of at most 1024 characters")
+    return None
+
+
+def request_refusal(arguments: Mapping[str, Any]) -> NoteError | None:
+    """The refusal that a `remember` call's own arguments get, or None; it reads no registry, vault or page.
+
+    The busy intake raises it instead of queueing a note that its replay would refuse, with the code and
+    message that the commit gives the same call. The project registry is the one check left to the commit,
+    because the commit registers the call's own project keys first.
+    """
+    note_type = arguments.get("note_type", "insight")  # the default of `remember`, the only caller
+    if (error := _summary_error(arguments.get("summary"))) is not None:
+        return error
+    status = arguments.get("status")
+    err = _validate(
+        note_type=note_type,
+        content=arguments.get("content"),
+        title=arguments.get("title"),
+        project=arguments.get("project"),
+        projects=arguments.get("projects"),
+        status=_default_status(note_type) if status is None else status,
+        severity=arguments.get("severity"),
+        pattern_type=arguments.get("pattern_type"),
+        domain=arguments.get("domain"),
+        started=arguments.get("started"),
+        duration=arguments.get("duration"),
+        medium=arguments.get("medium"),
+        bridge_of=arguments.get("bridge_of"),
+        bridge_scope=arguments.get("bridge_scope"),
+        bridge_review=arguments.get("bridge_review"),
+        vault_root=None,
+    )
+    return None if err is None else NoteError(err.code, err.missing, err.reason)
+
+
 def _validate(
     *,
     note_type: str,
@@ -1084,7 +1148,7 @@ def _validate(
     bridge_of: list[str] | None,
     bridge_scope: str | None,
     bridge_review: str | None,
-    vault_root: Path,
+    vault_root: Path | None,
     project_registry: project_keys_module.ProjectRegistry | None = None,
     adjust: dict | None = None,
 ) -> _Err | None:
@@ -1093,6 +1157,9 @@ def _validate(
     ``adjust["projects"]`` is the project list to write when the call named one project for a type
     that stores a list, and ``adjust["warnings"]`` names every argument the write applied
     differently or ignored, so the reply can say so instead of dropping it silently.
+
+    Without a ``vault_root`` it judges the request alone and skips the two checks that read the project
+    registry (``request_refusal``): every refusal it gives is one that the full check gives the same call.
     """
     missing: list[str] = []
     reasons: list[str] = []
@@ -1164,13 +1231,13 @@ def _validate(
             missing.append("status")
             reasons.append(f"status must be 'active' or 'draft', got {status!r}")
 
-    registry = project_registry or _load_keys(vault_root)
-    valid_keys = registry.project_to_folder
+    # The registry half: keys that the project registry holds, after the call's own keys are registered.
+    valid_keys = None if vault_root is None else (project_registry or _load_keys(vault_root)).project_to_folder
     if note_type == "research-note":
         if not project:
             missing.append("project")
             reasons.append("project is required for research-note")
-        elif project not in valid_keys:
+        elif valid_keys is not None and project not in valid_keys:
             # Reaching here means auto-register failed (invalid slug shape).
             return _Err(
                 code="INVALID_NOTE",
@@ -1198,7 +1265,7 @@ def _validate(
             reasons.append(
                 f"{note_type} uses plural `projects`, not `project`; the `project` arg was ignored"
             )
-        if projects:
+        if projects and valid_keys is not None:
             invalid = [p for p in projects if p not in valid_keys]
             if invalid:
                 return _Err(
@@ -2041,17 +2108,10 @@ def note(
     # write is attributable from service logs alone. Content-free by design.
     write_started = time.perf_counter()
     root = Path(vault_root)
-    if summary is not None and (
-        not isinstance(summary, str)
-        or len(summary) > 1_024
-        or (summary and summary.splitlines() != [summary])
-    ):
-        raise NoteError("INVALID_NOTE", ["summary"], "summary must be one line of at most 1024 characters")
+    if (summary_error := _summary_error(summary)) is not None:
+        raise summary_error
     # Before anything is planned: an unknown class refuses the whole write.
-    try:
-        classes = sensitivity_classes.validated(root, sensitivity)
-    except sensitivity_classes.SensitivityError as error:
-        raise NoteError(error.code, ["sensitivity"], error.reason) from error
+    classes = _validated_sensitivity(root, sensitivity)
     home_set = homes_module.load(root)
     home_warnings = _homes_warnings(home_set)
     topic_writes: tuple[PlannedWrite, ...] = ()
@@ -2072,7 +2132,7 @@ def note(
             raise NoteError(error.code, ["topics"], error.reason, error.details) from error
         topic_writes = topic_plan.writes
     if status is None:
-        status = "planned" if note_type == "production-log" else "active"
+        status = _default_status(note_type)
 
     key_candidates = [value for value in ([project] + list(projects or [])) if value]
     token_value: semantic_writes.DraftToken | None = None
