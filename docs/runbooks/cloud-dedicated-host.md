@@ -310,8 +310,7 @@ stops it.
 11. Before rollback, wait for active upgrades to finish. A stopped
     [forward-only hold](cloud-platform-deploy.md#end-a-forward-only-hold) can
     stay if its StatefulSet shows phase `forward-only-held`, both replica
-    counts at zero, and the generation check `true`. Record any forward-only
-    holds that stay and keep their rollout paused during thaw.
+    counts at zero, and the generation check `true`.
 12. For rollback, record any restore holds and leave them in place. A restore
     may need the network that the rollback repairs. Check those holds again
     after the network checks pass.
@@ -323,9 +322,12 @@ freeze and its record through rollback.
 
 To thaw:
 
-1. If rollback recorded a forward-only hold that stayed, leave cell upgrades paused for separate recovery.
-2. Otherwise, follow [Resume cell upgrades](#resume-cell-upgrades) using the saved record.
-3. If the workflow was active before the freeze, enable it: `gh workflow enable cloud-deploy.yml -R substrate-systems/evermatter`.
+1. If this freeze left cell upgrades already paused, go to step 6.
+2. Confirm that step 8 passed.
+3. Repeat the StatefulSet check in step 9. Wait for any active upgrade hold to finish within the window.
+4. If an upgrade hold remains or either check fails, leave cell upgrades paused and record the reason for recovery.
+5. Otherwise, follow [Resume cell upgrades](#resume-cell-upgrades) using the saved record.
+6. If the workflow was active before the freeze, enable it: `gh workflow enable cloud-deploy.yml -R substrate-systems/evermatter`.
 
 #### Pause cell upgrades
 
