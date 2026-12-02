@@ -125,7 +125,7 @@ Batch 1 also measures the absence window after a release upgrade at the load tar
 
 ### D5. The admitted view
 
-The request builds the admitted view once and holds it on the request scope (`_RequestScope` in `src/exomem/vault_store/read.py:775`). It serves the caller it was built for: a governed statement for another caller in the same request is refused, so a request that loops over actors or narrows its purpose never reads the first caller's levels. A reader that decides for an explicit caller gets a view of its own for that identity before it converts (task 4.5). It holds:
+The request builds the admitted view once and holds it on the request scope (`_RequestScope` in `src/exomem/vault_store/read.py:775`). It serves the caller it was built for: a governed statement for another caller in the same request is refused, so a request that loops over actors or narrows its purpose never reads the first caller's levels. A reader that decides for an explicit caller gets a view of its own for that identity before it converts (task 4.7). It holds:
 
 - **Filtering.** Whether `restricted_release_filter` returns a filter (`egress.py:9013`). That covers a fenced owner, RAW authority and a bound writer's collection views. For an unfiltered caller, the scope-set predicate is switched off once for each statement. Tombstones still apply.
 - **Blocked.** The policy is blocked (`policy.blocked`), the principal is unresolved, or the connector boundary is unavailable. A blocked filtering caller gets no rows from any governed view, because each egress site refuses first today (`egress.py:1241`, `egress.py:3549`).
