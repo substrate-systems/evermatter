@@ -63,7 +63,7 @@ A snapshot read SHALL keep a writer that refuses every write bound for the whole
 
 ### Requirement: A Read Answers From One Commit
 
-A store read SHALL read one commit through each reader that its body opens beside its pinned one: title lookup, the reference reports of `links` and `inspect`, and a Records query that reads beside the store. A commit on a collection that such a reader reads SHALL make the read start again, until its deadline, then answer `QUERY_RELEASE_CHANGED`. A commit elsewhere MUST NOT refuse it. Title lookup's revalidation and the short internal readers read their own data and MAY read a later commit.
+A store read SHALL read one commit through each reader that its body opens beside its pinned one: title lookup, the reference reports of `links` and `inspect`, and the row session of a Records query. A commit on a collection that such a reader reads SHALL make the read start again until its deadline, then answer `QUERY_RELEASE_CHANGED`. A commit elsewhere MUST NOT refuse it. Title lookup's revalidation and the short internal readers read their own data and MAY read a later commit.
 
 #### Scenario: A commit lands on the read's collection between its pin and a reader that its body opens
 
