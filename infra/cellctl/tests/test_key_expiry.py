@@ -7,12 +7,19 @@ from __future__ import annotations
 import dataclasses
 import json
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import asyncpg
 import pytest
 
 from cellctl import db, reconcile
-from cellctl.key_expiry import key_expiry, retained_inventory
+from cellctl.key_expiry import (
+    CLUSTER_DATASTORE,
+    CONTROL_DATABASE,
+    OBJECT_VERSIONS,
+    key_expiry,
+    retained_inventory,
+)
 from cellctl.storage.fake_b2 import FakeB2
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
 
@@ -287,3 +294,15 @@ async def test_the_snapshot_records_are_listed_once_an_hour_and_only_while_a_cel
         await db.write_observed(deletion.connection, CELL, {"node_snapshots_cleared_at": PURGE_AFTER})
         await deletion.run(PURGE_AFTER + timedelta(hours=3))
         assert deletion.cluster.node_snapshot_listings == 2
+
+
+def test_the_source_kinds_are_the_chart_schema_tokens_that_the_owner_status_reads() -> None:
+    """Defect: a kind renamed in the chart or in cellctl records a token that the Substrate owner status cannot
+    read. That status names `cluster_datastore` and `object_versions` as the stores that may still hold copies,
+    so the owner would see no store, or the wrong one, while copies remain."""
+    schema = json.loads((Path(__file__).resolve().parents[3] / "infra/helm/platform/values.schema.json")
+                        .read_text(encoding="utf-8"))
+    kinds = schema["properties"]["cellctl"]["properties"]["keyRetentionSources"]["items"]["properties"]["kind"]
+
+    assert kinds["enum"] == [CONTROL_DATABASE, CLUSTER_DATASTORE, OBJECT_VERSIONS]
+    assert kinds["enum"] == ["control_database", "cluster_datastore", "object_versions"]

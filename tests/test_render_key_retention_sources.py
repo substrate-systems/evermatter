@@ -199,6 +199,11 @@ def test_the_run_prints_no_bucket_name_key_id_or_account_id(tmp_path: Path) -> N
     ("the readback differs from the days Terraform applied",
      {"control-durability": bucket(CONTROL_BUCKET, [rule("db/backup/main/20", 30, 1), rule("db/archive/main/1", 7, 1)])},
      None, None, "READBACK_DIFFERS_FROM_APPLIED"),
+    ("an unfinished upload outlives the days Terraform applied",
+     {"control-durability": bucket(CONTROL_BUCKET, [
+         rule("db/backup/main/20", 30, 1),
+         {**rule("db/archive/main/1", 30, 1), "daysFromStartingToCancelingUnfinishedLargeFiles": 60}])},
+     None, None, "READBACK_DIFFERS_FROM_APPLIED"),
     ("the lock cannot be read by the key",
      {"cell-data": bucket(CELL_DATA_BUCKET, [rule("", None, 1)], lock_days=14, lock_readable=False)},
      None, None, "LOCK_UNREADABLE"),

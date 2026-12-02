@@ -129,20 +129,24 @@ def _datastore_window(bucket: Mapping[str, Any]) -> int:
 
 def _control_database_window(bucket: Mapping[str, Any], retention: Any) -> int:
     """The age rule of the backup sets and the WAL archive. The info files have no age rule, so they never
-    expire, and they hold no cell key. Every age rule must carry the days that Terraform applied."""
+    expire, and they hold no cell key. Every age rule must carry the days that Terraform applied. Every rule
+    must also cancel an unfinished upload after the applied days, because its parts hold backup bytes."""
     if not isinstance(retention, dict) or retention.get("schema_version") != RETENTION_SCHEMA_VERSION:
         raise Refusal("OUTPUT_MISSING")
     hide = _whole_days(retention.get("backup_age_days"))
     delete = _whole_days(retention.get("days_from_hiding_to_deleting"))
-    if hide is None or delete is None:
+    cancel = _whole_days(retention.get("days_from_starting_to_canceling_unfinished_large_files"))
+    if hide is None or delete is None or cancel is None:
         raise Refusal("OUTPUT_MISSING")
+    if any(rule.get("daysFromStartingToCancelingUnfinishedLargeFiles") != cancel for rule in _rules(bucket)):
+        raise Refusal("READBACK_DIFFERS_FROM_APPLIED")
     aged = [rule for rule in _rules(bucket) if rule.get("daysFromUploadingToHiding") is not None]
     if not aged:
         raise Refusal("RULE_SHAPE")
     if any((rule.get("daysFromUploadingToHiding"), rule.get("daysFromHidingToDeleting")) != (hide, delete)
            for rule in aged):
         raise Refusal("READBACK_DIFFERS_FROM_APPLIED")
-    return _window(hide + delete)
+    return _window(max(hide + delete, cancel))
 
 
 def _locked_bucket_window(bucket: Mapping[str, Any]) -> int:

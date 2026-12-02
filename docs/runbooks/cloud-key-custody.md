@@ -212,7 +212,9 @@ and write the set back. The receiver keeps the last state of each token until yo
 
 The control-database backup bucket hides backup sets and WAL files after the age that its rules pin, and
 deletes a hidden version one day later. A nightly backup that stopped would leave the last set to that rule
-after about 26 days. The key watcher therefore alerts when the newest backup set is older than the pinned age.
+after about 26 days. The key watcher therefore alerts when the newest finished backup set is older than the
+pinned age. pgBackRest writes a set's `backup.manifest` when the backup completes, so the watcher dates each set
+by that file.
 The alert needs the list-only key that the control-durability root creates for this bucket.
 
 1. Take the key from the control-durability root's outputs `control_db_backup_watch_key_id` and `control_db_backup_watch_key`.
@@ -232,13 +234,13 @@ The alert needs the list-only key that the control-durability root creates for t
 Expected result: the run prints `control backup: clear`, and the receiver holds `CONTROL_BACKUP_STALE` and
 `CONTROL_BACKUP_LISTING_FAILURE` inactive. The log names no bucket, prefix or key.
 
-A prefix with no file counts as stale, so pin the watch only after the first nightly backup exists.
+A prefix with no finished backup counts as stale, so pin the watch only after the first nightly backup completes.
 A pinned set without `control_backup` still parses, and its watcher lists nothing. To undo, remove `control_backup`
 and write the set back. The receiver keeps the last state of each token until you resolve it there.
 
 | Alert | Meaning | Action |
 | --- | --- | --- |
-| `CONTROL_BACKUP_STALE` | The newest file under the backup-set prefix is older than `max_age_hours`, or the prefix holds no file | Check the nightly backup job and its last run. Fix it before the bucket's age rule reaches the last set. |
+| `CONTROL_BACKUP_STALE` | The newest `backup.manifest` under the backup-set prefix is older than `max_age_hours`, or the prefix holds none | Check the nightly backup job and its last run. Fix it before the bucket's age rule reaches the last set. |
 | `CONTROL_BACKUP_LISTING_FAILURE` | The watcher could not list the prefix: the key is missing, the provider refused it, or the listing failed. The run sends no `CONTROL_BACKUP_STALE`. | Check the secrets `B2_WATCHER_CONTROL_DB_KEY_ID` and `B2_WATCHER_CONTROL_DB_KEY`. |
 
 ## Clean up after a cell deletion

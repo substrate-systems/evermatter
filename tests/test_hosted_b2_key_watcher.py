@@ -1460,15 +1460,20 @@ def control_backup_environment(**pinned: Any) -> dict[str, str]:
             CONTROL_KEY_ENV: CONTROL_KEY}
 
 
-def control_backup_transport(*pages: list[float]) -> FakeTransport:
-    """A clean account whose control-database backup prefix lists these pages of current files, each file as
-    its age in hours."""
+def control_backup_transport(*pages: list[float], unfinished: list[float] = ()) -> FakeTransport:
+    """A clean account whose control-database backup prefix lists these pages of finished backups, each as its
+    manifest's age in hours. `unfinished` adds, to the last page, a backup that stopped halfway: a data file
+    and a manifest copy of each age, with no manifest."""
     outcomes = []
     for number, ages in enumerate(pages, start=1):
         last = number == len(pages)
+        names = [(f"{CONTROL_PREFIX}{number}{index}01-010000F/backup.manifest", age) for index, age in enumerate(ages)]
+        if last:
+            names += [(f"{CONTROL_PREFIX}99999-010000F/{leaf}", age) for age in unfinished
+                      for leaf in ("pg_data/base/1/1259.gz", "backup.manifest.copy")]
         files = [{"accountId": ACCOUNT_ID, "action": "upload", "bucketId": CONTROL_BUCKET_ID, "contentLength": 512,
-                  "fileId": f"fixture-file-{number}-{index}", "fileName": f"{CONTROL_PREFIX}/file-{number}-{index}",
-                  "uploadTimestamp": NOW_MS - int(age * HOUR_MS)} for index, age in enumerate(ages)]
+                  "fileId": f"fixture-file-{number}-{index}", "fileName": name,
+                  "uploadTimestamp": NOW_MS - int(age * HOUR_MS)} for index, (name, age) in enumerate(names)]
         outcomes.append({"files": files, "nextFileName": None if last else f"{CONTROL_PREFIX}/page-{number}"})
     fake = transport()
     fake._outcomes["b2_list_file_names"] = outcomes or [{"files": [], "nextFileName": None}]
@@ -1492,6 +1497,16 @@ def test_a_control_backup_older_than_the_pinned_age_alerts_and_a_newer_one_stays
     assert f"control backup: {'CONTROL_BACKUP_STALE' if stale else 'clear'}\n" in out
     listing = json.loads(next(raw for endpoint, _, raw in fake.sent if endpoint == "b2_list_file_names"))
     assert (listing["bucketId"], listing["prefix"]) == (CONTROL_BUCKET_ID, CONTROL_PREFIX)
+
+
+def test_a_backup_that_stopped_halfway_does_not_read_as_fresh() -> None:
+    """Defect: the nightly backup fails after it uploaded some files, every night, and the watcher reads those
+    files as a fresh backup while the last finished one ages towards the bucket's age rule."""
+    fake = control_backup_transport([40], unfinished=[1])
+
+    code, _, _ = run(control_backup_environment(), fake)
+
+    assert (code, fake.alerts()["CONTROL_BACKUP_STALE"]) == (1, True)
 
 
 def test_a_backup_prefix_with_no_file_is_stale() -> None:

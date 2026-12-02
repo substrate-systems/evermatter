@@ -22,8 +22,8 @@ learns that the lock extender missed a run, failed, or skipped a version, and wh
 than the retention period plus a day, which is the runaway extension that the extender's guard stops.
 
 The pinned set may also pin a control-database backup watch (`make-cloud-cells-operator-resistant` D2). With a
-list-only key on the control-database backup bucket, the watcher alerts when the newest file under the pinned
-backup-set prefix is older than the pinned age, and when that listing fails. A bucket age rule ends the backups
+list-only key on the control-database backup bucket, the watcher alerts when the newest finished backup under
+the pinned backup-set prefix is older than the pinned age, and when that listing fails. A bucket age rule ends the backups
 for good once the nightly backup has stopped for about 26 days, so the alert must come first.
 
 The pinned set is data, held in the `KEY_WATCHER_PINNED_SET` secret: this public
@@ -113,6 +113,9 @@ CELL_TOKENS = (CELL_DELETION_PENDING, CELL_DELETION_HIDDEN, CELL_DELETION_ANOMAL
 # make-cloud-cells-operator-resistant D2: only a pinned set with a control-database backup watch sends these.
 CONTROL_BACKUP_STALE = "CONTROL_BACKUP_STALE"
 CONTROL_BACKUP_LISTING_FAILURE = "CONTROL_BACKUP_LISTING_FAILURE"
+# pgBackRest's repository format: it writes `<label>/backup.manifest` when a backup completes, and an unfinished
+# backup has only its files and `backup.manifest.copy`.
+FINISHED_BACKUP_SUFFIX = "/backup.manifest"
 ACCOUNT_TOKENS = (*ALERT_TOKENS, PURGE_KEY_UNEXPECTED, *MEDIA_TOKENS)
 # B2's documented file-version actions, protocol tokens.
 HIDE_ACTION = "hide"
@@ -1040,9 +1043,9 @@ def check_control_backup(
 ) -> dict[str, bool]:
     """The control-database backup tokens whose check ran.
 
-    The newest file under the backup-set prefix sets the age. The listing holds about the sets that the
-    backup tool keeps, so a full read stays small. A prefix with no file is stale: a pinned watch means the
-    backup ran once. A failed listing sends no stale state, because "inactive" would clear a live alert
+    The newest finished backup's manifest under the backup-set prefix sets the age, so the files of a backup
+    that stopped halfway never read as fresh. The listing holds the sets that the backup tool keeps, so a full
+    read stays bounded. A prefix with no finished backup is stale: a pinned watch means the backup ran once. A failed listing sends no stale state, because "inactive" would clear a live alert
     while the watcher is blind.
     """
     key_id = environ.get(watch.key_id_env, "")
@@ -1052,7 +1055,8 @@ def check_control_backup(
             raise ApiError("credential missing")
         session = authorize(opener, key_id, key)
         newest_ms = max(
-            (entry["uploadTimestamp"] for entry in iter_current_files(opener, session, watch.bucket_id, watch.prefix)),
+            (entry["uploadTimestamp"] for entry in iter_current_files(opener, session, watch.bucket_id, watch.prefix)
+             if str(entry.get("fileName", "")).endswith(FINISHED_BACKUP_SUFFIX)),
             default=None,
         )
     except ApiError:
