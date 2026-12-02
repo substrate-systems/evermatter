@@ -52,18 +52,19 @@ def names_a_manifest(selector: str) -> bool:
     )
 
 
-def refuse_unspellable_path(selector: object) -> None:
-    """Refuse a collection path that no governed path can spell, as the leaves do, before any collection is read.
+def unspellable_path_refusal(selector: object) -> OpError | None:
+    """The refusal for a collection path that no governed path can spell, as the leaves give it, or None.
 
-    A busy save is refused with this before it queues. A title, a reference, a UUID and an absolute path
-    pass: the vault decides those.
+    It reads no collection. A busy save is refused with this before it queues. A title, a reference, a UUID
+    and an absolute path pass: the vault decides those.
     """
     if not isinstance(selector, str) or not names_a_manifest(selector.strip()):
-        return
+        return None
     refusal = collections.reference_spelling_refusal(selector)
-    if refusal is not None:
-        raise OpError(refusal.code, refusal.reason, collections.collection_remediation(refusal),
-                      details=refusal.details or None)
+    if refusal is None:
+        return None
+    return OpError(refusal.code, refusal.reason, collections.collection_remediation(refusal),
+                   details=refusal.details or None)
 
 
 def selected_collection_id(vault_root: Path, selector: str | None) -> str | None:

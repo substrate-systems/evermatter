@@ -1065,19 +1065,6 @@ def validate_arguments(action: object, arguments: Mapping[str, Any]) -> None:
     _validate_arguments(action, values)
     if values["item_id"] is None:
         _require_row_guards(action, values)
-    if operation_entries.RECORDS.queues_when_busy(action, values):
-        collection_refs.refuse_unspellable_path(values["collection"])
-    if action in {"append", "update"} and values["item_key"] is not None:
-        _require_uuid_item_key(values["item_key"])
-
-
-def _require_uuid_item_key(item_key: object) -> None:
-    """Refuse an item key that is no UUID, by the test that the append and update leaves apply to it."""
-    try:
-        records.require_item_key(item_key)
-    except CollectionError as error:
-        raise OpError(error.code, error.reason, collection_remediation(error),
-                      details=_json_safe_details(error.details)) from error
 
 
 def _require_item_id_alone(action: object, values: Mapping[str, Any]) -> None:
@@ -1222,6 +1209,47 @@ def value_refusal(
         refusal.code, refusal.reason, collection_refs.RESEND_WITH_A_DECLARED_VALUE,
         details=_json_safe_details(refusal.details),
     )
+
+
+def unchangeable_refusal(
+    vault_root: Path, arguments: Mapping[str, Any], budget: request_budget.RequestBudget
+) -> OpError | None:
+    """The refusal that a save's collection path or item key gets from its spelling, or None.
+
+    The busy intake raises it instead of queueing a save whose replay would refuse the same value
+    (`commands.declared_refusal_before_queueing`). No queued save can change either value, so it needs no
+    queue mark. The normal path never runs this: its own leaves answer, with their own wording and hint.
+    """
+    return collection_refs.unspellable_path_refusal(arguments.get("collection")) or _item_key_refusal(
+        vault_root, arguments, budget
+    )
+
+
+def _item_key_refusal(
+    vault_root: Path, arguments: Mapping[str, Any], budget: request_budget.RequestBudget
+) -> OpError | None:
+    """The refusal that an append's or an update's `item_key` gets when it is no UUID, or None.
+
+    Only the natural-key hint reads the collection's declaration, as the leaves read it and within `budget`;
+    a declaration that cannot be read in time gives the refusal without the hint.
+    """
+    action = arguments.get("action")
+    key = arguments.get("item_key")
+    # An append takes an empty key as no key, as its leaf does; an update refuses any key that is no UUID.
+    if action not in {"append", "update"} or key is None or (action == "append" and not key):
+        return None
+    if (plain := records.item_key_refusal(key)) is None:
+        return None
+    candidate = arguments.get("item" if action == "append" else "changes")
+    row = candidate if isinstance(candidate, Mapping) else None
+    collection = arguments.get("collection")
+    hinted = None if type(collection) is not str else collection_refs.decide_on_declaration(
+        Path(vault_root), collection, budget, profile="records",
+        decide=lambda _selector, manifest: records.item_key_refusal(key, manifest, row),
+    )
+    error = hinted or plain
+    return OpError(error.code, error.reason, collection_remediation(error),
+                   details=_json_safe_details(error.details))
 
 
 def refuse_arguments(detail: str) -> Never:

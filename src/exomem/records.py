@@ -5746,14 +5746,17 @@ def _normalized_item_key(key: Any) -> str | None:
     return collections.memory_refs.normalize_id(key) if isinstance(key, str) else None
 
 
-def require_item_key(key: Any) -> None:
-    """Refuse an item key that is not a UUID, from the request alone: no collection is read.
+def item_key_refusal(
+    key: Any,
+    manifest: collections.CollectionManifest | None = None,
+    candidate: Mapping[str, Any] | None = None,
+) -> collections.CollectionError | None:
+    """The refusal for an item key that is not a UUID, or None: the leaves' test, which the busy intake applies too.
 
-    A busy save is refused with this before it queues. The leaves refuse the same key with the same test;
-    only the natural-key hint, which needs the collection's manifest, is left to them.
+    Whether a key is a UUID depends on the key alone. The natural-key hint needs the collection's `manifest`
+    and the `candidate` row, and a caller without them gets the refusal without the hint.
     """
-    if _normalized_item_key(key) is None:
-        raise _invalid_item_key(key, None, None)
+    return None if _normalized_item_key(key) is not None else _invalid_item_key(key, manifest, candidate)
 
 
 def _validate_update_item_key(

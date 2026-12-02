@@ -9598,19 +9598,8 @@ def op_observe_memory(
         `after_hash` as the next `expected_hash`.
     """
     raw_path = str(path or "").strip()
-    if (
-        raw_path.startswith(("/", "\\"))
-        or Path(raw_path).is_absolute()
-        or (
-        len(raw_path) >= 3
-        and raw_path[0].isalpha()
-        and raw_path[1] == ":"
-        and raw_path[2] in {"/", "\\"}
-        )
-    ):
-        raise ValueError(
-            "INVALID_PATH: observe_memory requires a governed KB-relative path or reference"
-        )
+    if (outside := _observation_absolute_path_refusal(raw_path)) is not None:
+        raise outside
 
     def page_without_walk() -> str | None:
         # The page this call names when finding it reads no more than the page: a vault path, a
@@ -16522,9 +16511,43 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     return operations.queues_when_busy(action, arguments)
 
 
+def _observation_absolute_path_refusal(raw_path: str) -> ValueError | None:
+    """The refusal for an `observe_memory` path that names a place outside the KB, from the spelling alone."""
+    if (
+        raw_path.startswith(("/", "\\"))
+        or Path(raw_path).is_absolute()
+        or (
+            len(raw_path) >= 3
+            and raw_path[0].isalpha()
+            and raw_path[1] == ":"
+            and raw_path[2] in {"/", "\\"}
+        )
+    ):
+        return ValueError("INVALID_PATH: observe_memory requires a governed KB-relative path or reference")
+    return None
+
+
 def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    if (outside := _observation_absolute_path_refusal(str(arguments.get("path") or "").strip())) is not None:
+        return outside
     error = observe_memory_module.argument_refusal(arguments)
-    return error.leaf_error() if isinstance(error, observe_memory_module.ObserveMemoryError) else error
+    if error is not None:
+        return error.leaf_error() if isinstance(error, observe_memory_module.ObserveMemoryError) else error
+    # A unit reference may name another parent than `path`, a memory reference or a title needs a lookup, and a
+    # relocation names a destination, so those calls are left to the commit. This reads no page: the commit reads
+    # the Source for its correction advice, and no answer here may tell a page that exists from one that does not.
+    raw_path = str(arguments.get("path") or "")
+    operation = str(arguments.get("operation", "add") or "").strip().lower()
+    if (
+        arguments.get("unit_ref")
+        or operation in observe_memory_module.RELOCATION_OPERATIONS
+        or memory_refs_module.names_reference(raw_path.strip())
+    ):
+        return None
+    append_only = edit_module.append_only_path_refusal(raw_path)
+    if append_only is None:
+        return None
+    return observe_memory_module.ObserveMemoryError(append_only.code, append_only.reason).leaf_error()
 
 
 def _note_type_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
@@ -16602,31 +16625,16 @@ def _evidence_sensitivity_refusal(vault_root: Path, arguments: Mapping[str, Any]
     return sensitivity_classes_module.refusal(vault_root, arguments.get(sensitivity_classes_module.FIELD))
 
 
-def _observation_append_only_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
-    """An edit of a page under an append-only tree: refused whether or not a queued save creates the page.
-
-    A unit reference may name another parent than `path`, and a title or a memory reference needs a lookup, so
-    those calls are left to the replay. The commit reads the path only after it resolves, which a missing page
-    never does, and then answers NOT_FOUND; this names the append-only rule, which holds for any page there.
-    """
-    raw_path = str(arguments.get("path") or "").strip()
-    if arguments.get("unit_ref") or memory_refs_module.names_reference(raw_path):
-        return None
-    if str(arguments.get("operation", "add") or "").strip().lower() in {"embed", "move"}:
-        return None
-    error = edit_module.append_only_target_refusal(vault_root, raw_path)
-    return None if error is None else observe_memory_module.ObserveMemoryError(error.code, error.reason).leaf_error()
-
-
 #: The busy check of each command whose saves carry a value that no queued save can change: each reads at most
-#: one declaration or page and answers the refusal its own commit would give, or None. The sensitivity registry
-#: changes only through `schema_memory`, which never queues, and a path's append-only tree depends on its
-#: spelling alone, so these need no queue mark.
+#: one declaration and answers the refusal its own commit would give, or None. The sensitivity registry changes
+#: only through `schema_memory`, which never queues, and whether a collection path or an item key is spelled
+#: right depends on the spelling alone, so these need no queue mark.
 _UNCHANGEABLE_VALUE_REFUSALS = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its busy check.
     "remember": _note_sensitivity_refusal,
     "preserve_evidence": _evidence_sensitivity_refusal,
     "episode_memory": episode_memory_module.sensitivity_refusal,
-    "observe_memory": _observation_append_only_refusal,
+    operation_entries.RECORDS.command: record_memory_module.unchangeable_refusal,
+    operation_entries.PLANS.command: plan_memory_module.unchangeable_refusal,
 })
 
 
@@ -16636,9 +16644,8 @@ def declared_refusal_before_queueing(
     """The refusal that a save's values get from what the vault declares, or None.
 
     `refusal_before_queueing` reads nothing. This one reads a declaration (a collection's manifest, and for
-    Planning the vault's Planning values, the registered sensitivity classes, or the page that an edit's
-    append-only refusal names), so the intake runs it only
-    for a save that is about to queue. A value that no queued save can change is refused at once
+    Planning the vault's Planning values, or the registered sensitivity classes), so the intake runs it
+    only for a save that is about to queue. A value that no queued save can change is refused at once
     (`_UNCHANGEABLE_VALUE_REFUSALS`). A refusal for a collection's values holds only while no queued save can
     change that declaration before this one replays: a save of a
     command that declares `Command.sets_any_frontmatter_field`, whichever page it names, or a save that

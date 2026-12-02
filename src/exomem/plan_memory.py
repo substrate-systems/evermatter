@@ -283,8 +283,6 @@ def validate_arguments(action: object, arguments: Mapping[str, Any]) -> None:
     _validate_arguments(action, values)
     if values["item_id"] is None:
         _require_plan_guards(action, values)
-    if operation_entries.PLANS.queues_when_busy(action, values):
-        collection_refs.refuse_unspellable_path(values["collection"])
 
 
 def _require_item_id_alone(action: object, given: tuple[str | None, ...]) -> None:
@@ -355,6 +353,18 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
     if action == "query" and values["plan_id"] is not None and supplied - {"collection", "plan_id"}:
         _invalid_arguments("a query with plan_id reads that one item and its body, so it takes only collection; "
                            "remove " + ", ".join(sorted(supplied - {"collection", "plan_id"})))
+
+
+def unchangeable_refusal(
+    vault_root: Path, arguments: Mapping[str, Any], budget: request_budget.RequestBudget
+) -> OpError | None:
+    """The refusal that a save's collection path gets from its spelling, or None.
+
+    The busy intake raises it instead of queueing a save whose replay would refuse the same path
+    (`commands.declared_refusal_before_queueing`). No queued save can change a spelling, so it needs no queue
+    mark. The normal path never runs this: its own leaf answers, with its own wording.
+    """
+    return collection_refs.unspellable_path_refusal(arguments.get("collection"))
 
 
 def value_refusal(

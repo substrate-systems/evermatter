@@ -1612,9 +1612,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint"},
      "INVALID_OBSERVE_INPUT"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "relation_disposition": "maybe"}, "INVALID_RELATION_REVIEW"),
-    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE,
-                        "path": "Knowledge Base/Sources/Articles/2026-06-02-postgres-autovacuum-tuning.md"},
-     "INVALID_EDIT"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": "/etc/hosts"}, "INVALID_PATH"),
     ("record_memory", {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_RECORD_ID"),
     ("record_memory", {"action": "update", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
@@ -1627,7 +1625,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
 ], ids=[
     "note-missing-its-experiment-fields", "note-unknown-sensitivity", "evidence-unknown-sensitivity",
     "recap-unknown-sensitivity", "assess-without-a-target", "observation-without-content",
-    "observation-unknown-relation-disposition", "observation-of-a-source",
+    "observation-unknown-relation-disposition", "observation-outside-the-kb",
     "record-append-item-key", "record-update-item-key", "plan-collection-outside-the-vault",
     "record-collection-outside-the-vault",
 ])
@@ -1652,6 +1650,69 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
+
+
+_A_SOURCE = "Knowledge Base/Sources/Articles/2026-06-02-postgres-autovacuum-tuning.md"
+_APPEND_ONLY_SENTENCE = " is in Sources/, which is append-only (SKILL.md rule 2). "
+
+
+def test_an_edit_of_a_source_behind_the_queue_is_refused_at_once_with_advice_that_reads_no_page(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: an observation of a Source came back queued and failed only at the replay. The commit adds the
+    Source's own correction route, which it reads from the page; the busy reply names the rule and gives the
+    general advice, so that it is the same whether or not the page exists."""
+    _writer, holder = managers
+    observe = _command("observe_memory")
+    with pytest.raises(ValueError, match="INVALID_EDIT") as committed:
+        _send(observe, vault, {**_ADD_TO_THE_FLAG_PAGE, "path": _A_SOURCE})
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        replies = []
+        for page in (_A_SOURCE, "Knowledge Base/Sources/Articles/no-such-source.md"):
+            with pytest.raises(ValueError, match="INVALID_EDIT") as refused:
+                _send(observe, vault, {**_ADD_TO_THE_FLAG_PAGE, "path": page}, scope="principal:session-b")
+            replies.append(str(refused.value).replace(page, "<page>"))
+        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    assert replies[0] == replies[1]
+    assert f"{_A_SOURCE}{_APPEND_ONLY_SENTENCE}" in str(committed.value)
+    assert f"<page>{_APPEND_ONLY_SENTENCE}Add a corrective source instead" in replies[0]
+    assert "To correct this Source" in str(committed.value)
+    assert "To correct this Source" not in replies[0]
+
+
+@pytest.mark.parametrize("spelling", [
+    "Knowledge Base/Sources/../../../other-vault/Knowledge Base/Sources/Articles/secret.md",
+    "Sources/../../../other-vault/Knowledge Base/Sources/Articles/secret.md",
+], ids=["vault-relative", "kb-relative"])
+def test_an_edit_path_that_climbs_out_of_the_vault_gets_nothing_from_a_page_behind_the_queue(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    """Defect: the busy refusal of an edit of a Source read the page that a `..` spelling named, in another
+    vault: its reply carried that Source's ref and showed whether the file exists. The reply is now the same
+    whether the file exists or not, and holds nothing from it."""
+    _writer, holder = managers
+    secret = vault.parent / "other-vault" / "Knowledge Base/Sources/Articles/secret.md"
+    other_id = "0d5f6f6e-3c1b-4f56-a8a2-7f0c1d5b9e42"
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        call = {**_ADD_TO_THE_FLAG_PAGE, "path": spelling}
+        secret.parent.mkdir(parents=True)
+        page = (vault / _A_SOURCE).read_text(encoding="utf-8")
+        secret.write_text(page.replace("---\n", f"---\nexomem_id: {other_id}\n", 1), encoding="utf-8")
+        present = _send(_command("observe_memory"), vault, call, scope="principal:session-b")
+        secret.unlink()
+        missing = _send(_command("observe_memory"), vault, call, scope="principal:session-c")
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    assert (missing["state"], sorted(missing)) == (present["state"], sorted(present))
+    assert missing["state"] == "queued"
+    for reply in (missing, present):
+        assert other_id not in json.dumps(reply, default=str)
 
 
 @pytest.mark.parametrize(("command", "call"), [
@@ -2734,6 +2795,37 @@ def test_an_undeclared_record_value_by_title_over_mcp_is_refused_behind_an_ordin
     assert queued == [ordinary["queued_write"]["ref"]]
     assert wrong["error"]["code"] == "SCHEMA_ENUM"
     assert wrong["error"]["message"].startswith('Field is outside its enum: status; allowed: "draft", "published"')
+
+
+def test_a_natural_key_given_as_the_item_key_is_told_to_omit_it_whether_the_vault_is_busy_or_not(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Defect: checking the key for every call of `add_record` dropped the natural-key remediation from the
+    reply of a vault that was not busy, and a busy vault's refusal had to keep it too."""
+    _writer, holder = managers
+    setup_ledger_collection(vault)
+    server = _mcp_server(monkeypatch, tmp_path)
+
+    async def add(client: Client, why: str):
+        return await client.call_tool(*public_call("add_record", {
+            "collection": LEDGER_COLLECTION_PATH, "why": why, "item": ledger_item(),
+            "options": {"item_key": "quarterly-note"},
+        }), raise_on_error=False)
+
+    async def run():
+        async with Client(server) as client:
+            direct = await add(client, "record a published entry")
+            first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+            busy = await add(client, "record a published entry again")
+            assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+            paused.set()
+            _wait_for_state(vault, first, "applied")
+        return direct, busy
+
+    direct, busy = asyncio.run(run())
+    for reply in (direct, busy):
+        assert reply.structured_content["error"]["code"] == "INVALID_RECORD_ID"
+        assert "internal UUID identity of an item" in _reply_text(reply)
 
 
 def test_a_revisit_save_with_relations_behind_a_backlog_is_told_only_the_exit_that_lands(
