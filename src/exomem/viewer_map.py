@@ -323,6 +323,33 @@ def _viewer_map(
                         changed[author] = replacement
         observed_after = ("", 0)
         observed_replacements: dict[str, int] = {}
+        unowned_path_keys = json.dumps(sorted(paths.keys() - owned_paths))
+
+        def store_edge_rows(
+            after: tuple[str, int], *, endpoints: str, authors: str,
+            through: tuple[str, int] | None = None,
+        ) -> list[tuple]:
+            with store_read.snapshot(vault_root) as snapshot, snapshot.governed(
+                principal=effective_principal(), purpose=purpose,
+            ) as governed:
+                edge_source = trusted_views.source(governed, "graph_edges")
+                upper = "AND (e.source_path, e.edge_rowid) <= (?, ?)" if through is not None else ""
+                return governed.execute(
+                    f"""
+                    WITH endpoints AS (SELECT value FROM json_each(?)),
+                         unowned AS (SELECT value FROM json_each(?))
+                    SELECT e.source_path, e.edge_rowid, {graph.EDGE_COLUMNS}
+                    FROM {edge_source} AS e
+                    JOIN {node_source} AS s ON s.node_key = e.src_key
+                    JOIN {node_source} AS d ON d.node_key = e.dst_key
+                    WHERE e.source_path IN (SELECT value FROM json_each(?))
+                    AND s.path IN endpoints AND d.path IN endpoints
+                    AND (e.source_path, e.edge_rowid) > (?, ?) {upper}
+                    AND (e.source_path IN unowned OR s.path IN unowned OR d.path IN unowned
+                         OR EXISTS (SELECT 1 FROM released_edges AS r WHERE r.edge_key = e.edge_key))
+                    ORDER BY e.source_path, e.edge_rowid LIMIT ?
+                    """, (endpoints, unowned_path_keys, authors, *after, *(through or ()), _BATCH),
+                ).fetchall()
 
         def admitted_edge(row: dict[str, Any]) -> dict[str, Any] | None:
             author = str(row.get("source_path") or "")
@@ -365,13 +392,17 @@ def _viewer_map(
             if not edge_coverage:
                 return
             admitted_authors = json.dumps([author for author in authors if author not in view.interrupted])
+            endpoints = json.dumps(list(paths)) if store_nodes else ""
             while not expired("inspection_edges"):
-                rows = conn.execute(
-                    f"SELECT source_path, rowid, {graph.edge_columns('')} FROM graph_edges "
-                    "WHERE source_path IN (SELECT value FROM json_each(?)) "
-                    "AND (source_path, rowid) > (?, ?) ORDER BY source_path, rowid LIMIT ?",
-                    (admitted_authors, *edge_after, _BATCH),
-                ).fetchall()
+                if store_nodes:
+                    rows = store_edge_rows(edge_after, endpoints=endpoints, authors=admitted_authors)
+                else:
+                    rows = conn.execute(
+                        f"SELECT source_path, rowid, {graph.edge_columns('')} FROM graph_edges "
+                        "WHERE source_path IN (SELECT value FROM json_each(?)) "
+                        "AND (source_path, rowid) > (?, ?) ORDER BY source_path, rowid LIMIT ?",
+                        (admitted_authors, *edge_after, _BATCH),
+                    ).fetchall()
                 if not rows:
                     return
                 for author, position, *columns in rows:
@@ -465,18 +496,23 @@ def _viewer_map(
             encoded_authors = json.dumps([author for author in authors if author not in view.interrupted])
             cursor = ("", 0)
             while not expired("drawing"):
-                rows = conn.execute(
-                    f"SELECT e.source_path, e.rowid, {graph.EDGE_COLUMNS} FROM graph_edges e "
-                    "JOIN graph_nodes s ON s.node_key = e.src_key "
-                    "JOIN graph_nodes d ON d.node_key = e.dst_key "
-                    "WHERE s.path IN (SELECT value FROM json_each(?)) "
-                    "AND d.path IN (SELECT value FROM json_each(?)) "
-                    "AND e.source_path IN (SELECT value FROM json_each(?)) "
-                    "AND (e.source_path, e.rowid) > (?, ?) "
-                    "AND (e.source_path, e.rowid) <= (?, ?) "
-                    "ORDER BY e.source_path, e.rowid LIMIT ?",
-                    (encoded_paths, encoded_paths, encoded_authors, *cursor, *observed_after, _BATCH),
-                ).fetchall()
+                if store_nodes:
+                    rows = store_edge_rows(
+                        cursor, endpoints=encoded_paths, authors=encoded_authors, through=observed_after,
+                    )
+                else:
+                    rows = conn.execute(
+                        f"SELECT e.source_path, e.rowid, {graph.EDGE_COLUMNS} FROM graph_edges e "
+                        "JOIN graph_nodes s ON s.node_key = e.src_key "
+                        "JOIN graph_nodes d ON d.node_key = e.dst_key "
+                        "WHERE s.path IN (SELECT value FROM json_each(?)) "
+                        "AND d.path IN (SELECT value FROM json_each(?)) "
+                        "AND e.source_path IN (SELECT value FROM json_each(?)) "
+                        "AND (e.source_path, e.rowid) > (?, ?) "
+                        "AND (e.source_path, e.rowid) <= (?, ?) "
+                        "ORDER BY e.source_path, e.rowid LIMIT ?",
+                        (encoded_paths, encoded_paths, encoded_authors, *cursor, *observed_after, _BATCH),
+                    ).fetchall()
                 if not rows:
                     break
                 for author, position, *columns in rows:

@@ -83,6 +83,8 @@ TRUSTED_SOURCES = {
     "prior_paths": "SELECT * FROM prior_paths WHERE path = path",
     # A keyed reader may need unowned candidates or metadata of already admitted graph nodes.
     "graph_nodes": f"SELECT {', '.join(_NODE_COLUMNS)} FROM graph_nodes WHERE node_key = node_key",
+    # Edge metadata can be read by key after both ends and the author have been admitted.
+    "graph_edges": "SELECT rowid AS edge_rowid, * FROM graph_edges WHERE edge_key = edge_key",
     "graph_dependencies": "SELECT * FROM graph_dependencies WHERE source_path = source_path",
     # The keyed fallback identifies eligible unowned sources and preserves their release checks.
     "inbound_links": "SELECT * FROM inbound_links WHERE source_path = source_path",

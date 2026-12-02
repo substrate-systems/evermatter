@@ -331,7 +331,7 @@ def test_changed_source_bytes_cannot_be_rederived_against_an_old_snapshot(
 
 
 def test_interrupted_link_stream_cannot_fall_back_to_stored_author_edges(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warm_managed_cell,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warm_managed_cell, vault_backend: str,
 ) -> None:
     root = tmp_path / "vault"
     _small(root)
@@ -351,6 +351,11 @@ def test_interrupted_link_stream_cannot_fall_back_to_stored_author_edges(
 
     monkeypatch.setattr(vault, "iter_body_wikilinks", interrupt)
     with request_scope(_external()):
+        if vault_backend == "store":
+            with pytest.raises(OpError) as refused:
+                commands.op_viewer_map(root)
+            assert refused.value.code == "GRAPH_READ_DEADLINE_REACHED"
+            return
         result = commands.op_viewer_map(root)
     assert result["state"] == "partial", result
     assert result["counts"]["eligible_edges"] is None
