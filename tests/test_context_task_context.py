@@ -1,5 +1,8 @@
 """Task discovery reaches evidence and revisions outside an anchor's neighborhood."""
 
+import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -16,7 +19,10 @@ from test_governance_egress import _external, write_rule
 from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
-from exomem import call_spans, commands, context_catalogue, find, freshness, lexstore, page_names, working_set_runtime
+from exomem import (
+    call_spans, commands, context_catalogue, find, freshness, lexstore, page_names,
+    request_budget, working_set, working_set_runtime,
+)
 from exomem.governance import principal
 from exomem.vault import WikilinkResolver
 from exomem.writer_lease import invoke_command
@@ -79,6 +85,75 @@ def test_task_discovery_does_not_require_an_anchor(vault: Path, monkeypatch: pyt
     assert refreshed["map"].get("unchanged") is True
     assert refreshed["task_context"]["methods"]["reset"] is True
     assert refreshed["task_context"]["methods"]["items"] == []
+
+
+def test_method_fill_wait_keeps_the_earlier_lead_at_the_deadline(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
+    note = _page(vault, "alignment-visit", body="The optical alignment workshop is still open.\n")
+    _page(
+        vault, "reference-comparison",
+        body="- [technique] Inspect optical alignment against the reference target ^alignment\n",
+    )
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    turn = "Inspect the optical alignment before the workshop"
+    _activate(vault, turn=turn, max_chars=8000)
+    method_budget_seconds = 2.0
+    lock = threading.Lock()
+    lock.acquire()
+    fill = lexstore._bounded_fill
+    search = working_set.search_method_units
+    store = lexstore.get_store(vault)
+    waiter = threading.get_ident()
+    elapsed: list[float] = []
+    waiting_for_fill = False
+    reached_fill = False
+
+    @contextmanager
+    def held_fill(owned, connection):
+        nonlocal reached_fill
+        if waiting_for_fill and threading.get_ident() == waiter:
+            reached_fill = True
+            owned = lock
+        with fill(owned, connection):
+            yield
+
+    def cold_methods(*args, **kwargs):
+        nonlocal waiting_for_fill
+        started = time.monotonic()
+        child = request_budget.current()
+        assert child is not None
+        child.deadline = started + method_budget_seconds
+        with store._term_frequency_cache_lock:
+            store._catalogue_row_states.clear()
+            store._admitted_statistics.clear()
+        owner = threading.Timer(9, lock.release)
+        owner.start()
+        waiting_for_fill = True
+        try:
+            return search(*args, **kwargs)
+        finally:
+            waiting_for_fill = False
+            elapsed.append(time.monotonic() - started)
+            owner.cancel()
+            owner.join()
+
+    monkeypatch.setattr(lexstore, "_bounded_fill", held_fill)
+    monkeypatch.setattr(working_set, "search_method_units", cold_methods)
+    budget = request_budget.RequestBudget(seconds=120)
+    token = request_budget.set_current(budget)
+    try:
+        packet = _activate(vault, turn=turn, max_chars=8000)
+    finally:
+        request_budget.reset_current(token)
+
+    assert reached_fill
+    assert elapsed[0] < method_budget_seconds + request_budget.DELIVERY_RESERVE_SECONDS
+    assert "working_set.task_context_methods" in budget.truncated
+    assert note in {item["source_ref"] for item in packet["task_context"]["candidates"]}
 
 
 def test_a_public_method_edit_invalidates_an_unchanged_unit_across_clients(
