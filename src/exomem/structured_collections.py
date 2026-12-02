@@ -267,7 +267,7 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
                 "properties": {"collection": {"type": "string", "format": "uuid"}},
                 "additionalProperties": False,
                 "description": (
-                    "Declares that the field's values name rows of the collection with this exomem_id, "
+                    "Declares that the field's values name rows of the collection with this evermatter_id, "
                     "matched on that collection's single natural-key field. Allowed on a string field, an "
                     "array of strings, or a string property of the objects in an array."
                 ),
@@ -292,10 +292,15 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
         ],
         "properties": {
             "type": {"const": "collection"},
-            "exomem_id": {
-                "type": "string",
-                "format": "uuid",
-                "description": "Leave it out of a new collection: create assigns one and returns it as collection_id.",
+            # An older manifest holds its identity under the earlier key, which stays valid.
+            **{
+                key: {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Leave it out of a new collection: create assigns one and returns it as "
+                                   "collection_id.",
+                }
+                for key in memory_refs.IDENTITY_KEYS
             },
             "title": {"type": "string", "minLength": 1},
             "semantic_profile": {"enum": profiles},
@@ -444,7 +449,7 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
             "keys": list(_CAPTURE_KEYS),
             "purpose": (
                 "the one vault page that holds how to capture into this collection; a write or a turn "
-                "that routes here names it so the agent reads and follows it. Prefer an exomem:// ref: it "
+                "that routes here names it so the agent reads and follows it. Prefer an evermatter:// ref: it "
                 "survives a rename or a move and needs no link resolver. A quoted wiki link, method: "
                 "\"[[Page title]]\", may not be served on a turn until the link resolver is warm. "
                 "Routing never depends on it"
@@ -798,7 +803,7 @@ One item records the state observed for one identity on one effective date.
                 "effective_on": "2026-01-01",
                 "status": "active",
                 "observed_precision": "exact",
-                "sources": ["exomem://memory/00000000-0000-4000-8000-000000000001"],
+                "sources": ["evermatter://memory/00000000-0000-4000-8000-000000000001"],
             },
             "backfill_rule": (
                 "Approximate or inferred values are never recorded as exact; backfilled "
@@ -1457,7 +1462,7 @@ _MANIFEST_PARSE_CACHE_CAP = 256
 
 
 def assign_missing_id(manifest_text: str) -> tuple[str, str | None]:
-    """Give a new collection's manifest an exomem_id when it names none.
+    """Give a new collection's manifest an evermatter_id when it names none.
 
     A client with no shell has no UUID source, so create mints the id. Returns the text to use
     and the assigned id, or the text unchanged and None when the manifest has no frontmatter or
@@ -1490,7 +1495,7 @@ def note_assigned_id(result: Any, action: str, assigned_id: str | None) -> Any:
         return result
     note = {
         "code": "COLLECTION_ID_ASSIGNED_AT_CREATE",
-        "message": "the manifest names no exomem_id, so create assigns one and reports it as collection_id",
+        "message": "the manifest names no evermatter_id, so create assigns one and reports it as collection_id",
     }
     return {**result, "warnings": [*result.get("warnings", []), note]}
 
@@ -2277,12 +2282,12 @@ def _manifest_from_frontmatter(
     if collection_id is None:
         raise CollectionError(
             "INVALID_COLLECTION_ID",
-            "manifest requires a UUID exomem_id",
+            "manifest requires a UUID evermatter_id",
             {
-                "field": "exomem_id",
+                "field": memory_refs.ID_FIELD,
                 "received": held.raw if held.present else None,
                 "expected": "UUID string",
-                "example": "exomem_id: 15dd81cd-9ae2-488c-bd9e-14771d86343e",
+                "example": f"{memory_refs.ID_FIELD}: 15dd81cd-9ae2-488c-bd9e-14771d86343e",
             },
         )
     title = _nonempty_string(frontmatter.get("title"), "title")
@@ -3684,11 +3689,11 @@ def _parse_field_reference(value: object, at: str) -> FieldReference | None:
     if target is None:
         raise CollectionError(
             "INVALID_FIELD_REFERENCE",
-            "references must be a mapping with exactly one key, collection, holding the target collection's exomem_id",
+            "references must be a mapping with exactly one key, collection, holding the target collection's evermatter_id",
             {
                 "field": f"{at}.references",
                 "received": value,
-                "expected": "{collection: <exomem_id of the target collection>}",
+                "expected": "{collection: <evermatter_id of the target collection>}",
                 "example": "references: {collection: 15dd81cd-9ae2-488c-bd9e-14771d86343e}",
             },
         )

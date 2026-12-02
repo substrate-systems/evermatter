@@ -15,11 +15,11 @@ from urllib.parse import quote
 # fixes, not vocabulary.
 # nosemgrep: ep-word-set -- closed pair fixed by the rename-stored-identifiers-to-evermatter spec
 SCHEMES = ("exomem", "evermatter")
-# The scheme every new reference emits. The next release of that rename moves this to the second
-# scheme; every reader reads a reference through `parse_ref`, which takes both.
-SCHEME = SCHEMES[0]
+# The scheme every new reference emits. Every reader reads a reference through `parse_ref`, which
+# takes both, so a reference written before this scheme took over still resolves.
+SCHEME = SCHEMES[1]
 # The scheme of every reference a store keeps as a key or compares as text. Deliberately not
-# `SCHEME`: stored keys keep their bytes, so the release that flips `SCHEME` needs no data migration.
+# `SCHEME`: stored keys keep their bytes forever, so the flip of `SCHEME` needed no data migration.
 STORED_SCHEME = SCHEMES[0]
 
 # The namespaces of the references that name a vault path: a file or folder, and a governed source.

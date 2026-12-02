@@ -57,7 +57,7 @@ def check_arguments(action: str, ref: str | None, expected_version: str | None) 
         if identifier is None:
             raise _invalid(
                 "ref is not a stable memory ref.",
-                "Pass the page's ref as exomem://memory/<uuid>, as read_memory returns it.",
+                "Pass the page's ref as evermatter://memory/<uuid>, as read_memory returns it.",
             )
         canonical = memory_refs.memory_ref(identifier)
     if action != QUARANTINE and canonical is None:

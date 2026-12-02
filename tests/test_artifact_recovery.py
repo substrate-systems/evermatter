@@ -620,6 +620,44 @@ def test_raw_release_and_receipt_use_the_computed_copy_digest(vault, monkeypatch
     assert not raw_protection.permits(vault, saved["path"], who, artifact_copy=copied)
 
 
+def test_a_raw_release_still_opens_a_companion_that_an_earlier_release_wrote(vault):
+    from exomem import commands
+    from exomem.governance import raw_protection
+    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from exomem.writer_lease import invoke_command
+
+    govern = next(
+        command for command in commands.PRODUCT_COMMANDS if command.name == "govern_memory"
+    )
+    local = owner_principal(surface="library")
+    who = RequestPrincipal("external", surface="mcp", issuer_family="test-issuer")
+    with request_scope(local):
+        saved = commands.op_preserve_evidence(
+            vault, scope="Archive", category="Raw", filename="coordinates.csv",
+            content="timestamp,latitude\n2026-10-01,12.345\n", raw_protection=True,
+        )
+    companion = vault / (saved["path"] + ".md")
+    written = companion.read_text(encoding="utf-8")
+    assert "original_ref: evermatter://memory/" in written
+    companion.write_text(
+        written.replace("evermatter_id:", "exomem_id:").replace("evermatter://", "exomem://"),
+        encoding="utf-8",
+    )
+    with request_scope(local):
+        granted = invoke_command(
+            govern, vault, operation="grant", scope="standing",
+            grant_id="01ARZ3NDEKTSV4RRFFQ69G5FB0", path=saved["path"], audience=who.audience_id,
+            raw_release={
+                "version": 1, "surface": who.surface, "issuer_family": who.issuer_family,
+                "purpose": None, "includes_location": True,
+            },
+        )
+
+    assert granted["diagnostics"]["operational"]["ok"], granted
+    assert "original_ref: exomem://memory/" in companion.read_text(encoding="utf-8")
+    assert raw_protection.permits(vault, saved["path"], who)
+
+
 @pytest.mark.parametrize("interruption", ["disconnect", "cancel"])
 def test_held_original_is_released_when_the_stream_is_interrupted(vault, monkeypatch, interruption):
     import asyncio

@@ -106,7 +106,7 @@ after activation, use `search_memory` and then `read_page` on selected refs.
 
 - **Epistemic status.** A page read or anchor may carry `epistemic_status`. Treat it as evidence for
   review; it never authorizes a write. When the evidence is incomplete, its counts may be partial.
-- **Maps.** Read `exomem://map` for the paginated index and follow its domain maps for material
+- **Maps.** Read `evermatter://map` for the paginated index and follow its domain maps for material
   beyond the packet. A map lists what exists; it does not claim that its items fit the turn. A hook
   shows the index once per generation and a pointer on later turns.
 - **Recorded positions.** A `positions` block holds the person's own recorded positions on the pages

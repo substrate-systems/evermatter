@@ -6,9 +6,9 @@
 
 ## 2. Note identity: readers and writers (D1, D2)
 
-- [ ] 2.1 Add one accessor that reads note identity and returns an integrity error for two different values, and one writer that writes `evermatter_id`. Route every read and write through them.
-- [ ] 2.2 Keep a conflicting note in the index without an identity, resolve neither value, and report it in the audit.
-- [ ] 2.3 Update the scaffold's frontmatter reference and skill text to name `evermatter_id`.
+- [x] 2.1 Add one accessor that reads note identity and returns an integrity error for two different values, and one writer that writes `evermatter_id`. Route every read and write through them.
+- [x] 2.2 Keep a conflicting note in the index without an identity, resolve neither value, and report it in the audit.
+- [x] 2.3 Update the scaffold's frontmatter reference and skill text to name `evermatter_id`.
 
 ## 3. Note identity: the rewrite job (D3)
 
@@ -19,7 +19,7 @@
 
 ## 4. Reference scheme (D4)
 
-- [ ] 4.1 Emit `evermatter://` for new references from one emitter. Resolve both schemes, and register MCP resources under both.
+- [x] 4.1 Emit `evermatter://` for new references from one emitter. Resolve both schemes, and register MCP resources under both.
 
 ## 5. Package and state (D5, D6)
 

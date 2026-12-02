@@ -348,7 +348,7 @@ def test_review_memory_activation_runs(vault: Path, capsys) -> None:
     data = json.loads(out.strip().splitlines()[-1])["data"]
     assert data["coverage"]["eligible_pages"] > 0
     assert data["shown"] == len(data["items"]) <= 3
-    assert all(item["ref"].startswith("exomem://review/") for item in data["items"])
+    assert all(item["ref"].startswith("evermatter://review/") for item in data["items"])
 
 
 def test_review_item_context_runs_from_cli(vault: Path, capsys) -> None:
@@ -1114,7 +1114,7 @@ def test_simple_review_human_output_and_triage(vault: Path, capsys) -> None:
     code, out, err = _run(["review", "--limit", "1"], capsys)
     assert code == 0, err
     assert "Epistemic Inbox" in out
-    assert "exomem://review/" in out
+    assert "evermatter://review/" in out
     assert '"items"' not in out
 
     code2, out2, err2 = _run(["review", "--limit", "1", "--json"], capsys)

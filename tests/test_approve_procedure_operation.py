@@ -288,7 +288,7 @@ def test_a_page_that_the_owner_cannot_read_in_full_reads_as_absent(vault, mcp, m
 @pytest.mark.parametrize(
     ("arguments", "fix"),
     [
-        (["--action", "approve", "--ref", "not-a-ref", "--expected-version", "a"], "exomem://memory/<uuid>"),
+        (["--action", "approve", "--ref", "not-a-ref", "--expected-version", "a"], "evermatter://memory/<uuid>"),
         (["--action", "approve", "--ref", REF], "pass its content_hash as expected_version"),
         (["--action", "revoke"], "Pass the procedure page's ref"),
         (["--action", "quarantine", "--expected-version", "a"], "Remove expected_version"),

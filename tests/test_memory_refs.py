@@ -525,7 +525,8 @@ def test_backfill_refuses_existing_duplicate_identity(tmp_path: Path) -> None:
         assert exc.code == "AMBIGUOUS_REFERENCE"
     else:
         raise AssertionError("backfill unexpectedly wrote through duplicate identity")
-    assert "exomem_id" not in legacy.read_text(encoding="utf-8")
+    written = legacy.read_text(encoding="utf-8")
+    assert "exomem_id" not in written and "evermatter_id" not in written
 
 
 def test_backfill_is_dry_run_by_default_and_preserves_content(tmp_path: Path) -> None:
@@ -543,7 +544,8 @@ def test_backfill_is_dry_run_by_default_and_preserves_content(tmp_path: Path) ->
     applied = memory_refs.backfill_ids(vault, dry_run=False)
     updated = path.read_text(encoding="utf-8")
     fm, body, _ = vault_module.parse_frontmatter(updated)
-    assert memory_refs.normalize_id(fm["exomem_id"])
+    assert "evermatter_id:" in updated and "exomem_id" not in updated
+    assert memory_refs.read_identity(fm).id
     assert body == "# Legacy\n\nExact body.\n"
     assert applied["updated"] == ["Knowledge Base/Notes/legacy.md"]
 
@@ -581,7 +583,7 @@ def test_backfill_gives_an_empty_frontmatter_block_a_resolvable_identity(
 
     rel = "Knowledge Base/Notes/empty.md"
     fm, parsed_body, _ = vault_module.parse_frontmatter(path.read_bytes().decode())
-    identity = memory_refs.normalize_id(fm.get("exomem_id"))
+    identity = memory_refs.read_identity(fm).id
     assert identity is not None
     assert parsed_body == body
     assert applied["assigned_refs"] == {rel: memory_refs.memory_ref(identity)}
@@ -632,7 +634,7 @@ def test_governed_writers_return_canonical_refs(
         page_path = result.sidecar_path if hasattr(result, "sidecar_path") else result.path
         raw = (vault / page_path).read_text(encoding="utf-8")
         fm = yaml.safe_load(raw.split("\n---\n", 1)[0].removeprefix("---\n"))
-        assert memory_refs.memory_ref(str(fm["exomem_id"])) == result.ref
+        assert memory_refs.memory_ref(str(memory_refs.read_identity(fm).id)) == result.ref
 
 
 def test_read_and_edit_accept_canonical_reference(vault: Path) -> None:
@@ -690,12 +692,14 @@ def test_product_move_preserves_identity_and_heals_reference(vault: Path) -> Non
         status="draft",
         today=TODAY,
     )
-    before = yaml.safe_load(
-        (vault / created.path)
-        .read_text(encoding="utf-8")
-        .split("\n---\n", 1)[0]
-        .removeprefix("---\n")
-    )["exomem_id"]
+    before = memory_refs.read_identity(
+        yaml.safe_load(
+            (vault / created.path)
+            .read_text(encoding="utf-8")
+            .split("\n---\n", 1)[0]
+            .removeprefix("---\n")
+        )
+    ).id
     destination = "Knowledge Base/Notes/Insights/moved-identity.md"
 
     moved = commands.op_move_file(vault, old_path=created.ref, new_path=destination)
@@ -704,7 +708,7 @@ def test_product_move_preserves_identity_and_heals_reference(vault: Path) -> Non
     assert moved["new_path"] == destination
     assert read["path"] == destination
     assert read["ref"] == created.ref
-    assert read["frontmatter"]["exomem_id"] == before
+    assert memory_refs.read_identity(read["frontmatter"]).id == before
 
 
 class _CountingConnection:

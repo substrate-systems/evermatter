@@ -1459,7 +1459,7 @@ def test_import_retry_completes_the_original_after_source_publication_stops(
     after, recovered_text, _ = vault_module.parse_frontmatter(source.read_text(encoding="utf-8"))
     assert recovered_text == text
     assert after["evidence_file"] == before["evidence_file"]
-    assert after["exomem_id"] == before["exomem_id"]
+    assert after["evermatter_id"] == before["evermatter_id"]
     assert target.read_bytes() == original
     assert invoke()["files"][0]["ref"] == receipt["ref"]
 
