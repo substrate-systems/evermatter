@@ -1407,7 +1407,7 @@ def _load_lifecycle_decision_bound(
     if stored is not None:
         raw, guard = stored
         if raw is None:
-            return None, None
+            return None, guard
         return (
             _parse_lifecycle_decision(raw, page_identity=identity, after_fingerprint=fingerprint),
             guard,
@@ -2820,7 +2820,7 @@ def plan_lifecycle_transition(
     current: LifecyclePrimaryBinding,
     trashed_committed: LifecycleTrashProof | None = None,
     admission: Callable[[str], bool] | None = None,
-    carry_existing: bool = False,
+    carry_review: bool = False,
 ) -> LifecycleTransitionPlan:
     """Plan decision/slot writes without mutating lifecycle or primary state."""
     _validate_lifecycle_prepared(prepared)
@@ -2841,17 +2841,17 @@ def plan_lifecycle_transition(
     read_guards: list[vault.PathGuard | vault.DirectoryCensusGuard] = []
     from .vault_store import read
 
-    # Exact stored keys and the old slot's guard suffice for a replacement that cannot add history.
-    if not (carry_existing and read.serves(root, prepared.reference)):
+    if carry_review and decision is not None:
+        raise RelationReviewError(
+            "LIFECYCLE_TRANSITION_MISMATCH", "carry cannot install a new decision",
+        )
+    # Exact stored keys suffice to carry an existing review without adding a decision to history.
+    if not (carry_review and read.serves(root, prepared.reference)):
         _, _, identity_guard = _inspect_lifecycle_identity(root, prepared.page_identity, admission=admission)
         read_guards.append(identity_guard)
     existing_prepared, prepared_guard = _load_lifecycle_prepared_bound(
         root, prepared.page_identity, admission=admission,
     )
-    if carry_existing and (existing_prepared is None or decision is not None):
-        raise RelationReviewError(
-            "LIFECYCLE_TRANSITION_MISMATCH", "carry requires an existing slot and no new decision",
-        )
     if existing_prepared is not None:
         existing_decision_guard = _load_prepared_decision_guard(
             root, existing_prepared, admission=admission,
@@ -3463,6 +3463,28 @@ def load_lifecycle_decision_at(
         return None
     fingerprint = reference.rsplit("/", 1)[-1].removesuffix(".json")
     return load_lifecycle_decision(vault_root, page_identity, fingerprint, admission=admission)
+
+
+def bound_decision_for_carry(
+    root: Path, identity: str, fingerprint: str, carried_from: str | None,
+    *, admission: Callable[[str], bool],
+) -> tuple[LifecycleDecision | None, tuple[vault.PathGuard, ...]]:
+    """Keep the active review and its exact guards, even if its slot was removed by reconcile."""
+    decision, exact = _load_lifecycle_decision_bound(root, identity, fingerprint, admission=admission)
+    if exact is None:
+        target = lifecycle_decision_path(root, identity, fingerprint).relative_to(root).as_posix()
+        exact = vault.PathGuard.capture(root, target, leaf_policy="absent")
+    if decision is not None or carried_from is None:
+        return decision, (exact,)
+
+    _validate_lifecycle_reference(carried_from, page_identity=identity)
+    prior_fingerprint = carried_from.rsplit("/", 1)[-1].removesuffix(".json")
+    decision, prior = _load_lifecycle_decision_bound(root, identity, prior_fingerprint, admission=admission)
+    if decision is None or prior is None:
+        raise RelationReviewError(
+            "LIFECYCLE_TRANSITION_DECISION_MISMATCH", "the carried lifecycle review no longer exists",
+        )
+    return decision, (exact, prior)
 
 
 def _carried_decision(

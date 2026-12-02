@@ -5654,13 +5654,14 @@ def test_an_uncertain_replay_marks_its_identity_and_waits_for_proof_before_anoth
     assert not _pages_titled(vault, "Queued save 32")
 
 
-@pytest.mark.parametrize(("marker_first", "partial_effect"), [
-    pytest.param(True, False, id="marker then refusal"),
-    pytest.param(False, False, id="refusal then marker"),
-    pytest.param(True, True, id="incomplete rollback"),
+@pytest.mark.parametrize(("marker_first", "leaf_error"), [
+    pytest.param(True, "LIFECYCLE_TRANSITION_STALE", id="marker then refusal"),
+    pytest.param(False, "LIFECYCLE_TRANSITION_STALE", id="refusal then marker"),
+    pytest.param(True, "BATCH_ROLLBACK_INCOMPLETE", id="incomplete rollback"),
+    pytest.param(True, "COLLECTION_STORE_BUSY", id="retryable after marker"),
 ])
 def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, marker_first: bool, partial_effect: bool,
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, marker_first: bool, leaf_error: str,
 ) -> None:
     """Defect: the store thread kept running a save whose first attempt overran its wait, then refused it
     with nothing committed. That refusal was never stored, so the retry ended as `MUTATION_OUTCOME_UNKNOWN`,
@@ -5673,7 +5674,8 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
     page = vault / observation["path"]
     before = page.read_bytes()
     partial_path = "Knowledge Base/Notes/partial-rollback.md"
-    leaf_error = "BATCH_ROLLBACK_INCOMPLETE" if partial_effect else "LIFECYCLE_TRANSITION_STALE"
+    partial_effect = leaf_error == "BATCH_ROLLBACK_INCOMPLETE"
+    retryable = leaf_error == "COLLECTION_STORE_BUSY"
     real_invoke = write_intake.invoke_in_background
     leaf_running, release, attempts = threading.Event(), threading.Event(), []
 
@@ -5694,11 +5696,14 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
                 writer_lease.validate_active_write_fence()
                 (vault / partial_path).write_text("part of the batch remained", encoding="utf-8")
                 raise BatchWriteError(leaf_error, BatchTargetSummary(1, (partial_path,), 0), False)
+            if retryable:
+                raise OpError(leaf_error, "the store handoff is in progress",
+                              details={"status": "retryable", "committed": False})
             # What the commit raises inside its lock, before it writes anything.
             raise ValueError("LIFECYCLE_TRANSITION_STALE: the page's review record matches neither of its sides")
 
         def continue_as_the_store_thread() -> None:
-            with pytest.raises(ValueError, match=leaf_error):
+            with pytest.raises((ValueError, OpError), match=leaf_error):
                 real_invoke(principal, descriptor, replace(command, leaf=leaf_that_refuses_once_released),
                             *args, **kwargs)
 
@@ -5724,17 +5729,20 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
         time.sleep(0.05)
     release.set()
 
-    failed = _wait_for_state(vault, ref, "failed")
+    settled = _wait_for_state(vault, ref, "applied" if retryable else "failed")
 
-    if partial_effect:
-        assert (failed["error"]["code"], failed["error"]["committed"]) == ("MUTATION_OUTCOME_UNKNOWN", None)
+    if retryable:
+        assert page.read_text(encoding="utf-8").count(observation["content"]) == 1
+    elif partial_effect:
+        assert (settled["error"]["code"], settled["error"]["committed"]) == ("MUTATION_OUTCOME_UNKNOWN", None)
         assert (vault / partial_path).read_text(encoding="utf-8") == "part of the batch remained"
         with pytest.raises(OpError, match="QUEUED_WRITE_EFFECT_RETAINED"):
             write_intake.dismiss(vault, ref)
     else:
-        assert (failed["error"]["code"], failed["error"]["committed"]) == (leaf_error, False)
+        assert (settled["error"]["code"], settled["error"]["committed"]) == (leaf_error, False)
     assert len(attempts) == 2
-    assert page.read_bytes() == before
+    if not retryable:
+        assert page.read_bytes() == before
 
 
 def _commit_marked_for(vault: Path, ref: str) -> bool:

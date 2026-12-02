@@ -1387,9 +1387,11 @@ def _page_with_a_lifecycle_record(served, writer, *, related):  # noqa: F811
         write.Origin.GOVERNED, "Save a page with a lifecycle record.", puts=tuple(puts),
     ))
     _observe_with_its_review(served, "Moor the boat.", related=related)
+    reviewed = stored_body(served, LIFECYCLE_PAGE)
     with principal.library_scope():
         commands.op_observe_memory(served, path=LIFECYCLE_PAGE, category="rule", content="Wash the deck.")
     assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) is not None
+    return reviewed
 
 
 def _observe_with_its_review(served, content, *, related):  # noqa: F811
@@ -1440,17 +1442,23 @@ def test_an_observation_commits_on_a_page_whose_anchors_the_background_writer_ad
     assert b"Log the tide table." in stored_body(served, LIFECYCLE_PAGE)
 
 
-def test_an_anchor_preserves_a_lifecycle_slot_denied_to_its_original_saver(
-    served, writer, monkeypatch, public_matter_writer,  # noqa: F811
+@pytest.mark.parametrize("denied_artifact", ["slot", "carried decision"])
+def test_an_anchor_preserves_lifecycle_state_denied_to_its_original_saver(
+    served, writer, monkeypatch, public_matter_writer, denied_artifact,  # noqa: F811
 ):
     from exomem.governance import connector_boundary, egress
 
     _, authenticate = public_matter_writer
-    _page_with_a_lifecycle_record(served, writer, related=True)
+    _page_with_a_lifecycle_record(served, writer, related=denied_artifact == "slot")
     slot = relation_review.lifecycle_prepared_path(served, LIFECYCLE_PAGE_ID)
-    relative = slot.relative_to(served).as_posix()
     page_before = stored_body(served, LIFECYCLE_PAGE)
     prepared_before, _ = vault_files.read_guarded_bytes(served, slot)
+    prior = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    if denied_artifact == "carried decision":
+        assert prior.decision_reference is None and prior.carried_from is not None
+        relative = prior.carried_from
+    else:
+        relative = prior.reference
     scope = served / "Knowledge Base/_Governance/scopes/private.yaml"
     policy_before = scope.read_text(encoding="utf-8")
     _deny_paths(served, relative)
@@ -1469,7 +1477,27 @@ def test_an_anchor_preserves_a_lifecycle_slot_denied_to_its_original_saver(
     scope.write_text(policy_before, encoding="utf-8")
     _anchor_every_unit(served, writer, monkeypatch, who=who)
     assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units)
-    assert vault_files.read_guarded_bytes(served, slot)[0] != prepared_before
+    after = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    assert after.after_source_hash != prior.after_source_hash
+    assert after.carried_from == prior.carried_from
+
+
+def test_anchoring_carries_an_exact_review_whose_lifecycle_slot_was_removed(served, writer, monkeypatch):  # noqa: F811
+    reviewed = _page_with_a_lifecycle_record(served, writer, related=False)
+    prior = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    assert prior.carried_from is not None
+    # A previous reconcile can leave immutable decisions after removing their stale slot.
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Preserve the review for restored bytes.",
+        puts=(write.PagePut(LIFECYCLE_PAGE, reviewed),), deletes=(write.PageDelete(prior.reference),),
+    ))
+    assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) is None
+
+    units = _anchor_every_unit(served, writer, monkeypatch)
+
+    assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units)
+    anchored = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    assert anchored is not None and anchored.carried_from == prior.carried_from
 
 
 @pytest.mark.parametrize("related", [True, False], ids=["a linked page", "a page with a standing review"])

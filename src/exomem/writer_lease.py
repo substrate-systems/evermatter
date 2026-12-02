@@ -4210,7 +4210,10 @@ class IdempotencyStore:
         reconcile_abandoned: bool = False,
         existing_only: Callable[[], bool] | None = None,
     ) -> tuple[str, Any]:
+        from .write_intake import ACCEPTED_REFUSALS
+
         now = self.clock()
+        retry_refused = False
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._prune_expired(conn, now, expires_after, key)
@@ -4241,15 +4244,18 @@ class IdempotencyStore:
                     if source_result is not None and row[5] and row[6]:
                         source_result.pin(conn, source_result_custody.mutation_pointer(key, row), row[1])
                     disposition = self._decode_disposition(row, digest, commit_evidence=commit_evidence)
-                    if disposition[0] != "outcome_unknown" or not reconcile_abandoned:
-                        return disposition
-                    if row[4] and _probe_owner_liveness(self.state_dir, row[4]):
-                        return disposition
-            if existing_only is not None and existing_only():
+                    retry_refused = (existing_only is not None and disposition[0] == "refused"
+                                     and disposition[1].code in ACCEPTED_REFUSALS)
+                    if not retry_refused:
+                        if disposition[0] != "outcome_unknown" or not reconcile_abandoned:
+                            return disposition
+                        if row[4] and _probe_owner_liveness(self.state_dir, row[4]):
+                            return disposition
+            if not retry_refused and existing_only is not None and existing_only():
                 return "outcome_unknown", None
             self._ensure_private_runtime_state()
             attempt = _new_attempt()
-            attempt.reconciling = row is not None
+            attempt.reconciling = row is not None and not retry_refused
             try:
                 stored_commit_secret = self._stored_commit_secret(digest, attempt)
             except Exception as error:
@@ -4267,8 +4273,8 @@ class IdempotencyStore:
                 )
             try:
                 self._ensure_private_runtime_state()
-                if attempt.reconciling:
-                    # A command-specific reconciler, never generic replay, owns this exact unknown identity.
+                if row is not None:
+                    # Replace an exact uncommitted refusal, or give unknown state only to its command-specific reconciler.
                     cursor = conn.execute(
                         "UPDATE mutations SET state = 'reserved', result = NULL, updated_at = ?, "
                         "owner = ?, attempt_id = ?, commit_token = ?, commit_secret = ? "
@@ -4589,7 +4595,8 @@ class IdempotencyStore:
         if state == "refused":
             try:
                 refusal = json.loads(row[2])
-                if not isinstance(refusal, dict) or not isinstance(refusal.get("code"), str):
+                if (not isinstance(refusal, dict) or not isinstance(refusal.get("code"), str)
+                        or refusal.get("committed") is not False):
                     raise ValueError("a stored refusal is a public error block")
             except Exception:  # noqa: BLE001 - corrupt state blocks mutation
                 raise self._reconciliation_error("cached refused mutation state") from None
@@ -4878,31 +4885,31 @@ class IdempotencyStore:
         _log_mutation_event("terminal", receipt=_receipt_tag(key))
 
     def _keep_refusal(self, key: str, digest: str, error: Exception, attempt: _ExecutionAttempt) -> bool:
-        """Store a leaf's definite refusal as the identity's terminal, and say whether it was stored.
+        """Store a leaf's definite refusal as effect proof for the same identity.
 
         Only a write intake's replay asks for this (it passes `existing_only`). Its first attempt can
         outrun the caller's wait while the leaf goes on, and refuse before any commit, either before
         or after the intake marks the identity uncertain. Deleting the row then left the retry nothing
         to replay, and it may not run the leaf again, so it ended as `MUTATION_OUTCOME_UNKNOWN`. The
-        refusal was raised before any commit, so replaying it is exact. A refusal that asks for a
-        retry (busy, warming) is not an outcome, and an uncertain or committed one is no refusal, so
-        those keep the row's deletion. A Source result keeps its own custody row.
+        refusal was raised before any effect, so it can be replayed exactly. A refusal in the intake's
+        accepted retry protocol instead allows that exact identity to claim a new attempt. An uncertain
+        or partial outcome does neither. A Source result keeps its own custody row.
 
         The row's state is `refused`, which no earlier release decodes: it reads as a row that needs
         reconciliation, where a `completed` row would read as the write's success.
         """
         from . import source_result_custody
         from .cli_ops import public_refusal
-        from .write_intake import RETRY_REFUSALS
+        from .write_intake import ACCEPTED_REFUSALS, UNCERTAIN_REFUSALS
 
         refusal = public_refusal(error)
         # A batch can miss its commit point and still leave bytes after an incomplete rollback.
         outcome = refusal.get("outcome") if refusal is not None else None
         if (
             refusal is None
-            or refusal["code"] in RETRY_REFUSALS
-            or refusal.get("status") == "retryable"
-            or refusal.get("retry_after_ms") is not None
+            or refusal["code"] in UNCERTAIN_REFUSALS
+            or (refusal["code"] not in ACCEPTED_REFUSALS
+                and (refusal.get("status") == "retryable" or refusal.get("retry_after_ms") is not None))
             or refusal.get("committed", False) is not False
             or (isinstance(outcome, Mapping)
                 and (outcome.get("committed", False) is not False or outcome.get("incomplete") is True))

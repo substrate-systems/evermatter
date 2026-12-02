@@ -4410,7 +4410,7 @@ def _carry_lifecycle(
     carried_from: relation_review.LifecycleDecision | None,
     auxiliary_hash: str,
     admission: Callable[[str], bool] | None = None,
-    carry_existing: bool = False,
+    carry_review: bool = False,
 ) -> relation_review.LifecycleTransitionPlan:
     """Plan the lifecycle record that binds a page's next bytes, for a write that moves it on.
 
@@ -4439,7 +4439,7 @@ def _carry_lifecycle(
                 before.path, before.source_hash, before.review_fingerprint,
             ),
             admission=admission,
-            carry_existing=carry_existing,
+            carry_review=carry_review,
         )
     except relation_review.RelationReviewError as error:
         raise SemanticWriteError(error.code, error.reason) from error
@@ -4812,8 +4812,8 @@ def plan_anchor_lifecycle(
 
     A block anchor changes the page's bytes, and with them the fingerprint that its lifecycle
     record binds; it changes nothing the page says. The record then carries the page's review
-    forward as an edit that keeps it does. A page without a record has nothing to carry. A
-    pending record is an interrupted write that its own retry finishes first, and a stale one is
+    forward as an edit that keeps it does. The decision can outlive its slot. A pending record
+    is an interrupted write that its own retry finishes first, and a stale one is
     for reconcile to settle: both refuse here, and the caller leaves the page unanchored.
     """
     from . import vocabulary_auxiliaries
@@ -4849,14 +4849,19 @@ def plan_anchor_lifecycle(
             raise ValueError("WRITE_REFUSED: target is unavailable")
 
     try:
-        prior, guard = relation_review._load_lifecycle_prepared_bound(root, before.identity, admission=admission)
-        if prior is None:
-            return (), (guard,) if guard is not None else (), require_bindings
-        carried_from = relation_review.decision_in_force(root, before, admission=admission)
-        if prior.decision_reference is not None:
+        prior, slot_guard = relation_review._load_lifecycle_prepared_bound(root, before.identity, admission=admission)
+        if slot_guard is None and prior is None:
+            slot_guard = vault.PathGuard.capture(root, slot, leaf_policy="absent")
+        carried_from, review_guards = relation_review.bound_decision_for_carry(
+            root, before.identity, before.review_fingerprint, None if prior is None else prior.carried_from,
+            admission=admission,
+        )
+        checked_paths.update(guard.target for guard in review_guards)
+        guards = ((slot_guard,) if slot_guard is not None else ()) + review_guards
+        if prior is None and carried_from is None:
+            return (), guards, require_bindings
+        if prior is not None and prior.decision_reference is not None:
             checked_paths.add(prior.decision_reference)
-        if carried_from is not None:
-            checked_paths.add(carried_from.reference)
     except relation_review.RelationReviewError as error:
         raise SemanticWriteError(error.code, error.reason) from error
     plan = _carry_lifecycle(
@@ -4871,9 +4876,9 @@ def plan_anchor_lifecycle(
         carried_from=carried_from,
         auxiliary_hash=relation_review.lifecycle_auxiliary_hash((), root),
         admission=admission,
-        carry_existing=True,
+        carry_review=True,
     )
-    return plan.writes, plan.required_guards, require_bindings
+    return plan.writes, (*guards, *plan.required_guards), require_bindings
 
 
 def _corpus_with_recovery_states(
