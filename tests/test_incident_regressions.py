@@ -233,7 +233,9 @@ def test_a_case_that_would_pass_every_run_is_refused(tmp_path, monkeypatch):
         "id": "empty-require",
         "pass": {"judge": {"schema": {"type": "object", "required": ["x"]}, "require": {}}},
     }
-    (tmp_path / "bad.json").write_text(json.dumps({"cases": [case]}))
+    (tmp_path / "bad.json").write_text(
+        json.dumps({"incident": "2026-11-29: a test", "cases": [case]})
+    )
     monkeypatch.setattr(incidents, "CASES_DIR", tmp_path)
     with pytest.raises(SystemExit, match="non-empty"):
         incidents.load_cases(None)

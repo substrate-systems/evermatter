@@ -2474,23 +2474,48 @@ def _markdown_scopes(
     return scope_ids
 
 
-def page_scopes(vault_root: Path, rel_path: str, policy: Policy) -> tuple[frozenset[str], str] | None:
+def _item_page_bytes(vault_root: Path, rel_path: str) -> tuple[bytes, str]:
+    """The bytes and sha256 of a Records item page, read as the item adapter reads it.
+
+    One bounded read through `record_item_cache`, which the adapter's own read of the same item then
+    hits, so the verdict is made from the bytes the adapter serves and a settled item is read once. An
+    item that read refuses (over the adapter's limit, or a guard error) falls back to the whole-page
+    read, which keeps the verdict that read gives.
+    """
+    from .. import record_formats, record_item_cache
+
+    try:
+        raw, digest, _guard = record_item_cache.read_item(
+            vault_root, rel_path, limit=record_formats._MAX_ITEM_BYTES
+        )
+    except (vault.PathGuardError, OSError):
+        raw = _page_bytes(vault_root, rel_path)
+        digest = hashlib.sha256(raw).hexdigest()
+    return raw, digest
+
+
+def page_scopes(
+    vault_root: Path, rel_path: str, policy: Policy, *, item: bool = False,
+) -> tuple[frozenset[str], str] | None:
     """The scopes of the Markdown page at ``rel_path`` and the sha256 of the bytes they were read from.
 
     A read classifies a page from its own bytes, so a scope that selects by tag, project or type
     places it here exactly as it does for the read. None when ``rel_path`` names no Markdown page or
     its bytes cannot be read or decoded; raises ``membership.MembershipUnresolved`` when its
-    membership cannot be decided.
+    membership cannot be decided. `item` reads the page as a Records item reader does (`_item_page_bytes`).
     """
     if not _is_markdown_path(rel_path):
         return None
     full_path = vault_root / rel_path
     try:
         st = find_corpus.page_stat(full_path, vault_root)
-        raw = _page_bytes(vault_root, rel_path)
+        if item:
+            raw, digest = _item_page_bytes(vault_root, rel_path)
+        else:
+            raw = _page_bytes(vault_root, rel_path)
+            digest = hashlib.sha256(raw).hexdigest()
     except OSError:
         return None
-    digest = hashlib.sha256(raw).hexdigest()
     scope_ids = _markdown_scopes(vault_root, rel_path, policy, raw=raw, content_hash=digest, mtime=st.st_mtime)
     return None if scope_ids is None else (scope_ids, digest)
 
@@ -2502,8 +2527,8 @@ def _refused_by_its_reader(vault_root: Path, rel_path: str) -> bool:
     from .. import structured_collections as collections
 
     try:
-        raw = _page_bytes(vault_root, rel_path)
-        record_item_cache.parsed_frontmatter(hashlib.sha256(raw).hexdigest(), record_formats._decode_item_bytes(raw))
+        raw, digest = _item_page_bytes(vault_root, rel_path)
+        record_item_cache.parsed_frontmatter(digest, record_formats._decode_item_bytes(raw))
     except (OSError, collections.CollectionError, vault.FrontmatterError):
         return True
     return False
@@ -2518,17 +2543,19 @@ def _page_present(vault_root: Path, rel_path: str) -> bool:
     return True
 
 
-def file_scopes(vault_root: Path, rel_path: str, policy: Policy) -> tuple[frozenset[str], str | None]:
+def file_scopes(
+    vault_root: Path, rel_path: str, policy: Policy, *, item: bool = False,
+) -> tuple[frozenset[str], str | None]:
     """The scopes of the file at `rel_path`, and the sha256 of the bytes that placed it; None when its path did.
 
     A Markdown page's tags, type, identity and container claim are in its bytes, so under a policy with
     scopes its bytes decide, exactly as a page read does. Other files, and a deleted page whose history
     only its path can place, keep the path placement. Raises `membership.MembershipUnresolved` when the
-    file cannot be placed.
+    file cannot be placed. `item` places a page for a Records item reader (`page_scopes`).
     """
     if (_is_markdown_path(rel_path) and not policy.empty and bool(policy.scopes)
             and _page_present(vault_root, rel_path)):
-        found = page_scopes(vault_root, rel_path, policy)
+        found = page_scopes(vault_root, rel_path, policy, item=item)
         if found is None:
             raise membership_module.MembershipUnresolved("the page's bytes cannot be read or decoded")
         return found
@@ -7381,10 +7408,9 @@ def postfilter_error(
     Mutates in place and returns the same object, so the caller re-raises with
     its original type, error code and traceback intact.
     """
-    from ..cli_ops import _AuditBudgetExhausted
-
-    # Only this fixed internal type contains no content that needs reference scanning.
-    if type(error) is _AuditBudgetExhausted:
+    # Only a fixed internal type contains no content that needs reference scanning. The class must declare
+    # it itself, so a subclass that adds content to a fixed terminal is scanned unless it declares it too.
+    if vars(type(error)).get("fixed_terminal") is True:
         return error
     vault_root = Path(vault_root)
     gate = _ArtifactReferenceGate(
@@ -7709,6 +7735,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "backfill-ids": "dry-run-default",
         "capture-metadata": "dry-run-default",
         "convert-originals": "dry-run-default",
+        "markdown-originals": "dry-run-default",
         "maintenance-job": "structure",
         "maintenance-job-cancel": "mutation",
         "held-resolve": "mutation",
@@ -8521,17 +8548,25 @@ def _release_level_for_path_only_snapshot(
     placed_digest: str | None = None
     try:
         if place_by_bytes and resolve_bytes:
-            scope_ids, placed_digest = file_scopes(vault_root, rel_path, policy)
+            scope_ids, placed_digest = file_scopes(
+                vault_root, rel_path, policy, item=keep_unreadable_for_owner
+            )
         else:
             scope_ids = membership_module.evaluate_path_only(
                 vault_root, rel_path, policy, resolve_bytes=resolve_bytes
             ).require_classified()
     except membership_module.MembershipUnresolved:
+        scope_ids = None
         if place_by_bytes and _is_folder(vault_root, rel_path):
             # A folder holds no metadata that a semantic selector could match, so its path alone places it
             # (a Records collection's item folder, under a tag scope, would otherwise hide from its owner).
-            scope_ids = membership_module.evaluate_path_selectors(vault_root, rel_path, policy)
-        else:
+            # Any folder is placed this way, not only the item folder (the collection's own check is no item
+            # read): Records reads no folder content, and the content checks above have already run.
+            try:
+                scope_ids = membership_module.evaluate_path_selectors(vault_root, rel_path, policy)
+            except membership_module.MembershipUnresolved:
+                pass  # a registry binding that is unavailable leaves the folder unplaced, like any other path
+        if scope_ids is None:
             return _unplaced(
                 vault_root, rel_path, who=who, policy=policy, purpose=purpose,
                 receipt_decision=receipt_decision,
@@ -9315,6 +9350,8 @@ def owner_only_aggregate(
     refused as under a policy. For the owner and for a call no surface bound,
     this is `None` and the aggregate is served as before. A bound preview must
     prove every owned artifact current and fully released before aggregating.
+    A maintenance job's committing leaf runs beside the store thread, with no
+    writer bound: it asks that thread for the same proof.
 
     What it prevents: counts, findings and denominators that move with pages
     the caller may not see. When it fires wrongly a restricted caller,
@@ -9324,6 +9361,14 @@ def owner_only_aggregate(
         checkpoint()
     who = principal if principal is not None else current_principal()
     writer = bound_writer(vault_root)
+    if writer is None:
+        from .. import maintenance_jobs
+
+        beside = maintenance_jobs.leaf_beside_store_thread(vault_root)
+        if beside is not None:
+            # Only the store thread's bound writer proves the views below: the check visits that thread as one request.
+            return maintenance_jobs.on_store_thread(beside, lambda: owner_only_aggregate(
+                vault_root, principal=principal, raw_admitted=raw_admitted, checkpoint=checkpoint))
     if writer is not None and (who is None or (raw_protection.is_owner(who) and unrestricted_content_access(vault_root, who))):
         from ..collection_store import authority, ownership
 

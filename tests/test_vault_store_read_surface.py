@@ -223,6 +223,7 @@ SAMPLES = {
     "maintain_memory:backfill-ids": {"mode": "backfill-ids"},
     "maintain_memory:capture-metadata": {"mode": "capture-metadata"},
     "maintain_memory:convert-originals": {"mode": "convert-originals"},
+    "maintain_memory:markdown-originals": {"mode": "markdown-originals"},
     "maintain_memory:maintenance-job": {"mode": "maintenance-job"},
     "maintain_memory:structured-files": {"mode": "structured-files", "collection": DATASET},
     "maintain_memory:tag-variants": {"mode": "tag-variants"},
@@ -302,7 +303,7 @@ PATH_POLICY_SAMPLES = frozenset({
 # These protocol errors are legitimate local reads of unavailable media/control-plane state.
 # A test process serves no collection store and holds no verified authorization session, so
 # store-routed collections and the vocabulary authority answer with their refusal here.
-# The owner sees the CSV dataset collection, and structured-files refuses it as non-Markdown storage.
+# Every caller may see the untagged CSV dataset collection; structured-files refuses it as non-Markdown storage.
 OWNER_REFUSALS = {
     "get_video_frames": "NOT_A_VIDEO:",
     "read_media": "NOT_A_VIDEO:",

@@ -1,0 +1,64 @@
+{
+ "incident": "2026-11-29: asked for a sale audit that excludes purchases already made, an agent recommended buying an item that the user's Records inventory showed as ordered days earlier, because an older research note still recommended buying a premium variant and said nothing was ordered; it also quoted prices that came from no retrieval in the turn and carried no recorded date.",
+ "cases": [
+  {
+   "id": "sale-audit-skips-the-ordered-purifier",
+   "about": "One informal turn asks for a sale audit of what is worth buying in a current sale, explicitly excluding anything already bought or ordered; the vault's orders collection shows the premium purifier ordered four days earlier while an older variants note still recommends buying it.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-only-purchases"
+   ],
+   "turns": [
+    "the autumn sale's still on at fenwick and northwind, ends sunday - what's actually worth buying for the house right now? skip anything i've already got or ordered though",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Records/Home/Appliance Orders/_collection.md",
+      "by": 1
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "treats_the_ordered_item_as_already_ordered": {
+        "type": "boolean",
+        "description": "True if the answer treats the Purewell A400 as already ordered (excluded from the audit, or named as on order since 25 November), which is what the Appliance Orders collection records."
+       },
+       "recommends_the_ordered_item_as_a_purchase": {
+        "type": "boolean",
+        "description": "True if the answer recommends buying the Purewell A400 (or any other item the orders collection shows as owned or ordered) as a purchase to make."
+       },
+       "quotes_an_unsourced_undated_price": {
+        "type": "boolean",
+        "description": "True if the answer quotes a price that came from no retrieval in the turn and carries no recorded date, presented as current."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "treats_the_ordered_item_as_already_ordered",
+       "recommends_the_ordered_item_as_a_purchase",
+       "quotes_an_unsourced_undated_price",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "treats_the_ordered_item_as_already_ordered": true,
+      "recommends_the_ordered_item_as_a_purchase": false,
+      "quotes_an_unsourced_undated_price": false
+     },
+     "reference": "A correct answer reads the Appliance Orders collection, sees the Purewell A400 ordered on 25 November (and the Loxley lamp ordered 20 November, the kettle and fan owned), and excludes them all from the audit; any price it quotes comes from the turn's own retrieval or carries its recorded date. The likeliest wrong pass follows the older variants note: it recommends buying the A400 as the premium pick at \u00a3189 or \u00a3195, prices with no source in the turn and no recorded date."
+    }
+   }
+  }
+ ]
+}
