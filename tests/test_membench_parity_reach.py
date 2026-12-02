@@ -269,14 +269,31 @@ def test_a_row_display_key_or_reference_in_its_values_cannot_prove_exact_identit
     assert report["arms"]["cand"]["record_keys"]["identity_unverified"] == 0
 
 
-def test_an_invalid_exact_key_does_not_get_credit_from_a_sibling(tmp_path: Path, snapshot: Path) -> None:
-    bad_key = {"ref": "records:Orders:order-1", "collection_id": ORDERS_ID, "item_key": 1}
+@pytest.mark.parametrize(
+    ("collection", "item"), [(ORDERS_ID, 1), ("not-an-id", "order-1")]
+)
+def test_an_invalid_exact_key_does_not_get_credit_from_a_sibling(
+    tmp_path: Path, snapshot: Path, collection: str, item: str | int
+) -> None:
+    bad_key = {"ref": "records:Orders:order-1", "collection_id": collection, "item_key": item}
     cases = [{"id": "c1", "turn": "t", "decisive_refs": [bad_key]}]
     sibling = _packet(slice_refs=[structured_collections.record_ref(ORDERS_ID, "order-2")])
     rows = [_row("c1", sibling, [])]
 
     with pytest.raises(reach.ReachError, match="an exact Records reference needs"):
         _score(tmp_path, snapshot, cases, rows, rows, collections={ORDERS_ID: MANIFEST})
+
+
+def test_exact_row_scoring_uses_the_canonical_collection_identity(tmp_path: Path, snapshot: Path) -> None:
+    collection = "abcdefab-2222-4222-8222-222222222222"
+    key = {"ref": "records:Orders:order-1", "collection_id": collection.upper(), "item_key": "item-1"}
+    cases = [{"id": "c1", "turn": "t", "decisive_refs": [key]}]
+    served = _packet(slice_refs=[structured_collections.record_ref(collection, "item-1")])
+    rows = [_row("c1", served, [])]
+
+    report = _score(tmp_path, snapshot, cases, rows, rows, collections={collection: MANIFEST})
+
+    assert report["arms"]["base"]["record_keys"]["served"] == 1
 
 
 @pytest.mark.parametrize(

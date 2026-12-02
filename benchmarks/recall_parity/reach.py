@@ -858,6 +858,7 @@ class Reference:
 
 
 def decisive(case: Mapping[str, Any], resolver: Resolver) -> list[Reference]:
+    from exomem import structured_collections
     from exomem import vault as vault_module
 
     out: list[Reference] = []
@@ -872,8 +873,16 @@ def decisive(case: Mapping[str, Any], resolver: Resolver) -> list[Reference]:
             row = None
             if isinstance(raw, Mapping) and ("item_key" in raw or "collection_id" in raw):
                 row, collection = raw.get("item_key"), raw.get("collection_id")
-                if not all(isinstance(value, str) and value.strip() for value in (row, collection)):
-                    raise ReachError("an exact Records reference needs non-empty collection_id and item_key strings")
+                message = "an exact Records reference needs a valid collection_id and item_key"
+                if not isinstance(collection, str) or not isinstance(row, str):
+                    raise ReachError(message)
+                try:
+                    ref = structured_collections.record_ref(collection, row)
+                except ValueError as error:
+                    raise ReachError(message) from error
+                identity = structured_collections.parse_record_ref(ref)
+                assert identity is not None, "the Records writer emits a parseable reference"
+                collection, row = identity
                 ids = (collection,)
             out.append(Reference(text, collections=ids, unmapped=not ids, record_key=True,
                                  item_key=row))
