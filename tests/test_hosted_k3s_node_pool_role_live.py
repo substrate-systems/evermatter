@@ -185,6 +185,9 @@ def _inventory(path: Path, agents: list[str]) -> None:
                 },
                 "k3s_join_retries": 60,
                 "k3s_join_delay": 5,
+                # The rig's containers lack the host kernel's module tree, so
+                # the WireGuard preflight cannot load its module here.
+                "k3s_flannel_backend": "vxlan",
             },
             "children": {"hosted_nodes": hosted},
         }

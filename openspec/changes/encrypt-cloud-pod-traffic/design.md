@@ -72,28 +72,27 @@ Per-cell TLS would also protect a cell's traffic from root on another node, whic
 
 ### D4. Rollout: one reviewed commit, in a window, server first
 
-The default stays `vxlan`. A routine platform run therefore never restarts a production server, which is the lesson from the flannel MTU rollout (`docs/runbooks/cloud-dedicated-host.md`). Production switches through one reviewed commit that sets `k3s_flannel_backend: wireguard-native`. The commit runs in an operator window with these steps:
-1. Apply the commit to the server, which restarts K3s there.
-2. Restart K3s on every agent.
-3. Delete `flannel.1`.
-4. Restart the workloads on the pod network, as in the MTU runbook's step 7.
-5. Check the outcome checks in the runbook.
+The default stays `vxlan`. A routine platform run therefore never restarts a production server, which is the lesson from the flannel MTU rollout (`docs/runbooks/cloud-dedicated-host.md`). A cluster switches through one reviewed commit that sets `k3s_flannel_backend: wireguard-native`, and only while it has one server and no agent. The runbook's first step checks that and stops if an agent exists. The commit runs in an operator window:
+1. Merge the commit, then converge the server. The role's handler stops K3s, deletes `flannel.1` and `flannel-wg`, and starts K3s, so no route of the old device survives.
+2. Check the outcome checks in the runbook.
 
 The signing cap of `make-cloud-cells-operator-resistant` (task 4.8) also restarts the server. When both are ready, it runs in the same window, so production pays for one restart.
 
-When the cluster has one server and no agent, only that server restarts and no pod traffic crosses a wire during the switch. That is the cheapest time to switch, so it happens before the first agent joins. A later agent joins with the backend already in force.
+With one server and no agent, only that server restarts and no pod traffic crosses a wire during the switch. That is the cheapest time to switch, and it is the only case this change supports. Nothing in the role stops an agent from joining on VXLAN before the window; if one does, the runbook stops at its first step, and that cluster needs its own reviewed procedure. After the switch the default is `wireguard-native`, so a later agent joins with it. That first join under WireGuard has not been rehearsed: the rehearsal switches an agent that has already joined, and the live role test runs on VXLAN because its containers cannot load the module. Task 2.2 is its first proof. A failed join fails closed: the firewall drops VXLAN, so nothing crosses in clear, and the new agent's pods are unreachable until the rollback below.
 
-**Rollback.** Revert the commit that set the backend, and keep `k3s_flannel_mtu` set: the role then renders the same file with `Type: vxlan`, which its validation accepts. Restart in the same order, delete `flannel-wg` and restart the pod-network workloads. A role test runs this revert, and the rehearsal (D5) runs the rollback as well as the switch.
+The switch restarts no workload. A pod that started before the switch keeps its MTU until it next starts, cell pods included, which cellctl recreates on its own schedule. A pod older than the MTU rollout runs at the MTU flannel took from its interface then, for example 1400 on a 1450-byte interface; a pod from between the two windows runs at 1350. Its traffic with a pod started on WireGuard at 1320 still crosses: TCP settles on the smaller of the two ends' MTUs, and a don't-fragment packet at the WireGuard pod MTU fits the path. The rehearsal proves this for the 1350 and 1320 pair only (check 14); an older, larger MTU rests on the same TCP rule and is not rehearsed. Restarting the platform's workloads instead would interrupt the single-replica ingress and still leave the cells at their old MTU.
+
+**Rollback.** A new reviewed commit sets `k3s_flannel_backend` back to `vxlan` and keeps `k3s_flannel_mtu` and any signing cap. It is not a revert of the switch commit, which also carries runbook, rehearsal and task changes. The role then renders the same file with `Type: vxlan`, which its validation accepts. One run converges every node, server first, and deletes `flannel-wg`. No workload restarts: a pod started on WireGuard has the smaller MTU, which fits the VXLAN path. A role test runs this change of value, and the rehearsal (D5) runs the rollback as well as the switch.
 
 ### D5. Rehearsal
 
 The disposable K3s link job (`.github/workflows/cloud-k3s-link.yml`, `infra/cloud-rehearsal`) already runs a server and an agent for the MTU, token and client-CA rotations. It gains these steps:
 1. Start on VXLAN, then switch to `wireguard-native` by the runbook's steps. Check pod-to-pod traffic between the two nodes.
-2. Capture on the link during a cross-node HTTP request. Check that the capture holds only UDP to the flannel WireGuard port, with no 8472 and no plaintext HTTP.
+2. Capture on the link during a cross-node HTTP request. Check that the capture holds only host-network traffic (API server 6443, kubelet 10250) and UDP to the flannel WireGuard port, with no 8472 and no plaintext HTTP.
 3. Send don't-fragment probes at the pod MTU over a WireGuard underlay between the two nodes, to reproduce a `wgexomem` host. A probe one byte larger must fail.
-4. Roll back to VXLAN and repeat step 1.
+4. Roll back to VXLAN without recreating the pods, and repeat step 1.
 
-The job's nodes share one kernel, and the job restarts K3s by restarting its container, which recreates the network namespace. As built, it therefore cannot exercise deleting `flannel.1` or `flannel-wg`, or pods that keep an old MTU. The rehearsal either restarts K3s in place, keeping the namespace, or moves those steps to a disposable two-host run. The MTU probe moves there too if the shared kernel cannot reproduce the underlay faithfully. A two-host run needs the operator's approval for its spend.
+The job's nodes share one kernel. Restarting a node's container would recreate its network namespace, so the rehearsal restarts K3s in place, keeping the namespace, and can delete `flannel.1` or `flannel-wg` and keep pods at an old MTU. The shared kernel reproduces the WireGuard underlay for the MTU probe (README check 16). No two-host run is needed.
 
 ## Risks / Trade-offs
 

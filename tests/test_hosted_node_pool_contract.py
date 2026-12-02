@@ -836,7 +836,7 @@ def test_the_pod_network_and_flannel_mtu_render_from_one_place(tmp_path: Path) -
     play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
         {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
         {"ansible.builtin.set_fact": {
-            "k3s_cluster_cidr": "10.44.0.0/16", "k3s_flannel_mtu": 1380,
+            "k3s_cluster_cidr": "10.44.0.0/16", "k3s_flannel_mtu": 1380, "k3s_flannel_backend": "vxlan",
             "k3s_server_token": "s" * 32, "k3s_agent_token": "a" * 32, "k3s_agent_join_token": "test-token",
             "private_node_ip": "10.0.0.2", "k3s_server_private_ip": "10.0.0.1",
             "k3s_resolved_private_interface": "eth0",
@@ -1381,6 +1381,7 @@ def test_the_flannel_handler_refuses_a_node_left_on_the_old_mtu_or_backend(
         # and the other backend's device.
         "vars": {"k3s_flannel_observed": {"rc": 0, "stdout_lines": [
                      device, "FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_SUBNET=10.42.1.1/24", subnet_env]},
+                 "k3s_flannel_observed_device": {"stat": {"exists": True}},
                  "k3s_flannel_observed_leftover": {"results": [{"item": "other-device",
                                                                 "stat": {"exists": leftover}}]}},
         "tasks": [{"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
@@ -1393,6 +1394,38 @@ def test_the_flannel_handler_refuses_a_node_left_on_the_old_mtu_or_backend(
     else:
         assert result.returncode != 0, result.stdout
         assert f"did not take the {backend} backend at k3s_flannel_mtu 1400" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize(
+    "device_exists,advice",
+    [
+        # Neither device: only a K3s restart creates one; a rerun skips the recreation.
+        (False, "Neither device exists: restart k3s"),
+        # The device exists but /run/flannel/subnet.env is missing: a rerun repairs it, no restart.
+        (True, "Run site.yml again: it recreates a device"),
+    ],
+)
+def test_the_flannel_handler_advises_a_restart_only_when_no_device_exists(
+    tmp_path: Path, device_exists: bool, advice: str
+) -> None:
+    if ANSIBLE_PLAYBOOK is None:
+        pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
+    check = next(handler for handler in _yaml(K3S_ROLE / "handlers/main.yml")
+                 if handler["name"] == "Require the flannel device and new pods at the configured MTU")
+    play = tmp_path / "advice.yml"
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False,
+        # The combined read fails either way: the device or subnet.env is missing.
+        "vars": {"k3s_flannel_observed": {"rc": 1, "stdout_lines": [], "stderr": "No such file or directory"},
+                 "k3s_flannel_observed_device": {"stat": {"exists": device_exists}},
+                 "k3s_flannel_observed_leftover": {"results": [{"item": "other-device",
+                                                                "stat": {"exists": False}}]}},
+        "tasks": [{"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+                  {"ansible.builtin.set_fact": {"k3s_flannel_mtu": 1400, "k3s_flannel_backend": "wireguard-native"}},
+                  {key: value for key, value in check.items() if key != "listen"}]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert result.returncode != 0, result.stdout
+    assert advice in result.stdout, result.stdout
 
 
 def test_join_playbook_skips_a_host_that_removal_marked() -> None:

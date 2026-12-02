@@ -18,7 +18,7 @@ None.
 
 ### Modified Capabilities
 
-- `cloud-node-pool`: adds three requirements: pod traffic between nodes is encrypted, every node can carry flannel's WireGuard, and the backend changes only in a rehearsed window.
+- `cloud-node-pool`: adds four requirements: pod traffic between nodes is encrypted, every node can carry flannel's WireGuard, a pod keeps its MTU across a backend switch, and the backend changes only in a rehearsed window.
 
 ## Impact
 

@@ -54,7 +54,7 @@ k3s_flannel_mtu: 1400
 # every node, as a new MTU does, so the switch is the reviewed commit that sets
 # wireguard-native, run in an operator window (the same runbook). Roll back by
 # setting vxlan again with k3s_flannel_mtu kept.
-k3s_flannel_backend: vxlan
+k3s_flannel_backend: wireguard-native
 # Flannel's own WireGuard port. Not flannel's default 51820, which is
 # k3s_wireguard_port on a host that joins over the private-link WireGuard.
 k3s_flannel_wireguard_port: 51830

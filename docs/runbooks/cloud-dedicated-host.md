@@ -218,36 +218,167 @@ The rehearsal runs the steps of the role's handler, not Ansible, and has no
 firewall and no cells. The role's contract tests cover the run and the firewall
 rules.
 
-1. On each node, check that flannel runs at the MTU rollout's 1350: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu'`. If it does not, finish the MTU rollout first.
-2. Do not start a platform deploy or a cell image release until the last step is done.
-3. Merge the reviewed commit only now: after the merge, every `site.yml` run switches each node it reaches.
-4. Converge the server, with the command of step 4 of the MTU rollout: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit exomem-alpha`. *Rehearsed: k3s-link check 13.*
-5. If the cluster has agents, run the same command without `--limit`. `site.yml` converges every node's firewall first, then the server, then each agent one at a time. Do not converge an agent with `--limit`: its join check reads every node's firewall, and a node outside the limit still admits only the old backend's port. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 13.*
-6. Read every node's flannel backend: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
-7. On each node, read flannel's WireGuard device and its peers: `ssh exomem-admin@<node> 'sudo wg show flannel-wg listen-port; sudo wg show flannel-wg endpoints; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
-8. On each node, list the inter-node UDP rules: `ssh exomem-admin@<node> 'sudo ufw show added' | grep 'Exomem K3s inter-node' | grep udp`.
-9. List the cell pods: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell`. For a pod that is not `Running` and `1/1` ready, follow [Cell unavailable](#cell-unavailable).
-10. Only if the cluster has agents, and outside the 02:00–05:00 UTC backup window, restart the platform workloads on the pod network with the loop of step 7 of the MTU rollout. *Rehearsed: k3s-link check 14.*
+Prepare the checkout and inventory with steps 1 to 3 of
+[Select the merged commit](#select-the-merged-commit). Set `inventory_server`
+to the server's inventory name. Open an admin session on that server.
+Use its local K3s client and kubeconfig for the checks in this window.
+[Cloud operator access](cloud-operator-access.md) describes the session.
+Record the cells expected to serve during the switch.
 
-Expected result: each run reports "Require the flannel device and new pods at
-the configured MTU" as passed. Step 6 prints `wireguard` for every node. Step 7
-prints `51830`, one endpoint for each other node at its private address and
-port 51830, `1320` and `FLANNEL_MTU=1320`, and no `flannel.1` in the device
-list. With the server as the only node, step 7 prints no endpoint. Step 8
-prints one rule on port 51830 for each other node, and no rule on 8472. Step 9
-shows every cell pod running and ready.
+1. Freeze deployments with [Freeze and thaw deployments](#freeze-and-thaw-deployments). Start no platform deploy, cell image release, host join or other playbook until the last step is done.
+2. On the inventory server, run `sudo k3s kubectl get nodes -o name`. Thaw and stop unless it returns exactly the server's Kubernetes node name.
+3. On the server, check that flannel runs at the MTU rollout's 1350: `ssh exomem-admin@<server> 'cat /sys/class/net/flannel.1/mtu'`. If it does not, thaw deployments and finish the MTU rollout first.
+4. Merge the reviewed commit only now, then run steps 4 and 5 of [Select the merged commit](#select-the-merged-commit). The inventory must still name that server.
+5. Converge the inventory server: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" -- --limit "${inventory_server:?}"`. *Rehearsed: k3s-link check 13.*
+6. On the inventory server, read the flannel backend: `sudo k3s kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
+7. On the server, read flannel's WireGuard device: `ssh exomem-admin@<server> 'sudo wg show flannel-wg listen-port; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
+8. On the server, list the firewall rules: `ssh exomem-admin@<server> 'sudo ufw show added'`.
+9. On the inventory server, list cell pods: `sudo k3s kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell`. For a missing or unready expected cell, follow [Cell unavailable](#cell-unavailable).
+10. Thaw deployments with [Freeze and thaw deployments](#freeze-and-thaw-deployments).
+
+Expected result: the run reports "Require the flannel device and new pods at
+the configured MTU" as passed; a rerun after a recovery may skip it, and steps 6
+and 7 then decide. Step 6 prints `wireguard`. Step 7 prints
+`51830`, `1320` and `FLANNEL_MTU=1320`, and no `flannel.1` in the device list.
+Step 8 succeeds, prints `Added user rules`, and shows no `Exomem K3s inter-node` rule on 8472. Step 9 shows every cell pod running and ready.
 
 The rehearsal also shows what the live checks cannot. A capture on the link
 during a cross-node HTTP request holds only flannel's WireGuard UDP and
 host-network traffic, with no HTTP in clear (check 15). Inside a WireGuard
 private link, a pod packet at the pod MTU crosses unfragmented (check 16).
 
-Cells take the new MTU when cellctl next recreates their pods, as after the
-MTU rollout. Do not delete a cell's pod by hand.
+The switch restarts no workload. A pod that started before the switch keeps
+the VXLAN pod MTU until it next starts; cellctl recreates cell pods on its own
+schedule, and nobody deletes a cell's pod by hand. While the server is the only
+node, no pod traffic crosses a node, so the old MTU carries nothing over the
+tunnel. A pod on a later agent starts at the new MTU, and TCP between it and
+an older server pod sends segments no larger than the smaller of the two ends'
+MTUs, so those connections keep working. The rehearsal keeps one pod at the
+VXLAN pod MTU and starts one at the WireGuard pod MTU, and a no-fragment ping
+and a 256 KiB TCP body cross between them both ways (check 14).
 
-If a run fails at the device check, run the same command again. Every run reads
-each node's flannel device, and recreates it while it differs from the
-configuration or a device of the other backend is left.
+If a run fails at the device check, it stopped before the rest of the
+convergence. A rerun recreates a device whose MTU or backend differs from the
+configuration, but not a device that is missing.
+
+1. If that node has neither `flannel-wg` nor `flannel.1` (`ssh exomem-admin@<node> 'ls /sys/class/net'`), restart K3s on it, which creates the device from the configuration on disk: `ssh exomem-admin@<node> 'sudo systemctl restart k3s'`, or `k3s-agent` on an agent.
+2. Run step 5 again.
+3. Repeat steps 6 to 10. The rerun may skip the device check, so steps 6 and 7 decide: a missing device fails the recovery even when the rerun succeeds. Expected result: each passes.
+4. If the device check fails again, roll the backend back.
+
+### Select the merged commit
+
+Ansible reads the playbook and the role from the checkout you run the wrapper
+from, uncommitted edits included. Run the switch and the rollback from a clean
+checkout of the PR's merge commit. Prepare it before the merge, so that a
+failure stops the window before anything changes.
+
+1. In that checkout, run `git status --porcelain`. If it prints anything, use a fresh clone.
+2. Initialise the Terraform backend, as [Verify](cloud-terraform-backend.md#verify) does: `terraform -chdir=infra/terraform/foundation init -input=false`.
+3. Generate the inventory and select the variables with the commands of [Add the host](#add-the-host), from `terraform` to `mapfile`. Do not run its converge line here. Expected result: `infra/ansible/inventory.yml` lists every node, and `fleet_vars` is set.
+4. After the merge, run `git fetch origin && git checkout --detach "$(gh pr view <PR> --json mergeCommit --jq .mergeCommit.oid)"`, then step 3 again.
+5. Run `git rev-parse HEAD && git status --porcelain`. Expected result: the PR's merge commit, and nothing else.
+
+### Freeze and thaw deployments
+
+Freeze the workflow and cell upgrades before the switch or rollback reads the
+cluster. A completed workflow can leave an image for cellctl to roll out later.
+Keep the freeze through recovery. Thaw when the procedure ends or a preflight
+stops it.
+
+1. Note the workflow's state: `gh api repos/substrate-systems/evermatter/actions/workflows/cloud-deploy.yml --jq .state`.
+2. If it is `active`, disable it: `gh workflow disable cloud-deploy.yml -R substrate-systems/evermatter`.
+3. List its unfinished runs by GitHub status. An empty result counts only if all requests succeed.
+
+   ```bash
+   (for status in requested queued waiting pending in_progress; do gh api --paginate "repos/substrate-systems/evermatter/actions/workflows/cloud-deploy.yml/runs?status=$status&per_page=100" --jq '.workflow_runs[] | [.id, .status] | @tsv' || exit; done)
+   ```
+4. Cancel each run that has not started: `gh run cancel <databaseId> -R substrate-systems/evermatter`. Wait for a run that is `in_progress` to end.
+5. Repeat step 3 until it prints nothing, and confirm that no host join or playbook of yours is running.
+6. Follow [Pause cell upgrades](#pause-cell-upgrades) and keep its record for thaw.
+7. Read cellctl's heartbeat in a server admin session. Follow [Cloud operator access](cloud-operator-access.md).
+
+   ```bash
+   sudo k3s kubectl --request-timeout=10s --namespace exomem-cloud exec deployment/cellctl -- python3 -c 'import os; print(os.stat(os.environ["CELLCTL_HEARTBEAT_PATH"]).st_mtime_ns)'
+   ```
+
+8. Repeat step 7 until the value changes. The pass that could have read the unpaused state has now ended.
+9. Check both sources for upgrades and restores. The StatefulSet can record a hold before the database does.
+
+   ```bash
+   (set -o pipefail; sudo k3s kubectl get statefulsets --all-namespaces --selector app.kubernetes.io/name=exomem-cell --output json | jq -r '.items[] | .metadata.annotations["exomem.io/hold"] as $hold | select($hold == "upgrade" or $hold == "restore") | [.metadata.labels["exomem.io/cell"], $hold, .metadata.annotations["exomem.io/upgrade-phase"], .spec.replicas, .status.replicas, (.status.observedGeneration == .metadata.generation)] | @tsv')
+   ```
+
+   ```sql
+   SELECT EXISTS (SELECT 1 FROM exomem_cloud_cells WHERE hold_kind = 'upgrade') AS has_upgrade,
+          EXISTS (SELECT 1 FROM exomem_cloud_cells WHERE hold_kind = 'restore') AS has_restore;
+   ```
+
+10. Before the switch, wait for an empty StatefulSet result and two false database values.
+11. Before rollback, list holds in database pages. Start psql with `after_cell` empty.
+
+    ```sql
+    SELECT cell_id, hold_kind FROM exomem_cloud_cells
+    WHERE cell_id > :'after_cell' AND hold_kind IN ('upgrade', 'restore')
+    ORDER BY cell_id LIMIT 100;
+    ```
+
+12. Repeat the page from its last cell until it returns no rows.
+13. Before rollback, wait for active upgrades to finish. A stopped
+    [forward-only hold](cloud-platform-deploy.md#end-a-forward-only-hold) can
+    stay if its StatefulSet shows phase `forward-only-held`, both replica
+    counts at zero, and the generation check `true`.
+14. For rollback, record any restore holds and leave them in place. A restore
+    may need the network that the rollback repairs. Check those holds again
+    after the network checks pass.
+
+If a freeze step fails before convergence, stop and thaw using the saved
+state. Do the same if the heartbeat or holds do not settle within the window.
+If a rollback follows a failed switch in the same window, keep the original
+freeze and its record through rollback.
+
+To thaw:
+
+1. If this freeze left cell upgrades already paused, go to step 6.
+2. Confirm that step 8 passed.
+3. Repeat both checks in step 9. Wait until neither source reports an upgrade hold.
+4. If an upgrade hold remains or either check fails, leave cell upgrades paused and record the reason for recovery.
+5. Otherwise, follow [Resume cell upgrades](#resume-cell-upgrades) using the saved record.
+6. If the workflow was active before the freeze, enable it: `gh workflow enable cloud-deploy.yml -R substrate-systems/evermatter`.
+
+#### Pause cell upgrades
+
+1. As the control database owner, pause cell upgrades. Save the returned reason and cell, if any.
+
+   ```sql
+   UPDATE exomem_cloud_rollout SET paused = true WHERE id = 1 AND NOT paused RETURNING error_code, held_cell_id;
+   ```
+
+2. Confirm that the rollout row exists and `paused` is true.
+
+   ```sql
+   SELECT paused, error_code FROM exomem_cloud_rollout WHERE id = 1;
+   ```
+
+#### Resume cell upgrades
+
+If the pause update returned a row, restore the previous state. Keep any pause
+that cellctl set for a new reason during the operation.
+
+1. In psql as the control database owner, set `prior_code` and `prior_cell` from the saved row. Use empty strings for nulls.
+2. Resume cell upgrades if the reason cleared or still matches the saved row.
+
+   ```sql
+   UPDATE exomem_cloud_rollout
+   SET paused = false
+   WHERE id = 1 AND paused
+     AND (error_code IS NULL OR (error_code, held_cell_id) IS NOT DISTINCT FROM
+          (nullif(:'prior_code', ''), nullif(:'prior_cell', '')))
+   RETURNING paused;
+   ```
+
+3. If the update returns no row, read the current state from step 2 of
+   [Pause cell upgrades](#pause-cell-upgrades). Leave a new pause in place.
 
 ### Roll the backend back
 
@@ -259,19 +390,52 @@ flannel configuration with `Type: vxlan`, admits UDP 8472 from each other node
 and deletes the rules for 51830. It recreates the device: it deletes
 `flannel-wg` and `flannel.1`, and K3s creates `flannel.1` again.
 
-1. Do not start a platform deploy or a cell image release until the last step is done.
-2. Merge the rollback commit only now.
-3. Converge the server with the command of step 4 above, then, if the cluster has agents, run it without `--limit` as in step 5 above. *Rehearsed: k3s-link check 17.*
+Prepare the checkout and inventory with steps 1 to 3 of
+[Select the merged commit](#select-the-merged-commit). Open an admin session
+on the server named by that inventory. Record the expected serving cells and
+their nodes from the cell placement records. For local storage, use the
+bound volume's node affinity as in [Remove the host](#remove-the-host).
+Include the node that prompted rollback even if its serving pod is gone.
+
+1. Freeze deployments with [Freeze and thaw deployments](#freeze-and-thaw-deployments). Start no platform deploy, cell image release, host join or other playbook until the last step is done.
+2. Merge the rollback commit, then run steps 4 and 5 of [Select the merged commit](#select-the-merged-commit).
+3. Converge every node in one run: `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}"`. `site.yml` checks every node's backend and converges every node's firewall first, then the server, then each agent one at a time. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 17.*
 4. Read every node's flannel backend with the command of step 6 above. *Rehearsed: k3s-link check 17.*
 5. On each node, read the device: `ssh exomem-admin@<node> 'cat /sys/class/net/flannel.1/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 17.*
-6. Check the UDP rules and the cell pods with the commands of steps 8 and 9 above.
-7. Only if the cluster has agents, and outside the backup window, restart the pod-network workloads as in step 10 above. *Rehearsed: k3s-link check 17.*
-8. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
+6. On each node, list the firewall rules as in step 8 above, and list the cell pods as in step 9 above.
+7. Check pod traffic from cellctl to each expected node outside its own node.
+   1. In the server admin session, list serving pods and cellctl:
+      `sudo k3s kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell --field-selector metadata.name=cell-0 --output wide`
+      and `sudo k3s kubectl get pods --namespace exomem-cloud --selector app.kubernetes.io/name=cellctl --output wide`.
+   2. Compare the pod list with the placement record. Mark missing or held cells as unverified, and keep their recovery separate.
+   3. On each expected node outside cellctl's node, pick a ready cell pod with an IP. If none is available, mark that node's cross-node check unverified.
+   4. In the server admin session, set `pod_ip` to the chosen pod's IP and run the health check. Expect HTTP 200 on each checked node.
+
+      ```bash
+      sudo k3s kubectl --namespace exomem-cloud exec deployment/cellctl -- python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).status)' "http://${pod_ip}:8766/health/ready"
+      ```
+
+      The cell's network policy permits this request from cellctl.
+      *The rehearsal checks the link with retained pods and mixed MTUs (k3s-link check 17).*
+8. Restart nothing: a pod that started under WireGuard has the smaller pod MTU, 1320, which fits the VXLAN path.
+9. If `docs/cloud-security-model.md` states that pod traffic between nodes is encrypted, correct it in a reviewed commit. Name the rollback, its date and VXLAN as the backend.
+10. Thaw deployments with [Freeze and thaw deployments](#freeze-and-thaw-deployments).
+
+If the run fails at a node's device check, it stops before the nodes after it,
+while every firewall already admits VXLAN. If that node has neither device
+(`ls /sys/class/net`), restart K3s on it (`k3s` on the server, `k3s-agent` on
+an agent). Then run step 3 again for the whole fleet, which recreates a device
+that differs from the configuration, and repeat steps 4 to 7: the rerun may skip the device check, so steps 4 and
+5 decide, and a missing device fails the recovery even when the rerun succeeds. If the device check fails again, stop the window: keep every
+other playbook stopped, and read `sudo journalctl -u k3s` (`k3s-agent` on an
+agent) on that node for flannel's error before you change anything else.
 
 Expected result: step 4 prints `vxlan` for every node. Step 5 prints `1350`
 and `FLANNEL_MTU=1350`, and no `flannel-wg` in the device list. Step 6 shows
 one rule on 8472 for each other node and none on 51830, and every cell pod
-running and ready.
+running and ready, apart from the held cells in the recovery record. Step 7
+prints `200` where it verifies the link. Carry any missing cell or unverified
+node into recovery before closing the rollback.
 
 ## Add the host
 
@@ -893,12 +1057,7 @@ whole removal, and run no platform upgrade until step 6. The host must be
 Ready, because the moves take their backups on it. If it is not, relocate its
 cells as for a lost node first ([cloud-node-loss.md](cloud-node-loss.md)).
 
-1. Pause cell upgrades, as the control database owner. If the row already reads `paused` with an error code, cellctl paused it: leave it, and skip step 6.
-
-   ```sql
-   UPDATE exomem_cloud_rollout SET paused = true WHERE id = 1 AND NOT paused;
-   ```
-
+1. Follow [Pause cell upgrades](#pause-cell-upgrades) and keep its record for step 6.
 2. Cordon the host: `kubectl cordon exomem-agent-dx1`.
 3. List the cells whose live volume is on the host, with each volume's size:
 
@@ -931,12 +1090,7 @@ cells as for a lost node first ([cloud-node-loss.md](cloud-node-loss.md)).
    timed-out move stops the playbook with the host still in the cluster and
    cordoned, and its message says what to do. Accept any cell the playbook
    moved itself, as in step 5 of the move.
-6. Resume cell upgrades, unless step 1 found them paused by cellctl:
-
-   ```sql
-   UPDATE exomem_cloud_rollout SET paused = false WHERE id = 1 AND error_code IS NULL;
-   ```
-
+6. Follow [Resume cell upgrades](#resume-cell-upgrades) using the saved record.
 7. Destroy the cell array's LUKS header. Step 5 already closed the storage. This is irreversible, so type the confirmation yourself:
 
    ```bash
