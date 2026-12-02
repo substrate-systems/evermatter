@@ -39,6 +39,7 @@ def test_legacy_relation_contract_matches_static_golden() -> None:
     }
     assert actual == golden["relations"]
     assert golden["graph_context_default_profile"] == "all"
+    assert relation_registry.NAME_MENTION_ORIGIN not in relation_registry.AUTHORED_ORIGINS
 
 
 KIN_RELATIONS = {"kin_of", "parent_of", "child_of", "sibling_of"}
