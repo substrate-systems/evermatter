@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable
 from contextlib import aclosing
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import httpx
 
@@ -37,31 +39,42 @@ def _require_current_attempt(deadline: float, active: Callable[[], bool]) -> Non
 
 async def open_readback(
     *, kubernetes_api: httpx.AsyncClient, storage: httpx.AsyncClient, worker_token: str, expected_worker: BoundWorker,
-    audience: str, archive: CommittedExport, deadline: float,
-    sign_read: Callable[[CommittedExport, str], httpx.Request], active: Callable[[], bool],
+    audience: str, archive: CommittedExport, staging_bucket_url: httpx.URL, deadline: float,
+    sign_read: Callable[[httpx.URL, str], httpx.Request], active: Callable[[], bool],
 ) -> _AuthenticatedReadback:
     """Open a reader for one private connection after checking its bound Pod token.
 
-    The executor obtains the worker and committed object from its current attempt.
-    Its signer uses the scoped credential in the storage request headers.
+    The executor obtains the worker and committed object from its current attempt
+    and the bucket URL from its pinned settings. The signer adds credential headers.
     The private connection serves one read at a time and cancels pending reads
     when the executor retires the attempt. `active` reads that local signal.
     """
-    if (not archive.object_key or not archive.version_id or type(archive.ciphertext_bytes) is not int
-            or archive.ciphertext_bytes <= 0):
+    # S3's literal null version can be overwritten when versioning is suspended.
+    if (not archive.version_id or archive.version_id == "null" or type(archive.ciphertext_bytes) is not int
+            or archive.ciphertext_bytes <= 0 or any(part in ("", ".", "..") for part in archive.object_key.split("/"))):
         raise ReadbackRefused
+    # The existing staging client uses path-style requests with one bucket segment.
+    bucket = staging_bucket_url.raw_path.removesuffix(b"/")
+    if (staging_bucket_url.scheme != "https" or not staging_bucket_url.host or staging_bucket_url.userinfo
+            or staging_bucket_url.fragment or not re.fullmatch(rb"/[A-Za-z0-9][A-Za-z0-9.-]{0,62}", bucket)):
+        raise ReadbackRefused
+    target = staging_bucket_url.copy_with(raw_path=(
+        bucket + b"/" + quote(archive.object_key, safe="/").encode("ascii")
+        + b"?versionId=" + quote(archive.version_id, safe="").encode("ascii")
+    ))
     _require_current_attempt(deadline, active)
     await authenticate_worker(kubernetes_api, worker_token, expected_worker, audience=audience, deadline=deadline)
     _require_current_attempt(deadline, active)
-    return _AuthenticatedReadback(storage, archive, deadline, sign_read, active)
+    return _AuthenticatedReadback(storage, archive, target, deadline, sign_read, active)
 
 
 @dataclass(frozen=True, slots=True)
 class _AuthenticatedReadback:
     storage: httpx.AsyncClient
     archive: CommittedExport
+    target: httpx.URL
     deadline: float
-    sign_read: Callable[[CommittedExport, str], httpx.Request]
+    sign_read: Callable[[httpx.URL, str], httpx.Request]
     active: Callable[[], bool]
 
     async def read(self, offset: int, length: int) -> bytes:
@@ -73,11 +86,10 @@ class _AuthenticatedReadback:
         request_range = f"bytes={offset}-{last}"
         content_range = f"bytes {offset}-{last}/{self.archive.ciphertext_bytes}"
         try:
-            request = self.sign_read(self.archive, request_range)
-            # HTTPX logs request URLs. This request permits only the ordinary
-            # version selector in the query and carries authentication in headers.
-            if (request.method != "GET" or request.url.scheme != "https" or request.url.userinfo or request.url.fragment
-                    or request.url.params.multi_items() != [("versionId", self.archive.version_id)]
+            request = self.sign_read(self.target, request_range)
+            # Keep credentials in headers and send them only to the pinned object.
+            if (request.method != "GET" or request.url != self.target
+                    or request.headers.get("Host") != self.target.netloc.decode("ascii")
                     or request.headers.get("Range") != request_range
                     or request.headers.get("Accept-Encoding") != "identity" or "Authorization" not in request.headers):
                 raise ReadbackRefused
