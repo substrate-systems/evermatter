@@ -150,9 +150,9 @@ class _Runtime:
         self.events = []
         self.pid = 100
         self.failure = None
-        self.readiness = {}
+        self.readiness = {"status": "ready"}
 
-    async def serving_readiness(self, target):
+    async def serving_readiness(self):
         return self.readiness
 
     async def inspect(self, target):
@@ -1716,6 +1716,84 @@ def test_upgrade_keeps_the_old_worker_serving_until_its_warm_finishes(tmp_path, 
 
         assert result["ok"], result
         assert runtime.pid == 200 and manager.phase == "ready"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("payload", [{"matrix_warm": {"state": "running"}}, {}])
+def test_an_unready_serving_worker_is_checked_before_stop(tmp_path, payload):
+    import httpx
+
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        worker = _manager().WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+
+        def respond(request):
+            if request.url.path == "/health/ready":
+                return httpx.Response(503, json=payload)
+            return httpx.Response(503, json={"status": "degraded"})
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond), base_url="http://localhost",
+        ) as client:
+            worker.client = client
+            runtime.serving_readiness = worker.serving_readiness
+            result = await manager.upgrade(target)
+
+        assert not result["ok"] and "current worker is still serving" in result["error"]
+        assert runtime.pid == 100 and "stop" not in runtime.events
+        assert manager.records.pending() is None
+        assert ingress.events[-1] == ("resume", None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("when", ["warm probe", "stream detachment"])
+def test_upgrade_keeps_serving_if_the_standby_exits_at_cutover(tmp_path, when):
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+
+        async def serving_readiness():
+            runtime.standby_state = "exited"
+            return {"status": "ready"}
+
+        async def detach_streams():
+            runtime.standby_state = "exited"
+
+        if when == "warm probe":
+            runtime.serving_readiness = serving_readiness
+        else:
+            ingress.detach_streams = detach_streams
+
+        result = await manager.upgrade(target)
+
+        assert not result["ok"] and "standby exited" in result["error"]
+        assert manager.phase == "ready" and runtime.pid == 100
+        assert manager.records.pending() is None
+        assert "stop" not in runtime.events
+        assert ingress.events[-1] == ("resume", None)
+
+    asyncio.run(scenario())
+
+
+def test_cancelling_the_serving_warm_probe_leaves_no_transition_to_recover(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        entered = asyncio.Event()
+
+        async def serving_readiness():
+            entered.set()
+            await asyncio.Future()
+
+        runtime.serving_readiness = serving_readiness
+        transition = asyncio.create_task(manager.upgrade(target))
+        await asyncio.wait_for(entered.wait(), 1)
+        transition.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await transition
+
+        assert manager.records.pending() is None and runtime.pid == 100
+        assert ingress.events[-1] == ("resume", None)
 
     asyncio.run(scenario())
 

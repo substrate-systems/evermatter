@@ -22,6 +22,8 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
+from .managed_warm import serving_warm_hold
+
 log = logging.getLogger(__name__)
 
 
@@ -336,16 +338,6 @@ def _recognized_reason(value: str | None) -> str | None:
     if 0 < len(value) <= _REASON_MAX_CHARACTERS and set(value) <= _REASON_CHARACTERS:
         return value
     return UNRECOGNIZED_REASON
-
-
-def _serving_warm_hold(payload: dict[str, Any]) -> str | None:
-    if (payload.get("matrix_warm") or {}).get("state") == "running":
-        return "the serving worker is still warming its embedding matrix"
-    repair = ((payload.get("retrieval") or {}).get("repair") or {}).get("phase")
-    # Keep these readiness phases in step with unattended_full_repair in scripts/_unattended-upgrade.sh.
-    if repair and repair not in {"idle", "targeted"}:
-        return "the serving worker is running a full lexical repair"
-    return None
 
 
 def unready_reason(payload: Any) -> str | None:
@@ -871,6 +863,29 @@ class Supervisor:
                 # nobody is served between it and the resume below.
                 deadline, paused_at = drained
                 try:
+                    async with asyncio.timeout(deadline.remaining(2)):
+                        warm_hold = serving_warm_hold(await self.runtime.serving_readiness())
+                except asyncio.CancelledError:
+                    self.ingress.resume()
+                    self.phase = "ready"
+                    raise
+                except Exception:  # noqa: BLE001 - an unreadable observation cannot prove a safe stop
+                    warm_hold = "the serving worker's warm state could not be read"
+                if standby is not None and not getattr(self.runtime, "standby_alive", True):
+                    warm_hold = "the standby exited before the stop"
+                if warm_hold is not None:
+                    self.ingress.resume()
+                    self.phase = "ready"
+                    cleaned = await self._discard_standby(standby)
+                    if standby is not None:
+                        handoff["standby"] = "discarded" if cleaned else "discard_failed"
+                    handoff["reason"] = warm_hold
+                    return {
+                        "ok": False,
+                        "error": f"{warm_hold}; current worker is still serving; try the upgrade again",
+                        "handoff": handoff,
+                    }
+                try:
                     self.records.begin(target, worker_pid=self.runtime.pid, identity=self.identity)
                 except OSError:
                     await self._discard_standby(standby)
@@ -890,14 +905,6 @@ class Supervisor:
                 # The separate readiness budget starts after the stop and offline preparation.
                 cutover = Deadline(deadline.remaining(CUTOVER_SECONDS))
                 async with asyncio.timeout(cutover.remaining(CUTOVER_SECONDS)):
-                    if not resume:
-                        serving = self.records.active() or self.initial_target
-                        async with asyncio.timeout(cutover.remaining(2)):
-                            readiness = await self.runtime.serving_readiness(serving)
-                        warm_hold = _serving_warm_hold(readiness)
-                        if warm_hold is not None:
-                            refusal_before_stop = f"{warm_hold}; current worker is still serving; try again once it finishes"
-                            raise RuntimeError(refusal_before_stop)
                     cutover_started = True
                     await self.ingress.detach_streams()
                     # Enrollment may have changed during standby warming or
@@ -915,6 +922,9 @@ class Supervisor:
                     except Exception:  # noqa: BLE001 - pre-stop refusal keeps the serving worker
                         refusal_before_stop = "candidate state compatibility changed; refused before stop"
                         raise
+                    if not resume and standby is not None and not getattr(self.runtime, "standby_alive", True):
+                        refusal_before_stop = "the standby exited before the stop; current worker is still serving"
+                        raise RuntimeError(refusal_before_stop)
                     # Resume always repeats the stop proof, including a timed-out
                     # migrator or failed candidate retained by this supervisor.
                     self.records.phase("stopping")
@@ -2152,8 +2162,14 @@ class WorkerRuntime:
         payload = ready.json()
         return payload if isinstance(payload, dict) else {}
 
-    async def serving_readiness(self, target: dict[str, Any]) -> dict[str, Any]:
-        return await self._probe(self.client, target)
+    async def serving_readiness(self) -> dict[str, Any]:
+        response = await self.client.get("/health/ready", params={"warm": "1"})
+        if response.status_code not in {200, 503}:
+            raise RuntimeError("could not read the serving worker's warm state")
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("invalid serving worker readiness")
+        return payload
 
     def _verified_for(self, target: dict[str, Any]):
         """The verified probe of exactly this target, or None."""

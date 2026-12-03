@@ -199,7 +199,7 @@ class Handoff(Launcher):
         self.serving = False
         await super().stop(timeout)
 
-    async def serving_readiness(self, target):
+    async def serving_readiness(self):
         return {"status": "ready"}
 
     async def start_standby(self, target, timeout):

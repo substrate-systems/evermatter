@@ -3158,6 +3158,12 @@ def repair_progress(vault_root: Path) -> dict[str, object] | None:
         }
 
 
+def repair_phase(vault_key: Path) -> object:
+    """Read the current phase for an already resolved managed vault."""
+    with _REPAIRS_LOCK:
+        return _REPAIR_PROGRESS.get(vault_key, {}).get("phase", "idle")
+
+
 def _space_wait_of(store: object, outcome: str | None) -> tuple[int, int] | None:
     """The (needed, free) bytes a pass waits for, when its `outcome` says it waits for space."""
     return getattr(store, "_last_space_wait", None) if outcome == _WAITING_FOR_SPACE else None

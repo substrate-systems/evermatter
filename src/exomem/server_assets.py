@@ -210,6 +210,7 @@ def register_health_routes(
     traffic_monitor=None,
     on_liveness: Callable[[], None] | None = None,
     cell_traffic=None,
+    warm_vault_root: Path | None = None,
 ) -> Callable[[Request], Awaitable[JSONResponse]]:
     """Register the unauthenticated `/health` and `/health/ready` routes only.
 
@@ -223,6 +224,7 @@ def register_health_routes(
     """
     if traffic_monitor is None:
         traffic_monitor = runtime_readiness_module.get_silent_traffic_monitor()
+    warm_vault_key = warm_vault_root.resolve() if warm_vault_root is not None else None
 
     # The proof in flight, by tool-surface digest. A probe that arrives while
     # one runs answers from it: waiters queued without bound behind the
@@ -357,13 +359,23 @@ def register_health_routes(
         )
 
     @mcp_app.custom_route(READINESS_PATH, methods=["GET"])
-    async def _runtime_ready(request: Request) -> JSONResponse:  # noqa: ARG001
+    async def _runtime_ready(request: Request) -> JSONResponse:
         """Content-free admission probe; liveness remains the separate /health route.
 
         A ready proof answers later probes for up to
         `READINESS_SUCCESS_TTL_SECONDS`, and `proof_age_seconds` says how old the
         answer is. A not-ready proof, or one reporting a catalogue lag, is never
         reused."""
+        if warm_vault_key is not None and request.query_params.get("warm") == "1":
+            from . import lexstore, readiness
+
+            live: dict[str, object] = {
+                "retrieval": {"repair": {"phase": lexstore.repair_phase(warm_vault_key)}}
+            }
+            matrix = readiness.matrix_warm_state()
+            if matrix is not None:
+                live["matrix_warm"] = {"state": matrix}
+            return JSONResponse(live, headers={"Cache-Control": "no-store"})
         traffic = _record_health_probe()
         digest = getattr(mcp_app, "_exomem_tool_surface_sha256", None)
         if digest is None:
@@ -418,7 +430,10 @@ def register_asset_routes(
 ) -> None:
     """Serve inert public assets outside MCP auth; vault data stays behind REST."""
     asset_dir = Path(__file__).parent
-    register_health_routes(mcp_app, traffic_monitor=traffic_monitor, on_liveness=on_liveness)
+    register_health_routes(
+        mcp_app, traffic_monitor=traffic_monitor, on_liveness=on_liveness,
+        warm_vault_root=vault_root,
+    )
 
     if vault_root is not None:
 

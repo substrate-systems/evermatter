@@ -22,22 +22,12 @@ UNATTENDED_TERM_WAIT="${EXOMEM_UNATTENDED_TERM_WAIT:-30}"         # for the supe
 # MUST be sized from a large-vault rehearsal (tasks 5.2 and 5.3 of unattended-managed-installs): the
 # matrix load measured on a large vault, plus margin. 120 is a floor taken from no measurement.
 UNATTENDED_SETTLE="${EXOMEM_UNATTENDED_SETTLE:-120}"
-# The lexical repair phases in which no full repair runs. runtime_readiness._LEXICAL_REPAIR_PHASES holds every
-# phase, and tests/test_unattended_install.py fails when one named here is not among them. Any other phase
-# counts as a running full repair, so a phase added later makes a run wait or refuse, never stop mid-repair.
-UNATTENDED_NO_FULL_REPAIR_PHASES="idle targeted"
-
 # The run's state. Only this file changes it; upgrade.sh reads and changes it through the functions below.
 UNATT_ACTIVE=0             # 1 inside an unattended run, where a death is a stop-and-report outcome (unattended_exit)
 UNATT_DETAIL=""            # what went wrong, for the report
 UNATT_STEP=""              # the step the run is in
 UNATT_UNIT_STATE="unchanged"   # unchanged, serving, serving_new_release, stopped or unknown
 UNATT_NEXT=""              # the operator's next step; empty takes the default of unattended_report
-
-# Whether a lexical repair phase is a running full repair.
-unattended_full_repair() {
-    [[ " $UNATTENDED_NO_FULL_REPAIR_PHASES " != *" $1 "* ]]
-}
 
 unattended_active() {
     [[ "$UNATT_ACTIVE" == 1 ]]
@@ -107,6 +97,9 @@ unattended_in_transient_unit() {
     fi
     systemctl --user reset-failed "$unit" 2>/dev/null || true
     backup_config="$(exomem_process_setting EXOMEM_VAULT_BACKUP_CONFIG)"
+    if [[ -n "$backup_config" && "$backup_config" != /* ]]; then
+        backup_config="$(pwd -P)/$backup_config"
+    fi
     setenv=(--setenv="EXOMEM_UNATTENDED_RUN=$SERVICE_ID" --setenv="EXOMEM_VAULT_BACKUP_CONFIG=$backup_config")
     # The user manager's environment is not this shell's. Forward what the run reads from it.
     for name in PATH HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR \
@@ -212,7 +205,28 @@ unattended_die() {
 }
 
 unattended_readiness() {
-    curl -sS --max-time 10 "http://127.0.0.1:$PORT/health/ready" 2>/dev/null
+    curl -sS --max-time 10 "http://127.0.0.1:$PORT/health/ready${1:-}" 2>/dev/null
+}
+
+unattended_warm_summary() {
+    # Read the checkout's rule even when the launcher predates this script.
+    json_get "$1" '
+import runpy
+hold = runpy.run_path(sys.argv[1])["serving_warm_hold"](s)
+retrieval = (s.get("retrieval") or {}).get("state", "none")
+matrix = (s.get("matrix_warm") or {}).get("state", "absent")
+print(retrieval, matrix, hold or "", sep="\t")' "$REPO_ROOT/src/exomem/managed_warm.py"
+}
+
+unattended_check_serving_warm() {
+    local body summary retrieval matrix hold
+    unattended_step precondition:serving_warm
+    body="$(unattended_readiness '?warm=1' || true)"
+    summary="$(unattended_warm_summary "$body" 2>/dev/null)" \
+        || unattended_die unchanged "check /health/ready on port $PORT" "the serving worker's warm state could not be read"
+    read -r retrieval matrix hold <<<"$summary"
+    [[ -z "$hold" ]] || unattended_die unchanged \
+        "run bash scripts/upgrade.sh --unattended again after the worker finishes warming" "$hold"
 }
 
 # The seconds a cold worker may warm: the window the supervisor itself gives a cold start, from its own rule
@@ -324,7 +338,7 @@ unattended_quiet() {
 
 # D3: every precondition of the stop. A failed one stops nothing.
 unattended_preconditions() {
-    local main_pid listeners repair body freeze launcher_python
+    local main_pid listeners freeze launcher_python
     unattended_step precondition:supervisor_ready
     [[ "$(json_get "$STATUS" 't = s.get("transition"); print("ready" if s.get("phase") == "ready" and s.get("pending") is None and (t is None or (s.get("last_transition") or {}).get("transition") == t) else "not ready")')" == "ready" ]] \
         || unattended_die unchanged "read the transition with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status" \
@@ -354,14 +368,7 @@ unattended_preconditions() {
     UNATT_MAIN_PID="$main_pid"
     LISTENER_PIDS_BEFORE="$listeners"
 
-    unattended_step precondition:no_full_repair
-    body="$(unattended_readiness || true)"
-    repair="$(json_get "${body:-null}" 'print(((s.get("retrieval") or {}).get("repair") or {}).get("phase") or "idle")' 2>/dev/null)" \
-        || unattended_die unchanged "check /health/ready on port $PORT" "readiness could not be read to prove that no full lexical repair is running"
-    if unattended_full_repair "$repair"; then
-        unattended_die unchanged "run bash scripts/upgrade.sh --unattended again after the repair finishes" \
-            "a full lexical repair is running (phase $repair)"
-    fi
+    unattended_check_serving_warm
 
     unattended_step precondition:launcher_install_resolves
     command -v uv >/dev/null 2>&1 || unattended_die unchanged "install uv or put it on PATH" "uv was not found on PATH"
@@ -389,14 +396,14 @@ unattended_preconditions() {
 
 # D6: wait until the catalogue repair is done and the embedding matrix warm is no longer running.
 unattended_wait_full_warm() {
-    local deadline=$((SECONDS + WARM_BUDGET)) body summary retrieval repair matrix left pause
+    local deadline=$((SECONDS + WARM_BUDGET)) body summary retrieval matrix hold left pause
     unattended_step warm_wait
     while (( SECONDS < deadline )); do
         body="$(unattended_readiness || true)"
-        if [[ -n "$body" ]] && summary="$(json_get "$body" 'r=s.get("retrieval") or {}; print(r.get("state", "none"), (r.get("repair") or {}).get("phase") or "idle", (s.get("matrix_warm") or {}).get("state", "absent"))' 2>/dev/null)"; then
-            read -r retrieval repair matrix <<<"$summary"
+        if [[ -n "$body" ]] && summary="$(unattended_warm_summary "$body" 2>/dev/null)"; then
+            read -r retrieval matrix hold <<<"$summary"
             # Wait while retrieval is not serving or a full repair runs, as while the matrix warm runs.
-            if [[ "$retrieval" != ready && "$retrieval" != lagging ]] || unattended_full_repair "$repair"; then
+            if [[ "$retrieval" != ready && "$retrieval" != lagging ]] || [[ -n "$hold" ]]; then
                 matrix="running"
             fi
             case "$matrix" in
@@ -465,6 +472,7 @@ unattended_maintenance() {
         exomem_cgroup_is_usable "$group" \
             || unattended_die unchanged "check the unit with: systemctl --user show $SERVICE_ID --property ControlGroup" \
                 "the unit's control group could not be read (got '$group'), so the stop could not be proven; nothing was stopped"
+        unattended_check_serving_warm
     fi
     unattended_step maintenance:receipt
     if [[ "$mode" == "fresh" ]]; then
