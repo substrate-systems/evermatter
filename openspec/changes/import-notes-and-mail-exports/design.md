@@ -82,7 +82,7 @@ The free-space stop needs a writable state store. If the store also refuses the 
 
 **Resume.**
 - Resume replays complete rows after the saved position. A short append can keep a complete prefix and a torn final row. The next append trims the torn row.
-- A failed sync can leave complete rows readable, including the final group. Replay counts each retained position once. Before releasing an export with retained rows, the reader syncs the journal even if the resumed reader reaches the end without more items.
+- A failed sync can leave complete rows readable, including the final group. Before advancing a saved position, opening an export for more work or releasing it, a writer syncs any rows beyond the saved position. If the sync fails again, the saved counts and positions stay at the prior checkpoint.
 - For an item without a retained row, recover the same paths from the bytes written before the crash. The stage still checks their hashes before consumption.
 - Pre-existing damage to journal contents follows the stage's existing damaged-row rules.
 

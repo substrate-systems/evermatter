@@ -143,8 +143,8 @@ class _Record:
         return sum(entry["files"] for entry in self.exports.values())
 
 
-def _load(root: Path, import_id: str) -> _Record:
-    """The stage's expansion: its cached state, brought up to date from the rows that came after it.
+def _checkpoint(root: Path, import_id: str) -> tuple[_Record, int]:
+    """Read the saved expansion and the current size of its journal.
 
     A state that is missing or cannot be read is rebuilt from all the rows. Such an export has no format any more,
     so it ends as read in part, and the items already derived stay.
@@ -160,10 +160,36 @@ def _load(root: Path, import_id: str) -> _Record:
     record = _Record(
         import_id, state["exports"] if valid else {}, state.get("stop") if valid and isinstance(state.get("stop"), dict) else None,
         state["rows_size"] if valid else 0, state["sidecars"] if valid and isinstance(state.get("sidecars"), dict) else None)
-    for after, row in import_stage.read_expansion_rows(root, import_id, offset=record.rows_size):
+    return record, rows_size
+
+
+def _replay(root: Path, record: _Record) -> _Record:
+    for after, row in import_stage.read_expansion_rows(root, record.import_id, offset=record.rows_size):
         record.apply(row)
         record.rows_size = after
     return record
+
+
+def _load(root: Path, import_id: str) -> _Record:
+    record, _ = _checkpoint(root, import_id)
+    # A full journal can expose readable rows from a sync that failed.
+    if record.stop and record.stop.get("journal_space"):
+        return record
+    return _replay(root, record)
+
+
+def _load_for_write(root: Path, import_id: str) -> _Record | None:
+    """Make recovered rows durable before a writer can save their counts or resume from their positions."""
+    record, journal_size = _checkpoint(root, import_id)
+    if journal_size > record.rows_size:
+        try:
+            import_stage.append_expansion_rows(root, import_id, [])
+        except OSError as error:
+            if error.errno not in _FULL_DISK:
+                raise
+            _halt(root, record, "the staged import", CODE_SPACE, journal_space=True)
+            return None
+    return _replay(root, record)
 
 
 def _save(root: Path, record: _Record) -> None:
@@ -237,7 +263,9 @@ def find_exports(root: Path, import_id: str, *, rewalk: bool = False) -> bool:
     It also opens the stage's Takeout sidecar pass, reading no file, so the scan already holds the photos that wait
     for it (`export_sidecars.open_pass`). A stage with no recognised export and no JSON file is left with no record.
     """
-    record = _load(root, import_id)
+    record = _load_for_write(root, import_id)
+    if record is None:
+        return False
     found = _register(root, record, rewalk)
     if record.sidecars is None:
         export_sidecars.open_pass(
@@ -263,7 +291,9 @@ def expand(root: Path, import_id: str, *, keep_going: Callable[[], bool], rewalk
     call with the record's `stop`, and the next call tries again from the same item. It returns whether the call did
     work: it found an export or read from one. A call that returns False changed nothing.
     """
-    record = _load(root, import_id)
+    record = _load_for_write(root, import_id)
+    if record is None:
+        return True
     record.stop = None
     worked = _register(root, record, rewalk)
     if record.sidecars is None or record.sidecars["state"] == export_sidecars.WORKING:
@@ -361,12 +391,9 @@ def _slice(root: Path, record: _Record, export: str, state: dict, keep_going: Ca
     working = _Record(import_id, {**record.exports, export: draft}, None, record.rows_size)
     rows: list[dict] = []
     since_save = 0
-    synced = False
 
-    def flush(*, closing: bool = False) -> bool:
-        nonlocal synced
-        # A failed sync can leave complete rows readable. Sync them before releasing the export at EOF.
-        if not rows and not (closing and not synced and state["position"] > 0):
+    def flush() -> bool:
+        if not rows:
             return True
         try:
             record.append(root, rows)
@@ -375,7 +402,6 @@ def _slice(root: Path, record: _Record, export: str, state: dict, keep_going: Ca
                 return _halt(root, record, export, CODE_SPACE, journal_space=True)
             raise
         rows.clear()
-        synced = True
         return True
 
     try:
@@ -385,7 +411,7 @@ def _slice(root: Path, record: _Record, export: str, state: dict, keep_going: Ca
             for found in export_parsers.read(fmt, stream, start=state["position"], workdir=workdir):
                 outcome = _take(root, working, export, draft, found, taken)
                 if isinstance(outcome, str):
-                    return flush(closing=outcome != CODE_SPACE) and _halt(root, record, export, outcome)
+                    return flush() and _halt(root, record, export, outcome)
                 row = {"export": export, **outcome}
                 rows.append(row)
                 working.apply(row)
@@ -401,10 +427,10 @@ def _slice(root: Path, record: _Record, export: str, state: dict, keep_going: Ca
                     return False
     except (export_transcripts.ExportFault, FileNotFoundError, NotADirectoryError, IsADirectoryError):
         # The export ends early, is not what it declared, or has left the stage: the items before it stay, and the export is partial.
-        return flush(closing=True) and _halt(root, record, export, CODE_PARTIAL)
+        return flush() and _halt(root, record, export, CODE_PARTIAL)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
-    if not flush(closing=True):
+    if not flush():
         return False
     state["state"] = DONE
     _save(root, record)
@@ -413,12 +439,12 @@ def _slice(root: Path, record: _Record, export: str, state: dict, keep_going: Ca
 
 def _halt(root: Path, record: _Record, export: str, code: str, *, journal_space: bool = False) -> bool:
     """End the call's read of an export with `code`: a full volume waits for room, and any other code ends the export as partial."""
-    state = record.exports[export]
     if code == CODE_SPACE:
         volume = import_stage.expansion_dir(root, record.import_id) if journal_space else root
         record.stop = {"code": code, "export": export, "free_bytes": _free_bytes(volume), "journal_space": journal_space}
         _save(root, record)
         return False
+    state = record.exports[export]
     state["state"], state["code"] = PARTIAL, code
     _save(root, record)
     return True

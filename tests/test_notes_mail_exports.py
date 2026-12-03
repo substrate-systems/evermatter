@@ -634,15 +634,22 @@ def test_a_failed_final_journal_sync_keeps_the_export_held_until_a_sync_succeeds
     assert view["state"] == "parked"
     assert "import state volume" in view["stop"]["reason"]
     assert [need["need"] for need in view["needs"]] == ["free_space"]
+    assert view["progress"]["total"] == 1
     assert len(expansion_rows(vault, import_id)) == 4
     assert export_expansion.read(vault, import_id).held == ("takeout.mbox",)
 
     filer.run_once(import_id)
-    assert import_filing.read_view(vault, import_id)["state"] == "parked"
+    view = import_filing.read_view(vault, import_id)
+    assert view["state"] == "parked" and view["progress"]["total"] == 1
     assert export_expansion.read(vault, import_id).held == ("takeout.mbox",)
     assert not correspondence(vault)
+    assert import_stage.read_expansion_state(vault, import_id)["rows_size"] == 0
     monkeypatch.undo()
 
+    # A power loss can discard the end of the failed sync while leaving the journal's length intact.
+    rows_file = import_stage.expansion_dir(vault, import_id) / import_stage.EXPANSION_ROWS
+    rows = rows_file.read_bytes().splitlines(keepends=True)
+    rows_file.write_bytes(b"".join(rows[:-1]) + b"\0" * len(rows[-1]))
     view = file_to_done(vault, import_id)
     assert view["progress"]["filed"] == 5
     assert len(correspondence(vault)) == 4 and len(expansion_rows(vault, import_id)) == 4
