@@ -1062,7 +1062,8 @@ class Supervisor:
                     handoff["replacement_waiting"] = waiting
                 # Error text from subprocesses can contain configuration or vault content.
                 self.records.phase(
-                    "failed", worker_pid=self.runtime.pid, failed_step=failed_step, error_kind=error_kind
+                    "failed", worker_pid=self.runtime.pid, failed_step=failed_step,
+                    error_kind=error_kind, owned_exit_proven=False,
                 )
                 try:
                     await self.runtime.stop(timeout=5)
@@ -1072,7 +1073,7 @@ class Supervisor:
                         "error": "upgrade failed; owned process exit is unproven; resume required",
                         "handoff": handoff,
                     }
-                self.records.phase("failed", worker_pid=0)
+                self.records.phase("failed", worker_pid=0, owned_exit_proven=True)
                 return {
                     "ok": False,
                     "error": "upgrade failed after shutdown; worker is stopped; resume required",

@@ -293,6 +293,9 @@ unattended_backup() {
     [[ -n "$config" ]] || unattended_die unchanged \
         "provide EXOMEM_VAULT_BACKUP_CONFIG in the service or invoking environment, then run bash scripts/upgrade.sh --unattended again" \
         "the vault backup is not configured: EXOMEM_VAULT_BACKUP_CONFIG is empty in both environments"
+    (cd -- "$directory" && "$VENV_PYTHON" -I "$REPO_ROOT/src/exomem/backup_repository.py" "$config" "$VAULT") \
+        || unattended_die unchanged "check the vault's backup configuration and place a local repository outside the vault" \
+            "the backup configuration did not verify an external repository"
     started="$(date +%s)"
     unattended_backup_command "$config" "$directory" run >/dev/null \
         || unattended_die unchanged "run $ACTIVE_PYTHON -I -m exomem backup status, fix what it names, then run again" \
@@ -333,7 +336,7 @@ unattended_quiet() {
 
 # D3: every precondition of the stop. A failed one stops nothing.
 unattended_preconditions() {
-    local main_pid listeners repair body freeze launcher_python
+    local main_pid listeners repair body freeze launcher_python repo_directory rollback_next cache_dir cache_setting=""
     unattended_step precondition:supervisor_ready
     [[ "$(json_get "$STATUS" 't = s.get("transition"); print("ready" if s.get("phase") == "ready" and s.get("pending") is None and (t is None or (s.get("last_transition") or {}).get("transition") == t) else "not ready")')" == "ready" ]] \
         || unattended_die unchanged "read the transition with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status" \
@@ -382,14 +385,25 @@ unattended_preconditions() {
     # install into a throwaway venv proves that the local cache can rebuild the launcher if the install fails.
     unattended_step precondition:offline_rollback_install
     freeze="$UNATT_SCRATCH/launcher-freeze.txt"
-    printf -v launcher_python '%q' "$VENV_PYTHON"
     UNATT_ROLLBACK_VERSION="$(exomem_installed_version "$VENV_PYTHON" || true)"
-    { [[ -n "$UNATT_ROLLBACK_VERSION" ]] \
+    if ! { [[ -n "$UNATT_ROLLBACK_VERSION" ]] \
         && uv pip freeze --python "$VENV_PYTHON" >"$freeze" 2>/dev/null \
         && uv venv --python "$VENV_PYTHON" "$UNATT_SCRATCH/rollback-proof" >/dev/null 2>&1 \
-        && uv pip install --offline --python "$UNATT_SCRATCH/rollback-proof/bin/python" -r "$freeze" >/dev/null 2>&1; } \
-        || unattended_die unchanged "in an empty directory, freeze with uv pip freeze --python $launcher_python > freeze.txt, create a venv with uv venv --python $launcher_python rollback-proof, then run uv pip install --python rollback-proof/bin/python -r freeze.txt while online and retry the upgrade" \
-            "the launcher's package set does not install offline from the uv cache"
+        && uv pip install --offline --python "$UNATT_SCRATCH/rollback-proof/bin/python" -r "$freeze" >/dev/null 2>&1; }; then
+        printf -v launcher_python '%q' "$VENV_PYTHON"
+        printf -v repo_directory '%q' "$REPO_ROOT"
+        cache_dir="$(uv cache dir 2>/dev/null || true)"
+        [[ "$cache_dir" != /* ]] || printf -v cache_setting 'UV_CACHE_DIR=%q ' "$cache_dir"
+        rollback_next='With the upgrade’s uv settings, run this while online. Retry the upgrade when it passes. '
+        rollback_next+="cd $repo_directory && "
+        rollback_next+='cache_proof="$(mktemp -d)" && '
+        rollback_next+="uv pip freeze --python $launcher_python > "
+        rollback_next+='"$cache_proof/freeze.txt" && '
+        rollback_next+="uv venv --python $launcher_python "
+        rollback_next+='"$cache_proof/rollback-proof" && '
+        rollback_next+="${cache_setting}"'uv pip install --python "$cache_proof/rollback-proof/bin/python" -r "$cache_proof/freeze.txt"'
+        unattended_die unchanged "$rollback_next" "the launcher's package set does not install offline from the uv cache"
+    fi
     rm -rf -- "$UNATT_SCRATCH/rollback-proof"
 
     unattended_backup
@@ -614,11 +628,10 @@ unattended_run() {
     STATUS="$(managed_status)" \
         || unattended_die unchanged "check the supervisor with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status" \
             "the supervisor's status could not be read"
-    # An earlier handoff stopped the old worker and still waits for the operator. Nothing resumes it here:
-    # report its cause-specific next step again, so the report keeps saying `stopped`, and stage nothing.
+    # An earlier handoff needs explicit recovery. Report its current proof and next step before staging.
     if [[ "$(json_get "$STATUS" 'print(s.get("phase"))' 2>/dev/null || true)" == "recovery-required" ]]; then
         UNATT_STEP="pending_handoff"
-        managed_failure "an earlier handoff stopped the old worker and waits for the operator"
+        managed_failure "an earlier handoff waits for recovery"
     fi
     unattended_triggers
     if [[ -z "$UNATT_TRIGGERS" ]]; then

@@ -1737,15 +1737,26 @@ def test_an_owned_forward_over_the_stop_allowance_blocks_migration_and_promotion
     asyncio.run(scenario())
 
 
-def test_a_failed_promotion_retains_recovery_state_and_stops_every_owned_process(tmp_path):
+@pytest.mark.parametrize("descendant_exit_proven", [True, False])
+def test_a_failed_promotion_records_whether_all_owned_processes_stopped(tmp_path, descendant_exit_proven):
     async def scenario():
         manager, ingress, runtime, target = _standby_supervisor(tmp_path)
         runtime.standby_failure = "promote"
+        real_stop = runtime.stop
+
+        async def stop(**kwargs):
+            await real_stop(**kwargs)
+            if runtime.events.count("stop") > 1 and not descendant_exit_proven:
+                raise RuntimeError("the worker exited but its descendant remains")
+
+        runtime.stop = stop
         result = await manager.upgrade(target)
         assert result["ok"] is False
         assert "discard-standby" in runtime.events
         assert runtime.events[-1] == "stop"
-        assert manager.records.pending()["phase"] == "failed"
+        pending = manager.records.pending()
+        assert pending["phase"] == "failed"
+        assert pending["owned_exit_proven"] is descendant_exit_proven
         assert ingress.events[-1] == "unavailable"
 
     asyncio.run(scenario())

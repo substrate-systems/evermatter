@@ -332,6 +332,16 @@ def test_an_unusable_entry_is_reported_with_the_field_and_never_run(
         vault_backup.run_now(vault)
 
 
+@pytest.mark.parametrize("prefix", ["", "local:"])
+def test_a_relative_repository_inside_the_vault_is_refused(vault: Path, configured, monkeypatch, prefix: str) -> None:
+    monkeypatch.chdir(vault.parent)
+    configured(repository=f"{prefix}{vault.name}/repository")
+
+    shown = vault_backup.status(vault)
+
+    assert (shown["state"], shown["field"]) == ("invalid_config", "repository")
+
+
 def test_a_second_flight_is_refused_while_one_runs(vault: Path, configured) -> None:
     configured()
     store = private_state.store(vault, vault_backup.STORE_DIRNAME)

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import signal
 import stat
 import subprocess
@@ -177,6 +178,9 @@ def curl(args):
 def uv(args):
     trace("uv " + " ".join(args))
     state = load()
+    if args == ["cache", "dir"]:
+        print(Path(os.environ["UV_CACHE_DIR"]).resolve())
+        return 0
     if args[:2] == ["pip", "freeze"]:
         print(f"exomem=={state['launcher_version']}\nanyio==4.0")
         return 0
@@ -402,7 +406,9 @@ def _world(tmp_path: Path, *, backup_configured: bool = True, **options: object)
         "EXOMEM_COLD_START_SECONDS=3",
     ]
     if backup_configured:
-        lines.append(f"EXOMEM_VAULT_BACKUP_CONFIG={root / 'backup.toml'}")
+        config = root / "backup.json"
+        config.write_text(json.dumps({"vaults": {str(root / "vault"): {"repository": str(root / "repository")}}}))
+        lines.append(f"EXOMEM_VAULT_BACKUP_CONFIG={config}")
     service_env.write_text("\n".join(lines) + "\n", encoding="utf-8")
     unit = root / "config" / "systemd" / "user" / "exomem.service"
     unit.parent.mkdir(parents=True)
@@ -756,20 +762,21 @@ def test_the_backup_prefers_the_services_own_settings(tmp_path: Path) -> None:
     result = world.run("--unattended", env={
         "EXOMEM_VAULT_PATH": "/operator/shell/vault",
         "EVERMATTER_STATE_ROOT": "/operator/shell/state",
-        "EXOMEM_VAULT_BACKUP_CONFIG": "/operator/shell/backup.toml",
+        "EXOMEM_VAULT_BACKUP_CONFIG": "/operator/shell/backup.json",
     })
 
     assert result.returncode == 0, result.stderr + result.stdout
     runs = world.lines("backup run")
     assert runs == [
-        f"backup run vault={tmp_path / 'vault'} state={tmp_path / 'state'} config={tmp_path / 'backup.toml'}"
+        f"backup run vault={tmp_path / 'vault'} state={tmp_path / 'state'} config={tmp_path / 'backup.json'}"
     ]
 
 
 def test_the_invoking_shell_can_supply_a_missing_service_backup_config(tmp_path: Path) -> None:
     require_posix_executable_scripts()
     world = _world(tmp_path, backup_configured=False)
-    config = tmp_path / "invocation backup.toml"
+    config = tmp_path / "invocation backup.json"
+    config.write_text(json.dumps({"vaults": {str(tmp_path / "vault"): {"repository": "external-repository"}}}))
 
     result = world.run(
         "--unattended", env={
@@ -785,20 +792,37 @@ def test_the_invoking_shell_can_supply_a_missing_service_backup_config(tmp_path:
     assert world.lines("backup cwd ") == [f"backup cwd run {tmp_path}", f"backup cwd status {tmp_path}"]
 
 
+def test_a_shell_backup_inside_the_vault_stops_nothing(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path, backup_configured=False)
+    config = tmp_path / "backup.json"
+    config.write_text(json.dumps({"vaults": {str(tmp_path / "vault"): {"repository": "vault/repository"}}}))
+
+    result = world.run("--unattended", env={"EXOMEM_VAULT_BACKUP_CONFIG": config.name}, cwd=tmp_path)
+
+    assert result.returncode != 0
+    assert world.report()["step"] == "precondition:backup"
+    assert world.report()["unit_state"] == "unchanged"
+    assert world.lines("backup run") == []
+    assert world.lines("systemctl --user stop") == []
+
+
 def test_the_throwaway_venv_of_the_offline_proof_is_deleted(tmp_path: Path) -> None:
     """The proof installs the launcher's whole package set, so a leftover venv is a large leak. Fails when it stays."""
     require_posix_executable_scripts()
     world = _world(tmp_path)
     world.set(offline_proof_fails=True)
-    world.run("--unattended")
+    world.run("--unattended", env={"UV_CACHE_DIR": ".uv-cache"})
     venv_calls = world.lines("uv venv")
 
     assert venv_calls, "the offline proof builds a real throwaway venv"
     assert str(world.runtime / "unattended.") in venv_calls[0]
     assert not list(world.runtime.glob("unattended.*"))
     next_step = world.report()["next_step"]
-    assert f"uv pip freeze --python {world.config['launcher_python']} > freeze.txt" in next_step
-    assert "uv pip install --python rollback-proof/bin/python -r freeze.txt while online" in next_step
+    assert f"cd {shlex.quote(str(ROOT))} &&" in next_step
+    assert f"uv pip freeze --python {world.config['launcher_python']}" in next_step
+    cache = shlex.quote(str(ROOT / ".uv-cache"))
+    assert f'UV_CACHE_DIR={cache} uv pip install --python "$cache_proof/rollback-proof/bin/python"' in next_step
 
 
 # --- The trigger: a newer release whose supervisor modules differ -------------------------------------------------
@@ -1090,7 +1114,9 @@ def test_a_resume_with_no_recorded_stop_is_refused(tmp_path: Path) -> None:
 HANDOFF_RESUME = "bash scripts/upgrade.sh --resume --cli-sync never"
 
 
-def _recovery_required(world: World, failed_step: str, collections: dict | None) -> None:
+def _recovery_required(
+    world: World, failed_step: str, collections: dict | None, *, exit_proven: bool = True,
+) -> None:
     """The stage fails, and the supervisor then waits in `recovery-required` with the record of that handoff."""
     handoff: dict = {"standby": "retained"}
     if collections is not None:
@@ -1098,7 +1124,7 @@ def _recovery_required(world: World, failed_step: str, collections: dict | None)
     waiting = dict(
         world.config["status"],
         phase="recovery-required",
-        pending={"phase": "failed", "failed_step": failed_step},
+        pending={"phase": "failed", "failed_step": failed_step, "owned_exit_proven": exit_proven},
         last_transition={"transition": "t1", "ok": False, "error": "upgrade failed after shutdown", "handoff": handoff},
     )
     world.set(status=dict(world.config["status"], upgrade_blocker=None), stage_fails=True, status_after_failed_stage=waiting)
@@ -1157,6 +1183,23 @@ def test_a_later_run_that_meets_a_waiting_handoff_reports_it_again_and_stages_no
     assert report["next_step"] == first["next_step"] and "Wait for the writer lease time-to-live" in report["next_step"]
     assert len(world.lines("managed operator")) == 1, "the waiting transition is not staged over"
     assert world.lines("systemctl --user stop") == [] and world.lines("systemctl --user kill") == []
+
+
+def test_a_handoff_with_unproven_exit_keeps_an_unknown_outcome(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    _recovery_required(world, "promoting", None, exit_proven=False)
+
+    for step in ("stage_and_handoff", "pending_handoff"):
+        result = world.run("--unattended")
+
+        assert result.returncode != 0
+        assert world.report()["step"] == step
+        assert world.report()["unit_state"] == "unknown"
+        assert "could not prove exit" in world.report()["next_step"]
+        assert HANDOFF_RESUME in world.report()["next_step"]
+        assert "is stopped" not in result.stderr
+    assert len(world.lines("managed operator")) == 1
 
 
 def test_a_failed_handoff_whose_status_cannot_be_read_reports_an_unknown_unit(
