@@ -567,14 +567,21 @@ unattended_clear_unit_stop() {
 }
 
 unattended_withdraw_unit_stop() {
-    local receipt_attempt
-    if [[ -e "$TRANSITION_RECEIPT" ]]; then
+    local preserve_recovery="${1:-0}" receipt_attempt receipt_phase
+    if [[ -e "$TRANSITION_RECEIPT" || -L "$TRANSITION_RECEIPT" ]]; then
         receipt_attempt="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
             "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" stop_attempt)" || return 1
         [[ "$receipt_attempt" == "$UNATT_STOP_ATTEMPT" ]] || return 1
-        exomem_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
-            "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" || return 1
-        UNATT_RECEIPT_OPEN=0
+        receipt_phase="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
+            "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" phase)" || return 1
+        if [[ "$receipt_phase" == captured ]]; then
+            exomem_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+                "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" || return 1
+            UNATT_RECEIPT_OPEN=0
+        else
+            # A stale intent cannot dispatch. Its advanced receipt still owns recovery.
+            [[ "$preserve_recovery" == 1 ]] || return 1
+        fi
     fi
     unattended_clear_unit_stop || return 1
     UNATT_STOP_ATTEMPT=""
@@ -595,7 +602,11 @@ unattended_read_unit_stop() {
 }
 
 unattended_stop_can_withdraw() {
-    [[ "$UNATT_STOP_PHASE" == prepared || -n "$UNATT_STOP_BOOT" && "$UNATT_STOP_BOOT" != "$(</proc/sys/kernel/random/boot_id)" ]]
+    local boot
+    [[ "$UNATT_STOP_PHASE" != prepared ]] || return 0
+    [[ -n "$UNATT_STOP_BOOT" ]] || return 1
+    boot="$(</proc/sys/kernel/random/boot_id)" || return 1
+    [[ -n "$boot" && "$UNATT_STOP_BOOT" != "$boot" ]]
 }
 
 unattended_record_proved_stop() {
@@ -818,12 +829,15 @@ unattended_run() {
     if unattended_stop_can_withdraw; then
         unattended_lock_operator && unattended_lock_stop \
             || unattended_die unchanged "retry after the other managed operation finishes" "the prepared stop is still owned"
-        unattended_read_unit_stop && unattended_stop_can_withdraw && unattended_withdraw_unit_stop \
+        unattended_read_unit_stop && unattended_stop_can_withdraw && \
+            unattended_withdraw_unit_stop "$RESUME_STOPPED_TRANSITION" \
             || unattended_die unknown "finish the recorded stop with: $(unattended_resume_command)" \
-                "the prepared stop could not be withdrawn"
+                "the recorded stop could not be withdrawn. Finish the refresh with $(unattended_resume_command)"
+        if [[ ! -e "$TRANSITION_RECEIPT" ]]; then
+            RESUME_STOPPED_TRANSITION=0
+            UNATT_UNIT_STATE="unchanged"
+        fi
         unattended_unlock_operator
-        RESUME_STOPPED_TRANSITION=0
-        UNATT_UNIT_STATE="unchanged"
     elif [[ "$UNATT_STOP_PHASE" == dispatch-possible ]]; then
         UNATT_UNIT_STATE="unknown"
         [[ "$RESUME_STOPPED_TRANSITION" == 1 ]] || unattended_die unknown "finish the recorded stop with: $(unattended_resume_command)" \

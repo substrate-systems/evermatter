@@ -906,6 +906,20 @@ case "$OS" in
         LOG_COMMAND="tail -f '$LOG_DIR/service.out.log' '$LOG_DIR/service.err.log' '$LOG_DIR/exomem.log'"
         ;;
     Linux)
+        STOP_CAPABILITY=""
+        if [[ "$SEAMLESS" == 1 ]]; then
+            if [[ "$EXISTING_SERVICE" == 0 ]]; then
+                TRANSITION_BEGAN=0
+                [[ ! -e "$UNIT_DEST" && ! -L "$UNIT_DEST" ]] || die "the unit path already exists: $UNIT_DEST"
+            fi
+            STOP_CAPABILITY="$("$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" \
+                || die "could not read the install's managed stop capability"
+            if [[ "$STOP_CAPABILITY" == supported && "$EXISTING_SERVICE" == 0 ]]; then
+                "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" preflight-helper \
+                    || die "the host cannot install the managed stop helper"
+            fi
+            TRANSITION_BEGAN=1
+        fi
         render_systemd_unit
         SERVICE_DEFINITION="$UNIT_DEST"
         RENDERED_SERVICE_ID="$(exomem_service_id "$SERVICE_DEFINITION")" \
@@ -913,14 +927,17 @@ case "$OS" in
         [[ "$RENDERED_SERVICE_ID" == "$SERVICE_ID" ]] \
             || die "rendered service identity changed from '$SERVICE_ID' to '$RENDERED_SERVICE_ID'"
         systemctl --user daemon-reload
-        if [[ "$SEAMLESS" == 1 ]]; then
-            STOP_CAPABILITY="$("$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" \
-                || die "could not read the install's managed stop capability"
-            if [[ "$STOP_CAPABILITY" == supported ]]; then
-                "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" install-helper \
-                    "$SERVICE_ROOT/managed" "$SERVICE_ID" "$UNIT_DEST" "$VENV_PYTHON" \
-                    || die "could not verify the loaded managed stop helper"
+        if [[ "$STOP_CAPABILITY" == supported ]] &&
+            ! "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" install-helper \
+                "$SERVICE_ROOT/managed" "$SERVICE_ID" "$UNIT_DEST" "$VENV_PYTHON"; then
+            if [[ "$EXISTING_SERVICE" == 0 ]]; then
+                TRANSITION_BEGAN=0
+                exomem_service_is_stopped "$SERVICE_ID" \
+                    || die "could not verify the managed stop helper or prove the new unit is stopped. Inspect $UNIT_DEST."
+                rm -f -- "$UNIT_DEST" && systemctl --user daemon-reload \
+                    || die "could not restore the systemd configuration after the managed stop helper failed. Inspect $UNIT_DEST."
             fi
+            die "could not verify the loaded managed stop helper"
         fi
         systemctl --user enable "$SERVICE_ID"
         if command -v loginctl >/dev/null 2>&1; then

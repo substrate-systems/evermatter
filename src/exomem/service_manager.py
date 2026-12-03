@@ -785,16 +785,31 @@ class Supervisor:
 
     def _reserve_serving_stop(self) -> managed_stop.StopReservation | None:
         directory = self.records.directory
-        if managed_stop.read_intent(directory) is not None:
-            raise ValueError("a managed stop reservation already needs recovery")
+        intent = managed_stop.read_intent(directory)
         protocol = (self.records.active() or {}).get("stop_reservation_protocol")
         if protocol is None:
+            if intent is not None:
+                raise ValueError("a managed stop reservation already needs recovery")
             return None
         if protocol != managed_stop.PROTOCOL:
             raise ValueError("the launcher does not support the serving worker's stop reservation")
         worker = managed_stop.serving_worker(directory, self.runtime.pid)
         if worker is None:
             raise ValueError("could not verify stop reservation for the serving worker")
+        if intent is not None:
+            if (
+                intent.phase is not managed_stop.StopPhase.PREPARED or intent.unit is not None
+                or intent.worker != worker or intent.boot != managed_stop.boot_identity()
+                or self.records.pending() is not None
+            ):
+                raise ValueError("a managed stop reservation already needs recovery")
+            abandoned = managed_stop.resume_stop(directory, intent)
+            if abandoned is None:
+                raise BlockingIOError("the serving worker has background work in progress")
+            try:
+                abandoned.clear()
+            finally:
+                abandoned.close()
         reservation = managed_stop.reserve_stop(directory, worker)
         if reservation is None:
             raise BlockingIOError("the serving worker has background work in progress")
@@ -1845,8 +1860,10 @@ class WorkerRuntime:
 
         if not isinstance(target, dict) or not {"python", "version"} <= set(target):
             raise ValueError("target must identify an interpreter and exact release")
-        if set(target) - {"python", "version", "state_descriptors"}:
+        if set(target) - {"python", "version", "state_descriptors", "stop_reservation_protocol"}:
             raise ValueError("target carries fields the managed protocol does not define")
+        # A previous inspection can have recorded this field. Probe the actual
+        # interpreter again before using it as authority for the stop protocol.
         interpreter, version = target["python"], target["version"]
         if (
             not isinstance(interpreter, str)

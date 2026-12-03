@@ -49,6 +49,15 @@ def _fake_python(path: Path) -> None:
             with trace.open("a", encoding="utf-8") as handle:
                 handle.write(message + "\n")
 
+        if len(sys.argv) >= 4 and sys.argv[1] == "-I" and Path(sys.argv[2]).name == "managed_stop.py":
+            action = sys.argv[3]
+            if action == "capability":
+                print(os.environ.get("FAKE_MANAGED_STOP_CAPABILITY", "legacy"))
+                raise SystemExit(0)
+            if action in ("preflight-helper", "install-helper"):
+                log(action)
+                raise SystemExit(int(os.environ.get("FAKE_MANAGED_STOP_FAILURE") == action))
+
         if len(sys.argv) == 8 and sys.argv[1] == "-I" and sys.argv[3] == "verify-unit-runtime":
             assert Path(sys.argv[2]).name == "managed_stop.py"
             log("verify loaded runtime")
@@ -570,7 +579,7 @@ def test_linux_fresh_install_retry_keeps_its_persisted_state_root(tmp_path: Path
 
     failed = _invoke(env, service_root, env_file, "--profile", "lean")
 
-    assert failed.returncode != 0, diagnostics(failed)
+    assert failed.returncode != 0, failed.stderr + failed.stdout
     assert failure_marker.is_file(), diagnostics(failed)
     service_env_text = (
         service_env.read_text(encoding="utf-8") if service_env.is_file() else ""
@@ -1268,6 +1277,37 @@ def test_seamless_bootstrap_keeps_installed_environment_authoritative(tmp_path: 
     assert rejected.returncode != 0
     assert "managed" in rejected.stderr.lower()
     assert trace.read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.parametrize("failure", ["preflight-helper", "install-helper"])
+def test_fresh_seamless_install_can_retry_after_stop_helper_failure(tmp_path: Path, failure: str) -> None:
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    env["FAKE_MANAGED_STOP_CAPABILITY"] = "supported"
+    env["FAKE_MANAGED_STOP_FAILURE"] = failure
+    unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
+    trace = Path(env["TRACE_FILE"])
+
+    failed = _invoke(env, service_root, env_file, "--seamless", "--profile", "lean")
+
+    assert failed.returncode != 0, failed.stderr
+    assert not unit.exists()
+    steps = trace.read_text(encoding="utf-8").splitlines()
+    assert "systemctl --user start exomem" not in steps
+    assert "systemctl --user enable exomem" not in steps
+    assert "systemctl --user stop exomem" not in steps
+    if failure == "preflight-helper":
+        assert "render systemd" not in steps
+    else:
+        assert steps.index("preflight-helper") < steps.index("render systemd") < steps.index("install-helper")
+        assert steps[-1] == "systemctl --user daemon-reload"
+
+    del env["FAKE_MANAGED_STOP_FAILURE"]
+    retried = _invoke(env, service_root, env_file, "--seamless", "--profile", "lean")
+
+    assert retried.returncode == 0, retried.stderr + retried.stdout
+    assert unit.is_file()
+    assert "systemctl --user start exomem" in trace.read_text(encoding="utf-8").splitlines()
 
 
 def test_failed_seamless_bootstrap_resumes_only_with_stopped_receipt(tmp_path: Path) -> None:

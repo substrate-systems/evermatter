@@ -661,6 +661,16 @@ def _systemd_literal(argument: str) -> str:
     return f'"{rendered}"'
 
 
+def preflight_grace_helper() -> None:
+    """Check host support before the installer writes a managed unit."""
+    _stop_bus_command()
+    for command in ("busctl", "systemctl"):
+        if shutil.which(command) is None:
+            raise ValueError(f"{command} is required for a protected stop")
+    open_fd, _ = _pidfd_functions()
+    os.close(open_fd(os.getpid()))
+
+
 def install_grace_helper(directory: Path, unit: str, unit_file: Path, python: Path) -> None:
     """Install the one managed drop-in and verify it through the loaded unit."""
     helper = directory / "stop-reservation-helper.py"
@@ -669,10 +679,7 @@ def install_grace_helper(directory: Path, unit: str, unit_file: Path, python: Pa
     unit_name = _unit_name(unit)
     if any(not path.is_absolute() for path in (directory, unit_file, python)) or unit_file.name != unit_name:
         raise ValueError("the selected unit does not match the managed definition")
-    _stop_bus_command()
-    open_fd, _ = _pidfd_functions()
-    pidfd = open_fd(os.getpid())
-    os.close(pidfd)
+    preflight_grace_helper()
 
     unit_path = _systemd_unit(unit_name)
     fragment = _unit_property(unit_path, "Unit", "FragmentPath")
@@ -733,6 +740,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Coordinate the stop of a managed systemd unit.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("capability")
+    commands.add_parser("preflight-helper")
     commands.add_parser("assert-cgroup-empty").add_argument("directory", type=Path)
     binding_digest = commands.add_parser("binding-digest")
     binding_digest.add_argument("path", type=Path)
@@ -765,6 +773,9 @@ def main(argv: list[str]) -> int:
             command.add_argument("main_pid", type=int, nargs="?")
     args = parser.parse_args(argv)
     try:
+        if args.command == "preflight-helper":
+            preflight_grace_helper()
+            return 0
         if args.command == "assert-cgroup-empty":
             try:
                 members = cgroup_members(args.directory)

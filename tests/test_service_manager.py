@@ -518,8 +518,10 @@ def test_target_inspection_is_read_only_and_checks_worker_protocol(tmp_path, mon
         # descriptors it requires; the declaration is verified, never trusted.
         assert runtime.standby_capable is True
         assert inspected["state_descriptors"]
-        assert set(inspected) == {"python", "version", "state_descriptors"}
+        assert set(inspected) == {"python", "version", "state_descriptors", "stop_reservation_protocol"}
+        assert inspected["stop_reservation_protocol"] == module.managed_stop.PROTOCOL
         assert await runtime.inspect(inspected) == inspected
+        assert await runtime.inspect({**inspected, "stop_reservation_protocol": 100}) == inspected
         with pytest.raises(ValueError, match="declaration"):
             await runtime.inspect({**target, "state_descriptors": ["invented-descriptor"]})
         with pytest.raises(ValueError, match="does not define"):
@@ -1249,6 +1251,36 @@ def test_managed_background_work_keeps_the_serving_worker_attached(tmp_path):
         assert runtime.events == ["inspect"] and "detach" not in ingress.events
         assert manager.phase == "ready" and ingress.events[-1] == ("resume", None)
         assert manager.records.pending() is None and stop.read_intent(directory) is None
+
+    asyncio.run(scenario())
+
+
+def test_fresh_upgrade_can_withdraw_its_orphaned_prepared_intent(tmp_path, monkeypatch):
+    stop = _manager().managed_stop
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        directory = manager.records.directory
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME)
+        runtime.pid = worker.pid
+        target["stop_reservation_protocol"] = stop.PROTOCOL
+        manager.records.accept(target)
+
+        with monkeypatch.context() as failed_sync:
+            def refuse_sync(_directory):
+                raise OSError("the reservation directory did not sync")
+
+            failed_sync.setattr(stop, "sync_directory", refuse_sync)
+            refused = await manager.upgrade(target)
+
+        assert not refused["ok"] and "stop" not in runtime.events
+        assert manager.records.pending() is None
+        assert stop.read_intent(directory).phase is stop.StopPhase.PREPARED
+        assert ingress.events[-1] == ("resume", None)
+
+        result = await manager.upgrade(target)
+        assert result["ok"] and runtime.events.count("stop") == 1
+        assert stop.read_intent(directory) is None
 
     asyncio.run(scenario())
 

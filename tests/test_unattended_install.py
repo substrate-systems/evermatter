@@ -289,6 +289,9 @@ def launcher_or_active(which, args):
             state["service"].update(state="inactive", alive=False, restart_at=None, exit_at=None)
             save(state)
         elif action == "clear-unit":
+            if CONFIG.get("kill_before_clearing_stop_intent"):
+                os.kill(os.getppid(), signal.SIGKILL)
+                return 1
             record.unlink()
             if CONFIG.get("kill_after_clearing_stop_intent"):
                 os.kill(os.getppid(), signal.SIGKILL)
@@ -1280,6 +1283,34 @@ def test_a_launcher_killed_after_clearing_its_stop_intent_still_reports_resume(t
     result = world.run("--refresh-launcher", "--resume-stopped-transition")
     assert result.returncode == 0, result.stderr + result.stdout
     assert world.report()["outcome"] == "completed"
+
+
+def test_a_reboot_between_proved_stop_and_intent_removal_keeps_the_resume(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, kill_before_clearing_stop_intent=True)
+
+    assert world.run("--refresh-launcher").returncode != 0
+    assert world.stopped()
+    receipt = world.receipt()
+    assert receipt["phase"] == "stopped"
+    intent_path = world.runtime / "stop-intent.json"
+    intent = json.loads(intent_path.read_text(encoding="utf-8"))
+    assert intent["attempt"] == receipt["stop_attempt"]
+    intent_path.write_text(json.dumps({**intent, "boot": "previous-boot"}), encoding="utf-8")
+    world.set(kill_before_clearing_stop_intent=False)
+
+    fresh = world.run("--refresh-launcher")
+    assert fresh.returncode != 0
+    assert RESUME_COMMAND in fresh.stderr
+    assert world.receipt() == receipt
+
+    resumed = world.run("--refresh-launcher", "--resume-stopped-transition")
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert world.report()["outcome"] == "completed"
+    assert world.state()["starts"] == 1 and not world.stopped()
+    assert not intent_path.exists() and world.receipt() is None
+    assert len(world.lines("protected stop dispatch")) == 1
 
 
 def test_a_rejected_systemd_transaction_withdraws_its_protected_stop(tmp_path: Path) -> None:
