@@ -108,6 +108,40 @@ run "staging_import_cors_allows_only_configured_origins" {
   }
 }
 
+run "encrypted_export_cors_allows_only_get_from_the_configured_origins" {
+  command = plan
+
+  variables {
+    staging_import_allowed_origins = ["https://import.example.test"]
+    staging_export_allowed_origins = ["https://home.example.test"]
+  }
+
+  assert {
+    condition = (
+      length(b2_bucket.cell_staging.cors_rules) == 2 &&
+      [for rule in b2_bucket.cell_staging.cors_rules : toset(rule.allowed_origins)
+        if toset(rule.allowed_operations) == toset(["s3_get"])
+      ] == [toset(["https://home.example.test"])] &&
+      [for rule in b2_bucket.cell_staging.cors_rules : toset(rule.allowed_origins)
+        if toset(rule.allowed_operations) == toset(["s3_put"])
+      ] == [toset(["https://import.example.test"])] &&
+      b2_bucket.cell_staging.bucket_type == "allPrivate" &&
+      length(b2_bucket.cell_backups.cors_rules) == 0
+    )
+    error_message = "Each browser origin must have only its configured operation on the private staging bucket."
+  }
+}
+
+run "export_origins_must_be_explicit" {
+  command = plan
+
+  variables {
+    staging_export_allowed_origins = ["https://*.example.test"]
+  }
+
+  expect_failures = [var.staging_export_allowed_origins]
+}
+
 run "key_custodian_creates_keys_and_nothing_else" {
   command = plan
 
