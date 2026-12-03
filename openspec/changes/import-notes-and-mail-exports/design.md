@@ -80,6 +80,8 @@ The reader checks the slice budget after each item. It also flushes the complete
 
 The free-space stop needs a writable state store. If the store also refuses the state or continuation write, the call fails through the existing write-error path. The resident filer retries from its saved call when it can write again.
 
+Discovery can register newly visible exports while the journal waits for recovery. It holds them from selection and keeps the saved journal position.
+
 **Resume.**
 - Resume replays complete rows after the saved position. A short append can keep a complete prefix and a torn final row. The next append trims the torn row.
 - A failed sync can leave complete rows readable, including the final group. Before advancing a saved position, opening an export for more work or releasing it, a writer syncs any rows beyond the saved position. If the sync fails again, the saved counts and positions stay at the prior checkpoint.

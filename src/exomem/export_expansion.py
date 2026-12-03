@@ -263,10 +263,10 @@ def find_exports(root: Path, import_id: str, *, rewalk: bool = False) -> bool:
     It also opens the stage's Takeout sidecar pass, reading no file, so the scan already holds the photos that wait
     for it (`export_sidecars.open_pass`). A stage with no recognised export and no JSON file is left with no record.
     """
-    record = _load_for_write(root, import_id)
-    if record is None:
-        return False
-    found = _register(root, record, rewalk)
+    record, journal_size = _checkpoint(root, import_id)
+    # Discovery holds new exports even when a journal suffix is still waiting for a sync.
+    journal_blocked = record.stop is not None and record.stop.get("journal_space") is True
+    found = _register(root, record, rewalk or journal_blocked or journal_size > record.rows_size)
     if record.sidecars is None:
         export_sidecars.open_pass(
             root, record, listing=sorted(import_stage.staged_files(root, import_id)), skip=_derived_by(root, record)
@@ -322,9 +322,7 @@ def _read_sidecars(root: Path, record: _Record, keep_going: Callable[[], bool]) 
     except OSError as error:
         if error.errno not in _FULL_DISK:
             raise
-        record.stop = {"code": CODE_SPACE, "export": "the photo sidecars", "free_bytes": _free_bytes(root)}
-        _save(root, record)
-        return False
+        return _halt(root, record, "the photo sidecars", CODE_SPACE, journal_space=True)
 
 
 def _derived_by(root: Path, record: _Record) -> Callable[[str], bool]:
