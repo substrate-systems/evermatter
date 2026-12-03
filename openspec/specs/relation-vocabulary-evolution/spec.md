@@ -295,10 +295,7 @@ No surface SHALL offer the plain link where the predicate refuses it.
 
 ### Requirement: Relation refusals carry ranked options and exact routes
 
-A `GENERIC_RELATION_REFUSED`, `PLAIN_LINK_REFUSED`, `UNTYPED_ENTITY_RELATION_REFUSED` or `FALLBACK_RELATION_NEEDS_REVIEW` refusal SHALL carry up to eight ranked specific relations and a route to the full list.
-It SHALL carry the retry, the propose and save calls, and no plain-link edge where the predicate refuses it.
-Between two pages that are not both entities, it SHALL name the prose link as the route.
-Its code, reason and remediation SHALL agree on the routes it offers.
+A `GENERIC_RELATION_REFUSED`, `PLAIN_LINK_REFUSED`, `UNTYPED_ENTITY_RELATION_REFUSED` or `FALLBACK_RELATION_NEEDS_REVIEW` refusal SHALL list up to eight ranked options with key, label, description and parent. It SHALL give the full list and exact retry, propose and save calls. A shadowed key SHALL spell out what to write. It SHALL offer prose unless both pages are entities and omit a refused plain link. Its code, reason and routes SHALL agree.
 
 #### Scenario: An option carries what the agent needs to write it
 - **WHEN** a refusal lists an option whose key a vault alias shadows
@@ -338,18 +335,15 @@ For every pair of pages, the specific route SHALL name a placeholder key, not a 
 
 ### Requirement: A write that adds a plain link between two pages is refused
 
-A governed live write SHALL refuse an added plain link that the plain-link predicate does not allow, with the generic-relation refusal's scope and exemptions.
-A plain link SHALL be a relation with the `plain_link` behaviour, as a `## Relations` bullet, a semantic relation or a `related:` entry.
-The code SHALL be `UNTYPED_ENTITY_RELATION_REFUSED` between two entities and `PLAIN_LINK_REFUSED` otherwise.
-A prose link SHALL stay writable: it is a mention and counts for connectivity.
+The live-write barrier SHALL refuse added plain links using the generic-relation scope and exemptions. It SHALL read declared plain-link behaviour, edge origin and endpoint roles. It SHALL return `UNTYPED_ENTITY_RELATION_REFUSED` between two writer-visible entities and `PLAIN_LINK_REFUSED` otherwise. The barrier SHALL permit prose links. The semantic write contract SHALL determine which prose links count for connectivity.
 
 #### Scenario: A plain link between two notes is refused with the prose-link route
 - **WHEN** a create or an edit adds `- links_to [[Other Note]]` under `## Relations` of a compiled note, and the target is a compiled note
 - **THEN** the write is refused with `PLAIN_LINK_REFUSED`, the ranked options, and the specific, propose and prose-link routes
 - **AND** the page is unchanged
 
-#### Scenario: A related entry is refused the same way
-- **WHEN** a write adds a `related:` frontmatter entry that names another resolved page
+#### Scenario: A related entry between two notes is refused the same way
+- **WHEN** a compiled note adds a `related:` frontmatter entry that names another compiled note
 - **THEN** the write is refused with `PLAIN_LINK_REFUSED`
 
 #### Scenario: A plain link from a note to an entity is refused
@@ -357,8 +351,12 @@ A prose link SHALL stay writable: it is a mention and counts for connectivity.
 - **THEN** the write is refused with `PLAIN_LINK_REFUSED`
 
 #### Scenario: A prose link commits and connects the page
-- **WHEN** a new compiled note links another page only in its prose
+- **WHEN** a new compiled note links another resolved compiled note only in its prose
 - **THEN** the barrier does not refuse the write, and the link counts for the rule that a new page connects to the vault
+
+#### Scenario: A prose link to a collection does not count for connectivity
+- **WHEN** the only link in a new compiled note is a prose link to a collection manifest
+- **THEN** the link does not satisfy the connectivity rule, as the semantic write contract requires
 
 #### Scenario: An edit that keeps a legacy plain link commits
 - **WHEN** a page already holds a plain link and an edit adds no new one
