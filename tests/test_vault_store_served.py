@@ -993,38 +993,58 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
 
     Defect: advice computed off the store thread, outside the writer's views or under another
     principal, routes to a Records collection or counts an item that the caller may not see. Or
-    the advice never reaches the stored outcome, so a replay loses it.
+    the advice never reaches the stored outcome, so a replay loses it, or the resolver warm stays
+    on the store thread.
     """
     from granted_writer import grant_writer
     from test_collection_store_s1_gate import _until
 
-    from exomem import semantic_contract, write_advice
+    from exomem import due_state, find, semantic_contract, write_advice
     from exomem.collection_store.preview import bound_writer
     from exomem.governance.principal import effective_principal
+    from exomem.vocabulary import instances
 
     monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
     monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
     # The Fauna collection is withheld from the external audience.
     govern(stored, "Knowledge Base/Records/Fauna/**")
     principal = owner_principal(surface="mcp")
-    arguments = {**QUOKKA, "idempotency_key": f"advice-{caller}"}
+    # A check date that has passed gives the saved page one open due-state item.
+    content = QUOKKA["content"] + (
+        "\n## Prediction\n\n- id: p1\n- check_by: 2026-01-01\n\nThe census grows again.\n"
+    )
+    arguments = {**QUOKKA, "content": content, "idempotency_key": f"advice-{caller}"}
     if caller == "restricted":
         principal = grant_writer(
             stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
             writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"],
             config_dir=tmp_path.parent,
         )("external")
+        # The grant arms a boundary that assigns no registry instance, where the relation
+        # registry that the due-state count reads refuses. The shipped registries stand in.
+        monkeypatch.setattr(instances, "configuration", lambda _root: None)
         arguments.update(
-            content=QUOKKA["content"].replace("[[Alpha]]", "[[Beta]]"),
+            content=content.replace("[[Alpha]]", "[[Beta]]"),
             idempotency_principal_scope="external",
         )
-    runs, outcomes = [], []
+    runs, outcomes, counts, primes = [], [], [], []
     inside, merged = write_advice.Run.inside, write_advice.Run.merged
+    count, prime = due_state.affected_block_for_write, find.prime_resolver_from_entries
+
+    def where():
+        return runtime.on_store_thread(stored), bound_writer(stored) is not None
 
     def observed_inside(run):
-        runs.append((run, runtime.on_store_thread(stored), bound_writer(stored) is not None,
-                     effective_principal()))
+        runs.append((run, *where(), effective_principal()))
         return inside(run)
+
+    def observed_count(*args, **kwargs):
+        counts.append((*where(), effective_principal()))
+        return count(*args, **kwargs)
+
+    def observed_prime(*args, **kwargs):
+        primes.append(runtime.on_store_thread(stored))
+        return prime(*args, **kwargs)
 
     def observed_merged(run, **kwargs):
         outcome = merged(run, **kwargs)
@@ -1033,10 +1053,12 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
 
     monkeypatch.setattr(write_advice.Run, "inside", observed_inside)
     monkeypatch.setattr(write_advice.Run, "merged", observed_merged)
+    monkeypatch.setattr(due_state, "affected_block_for_write", observed_count)
     command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
         fauna = fauna_collection(stored, monkeypatch)
+        monkeypatch.setattr(find, "prime_resolver_from_entries", observed_prime)
         with request_scope(principal):
             reply = writer_lease.invoke_command(command, stored, **arguments)
             replay = writer_lease.invoke_command(command, stored, **arguments)
@@ -1054,6 +1076,9 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
             )
 
     assert (on_store, bound, seen) == (False, True, principal)
+    # The save's own count, then the store thread's for comparison.
+    assert counts == [(False, True, principal), (True, True, principal)]
+    assert primes == [False]
     blocks = {
         slot: {
             name: value for name, value in advice.items()
@@ -1067,10 +1092,11 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
     assert "_worker_advice_unavailable" not in stored_outcome
     (advice,) = expected.values()
     routing, due = advice["_routing"], advice.get("due_state")
+    # The count is the saved page's own item, which its writer may see.
+    assert (due["scope"], due["categories"]) == ("affected_paths", {"prediction_window": 1})
     if caller == "owner":
         assert routing["collection"] == fauna
         assert reply["records_routing"]["collection"] == fauna
-        assert due["scope"] == "affected_paths"
     else:
         assert routing is None and "records_routing" not in reply
         assert fauna not in json.dumps(stored_outcome, default=str)
