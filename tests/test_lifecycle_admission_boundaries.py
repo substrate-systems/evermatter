@@ -1,7 +1,9 @@
 """Admission controls observations and publication of exact lifecycle state."""
 
+import faulthandler
 import hashlib
 import os
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -43,13 +45,17 @@ def _deny_paths(root: Path, *paths: str) -> None:
     )
 
 
-# Two full servers each edit beside a directory of denied lifecycle files, and the restricted edit checks
-# admission for every file it lists, so this needs more than the suite's default timeout on a slow runner.
+# The withheld vault checks admission for each denied sibling, which can exceed the default timeout.
 @pytest.mark.timeout(360)
 def test_full_restricted_mcp_edit_ignores_denied_lifecycle_overflow(
     configured_boundary, vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Denied lifecycle state must not stop a supported compiled-page edit."""
+    # CPython 3.11 can crash while the delayed dump walks live frames (cpython#140815).
+    # Cancel pytest's diagnostic timer for this case. The pytest-timeout limit still applies.
+    if sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 11):
+        faulthandler.cancel_dump_traceback_later()
+
     import asyncio
     import datetime as dt
     import json
