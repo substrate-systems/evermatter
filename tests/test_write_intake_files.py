@@ -103,6 +103,13 @@ def _pinned_files(vault: Path) -> list[Path]:
     return sorted(write_intake_pins._store(vault).glob("*.bin"))  # noqa: SLF001
 
 
+@pytest.fixture
+def ready_intake(vault: Path) -> None:
+    """Keep cold schema setup out of file custody assertions with a tight reply deadline."""
+    with write_intake._write(vault, create=True):  # noqa: SLF001 - prepare the same store as the keeper
+        pass
+
+
 def test_a_failed_file_save_keeps_its_held_file_for_a_redeem_from_a_later_session(
     vault: Path, managers, drainer, monkeypatch
 ) -> None:
@@ -133,6 +140,7 @@ def test_a_failed_file_save_keeps_its_held_file_for_a_redeem_from_a_later_sessio
     assert _kept_row(vault, ref)["pinned_bytes"] == 0
 
 
+@pytest.mark.usefixtures("ready_intake")
 def test_dismissing_a_kept_file_save_releases_its_file(vault: Path, managers, monkeypatch) -> None:
     """Defect: a dismissed save's pinned file would stay on disk, counted by no cap, for good."""
     _writer, holder = managers
@@ -265,6 +273,7 @@ def test_a_plain_retry_of_a_refused_file_save_lands_and_closes_its_kept_row(
     assert _pinned_files(vault) == []
 
 
+@pytest.mark.usefixtures("ready_intake")
 def test_a_kept_zip_sent_as_members_is_redeemed_as_members(
     vault: Path, managers, monkeypatch
 ) -> None:
@@ -293,6 +302,7 @@ def test_a_kept_zip_sent_as_members_is_redeemed_as_members(
 
 
 @pytest.mark.parametrize(("form", "pins_available"), [("leaf", True), ("wire", True), ("leaf", False)])
+@pytest.mark.usefixtures("ready_intake")
 def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
     vault: Path, managers, monkeypatch, form, pins_available
 ) -> None:
