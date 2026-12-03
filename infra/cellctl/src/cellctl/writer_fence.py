@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
@@ -26,6 +28,8 @@ _FENCE_COLUMNS = (
     "writer_id, attempt_id, fence_generation, cell_id, storage_binding_id, permit_until, "
     "worker_pod_uid, worker_account_uid"
 )
+_WRITE_TIMEOUT = 2.0
+_ADMISSION_READ_TIMEOUT = 0.25
 
 
 class _ReplacementRefused(Exception):
@@ -38,10 +42,35 @@ class WriterFenceJournal:
     def __init__(self, pool: asyncpg.Pool):
         self._pool = pool
 
+    @asynccontextmanager
+    async def _connection(self, timeout: float = _WRITE_TIMEOUT) -> AsyncIterator[asyncpg.Connection]:
+        async with asyncio.timeout(timeout), self._pool.acquire(timeout=timeout) as connection:
+            try:
+                yield connection
+            except (asyncio.CancelledError, TimeoutError):
+                # A stalled connection can also stall cancellation and rollback.
+                connection.terminate()
+                raise
+
+    @asynccontextmanager
+    async def _transaction(self) -> AsyncIterator[asyncpg.Connection]:
+        async with self._connection() as connection:
+            transaction = connection.transaction()
+            await transaction.start()
+            try:
+                yield connection
+            except (asyncio.CancelledError, TimeoutError):
+                raise
+            except Exception:
+                await transaction.rollback()
+                raise
+            else:
+                await transaction.commit()
+
     async def active(self, cell_id: str) -> WriterFence | None:
         """Return the fence even when its permit expired. A failed read raises."""
-        async with asyncio.timeout(0.25):
-            row = await self._pool.fetchrow(
+        async with self._connection(_ADMISSION_READ_TIMEOUT) as connection:
+            row = await connection.fetchrow(
                 f"SELECT {_FENCE_COLUMNS} FROM exomem_cloud_writer_fences "
                 "WHERE cell_id = $1 AND closed_at IS NULL",
                 cell_id,
@@ -60,7 +89,7 @@ class WriterFenceJournal:
         manual_restore: bool = False,
     ) -> WriterFence | None:
         """Reserve the one writer slot, or return the exact surviving reservation on retry."""
-        async with asyncio.timeout(2.0), self._pool.acquire(timeout=2.0) as connection:
+        async with self._connection() as connection:
             return await self._open(
                 connection, writer_id, attempt_id, cell_id, operation, storage_binding_id,
                 permit_until, manual_restore, previous_writer_id=None,
@@ -82,7 +111,7 @@ class WriterFenceJournal:
                 "WHERE $6 > clock_timestamp() "
                 f"ON CONFLICT DO NOTHING RETURNING {_FENCE_COLUMNS}",
                 writer_id, attempt_id, cell_id, operation, storage_binding_id, permit_until, manual_restore,
-                previous_writer_id, undo_evidence_id, timeout=2.0,
+                previous_writer_id, undo_evidence_id,
             )
         if row is None:
             row = await connection.fetchrow(
@@ -93,7 +122,7 @@ class WriterFenceJournal:
                 "AND closed_at IS NULL "
                 "AND permit_until > clock_timestamp()",
                 writer_id, attempt_id, cell_id, operation, storage_binding_id, permit_until, manual_restore,
-                previous_writer_id, undo_evidence_id, timeout=2.0,
+                previous_writer_id, undo_evidence_id,
             )
         return WriterFence(**row) if row is not None else None
 
@@ -103,12 +132,12 @@ class WriterFenceJournal:
     ) -> WriterFence | None:
         """Rotate after unmount, keeping the cell fenced through the transaction."""
         try:
-            async with asyncio.timeout(2.0), self._pool.acquire(timeout=2.0) as connection, connection.transaction():
+            async with self._transaction() as connection:
                 previous = await connection.fetchrow(
                     "SELECT attempt_id, cell_id, operation, manual_restore, closed_at, unmount_evidence_id, "
                     "replacement_writer_id "
                     "FROM exomem_cloud_writer_fences WHERE writer_id = $1 AND fence_generation = $2 FOR UPDATE",
-                    fence.writer_id, fence.fence_generation, timeout=2.0,
+                    fence.writer_id, fence.fence_generation,
                 )
                 if previous is None:
                     return None
@@ -121,7 +150,7 @@ class WriterFenceJournal:
                         "UPDATE exomem_cloud_writer_fences "
                         "SET unmount_evidence_id = $2, closed_at = clock_timestamp(), replacement_writer_id = $3 "
                         "WHERE writer_id = $1",
-                        fence.writer_id, evidence_id, writer_id, timeout=2.0,
+                        fence.writer_id, evidence_id, writer_id,
                     )
                 elif previous["unmount_evidence_id"] != evidence_id or previous["replacement_writer_id"] != writer_id:
                     return None
@@ -140,8 +169,8 @@ class WriterFenceJournal:
         self, fence: WriterFence, *, pod_uid: UUID, account_uid: UUID,
     ) -> WriterFence | None:
         """Bind the independently authenticated worker once."""
-        async with asyncio.timeout(2.0):
-            row = await self._pool.fetchrow(
+        async with self._connection() as connection:
+            row = await connection.fetchrow(
                 "UPDATE exomem_cloud_writer_fences SET worker_pod_uid = $3, worker_account_uid = $4 "
                 "WHERE writer_id = $1 AND fence_generation = $2 AND closed_at IS NULL "
                 "AND permit_until > clock_timestamp() "
@@ -161,7 +190,7 @@ class WriterFenceJournal:
         receipt: str,
     ) -> str | None:
         """Commit the given worker's verified grant before handing its receipt back."""
-        async with asyncio.timeout(2.0), self._pool.acquire(timeout=2.0) as connection, connection.transaction():
+        async with self._transaction() as connection:
             return await connection.fetchval(
                 "UPDATE exomem_cloud_writer_fences "
                 "SET grant_id = $5, grant_receipt = $6 "
@@ -171,15 +200,14 @@ class WriterFenceJournal:
                 "AND (grant_id IS NULL OR (grant_id = $5 AND grant_receipt = $6)) "
                 "RETURNING grant_receipt",
                 fence.writer_id, fence.fence_generation, pod_uid, account_uid, grant_id, receipt,
-                timeout=2.0,
             )
 
     async def read_consumed_grant(
         self, fence: WriterFence, *, pod_uid: UUID, account_uid: UUID,
     ) -> str | None:
         """Recover the committed receipt for this independently authenticated worker."""
-        async with asyncio.timeout(2.0):
-            return await self._pool.fetchval(
+        async with self._connection() as connection:
+            return await connection.fetchval(
                 "SELECT grant_receipt FROM exomem_cloud_writer_fences "
                 "WHERE writer_id = $1 AND fence_generation = $2 AND closed_at IS NULL "
                 "AND worker_pod_uid = $3 AND worker_account_uid = $4 "
@@ -189,8 +217,8 @@ class WriterFenceJournal:
 
     async def record_unmount(self, fence: WriterFence, *, evidence_id: UUID) -> bool:
         """Release only this fence, using evidence from the independent mount observer."""
-        async with asyncio.timeout(2.0):
-            return bool(await self._pool.fetchval(
+        async with self._connection() as connection:
+            return bool(await connection.fetchval(
                 "UPDATE exomem_cloud_writer_fences "
                 "SET unmount_evidence_id = $3, closed_at = COALESCE(closed_at, clock_timestamp()) "
                 "WHERE writer_id = $1 AND fence_generation = $2 AND replacement_writer_id IS NULL "
