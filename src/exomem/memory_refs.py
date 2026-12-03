@@ -1957,7 +1957,7 @@ def store_identity_candidates_at(
     conn: sqlite3.Connection, wanted: list[str],
 ) -> list[tuple[str, str]]:
     """Indexed identity candidates. Callers must verify them against current page metadata."""
-    rows = []
+    rows: list[tuple[str, str]] = []
     for start in range(0, len(wanted), REFS_QUERY_CHUNK):
         chunk = wanted[start : start + REFS_QUERY_CHUNK]
         rows.extend((str(exomem_id), str(path)) for exomem_id, path in conn.execute(
