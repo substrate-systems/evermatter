@@ -24,7 +24,16 @@ Kata SHALL be disabled by default. Only the operator SHALL select cells and dedi
 #### Scenario: An existing cell changes runtime
 
 - **WHEN** the operator changes the selected runtime of a cell and the current runtime can run its backup
-- **THEN** the platform stops serving and drains writers before taking a fresh off-host backup. It verifies the backup and stops old data-bearing Pods before switching. It accepts readiness only after data-bearing Pods run under the selected runtime.
+- **THEN** the platform enters the operator-controlled transition and drains writers. It verifies a fresh off-host backup and stops old data-bearing Pods before changing the runtime.
+
+### Requirement: Runtime transitions keep the stopped source free of writers
+
+In both switch directions, the operator SHALL enter a transition state before draining writers. Admission SHALL deny new writers and serving workloads at both template and Pod creation. It SHALL admit only the operator-authorized backup with read-only storage. The operator SHALL verify the selected runtime policy and confirm all old data-bearing Pods have stopped before allowing serving.
+
+#### Scenario: The controller tries to restart a writer after the stopped-source backup
+
+- **WHEN** a controller submits a writer while the runtime transition is open
+- **THEN** admission refuses the writer and the backup remains current through the switch
 
 ### Requirement: Stopped recovery permits only the operator backup
 
@@ -47,7 +56,7 @@ An operator-owned custody hold SHALL bind the original namespace, claim and phys
 #### Scenario: The operator authorizes a replacement after node loss
 
 - **WHEN** the operator fences the lost source and authorizes node-loss recovery
-- **THEN** the platform retains the original volume and allows the recovery procedure to replace the claim. It keeps the namespace protected and serving stopped until the operator verifies and binds the replacement volume.
+- **THEN** the platform retains the original volume and allows claim replacement. It admits a restore only for the operator-authorized snapshot and replacement volume. It keeps the namespace protected and serving stopped until the operator verifies and binds the replacement volume.
 
 ### Requirement: The operator qualifies Kata before serving tenant data
 
