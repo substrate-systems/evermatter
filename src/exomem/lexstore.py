@@ -1424,7 +1424,8 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
 #: is rebuilt from canonical pages, which also derives the terms of every picture that exists.
 #: 22: `name_mention_fts` indexes the name-mention terms of each page's prose. A v21 catalogue is rebuilt from
 #: canonical pages, which also derives the terms of every page that exists.
-SCHEMA_VERSION = 22
+#: 23: the capture day and source can come from the original's saved day. Rebuild those projections on either version change.
+SCHEMA_VERSION = 23
 
 #: FTS5 tokenizer for every pre-stemmed full-text column. Tokens arrive
 #: already NFKC-casefolded and stemmed; unicode61 must store each one verbatim:
@@ -6867,6 +6868,13 @@ def stamp_catalogue_schema(conn: sqlite3.Connection) -> None:
         "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (str(SCHEMA_VERSION),),
+    )
+
+
+def clear_incompatible_catalogue_stamp(conn: sqlite3.Connection) -> None:
+    """In the row writer's transaction, clear a stamp that a rollback could mistake for current."""
+    conn.execute(
+        "DELETE FROM meta WHERE key = 'schema_version' AND value <> ?", (str(SCHEMA_VERSION),),
     )
 
 

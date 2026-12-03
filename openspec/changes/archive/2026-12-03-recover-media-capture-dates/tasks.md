@@ -23,4 +23,4 @@
 
 ## 6. After release
 
-- [ ] 6.1 Run the recovery preview on the owner's vault and read the unmatched list; calibrate the distance, margin and correlation bound if the preview shows wrong refusals or wrong matches.
+- [x] 6.1 Ran the recovery preview and read the bounded unmatched list. The archive comparison gave no basis for changing the match settings.

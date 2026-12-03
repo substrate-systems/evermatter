@@ -2352,7 +2352,7 @@ def render_kept_extraction(
     return with_newline(_set_extracted_text(content, text), newline)
 
 
-def set_capture_fields(content: str, capture: CaptureFacts) -> str:
+def set_capture_fields(content: str, capture: CaptureFacts, *, keep_higher_date: bool = False) -> str:
     """`content` with its capture fields replaced by exactly what `capture` states, in the frontmatter alone.
 
     A field that the file does not state is removed, so a sidecar never keeps a value that the original
@@ -2360,7 +2360,7 @@ def set_capture_fields(content: str, capture: CaptureFacts) -> str:
     state it, so it stays unless `capture` states a date of higher precedence. The extracted text, the
     preserved notes and every other field stay as they are.
     """
-    capture = _keeping_matched_date(content, capture)
+    capture = _keeping_recorded_date(content, capture, keep_higher_date=keep_higher_date)
     stated = capture.frontmatter()
     content = _remove_frontmatter_fields(
         content, lambda key: key in capture_metadata.FIELDS and key not in stated
@@ -2370,15 +2370,21 @@ def set_capture_fields(content: str, capture: CaptureFacts) -> str:
     return content
 
 
-def _keeping_matched_date(content: str, capture: CaptureFacts) -> CaptureFacts:
-    """`capture`, carrying the page's recorded matched-original date when this read cannot replace it."""
+def _keeping_recorded_date(content: str, capture: CaptureFacts, *, keep_higher_date: bool) -> CaptureFacts:
+    """Keep a matched date, or any better evidence when a recovery pass adds other fields."""
     try:
         recorded = parse_frontmatter(content)[0]
     except FrontmatterError:
         return capture
     kept = capture_metadata.recorded(recorded)
-    stated = capture.date_source if capture.time else None
-    if not kept.time or not capture_dates.survives_extraction(kept.date_source, stated):
+    if not kept.date:
+        return capture
+    stated = capture.date_source if capture.date else None
+    source = capture_dates.recorded_source(kept.date_source)
+    outranks = keep_higher_date and (
+        not capture.date or (isinstance(source, str) and stated is not None and capture_dates.outranks(source, stated))
+    )
+    if not outranks and not capture_dates.survives_extraction(kept.date_source, stated):
         return capture
     return replace(
         capture, time=kept.time, date=kept.date, date_basis=kept.date_basis,
@@ -2416,7 +2422,7 @@ def render_capture_block(before: str, capture: CaptureFacts) -> str:
     """
     newline = document_newline(before)
     text = with_newline(before, "\n")
-    updated = set_capture_fields(text, capture)
+    updated = set_capture_fields(text, capture, keep_higher_date=True)
     if updated == text:
         return before
     if _has_ambiguous_legacy_preserved_notes(text):

@@ -287,13 +287,38 @@ def test_a_store_migrated_under_an_older_lexical_schema_answers_the_duplicate_in
 
     assert mode.status(vault)["owner_schema"] == "behind"
     assert lexstore.payload_candidates(vault, digest) is None
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 1)
     with store_writer(vault) as bound:
+        assert rederive.settle(vault, bound) == rederive.ADVANCED
+        with monkeypatch.context() as rollback:
+            rollback.setattr(lexstore, "SCHEMA_VERSION", lexstore.SCHEMA_VERSION - 1)
+            rollback.setattr(rederive, "OWNER_SCHEMA_VERSION", rederive.OWNER_SCHEMA_VERSION - 1)
+            assert mode.status(vault)["owner_schema"] == "behind"
         settle_to_the_end(vault, bound)
 
     assert mode.status(vault)["owner_schema"] == "current"
     assert lexstore.payload_candidates(vault, digest) == (rel,)
     lookup = duplicates.find_duplicate(vault, sha256=digest, lane=duplicates.EVIDENCE, protected=False)
     assert lookup.available and lookup.hit is not None and lookup.hit.path == rel
+
+
+def test_rollback_after_foreground_derivation_rebuilds_an_older_catalogue(stored, writer, monkeypatch):  # noqa: F811
+    assert mode.status(stored)["owner_schema"] == "current"
+    with monkeypatch.context() as upgrade:
+        upgrade.setattr(lexstore, "SCHEMA_VERSION", lexstore.SCHEMA_VERSION + 1)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Create a note before the upgrade pass.",
+            puts=(write.PagePut(GAMMA, GAMMA_TEXT),),
+        ))
+        assert rows(stored, "SELECT title FROM pages WHERE path = ?", GAMMA) == [("Gamma",)]
+
+    assert mode.status(stored)["owner_schema"] == "behind"
+    result = commands.op_find(
+        stored, mode="keyword", graph=False, filters={"page.capture_date": {"$eq": "2020-03-14"}},
+    )
+    assert result["notice"] and result["lag"]["registry"] == mode.UNKNOWN
+    settle_to_the_end(stored, writer)
+    assert mode.status(stored)["owner_schema"] == "current"
 
 
 @pytest.mark.parametrize(

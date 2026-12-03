@@ -7,4 +7,4 @@
 ## 2. Delivery
 
 - [x] 2.1 Check the affected OCR, visual encoder, and extraction suites, and validate the change.
-- [ ] 2.2 Record the installed release version, verify fresh OCR with both retired settings enabled and check visual similarity. Then archive the change.
+- [x] 2.2 Installed Evermatter 0.221.1 returned the expected OCR text with both retired settings present. Visual search ranked each test image first for its query.
