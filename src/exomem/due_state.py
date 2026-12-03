@@ -2282,7 +2282,7 @@ def _publish_observation_repairs(root: Path, point: list, end: list, paths, plan
                 move_evidence.pop(path, None)
             moved_reflectors = ()
             if from_move and path in repairs:
-                moved_reflectors = tuple(_observation_reflectors(from_move, repairs[path][0]["observation_ref"]))
+                moved_reflectors = tuple(_moved_reflectors(from_move, repairs[path][0]["observation_ref"], path))
             if _observation_version_settled(latest, path, stamp) and (
                 not moved_reflectors or prior_no_match == list(stamp or ())
             ):
@@ -3234,6 +3234,19 @@ def _observation_reflectors(bucket: Any, observation_ref: str) -> Iterable[dict[
                 }
 
 
+def _moved_reflectors(bucket: Any, observation_ref: str, path: str) -> Iterable[dict[str, Any]]:
+    for record in _observation_reflectors(bucket, observation_ref):
+        linked_path = record.pop("linked_path", None)
+        stable_fields = record.pop("stable_link_fields", ())
+        if linked_path is not None and linked_path != path:
+            record["link_fields"] = stable_fields
+            if not stable_fields:
+                if not record.get("key_fields"):
+                    continue
+                record["support"] = "natural_key"
+        yield record
+
+
 def _matched_reflection(record: Mapping[str, Any], matched: set[str]) -> dict[str, Any] | None:
     support = record.get("support")
     saved = {
@@ -3461,7 +3474,7 @@ def _settle_observations_for_record(
     today: dt.date,
     affected_paths: set[str] | None = None,
     *,
-    stable_links_only: bool = False,
+    parked: bool = False,
 ) -> None:
     """Refresh one record's reflection support without rescanning Records."""
     from . import audit as audit_module
@@ -3492,17 +3505,26 @@ def _settle_observations_for_record(
                     and (not neutral or record.get("collection") == collection)
                 )
             ]
+            observation_ref = str(component.get("observation_ref") or "")
+            authored_terms = (component.get("terms") or ()) if (parked or neutral) else None
             support = audit_module._record_observation_support(
                 manifest,
                 values,
-                page_path="" if stable_links_only else str(component.get("page_path") or ""),
-                observation_ref=str(component.get("observation_ref") or ""),
+                page_path=page_path if parked else str(component.get("page_path") or ""),
+                observation_ref=observation_ref,
                 matched_terms=component.get("matched_terms") or (),
-                observation_aliases=() if stable_links_only else component.get("observation_aliases") or (),
-                authored_terms=component.get("terms") if neutral else None,
+                observation_aliases=() if parked else component.get("observation_aliases") or (),
+                authored_terms=authored_terms,
             )
             if support is not None:
                 reflector = {"path": str(path), "key": str(key), **support}
+                if parked and support.get("link_fields"):
+                    stable = audit_module._record_observation_support(
+                        manifest, values, page_path="", observation_ref=observation_ref,
+                        matched_terms=(), authored_terms=(),
+                    )
+                    reflector["linked_path"] = page_path
+                    reflector["stable_link_fields"] = (stable or {}).get("link_fields", ())
                 if neutral:
                     reflector["collection"] = collection
                 reflectors.append(reflector)
@@ -4035,10 +4057,10 @@ def apply_record_write_delta(
                     )
                     categories[family] = observation_pages
             if pending_moves := current.get(_OBSERVATION_MOVES):
-                # Another move can overtake this audit window. Only the stable ref still proves a link.
+                # Another move can overtake this window. Publication checks any path-based support against its destination.
                 observation_moves = dict(pending_moves)
                 _settle_observations_for_record(observation_moves, manifest, path, key, values, today,
-                                                stable_links_only=True)
+                                                parked=True)
             _settle_pending_observations(Path(vault_root), manifest, path, key, values, today)
         recurrence = None
         if _recurrence_at_write_time():
