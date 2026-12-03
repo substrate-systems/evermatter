@@ -1568,8 +1568,8 @@ class _HeadingReuse:
 
     structural: Mapping[str, SemanticPageState]
     enriched: Mapping[str, SemanticPageState]
-    #: Instance id to the language stamps (before, after) of its pages.
-    languages: Mapping[str, tuple[str, str]]
+    #: Instance id to the old and current language stamps and the current snapshot.
+    languages: Mapping[str, tuple[str, str, vocabulary_registry.Snapshot]]
     #: The heading forms affected by a kind or label change.
     forms: frozenset[str]
     #: Whether the save changes which kinds carry a trait (`trait_listing`).
@@ -1589,7 +1589,7 @@ class _HeadingReuse:
             page = state.definitions
             if page is not None and not state.definitions_unavailable and subject in page.snapshots:
                 before.setdefault(page.instance_id, page.snapshots[subject])
-        languages: dict[str, tuple[str, str]] = {}
+        languages: dict[str, tuple[str, str, vocabulary_registry.Snapshot]] = {}
         forms: set[str] = set()
         listing = False
         for instance, snapshot in before.items():
@@ -1607,11 +1607,13 @@ class _HeadingReuse:
                     semantic_language_registry.trait_listing(snapshot.typed)
                     != semantic_language_registry.trait_listing(after.typed)
                 )
-            languages[instance] = (_language_hash(snapshot.typed), _language_hash(after.typed))
+            languages[instance] = (_language_hash(snapshot.typed), _language_hash(after.typed), after)
         return cls(memo[0].pages, memo[3], languages, frozenset(forms), listing)
 
-    def parse(self, path: str, state: SemanticPageState) -> tuple[str, str, SemanticUnitDocument] | None:
-        """`enrich_page_state`'s ``unchanged_parse`` for `state`, or None when the page re-parses."""
+    def unchanged(
+        self, path: str, state: SemanticPageState,
+    ) -> tuple[SemanticPageState, str, vocabulary_registry.Snapshot] | None:
+        """Return the retained page and its current language when it need not re-parse."""
         prior = self.enriched.get(path)
         earlier = self.structural.get(path)
         # A context rebuilt since the memo holds equal states for the pages it did not change.
@@ -1630,7 +1632,21 @@ class _HeadingReuse:
             return None
         if not self.forms.isdisjoint(state.heading_forms):
             return None
-        return stamps[1], prior.relation_registry_hash, prior.document
+        return prior, stamps[1], stamps[2]
+
+    def keep_classification(
+        self, state: SemanticPageState, prior: SemanticPageState, language_hash: str,
+        language: vocabulary_registry.Snapshot, type_basis: note_types.Basis,
+    ) -> SemanticPageState | None:
+        """Rebind unchanged structure and classes to the current admitted definitions."""
+        definitions = prior.definitions
+        if (self.structural.get(state.path) is not state or state.definitions_explicit
+                or prior.definitions_explicit or prior.status_unavailable or definitions is None):
+            return None
+        # The caller matched the prior type, status and binding dependencies. Only categories
+        # changed, and the same raw page and document still have the same classifications.
+        bound = replace(definitions, snapshots={**definitions.snapshots, "categories": language})
+        return replace(prior, definitions=bound, language_registry_hash=language_hash, type_basis=type_basis)
 
 
 def enrich_page_state(
@@ -5151,6 +5167,22 @@ def build_corpus_context_with_census(
             return context, census
         previous = memo[0].pages if memo is not None else {}
         reused = memo[3] if memo is not None else {}
+
+        def enrich(path: str, state: SemanticPageState) -> SemanticPageState:
+            parse = None
+            if reuse is not None and (unchanged := reuse.unchanged(path, state)) is not None:
+                prior, language_hash, language = unchanged
+                if prospective is not None and supplied == (None, None):
+                    kept = reuse.keep_classification(state, prior, language_hash, language, type_basis)
+                    if kept is not None:
+                        return kept
+                parse = (language_hash, prior.relation_registry_hash, prior.document)
+            return enrich_page_state(
+                root, state, basis, type_basis, relation_definitions=registry,
+                language=language_registry, require_status=False,
+                definitions_selection=selection, unchanged_parse=parse,
+            )
+
         # A page this caller may not see keeps its raw state and is enriched by no one on its behalf:
         # nothing it enriches reaches the caller's context, and the memo only ever holds a build of every page.
         states = {
@@ -5159,10 +5191,7 @@ def build_corpus_context_with_census(
                 if path in withheld
                 else reused[path]
                 if previous.get(path) is state
-                else enrich_page_state(root, state, basis, type_basis, relation_definitions=registry,
-                                       language=language_registry, require_status=False,
-                                       definitions_selection=selection,
-                                       unchanged_parse=reuse.parse(path, state) if reuse is not None else None)
+                else enrich(path, state)
             )
             for path, state in foreground_priority.yielding_in_bulk(context.pages.items())
         }
@@ -5244,6 +5273,10 @@ def build_corpus_context_with_census(
     # The reused states keep this basis object, so record the dependency it will have once a
     # later read loads it.
     dependency = (basis.dependency, type_basis.loaded_dependency(), definitions, supplied)
+    if prospective is not None and reuse is not None and stale is not None and dependency[:2] != stale[1][:2]:
+        # A detached pass can meet a newer classification while it parses an affected page.
+        # In that case the result cannot stand for the classifications it kept.
+        return context, census
     # An "unavailable" overlay is one that this caller could not admit or read: no other caller can
     # match it, so it is no enrichment to share, and it must not replace one that others can.
     if not any(vocabulary_registry.dependency_unavailable(each) for each in dependency[:2]):
