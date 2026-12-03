@@ -575,7 +575,7 @@ bytes changed outside the writers, asks for relation review once more.
 
 A write SHALL NOT add a generic relation; the relation-vocabulary requirement refuses it before commit.
 When admitted authored explicit relations are present and all are registry-marked generic, because the page authored them earlier or an upgrade left them, semantic evaluation SHALL emit one bounded non-blocking advisory.
-It SHALL ask the active agent to review specific registered meaning, and SHALL name a proposed relation, a plain link or no edge as the honest alternatives.
+It SHALL ask the active agent to review specific registered meaning, and SHALL name a proposed relation, a prose link or no edge as the honest alternatives.
 It SHALL describe only that authored pattern, even when a qualifying incoming specific relation satisfies disposition.
 It SHALL suppress the duplicate typed-edge-absent warning for that pattern without changing incoming-specific qualification.
 It SHALL NOT infer meaning, force a predicate, impose an output count or refuse a write that adds no generic relation.
