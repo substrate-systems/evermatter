@@ -204,7 +204,8 @@ def test_a_busy_answer_whose_kept_write_missed_says_the_input_was_not_kept(
     vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _writer, holder = managers
-    kept._prepare(vault)  # noqa: SLF001 - the store exists, so the hold below is a held write lock
+    with write_intake._write(vault, create=True):  # noqa: SLF001 - give the peer below an existing store to lock
+        pass
     keep = kept.keep
     monkeypatch.setattr(kept, "keep", lambda root, attempt: keep(root, attempt, bound=0.3))
     kwargs = _remember_kwargs(vault, 56)
@@ -231,6 +232,41 @@ def test_a_busy_answer_whose_kept_write_missed_says_the_input_was_not_kept(
     after = reply["retry"]["after_s"]
     assert reply["message"] == f"Not saved: Evermatter is busy. Your input was not kept. Try again in about {after} seconds."
     assert reply["diagnostics"]["kept"] == "unavailable"
+
+
+def test_a_cloud_busy_answer_cannot_reset_its_deadline_on_a_cold_intake(
+    vault: Path, managers, monkeypatch
+) -> None:
+    """A peer that creates and locks the cold SQLite store must not extend the busy reply."""
+    _writer, holder = managers
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    open_store = write_intake._open  # noqa: SLF001 - put a peer's lock at the cold open boundary
+    assert not write_intake.store_path(vault).exists()
+
+    def open_with_peer_lock(root, path, retained, mode, *, deadline=None):
+        if mode != "create":
+            return open_store(root, path, retained, mode, deadline=deadline)
+        retained.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(retained) as peer:
+            peer.execute("PRAGMA journal_mode=WAL")
+            peer.execute("BEGIN IMMEDIATE")
+            try:
+                return open_store(root, path, retained, mode, deadline=deadline)
+            finally:
+                peer.rollback()
+
+    monkeypatch.setattr(write_intake, "_open", open_with_peer_lock)
+    kwargs = _remember_kwargs(vault, 57)
+    with _Hold(holder, vault), pytest.raises(OpError) as busy:
+        started = time.monotonic()
+        _send(_command("remember"), vault, kwargs)
+    elapsed = time.monotonic() - started
+
+    reply = _reply(busy.value, kwargs)
+    assert reply["code"] == "COLLECTION_STORE_BUSY"
+    assert reply["diagnostics"]["kept"] == "unavailable"
+    assert "Your input was not kept." in reply["message"]
+    assert elapsed < _W_SECONDS + kept.WRITE_BOUND_SECONDS + 1.0
 
 
 # --------------------------------------------------------------------------- an identical claim still executing

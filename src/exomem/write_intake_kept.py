@@ -24,7 +24,10 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from .write_intake_pins import Pinning
 
 log = logging.getLogger(__name__)
 
@@ -372,7 +375,7 @@ class Attempt:
 
 
 def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECONDS,
-         limits: Limits | None = None) -> Keeping:
+         limits: Limits | None = None, pinning: Pinning | None = None) -> Keeping:
     """Write one exit's row: a new `kept` row, or one more attempt on an identical open row.
 
     Never raises for a store fault: a miss within `bound` is `unavailable` and is counted.
@@ -382,6 +385,7 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECON
     # One bound covers the whole kept write: the target key's read takes at most its share, and the
     # upsert has what is left.
     started = time.monotonic()
+    deadline = started + bound
     if attempt.target is None:
         # Read before any cap can drop the input, so a row written without it still has its key.
         key_deadline = started + bound * _KEY_SHARE
@@ -389,22 +393,19 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECON
         attempt = replace(attempt, target=target or (), guard=guard, resolved_target=resolved_target)
     encoded = write_intake._json(attempt.arguments) if attempt.keeps_input else None  # noqa: SLF001
     size = len(encoded.encode("utf-8")) if encoded is not None else 0
-    if size > write_intake.MAX_ARGUMENT_BYTES:
+    oversized = size > write_intake.MAX_ARGUMENT_BYTES
+    if oversized:
         _count_miss("too_large")
         if not attempt.ending:
             return Keeping(None, not_kept="too_large")
         # An ending row records how its save ended even when its input cannot be kept.
-        dropped = keep(vault_root, replace(attempt, keeps_input=False), bound=bound, limits=limits)
-        return dropped if dropped.intake_id is None else replace(dropped, not_kept="too_large")
+        encoded, size = None, 0
     limits = limits or Limits.configured()
     try:
-        try:
-            return _keep(vault_root, attempt, encoded, size, started + bound, limits)
-        except _NotPrepared:
-            # Once in a store's life: creating it or adding the kept schema takes longer than the bound, and
-            # failing open there would lose the first refused input of every new store.
-            _prepare(vault_root)
-            return _keep(vault_root, attempt, encoded, size, time.monotonic() + bound, limits)
+        keeping = _keep(vault_root, attempt, encoded, size, deadline, limits, pinning=pinning)
+        if oversized and keeping.intake_id is not None:
+            return replace(keeping, not_kept="too_large")
+        return keeping
     except Exception:  # noqa: BLE001 - keeping fails open: the refusal still answers
         log.debug("a refused save's input could not be kept", exc_info=True)
         _count_miss("unavailable")
@@ -432,36 +433,21 @@ def keep_with_files(vault_root: Path, attempt: Attempt, *,
     states = [{"state": "stored", **receipt} for receipt in saved]
     if pinning is None:
         return keep(vault_root, replace(attempt, identity=identity, files=states))
-    keeping = keep(vault_root, replace(
-        attempt, arguments=pinning.arguments, identity=identity, files=[*states, *pinning.states()],
-        pinned_bytes=pinning.size,
-    ))
-    if keeping.created and keeping.intake_id is not None:
-        write_intake_pins.pin(vault_root, keeping.intake_id, attempt.scope, pinning)
-    return keeping
+    with write_intake_pins.holding(pinning) as held:
+        if not held:
+            _count_miss("unavailable")
+            return Keeping(None, not_kept="unavailable")
+        keeping = keep(vault_root, replace(
+            attempt, arguments=pinning.arguments, identity=identity, files=[*states, *pinning.states()],
+            pinned_bytes=pinning.size,
+        ), pinning=pinning)
+        if keeping.created and keeping.intake_id is not None:
+            write_intake_pins.published(vault_root, keeping.intake_id, pinning)
+        return keeping
 
 
 class _NotPrepared(Exception):
     """The store does not exist yet, or lacks this release's kept schema."""
-
-
-def _prepare(vault_root: Path) -> None:
-    """Create the store or bring it to the kept schema, under the intake's own store wait."""
-    from . import write_intake, write_intake_access
-
-    deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
-    with ExitStack() as active:
-        try:
-            conn = active.enter_context(write_intake._write(vault_root, deadline=deadline,  # noqa: SLF001
-                                                            work_deadline=deadline))
-        except FileNotFoundError:
-            conn = active.enter_context(write_intake._write(vault_root, create=True, deadline=deadline,  # noqa: SLF001
-                                                            work_deadline=deadline))
-        ensure_schema(conn)
-        # As the first queued acceptance does: an empty store is indexed here, so a later queued save finds its
-        # position at once. A kept row in a store with no index would send that save to the budgeted backfill.
-        if conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None and not write_intake_access.indexed(conn):
-            write_intake_access.ensure_index(conn)
 
 
 def upgrade_at_start(vault_root: Path) -> None:
@@ -469,7 +455,7 @@ def upgrade_at_start(vault_root: Path) -> None:
 
     Otherwise the first kept write after an upgrade adds the schema, and its busy reply runs past
     the answer budget. A vault with no store keeps none: creating one changes the vault's private
-    identities, which only a save may do. Never raises: a failure leaves the work to that write.
+    identities, which only a save may do. A later keep can prepare the store within its own bound.
     """
     from . import cloud_cell, write_intake
 
@@ -480,31 +466,46 @@ def upgrade_at_start(vault_root: Path) -> None:
         store = write_intake._write  # noqa: SLF001
         with store(vault_root, deadline=deadline, work_deadline=deadline) as conn:
             ensure_schema(conn)
-    except Exception:  # noqa: BLE001 - the first kept write adds the schema instead
+    except Exception:  # noqa: BLE001 - a later keep can prepare the store within its bound
         log.warning("the intake store could not take the kept schema at start", exc_info=True)
 
 
 @contextmanager
-def _transaction(vault_root: Path, deadline: float) -> Iterator[sqlite3.Connection]:
-    """A bounded write transaction on a store at this release's kept schema."""
-    from . import write_intake, write_intake_capacity
+def _transaction(vault_root: Path, deadline: float, *, prepare: bool = False) -> Iterator[sqlite3.Connection]:
+    """Use one deadline for opening, preparing and writing the kept store."""
+    from . import write_intake, write_intake_access, write_intake_capacity
 
+    if time.monotonic() >= deadline:
+        raise TimeoutError
     with ExitStack() as active:
+        created = False
+        store = write_intake._write  # noqa: SLF001
         try:
-            conn = active.enter_context(write_intake._write(vault_root, deadline=deadline,  # noqa: SLF001
-                                                            work_deadline=deadline))
+            conn = active.enter_context(store(vault_root, deadline=deadline, work_deadline=deadline))
         except FileNotFoundError:
-            raise _NotPrepared from None
-        if not (ready(conn) and write_intake_capacity.formula_current(conn)):
-            raise _NotPrepared
+            if not prepare:
+                raise _NotPrepared from None
+            if time.monotonic() >= deadline:
+                raise TimeoutError from None
+            conn = active.enter_context(store(vault_root, create=True, deadline=deadline, work_deadline=deadline))
+            created = True
+        if created or not (ready(conn) and write_intake_capacity.formula_current(conn)):
+            if not prepare:
+                raise _NotPrepared
+            ensure_schema(conn)
+            # An empty store needs its scope index before the first retained row makes it non-empty.
+            if conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None and not write_intake_access.indexed(conn):
+                write_intake_access.ensure_index(conn)
         yield conn
+        if time.monotonic() >= deadline:
+            raise TimeoutError
 
 
 def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, deadline: float,
-          limits: Limits) -> Keeping:
+          limits: Limits, *, pinning: Pinning | None) -> Keeping:
     from . import write_intake, write_intake_pins
 
-    with _transaction(vault_root, deadline) as conn:
+    with _transaction(vault_root, deadline, prepare=True) as conn:
         now = time.time()
         if attempt.claim_key is not None:
             # A claim has one row: a sweep cut short after its write resumes here and writes no
@@ -544,6 +545,8 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         intake_id = uuid.uuid4().hex
         # Only a row that keeps the input takes the attempt's files.
         pins = encoded is not None and bool(attempt.files)
+        if pins and pinning is not None:
+            write_intake_pins.place(vault_root, intake_id, attempt.scope, pinning, deadline=deadline)
         names_link = encoded is not None and write_intake_pins.names_link(attempt.arguments)
         collection, item = (tuple(attempt.target) + (None, None))[:2]
         write_intake._add_declaration_marker(conn)  # noqa: SLF001 - one seek; an upgraded store lacks the column
@@ -1194,14 +1197,17 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
     if partly is not None:
         lead = f"Partly saved: {partly[0]} of {partly[1]} files are saved."
         error.kept_lead = lead  # type: ignore[attr-defined]
-    if partly is not None and keeping.intake_id is not None:
-        ref = write_intake.ref_for(keeping.intake_id)
-        error.kept = {"ref": ref, "redeem": redeem_call(ref, fill)}  # type: ignore[attr-defined]
-        error.kept_fate = f"The other files are kept as {ref}."  # type: ignore[attr-defined]
-        error.kept_diagnostics = {  # type: ignore[attr-defined]
-            "kept_state": KEPT, "attempts": keeping.attempts,
-            "files_saved": partly[0], "files": partly[1],
-        }
+        diagnostics = {"files_saved": partly[0], "files": partly[1]}
+        if keeping.intake_id is not None:
+            ref = write_intake.ref_for(keeping.intake_id)
+            error.kept = {"ref": ref, "redeem": redeem_call(ref, fill)}  # type: ignore[attr-defined]
+            error.kept_fate = f"The other files are kept as {ref}."  # type: ignore[attr-defined]
+            error.kept_diagnostics = {**diagnostics, "kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
+        else:
+            error.kept = "unavailable" if keeping.not_kept == "unavailable" else "not_kept"  # type: ignore[attr-defined]
+            because = "" if keeping.not_kept == "unavailable" else f", because {_because(keeping.not_kept)}"
+            error.kept_fate = f"The other files were not kept{because}. Send only those files again."  # type: ignore[attr-defined]
+            error.kept_diagnostics = {**diagnostics, "not_kept": keeping.not_kept}  # type: ignore[attr-defined]
         return
     if getattr(error, "busy_answer", False):
         _mark_busy(error, keeping, fill)

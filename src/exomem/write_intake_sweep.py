@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import threading
+import time
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -53,7 +54,7 @@ def sweep(vault_root: Any, manager: Any = None, *, limit: int = SWEEP_BATCH) -> 
 
 
 def _sweep(vault_root: Path, manager: Any, limit: int) -> int:
-    from . import write_intake_kept, write_intake_redeem, writer_lease
+    from . import write_intake_kept, write_intake_pins, write_intake_redeem, writer_lease
 
     manager = manager or writer_lease.get_manager()
     # The claim stores the root as the invocation resolved it (`LeaseManager._receipt_vault_root`).
@@ -63,6 +64,7 @@ def _sweep(vault_root: Path, manager: Any, limit: int) -> int:
     ended = write_intake_redeem.sweep_dead(root, manager, limit)
     # A kept row's link that was never staged goes at the grace end (design decision 13).
     write_intake_kept.drop_links(root, limit=limit)
+    write_intake_pins.sweep_pending(root, limit=limit, deadline=time.monotonic() + write_intake_kept.WRITE_BOUND_SECONDS)
     return claims + ended
 
 

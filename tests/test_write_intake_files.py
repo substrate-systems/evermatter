@@ -163,6 +163,76 @@ def test_a_kept_file_from_an_upload_ticket_says_so_on_its_status(
     assert "hold_expires" not in record
 
 
+def test_a_failed_pin_reports_a_retention_miss_and_the_same_hold_can_still_send(
+    vault: Path, managers, monkeypatch
+) -> None:
+    """A pin store failure must leave the upload in its original hold and promise no kept bytes."""
+    _writer, holder = managers
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+
+    def unavailable(*_args, **_kwargs):
+        raise OSError("the pin store is unavailable")
+
+    with _local_session("session-a"):
+        handle = _held_photo(vault)["file"]
+        with monkeypatch.context() as fail:
+            fail.setattr(write_intake_pins, "_place", unavailable)
+            with _Hold(holder, vault), pytest.raises(OpError) as busy:
+                _evidence(vault, handle)
+        assert busy.value.code == "MUTATION_BUSY"
+        assert busy.value.kept == "unavailable"
+        assert _pinned_files(vault) == []
+        saved = _evidence(vault, handle)
+
+    assert saved["files"][0]["state"] == "stored"
+    assert (vault / saved["files"][0]["stored_path"]).read_bytes() == _PHOTO
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_the_pin_sweep_checks_the_row_before_reclaiming_interrupted_publication(
+    vault: Path, managers, monkeypatch, committed
+) -> None:
+    """Files placed before an interrupted commit are released only if its row does not own them."""
+    _writer, holder = managers
+    with write_intake._write(vault, create=True):  # noqa: SLF001 - put the interruption after schema setup
+        pass
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    write = write_intake._write  # noqa: SLF001
+
+    @contextmanager
+    def interrupt_insert(*args, **kwargs):
+        with write(*args, **kwargs) as conn:
+            conn.set_authorizer(
+                lambda action, table, *_: sqlite3.SQLITE_DENY
+                if action == sqlite3.SQLITE_INSERT and table == "intake" else sqlite3.SQLITE_OK
+            )
+            yield conn
+
+    with _local_session("session-a"):
+        handle = _held_photo(vault)["file"]
+        with monkeypatch.context() as interrupted:
+            if committed:
+                # The row and pins committed, but the invocation stopped before clearing the pending record.
+                interrupted.setattr(write_intake_pins, "published", lambda *_: None)
+            else:
+                interrupted.setattr(write_intake, "_write", interrupt_insert)
+            with _Hold(holder, vault), pytest.raises(OpError) as busy:
+                _evidence(vault, handle)
+        assert len(_pinned_files(vault)) == 1
+
+        write_intake_sweep.sweep(vault)
+        if committed:
+            ref = busy.value.kept["ref"]
+            saved = _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"}, principal=_OWNER)
+            assert saved["redeemed"]["state"] == "applied"
+        else:
+            assert busy.value.kept == "unavailable"
+            assert _pinned_files(vault) == []
+            saved = _evidence(vault, handle)
+
+    assert (vault / saved["files"][0]["stored_path"]).read_bytes() == _PHOTO
+
+
 def test_a_call_that_names_a_kept_file_cannot_use_it(vault: Path, managers, monkeypatch) -> None:
     """Defect: a pinned handle would let any call read a kept save's file, past its row's scope."""
     _writer, holder = managers
@@ -220,8 +290,9 @@ def test_a_kept_zip_sent_as_members_is_redeemed_as_members(
     assert _pinned_files(vault) == []
 
 
-def test_a_capture_busy_after_some_files_keeps_the_rest_and_its_redeem_sends_only_them(
-    vault: Path, managers, monkeypatch
+@pytest.mark.parametrize("pins_available", [True, False])
+def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
+    vault: Path, managers, monkeypatch, pins_available
 ) -> None:
     """Defect: a busy capture that stored some files kept nothing, and a resend of their spent
     handles failed; the reply also said nothing of the files that were saved."""
@@ -235,6 +306,9 @@ def test_a_capture_busy_after_some_files_keeps_the_rest_and_its_redeem_sends_onl
                           details={"status": "retryable", "committed": False})
         return found(*args, **kwargs)
 
+    def unavailable(*_args, **_kwargs):
+        raise OSError("the pin store is unavailable")
+
     monkeypatch.setattr(evidence_reuse, "reuse", store_busy_at_the_third_file)
     files = []
     with _local_session("session-a"):
@@ -244,17 +318,30 @@ def test_a_capture_busy_after_some_files_keeps_the_rest_and_its_redeem_sends_onl
                 filename=f"card-{number}.png", content_type="image/png", max_bytes=1024 * 1024,
             )["file"])
         sent = {"scope": "Clinic", "category": "Appointments", "files": files}
-        with pytest.raises(OpError) as busy:
-            _send(_command("preserve_artifacts"), vault, sent, principal=_OWNER)
-    ref = busy.value.kept["ref"]
+        with monkeypatch.context() as pin_store:
+            if not pins_available:
+                pin_store.setattr(write_intake_pins, "_place", unavailable)
+            with pytest.raises(OpError) as busy:
+                _send(_command("preserve_artifacts"), vault, sent, principal=_OWNER)
     reply = agent_refusal.reply(
         cli_ops.public_refusal(busy.value), busy.value, command="preserve_artifacts", called=sent,
         parameters=(), write=True, full=False, envelope={},
     )["error"]
     assert reply["message"].startswith("Partly saved: 2 of 3 files are saved.")
-    assert f"The other files are kept as {ref}." in reply["message"]
+    assert reply["diagnostics"]["files_saved"] == 2
+    assert "retry" not in reply
 
     monkeypatch.setattr(evidence_reuse, "reuse", found)
+    if not pins_available:
+        assert busy.value.kept == "unavailable"
+        assert "The other files were not kept. Send only those files again." in reply["message"]
+        with _local_session("session-a"):
+            saved = _send(_command("preserve_artifacts"), vault, {**sent, "files": [files[2]]}, principal=_OWNER)
+        assert (vault / saved["files"][0]["stored_path"]).read_bytes() == _PHOTO + bytes([2])
+        return
+
+    ref = busy.value.kept["ref"]
+    assert f"The other files are kept as {ref}." in reply["message"]
     redeem = {"ref": ref, "action": "redeem-save"}
     saved = _send(_command("triage_memory"), vault, redeem, principal=_OWNER)
 

@@ -82,7 +82,8 @@ def test_an_input_that_cannot_be_kept_still_says_not_confirmed_and_never_invites
     """Fail-open: with the intake store held past its bound the reply says `kept: unavailable` and the miss is counted."""
     collection = _ledger_declaring_a_status(vault)
     leaf = _status_call(collection, "append", "published", slug="held-store")
-    kept._prepare(vault)  # noqa: SLF001 - the store exists, so the hold below is a held write lock, not a missing store
+    with write_intake._write(vault, create=True):  # noqa: SLF001 - give the peer below an existing store to lock
+        pass
     keep = kept.keep
     monkeypatch.setattr(kept, "keep", lambda root, attempt: keep(root, attempt, bound=0.3))
     before = _misses("unavailable")

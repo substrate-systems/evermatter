@@ -337,6 +337,8 @@ def reply(
             patch = _relation_decision(parameters, called)
     fate = _sentence(refusal.get("fate")) or _fate(refusal, write=write)
     fix = _sentence(refusal.get("remediation"))
+    kept_diagnostics = _mapping(refusal.get("kept_diagnostics")) or {}
+    partly_saved = "files_saved" in kept_diagnostics
     producer_message = None
     producer_remediation = None
     wait_seconds = None
@@ -364,6 +366,9 @@ def reply(
             patch, call = None, None
             if not refusal.get("fate"):
                 fix = write_intake_kept.cloud_unknown_help(listed=False)
+    if partly_saved:
+        # The keeper supplies the remaining files' fate. A full resend includes spent handles.
+        patch, call, fix = None, None, ""
     retry = (
         _retry_call(command, called, patch=patch, call=call)
         if patch is not None or call is not None
@@ -378,8 +383,8 @@ def reply(
             retry = {"tool": tool, "arguments": _without_nulls(spelled)}
         except ValueError:
             retry = None
-    after = None if cloud_unknown else _after_seconds(refusal) or wait_seconds
-    if retry is None and not cloud_unknown and (
+    after = None if cloud_unknown or partly_saved else _after_seconds(refusal) or wait_seconds
+    if retry is None and not (cloud_unknown or partly_saved) and (
         refusal.get("status") == "retryable" or refusal.get("retryable") is True or after is not None
     ):
         # A refusal that advises a wait (`retry_after_ms`) is retryable by definition: warming
@@ -419,7 +424,7 @@ def reply(
         if isinstance(kept, Mapping) or kept == "unavailable":
             # A busy answer's reply is the same envelope with no new field: what was kept rides in the diagnostics.
             (diagnostics if busy_answer else body)["kept"] = kept
-        diagnostics.update(_mapping(refusal.get("kept_diagnostics")) or {})
+        diagnostics.update(kept_diagnostics)
     if diagnostics:
         body["diagnostics"] = diagnostics
     if retry is not None:

@@ -6,11 +6,10 @@ store, outside the session holds' quota, binding and sweep, and the row's stored
 file by a `pinned:<id>` handle. Only a redeem of that row resolves the handle, after the row's
 scope check. The row's redeem, its landing or its dismissal releases the files.
 
-A covered save's unstored staged files wait for its exit (`deferral`). The kept row of that exit
-links or copies the ones it keeps into the store; every file is then released as the command would
-have released it, so a held upload goes back to its hold and a plain retry still finds it. The row
-is written before the bytes are pinned, so a stop between the two leaves a handle that names no
-file, which a redeem answers by asking for the file again, never bytes that no row names.
+A covered save's unstored staged files wait for its exit (`deferral`). The keeper places the
+pins before committing its row. A pending record lets the sweep check whether a pin's row committed
+before it removes any files. Deferral releases each original as the command would, so a held upload
+returns to its hold and a plain retry finds it.
 
 The exit also knows each staged file's bytes, stored or not, so the same files sent twice are one
 attempt (`identity`): a retry that lands closes the row that its refused attempt kept.
@@ -25,13 +24,14 @@ import logging
 import os
 import re
 import secrets
-import shutil
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -111,11 +111,11 @@ class _Deferral:
         with self._lock:
             return list(self._stored)
 
-    def take(self, file: Waiting) -> bool:
+    def take(self, files: set[Waiting]) -> bool:
         with self._lock:
-            if file not in self._waiting:
+            if not files.issubset(self._waiting):
                 return False
-            self._waiting.remove(file)
+            self._waiting = [file for file in self._waiting if file not in files]
             return True
 
     def close(self) -> list[Waiting]:
@@ -228,6 +228,20 @@ def plan(arguments: Mapping[str, Any], files: Sequence[Waiting]) -> Pinning | No
     return Pinning(taken, stored)
 
 
+@contextmanager
+def holding(pinning: Pinning) -> Iterator[bool]:
+    """Keep the original stages until the keeper finishes, even if its caller already left."""
+    files = {pin.file for pin in pinning.pins}
+    held = _DEFERRAL.get()
+    taken = held is not None and held.take(files)
+    try:
+        yield taken
+    finally:
+        if taken:
+            for file in files:
+                _release(file)
+
+
 def _replaced(value: Any, references: Mapping[str, list[str]]) -> tuple[Any, set[str]]:
     """`value` with each file handle whose reference is in `references` renamed, in order."""
     left = {reference: list(names) for reference, names in references.items()}
@@ -302,47 +316,64 @@ def _store(vault_root: Path) -> Path:
     return private_state.store(vault_root, STORE_DIRNAME)
 
 
-def pin(vault_root: Path, intake_id: str, scope: str, pinning: Pinning) -> None:
-    """Link or copy each pinned file into the store, for the row `intake_id`. Never raises.
-
-    Each file is then released as its command would have released it. A file that cannot be pinned
-    leaves the row's handle naming nothing, and a redeem asks for the file again.
-    """
-    from . import write_intake
-
-    held = _DEFERRAL.get()
+def place(vault_root: Path, intake_id: str, scope: str, pinning: Pinning, *, deadline: float) -> None:
+    """Make each pin durable while the intake transaction still owns its publication."""
+    _check_deadline(deadline)
+    store = _store(vault_root)
+    pending = store / "pending"
+    pending.mkdir(mode=0o700, exist_ok=True)
+    private_state.sync_directory(store)
+    private_state.sync_directory(store.parent)
+    ids = [pin.id for pin in pinning.pins]
+    private_state.write_record(pending, intake_id, {"pins": ids}, temp_suffix=".part", durable=True)
+    private_state.sync_directory(pending)
     try:
-        store = _store(vault_root)
+        for kept in pinning.pins:
+            _check_deadline(deadline)
+            file = kept.file
+            payload = store / f"{kept.id}.bin"
+            _place(file, payload, deadline=deadline)
+            with payload.open("r+b") as durable:
+                if os.fstat(durable.fileno()).st_size != file.size:
+                    raise OSError("the kept file differs from its stage")
+                os.fsync(durable.fileno())
+            record = {
+                "row": intake_id, "scope": scope, "size": file.size, "sha256": file.sha256,
+                "content_type": file.content_type, "filename": file.filename,
+            }
+            with private_state.stage_record(pending, intake_id, record, temp_suffix=".part", durable=True) as metadata:
+                os.replace(metadata, store / f"{kept.id}.json")
+        private_state.sync_directory(store)
+        _check_deadline(deadline)
+    except Exception:
+        _discard_pending(store, intake_id, ids)
+        raise
+
+
+def published(vault_root: Path, intake_id: str, pinning: Pinning) -> None:
+    """Finish the pin records and report ticket custody after the row committed."""
+    from . import upload_handoff, write_intake
+
+    try:
+        pending = _store(vault_root) / "pending"
     except OSError:
-        log.warning("kept files could not be pinned: their store is unavailable", exc_info=True)
-        return
+        return  # the sweep can finish the pending records
+    private_state.remove(pending / f"{intake_id}.json")
+    ref = write_intake.ref_for(intake_id)
     for kept in pinning.pins:
-        if held is not None and not held.take(kept.file):
-            continue
-        payload = store / f"{kept.id}.bin"
-        try:
-            _place(kept.file.path, payload)
-            private_state.write_record(store, kept.id, {
-                "row": intake_id, "scope": scope, "size": kept.file.size,
-                "sha256": kept.file.sha256,
-                "content_type": kept.file.content_type, "filename": kept.file.filename,
-            }, temp_suffix=".part")
-        except OSError:
-            log.warning("a kept file could not be pinned", exc_info=True)
-            private_state.remove(payload)
-        else:
-            if kept.file.status is not None:
-                from . import upload_handoff
-
-                ref = write_intake.ref_for(intake_id)
-                upload_handoff.mark_kept(vault_root, kept.file.status, ref)
-        _release(kept.file)
+        if kept.file.status is not None:
+            upload_handoff.mark_kept(vault_root, kept.file.status, ref)
 
 
-def _place(source: Path, payload: Path) -> None:
+def _check_deadline(deadline: float) -> None:
+    if time.monotonic() >= deadline:
+        raise TimeoutError("the kept file could not be placed within the keeper's bound")
+
+
+def _place(file: Waiting, payload: Path, *, deadline: float) -> None:
     """A second name for the staged bytes, which nothing rewrites; else a copy of them."""
     try:
-        os.link(source, payload)
+        os.link(file.path, payload)
         return
     except OSError as error:
         if error.errno not in (errno.EXDEV, errno.EPERM, errno.EMLINK, errno.ENOTSUP):
@@ -350,10 +381,71 @@ def _place(source: Path, payload: Path) -> None:
     # Fetched bytes may be staged on another filesystem than the private state.
     part = payload.with_suffix(".part")
     try:
-        shutil.copyfile(source, part)
+        digest = hashlib.sha256()
+        with file.path.open("rb") as source, part.open("xb") as target:
+            while chunk := source.read(_CHUNK):
+                _check_deadline(deadline)
+                target.write(chunk)
+                digest.update(chunk)
+        if digest.hexdigest() != file.sha256:
+            raise OSError("the kept file differs from its stage")
         os.replace(part, payload)
     finally:
         private_state.remove(part)
+
+
+def _discard_pending(store: Path, row: str, unowned: Iterable[str]) -> None:
+    """Discard our copies and remove the recovery record once they are gone."""
+    try:
+        for key in unowned:
+            (store / f"{key}.json").unlink(missing_ok=True)
+            (store / f"{key}.bin").unlink(missing_ok=True)
+            (store / f"{key}.part").unlink(missing_ok=True)
+        (store / "pending" / f"{row}.json").unlink(missing_ok=True)
+    except OSError:
+        log.debug("a pending pin still needs cleanup", exc_info=True)
+
+
+def sweep_pending(vault_root: Path, *, limit: int, deadline: float) -> None:
+    """Reclaim a bounded batch interrupted between file placement and publication."""
+    from . import write_intake
+    from .state_paths import vault_state_dir
+
+    store = vault_state_dir(vault_root) / STORE_DIRNAME
+    pending = store / "pending"
+    try:
+        with os.scandir(pending) as entries:
+            batch = tuple(entry.name for entry in islice(entries, limit))
+    except FileNotFoundError:
+        return
+    if not batch:
+        return
+    # Placement holds this same lock. While we hold it, a missing owner cannot still publish.
+    with write_intake._write(vault_root, deadline=deadline, work_deadline=deadline) as conn:  # noqa: SLF001
+        preparations = {}
+        for name in batch:
+            row, _, suffix = name.partition(".")
+            if _ID.fullmatch(row) is None:
+                continue
+            entry = pending / name
+            if suffix == "json":
+                try:
+                    ids = json.loads(entry.read_text(encoding="utf-8"))["pins"]
+                except (FileNotFoundError, ValueError, TypeError, KeyError):
+                    continue
+                if isinstance(ids, list) and all(isinstance(key, str) and _ID.fullmatch(key) for key in ids):
+                    preparations[row] = ids
+            elif suffix.endswith(".part"):
+                private_state.remove(entry)
+        if not preparations:
+            return
+        marks = ",".join("?" for _ in preparations)
+        live = {
+            row["id"]: set(pinned_ids(row["file_states"]))
+            for row in conn.execute(f"SELECT id, file_states FROM intake WHERE id IN ({marks})", tuple(preparations))
+        }
+        for row, ids in preparations.items():
+            _discard_pending(store, row, (key for key in ids if key not in live.get(row, ())))
 
 
 # --------------------------------------------------------------------------- redeem and release
