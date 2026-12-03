@@ -86,9 +86,9 @@ _free_since: float | None = time.monotonic()
 _local = threading.local()
 
 
-def _bulk_may_run() -> bool:
+def _bulk_may_run(*, independent: bool = False) -> bool:
     """No foreground thread is running, or one is waiting on bulk-owned work."""
-    return _in_flight == 0 or _awaiting_bulk > 0
+    return _in_flight == 0 or (_awaiting_bulk > 0 and not independent)
 
 
 def _counted() -> None:
@@ -271,16 +271,22 @@ class PassBudget:
     ``wait_share``, in [0, 1), replaces `wait_share()` for this pass. A pass
     that may wait most of its time sets ``max_waited`` too: the total seconds it
     may wait, so it still finishes within that delay beyond its work.
+
+    An independent pass holds no input a foreground call can wait for. A
+    foreground call waiting on other bulk work still takes priority over it.
     """
 
-    __slots__ = ("started", "waited", "work_until", "wait_share", "max_waited")
+    __slots__ = ("started", "waited", "work_until", "wait_share", "max_waited", "independent")
 
-    def __init__(self, *, wait_share: float | None = None, max_waited: float | None = None) -> None:
+    def __init__(
+        self, *, wait_share: float | None = None, max_waited: float | None = None, independent: bool = False,
+    ) -> None:
         self.started = time.monotonic()
         self.waited = 0.0
         self.work_until = 0.0
         self.wait_share = wait_share
         self.max_waited = max_waited
+        self.independent = independent
 
     def allowance(self, now: float) -> float:
         """Seconds this pass may still wait without breaking the floor."""
@@ -351,7 +357,8 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS) -> float:
     """
     check_cancelled()
     budget: PassBudget | None = getattr(_local, "budget", None)
-    if _bulk_may_run():  # unlocked reads: the common case costs two loads
+    independent = budget is not None and budget.independent
+    if _bulk_may_run(independent=independent):
         if budget is not None:
             budget.work_until = 0.0
         return 0.0
@@ -361,16 +368,17 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS) -> float:
     limit = _wait_limit(started, max_wait, budget)
     if limit <= 0.0:
         return 0.0
-    released = _park(limit, getattr(_local, "stop", None))
+    released = _park(limit, getattr(_local, "stop", None), independent=independent)
     return _account_wait(started, budget, released=released)
 
 
-def _park(limit: float, stop: threading.Event | None) -> bool:
+def _park(limit: float, stop: threading.Event | None, *, independent: bool) -> bool:
     """Wait up to `limit` for bulk work to be free; whether it is, or the scope's stop is set."""
+    def ready() -> bool:
+        return _bulk_may_run(independent=independent) or (stop is not None and stop.is_set())
+
     with _condition:
-        if stop is None:
-            return _condition.wait_for(_bulk_may_run, timeout=limit)
-        return _condition.wait_for(lambda: _bulk_may_run() or stop.is_set(), timeout=limit)
+        return _condition.wait_for(ready, timeout=limit)
 
 
 class StopEvent(threading.Event):
