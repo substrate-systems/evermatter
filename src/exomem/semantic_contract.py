@@ -3404,6 +3404,27 @@ def _stored_page_is_input(kb_prefix: str, rel: str) -> bool:
     return read.corpus_member(rel, "vault")
 
 
+def _decode_stored_identity_source(root: Path, rel: str, body: bytes) -> str:
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise _unreadable_identity_page(root, rel, root / rel) from error
+
+
+def _stored_corpus_source(
+    root: Path, kb_prefix: str, rel: str, body: bytes,
+) -> tuple[str | None, bool]:
+    """Return the identity source and whether the resolver also indexes this stored page."""
+    from .vault_store import read
+
+    source = (
+        _decode_stored_identity_source(root, rel, body)
+        if _stored_identity_member(kb_prefix, rel)
+        else None
+    )
+    return source, read.corpus_member(rel, "vault")
+
+
 def _stored_page_entry(meta: Any) -> tuple[str, str, int, int]:
     return (meta.path, _STORED_PAGE_KIND + meta.sha256, meta.size, 0)
 
@@ -3806,16 +3827,12 @@ def _reconcile_markdown_delta(
         source_path = root / rel_path
         in_kb = rel_path == kb_rel or rel_path.startswith(kb_rel + "/")
         if rel_path in stored:
-            # The cold build parses a stored page only when the identity census admits it, and
-            # keeps its state when the vault corpus holds it too.
-            identity_member = _stored_identity_member(kb_rel + "/", rel_path)
-            corpus_member = read.corpus_member(rel_path, "vault")
-            included = identity_member and corpus_member
-            raw = stored_bodies.get(rel_path) if identity_member else None
-            try:
-                source = None if raw is None else raw.decode("utf-8")
-            except UnicodeDecodeError as error:
-                raise _unreadable_identity_page(root, rel_path, source_path) from error
+            body = stored_bodies.get(rel_path)
+            source, included = (
+                _stored_corpus_source(root, kb_rel + "/", rel_path, body)
+                if body is not None else (None, False)
+            )
+            identity_member = source is not None
             if source is not None:
                 # The cold build's refusal, so that whether a page is accepted never depends on
                 # the cache. A parse that it accepts reads the identity that the state below holds.
@@ -3823,8 +3840,8 @@ def _reconcile_markdown_delta(
             # Only a page that a build over the disk indexes but the identity walk prunes (the cold
             # build's `eligible` less its states); a page outside the vault corpus, such as a trashed
             # one, is in no resolver.
-            if unparsed is not None and rel_path in stored_bodies and corpus_member and not identity_member:
-                unparsed[rel_path] = vault.display_title_from_bytes(stored_bodies[rel_path], rel_path)
+            if unparsed is not None and body is not None and included and not identity_member:
+                unparsed[rel_path] = vault.display_title_from_bytes(body, rel_path)
         else:
             identity_member = in_kb and not reference_only_path
             # The walk's own rule (`vault.walk_vault_md_admits`), as the cold build gets its paths from the
@@ -4233,7 +4250,7 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
             return False
         # Only a warm waits here (`warm_corpus_context` at startup, at standby promotion or on the
         # link-index thread), never a request, so it joins the build's whole lifetime.
-        with foreground_priority.awaiting_bulk():
+        with foreground_priority.outside_foreground():
             flight.done.wait()
         return _store_resident_entry(root, key, registry, language) is not None
     try:
@@ -4340,13 +4357,8 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
             owner = memory_refs.reference_owner_from_bytes(root, rel, page.body)
             if owner is not None:
                 reference_only[rel] = StableIdentityEntry(rel, owner)
-        identity = _stored_identity_member(kb_prefix, rel)
-        member = read.corpus_member(rel, "vault")
-        if identity:
-            try:
-                source = page.body.decode("utf-8")
-            except UnicodeDecodeError as error:
-                raise _unreadable_identity_page(root, rel, root / rel) from error
+        source, member = _stored_corpus_source(root, kb_prefix, rel, page.body)
+        if source is not None:
             consume(rel, source, identity=True, member=member)
         elif member:
             unparsed[rel] = vault.display_title_from_bytes(page.body, rel)
@@ -6020,11 +6032,7 @@ def _build_identity_census(
                 bodies = view.bodies(chunk)
                 for rel in chunk:
                     path = root.joinpath(*rel.split("/"))
-                    try:
-                        source = bodies[rel].decode("utf-8")
-                    except UnicodeDecodeError as error:
-                        raise unreadable(rel, path) from error
-                    admit(rel, source, path)
+                    admit(rel, _decode_stored_identity_source(root, rel, bodies[rel]), path)
 
     if owned is not None:
         stored_pages()
