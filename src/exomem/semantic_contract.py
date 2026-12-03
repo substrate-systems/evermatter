@@ -2444,9 +2444,10 @@ def _store_resident_entry(
 ) -> tuple[tuple, SemanticCorpusContext] | None:
     """In store mode, the resident entry when the store and the disk both stand where it was built.
 
-    The store's revision and its recorded registry revisions are in the configuration census, and
-    every commit moves them, so a census that holds them equal needs no row of the store: the stored
-    pages are those that the entry was built or advanced from (``advance_corpus_for_store_commit``).
+    The store's commit point and its recorded registry revisions are in the configuration census,
+    and every commit moves the point, so a census that holds them equal needs no row of the store:
+    the stored pages are those that the entry was built or advanced from
+    (``advance_corpus_for_store_commit``). A derivation batch moves neither.
     The files that the store does not own have no such revision, so a walk proves them. This needs no
     freshness registry: a store-mode watcher seeds none. A file's entry holds what its build reads of it
     besides its bytes (``_file_entry``), so a chmod or a new hard link fails the proof as an edit does.

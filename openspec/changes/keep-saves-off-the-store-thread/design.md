@@ -345,6 +345,15 @@ Tests, one per commit kind. Each asserts that the counter advances by one and th
 - derivation batch, which leaves both as they were: `test_a_commit_whose_drain_never_ran_is_derived_at_the_next_start`;
 - a commit over the limit and a lag past the record, which both return no delta: `test_commit_path_history_requires_a_full_rebuild_after_a_gap`.
 
+## Evidence: the corpus cache misses (task 2.12)
+
+- **`registry_not_live`: a wrong label, fixed.** In store mode no watcher seeds the freshness registry, so `_event_miss_reason` returned this label for every store-mode miss before it tested any cause. A store-mode miss is now named by the store-hit proof that failed (`_store_resident_entry`): `cache_cold`, `language_registry_changed`, `relation_registry_changed`, `config_unreadable`, `config_changed`, `store_changed` or `unowned_files_changed`. The test is `test_a_store_vaults_corpus_miss_names_the_store_proof_that_failed`.
+- **`config_changed`: a fallthrough, narrowed.** It was the label for every miss that no earlier test named. In store mode that included a census that was equal to the recorded one, where the walk of the files that the store does not own had failed. A store-mode miss now gets `config_changed` only when the overlay, a registry pass or the access policy moved. The builder rebuilds the corpus on such a change by design. A derivation batch no longer causes a miss, because the key holds the commit point (task 2.3, `test_a_derivation_batch_leaves_the_resident_corpus_current`). The labels of a file-mode vault are unchanged.
+
+## Evidence: the scope of the switch (task 2.13)
+
+`EXOMEM_STORE_WRITE_WORKER` is read on every save and is off by default. Off, a save runs as before: the whole command on the store thread, a corpus build or reconcile allowed there, no builder wake and no reader advance. The commit counter, its path record, the corpus key on the commit point and the advance of `on_store_commit` by the record are not switched. The process holds one resident corpus context, so the key cannot differ between two saves. The 2.1 check shows the key sound. As a result, the paired arms of the drill do not measure the gain of the key. The comparison with the "before" of 1.7, taken on main, includes it.
+
 ## Known gaps
 
 **Old debt, not fixed here.** After a derivation slice is cut, the store thread serves its queued requests before the next slice (`_derive_owed` in `collection_store/runtime.py`). A whole-leaf save served then can read `graph_unit_links` that lag the current commit. S1 does not change this. The pin rule of S2 avoids it for a split save.
