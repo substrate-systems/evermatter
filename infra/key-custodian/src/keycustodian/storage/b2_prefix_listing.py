@@ -23,27 +23,34 @@ def _partitions(list_names: ListNames, root: str = "") -> Iterator[Page | str]:
     for page in list_names(root, "/"):
         direct: Page = []
         children: list[str] = []
+        invalid: str | None = None
         for entry in page:
             if not isinstance(entry, dict):
-                raise InvalidPartition("invalid delimiter result")
+                invalid = "invalid delimiter result"
+                break
             name, action = entry.get("fileName"), entry.get("action")
             if not isinstance(name, str) or not name or not name.startswith(root) or name < previous:
-                raise InvalidPartition("name outside its delimiter scope")
+                invalid = "name outside its delimiter scope"
+                break
             relative = name[len(root):]
             nested = bool(relative) and relative.endswith("/")
-            if "/" in relative[:-1] or (action == "folder" and not nested):
-                raise InvalidPartition("invalid delimiter result")
+            if not isinstance(action, str) or "/" in relative[:-1] or (action == "folder" and not nested):
+                invalid = "invalid delimiter result"
+                break
             if nested:
                 # The flat child listing also includes an object whose name is the prefix itself.
                 if name != previous:
                     children.append(name)
             elif name == previous:
-                raise InvalidPartition("current name listed twice")
+                invalid = "current name listed twice"
+                break
             else:
                 direct.append(entry)
             previous = name
         if direct:
             yield direct
+        if invalid is not None:
+            raise InvalidPartition(invalid)
         for child in children:
             if child == CELLS:
                 yield from _partitions(list_names, CELLS)
@@ -54,12 +61,13 @@ def _partitions(list_names: ListNames, root: str = "") -> Iterator[Page | str]:
 def _leaf_pages(list_names: ListNames, prefix: str) -> Iterator[Page]:
     previous = ""
     for page in list_names(prefix, None):
-        for entry in page:
+        for index, entry in enumerate(page):
             name = entry.get("fileName") if isinstance(entry, dict) else None
-            if not isinstance(name, str) or not name.startswith(prefix) or name <= previous:
+            if not isinstance(name, str) or not name.startswith(prefix) or name <= previous or entry.get("action") == "folder":
+                if index:
+                    # Preserve valid observations before marking this partition incomplete.
+                    yield page[:index]
                 raise InvalidPartition("invalid current name in a prefix")
-            if entry.get("action") == "folder":
-                raise InvalidPartition("folder in a flat prefix listing")
             previous = name
         yield page
 

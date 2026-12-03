@@ -1439,6 +1439,32 @@ def test_parallel_lock_watch_preserves_observed_problems_and_needs_complete_cove
     }
 
 
+@pytest.mark.parametrize("malformed_root", [False, True])
+def test_parallel_lock_watch_reports_a_lock_before_a_malformed_entry_on_the_same_page(
+    monkeypatch, malformed_root: bool,
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "infra/key-custodian/src"))
+    platform = lock_platform()
+    platform.pinned["deletions"]["backup_lock"]["parallel_listing"] = True
+
+    def list_names(request):
+        prefix = json.loads(request.data).get("prefix", "")
+        if prefix == "" and not malformed_root:
+            entries = [{"fileName": "cells/", "action": "folder"}]
+        elif prefix == "cells/":
+            entries = [{"fileName": CELL_PREFIX, "action": "folder"}]
+        else:
+            entries = [{**locked_until(5), "fileName": f"{prefix}pack"},
+                       {"fileName": "unexpected", "action": "folder"}]
+        return {"files": entries, "nextFileName": None}
+
+    monkeypatch.setattr(platform, "_list_names", list_names)
+    fake, _, _ = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {"BACKUP_LOCK_UNKNOWN": True, "BACKUP_LOCK_SHORT": True,
+                                 "BACKUP_LOCK_MISSING": None, "BACKUP_LOCK_LONG": None}
+
+
 def test_parallel_lock_watch_reads_a_leaf_beyond_the_flat_page_limit(monkeypatch) -> None:
     monkeypatch.syspath_prepend(str(ROOT / "infra/key-custodian/src"))
     platform = lock_platform()
