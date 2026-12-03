@@ -644,6 +644,11 @@ class _Replay:
 
 
 _REPLAY: contextvars.ContextVar[_Replay | None] = contextvars.ContextVar("exomem_intake_replay", default=None)
+#: The claim key of a redeem's merged call while it runs (`write_intake_redeem`). The kept row is
+#: its entry, so the call queues nothing and keeps no row of its own.
+_REDEEM: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "exomem_intake_redeem", default=None
+)
 _WAIT_CAP: contextvars.ContextVar[tuple[float, float] | None] = contextvars.ContextVar(
     "exomem_intake_wait_cap", default=None
 )
@@ -3211,7 +3216,9 @@ def _failed_answer(row: sqlite3.Row, error: str | None) -> dict[str, Any]:
 
 def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Admission | None:
     """The intake admission for one dispatched call, or ``None`` when the intake does not apply."""
-    if _REPLAY.get() is not None or not getattr(command, "busy_intake", False) or not injected:
+    if _REPLAY.get() is not None or _REDEEM.get() is not None:
+        return None
+    if not getattr(command, "busy_intake", False) or not injected:
         return None
     from . import writer_lease
     from .commands import (

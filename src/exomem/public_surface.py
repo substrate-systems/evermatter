@@ -106,6 +106,8 @@ def _triage_kind(arguments: Mapping[str, Any]) -> str:
     ref = str(arguments.get("ref") or "")
     if arguments.get("action") == "decide-vocabulary":
         return "decide-vocabulary"
+    if arguments.get("action") == "redeem-save":
+        return "redeem-save"
     if envelope.is_envelope_ref(ref):
         return "set-envelope"
     return "set-family" if review_state.is_family_ref(ref) else "decision"

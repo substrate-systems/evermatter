@@ -12543,13 +12543,15 @@ def op_triage_memory(
     source_path: _OptionalRelationText = None,
     decision: _VocabularyDecisionArgument = None,
     item_id: str | None = None,
+    overrides: dict[str, Any] | None = None,
 ) -> dict:
     """Save review decisions or attention settings; use returned refs and fingerprints.
 
     Args:
-        ref: `exomem://review/<id>` (also `adoption/`, `upkeep/`, `family/<family>`).
+        ref: `exomem://review/<id>` (also `adoption/`, `upkeep/`, `family/<family>`, a kept save).
         action: dismiss, snooze, reopen (item); quiet, off, normal (family);
-            decide-vocabulary. `off` also drops explicit review; audit is unaffected.
+            decide-vocabulary; redeem-save (kept save). `off` also drops explicit review;
+            audit is unaffected.
         until: YYYY-MM-DD; required for snooze.
         why: Rationale led by a code (`intentional:`, `false_positive:`, `handled:`,
             `deferred:`, `too_frequent:`); required for quiet and off.
@@ -12558,7 +12560,17 @@ def op_triage_memory(
         decision: Payload for decide-vocabulary.
         item_id: The id a review reply gives one item, or a write advisory's review ref; replaces
             `ref`, `expected_fingerprint` and `source_path`. A stale id refuses with the current one.
+        overrides: For redeem-save: the fields to change in the kept save; null removes one.
     """
+    from . import write_intake_redeem
+
+    if str(action or "").strip().lower() == write_intake_redeem.ACTION:
+        others = (until, why, expected_fingerprint, source_path, decision, item_id)
+        if any(value is not None for value in others):
+            raise ValueError("INVALID_REVIEW_ACTION: redeem-save accepts only ref and overrides")
+        return write_intake_redeem.redeem(vault_root, ref, overrides)
+    if overrides is not None:
+        raise ValueError("INVALID_REVIEW_ACTION: overrides is only supported by redeem-save")
     if item_id is not None:
         # Direct Python callers share the resolver; dispatched calls already carry bound arguments.
         bound = _bind_triage_arguments(
@@ -16313,7 +16325,21 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
     if command.name == "adoption_studio" and kwargs.get("action") == "file" and kwargs.get("wait") is False:
         # Registers a stage in the cell's private filing record and files nothing, so it never waits for a filing call.
         return True
+    if invocation_dispatches_write(command, kwargs):
+        return True
     return command.name == "transfer_artifact" and kwargs.get("operation") == "cancel"
+
+
+def invocation_dispatches_write(command: Command, kwargs: dict[str, Any]) -> bool:
+    """Whether a write writes only through one call that it dispatches as its own keyed save.
+
+    A redeem sends a kept save again through `invoke_command`. The outer call holds no boundary
+    and no claim, so the dispatched call takes them as a direct call does and never waits on its
+    own caller. It still writes, so its tool is a write tool.
+    """
+    from . import write_intake_redeem
+
+    return command.name == "triage_memory" and kwargs.get("action") == write_intake_redeem.ACTION
 
 
 def invocation_is_read_only(command: Command, kwargs: dict[str, Any]) -> bool:
@@ -17620,11 +17646,17 @@ def validate_operation_entries(commands: Iterable[Command] | None = None) -> Non
                      governance_operations.OPERATION_SPECS if command.name == "govern_memory"
                      else operation_entries.OPERATIONS[command.name].actions()),
             modes=modes.get(command.name, {}),
-            is_read_only=lambda rendering, variant, command=command: invocation_is_read_only(
+            is_read_only=lambda rendering, variant, command=command: _reads_in_coverage(
                 command, {**{name: "coverage" for name in variant.required},
                           **rendering.arguments_for(variant)}
             ),
         )
+
+
+def _reads_in_coverage(command: Command, kwargs: dict[str, Any]) -> bool:
+    """The lease's own classification; a call that writes through its dispatch is a write."""
+    reads = invocation_is_read_only(command, kwargs)
+    return reads and not invocation_dispatches_write(command, kwargs)
 
 
 def _build_product_commands() -> tuple[Command, ...]:

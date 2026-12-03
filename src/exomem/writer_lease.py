@@ -5278,6 +5278,22 @@ def replay_origin(
     return ReplayOrigin(hashlib.sha256(f"{key}\0{digest}".encode()).hexdigest(), key, digest, float(expires_after))
 
 
+def explicit_claim_key(
+    vault_root: Path, idempotency_key: str, principal_scope: str | None
+) -> str | None:
+    """The claim key that `invoke_command` derives on `vault_root` for this caller's explicit key.
+
+    An explicit key's identity does not depend on the call's payload, so a caller can name the
+    claim before it builds the call (a redeem records it on its row for the sweep).
+    """
+    manager = get_manager()
+    key, _expires_after, _on_replay = _effective_idempotency_key(
+        manager, command=None, mutation_subject=manager._mutation_subject((vault_root,)), digest="",
+        idempotency_key=idempotency_key, principal_scope=principal_scope,
+    )
+    return key
+
+
 def _is_receipt_vault_root(root: Path) -> bool:
     """Receipt storage is allowed only inside an existing vault scaffold."""
 

@@ -626,9 +626,9 @@ class Capture:
 def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any]) -> Capture | None:
     """The input of a covered save that the intake may keep, or None where it keeps nothing.
 
-    None for a call inside an intake replay (the replay's own row is the entry), a caller whose authority the
-    intake may not replay (a delegated session has no stored principal, so no scope), a read-only Cloud cell,
-    and a call that is no covered save.
+    None for a call inside an intake replay or a redeem (its own row is the entry), a caller whose
+    authority the intake may not replay (a delegated session has no stored principal, so no scope),
+    a read-only Cloud cell, and a call that is no covered save.
     """
     from . import cloud_cell, write_intake, write_intake_access
     from .commands import save_custody
@@ -637,6 +637,8 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any]) -> Capture |
 
     if write_intake._REPLAY.get() is not None or cloud_cell.cloud_read_only_enabled():  # noqa: SLF001
         return None
+    if write_intake._REDEEM.get() is not None:  # noqa: SLF001
+        return None  # a redeem's outcome is written onto its own row
     if not is_vault_root(vault_root):
         return None
     principal = write_intake.principal_record(principal_module.current_principal())

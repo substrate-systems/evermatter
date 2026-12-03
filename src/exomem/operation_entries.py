@@ -899,6 +899,11 @@ _REMAINING = {
         _row("family", "triage_memory", ("ref", "action", "until", "why"), ("ref", "action"), kind="set-family", verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("envelope", "triage_memory", ("ref", "action"), ("ref", "action"), kind="set-envelope", verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("vocabulary-decision", "triage_memory", ("ref", "action", "decision"), ("ref", "decision"), kind="decide-vocabulary", constraints=(_literal("action", "decide-vocabulary", implied=True),), verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        # Sends a kept save again as its own keyed save, which never queues (`write_intake_redeem`).
+        _row("redeem-save", "triage_memory",
+             ("ref", "action", "overrides"),  # nosemgrep: ep-word-set -- closed tool-schema fields.
+             ("ref",), kind="redeem-save", verb="saved", queues_when_busy=False,
+             constraints=(_literal("action", "redeem-save", implied=True),)),
     )),
     "review_item_context": (None, (_row("item-context", "read_review"),)),
     "review_memory": ("mode", (
