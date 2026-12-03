@@ -80,7 +80,7 @@ def _rows(vault: Path) -> list[dict]:
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         conn.row_factory = sqlite3.Row
         return [dict(row) for row in conn.execute(
-            "SELECT state, outcome, arguments FROM intake ORDER BY seq")]
+            "SELECT id, state, outcome, arguments FROM intake ORDER BY seq")]
 
 
 def _claims_holding_an_input() -> int:
@@ -105,7 +105,7 @@ def _status(vault: Path, collection: str) -> str:
     ],
 )
 def test_a_save_whose_process_died_is_kept_as_it_ended_and_its_claim_lets_go_of_the_input(
-        vault: Path, cut: str, state: str, outcome: dict, status: str) -> None:
+        vault: Path, cut: str, state: str, outcome: dict, status: str, monkeypatch) -> None:
     """Defect: a process that died mid-save left the input only on the claim, which no reader
     showed and the next retry of the key cleared, so the save was lost."""
     collection = _ledger_declaring_a_status(vault)
@@ -117,11 +117,31 @@ def test_a_save_whose_process_died_is_kept_as_it_ended_and_its_claim_lets_go_of_
 
     (row,) = _rows(vault)
     assert (row["state"], json.loads(row["outcome"])) == (state, outcome)
+    review = _command("review_memory")
+    lookup = {"mode": "queued-write", "ref": write_intake.ref_for(row["id"])}
+    exact = _send(review, vault, lookup)
     if outcome.get("committed"):
         # Commit evidence proves the save landed, so nothing is kept to redeem.
         assert row["arguments"] is None
+        assert exact["queued_write"]["status"] == "committed"
+        assert exact["user_summary"].startswith("Saved")
     else:
         assert json.loads(row["arguments"])["changes"] == {"status": "published"}
+    if outcome.get("inferred"):
+        assert exact["queued_write"]["state"] == "applied"
+        assert exact["queued_write"]["status"] == "uncertain"
+        assert exact["queued_write"]["committed"] is None
+        assert exact["queued_write"]["outcome"]["inferred"] is True
+        assert exact["queued_write"]["arguments"]["changes"] == {"status": "published"}
+        assert "unconfirmed" in exact["user_summary"]
+
+        monkeypatch.setattr(write_intake, "_stored_details_admitted", lambda _root, _who: False)
+        restricted = _send(review, vault, lookup)
+        assert restricted["user_summary"] == exact["user_summary"]
+        assert restricted["queued_write"]["status"] == "uncertain"
+        assert restricted["queued_write"]["committed"] is None
+        assert "outcome" not in restricted["queued_write"]
+        assert "arguments" not in restricted["queued_write"]
     assert _claims_holding_an_input() == 0
     assert _status(vault, collection) == status
 

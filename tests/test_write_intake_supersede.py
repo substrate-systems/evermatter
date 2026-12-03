@@ -7,16 +7,19 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item
 from test_collection_store_writer import create, manifest_path
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
-from test_write_intake import _remember_kwargs, _send
+from test_write_intake import _remember_kwargs, _send, _send_after_deadline
 from test_write_intake import (
     _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
 )
+from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
+from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 from test_write_intake_redeem import _kept_record
 from test_write_intake_settle import _unknown_remember
 from test_write_no_loss import _command, _mcp_call
@@ -97,6 +100,38 @@ def test_a_resend_that_lands_closes_a_not_landed_row_without_its_input(vault: Pa
     assert reviewed["user_summary"] == ("Not saved: a later save wrote the same target. "
                                         "This save's input was not kept.")
     assert "redeem" not in reviewed["queued_write"]
+
+
+def test_a_failed_queued_resend_leaves_the_kept_save_and_its_arguments(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """A failed queue receipt used to clear the identical kept save's only redeemable input."""
+    command = _command("remember")
+    sent = _remember_kwargs(vault, 82)
+
+    def refuse(*_args, **_kwargs):
+        raise OpError("UNKNOWN_NOTE_TYPE", "the note type is unavailable",
+                      details={"committed": False})
+
+    with pytest.raises(OpError) as refused:
+        _send(replace(command, leaf=refuse), vault, sent, scope=None)
+    kept_ref = refused.value.kept["ref"]
+
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    queued = _send_after_deadline(command, vault, sent)
+    claim = claim_head(vault)
+    write_intake._finish_failed(vault, claim, "STALE_ANCHOR", {"code": "STALE_ANCHOR", "committed": False})
+
+    resend = _send(command, vault, sent)
+
+    assert resend["queued_write"]["ref"] == queued["queued_write"]["ref"]
+    assert resend["queued_write"]["status"] == "failed"
+    assert resend["committed"] is False
+    kept_input = write_intake.read(vault, kept_ref)["queued_write"]
+    assert kept_input["state"] == "kept"
+    assert kept_input["arguments"]["content"] == sent["content"]
+    assert kept_input["redeem"]["arguments"]["arguments"]["ref"] == kept_ref
 
 
 def _as_previous_release(vault: Path) -> None:
