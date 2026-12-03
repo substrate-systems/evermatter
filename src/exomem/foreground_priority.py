@@ -338,13 +338,13 @@ def _wait_limit(started: float, max_wait: float, budget: PassBudget | None) -> f
 
 def _account_wait(started: float, budget: PassBudget | None, *, released: bool) -> float:
     """Charge a finished wait to the pass; return its length."""
-    check_cancelled()
     now = time.monotonic()
     waited = now - started
     if budget is not None:
         budget.waited += waited
         if not released:
             budget.after_capped_wait(now, waited)
+    check_cancelled()
     return waited
 
 
@@ -368,6 +368,11 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS) -> float:
     limit = _wait_limit(started, max_wait, budget)
     if limit <= 0.0:
         return 0.0
+    from . import request_budget
+
+    check = request_budget.current_checkpoint()
+    if check is not None:
+        limit = min(limit, check.remaining())
     released = _park(limit, getattr(_local, "stop", None), independent=independent)
     return _account_wait(started, budget, released=released)
 

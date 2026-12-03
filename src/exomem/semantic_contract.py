@@ -5016,7 +5016,7 @@ def prepare_heading_enrichment(root: Path, change: instances.ProspectiveDefiniti
     _, structural_context = structural_entry
     # Preparation may reuse old page identities, but it never starts or joins a structural build.
     # The canonical reader still proves the current structural context before using the candidate.
-    # No other request can wait for this detached pass, even when it waits for the store.
+    # Ordinary reads and unrelated saves never wait for the candidate prepared here.
     budget = foreground_priority.PassBudget(independent=True)
     with (call_spans.span("preflight.heading_enrichment", {}) as measured,
           foreground_priority.bulk(budget=budget), foreground_priority.recording_waits(measured)):

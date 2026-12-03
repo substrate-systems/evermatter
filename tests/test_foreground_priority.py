@@ -22,7 +22,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import commands, epistemic_graph, find, foreground_priority, mutation_lock
+from exomem import (
+    commands,
+    epistemic_graph,
+    find,
+    foreground_priority,
+    mutation_lock,
+    request_budget,
+)
 
 
 def test_yield_is_free_when_no_request_is_in_flight() -> None:
@@ -145,6 +152,11 @@ def test_an_independent_pass_yields_while_requests_wait_on_other_work() -> None:
         assert foreground_priority.yield_to_foreground(max_wait=0.1) == 0
         with foreground_priority.bulk(budget=foreground_priority.PassBudget(independent=True)):
             assert foreground_priority.yield_to_foreground(max_wait=0.1) > 0
+            check = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=0.1))
+            started = time.monotonic()
+            with request_budget.checking(check), pytest.raises(request_budget.ReadBudgetExhausted):
+                foreground_priority.yield_to_foreground(max_wait=2)
+            assert time.monotonic() - started < 1
     finally:
         finish.set()
         worker.join(5)
