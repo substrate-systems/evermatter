@@ -179,7 +179,7 @@ def uv(args):
     trace("uv " + " ".join(args))
     state = load()
     if args == ["cache", "dir"]:
-        print(Path(os.environ["UV_CACHE_DIR"]).resolve())
+        print(os.environ["UV_CACHE_DIR"])
         return 0
     if args[:2] == ["pip", "freeze"]:
         print(f"exomem=={state['launcher_version']}\nanyio==4.0")
@@ -1124,6 +1124,7 @@ def _recovery_required(
     waiting = dict(
         world.config["status"],
         phase="recovery-required",
+        worker_pid=0,
         pending={"phase": "failed", "failed_step": failed_step, "owned_exit_proven": exit_proven},
         last_transition={"transition": "t1", "ok": False, "error": "upgrade failed after shutdown", "handoff": handoff},
     )
@@ -1200,6 +1201,32 @@ def test_a_handoff_with_unproven_exit_keeps_an_unknown_outcome(tmp_path: Path) -
         assert HANDOFF_RESUME in world.report()["next_step"]
         assert "is stopped" not in result.stderr
     assert len(world.lines("managed operator")) == 1
+
+
+@pytest.mark.parametrize(
+    ("outcome", "remedy"),
+    [
+        ("timed_out", "Wait for the writer lease time-to-live"),
+        ("unsafe", "collections.sqlite.superseded-<suffix>"),
+    ],
+)
+def test_a_legacy_handoff_keeps_its_recovery_advice_while_exit_is_unknown(
+    tmp_path: Path, outcome: str, remedy: str,
+) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    _recovery_required(world, "migrating", {"state": "ran", "outcome": outcome})
+    waiting = world.config["status_after_failed_stage"]
+    waiting["pending"].pop("owned_exit_proven")
+    world.set(status_after_failed_stage=waiting)
+
+    result = world.run("--unattended")
+
+    assert result.returncode != 0
+    report = world.report()
+    assert report["unit_state"] == "unknown"
+    assert report["next_step"].index("confirm all workers exited") < report["next_step"].index(remedy)
+    assert report["next_step"].index(remedy) < report["next_step"].index(HANDOFF_RESUME)
 
 
 def test_a_failed_handoff_whose_status_cannot_be_read_reports_an_unknown_unit(

@@ -393,8 +393,10 @@ unattended_preconditions() {
         printf -v launcher_python '%q' "$VENV_PYTHON"
         printf -v repo_directory '%q' "$REPO_ROOT"
         cache_dir="$(uv cache dir 2>/dev/null || true)"
-        [[ "$cache_dir" != /* ]] || printf -v cache_setting 'UV_CACHE_DIR=%q ' "$cache_dir"
-        rollback_next='With the upgrade’s uv settings, run this while online. Retry the upgrade when it passes. '
+        if [[ -n "$cache_dir" ]] && cache_dir="$(realpath -m -- "$cache_dir")"; then
+            printf -v cache_setting 'UV_CACHE_DIR=%q ' "$cache_dir"
+        fi
+        rollback_next='Use the same uv settings as the upgrade. Run this while online, then retry the upgrade. '
         rollback_next+="cd $repo_directory && "
         rollback_next+='cache_proof="$(mktemp -d)" && '
         rollback_next+="uv pip freeze --python $launcher_python > "

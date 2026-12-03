@@ -205,11 +205,15 @@ if phase == "ready":
     if status.get("upgrade_blocker"):
         held += "; the supervisor is older than the vault'"'"'s state, so run bash scripts/upgrade.sh --unattended (it restarts the unit once to refresh the launcher) or --refresh-launcher"
     print("the current worker is still serving; retry the upgrade" + held)
-elif phase == "recovery-required" and pending.get("owned_exit_proven") is True:
-    print("stopped")
+elif phase == "recovery-required":
+    exit_proven = (pending.get("phase") == "failed" and pending.get("owned_exit_proven") is True
+                   and status.get("worker_pid") == 0)
+    print("stopped" if exit_proven else "unknown")
     step = pending.get("failed_step")
     stopped = "the old worker is stopped" + (
         " after the {} step failed".format(step) if step else " (this supervisor records no failed step)")
+    if not exit_proven:
+        stopped = "the supervisor could not prove exit; inspect --status and confirm all workers exited before recovery"
     last = status.get("last_transition") or {}
     handoff = {} if last.get("ok") else last.get("handoff") or {}
     # `timed_out` and `unsafe` are the outcome values the supervisor records for the collections migrator.
@@ -226,9 +230,6 @@ elif phase == "recovery-required" and pending.get("owned_exit_proven") is True:
               "store unsafe\"; then run: {}".format(stopped, sys.argv[1]))
     else:
         print("{}; fix the cause, then run: {}".format(stopped, sys.argv[1]))
-elif phase == "recovery-required":
-    print("unknown")
-    print("the supervisor could not prove exit; inspect --status, then finish the handoff with: " + sys.argv[1])
 else:
     print("unknown")
     print("the service reports phase {}; inspect --status before acting".format(phase))

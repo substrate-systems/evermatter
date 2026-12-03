@@ -1762,6 +1762,30 @@ def test_a_failed_promotion_records_whether_all_owned_processes_stopped(tmp_path
     asyncio.run(scenario())
 
 
+def test_a_resume_without_a_durable_receipt_does_not_start_a_worker(tmp_path, monkeypatch):
+    async def scenario():
+        manager, _, runtime, target = _standby_supervisor(tmp_path)
+        runtime.standby_failure = "promote"
+        assert not (await manager.upgrade(target))["ok"]
+        receipt = manager.records.pending()
+        assert receipt["owned_exit_proven"]
+        runtime.standby_failure = None
+        runtime.events.clear()
+
+        def no_space(*args, **fields):
+            raise OSError("the transition directory cannot accept a record")
+
+        monkeypatch.setattr(manager.records, "phase", no_space)
+        resumed = await manager.upgrade(None, resume=True)
+
+        assert not resumed["ok"]
+        assert manager.phase == "recovery-required"
+        assert manager.records.pending() == receipt
+        assert all(event == "inspect" for event in runtime.events)
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("failed_step", ["migrating", "collections-rerun"])
 def test_a_resume_after_a_state_migration_re_proves_the_retained_standby(tmp_path, failed_step):
     """The retained standby warmed against the state before the migration.

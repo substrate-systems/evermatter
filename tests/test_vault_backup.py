@@ -342,6 +342,21 @@ def test_a_relative_repository_inside_the_vault_is_refused(vault: Path, configur
     assert (shown["state"], shown["field"]) == ("invalid_config", "repository")
 
 
+def test_local_backup_checks_the_clean_path_before_resolving_symlinks(vault: Path, configured, monkeypatch) -> None:
+    outside = vault.parent / "outside" / "child"
+    outside.mkdir(parents=True)
+    try:
+        (vault / "linked").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks are unavailable")
+    monkeypatch.chdir(vault.parent)
+    configured(repository=f"{vault.name}/linked/../repository")
+
+    shown = vault_backup.status(vault)
+
+    assert (shown["state"], shown["field"]) == ("invalid_config", "repository")
+
+
 def test_a_second_flight_is_refused_while_one_runs(vault: Path, configured) -> None:
     configured()
     store = private_state.store(vault, vault_backup.STORE_DIRNAME)

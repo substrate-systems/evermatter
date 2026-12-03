@@ -1,6 +1,7 @@
 """Check restic's local repository boundary without loading the app."""
 
 import json
+import os
 import sys
 from pathlib import Path, PureWindowsPath
 
@@ -16,7 +17,9 @@ def require_external_repository(vault: Path, repository: str) -> None:
         local = repository
     else:
         return
-    if not local or Path(local).resolve().is_relative_to(vault.resolve()):
+    # Restic joins the repository and config with Go's lexical path cleanup.
+    # Resolve symlinks after that cleanup so the guard checks the same path.
+    if not local or Path(os.path.abspath(local)).resolve().is_relative_to(vault.resolve()):
         raise ValueError("the local repository must be outside the vault")
 
 

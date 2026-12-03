@@ -807,6 +807,11 @@ class Supervisor:
                     "ok": False,
                     "error": "target interpreter verification failed; current admission unchanged",
                 }
+            if resume:
+                try:
+                    self.records.phase(pending["phase"], owned_exit_proven=False)
+                except OSError:
+                    return {"ok": False, "error": "could not record the resume; no worker was started"}
             # A standby warm is minutes long and runs while the old worker is
             # still serving. The transition is in progress from here, which is
             # what a polling operator has to be able to see.
