@@ -175,7 +175,7 @@ Each answer has its own code and is retryable or a stated status. The snapshot r
 - The store's unavailable refusal with its reason, such as `COLLECTION_STORE_UNAVAILABLE`: the store is not open, or a takeover is still pending at the deadline.
 - `COLLECTION_STORE_BUSY` that names the lease: an idle release or a shutdown outlasts the deadline (D15), or a writer acquisition holds the manager lock across a coordinator call past the read's acceptance deadline, before the read starts (D2). A step that keeps the lease, such as an export flush or a publication step, never causes it. These are the only read refusals that keep this code.
 - `QUERY_REBUILDING` with progress: a derived collection's rows rebuild from its import log, so no complete committed rows exist to serve.
-- The existing `DERIVED_BEHIND` refusal of a lookup that would answer that nothing matches while acknowledged saves are not derived yet (`rows_behind`). It never gives a false absence (D10).
+- The existing `DERIVED_BEHIND` refusal of a lookup that would answer that nothing matches while acknowledged saves are not derived yet (`rows_behind`), and of a link check while more pages wait for derivation than one check reads (`backlog_too_large`). Neither gives a false absence (D10).
 
 Each code's message names what the caller does next, and its diagnostics carry the exit reason.
 
