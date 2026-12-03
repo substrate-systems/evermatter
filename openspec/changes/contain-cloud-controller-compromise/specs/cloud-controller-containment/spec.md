@@ -58,7 +58,7 @@ The pod SHALL have no ephemeral containers, no `dnsConfig` and no `hostAliases`,
 
 No cell workload SHALL run a shell command string that the controller assembles.
 
-The platform SHALL measure the fleet's retained-byte and cost difference before enabling the hourly retention floor. After cutover, admission SHALL require the floor for every pruning run. It SHALL verify the pruning Job's actual backing and writer fence independently of the controller.
+The platform SHALL measure the fleet's retained-byte and cost difference before enabling the hourly retention floor. Before cutover, admission SHALL require actual backing and an independent writer fence for every pruning Job and Pod. The platform SHALL drain earlier pruning Jobs and Pods. After cutover, admission SHALL also require the hourly floor for every pruning run.
 
 #### Scenario: The controller runs a shell in a cell Job
 
@@ -92,8 +92,13 @@ The platform SHALL measure the fleet's retained-byte and cost difference before 
 
 #### Scenario: A pruning source cannot be verified
 
-- **WHEN** a backup Job's physical source, held snapshot lineage or writer fence cannot be verified
-- **THEN** admission refuses pruning and permits the otherwise valid backup command with `none`
+- **WHEN** a backup Job's physical source or held snapshot lineage cannot be verified
+- **THEN** admission refuses the backup under every retention profile
+
+#### Scenario: An authorised backup must defer pruning
+
+- **WHEN** a backup has an authorised source and capture but cannot prune under the current writer fence or rollout state
+- **THEN** the workflow can take the authorised backup with `none` and keeps the deferred prune visible for a later authorised attempt
 
 #### Scenario: Repository verification runs
 
