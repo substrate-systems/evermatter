@@ -14,6 +14,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager, nullcontext
+from functools import partial
 
 import pytest
 from test_collection_store_s1_gate import _until
@@ -22,7 +23,14 @@ from test_collection_store_service import service as service  # noqa: F401  (the
 
 from exomem import call_spans, commands, writer_lease
 from exomem.cli_ops import OpError
-from exomem.governance.principal import request_scope
+from exomem.governance.principal import (
+    OWNER_AUDIENCE,
+    ClientBinding,
+    OriginSessionBinding,
+    RequestPrincipal,
+    local_owner_principal,
+    request_scope,
+)
 
 QUERY = dict(action="query", collection=CID, columns=["title"], limit=10)
 
@@ -265,17 +273,70 @@ def test_a_planning_query_waits_for_its_own_clients_add_that_waits_behind_other_
     assert "Write the notes" in [row["title"] for row in reply["rows"]]
 
 
-def test_a_read_whose_own_save_waits_past_the_reads_deadline_answers_query_busy(service):
-    """Defect: a read queued behind its client's save, which waited behind other work, so it
+def _call_as(who, root, tool, **arguments):
+    """``call`` as the principal ``who`` instead of the owner over stdio."""
+    command = next(command for command in commands.product_commands_for("mcp")
+                   if command.name == tool)
+    with request_scope(who):
+        return writer_lease.invoke_command(command, root, **arguments)
+
+
+#: One OAuth app that every login of the owner signs in through, as one app on two devices does.
+ONE_APP = ClientBinding(issuer="https://vault.example", client_id="one-app")
+
+
+def _oauth_login(token_session):
+    """The owner signed in through ``ONE_APP``, with the origin session of one access token."""
+    return RequestPrincipal(
+        audience_id=OWNER_AUDIENCE, surface="mcp", issuer_family="mcp-oauth:one-issuer",
+        remote_owner=True, client_binding=ONE_APP, origin_session=OriginSessionBinding(
+            session_id=token_session, generation="one", audience="https://vault.example/mcp"))
+
+
+def _call_over_oauth(token_session, root, tool, **arguments):
+    """``call`` as the owner signed in through ``ONE_APP`` with the token ``token_session``."""
+    return _call_as(_oauth_login(token_session), root, tool, **arguments)
+
+
+def _call_in_session(session, root, tool, **arguments):
+    """``call`` over local ingress, with a token of the client "desktop" in session ``session``."""
+    from exomem import local_ingress
+
+    access_token = local_ingress.LocalIngressAccessToken(
+        token=f"synthetic-{session}", client_id="desktop", scopes=list(local_ingress.LOCAL_SCOPES))
+    grant = local_ingress.LocalGrant(
+        bearer=f"synthetic-{session}", access_token=access_token, client_id="desktop",
+        session_id=session, origin_session=OriginSessionBinding(
+            session_id=session, generation="one", audience=local_ingress.LOCAL_AUDIENCE))
+    bound = local_ingress._GRANT.set(grant)
+    try:
+        return _call_as(local_owner_principal(surface="mcp"), root, tool, **arguments)
+    finally:
+        local_ingress._GRANT.reset(bound)
+
+
+@pytest.mark.parametrize("save, read", [
+    pytest.param(call, call, id="door-without-a-login"),
+    pytest.param(partial(_call_over_oauth, "first-token"),
+                 partial(_call_over_oauth, "refreshed-token"),
+                 id="oauth-login-after-a-token-refresh"),
+])
+def test_a_read_whose_connections_save_waits_past_the_reads_deadline_answers_query_busy(
+        service, monkeypatch, save, read):
+    """Defect: a read queued behind a save of its connection, which waited behind other work, so it
     answered COLLECTION_STORE_BUSY once the save outlasted the read's deadline. The read waits for
     the save beside the store thread and answers QUERY_BUSY, which tells the agent to read again
-    (design D9)."""
-    from exomem import request_budget
+    (design D9). A token refresh keeps the OAuth login, so its read still waits for the save that
+    its first token sent; a key on the token's origin session alone would answer without it."""
+    from exomem import auth_sessions, request_budget
 
+    # The verifier names the login family of both tokens, as a refresh keeps it.
+    monkeypatch.setattr(auth_sessions, "current_receipt_family", {
+        _oauth_login("first-token"): "family-a", _oauth_login("refreshed-token"): "family-a"}.get)
     root, server = service.root, runtime._server(service.root)
     with ThreadPoolExecutor(max_workers=1) as pool:
         with store_thread_held(server):
-            saving = pool.submit(call, root, "record_memory", action="append", collection=CID,
+            saving = pool.submit(save, root, "record_memory", action="append", collection=CID,
                                  item={"title": "Behind other work"},
                                  why="a save behind other work")
             _until(lambda: len(server._requests) == 1)
@@ -283,7 +344,7 @@ def test_a_read_whose_own_save_waits_past_the_reads_deadline_answers_query_busy(
                 seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0))
             try:
                 with pytest.raises(OpError) as refused:
-                    call(root, "record_memory", **QUERY)
+                    read(root, "record_memory", **QUERY)
             finally:
                 request_budget.reset_current(token)
             assert not saving.done()
@@ -293,38 +354,28 @@ def test_a_read_whose_own_save_waits_past_the_reads_deadline_answers_query_busy(
     assert refused.value.details["status"] == "retryable"
 
 
-def _call_in_session(session, root, tool, **arguments):
-    """``call`` over local ingress, in local session ``session`` of one client."""
-    from exomem import local_ingress
-
-    access_token = local_ingress.LocalIngressAccessToken(
-        token=f"synthetic-{session}", client_id="desktop", scopes=list(local_ingress.LOCAL_SCOPES))
-    grant = local_ingress.LocalGrant(bearer=f"synthetic-{session}", access_token=access_token,
-                                     client_id="desktop", session_id=session)
-    bound = local_ingress._GRANT.set(grant)
-    try:
-        return call(root, tool, **arguments)
-    finally:
-        local_ingress._GRANT.reset(bound)
-
-
-def test_a_read_of_another_session_answers_beside_a_save_that_waits_behind_other_work(service):
-    """Defect: a read waited for a save that another session of the same client sent, because the
-    client key names the client, which one owner's sessions share. Only the saving session's reads
-    wait for its save (design D9)."""
+@pytest.mark.parametrize("over", [
+    pytest.param(_call_in_session, id="local-client-tokens-of-one-client"),
+    pytest.param(_call_over_oauth, id="oauth-logins-of-one-app"),
+])
+def test_a_read_over_another_connection_answers_beside_a_save_that_waits_behind_other_work(
+        service, over):
+    """Defect: a read waited for a save that another login of the same client app sent, because the
+    client key names the app, which every login through it shares. Only the reads of the saving
+    login wait for its save (design D9)."""
     from exomem import request_budget
 
     root, server = service.root, runtime._server(service.root)
     with ThreadPoolExecutor(max_workers=1) as pool:
         with store_thread_held(server):
-            saving = pool.submit(_call_in_session, "saving", root, "record_memory", action="append",
+            saving = pool.submit(over, "saving", root, "record_memory", action="append",
                                  collection=CID, item={"title": "Behind other work"},
                                  why="a save behind other work")
             _until(lambda: len(server._requests) == 1)
             token = request_budget.set_current(request_budget.RequestBudget(
                 seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0))
             try:
-                reply = _call_in_session("reading", root, "record_memory", **QUERY)
+                reply = over("reading", root, "record_memory", **QUERY)
             finally:
                 request_budget.reset_current(token)
             assert not saving.done()

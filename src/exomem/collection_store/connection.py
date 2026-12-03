@@ -126,7 +126,7 @@ def release_changed(message: str):
 
 def readers_busy(message: str):
     """The refusal of a read that could not start in time, because no snapshot reader was free
-    or the caller's own save still ran: retryable, nothing committed."""
+    or a save sent over the caller's connection still ran: retryable, nothing committed."""
     from ..cli_ops import OpError
 
     return OpError("QUERY_BUSY", message, READ_REMEDIES["QUERY_BUSY"],

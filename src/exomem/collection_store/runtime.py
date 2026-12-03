@@ -55,7 +55,7 @@ _COMMIT_MOVED = object()
 #: checkout admitted, as `await_open` looks for the store's opening. Each look reads a few
 #: attributes under the queue's lock.
 _WRITER_LOOK_SECONDS = 0.05
-#: How often a read that waits for its caller's own save looks at the queue again. A write that
+#: How often a read that waits for a save of its connection looks at the queue again. A write that
 #: the queue refuses leaves it without ending its wait (``_Call.done``), and each look walks the
 #: queue under its lock.
 _OWN_WRITE_LOOK_SECONDS = 0.05
@@ -1619,19 +1619,25 @@ def _store_thread_occupancy(execution, site, request_id=None):
         })
 
 
-def _request_session():
-    """The request's local-ingress session, or None off local ingress."""
-    from .. import local_ingress
+def _request_connection():
+    """The login that the request signed in with, or None on a door without one (design D9).
 
-    grant = local_ingress.current_grant()
-    return grant.session_id if grant is not None else None
+    A local client token, an OAuth login or a hosted login is one connection. Remote MCP is
+    stateless, so no door names a chat: every chat on one login shares its connection.
+    """
+    from .. import auth_sessions
+    from ..governance.principal import effective_principal
+
+    who = effective_principal()
+    # An OAuth refresh starts a new origin session in one family, so the family is the connection.
+    return auth_sessions.current_receipt_family(who) or who.origin_session
 
 
-def _same_writer(request, session, client):
-    """Whether ``request`` is a write of the reader with this session and client key."""
-    # The client key names a door, which one owner's sessions share; a session names one caller.
-    if request.session is not None and session is not None:
-        return request.session == session
+def _same_writer(request, via, client):
+    """Whether ``request`` is a write over the reader's connection ``via``, or its door if none."""
+    # The client key names a door and its client app, which every login through them shares.
+    if request.connection is not None and via is not None:
+        return request.connection == via
     return request.client == client
 
 
@@ -1661,8 +1667,8 @@ class _Call:
         self.site = site
         self.take_before = take_before
         self.client = None
-        self.client_write = False  # a write that a client sent, which its caller's reads wait for
-        self.session = None  # a client write's local-ingress session, whose reads wait for it
+        self.client_write = False  # a client's write, which reads of its connection wait for
+        self.connection = None  # the login that a client write came over, whose reads wait for it
         self.collection = None  # the collection selector that a client write names, if any
         self.thread = threading.get_ident()  # the caller, which keeps any boundary it holds while it waits here
         self.taken = False
@@ -1900,7 +1906,7 @@ class StoreServer:
             request.client = reader_gate.request_client()
         if client_write:
             request.client_write = True
-            request.session, request.collection = _request_session(), collection
+            request.connection, request.collection = _request_connection(), collection
         if record_request:
             from .. import runtime_resources
 
@@ -2027,8 +2033,8 @@ class StoreServer:
         reads on the detached Records snapshot under its release proof (a Records query is both). ``borrow`` False is the
         snapshot route of every store read (design D2): the read takes no checkout and no reader of the writer
         handle, so only a move of the lease holds it, and it reads on a reader of its own. Such a
-        read that may queue first waits, to its acceptance deadline, for its caller's own saves on
-        this store (``_await_own_writes``), so its snapshot holds them.
+        read that may queue first waits, to its acceptance deadline, for the saves of its connection
+        on this store (``_await_own_writes``), so its snapshot holds them.
 
         For title preflight, pass the selector and profile. A resolved path routes the request internally.
         An ambiguity names its candidates in the reply and checks their release before emitting a receipt.
@@ -2787,8 +2793,8 @@ class StoreServer:
         return (bool(self._requests) and self._slice_cut
                 and time.monotonic() - self._slice_ended < derivation.SLICE_SECONDS)
 
-    def _own_writes(self, session, client, collection):
-        """The writes of this caller that the store thread runs or has queued (design D9).
+    def _own_writes(self, via, client, collection):
+        """The writes of the caller's connection that the store thread runs or queued (design D9).
 
         It walks the queue under its lock and visits each queued or running request once. The number
         of request workers bounds them, so it reads no store and costs no query. An acquisition
@@ -2798,17 +2804,17 @@ class StoreServer:
         with self._condition:
             return [request for request in (self._running, *self._requests)
                     if request is not None and request.client_write and not request.done.is_set()
-                    and _same_writer(request, session, client)
+                    and _same_writer(request, via, client)
                     and _may_share_collection(request.collection, collection)]
 
     def _await_own_writes(self, until, collection):
-        """Wait beside the store thread until the caller's own writes on this store end (design D9).
+        """Wait beside the store thread until the writes of the caller's connection end (design D9).
 
         The read then takes its snapshot, which holds them. A write that outlasts ``until``, the
         read's acceptance deadline, ends the read with ``QUERY_BUSY``: never rows without it.
         """
-        session, client = _request_session(), reader_gate.request_client()
-        pending = self._own_writes(session, client, collection)
+        via, client = _request_connection(), reader_gate.request_client()
+        pending = self._own_writes(via, client, collection)
         if not pending:
             return
         with call_spans.span("store.own_write_wait"):
@@ -2816,10 +2822,10 @@ class StoreServer:
                 left = until - time.monotonic()
                 if left <= 0:
                     raise connection.readers_busy(
-                        "your own save on this store is still running, so this read waited for it; "
-                        "send the same read again shortly to see it")
+                        "a save sent over this connection is still running on this store, so this "
+                        "read waited for it; send the same read again shortly to see it")
                 pending[0].done.wait(min(left, _OWN_WRITE_LOOK_SECONDS))
-                pending = self._own_writes(session, client, collection)
+                pending = self._own_writes(via, client, collection)
 
     def has_queued_requests(self):
         """Whether a request waits for the store thread now. Work that visits the thread in units
