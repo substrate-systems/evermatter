@@ -76,6 +76,8 @@ _RECORD_RECEIPT_FIELDS = (
     # The write's own recurrence advisory (`due_state.recurrence_advisory`), which
     # only a committed record mutation can carry.
     "recurrence",
+    # Each supplied value that the write stored in its field's type (`records.with_coerced`).
+    "coerced",
 )
 _RECORD_RECEIPT_MARKER = "exomem.records-mutation"
 _RECORD_RECEIPT_VERSION = 1
@@ -122,6 +124,8 @@ _PLAN_RECEIPT_FIELDS = (
     "payload_hash",
     "outcome",
     "audit_correlation",
+    # Each supplied value that the write stored in its field's type (`records.with_coerced`).
+    "coerced",
 )
 
 #: The closed mutation state machine. A client may branch on exactly these values and
