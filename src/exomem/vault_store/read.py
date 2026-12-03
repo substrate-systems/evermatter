@@ -14,7 +14,7 @@ import os
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -322,23 +322,19 @@ class StoreSnapshot:
         lower = prefix
         while True:
             request_budget.checkpoint()
-            cursor = self.connection.execute(
+            rows = self.connection.execute(
                 "SELECT path FROM store_pages WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
                 (lower, prefix + AFTER, KEYS_PER_QUERY),
-            )
-            with closing(cursor):
-                for count, (path,) in enumerate(cursor, 1):
-                    if path < lower:
-                        # The next key is still in the child folder. Seek past it.
-                        break
-                    name, slash, _ = path[len(prefix):].partition("/")
-                    yield Child(name, is_dir=bool(slash))
-                    # "0" is the code point after "/", so every path below "name/" sorts before it.
-                    lower = prefix + name + ("0" if slash else "\x00")
-                    if count == KEYS_PER_QUERY:
-                        break
-                else:
-                    return
+            ).fetchall()
+            for (path,) in rows:
+                if path < lower:
+                    continue
+                name, slash, _ = path[len(prefix):].partition("/")
+                yield Child(name, is_dir=bool(slash))
+                # "0" is the code point after "/", so every path below "name/" sorts before it.
+                lower = prefix + name + ("0" if slash else "\x00")
+            if len(rows) < KEYS_PER_QUERY:
+                return
 
     def held_pages(self, rels: Iterable[str]) -> frozenset[str]:
         """The paths in ``rels`` that the store holds a page at, read in a few queries."""

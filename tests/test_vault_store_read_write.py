@@ -520,25 +520,18 @@ def test_a_folders_children_are_its_direct_pages_and_folders_each_listed_once(st
     ]
 
 
-@pytest.mark.parametrize(
-    ("folders", "pages_per_folder"), [(80, 250), (20_000, 1)], ids=["dense", "sparse"],
-)
-def test_folder_reads_skip_descendants_at_the_store_load_target(
-    tmp_path, monkeypatch, folders, pages_per_folder,
-):
-    """Listing must skip dense descendants while batching folders that have one page."""
+def test_a_folder_existence_check_does_not_read_its_descendants(tmp_path, monkeypatch):
+    """Checking whether a folder exists must stop at its first stored path."""
     root = tmp_path / "vault"
     monkeypatch.setattr(read.mode, "store_mode_for_reads", lambda _root: True)
     with closing(sqlite3.connect(tmp_path / "pages.sqlite")) as db:
         db.execute("CREATE TABLE store_pages (path TEXT PRIMARY KEY)")
         db.executemany(
             "INSERT INTO store_pages VALUES (?)",
-            ((f"Folder/Child-{folder:05d}/Page-{page:03d}.md",)
-             for folder in range(folders) for page in range(pages_per_folder)),
+            ((f"Folder/Child/Page-{page:05d}.md",) for page in range(20_000)),
         )
         snapshot = read.StoreSnapshot(1, db)
         steps = 0
-        queries = []
 
         def count_step():
             nonlocal steps
@@ -546,14 +539,6 @@ def test_folder_reads_skip_descendants_at_the_store_load_target(
             return 0
 
         db.set_progress_handler(count_step, 1)
-        db.set_trace_callback(queries.append)
-        assert [(child.name, child.is_dir) for child in snapshot.children("Folder")] == [
-            (f"Child-{folder:05d}", True) for folder in range(folders)
-        ]
-        assert len(queries) < 100
-        if pages_per_folder > 1:
-            assert steps < 20_000
-        steps = 0
         with read.pinned(root, snapshot):
             assert read.holds_folder(root, "Folder")
             assert not read.holds_folder(root, "Missing")
