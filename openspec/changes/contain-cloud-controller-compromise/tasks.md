@@ -20,6 +20,10 @@
 - [x] 3.3 Substrate (separate repository): add the grant key and sign export and import grants on the request rows. Restore grants move to task 3.5.
 - [ ] 3.4 Accept a valid gateway proof without the bearer on `/mcp`, `/upload` and `/download`, and bind the owner from the proof (D1 migration step 1). Let the cell start without the token, and let every reader of the cell's own ID, capture's scope included, take it from `EXOMEM_CLOUD_CELL_ID`. Evidence: a rehearsal cell serves a request with only a proof, and refuses a request with neither credential.
 - [ ] 3.5 Substrate (separate repository) and `cellctl`: add operator confirmation of the exact source and destination for manual restores. Verify the independent evidence for automatic rollback and move. Add and relay a signed grant for the exact attempt and mounted storage. Prove both restore forms handle retry and refuse changed storage, expired grants and writes after the cell resumes before task 5.1 enforces restores.
+  - Operator preparation: verify the snapshot and bound target, confirm the preview in Substrate and retire expired previews.
+  - Execution: prove per-Pod exclusivity on the pinned storage classes. Enrol a disposable cell under the D3 policy and prove the fence through mount, cleanup and etcd recovery.
+  - Authority: issue and consume the grant for the mounted Pod. Exercise restic and clone recovery, manual undo, failed upgrade rollback, node loss and planned moves.
+  - Compatibility: prove the enforcing restore-worker image against the supported serving rollback images. Retain report mode for catalogue-prewarm cells until their serving workflow can share the fence.
 
 ## 4. Command pin
 
