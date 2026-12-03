@@ -22,4 +22,4 @@ Cloud cells on the same host share its kernel. A Kata virtual machine gives a ce
 
 ## Impact
 
-The canary uses the existing K3s host role, Helm admission policy, cellctl renderers and backup and restore Jobs. It uses disposable claims and an isolated backup destination with its own credentials. This proposal authorizes no installation, purchase or live rollout.
+The canary uses the existing K3s host role, Helm admission policy, cellctl renderers and backup and restore Jobs. It uses disposable claims and trial-only backup and export staging destinations with scoped credentials and grants. This proposal authorizes no installation, purchase or live rollout.

@@ -3,7 +3,7 @@
 ## 1. Qualify the dedicated test hosts
 
 - [ ] 1.1 Pin patched host and guest artifacts. Verify repeat installation, the effective handler, and guest pressure reporting in the isolated K3s cluster.
-- [ ] 1.2 Use disposable encrypted claims and scoped backup credentials. Verify the admitted mount layout, writes, remount, backup and full export with narrow spool access.
+- [ ] 1.2 Verify trial-only backup and export destinations and scoped credentials. Prove writes, remount, backup and full export with the enforced spool-only mount.
 
 ## 2. Admit the selected workload
 
@@ -16,6 +16,6 @@
 ## 3. Decide whether to expand
 
 - [ ] 3.1 Compare both runtimes on the same host class, storage and data. Record latency, resource pressure, projected density, and serving and recovery host costs.
-- [ ] 3.2 Fence the source and verify the replacement's binding through the read-only placement Job. Restore the Kata-produced backup and verify the recovered data.
+- [ ] 3.2 Fence the source and place the verified replacement under custody before restore. Restore the Kata-produced backup and verify the recovered data.
 - [ ] 3.3 Prove refusal of a restore outside the authorized snapshot or replacement volume. Verify tenant restore authorization before tenant recovery qualification.
 - [ ] 3.4 Before tenant rollout, prove normal Job overlap at the proposed occupancy with competing disposable cells and verify the replacement reserve.

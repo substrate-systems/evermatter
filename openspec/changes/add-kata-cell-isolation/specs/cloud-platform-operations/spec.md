@@ -56,11 +56,11 @@ An operator-owned custody hold SHALL bind the original namespace, claim and phys
 #### Scenario: The operator authorizes a replacement after node loss
 
 - **WHEN** the operator fences the lost source and authorizes node-loss recovery
-- **THEN** the platform retains the original volume. An operator-authorized placement Job binds the replacement claim with a read-only container mount. The platform admits a restore only after verifying that binding and the authorized snapshot. It keeps serving stopped until the operator verifies and protects the replacement volume.
+- **THEN** the platform retains the original volume. An operator-authorized placement Job binds the replacement claim with a read-only container mount. The platform holds the verified replacement binding before admitting a restore for the authorized snapshot. Serving stays stopped through recovery verification.
 
 ### Requirement: The operator qualifies Kata before serving tenant data
 
-The operator SHALL qualify the pinned runtime and production storage configuration in an isolated cluster, using a disposable cell and its own backup destination and credentials. Qualification SHALL use a dedicated source host and a separate qualified recovery host. Qualification SHALL preserve existing service and recovery gates. The platform SHALL account for pod overhead in scheduling and namespace quota.
+The operator SHALL qualify the pinned runtime and production storage configuration in an isolated cluster, using a disposable cell and scoped credentials for trial-only backup and export destinations. Qualification SHALL use a dedicated source host and a separate qualified recovery host. Qualification SHALL preserve existing service and recovery gates. The platform SHALL account for Pod overhead in scheduling and namespace quota.
 
 #### Scenario: A disposable cell is qualified
 
