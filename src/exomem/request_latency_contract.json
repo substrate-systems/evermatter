@@ -32,7 +32,7 @@
         "store_occupancy_per_wall_second": {"cell": "contended", "reference_from": "store_occupancy_per_committed_save_ms"},
         "ordinary_write_warm_p95_ms": {"cell": "uncontended", "latency_bar": "ordinary-write-warm"},
         "retry_share_outside_overlay": {"max": 0.01},
-        "overlay_window_ms": {"cell": "contended", "stage": "S1", "latency_bar": "store-load-warm-up", "requirement": "openspec/changes/keep-saves-off-the-store-thread/specs/write-path-resilience/spec.md#requirement-no-corpus-build-or-reconcile-runs-on-the-store-thread"},
+        "overlay_window_ms": {"cell": "contended", "stage": "S1", "max_from_bar": "store-load-warm-up", "requirement": "openspec/changes/keep-saves-off-the-store-thread/specs/write-path-resilience/spec.md#requirement-no-corpus-build-or-reconcile-runs-on-the-store-thread"},
         "wal_frames_at_cell_end": {"max_from": "wal_frame_limit"},
         "publication_refusals": {"max_from_arm": "baseline"},
         "store_thread_corpus_builds": {"max": 0, "requirement": "openspec/changes/keep-saves-off-the-store-thread/specs/write-path-resilience/spec.md#requirement-no-corpus-build-or-reconcile-runs-on-the-store-thread"},
