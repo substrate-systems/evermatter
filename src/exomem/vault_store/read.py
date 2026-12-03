@@ -99,6 +99,7 @@ class AuditPageChange:
     path: str | None
     from_path: str | None
     at: str
+    operation: str
 
 
 @dataclass
@@ -261,7 +262,8 @@ class StoreSnapshot:
     def audit_page_window(self, after: int, *, limit: int) -> tuple[AuditPageChange, ...]:
         """The leading audit rows after a point, including both paths of a move."""
         rows = self.connection.execute(
-            "SELECT seq, revision, path, from_path, at FROM store_audit WHERE seq > ? ORDER BY seq LIMIT ?",
+            "SELECT seq, revision, path, from_path, at, operation FROM store_audit "
+            "WHERE seq > ? ORDER BY seq LIMIT ?",
             (after, limit),
         )
         return tuple(AuditPageChange(*row) for row in rows)

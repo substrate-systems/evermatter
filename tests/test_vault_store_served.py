@@ -1377,9 +1377,19 @@ def test_records_coverage_recovers_a_save_after_its_worker_exits(stored, monkeyp
                     stored, manifest_path, authorize_path=writer._operation.allows_file,
                 )
 
+        def due_rows():
+            writer = bound_writer(stored)
+            with writer.read_snapshot():
+                after_grace = dt.datetime.now(dt.UTC) + dt.timedelta(hours=due_state.OBSERVATION_GRACE_HOURS)
+                return due_state.served_entries(stored, now=after_grace)
+
         with request_scope(owner_principal(surface="mcp")):
-            _until(lambda: ref in runtime.read_served(stored, coverage)["pending"], seconds=5)
-            assert runtime.read_served(stored, coverage)["complete"] is True
+            _until(lambda: any(
+                row["category"] == "unreflected_observations" and row["path"] == replay["path"]
+                for row in runtime.read_served(stored, due_rows)
+            ), seconds=5)
+            readings = runtime.read_served(stored, coverage)
+            assert readings["complete"] is True and ref in readings["pending"]
 
 
 @pytest.mark.parametrize("interleave", ["none", "record", "record_then_edit"])
@@ -1462,6 +1472,7 @@ def test_a_served_read_repairs_an_observation_missed_after_commit(
 
 def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkeypatch):
     from granted_writer import grant_writer
+    from test_collection_store_s1_gate import _until
     from test_collection_store_writer import CID, manifest_path, manifest_text
 
     from exomem import due_state
@@ -1523,6 +1534,7 @@ def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkey
             with request_scope(principal):
                 return server.read_beside(read_coverage, initial=None, progress=False, queue=False)
 
+        _until(lambda: coverage(visible, restricted)["complete"])
         before = coverage(visible, restricted)
         assert len(before["pending"]) == 1
         assert visible in target_builds
