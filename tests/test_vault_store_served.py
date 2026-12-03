@@ -3092,3 +3092,171 @@ def test_a_restricted_save_succeeds_beside_a_summary_collection_it_cannot_see(
     assert read.owned_bytes(stored, reply["path"]) is not None
     assert "Fauna" not in json.dumps(reply) and hidden not in json.dumps(reply)
     assert error.value.code == "COLLECTION_NOT_FOUND"
+
+
+@pytest.fixture
+def restricted_summary(stored, tmp_path, monkeypatch):
+    from granted_writer import grant_writer
+    from test_collection_store_writer import CID, manifest_path, manifest_text
+
+    from exomem.collection_store import capability
+    from exomem.vocabulary import instances
+
+    hidden = "55555555-5555-4555-8555-555555555555"
+    manifest = manifest_path().replace("Work", "Fauna")
+    overview = f"{Path(manifest).parent.as_posix()}/Summary/_summary.md"
+    monkeypatch.setattr(
+        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1},
+    )
+    # A summary's own path passes the connector floor, but the canonical manifest is withheld.
+    govern(stored, manifest)
+    principal = grant_writer(
+        stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+        writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"],
+        config_dir=tmp_path.parent,
+    )("external")
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    text = (
+        manifest_text().replace(CID, hidden).replace("title: Work", "title: Fauna")
+        .replace(
+            "strategy: markdown-items\n  source: Items\n", "strategy: sqlite\n  source: Summary\n",
+        )
+    )
+    with store_thread(stored):
+        call(stored, "record_memory", action="create", why="declare a census",
+             manifest_path=manifest, manifest_text=text)
+        call(stored, "record_memory", action="append", collection=hidden, why="complete a census",
+             item={"title": "Quokka census", "count": 1})
+        publish = projector.store_thread_runner(stored)
+        publish(lambda writer: writer.reconcile_views(pending_only=True))
+        assert read.page_exists(stored, overview)
+        yield principal, overview, hidden
+
+
+def test_restricted_history_drops_events_that_name_a_withheld_summary(
+    stored, restricted_summary, monkeypatch,
+):
+    from test_collection_store_writer import manifest_path
+
+    from exomem.collection_store import history, preview
+    from exomem.governance import connector_boundary
+
+    principal, _overview, hidden = restricted_summary
+    server = runtime._SERVERS[stored.resolve()]
+
+    def collect():
+        writer = preview.bound_writer(stored)
+        with writer.read_snapshot():
+            operation = writer._operation
+            manifest = operation.field_manifest(hidden)
+            return history.agent_history(writer, manifest), operation.allows_history_path(ALPHA)
+
+    with request_scope(principal):
+        events, note_allowed = server.call(collect, read_only=True, wake_maintenance=False)
+
+    assert events == {
+        "status": "history_incomplete", "complete": False, "truncated": False, "events": [],
+    }
+    assert note_allowed
+    folder = (Path(manifest_path()).parent / "Items").as_posix()
+    former_path = f"{folder}/Former item.md"
+
+    def owner_topology():
+        writer = preview.bound_writer(stored)
+        with writer.read_snapshot():
+            operation = writer._operation
+            return (
+                operation.allows_history_path(folder), operation.allows_history_path(former_path),
+                operation.allows_file(former_path),
+            )
+
+    with request_scope(owner_principal(surface="mcp")):
+        topology = server.call(owner_topology, read_only=True, wake_maintenance=False)
+        assert topology == (True, True, False)
+
+    permits = connector_boundary.permits
+    with monkeypatch.context() as connector:
+        connector.setattr(
+            connector_boundary, "permits",
+            lambda root, path, who, **kwargs: path != folder and permits(root, path, who, **kwargs),
+        )
+        with request_scope(owner_principal(surface="mcp")):
+            topology = server.call(owner_topology, read_only=True, wake_maintenance=False)
+            assert topology == (False, True, False)
+
+
+def test_restricted_summary_egress_withholds_the_owner_snapshot(stored, restricted_summary):
+    from exomem import get_page
+    from exomem.governance import egress
+
+    principal, overview, _hidden = restricted_summary
+    server = runtime._SERVERS[stored.resolve()]
+    summary = get_page.get_page(stored, path=overview)
+    note = get_page.get_page(stored, path=ALPHA)
+    assert "Fauna: summary" in summary.content
+
+    def release(page):
+        assert egress.content_permits(stored, page.path, principal, snapshot=page.content.encode())
+        return egress.annotate_page(
+            stored, page.as_dict(), snapshot_content=page.content, include_raw=True,
+        )
+
+    with request_scope(principal):
+        assert server.call(lambda: release(summary), read_only=True, wake_maintenance=False) is None
+        ordinary = server.call(lambda: release(note), read_only=True, wake_maintenance=False)
+
+    assert "The lighthouse keeper logs the tide" in ordinary["content"]
+
+
+def test_restricted_current_state_skips_a_withheld_profile(stored, restricted_summary):
+    from exomem import working_set_state
+
+    principal, overview, _hidden = restricted_summary
+    server = runtime._SERVERS[stored.resolve()]
+    # The summary has a metric and the ordinary profile has a title.
+    anchors = (
+        SimpleNamespace(kind="resource", path=overview),
+        SimpleNamespace(kind="resource", path=ALPHA),
+    )
+    with request_scope(principal):
+        entries = server.call(
+            lambda: working_set_state.current_state_for(
+                stored, anchors=anchors, state_fields=("metric", "title"),
+            ),
+            read_only=True, wake_maintenance=False,
+        )
+
+    assert [(entry["path"], entry["source"], entry["statement"]) for entry in entries] == [
+        (ALPHA, "profile", "title: Alpha"),
+    ]
+
+
+def test_restricted_record_delta_keeps_a_withheld_projection_join(stored, restricted_summary):
+    from test_collection_store_writer import CID
+
+    from exomem import due_state
+
+    principal, overview, _hidden = restricted_summary
+    # A stale saved join still names the projection. A separate join has a readable ordinary page.
+    family = "unreflected_outcomes"
+    visible = {"due_since": "2026-03-01", "component": {"joined": [[ALPHA, "note"]]}}
+    withheld = {"due_since": "2026-03-01", "component": {"joined": [[overview, "projection"]]}}
+    due_state.save(stored, {
+        "version": due_state.SCHEMA_VERSION,
+        "categories": {family: {ALPHA: {"open": [visible]}, BETA: {"open": [withheld]}}},
+    })
+
+    def update(writer):
+        with writer.read_snapshot():
+            manifest = writer._operation.field_manifest(CID)
+            due_state.apply_record_write_delta(
+                stored, manifest, path=f"{Path(manifest.path).parent.as_posix()}/Items/Current.md",
+                key="current", values={"title": "Current"},
+            )
+
+    with request_scope(principal):
+        projector.store_thread_runner(stored)(update)
+
+    assert due_state.load(stored)["categories"][family] == {
+        ALPHA: {"open": [visible]}, BETA: {"open": [withheld]},
+    }
