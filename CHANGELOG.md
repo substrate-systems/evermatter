@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.221.1](https://github.com/substrate-systems/evermatter/compare/v0.221.0...v0.221.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **media:** retire legacy picture captions and tags ([#3629](https://github.com/substrate-systems/evermatter/issues/3629)) ([10a3ec1](https://github.com/substrate-systems/evermatter/commit/10a3ec19eb4f83230218c7939aaefe0c714e270b))
+* **recall:** report when a topic brief runs out of time ([#3609](https://github.com/substrate-systems/evermatter/issues/3609)) ([f4ff997](https://github.com/substrate-systems/evermatter/commit/f4ff9979db5b3ab53dcef1909905a9cd4e9a0f5b))
+* **recall:** route Planning leads to the right query ([#3632](https://github.com/substrate-systems/evermatter/issues/3632)) ([bd1b685](https://github.com/substrate-systems/evermatter/commit/bd1b68507b767fbd1bd3e4d3b3e7fa7ab96e1464))
+* **release:** reuse caches from successful runs only ([#3628](https://github.com/substrate-systems/evermatter/issues/3628)) ([a198f7d](https://github.com/substrate-systems/evermatter/commit/a198f7d0b59804c2e5364adbad900b94c8288dc2))
+
 ## [0.221.0](https://github.com/substrate-systems/evermatter/compare/v0.220.0...v0.221.0) (2026-12-03)
 
 
