@@ -350,12 +350,18 @@ class SpoolSink:
             self._part.flush()
 
     def close(self) -> None:
-        if self._part is not None:
-            self._part.close()
+        try:
+            if self._part is not None:
+                self._part.close()
+        except OSError:
+            # The unpublished part is discarded. Preserve the pack failure
+            # if closing its buffer also fails.
+            pass
+        finally:
             self._part = None
-        if self._pending is not None:
-            self._pending.unlink(missing_ok=True)
-            self._pending = None
+            if self._pending is not None:
+                self._pending.unlink(missing_ok=True)
+                self._pending = None
 
     def finish(self) -> dict:
         if self._part is not None and self._part_size:
