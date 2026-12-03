@@ -7,14 +7,17 @@ import hashlib
 import json
 import os
 import string
+import subprocess
 import tempfile
 import time
 import uuid
+from contextlib import aclosing
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 
+from . import state_paths
 from .cloud_import_client import (
     CloudImportClientConfig,
     add_endpoint_arguments,
@@ -26,6 +29,9 @@ PACKING_DEADLINE_SECONDS = 3600
 LINK_DEADLINE_SECONDS = 120
 POLL_SECONDS = 5.0
 CHUNK_BYTES = 1 << 20
+TRANSFER_IDLE_SECONDS = 120
+PROTECTED_FORMAT = "age-v1"
+KEY_COMMAND_TIMEOUT_SECONDS = 10
 
 
 class CloudExportError(Exception):
@@ -37,8 +43,8 @@ class CloudExportError(Exception):
         self.message = message
 
 
-async def _api_json(api: httpx2.AsyncClient, method: str, url: str) -> tuple[int, dict]:
-    response = await api.request(method, url)
+async def _api_json(api: httpx2.AsyncClient, method: str, url: str, *, payload: dict | None = None) -> tuple[int, dict]:
+    response = await api.request(method, url, json=payload)
     if response.status_code == 404 and method == "GET":
         raise CloudExportError("EXPORTS_NOT_OFFERED", "this Cloud deployment does not offer exports yet")
     if response.is_error:
@@ -69,58 +75,145 @@ async def _wait_until_ready(api: httpx2.AsyncClient, url: str, wanted: str | Non
         await asyncio.sleep(poll_seconds)
 
 
-async def _issue_link(api: httpx2.AsyncClient, url: str, poll_seconds: float, deadline_seconds: float) -> str:
+async def _issue_link(api: httpx2.AsyncClient, url: str, poll_seconds: float, deadline_seconds: float,
+                      *, protected: bool) -> dict:
     deadline = time.monotonic() + deadline_seconds
     while True:
-        status, body = await _api_json(api, "POST", url)
+        status, body = await _api_json(api, "POST", url, payload={"format": PROTECTED_FORMAT} if protected else None)
         if status == 200:
-            return body["url"]
+            return body
         if time.monotonic() >= deadline:
             raise CloudExportError("LINK_PENDING", "the download link was not issued in time; run this command again")
         await asyncio.sleep(poll_seconds)
 
 
-async def _download(link: str, out_dir: Path, final: Path, size: int | None, sha256: str, transport) -> None:
+def _protected_link(body: dict, export_id: str) -> tuple[str, int, str]:
+    """Use only the authenticated link response for encrypted archive verification."""
+    url, version = body.get("url"), body.get("version_id")
+    size, digest = body.get("ciphertext_bytes"), body.get("ciphertext_sha256")
+    if (body.get("format") != PROTECTED_FORMAT or body.get("export_id") != export_id
+            or not isinstance(url, str) or not isinstance(version, str) or not version
+            or type(size) is not int or size <= 0 or not isinstance(digest, str)
+            or len(digest) != 64 or not all(char in string.hexdigits for char in digest)):
+        raise CloudExportError("LINK_UNVERIFIED", "the encrypted link has no verified export binding")
+    if parse_qs(urlsplit(url).query, keep_blank_values=True).get("versionId") != [version]:
+        raise CloudExportError("LINK_UNVERIFIED", "the encrypted link does not name the verified storage version")
+    return url, size, digest.lower()
+
+
+def _identity_path(api_base: str, export_id: str) -> Path:
+    endpoint = hashlib.sha256(api_base.encode()).hexdigest()
+    return state_paths.state_store_root() / "cloud-export-keys" / f"{endpoint}-{export_id}.age-key"
+
+
+def _request_recipient(identity: Path) -> str:
+    """Keep the same local key if the owner retries a request whose outcome is unknown."""
+    if identity.is_symlink():
+        raise CloudExportError("IDENTITY_UNAVAILABLE", "the local export identity must be a regular file")
+    try:
+        if not identity.exists():
+            identity.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            subprocess.run(["age-keygen", "-o", str(identity)], check=True, capture_output=True,
+                           timeout=KEY_COMMAND_TIMEOUT_SECONDS)
+        if not identity.is_file():
+            raise CloudExportError("IDENTITY_UNAVAILABLE", "the local export identity must be a regular file")
+        result = subprocess.run(["age-keygen", "-y", str(identity)], check=True, capture_output=True,
+                                timeout=KEY_COMMAND_TIMEOUT_SECONDS, text=True)
+    except FileNotFoundError:
+        raise CloudExportError("AGE_UNAVAILABLE", "install age and age-keygen to request an encrypted export") from None
+    except (OSError, subprocess.SubprocessError):
+        raise CloudExportError("IDENTITY_UNAVAILABLE", "the local export identity could not be prepared") from None
+    recipient = result.stdout.strip()
+    # A native X25519 recipient has the age HRP and exactly 32 encoded key bytes.
+    if not recipient.startswith("age1") or len(recipient) != 62:
+        raise CloudExportError("IDENTITY_UNAVAILABLE", "the local export identity must use an age X25519 key")
+    return recipient
+
+
+async def _verified_chunks(link: str, size: int | None, sha256: str, transport):
     parts = urlsplit(link)
     if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
         raise CloudExportError("LINK_NOT_HTTPS", "the download link is not a plain https URL")
+    digest, written = hashlib.sha256(), 0
+    # No auth and no redirects: the OAuth bearer never reaches storage, and a redirect
+    # could carry the archive request to a host the link did not name.
+    async with httpx2.AsyncClient(transport=transport, follow_redirects=False,
+                                  timeout=httpx2.Timeout(30, read=TRANSFER_IDLE_SECONDS)) as storage:
+        async with storage.stream("GET", link) as response:
+            if response.is_redirect:
+                raise CloudExportError("LINK_REDIRECTED", "the download link redirected; refusing to follow it")
+            if response.status_code != 200:
+                raise CloudExportError("DOWNLOAD_REFUSED", "the storage service refused the download")
+            declared = response.headers.get("content-length")
+            if size is not None and declared is not None and declared != str(size):
+                raise CloudExportError("SIZE_MISMATCH", "the download size differs from the export record")
+            # Raw bytes, so the digest covers exactly what storage sent.
+            async for chunk in response.aiter_raw(CHUNK_BYTES):
+                written += len(chunk)
+                if size is not None and written > size:
+                    raise CloudExportError("SIZE_MISMATCH", "the download is larger than the export record")
+                digest.update(chunk)
+                yield chunk
+    if size is not None and written != size:
+        raise CloudExportError("SIZE_MISMATCH", "the download is smaller than the export record")
+    if digest.hexdigest() != sha256:
+        raise CloudExportError("DIGEST_MISMATCH", "the download does not match the export's recorded digest")
+
+
+async def _decrypt_chunks(chunks, identity_file: Path, output) -> None:
+    """Keep the identity local and stream decrypted bytes to the private pending file."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "age", "--decrypt", "--identity", str(identity_file.absolute()), stdin=asyncio.subprocess.PIPE,
+            stdout=output, stderr=asyncio.subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        raise CloudExportError("AGE_UNAVAILABLE", "install age to download an encrypted export") from None
+    assert process.stdin is not None
+    try:
+        async for chunk in chunks:
+            process.stdin.write(chunk)
+            await asyncio.wait_for(process.stdin.drain(), TRANSFER_IDLE_SECONDS)
+        process.stdin.close()
+        if await asyncio.wait_for(process.wait(), TRANSFER_IDLE_SECONDS) != 0:
+            raise CloudExportError("DECRYPTION_FAILED", "the encrypted export could not be opened with this identity")
+    except (BrokenPipeError, ConnectionResetError) as error:
+        raise CloudExportError("DECRYPTION_FAILED", "the encrypted export could not be opened with this identity") from error
+    except TimeoutError as error:
+        raise CloudExportError("DECRYPTION_TIMED_OUT", "the encrypted export could not be decrypted in time") from error
+    finally:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            await process.wait()
+
+
+async def _download(link: str, out_dir: Path, final: Path, size: int | None, sha256: str, transport,
+                    identity_file: Path | None = None) -> None:
+    if identity_file is not None and identity_file.resolve() == final.resolve():
+        raise CloudExportError("IDENTITY_OUTPUT_COLLISION", "choose an output folder that does not contain the identity file")
     descriptor, pending_name = tempfile.mkstemp(prefix=".exomem-export-", suffix=".part", dir=out_dir)
     pending = Path(pending_name)
     try:
-        digest, written = hashlib.sha256(), 0
         with os.fdopen(descriptor, "wb") as output:
-            # No auth and no redirects: the OAuth bearer never reaches storage, and a redirect
-            # could carry the archive request to a host the link did not name.
-            async with httpx2.AsyncClient(transport=transport, follow_redirects=False,
-                                          timeout=httpx2.Timeout(30, read=120)) as storage:
-                async with storage.stream("GET", link) as response:
-                    if response.is_redirect:
-                        raise CloudExportError("LINK_REDIRECTED", "the download link redirected; refusing to follow it")
-                    if response.status_code != 200:
-                        raise CloudExportError("DOWNLOAD_REFUSED", "the storage service refused the download")
-                    declared = response.headers.get("content-length")
-                    if size is not None and declared is not None and declared != str(size):
-                        raise CloudExportError("SIZE_MISMATCH", "the download size differs from the export record")
-                    # Raw bytes, so the digest covers exactly what storage sent.
-                    async for chunk in response.aiter_raw(CHUNK_BYTES):
-                        written += len(chunk)
-                        if size is not None and written > size:
-                            raise CloudExportError("SIZE_MISMATCH", "the download is larger than the export record")
-                        digest.update(chunk)
+            async with aclosing(_verified_chunks(link, size, sha256, transport)) as chunks:
+                if identity_file is not None:
+                    await _decrypt_chunks(chunks, identity_file, output)
+                else:
+                    async for chunk in chunks:
                         output.write(chunk)
             output.flush()
             os.fsync(output.fileno())
-        if size is not None and written != size:
-            raise CloudExportError("SIZE_MISMATCH", "the download is smaller than the export record")
-        if digest.hexdigest() != sha256:
-            raise CloudExportError("DIGEST_MISMATCH", "the download does not match the export's recorded digest")
         os.replace(pending, final)
     finally:
         pending.unlink(missing_ok=True)
 
 
 async def download_export(config: CloudImportClientConfig, out_dir: Path, *, export_id: str | None = None,
-                          api=None, download_transport=None, poll_seconds: float = POLL_SECONDS,
+                          identity_file: Path | None = None, request_new: bool = False, api=None, download_transport=None,
+                          poll_seconds: float = POLL_SECONDS,
                           packing_deadline: float = PACKING_DEADLINE_SECONDS,
                           link_deadline: float = LINK_DEADLINE_SECONDS) -> dict:
     """Wait for the export, fetch its short-lived link, and keep the archive only if it verifies."""
@@ -128,23 +221,43 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
     own_api = api is None
     if api is None:
         api = authorized_api_client(config)
-    base = config.api_base_url.rstrip("/") + "/api/exomem/cloud/exports"
+    origin = config.api_base_url.rstrip("/")
+    base = origin + "/api/exomem/cloud/exports"
     try:
+        if request_new:
+            export_id = str(uuid.UUID(export_id)) if export_id is not None else str(uuid.uuid4())
+            identity_file = _identity_path(origin, export_id)
+            recipient = await asyncio.to_thread(_request_recipient, identity_file)
+            await _api_json(api, "POST", base, payload={
+                "export_id": export_id, "format": PROTECTED_FORMAT, "recipient": recipient,
+            })
         display = await _wait_until_ready(api, base, export_id, poll_seconds, packing_deadline)
         # The id becomes a file name, so it must be a UUID whatever the server sent.
         ready_id = str(uuid.UUID(display["export_id"]))
-        sha256 = str(display.get("archive_sha256") or "").lower()
-        # A format check on a digest field: without a verifiable digest the archive is never kept.
-        if len(sha256) != 64 or not all(char in string.hexdigits for char in sha256):
-            raise CloudExportError("DIGEST_UNAVAILABLE", "the export record has no digest to verify against")
-        size = display.get("archive_bytes")
-        link = await _issue_link(api, f"{base}/{ready_id}/link", poll_seconds, link_deadline)
+        if identity_file is None:
+            managed = _identity_path(origin, ready_id)
+            if managed.is_file() and not managed.is_symlink():
+                identity_file = managed
+        if identity_file is not None:
+            binding = await _issue_link(api, f"{base}/{ready_id}/link", poll_seconds, link_deadline, protected=True)
+            link, size, sha256 = _protected_link(binding, ready_id)
+        else:
+            sha256 = str(display.get("archive_sha256") or "").lower()
+            # A format check on a digest field: without a verifiable digest the archive is never kept.
+            if len(sha256) != 64 or not all(char in string.hexdigits for char in sha256):
+                raise CloudExportError("DIGEST_UNAVAILABLE", "the export record has no digest to verify against")
+            size = display.get("archive_bytes")
+            binding = await _issue_link(api, f"{base}/{ready_id}/link", poll_seconds, link_deadline, protected=False)
+            if binding.get("format") == PROTECTED_FORMAT:
+                raise CloudExportError("IDENTITY_REQUIRED", "provide the local identity for this encrypted export")
+            link = binding["url"]
         final = out_dir / f"exomem-export-{ready_id}.zip"
-        await _download(link, out_dir, final, size, sha256, download_transport)
+        await _download(link, out_dir, final, size, sha256, download_transport, identity_file)
     finally:
         if own_api:
             await api.aclose()
-    return {"export_id": ready_id, "path": str(final), "bytes": final.stat().st_size, "sha256": sha256}
+    digest_field = "ciphertext_sha256" if identity_file is not None else "sha256"
+    return {"export_id": ready_id, "path": str(final), "bytes": final.stat().st_size, digest_field: sha256}
 
 
 def _uuid_text(value: str) -> str:
@@ -160,16 +273,23 @@ def main(argv=None) -> int:
         description="Download your Cloud export to a folder, verified against its recorded digest.")
     parser.add_argument("--out", type=Path, required=True, help="Folder that receives the archive.")
     parser.add_argument("--export-id", type=_uuid_text, help="Only download this export.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--identity", type=Path, help="Local age identity file for the encrypted export.")
+    mode.add_argument("--request", action="store_true", help="Request an encrypted export with a key kept on this machine.")
     add_endpoint_arguments(parser)
     args = parser.parse_args(argv)
+    export_id = args.export_id or (str(uuid.uuid4()) if args.request else None)
     try:
         config = CloudImportClientConfig(args.mcp_url, args.api_base_url, args.oauth_client_id)
-        result = asyncio.run(download_export(config, args.out, export_id=args.export_id))
+        result = asyncio.run(download_export(config, args.out, export_id=export_id,
+                                             identity_file=args.identity, request_new=args.request))
     except CloudExportError as error:
-        print(json.dumps({"ok": False, "error": error.code, "message": error.message}))
+        print(json.dumps({"ok": False, "error": error.code, "message": error.message,
+                          **({"export_id": export_id} if args.request else {})}))
         return 1
     except Exception as error:  # noqa: BLE001 -- a transport error message can contain the download link
-        print(json.dumps({"ok": False, "error": type(error).__name__}))
+        print(json.dumps({"ok": False, "error": type(error).__name__,
+                          **({"export_id": export_id} if args.request else {})}))
         return 1
     print(json.dumps({"ok": True, **result}))
     return 0
