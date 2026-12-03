@@ -3072,9 +3072,16 @@ class OperationAuthorization:
 
         if not raw_protection.permits(self.root, path, self.who):
             return False
-        targets = self.projection_subjects(path)
+        try:
+            targets = self.projection_subjects(path)
+        except collections.CollectionError as error:
+            if error.code != "COLLECTION_NOT_FOUND":
+                raise
+            return False
         if targets:
             return all(self.decision(subject).level >= 6 for subject in targets)
+        # A historical path can be a source directory or a moved view without a
+        # current projection. Check that path's own permissions.
         return self._allows_path_metadata(path)
 
     def _allows_path_metadata(
