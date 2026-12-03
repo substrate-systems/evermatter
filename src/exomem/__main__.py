@@ -2988,7 +2988,7 @@ def _intake_main(argv: list[str]) -> int:
             "dismissal of a failed one. The service applies queued saves by itself."
         ),
     )
-    parser.add_argument("--vault", help="vault root; defaults to the configured vault")
+    parser.add_argument("--vault", help="vault root (default: $EXOMEM_VAULT_PATH)")
     subcommands = parser.add_subparsers(dest="command", required=True)
     list_parser = subcommands.add_parser("list", help="list queued, applying and failed saves")
     list_parser.add_argument("--limit", type=int, default=50, help="most saves to list, at most 50")
@@ -3007,7 +3007,11 @@ def _intake_main(argv: list[str]) -> int:
     from .cli_ops import OpError
     from .vault import resolve_vault
 
-    root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
+    try:
+        root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
+    except RuntimeError as e:
+        print(f"evermatter intake: {e}", file=sys.stderr)
+        return 1
     try:
         if args.command == "list":
             result = write_intake.read(root, limit=args.limit, continuation=args.continuation)
