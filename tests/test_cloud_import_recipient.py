@@ -54,16 +54,15 @@ def test_only_the_proved_import_returns_its_prepared_public_key(vault, monkeypat
         _run(app, scenario)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="requires the Cloud filesystem")
+@pytest.mark.skipif(os.name == "nt" or shutil.which("age-keygen") is None, reason="requires the Cloud age-keygen")
 def test_recipient_lookup_refuses_a_link_to_another_import_key(vault, monkeypatch):
     import_id = str(uuid.uuid4())
-    prepared = vault.parent / ".import-keys"
-    other_identity = prepared / str(uuid.uuid4()) / "identity"
-    other_identity.parent.mkdir(parents=True)
-    other_identity.write_bytes(b"the identity of another import")
-    (prepared / import_id).symlink_to(other_identity.parent, target_is_directory=True)
-
     with _cell_with_keys(monkeypatch, upload_key=False, proof_key=True) as (key, app):
+        other_id = str(uuid.uuid4())
+        cloud_import_job.prepare(vault.parent, other_id, CELL_ID)
+        prepared = vault.parent / ".import-keys"
+        (prepared / import_id).symlink_to(prepared / other_id, target_is_directory=True)
+
         async def scenario(client):
             result = await client.get("/import-recipient", params={"import_id": import_id}, headers=_proof(key, import_id))
             assert result.status_code == 503
