@@ -1438,11 +1438,12 @@ def _job_name_for_hold(spec: CellManifestSpec, base: str) -> str:
     return hold_job_name(base, spec.hold_started_at)
 
 
-def _restic_repo(cell_id: str, bucket_name: str, endpoint: str) -> str:
+def _restic_repo(cell_id: str, bucket_name: str, endpoint: str, *, generation: int | None = None) -> str:
     # D8 amendment: restic reaches B2 through its S3-compatible endpoint, not
     # its native "b2:" backend, so a local S3 server (MinIO in 3.10) is a
     # faithful test double for the real thing.
-    return f"s3:{endpoint}/{bucket_name}/cells/{cell_id}"
+    base = f"s3:{endpoint}/{bucket_name}/cells/{cell_id}"
+    return base if generation is None else f"{base}/repo-{generation}"
 
 
 def restic_verification_repository(cell_id: str, *, bucket_name: str, endpoint: str) -> str:

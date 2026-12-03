@@ -11,7 +11,7 @@ never prints it.
 
     scratch                restore a snapshot into a new scratch namespace beside the cell
     in-place               restore a snapshot onto the stopped cell's own volume
-    preview                read a restore destination for operator confirmation in Substrate
+    preview                verify the selected backup and read the operator's restore destination
     helper-pod             start a pod on the cell's volume or a scratch volume
     idle                   exit 0 only when the cell has no conflicting Job or hold
     running-pods           print the Pods that could still use the cell volume
@@ -28,6 +28,7 @@ import base64
 import datetime as dt
 import ipaddress
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -63,6 +64,7 @@ from cellctl.manifests import (  # noqa: E402
     CellManifestSpec,
     _container_security_context,
     _pod_security_fields,
+    _restic_repo,
     backup_job_store,
     is_restic_verification_pod_spec,
     namespace_name,
@@ -91,6 +93,7 @@ SCRATCH_DOCUMENTS = {
 FINISHED_PHASES = {"Succeeded", "Failed"}
 WORKLOAD_REQUEST_SECONDS = 10
 WORKLOAD_COMMAND_SECONDS = 12
+SNAPSHOT_CHECK_SECONDS = 30
 
 
 @dataclass(frozen=True)
@@ -342,10 +345,27 @@ def _cell_data_claim(kubeconfig: str, namespace: str) -> dict:
     return _get(kubeconfig, "pvc", "cell-data", namespace)
 
 
+def _verify_restore_snapshot(repository: str, snapshot: str) -> None:
+    if os.environ.get("RESTIC_REPOSITORY") != repository or os.environ.get("RESTIC_REPOSITORY_FILE"):
+        raise ValueError("set RESTIC_REPOSITORY to the selected cell's repository under existing backup custody")
+    try:
+        result = subprocess.run(
+            ["restic", "--no-lock", "--no-cache", "cat", "snapshot", snapshot],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=SNAPSHOT_CHECK_SECONDS, check=False,
+        )
+    except FileNotFoundError:
+        raise RuntimeError("install the release's restic binary to check the selected snapshot") from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("repository check timed out, retry with working access to the selected repository") from None
+    if result.returncode:
+        raise ValueError("cannot read the full snapshot ID from the selected repository, check the ID and credentials")
+
+
 def restore_preview(
     kubeconfig: str, cell_id: str, snapshot: str, endpoint: str, bucket: str, generation: str,
 ) -> dict:
-    """Record the selected backup and current binding without reading credentials or changing the cell."""
+    """Read the selected snapshot and current binding under the operator's existing access."""
     check_arguments(cell_id, snapshot)
     try:
         repository_endpoint = urlparse(endpoint)
@@ -356,8 +376,9 @@ def restore_preview(
             or repository_endpoint.username is not None or repository_endpoint.password is not None
             or repository_endpoint.path not in ("", "/") or repository_endpoint.query or repository_endpoint.fragment):
         raise ValueError("a backup endpoint must be an HTTPS origin")
-    if not bucket or len(bucket) > 63:
-        raise ValueError("a backup bucket is required")
+    # S3 bucket names are one URL path segment.
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}", bucket):
+        raise ValueError("a backup bucket name is required")
     try:
         repository_generation = generation if generation == "legacy" else int(generation)
     except ValueError:
@@ -381,11 +402,16 @@ def restore_preview(
     csi = volume["spec"]["csi"]
     if not csi["driver"] or not csi["volumeHandle"]:
         raise ValueError("the bound volume has no CSI identity")
+    endpoint = endpoint.rstrip("/")
+    repository = _restic_repo(
+        cell_id, bucket, endpoint, generation=repository_generation if isinstance(repository_generation, int) else None,
+    )
+    _verify_restore_snapshot(repository, snapshot)
     return {
         "action": "preview",
         "cell_id": cell_id,
         "source": {
-            "endpoint": endpoint.rstrip("/"), "bucket": bucket, "generation": repository_generation,
+            "endpoint": endpoint, "bucket": bucket, "generation": repository_generation,
             "snapshot_id": snapshot,
         },
         "destination": {
@@ -596,7 +622,11 @@ def main(argv: list[str]) -> int:
     commands.add_parser("backup-paths", help="print what a restore rewrites, one line, space-separated")
     commands.add_parser("exclude-patterns", help="print what a backup excludes, one pattern per line")
     commands.add_parser("restore-job-selector", help="print the label selector of cellctl's restore Jobs")
-    preview = commands.add_parser("preview", help="read the target binding of an operator-selected backup")
+    preview = commands.add_parser(
+        "preview",
+        help="verify the operator-selected backup and its target binding",
+        description="Set RESTIC_REPOSITORY and use the selected cell's existing backup credentials before previewing.",
+    )
     preview.add_argument("--kubeconfig", required=True)
     preview.add_argument("--cell-id", required=True)
     preview.add_argument("--snapshot", required=True)
