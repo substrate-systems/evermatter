@@ -272,7 +272,7 @@ async def _download(link: str, out_dir: Path, final: Path, size: int | None, sha
     # Create the private directory before writing plaintext, including on Windows with inherited destination ACLs.
     name = f".exomem-export-{uuid.uuid4().hex}"
     try:
-        with mutation_lock._open_secure_directory(out_dir.resolve(), create=False) as destination:
+        with mutation_lock._open_secure_directory(out_dir, create=False) as destination:
             stage = mutation_lock.create_retained_child_directory(destination, name, private=True)
             try:
                 return await _verify_then_publish(
@@ -280,14 +280,29 @@ async def _download(link: str, out_dir: Path, final: Path, size: int | None, sha
                 )
             finally:
                 try:
-                    if os.name == "nt" or mutation_lock._same_directory_path(stage):
-                        mutation_lock.remove_retained_child_directory(destination, stage, name)
+                    _remove_export_stage(destination, stage, name)
                 except OSError:
                     pass
                 finally:
                     stage.close()
     except mutation_lock.WindowsRuntimeDaclError:
         raise CloudExportError("PRIVATE_OUTPUT_UNAVAILABLE", "choose a folder that supports private staging files") from None
+
+
+def _remove_export_stage(destination: mutation_lock._SecureDirectory, stage: mutation_lock._SecureDirectory,
+                         name: str) -> None:
+    if os.name == "nt":
+        # All data files are closed. Open the same empty directory with delete access.
+        identity = mutation_lock._windows_handle_identity(stage.windows_handle)
+        stage.close()
+        deletable = mutation_lock.retain_child_directory(destination, name, delete_access=True)
+        try:
+            if mutation_lock._windows_handle_identity(deletable.windows_handle) == identity:
+                mutation_lock.remove_retained_child_directory(destination, deletable, name)
+        finally:
+            deletable.close()
+    elif mutation_lock._same_directory_path(stage):
+        mutation_lock.remove_retained_child_directory(destination, stage, name)
 
 
 async def _verify_then_publish(link: str, filename: str, size: int | None, sha256: str, transport,
@@ -336,6 +351,7 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
                           link_deadline: float = LINK_DEADLINE_SECONDS) -> dict:
     """Wait for the export, fetch its short-lived link, and keep the archive only if it verifies."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = out_dir.resolve()
     own_api = api is None
     if api is None:
         api = authorized_api_client(config)

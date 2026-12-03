@@ -1748,11 +1748,15 @@ def _windows_create_child_directory_handle(
         wintypes.ULONG, wintypes.ULONG, wintypes.LPVOID, wintypes.ULONG,
     ]
     create.restype = ctypes.c_long
+    # Private staging stays fixed until its data files close. Other callers
+    # keep DELETE access for journalled relocation and native cleanup.
+    access = 0x00120080 if sddl is not None else 0x00130080
+    share = 0x3 if sddl is not None else 0x7
     with (_windows_security_descriptor(sddl) if sddl is not None else contextlib.nullcontext()) as descriptor:
         attributes.security = descriptor
         code = create(
-            ctypes.byref(result), 0x00130080, ctypes.byref(attributes), ctypes.byref(status), None,
-            0, 0x7, 2, 0x00200021, None, 0,
+            ctypes.byref(result), access, ctypes.byref(attributes), ctypes.byref(status), None,
+            0, share, 2, 0x00200021, None, 0,
         )
     if code < 0:
         raise OSError(int(code), "NtCreateFile directory creation refused")
@@ -1969,9 +1973,10 @@ def remove_retained_child_directory(
     _windows_delete_handle(child.windows_handle)
     child.close()
     try:
-        retain_child_directory(parent, name)
+        remaining = retain_child_directory(parent, name)
     except FileNotFoundError:
         return
+    remaining.close()
     raise OSError("retained Windows directory removal did not complete")
 
 

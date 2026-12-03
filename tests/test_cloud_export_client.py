@@ -113,6 +113,27 @@ def test_moving_the_destination_during_a_download_keeps_the_old_zip_and_no_pendi
     assert list(moved.rglob("*.part")) == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows symlink creation may require additional privilege")
+def test_download_reports_the_archive_saved_through_a_destination_symlink(tmp_path):
+    out = tmp_path / "out"
+    chosen = tmp_path / "chosen"
+    other = tmp_path / "other"
+    chosen.mkdir()
+    other.mkdir()
+    out.symlink_to(chosen, target_is_directory=True)
+
+    def storage(_request):
+        out.unlink()
+        out.symlink_to(other, target_is_directory=True)
+        return _served(ARCHIVE)
+
+    result, _, _ = _download(tmp_path, storage=storage)
+
+    archive = chosen / f"exomem-export-{EXPORT_ID}.zip"
+    assert result["path"] == str(archive) and archive.read_bytes() == ARCHIVE
+    assert list(other.iterdir()) == []
+
+
 @pytest.fixture
 def encrypted_export(tmp_path):
     if not shutil.which("age") or not shutil.which("age-keygen"):
