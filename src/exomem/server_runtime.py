@@ -690,15 +690,19 @@ class LocalRuntimeActivation:
         self.write_intake = write_intake.start(vault_root)
 
     def _start_claim_sweep(self, vault_root: Path) -> None:
-        """Keep the input of a keyed save whose process died mid-call; serving HTTP runtime only."""
-        if not self.serves_upload_sessions:
-            return
+        """Keep the input of a keyed save whose process died mid-call.
+
+        The serving HTTP runtime sweeps at start and on its timer; a stdio writer sweeps once at
+        start. Two sweepers on one vault are safe: the row write finds the claim's row, and the
+        claim's transition re-reads the claim under the store's write lock.
+        """
         from . import write_intake_sweep
 
-        sweeper = threading.Thread(
-            target=write_intake_sweep.run, args=(vault_root, self._shutdown),
-            name="dead-claim-sweep", daemon=True,
-        )
+        if self.serves_upload_sessions:
+            target, args = write_intake_sweep.run, (vault_root, self._shutdown)
+        else:
+            target, args = write_intake_sweep.sweep, (vault_root,)
+        sweeper = threading.Thread(target=target, args=args, name="dead-claim-sweep", daemon=True)
         sweeper.start()
         self.claim_sweeper = sweeper
 

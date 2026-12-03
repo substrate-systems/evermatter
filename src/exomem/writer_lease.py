@@ -4352,6 +4352,8 @@ class IdempotencyStore:
         Each is `(key, row, input)`, oldest first, from one bounded read of the claims that hold an
         input: only a covered save in flight holds one, since the terminal update clears it.
         """
+        if not self.path.exists():
+            return []  # no save has claimed a key yet; a sweep creates no store
         now = self.clock()
         with self._connect() as conn:
             found = conn.execute(
