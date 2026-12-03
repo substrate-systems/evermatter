@@ -494,13 +494,13 @@ def backlog_too_large():
     """The refusal of a check that reads every page whose rows wait
     (``derivation.underived_parsed``) while more pages wait than one check reads. Unlike
     ``rows_behind``, it answers a read as well as a write or a delete: a lookup of pages by id, or
-    a link check before a save, cannot yet say that a link or a reference is safe. The command's
-    declared access (``Command.read_only``) picks the wording: a read says what it could not
-    answer, and a write says that nothing was saved."""
+    a link check before a save, cannot yet say that a link or a reference is safe. The call's
+    access, as the dispatcher classifies it by its arguments (``invocation_answers``), picks the
+    wording: a read says what it could not answer, and a write says that nothing was saved."""
     from ..cli_ops import OpError
-    from ..writer_lease import invocation_reads
+    from ..writer_lease import invocation_answers
 
-    if invocation_reads():
+    if invocation_answers():
         message = ("Recently saved pages are still being indexed, so Evermatter cannot answer this "
                    "lookup safely yet.")
     else:

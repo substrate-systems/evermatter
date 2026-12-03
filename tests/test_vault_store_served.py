@@ -697,6 +697,23 @@ def test_a_read_by_reference_beside_a_backlog_past_the_cap_refuses_retryably(sto
     assert page["path"] == saved["path"]
 
 
+def test_a_review_by_reference_beside_a_backlog_past_the_cap_does_not_speak_of_a_save(
+    stored, service
+):
+    """A provenance review names its page by reference while more pages wait to derive than one
+    check reads. `review_memory` can also write, but this call only reads, so its refusal says what
+    it could not answer and nothing about a save."""
+    saved = call(stored, "remember", **QUOKKA, response_detail="full")["diagnostics"]["leaf_result"]
+    derived(stored)
+    with backlog_past_the_cap(stored):
+        with pytest.raises(OpError) as refused:
+            call(stored, "review_memory", mode="provenance", path=saved["ref"])
+
+    assert refused.value.code == read.DERIVED_BEHIND
+    assert "still being indexed" in str(refused.value)
+    assert "Nothing was saved" not in str(refused.value), "a read must not speak of a save"
+
+
 def test_a_read_with_links_beside_a_backlog_past_the_cap_returns_the_page_without_inbound_links(
     stored, service
 ):

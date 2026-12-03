@@ -240,6 +240,8 @@ _ACTIVE_DIRECT_MUTATION_GUARDS: ContextVar[tuple[tuple[str, Path], ...]] = Conte
 _PROGRESS_CHECK: ContextVar[bool] = ContextVar("exomem_progress_check", default=False)
 # True only while `invoke_command` runs a command its declared access classifies as a read.
 _INVOCATION_READS: ContextVar[bool] = ContextVar("exomem_invocation_reads", default=False)
+# True only while `invoke_command` runs a call that it classifies as a read by its arguments.
+_INVOCATION_ANSWERS: ContextVar[bool] = ContextVar("exomem_invocation_answers", default=False)
 # How `validate_fencing_token` takes the manager lock, set only around one snapshot read's check.
 _LEASE_LOCK_HOLDING: ContextVar[Callable[[Any], Any] | None] = ContextVar(
     "exomem_lease_lock_holding", default=None)
@@ -9210,6 +9212,17 @@ def invocation_reads() -> bool:
     return _INVOCATION_READS.get()
 
 
+def invocation_answers() -> bool:
+    """Whether the call now running only reads, as the dispatcher classifies it by its arguments
+    (`invocation_is_read_only`, which also routes it): a read action of a command that can write
+    counts, and a write outside the writer does not.
+
+    False inside a write and outside a dispatched command, so a message keeps its write wording
+    wherever the access is not known.
+    """
+    return _INVOCATION_ANSWERS.get()
+
+
 def active_mutation_request_id() -> str | None:
     """Return the current content-free request identity for commit attribution."""
     trace = _ACTIVE_MUTATION_TRACE.get()
@@ -9752,6 +9765,7 @@ def invoke_command(
     from .commands import (
         invocation_is_audit,
         invocation_is_read_only,
+        invocation_writes_outside_writer,
         validate_process_media_operation,
         writes_through_superseded_maintenance_leaf,
     )
@@ -9897,9 +9911,13 @@ def invoke_command(
         # keeps its target literal in every mode, so a preview (validate_only, dry_run) names the
         # page its commit acts on, and a write outside the writer stays a write.
         reads = _INVOCATION_READS.set(command.read_only)
+        answers = _INVOCATION_ANSWERS.set(
+            read_only and not invocation_writes_outside_writer(command, kwargs)
+        )
         try:
             return _invoke_leaf()
         finally:
+            _INVOCATION_ANSWERS.reset(answers)
             _INVOCATION_READS.reset(reads)
 
     def _invoke_leaf() -> Any:
