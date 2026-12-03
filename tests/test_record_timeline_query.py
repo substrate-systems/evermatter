@@ -1075,7 +1075,7 @@ def test_a_restored_copy_warms_rather_than_read_a_copied_index(lamps, monkeypatc
     stage = tmp_path / "stage"
     stage.mkdir()
     with snapshot._staged_copy(snapshot._collection_fill(lamps.handle.path), directory=stage,
-                               deadline=time.monotonic() + 10, attaches_source=True) as artifact:
+                               deadline=time.monotonic() + 10, collection_vault=lamps.root) as artifact:
         shutil.copy(artifact.path, tmp_path / "restored.sqlite")
     copy = sqlite3.connect(tmp_path / "restored.sqlite")
     try:

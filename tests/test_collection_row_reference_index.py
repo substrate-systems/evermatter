@@ -127,7 +127,7 @@ def test_a_collection_snapshot_holds_no_index_rows_and_a_restore_warms(world, tm
     stage.mkdir()
     with snapshot._staged_copy(
             snapshot._collection_fill(store_.handle.path), directory=stage,
-            deadline=_time.monotonic() + 10, attaches_source=True) as artifact:
+            deadline=_time.monotonic() + 10, collection_vault=store_.root) as artifact:
         copy = sqlite3.connect(artifact.path)
         try:
             assert copy.execute("SELECT count(*) FROM item_references").fetchone()[0] == 0
