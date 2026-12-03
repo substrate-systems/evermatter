@@ -996,11 +996,13 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
     # The Work collection is withheld from the external audience.
     govern(stored, "Knowledge Base/Records/Work/**")
     principal = owner_principal(surface="mcp")
-    # A check date that has passed gives the saved page one open due-state item.
+    # A check date that has passed gives the saved page, which is live, one open due-state item.
     content = QUOKKA["content"] + (
         "\n## Prediction\n\n- id: p1\n- check_by: 2026-01-01\n\nThe census grows again.\n"
     )
-    arguments = {**QUOKKA, "content": content, "idempotency_key": f"advice-{caller}"}
+    arguments = {
+        **QUOKKA, "status": "active", "content": content, "idempotency_key": f"advice-{caller}"
+    }
     if caller == "restricted":
         principal = grant_writer(
             stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
