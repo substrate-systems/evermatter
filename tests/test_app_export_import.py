@@ -230,25 +230,20 @@ def test_a_crash_between_a_transcript_and_its_row_rewrites_the_same_file_under_t
     """Catches a resume that writes a second copy of an item whose first copy had no row yet."""
     import_id = stage_export(vault, [claude_conversation(number) for number in range(6)])
     stage = vault / "_Imports" / import_id
-    append = export_expansion._append
-    appended: list[int] = []
 
-    def crashes_before_the_fourth_row(*args, **kwargs):
-        appended.append(1)
-        if len(appended) == 4:
-            raise RuntimeError("the process died after the fourth transcript and before its row")
-        return append(*args, **kwargs)
+    def crashes_before_the_journal_write(*args, **kwargs):
+        raise RuntimeError("the process died before recording the transcripts")
 
-    monkeypatch.setattr(export_expansion, "_append", crashes_before_the_fourth_row)
+    monkeypatch.setattr(import_stage, "append_expansion_rows", crashes_before_the_journal_write)
     with pytest.raises(RuntimeError, match="the process died"):
         export_expansion.expand(vault, import_id, keep_going=lambda: True)
     written = sorted(path.name for path in (stage / "conversations items").iterdir())
-    assert len(written) == 4 and len(expansion_rows(vault, import_id)) == 3
+    assert len(written) == 6 and not expansion_rows(vault, import_id)
     monkeypatch.undo()
 
     export_expansion.expand(vault, import_id, keep_going=lambda: True)
 
-    assert set(written) <= {path.name for path in (stage / "conversations items").iterdir()}  # the fourth item kept its name
+    assert set(written) == {path.name for path in (stage / "conversations items").iterdir()}
     assert len(list((stage / "conversations items").iterdir())) == 6
     assert [row["status"] for row in expansion_rows(vault, import_id)] == ["derived"] * 6
     assert export_expansion.read(vault, import_id).files == 6

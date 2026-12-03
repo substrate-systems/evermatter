@@ -120,3 +120,12 @@ After managed warm-up, and during it once this process has made a strict catalog
 #### Scenario: A warm that has not proved its catalogue still refuses
 - **WHEN** a managed process has not proved its catalogue in its current warm and strict readiness is not admitted
 - **THEN** recall refuses with the warming outcome while that warm runs
+
+### Requirement: A lead's collection links rank above its generic links
+
+When a served lead links a Records collection manifest, recall SHALL rank that link above the lead's generic links, so that generic links cannot push it past the per-lead link cap.
+
+#### Scenario: A collection link is kept ahead of generic links
+
+- **WHEN** a served lead links six pages through generic links, and one of them is a collection manifest ranked last by graph order
+- **THEN** the lead's served links include the collection manifest

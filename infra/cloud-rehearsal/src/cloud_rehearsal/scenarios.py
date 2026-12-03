@@ -579,11 +579,14 @@ async def step_2_provision(ctx: Context, record: StepRecord) -> None:
     await redeem_invite(ctx, ctx.a, ctx.a.notes.pop(0))
     # The owner's cell is the canary (D6): the lowest rollout_priority.
     await ctx.execute("UPDATE exomem_cloud_cells SET rollout_priority = 0 WHERE cell_id = $1", ctx.a.cell_id)
-    if ctx.large_import is not None:
+    fixed_volume_gib = ctx.large_import.volume_gib if ctx.large_import is not None else None
+    if ctx.home_import is not None and ctx.home_import.mailbox_volume_gib is not None:
+        fixed_volume_gib = ctx.home_import.mailbox_volume_gib
+    if fixed_volume_gib is not None:
         # The row is stopped until checkout, so the claim is not rendered yet: the volume is
         # created at this size and cellctl, capped at it by the chart, cannot grow it.
         await ctx.execute("UPDATE exomem_cloud_cells SET storage_gib = $2 WHERE cell_id = $1",
-                          ctx.a.cell_id, ctx.large_import.volume_gib)
+                          ctx.a.cell_id, fixed_volume_gib)
     elif ctx.release_rollout:
         # The same, for the release mode's pool, which Substrate's default cell size would leave without a slot.
         from .release_rollout import size_cell
@@ -1136,8 +1139,10 @@ def restore_into_scratch(ctx: Context, cell_id: str, snapshot: str, scratch: str
     )
     scratch_key = {"apiVersion": "v1", "kind": "Secret", "type": object_store_key.get("type", "Opaque"),
                    "metadata": {"name": OBJECT_STORE_KEY_SECRET}, "data": object_store_key["data"]}
+    endpoint = ctx.stack.object_store.endpoint(from_host=False)
     documents = render_cell_manifests(spec) + [scratch_key] + [
-        render_restore_job(spec, bucket_name=BACKUP_BUCKET, endpoint=ctx.stack.object_store.endpoint(from_host=False), snapshot_id=snapshot)
+        render_restore_job(spec, bucket_name=BACKUP_BUCKET, endpoint=endpoint, snapshot_id=snapshot,
+                           backup_endpoint=endpoint, backup_bucket=BACKUP_BUCKET)
     ]
     for document in documents:
         if document["kind"] == "Namespace":

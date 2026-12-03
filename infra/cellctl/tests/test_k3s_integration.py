@@ -86,11 +86,13 @@ from kubernetes import config as k8s_config
 
 from cellctl.capacity import CapacityConfig
 from cellctl.decide import ReconcileConfig
-from cellctl.exports import PACK, PAUSE, UPLOAD, VERIFY
+from cellctl.export_layout import job_name as export_job_name
+from cellctl.exports import PACK, PAUSE, TRANSFER, UPLOAD, VERIFY
 from cellctl.imports import PHASES, job_name
 from cellctl.k8s_client import ClusterClient
 from cellctl.manifests import (
     BACKUP_JOB_NAME,
+    JOB_IMAGE_CHECK_LABEL,
     JOB_KIND_BACKUP,
     JOB_KIND_LABEL,
     JOB_KIND_RESTIC_VERIFY,
@@ -100,11 +102,14 @@ from cellctl.manifests import (
     OBJECT_STORE_KEY_SECRET_FIELD,
     RESTIC_VERIFICATION_ANNOTATION,
     ROW_GENERATION_ANNOTATION,
+    CellManifestSpec,
     hold_job_name,
     namespace_name,
+    render_prepare_job,
 )
 from cellctl.reconcile import ClusterConfig, SecretsConfig, reconcile_once
 from cellctl.state import (
+    CANARY_EXPORTING,
     NODE_CORE_CONTROLLED,
     NODE_CORE_LABEL,
     NODE_SWAP_ACTIVE,
@@ -260,6 +265,16 @@ def _wait_for(predicate, *, timeout: float, interval: float = 1.0, description: 
         time.sleep(interval)
     detail = f" (last error: {last_error})" if last_error else ""
     raise AssertionError(f"timed out waiting for: {description}{detail}")
+
+
+def _wait_for_policies_to_type_check(k3s_name: str, *policies: str) -> None:
+    """An admission policy enforces once its type check has run without warnings."""
+    _wait_for(lambda: all(
+        "typeChecking" in (status := json.loads(_kubectl(k3s_name, ["get", "validatingadmissionpolicy",
+                          policy, "--output=json"]).stdout).get("status", {}))
+        and not status["typeChecking"].get("expressionWarnings")
+        for policy in policies),
+        timeout=30, description=f"{', '.join(policies)} to type-check")
 
 
 def _exec_py(k3s_name: str, namespace: str, pod: str, source: str, *, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -952,11 +967,15 @@ def test_owner_export_packs_the_real_volume_and_serves_one_verified_archive(
                                     cell_data_endpoint=import_storage["endpoint"],
                                     capacity=CapacityConfig(attachments_limit_fallback=100, headroom=5))
     volumes = FakeHetznerVolumeProvider()
+    # The real runtime needs longer than LIVE_CONFIG's 20 s to be ready, and the running case ends in an upgrade.
+    export_config = replace(LIVE_CONFIG, upgrade_ready_deadline=timedelta(minutes=5))
+    rules = _native_deploy_tier_rules(_cell_repositories("cellctl-import.test/exomem-cell"))
+    second_image: str | None = None
 
     async def step():
         connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
         try:
-            await reconcile_once(connection, cluster, volumes, secrets, cluster_config, config=LIVE_CONFIG)
+            await reconcile_once(connection, cluster, volumes, secrets, cluster_config, config=export_config)
         finally:
             await connection.close()
 
@@ -973,7 +992,31 @@ def test_owner_export_packs_the_real_volume_and_serves_one_verified_archive(
         return check
 
     try:
+        # Task 4.9: the whole export runs under the deploy tier's native admission rules, which confine
+        # cellctl's Jobs to the image of the cell's own StatefulSet.
+        _kubectl(k3s.name, ["apply", "--filename=-"], documents=rules)
+        _wait_for_policies_to_type_check(k3s.name, *(doc["metadata"]["name"] for doc in rules
+                                                     if doc["kind"] == "ValidatingAdmissionPolicy"))
         _wait_for(settled("running"), timeout=360, description="actual cell-init and Cloud runtime Ready")
+        # The rules bite: cellctl's own prepare Job on another image, without the release label, is refused for
+        # cellctl's identity. So an export that passes below ran its Jobs on the cell's image, not past absent rules.
+        native = next(validation["message"] for doc in rules if doc["metadata"]["name"] == "exomem-cell-job-image"
+                      and doc["kind"] == "ValidatingAdmissionPolicy" for validation in doc["spec"]["validations"])
+        other_image_job = render_prepare_job(
+            CellManifestSpec(cell_id=cell_id, image=image, replicas=0, read_only=False),
+            node="probe-node", image="cellctl-import.test/exomem-cell@sha256:" + "0" * 64)
+        del other_image_job["metadata"]["labels"][JOB_IMAGE_CHECK_LABEL]
+
+        def other_image_refused() -> bool:
+            refusal = _kubectl(k3s.name, ["--as=system:serviceaccount:exomem-cloud:cellctl", "create", "--dry-run=server",
+                                          "--filename=-"], documents=[other_image_job], check=False)
+            assert refusal.returncode != 0 and native in refusal.stderr, refusal.stdout + refusal.stderr
+            return True
+
+        _wait_for(other_image_refused, timeout=60, interval=2,
+                  description="the native Job rule to refuse a Job on another image than the cell's")
+        if desired_state == "running":
+            second_image = _derive_release_image(k3s, import_storage["tag"], tmp_path / "second-release")
         # Suppress the unrelated scheduled backup only after the real runtime has become ready.
         asyncio.run(sql("UPDATE exomem_cloud_cells SET last_backup_at=now() WHERE cell_id=$1", cell_id))
         if desired_state == "stopped":
@@ -983,15 +1026,44 @@ def test_owner_export_packs_the_real_volume_and_serves_one_verified_archive(
         export_id = asyncio.run(sql("INSERT INTO exomem_cloud_exports(cell_id) VALUES($1) RETURNING export_id",
                                     cell_id, role="substrate_app"))["export_id"]
         seen: list[tuple[int | None, bool]] = []
+        # One entry per pass of the running case: the export's state, the image of the cell's StatefulSet, the
+        # rollout's wait code, whether the rollout already targets the second image, and the StatefulSet's hold.
+        trail: list[tuple[str, str | None, str | None, bool, str | None]] = []
+        step_images: dict[str, set[str]] = {}
 
         def export_row():
             return asyncio.run(sql("SELECT * FROM exomem_cloud_exports WHERE export_id=$1", export_id))
 
+        def retarget_after_the_pause(row) -> bool:
+            if second_image is None or json.loads(row["packing_report"] or "{}").get("step") != TRANSFER:
+                return False
+            asyncio.run(sql("INSERT INTO exomem_cloud_settings(key,value) VALUES('cell_image',$1) "
+                            "ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", json.dumps(second_image)))
+            return True
+
+        def record_pass(row, observed, retargeted: bool) -> None:
+            rollout = asyncio.run(sql("SELECT error_code FROM exomem_cloud_rollout WHERE id=1"))
+            trail.append((row["observed_state"], observed.statefulset_image, rollout and rollout["error_code"], retargeted,
+                          observed.statefulset_hold_kind))
+            jobs = json.loads(_kubectl(k3s.name, ["get", "jobs", "--namespace", namespace, "--output=json"]).stdout)["items"]
+            for item in jobs:
+                for name in (PAUSE, UPLOAD, PACK, VERIFY):
+                    if item["metadata"]["name"] == export_job_name(str(export_id), name):
+                        step_images.setdefault(name, set()).update(
+                            container["image"] for container in item["spec"]["template"]["spec"]["containers"])
+
+        retargeted = False
+
         def packed():
+            nonlocal retargeted
             asyncio.run(step())
             observed = cluster.observe(cell_id, namespace)
             seen.append((observed.statefulset_replicas, observed.pod_exists))
-            return export_row()["observed_state"] in ("ready", "failed")
+            row = export_row()
+            if second_image is not None:
+                retargeted = retargeted or retarget_after_the_pause(row)
+                record_pass(row, observed, retargeted)
+            return row["observed_state"] in ("ready", "failed")
 
         _wait_for(packed, timeout=360, interval=2, description="actual export Job and verified completion")
         ready = export_row()
@@ -1003,7 +1075,34 @@ def test_owner_export_packs_the_real_volume_and_serves_one_verified_archive(
             VersionId=ready["archive_version_id"])["ContentLength"]
         measured = cell()
         assert 0 <= measured["used_bytes"] <= measured["filesystem_bytes"] and measured["usage_observed_at"]
-        _wait_for(settled(desired_state), timeout=360, description="export hold released, desired state again")
+        if second_image is not None:
+            packing = [entry for entry in trail if entry[0] == "packing"]
+            # Pack, upload and verification ran on the pause image, though the rollout already targeted another.
+            assert retargeted and any(entry[3] for entry in packing), trail
+            assert {PACK, UPLOAD, VERIFY} <= set(step_images), step_images
+            assert all(images == {image} for images in step_images.values()), (step_images, image, second_image)
+            # The rollout said why it waited, and the cell kept the pause image until verification ended.
+            assert CANARY_EXPORTING in {entry[2] for entry in packing if entry[3]}, trail
+            assert {entry[1] for entry in packing} == {image}, trail
+            assert {entry[4] for entry in packing} <= {None, "export"}, trail
+
+            def upgrade_started() -> bool:
+                asyncio.run(step())
+                row, observed = cell(), cluster.observe(cell_id, namespace)
+                # _wait_for reports the last assertion if the upgrade never starts.
+                assert row["hold_kind"] == "upgrade" and observed.statefulset_upgrade_target == second_image, (
+                    row["hold_kind"], row["observed_state"], row["last_error_code"],
+                    observed.statefulset_hold_kind, observed.statefulset_upgrade_target)
+                return True
+
+            _wait_for(upgrade_started, timeout=300, interval=2,
+                      description="the upgrade to the second image once the export's verification ended")
+            print(f"[export] running: upgrade started only after verification; waited as {CANARY_EXPORTING}; "
+                  f"pack, upload and verify ran on the pause image {sorted(step_images)}")
+        # With a second release pending, the released hold went to the upgrade. Its own backup and restart are
+        # the lifecycle case's subject, so the rest of this case needs only the export row and the bucket.
+        if second_image is None:
+            _wait_for(settled(desired_state), timeout=360, description="export hold released, desired state again")
         assert not [step for step in (PAUSE, UPLOAD, PACK, VERIFY)
                     if cluster.observe_export_job(namespace, str(export_id), step=step).present]
         if desired_state == "stopped":
@@ -1050,6 +1149,12 @@ def test_owner_export_packs_the_real_volume_and_serves_one_verified_archive(
         raise
     finally:
         sa_client.close()
+        # The cluster's later cases run without the rules, so their bindings stop denying. They are not deleted: after
+        # its last binding is gone the pinned K3s no longer reads StatefulSet params, so a cell made when the rules
+        # are applied again reads as "no params found".
+        for binding in (doc["metadata"]["name"] for doc in rules if doc["kind"] == "ValidatingAdmissionPolicyBinding"):
+            _kubectl(k3s.name, ["patch", "validatingadmissionpolicybinding", binding, "--type=merge",
+                                "--patch", '{"spec":{"validationActions":["Audit"]}}'], check=False)
         _kubectl(k3s.name, ["delete", "namespace", namespace, "--ignore-not-found", "--wait=false"], check=False)
         (tmp_path / "export.zip").unlink(missing_ok=True)
 
@@ -2857,6 +2962,41 @@ def _apply_server_side(k3s_name: str, documents: list[dict[str, Any]]) -> None:
     _kubectl(k3s_name, ["apply", "--server-side", "--force-conflicts", "--field-manager=edge-test", "--filename=-"], documents=documents)
 
 
+# Task 4.9: the native rules of the deploy tier, as the chart renders them with `operatorDeploy.enabled=true`.
+# Kyverno's policies, which verify the images that these rules let through, are left out: the admission suite
+# (tests/test_hosted_k3s_admission.py) is the one that runs Kyverno.
+DEPLOY_TIER_NATIVE_KINDS = ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding")
+
+
+def _native_deploy_tier_rules(repositories: str) -> list[dict[str, Any]]:
+    return [
+        document
+        for document in _render_platform(
+            "templates/operator-deploy.yaml",
+            settings=(
+                "--set", "operatorDeploy.enabled=true",
+                "--set", "operatorDeploy.sourceRepository=example/standin",
+                "--set", "operatorDeploy.registryReadSecretName=registry-read",
+                "--set-json", repositories,
+            ),
+        )
+        if document["kind"] in DEPLOY_TIER_NATIVE_KINDS
+    ]
+
+
+def _derive_release_image(k3s: K3sCluster, base: str, work: Path) -> str:
+    """A second digest of the same product: the base image and one LABEL layer, as the cloud rehearsal derives
+    its next release. The import gives the cluster the image under a digest reference."""
+    work.mkdir(parents=True, exist_ok=True)
+    tag = f"cellctl-second-release:{uuid.uuid4().hex[:12]}"
+    (work / "Dockerfile").write_text(f"FROM {base}\nLABEL io.exomem.test.release=second\n", encoding="utf-8")
+    try:
+        _run(["docker", "build", "--tag", tag, str(work)])
+        return _import_image(k3s.name, tag, repository="cellctl-import.test/exomem-cell")
+    finally:
+        _run(["docker", "image", "rm", tag], check=False)
+
+
 def _probe_pod(name: str, namespace: str, image: str, *, labels: dict[str, str] | None = None,
                command: list[str] | None = None, port: int | None = None) -> dict[str, Any]:
     container: dict[str, Any] = {
@@ -4100,7 +4240,7 @@ def test_local_storage_admission_confines_backup_clones_and_retains_before_a_cla
     # Tasks 6.4 and 7.3: a local backup Job tolerates its node's cordon, so a
     # move's stopped backup runs on the cordoned agent the move leaves. No
     # wider toleration, and no cell pod, may.
-    backup = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example", retention=None)
+    backup = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example", retention="none")
     assert backup["spec"]["template"]["spec"]["tolerations"] == [CORDON_TOLERATION]
     result = create(backup)
     assert result.returncode == 0, result.stderr
@@ -4151,22 +4291,9 @@ def test_local_storage_admission_confines_backup_clones_and_retains_before_a_cla
 # === automate-cloud-releases 3.1: the clone restore Job on real K3s ===
 
 
-def test_clone_restore_copy_command_on_real_k3s(k3s: K3sCluster) -> None:
-    """Prove the copy command on mounted local-path claims in CI.
+def _restore_job_fixture(k3s: K3sCluster, image: str):
+    from cellctl.manifests import CellManifestSpec, render_namespace, render_network_policies
 
-    The command copies prepared files, removes target-only files, and keeps
-    the volume root intact. This test takes no VolumeSnapshot, stops no cell,
-    and does not prove the acknowledged-write or TopoLVM flush contract.
-    """
-
-    from cellctl.manifests import (
-        CellManifestSpec,
-        render_clone_restore_job,
-        render_namespace,
-        render_network_policies,
-    )
-
-    image = _import_image(k3s.name, _build_standin_image(IMAGE_DIR), repository=STANDIN_REPOSITORY)
     spec = CellManifestSpec(
         cell_id=_cell_id(),
         image=image,
@@ -4199,7 +4326,8 @@ def test_clone_restore_copy_command_on_real_k3s(k3s: K3sCluster) -> None:
         k3s.name,
         [
             secret("cell-credentials", {"backup-password": "k3s-test-password"}),
-            secret("cell-object-store-key", {"keyId": "k3s-test-key", "applicationKey": "k3s-test-secret"}),
+            secret(OBJECT_STORE_KEY_SECRET, {OBJECT_STORE_KEY_ID_FIELD: MINIO_ACCESS_KEY,
+                                             OBJECT_STORE_KEY_SECRET_FIELD: MINIO_SECRET_KEY}),
         ],
     )
 
@@ -4264,20 +4392,25 @@ def test_clone_restore_copy_command_on_real_k3s(k3s: K3sCluster) -> None:
             },
         }
 
-    def run_job(document: dict, description: str) -> None:
-        _kubectl(k3s.name, ["create", "--filename=-"], documents=[document])
+    def run_job(document: dict) -> str:
         name = document["metadata"]["name"]
-        _kubectl(
-            k3s.name,
-            [
-                "wait",
-                "--for=condition=complete",
-                f"job/{name}",
-                f"--namespace={namespace}",
-                "--timeout=120s",
-            ],
-        )
+        _kubectl(k3s.name, ["create", "--filename=-"], documents=[document])
+        wait = _kubectl(k3s.name, ["wait", "--for=condition=complete", f"job/{name}",
+                                  f"--namespace={namespace}", "--timeout=120s"], check=False)
+        logs = _kubectl(k3s.name, ["logs", f"job/{name}", f"--namespace={namespace}"], check=False)
+        assert wait.returncode == 0, f"{wait.stderr}\n{logs.stdout}{logs.stderr}"
+        assert logs.returncode == 0, logs.stderr
+        return logs.stdout
 
+    return spec, clone_claim, helper_job, run_job
+
+
+def test_clone_restore_copy_command_on_real_k3s(k3s: K3sCluster) -> None:
+    """An old image restores its clone and leaves the volume root intact."""
+    from cellctl.manifests import render_clone_restore_job
+
+    image = _import_image(k3s.name, _build_standin_image(IMAGE_DIR), repository=STANDIN_REPOSITORY)
+    spec, clone_claim, helper_job, run_job = _restore_job_fixture(k3s, image)
     acknowledged = "k3s-acknowledged-write"
     run_job(
         helper_job(
@@ -4287,13 +4420,14 @@ def test_clone_restore_copy_command_on_real_k3s(k3s: K3sCluster) -> None:
             "printf %s keeper > /data/keeper && "
             "printf %s target > /data/vault/created-by-target",
         ),
-        "seeding the clone and the cell volume",
     )
 
     # The manifest reconcile renders for the attempt's clone restore; the
     # forced failure that would have run it lives at the decision level, in
     # test_upgrade_snapshot_restore.py.
-    run_job(render_clone_restore_job(spec, snapshot_claim=clone_claim), "the clone restore Job")
+    logs = run_job(render_clone_restore_job(spec, snapshot_claim=clone_claim))
+    # The source command always logs completion, so a successful copy without it used the legacy script.
+    assert "cell-restore: clone restore complete" not in logs
 
     run_job(
         helper_job(
@@ -4302,9 +4436,79 @@ def test_clone_restore_copy_command_on_real_k3s(k3s: K3sCluster) -> None:
             "test ! -e /data/vault/created-by-target && "
             'test "$(cat /data/keeper)" = keeper',
         ),
-        "the acknowledged write and the volume root surviving the restore",
     )
 
+
+
+def test_source_cell_subcommands_back_up_prune_and_restore(k3s: K3sCluster) -> None:
+    """The rendered Jobs run the source-built cell commands and real restic against MinIO."""
+    from cellctl.k8s_client import _backup_report
+    from cellctl.manifests import render_backup_job, render_clone_restore_job, render_restore_job
+
+    source_image = os.environ.get("CELLCTL_K3S_IMPORT_IMAGE")
+    assert source_image, "the protected-import group must provide the source-built Cloud image"
+    image = _import_image(k3s.name, source_image, repository="cellctl-import.test/exomem-cell")
+    spec, clone_claim, helper_job, run_job = _restore_job_fixture(k3s, image)
+    endpoint = f"http://{k3s.minio_ip}:443"
+    anchors = {"backup_endpoint": endpoint, "backup_bucket": BUCKET_NAME}
+    repository = {"endpoint": endpoint, "bucket_name": BUCKET_NAME, **anchors}
+    run_job(helper_job(
+        "seed-backup",
+        "mkdir -p /data/vault/.exomem/schema /data/host /clone/vault /clone/host && "
+        "touch /data/vault/.exomem/schema/SKILL.md && "
+        "printf restic > /data/vault/marker && printf backed-up-host > /data/host/marker && "
+        "printf untouched > /data/keeper && printf clone > /clone/vault/marker && "
+        "printf cloned-host > /clone/host/marker",
+    ))
+
+    started = datetime.now(UTC)
+    created = []
+    with _admin_api_client(k3s) as api:
+        cluster = ClusterClient(api)
+        for offset, retention in enumerate(("daily", "none", "none", "daily")):
+            hold = replace(spec, hold_started_at=(started + timedelta(seconds=offset)).isoformat())
+            backup = render_backup_job(hold, retention=retention, **repository)
+            logs = run_job(backup)
+            assert any("cloud_operation_check" in line and "operation=backup" in line and "verdict=pass" in line
+                       for line in logs.splitlines()), logs
+            report = cluster._job_pod_termination_message(spec.namespace, backup["metadata"]["name"])
+            snapshot, used, total = _backup_report(report)
+            assert snapshot is not None and re.fullmatch(r"[a-f0-9]{64}", snapshot)
+            assert used is not None and total is not None
+            created.append(snapshot)
+
+    # Across midnight restic can keep two daily points and the oldest. Four distinct backups
+    # still leave at least one obsolete point for the final prune to remove.
+    listing = render_backup_job(spec, retention="none", **repository)
+    listing["metadata"]["name"] = "list-backup-snapshots"
+    listing["spec"]["template"]["spec"]["containers"][0]["command"] = ["restic", "snapshots", "--json"]
+    kept = {snapshot["id"] for snapshot in json.loads(run_job(listing))}
+    latest = created[-1]
+    assert len(set(created)) == len(created)
+    assert {created[0], latest} <= kept < set(created)
+
+    run_job(helper_job(
+        "change-backed-up-paths",
+        "printf changed > /data/vault/marker && printf extra > /data/host/extra",
+    ))
+    restore = render_restore_job(spec, snapshot_id=latest, **repository)
+    logs = run_job(restore)
+    assert any("cloud_operation_check" in line and "operation=restore" in line and "verdict=pass" in line
+               for line in logs.splitlines()), logs
+    run_job(helper_job(
+        "verify-restic-restore",
+        'test "$(cat /data/vault/marker)" = restic && test "$(cat /data/host/marker)" = backed-up-host && '
+        'test ! -e /data/host/extra && test "$(cat /data/keeper)" = untouched',
+    ))
+
+    clone_hold = replace(spec, hold_started_at=(started + timedelta(seconds=len(created))).isoformat())
+    logs = run_job(render_clone_restore_job(clone_hold, snapshot_claim=clone_claim, **anchors))
+    assert "cell-restore: clone restore complete" in logs
+    run_job(helper_job(
+        "verify-clone-restore",
+        'test "$(cat /data/vault/marker)" = clone && test "$(cat /data/host/marker)" = cloned-host && '
+        'test ! -e /data/vault/.exomem && test "$(cat /data/keeper)" = untouched',
+    ))
 
 def test_topolvm_node_agent_writes_only_its_own_node_and_volumes(k3s: K3sCluster) -> None:
     # TopoLVM's chart lets its node agent write every Node and LogicalVolume;

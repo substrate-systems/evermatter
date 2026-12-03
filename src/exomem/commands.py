@@ -214,11 +214,19 @@ from .governance import principal as principal_module
 from .governance import projection_runtime as projection_runtime_module
 from .governance import projection_timing as projection_timing_module
 from .governance import tool as governance_tool_module
-from .kbdir import is_in_managed_root, kb_page_target, managed_join, managed_root, managed_root_rel
+from .kbdir import (
+    is_in_managed_root,
+    kb_page_target,
+    managed_join,
+    managed_root,
+    managed_root_rel,
+    managed_split,
+)
 from .query_compat import public_filter_annotation as _public_filter_annotation
 from .vault import (
     VaultPathError,
     admit_write_target,
+    inbound_pages_named,
     latest_operation_id,
     read_bytes_without_pinning,
     resolve_under_vault,
@@ -6884,7 +6892,12 @@ def op_recover_from_trash(
 
 
 @_reads_one_store_snapshot
-def op_list_inbound_links(vault_root: Path, target: str) -> dict:
+def op_list_inbound_links(
+    vault_root: Path,
+    target: str,
+    continuation: _OptionalRelationText = None,
+    limit: _RelationCandidateLimit = 20,
+) -> dict:
     """Tier 2: find files whose wikilinks resolve to `target`. Read-only.
 
     Useful before `move_file` (preview what update_wikilinks will touch)
@@ -6895,22 +6908,29 @@ def op_list_inbound_links(vault_root: Path, target: str) -> dict:
 
     Args:
         target: Vault-relative path or bare basename. `.md` optional.
+        continuation: Continue the target's derived mentions at the returned cursor.
+        limit: Maximum derived mentions to return in one page.
 
     Returns: {target, inbound: [{path, line_number, context, raw_target}],
-             count}. A caller that some page is withheld from gets no `target`.
+             count, derived_mentions?}. `count` measures wikilinks. An Entity
+             can also have a page of derived mentions with their own origin.
+             Continuation returns only the next page of derived mentions.
+             A caller that some page is withheld from gets no `target`.
     Errors: INVALID_TARGET; INVALID_PATH.
     """
+    relation_vocabulary_module.validate_candidate_limit(limit)
     target = _resolve_memory_identifier(vault_root, target)
     # The caller's view (`None` for the owner): a bare link counts when the
     # target's basename is unique among the pages the caller may see.
     visible = egress_module.visible_page_filter(vault_root)
     try:
-        result = list_inbound_links_module.list_inbound_links(
-            vault_root, target=target, visible=visible
-        )
+        if continuation is None:
+            result = list_inbound_links_module.list_inbound_links(vault_root, target=target, visible=visible)
+            payload = result.as_dict()
+        else:
+            payload = {"target": list_inbound_links_module.normalize_target(vault_root, target)}
     except list_inbound_links_module.ListInboundLinksError as e:
         raise ValueError(f"{e.code}: {e.reason}") from e
-    payload = result.as_dict()
     # Release gate on the TARGET (finding N2). The dispatcher's entry filter
     # cannot reach this one: every inbound row's own `path` is the PERMITTED
     # source note, so nothing about the row looks withheld — while
@@ -6935,7 +6955,18 @@ def op_list_inbound_links(vault_root: Path, target: str) -> dict:
     # links the release gate drops; the caller reads those links verbatim
     # elsewhere, so only this answer could disclose which of the two exists.
     governed = not egress_module.gate_state(Path(vault_root))[0].empty
-    pages = _link_target_pages(vault_root, target) if governed else []
+    from . import entity_recurrence
+
+    entity_prefix = entity_recurrence.entities_prefix()
+    match_target = payload["target"]
+    if match_target.startswith(managed_split(entity_prefix) or entity_prefix):
+        match_target = managed_join(match_target)
+    if governed or match_target.startswith(entity_prefix):
+        pages = _link_target_pages(vault_root, match_target)
+    elif "/" not in match_target:
+        pages = inbound_pages_named(vault_root, match_target.removesuffix(".md"))
+    else:
+        pages = []
     # Only a restricted caller hears a missing target as a withheld one; the filter, which a bound
     # store applies to every caller, decides the target pages that exist.
     restricted = egress_module.caller_restricted(vault_root)
@@ -6943,12 +6974,13 @@ def op_list_inbound_links(vault_root: Path, target: str) -> dict:
         (restricted and not pages)
         or (visible is not None and not all(visible(page) for page in pages))
     )
-    if unseen or (
+    refused = unseen or (
         governed and not all(_link_target_released(vault_root, page) for page in pages)
-    ):
+    )
+    if refused and continuation is None:
         payload["inbound"] = []
         payload["count"] = 0
-    elif visible is not None:
+    elif visible is not None and continuation is None:
         # The count is the length of the list the caller receives: a link from
         # a page it may not see is decided here, before counting, rather than
         # left for the entry filter to drop beside a count that still includes it.
@@ -6956,6 +6988,13 @@ def op_list_inbound_links(vault_root: Path, target: str) -> dict:
             row for row in payload["inbound"] if visible(str(row.get("path") or ""))
         ]
         payload["count"] = len(payload["inbound"])
+    for row in payload.get("inbound", ()):
+        row["origin"] = "wikilink"
+    admitted = [] if refused else [page for page in pages if visible is None or visible(page)]
+    if len(admitted) == 1 and admitted[0].startswith(entity_prefix):
+        payload["derived_mentions"] = epistemic_graph_module.EpistemicGraphIndex(
+            vault_root,
+        ).inbound_name_mentions(admitted[0], after=continuation or "", limit=limit, reader=visible)
     if restricted:
         # The echoed `target` is the normalised form, which can be strictly
         # more specific than the input (a bare basename resolves to a full
@@ -7303,10 +7342,12 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
         ):
             return _SEARCH_NOTICE_RECENT
         return _SEARCH_NOTICE_WARMING
-    if envelope.get("degraded"):
-        return _SEARCH_NOTICE_DEGRADED
+    # The time limit comes before a failed method: a cut search can fall back to keyword and report it
+    # failed, though time ran out, and retrying is the remedy.
     if envelope.get("budget"):
         return _SEARCH_NOTICE_BUDGET
+    if envelope.get("degraded"):
+        return _SEARCH_NOTICE_DEGRADED
     if envelope.get("dimension_check") or envelope.get("partial_coverage"):
         return _SEARCH_NOTICE_DIMENSION
     return None
@@ -7604,9 +7645,11 @@ def op_activate_context(
                             # A request that carries a deadline gives the activation the nearer one its operator set.
                             activation_scope.enter_context(request_budget_module.capped(activation_seconds))
                         # Owed before the body runs, so its characters come out of the map's budget
-                        # and a full map cannot starve it.
+                        # and a full map cannot starve it. Each reserve sizes itself from the room the
+                        # reserves before it leave.
+                        later_turns = read_next_action.later_turns_reserve(continuity, requested_chars)
                         capture_policy = capture_carrier_module.current(
-                            continuity, room=requested_chars - read_next_action.MAX_CHARS
+                            continuity, room=requested_chars - read_next_action.MAX_CHARS - later_turns
                         )
                         # A ledger the turn touches holds back its own room the same way, so the packet's other
                         # lanes cannot leave a named person's sums no room. Decided under the declared purpose,
@@ -7615,7 +7658,7 @@ def op_activate_context(
 
                         with principal_module.declared_purpose_scope(purpose):
                             ledger_reserve = subject_records.reserve(
-                                vault_root, turn, requested_chars - read_next_action.MAX_CHARS
+                                vault_root, turn, requested_chars - read_next_action.MAX_CHARS - later_turns
                                 - (capture_policy.reserve if capture_policy else 0),
                             )
                         packet = _op_activate_context_body(
@@ -7634,7 +7677,7 @@ def op_activate_context(
                             trigger=trigger,
                             intent_resolution=intent_resolution,
                             reserved_chars=(capture_policy.reserve if capture_policy else 0) + ledger_reserve
-                            + read_next_action.later_turns_reserve(continuity, requested_chars),
+                            + later_turns,
                             native_skills=vault_skills_module.bounded_native_names(native_skills),
                         )
                         # Spend the reserved move before optional carriers share the public ceiling.
@@ -9641,19 +9684,20 @@ def op_observe_memory(
         `after_hash` as the next `expected_hash`.
     """
     raw_path = str(path or "").strip()
-    if (
-        raw_path.startswith(("/", "\\"))
-        or Path(raw_path).is_absolute()
-        or (
-        len(raw_path) >= 3
-        and raw_path[0].isalpha()
-        and raw_path[1] == ":"
-        and raw_path[2] in {"/", "\\"}
-        )
-    ):
-        raise ValueError(
-            "INVALID_PATH: observe_memory requires a governed KB-relative path or reference"
-        )
+    if (outside := _observation_absolute_path_refusal(raw_path)) is not None:
+        raise outside
+
+    refusal = observe_memory_module.argument_refusal({
+        "operation": operation, "category": category, "content": content, "kind": kind, "tags": tags, "context": context,
+        "relations": relations, "verdict": verdict, "check_by": check_by, "as_of": as_of, "until": until, "id": id,
+        "unit": unit, "unit_ref": unit_ref, "span": span, "expected_hash": expected_hash,
+        "expected_fingerprint": expected_fingerprint, "transition_token": transition_token,
+        "relation_disposition": relation_disposition, "relation_review_hash": relation_review_hash,
+        "relation_review_reason": relation_review_reason, "target_fingerprints": target_fingerprints,
+        "validate_only": validate_only,
+    }, include_compact=False)
+    if refusal is not None:
+        raise refusal.leaf_error() if isinstance(refusal, observe_memory_module.ObserveMemoryError) else refusal
 
     def page_without_walk() -> str | None:
         # The page this call names when finding it reads no more than the page: a vault path, a
@@ -10692,6 +10736,7 @@ def op_transfer_artifact(
     scope: str | None = None,
     category: str | None = None,
     description: str | None = None,
+    filename: str | None = None,
     status: str | None = None,
 ) -> dict:
     """Prepare a file transfer, cancel owned waiting uploads or read one ticket's status.
@@ -10709,7 +10754,8 @@ def op_transfer_artifact(
         expected_sha256: Intended original SHA-256.
         hold: One-use upload bound to this session; requires expected_sha256.
         import_identity: Durable external ID for a held Source upload.
-        size_bytes: Exact Source size in bytes to select resumable upload.
+        size_bytes: Exact file size for admission; give the filename too.
+        filename: Name of the file to upload with the declared size.
         lane: Upload target: source (raw) or evidence (proof); token-bound.
             Ignored for downloads.
         uploads: Cancellation only: held-upload references owned by this authenticated session.
@@ -10727,7 +10773,7 @@ def op_transfer_artifact(
                 ("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
                 ("expected_sha256", expected_sha256), ("hold", True if hold else None),
                 ("import_identity", import_identity), ("size_bytes", size_bytes),
-                ("scope", scope), ("category", category), ("description", description),
+                ("filename", filename), ("scope", scope), ("category", category), ("description", description),
             ) if value is not None),
             None,
         )
@@ -10746,11 +10792,11 @@ def op_transfer_artifact(
     ):
         raise ValueError("INVALID_IMPORT_IDENTITY: use a held Source upload with expected_sha256")
 
-    if size_bytes is not None and (
-        operation != "upload" or lane != "source" or expected_sha256 is None
+    if (size_bytes is not None or filename is not None) and (
+        operation != "upload" or (expected_sha256 is None and scope is None)
         or artifact is not None or artifacts is not None or uploads is not None
     ):
-        raise ValueError("INVALID_MODE: size_bytes needs a Source upload with expected_sha256")
+        raise ValueError("INVALID_MODE: declare the file on a held upload or an Evidence upload with scope and category")
     held_only = hold
     destination = None
     if scope is not None or category is not None or description is not None:
@@ -10763,7 +10809,7 @@ def op_transfer_artifact(
                 "remove it, or pass both scope and category with lane evidence"
             )
         for name, value in (("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
-                            ("import_identity", import_identity), ("size_bytes", size_bytes)):
+                            ("import_identity", import_identity)):
             if value is not None:
                 raise ValueError(
                     f"INVALID_MODE: an evidence upload that saves on arrival takes no `{name}`; remove it"
@@ -10843,6 +10889,7 @@ def op_transfer_artifact(
         # A ticket that saves on arrival is the held route with its destination fixed now; the digest is optional.
         return upload_handoff.prepare_upload(
             vault_root, lane=lane, expected_sha256=expected_sha256, destination=destination,
+            size_bytes=size_bytes, filename=filename,
         )
     if cloud_cell.cloud_mode_enabled() and not hold:
         # A Cloud cell has the gateway's held-upload receiver and its proved exact-original download: no credential route.
@@ -10865,7 +10912,7 @@ def op_transfer_artifact(
 
         return upload_handoff.prepare_upload(
             vault_root, lane=lane, expected_sha256=expected_sha256, import_identity=import_identity,
-            size_bytes=size_bytes, held_only=held_only,
+            size_bytes=size_bytes, filename=filename, held_only=held_only,
         )
     if artifact is not None or expected_sha256 is not None:
         if operation != "download" or not artifact:
@@ -13048,7 +13095,9 @@ def op_connect_memory(
         target_path = target or path
         if not target_path:
             raise ValueError("INVALID_TARGET: inbound-links requires `target` or `path`")
-        return op_list_inbound_links(vault_root, target=target_path)
+        return op_list_inbound_links(
+            vault_root, target=target_path, continuation=continuation, limit=limit,
+        )
     if operation == "resolve-entity":
         if not name:
             raise ValueError("INVALID_TARGET: resolve-entity requires `name`")
@@ -16608,9 +16657,42 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     return operations.queues_when_busy(action, arguments)
 
 
+def _observation_absolute_path_refusal(raw_path: str) -> ValueError | None:
+    """The refusal for an `observe_memory` path that names a place outside the KB, from the spelling alone."""
+    if (
+        raw_path.startswith(("/", "\\"))
+        or Path(raw_path).is_absolute()
+        or (
+            len(raw_path) >= 3
+            and raw_path[0].isalpha()
+            and raw_path[1] == ":"
+            and raw_path[2] in {"/", "\\"}
+        )
+    ):
+        return ValueError("INVALID_PATH: observe_memory requires a governed KB-relative path or reference")
+    return None
+
+
+def _arguments_with_defaults(operation: Callable[..., Any], arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """`arguments` with each parameter that the call omitted set to the default of `operation`'s signature.
+
+    The surface drops an argument that equals its default, and the replay runs `operation` with that default.
+    A request check that reads these arguments reads the same default, and states none of its own.
+    """
+    defaults = {
+        name: parameter.default
+        for name, parameter in inspect.signature(operation).parameters.items()
+        if parameter.default is not inspect.Parameter.empty
+    }
+    return {**defaults, **arguments}
+
+
 def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    arguments = _arguments_with_defaults(op_observe_memory, arguments)
+    if (outside := _observation_absolute_path_refusal(str(arguments.get("path") or "").strip())) is not None:
+        return outside
     error = observe_memory_module.argument_refusal(arguments)
-    return None if error is None else error.leaf_error()
+    return error.leaf_error() if isinstance(error, observe_memory_module.ObserveMemoryError) else error
 
 
 def _note_type_value_refusal(
@@ -16631,14 +16713,26 @@ def _note_type_value_refusal(
     except note_types.NoteTypeUnavailable as error:
         return error
     refusal = note_types.write_refusal(basis, note_type, definition)
-    return None if refusal is None else ValueError(f"INVALID_NOTE: {refusal}")
+    if refusal is None:
+        return None
+    # The commit's own error for this refusal (`note._validate`), so the busy reply names the same field.
+    return ValueError(_leaf_error_message(note_module.NoteError("INVALID_NOTE", ["note_type"], refusal)))
+
+
+def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    arguments = _arguments_with_defaults(op_remember, arguments)
+    error = note_module.summary_refusal(arguments.get("summary"))
+    return None if error is None else ValueError(_leaf_error_message(error))
 
 
 #: The request-only check of each command whose own arguments can condemn a save before it queues. The keys
 #: are the registry's own command names; each check reads no page.
 _ARGUMENT_REFUSALS: Mapping[str, Callable[[Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
+    "remember": _note_argument_refusal,
     "observe_memory": _observation_argument_refusal,
     "episode_memory": lambda arguments: episode_memory_module.argument_refusal(dict(arguments)),
+    operation_entries.RECORDS.command: record_memory_module.reference_refusal,
+    operation_entries.PLANS.command: plan_memory_module.reference_refusal,
 })
 
 
@@ -16649,21 +16743,26 @@ def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> E
     fail only later. Each check reads no page, so a save that depends on an earlier queued
     save is never refused for what that save has not written yet.
     """
-    if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
-        return check(arguments)
+    if reserved := reserved_paths_module.reserved_preflight(command, arguments):
+        return reserved_paths_module.mutation_refusal(reserved)
+    # The tool's own presentation arguments (`response_detail`) sit beside the leaf's arguments on the wire, and
+    # the leaf never sees them, so no early check may read them as a leaf argument.
+    presentation = {name for rendering in _renderings_for(command.name) for name in rendering.tool_arguments}
+    arguments = {key: value for key, value in arguments.items() if key not in presentation}
     rules = _ARGUMENT_RULES.get(command.name)
     operations = None if rules is None else operation_entries.register_operations(command.name)
-    if rules is None or operations is None or operations.selector is None:
-        return None
-    # These rules take the caller's own selector value and refuse an unknown one themselves; the
-    # tool-level arguments its renderings declare are not operation fields.
-    skipped = {operations.selector, *(name for rendering in _renderings_for(command.name)
-                                      for name in rendering.tool_arguments)}
-    fields = {key: value for key, value in arguments.items() if key not in skipped}
-    try:
-        rules.validate(arguments.get(operations.selector), fields)
-    except Exception as error:  # noqa: BLE001 - the command's own refusal, whatever its type
-        return error
+    if rules is not None and operations is not None and operations.selector is not None:
+        # The action rules judge the caller's selector before the action's references.
+        fields = {key: value for key, value in arguments.items() if key != operations.selector}
+        try:
+            rules.validate(arguments.get(operations.selector), fields)
+        except Exception as error:  # noqa: BLE001 - the command's own refusal, whatever its type
+            return error
+    if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
+        try:
+            return check(arguments)
+        except Exception:  # noqa: BLE001 - the leaf handles input that the early check cannot judge
+            log.debug("a busy %s save could not be checked before queueing", command.name, exc_info=True)
     return None
 
 
@@ -16690,8 +16789,9 @@ def declared_refusal_before_queueing(
     """The refusal that a save's values get from what the vault declares, or None.
 
     `refusal_before_queueing` reads nothing. This one reads a declaration (a collection's manifest, and for
-    Planning the vault's Planning values), so the intake runs it only for a save that is about to queue. The
-    refusal holds only while no queued save can change that declaration before this one replays: a save of a
+    Planning the vault's Planning values), so the intake runs it only for a save that is about to queue.
+    A refusal for a collection's values holds only while no queued save can
+    change that declaration before this one replays: a save of a
     command that declares `Command.sets_any_frontmatter_field`, whichever page it names, or a save that
     carries a manifest's text (`write_intake.may_change_declaration`, which each queued save keeps). The queue
     is marked before the declaration is read, and only a refusal looks at it again from that mark, each at a
@@ -16700,19 +16800,19 @@ def declared_refusal_before_queueing(
     save. A declaration change made outside the queue and not committed at this check, such as a direct revise
     that holds the boundary or a saved Planning value, is not seen: the check refuses a value that the change
     adds, and the refusal tells the caller to send it again once that change has committed. A Records update
-    also depends on its current row guards, so any open or newly accepted save leaves it to replay.
+    also depends on its current row guards, so any open or newly accepted save leaves that check to replay.
     """
+    from . import request_budget, write_intake
+
     value_refusal = _DECLARED_VALUE_REFUSALS.get(command.name)
     if value_refusal is None:
         return None
-    from . import request_budget, write_intake
-
     budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
+    leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
     guard_sensitive = command.name == operation_entries.RECORDS.command and arguments.get("action") == "update"
     marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining(), guard_sensitive=guard_sensitive)
     if marker is None:
         return None
-    leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
     refusal = value_refusal(vault_root, leaf_arguments, budget)
     if refusal is None or budget.remaining() <= 0:
         return None

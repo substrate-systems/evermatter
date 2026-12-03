@@ -938,7 +938,7 @@ def test_a_wait_that_outlasts_the_opening_keeps_a_live_binding(tmp_path: Path, w
 # server. It reports a namespace present while FAKE/namespaces lists it, and records each RoleBinding
 # that it is asked to create or relabel in FAKE/bindings.json, in order.
 STAND_IN_K3S = '''#!{python}
-import json, os, sys
+import json, os, subprocess, sys
 from pathlib import Path
 
 import yaml
@@ -981,6 +981,17 @@ elif verb == ["label", "rolebinding"]:
         if b["namespace"] == namespace and b["name"] == args[2] and key == "exomem.io/break-glass-ttl":
             b["ttl"] = value
     bindings_file.write_text(json.dumps(bindings))
+elif verb[:1] == ["exec"]:
+    # A helper pod on the scratch volume. `df` reports the disk under the volume, which on a class that shares
+    # the node's filesystem holds far more than the volume does; `du` measures the volume's own tree.
+    command = args[args.index("--") + 1:]
+    if command[:1] == ["df"]:
+        print("Used\\n" + fake.joinpath("disk_used").read_text())
+    elif command[:1] == ["du"]:
+        paths = [str(fake / "volume") + path.removeprefix("/data") for path in command[3:]]
+        subprocess.run(command[:2] + ["--"] + paths, check=True)
+    else:
+        sys.exit("stand-in k3s: unexpected exec " + " ".join(command))
 elif args[0] not in ("certificate", "config", "wait"):
     sys.exit(f"stand-in k3s: unexpected kubectl {{' '.join(call)}}")
 '''
@@ -1064,3 +1075,32 @@ on_exit
     assert result.returncode == 0, result.stderr
     assert {b["namespace"]: b["ttl"] for b in _bindings(tmp_path)}[RESTORE_NS] == "0s"
     assert not (tmp_path / "opening").exists()
+
+
+# The size check counts the space that a restore needs beside the contents it moves aside. A volume on a class
+# that shares the node's filesystem (K3s local-path, which the operator-restore-abort rehearsal runs on) reports
+# the whole disk through `df`, so the check refused a small restore on a node that had room for it.
+@posix_trees
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("du") is None, reason="the restore script is bash")
+def test_the_space_check_counts_the_restored_roots_not_the_disk_under_the_volume(tmp_path: Path) -> None:
+    _stand_in_cluster(tmp_path)
+    for root in ("vault", "host"):
+        (tmp_path / "volume" / root).mkdir(parents=True)
+        (tmp_path / "volume" / root / "file.bin").write_bytes(bytes(1024 * 1024))
+    gib = 1024**3
+    (tmp_path / "disk_used").write_text(str(100 * gib), encoding="utf-8")
+
+    result = _restore_shell(tmp_path, f"""{RESTORE_RUN}
+MODE=restore SNAPSHOT=$SNAPSHOT BACKUP_PATHS=(/data/vault /data/host)
+admin() {{ case "$*" in *"get jobs"*) echo restore-job ;; *"get pvc"*) echo scratch-pv ;; esac; }}
+wait_job() {{ :; }}; start_helper() {{ :; }}; hash_pod_roots() {{ :; }}; fresh_break_glass() {{ :; }}
+scratch_restore > /dev/null
+echo "restored=$RESTORED_BYTES"
+check_space "$FREE"  # 10 GiB free: room for two small roots plus the 2 GiB margin, and not for the disk's 100 GiB
+echo passed
+""", FREE=str(10 * gib), SNAPSHOT=SNAPSHOT)
+
+    assert result.returncode == 0, result.stderr
+    restored = int(result.stdout.splitlines()[0].removeprefix("restored="))
+    assert 2 * 1024 * 1024 <= restored < 1024 * 1024 * 1024
+    assert result.stdout.splitlines()[-1] == "passed"

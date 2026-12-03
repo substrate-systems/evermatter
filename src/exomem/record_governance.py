@@ -251,16 +251,23 @@ def _inspection_declared_capture(value: Any) -> dict[str, str] | None:
     return {"method": method}
 
 
+def declared_claims(claims: Mapping[str, Iterable[str]] | None) -> frozenset[str]:
+    """The claim terms a manifest's `claims` lists declare, compared as `effective_claims` compares them."""
+    terms: set[str] = set()
+    for values in (claims or {}).values():
+        terms.update(collection_claims.normalize_terms(values))
+    return frozenset(terms - structure_promotion.BREADTH_TAGS - _GENERIC_CLAIM_TERMS)
+
+
 def effective_claims(
     manifest: collections.CollectionManifest,
     observed: Mapping[str, Mapping[Any, Any]] | None,
 ) -> frozenset[str]:
     """Return declared plus recurring observed claim terms from complete values."""
-    terms: set[str] = set()
-    for values in (manifest.claims or {}).values():
-        terms.update(collection_claims.normalize_terms(values))
+    declared = declared_claims(manifest.claims)
     if observed is None:
-        return frozenset(terms - structure_promotion.BREADTH_TAGS - _GENERIC_CLAIM_TERMS)
+        return declared
+    terms = set(declared)
 
     for name, spec in manifest.schema.fields.items():
         counts = observed.get(name)
@@ -1148,15 +1155,15 @@ def _items_under(manifest: collections.CollectionManifest) -> str | None:
     A markdown-log collection's source is its one log file, which every path check would match as "inside" it;
     only a markdown-items collection has item files that the item reader may keep for their owner.
     """
-    # "markdown-items" is a storage strategy the adapters implement, not a vocabulary entry.
-    return manifest.storage.source if manifest.storage.strategy == "markdown-items" else None
+    return manifest.storage.source if manifest.storage.strategy == collections.MARKDOWN_ITEMS_STORAGE else None
 
 
 def _within(relative: str, folder: str | None) -> bool:
     """Whether vault-relative `relative` lies inside vault-relative `folder`.
 
     A path that steps through `..` is outside: the text of `<folder>/../../Notes/X.md` starts in the folder,
-    but the file it names does not, and a path the reader would never build gets the plain verdict.
+    but the file it names does not, and a path the reader would never build gets the plain verdict. A path
+    routed through a link is not resolved here: `content_permits` withholds it before the owner's keep.
     """
     if folder is None:
         return False
@@ -2639,7 +2646,7 @@ def _inventory_coverage(
     # sweep need not open again.
     accounted = (
         frozenset(record.source.path for record in snapshot.records)
-        if snapshot is not None and manifest.storage.strategy == "markdown-items"
+        if snapshot is not None and manifest.storage.strategy == collections.MARKDOWN_ITEMS_STORAGE
         else frozenset()
     )
     return {
@@ -3345,11 +3352,11 @@ def _valid_source_versions(
                 return None
             found_manifest = True
         elif (
-            manifest.storage.strategy != "markdown-items"
+            manifest.storage.strategy != collections.MARKDOWN_ITEMS_STORAGE
             and version.path != manifest.storage.source
         ):
             return None
-        elif manifest.storage.strategy == "markdown-items" and not version.path.startswith(
+        elif manifest.storage.strategy == collections.MARKDOWN_ITEMS_STORAGE and not version.path.startswith(
             source_prefix
         ):
             return None
@@ -4042,7 +4049,7 @@ def _require_mutation_visibility(
     item_allowed = full_release_filter(root, items_under=_items_under(manifest))
     if not all(allowed(path) for path in (manifest.path, manifest.storage.source, *planned_paths)):
         raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
-    if manifest.storage.strategy != "markdown-items":
+    if manifest.storage.strategy != collections.MARKDOWN_ITEMS_STORAGE:
         return
     check = request_budget.current_checkpoint()
     if census is not None and _census_covers_collection(census, manifest.storage.source):

@@ -1029,6 +1029,17 @@ def _definition_for_write(vault_root: Path, note_type: Any) -> note_types.NoteTy
     return definition
 
 
+def summary_refusal(summary: Any) -> NoteError | None:
+    """Check a note summary's wire shape without consulting the vault."""
+    if summary is not None and (
+        not isinstance(summary, str)
+        or len(summary) > 1_024
+        or (summary and summary.splitlines() != [summary])
+    ):
+        return NoteError("INVALID_NOTE", ["summary"], "summary must be one line of at most 1024 characters")
+    return None
+
+
 def _validate(
     *,
     note_type: str,
@@ -2020,12 +2031,8 @@ def note(
     # write is attributable from service logs alone. Content-free by design.
     write_started = time.perf_counter()
     root = Path(vault_root)
-    if summary is not None and (
-        not isinstance(summary, str)
-        or len(summary) > 1_024
-        or (summary and summary.splitlines() != [summary])
-    ):
-        raise NoteError("INVALID_NOTE", ["summary"], "summary must be one line of at most 1024 characters")
+    if (summary_error := summary_refusal(summary)) is not None:
+        raise summary_error
     # Before anything is planned: an unknown class refuses the whole write.
     try:
         classes = sensitivity_classes.validated(root, sensitivity, _carried_sensitivity)

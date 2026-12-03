@@ -828,7 +828,8 @@ def test_readers_see_committed_rows_and_cannot_write(store: connection.WriterCon
     reader = connection.open_reader(store.path)
     try:
         assert reader.execute("SELECT count(*) FROM items").fetchone()[0] == 1
-        with pytest.raises(sqlite3.OperationalError):
+        # The reader's authorizer refuses a write (`DatabaseError`) before `query_only` does (`OperationalError`).
+        with pytest.raises(sqlite3.DatabaseError):
             reader.execute("INSERT INTO store_meta(key, value) VALUES ('probe', 'x')")
     finally:
         reader.close()

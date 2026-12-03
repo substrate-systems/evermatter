@@ -55,6 +55,11 @@ MAX_FACET_TEXT_CHARS = 256
 FACET_CARDINALITIES = ("single", "multi")
 FACET_VALUE_KINDS = ("text", "wikilink", "date")
 _FACET_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+#: The Entity frontmatter field that keeps one Entity's names out of mention derivation. Its value
+#: is `skip` or, as the default when absent, `derive`; any other value derives. Not `off`: YAML 1.1
+#: reads a bare `off` as false. `name_mentions.index_frontmatter` is the one reader.
+NAME_MENTIONS_FIELD = "name_mentions"
+NAME_MENTIONS_SKIP = "skip"
 #: Frontmatter keys the entity writer, graph, recall or lifecycle already own.
 #: A facet can never shadow one, so a declared facet cannot change what an
 #: existing key means.
@@ -90,6 +95,7 @@ RESERVED_ENTITY_FRONTMATTER = frozenset(
         "kind",
         "note_type",
         "facets",
+        NAME_MENTIONS_FIELD,
         *ENTITY_WRITER_OPTIONAL_FRONTMATTER,
     }
 )

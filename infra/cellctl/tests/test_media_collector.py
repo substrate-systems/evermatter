@@ -183,7 +183,7 @@ def test_the_media_identity_never_shares_a_pod_with_public_egress() -> None:
 
 
 COLLECTING = dict(media_collector_url=URL, media_collector_credential="collector")
-PRUNING = ["--keep-daily", "7"]
+PRUNING = "daily"
 
 
 def _exomem(tmp_path, *, manifest: str, collect: str) -> str:

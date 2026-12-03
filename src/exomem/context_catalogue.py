@@ -164,6 +164,8 @@ class Entry:
     skill: str = ""
     #: Whether the page's note type is a profile type. Which domain it covers is read from `topics` when served.
     profile: bool = False
+    #: The manifest's semantic profile, carried only for collection entries.
+    collection_profile: str = ""
 
     def digest(self) -> str:
         """Identity of everything this entry stores, to diff a stored row without loading it."""
@@ -173,7 +175,7 @@ class Entry:
                 self.description_origin, self.status, self.lifecycle_class, self.activity,
                 self.thread_key, self.thread_order, self.source_signature,
                 self.topics, self.projects, self.sources, self.tags, self.stance, self.skill, self.profile,
-                self.self_mark, self.entity_type,
+                self.self_mark, self.entity_type, self.collection_profile,
             ],
             separators=(",", ":"),
         )
@@ -208,6 +210,7 @@ class _Stored:
     status: str
     lifecycle_class: str | None
     source_signature: str
+    collection_profile: str
 
 
 def disabled() -> bool:
@@ -301,6 +304,7 @@ class ContextCatalogue:
                 profile INTEGER NOT NULL DEFAULT 0,
                 self_mark INTEGER NOT NULL DEFAULT 0,
                 entity_type TEXT NOT NULL DEFAULT '',
+                collection_profile TEXT NOT NULL DEFAULT '',
                 entry_digest TEXT NOT NULL
             )
             """
@@ -336,6 +340,15 @@ class ContextCatalogue:
             conn.execute(f"CREATE INDEX IF NOT EXISTS {table}_{column} ON {table}({column})")
         conn.execute("CREATE TABLE IF NOT EXISTS pending (path TEXT PRIMARY KEY, reason TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS catalogue_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        if "collection_profile" not in columns:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if "collection_profile" not in {row[1] for row in conn.execute("PRAGMA table_info(entries)")}:
+                    conn.execute("ALTER TABLE entries ADD COLUMN collection_profile TEXT NOT NULL DEFAULT ''")
+                    conn.execute(
+                        "INSERT OR IGNORE INTO pending (path, reason) SELECT path, ? FROM entries WHERE kind = ?",
+                        (PENDING_DEFERRED, KIND_COLLECTION),
+                    )
         sidecar_store.ensure_meta_table(conn, "entries", self.path.name)
         stored = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         if stored is None:
@@ -827,7 +840,7 @@ class ContextCatalogue:
 _ENTRY_COLUMNS = (
     "entry_id", "kind", "anchor_kind", "path", "ref", "title", "description", "description_origin",
     "status", "lifecycle_class", "activity", "thread_key", "thread_order", "source_signature", "stance", "skill",
-    "profile", "self_mark", "entity_type",
+    "profile", "self_mark", "entity_type", "collection_profile",
 )
 
 
@@ -1086,7 +1099,12 @@ class _Fold:
             if kind is None:
                 continue
             row = self.stored.get(rel)
-            if row is None or (row.kind, row.anchor_kind) != kind or row.source_signature != self._signature(rel):
+            if (
+                row is None
+                or (row.kind, row.anchor_kind) != kind
+                or row.source_signature != self._signature(rel)
+                or (kind[0] == KIND_COLLECTION and row.collection_profile != self._collection_profile(rel))
+            ):
                 out.add(rel)
         return out
 
@@ -1095,7 +1113,11 @@ class _Fold:
         out.update(self.stored_pending)
         for rel in self.collections:
             row = self.stored.get(rel)
-            if row is None or row.source_signature != self._signature(rel):
+            if (
+                row is None
+                or row.source_signature != self._signature(rel)
+                or row.collection_profile != self._collection_profile(rel)
+            ):
                 out.add(rel)
         if self.meta.get("activation_token") != json.dumps(list(self.activation_token)):
             # Anchors moved, so a stored page may have become or stopped being one.
@@ -1143,6 +1165,10 @@ class _Fold:
         ):
             return None
         return KIND_NOTE, ""
+
+    def _collection_profile(self, rel: str) -> str:
+        manifest = self.collections.get(rel)
+        return manifest[0].semantic_profile if manifest is not None else ""
 
     def _stored_signature(self, rel: str) -> freshness.FileSignature | None:
         """The store's signature for a page it serves, None for a page a file answers for.
@@ -1252,6 +1278,7 @@ class _Fold:
             entity_type=str(frontmatter.get("entity_type") or "").strip(),
             skill=skill.name if skill else "",
             profile=self.types.selects(activation.normalized_page_type(frontmatter.get("type")), note_types.profile),
+            collection_profile=self._collection_profile(rel),
         )
 
     def _mirror_other_anchors(self) -> None:
@@ -1481,7 +1508,7 @@ def _stored(conn: sqlite3.Connection) -> list[_Stored]:
     return [
         _Stored(*row)
         for row in conn.execute(
-            "SELECT entry_id, kind, anchor_kind, path, status, lifecycle_class, source_signature "
+            "SELECT entry_id, kind, anchor_kind, path, status, lifecycle_class, source_signature, collection_profile "
             "FROM entries"
         )
     ]
