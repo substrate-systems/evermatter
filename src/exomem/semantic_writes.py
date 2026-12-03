@@ -3101,18 +3101,28 @@ def _records_routing_from_terms(
     vault_root: Path,
     terms: Sequence[str],
     facets: Mapping[str, Sequence[str]] | None = None,
+    *,
+    require_visible_claims: bool = False,
 ) -> dict[str, Any] | None:
     """Route authored terms through visible projected claims, naming the collection's capture method.
 
     Advisory; fail open.
     """
-    try:
-        from . import capture_method, collection_claims, due_state
+    from . import capture_method, collection_claims, due_state
 
-        targets = due_state.routing_targets(vault_root, projected=True)
+    try:
+        targets = due_state.routing_targets(
+            vault_root, projected=True, require_visible_claims=require_visible_claims
+        )
         routed = collection_claims.route(terms, targets, facets=facets)
-        if routed is None:
-            return None
+    except Exception:  # noqa: BLE001 -- routing advice never breaks a commit
+        if require_visible_claims:
+            raise
+        log.debug("collection claims routing failed (non-fatal)", exc_info=True)
+        return None
+    if routed is None:
+        return None
+    try:
         declared = next(
             (target.capture_method for target in targets if target.collection == routed["collection"]), None
         )
@@ -3127,15 +3137,18 @@ def _records_routing_from_terms(
             return routed
         return {**routed, "method": {"title": method.title, "read_ref": method.ref}}
     except Exception:  # noqa: BLE001 -- routing advice never breaks a commit
-        log.debug("collection claims routing failed (non-fatal)", exc_info=True)
-        return None
+        log.debug("collection capture method unavailable", exc_info=True)
+        return routed if require_visible_claims else None
 
 
 @call_spans.timed("post_commit.records_routing")
-def _records_routing(vault_root: Path, state: Any) -> dict[str, Any] | None:
+def _records_routing(
+    vault_root: Path, state: Any, *, require_visible_claims: bool = False,
+) -> dict[str, Any] | None:
     """Collect only the written compiled page's declared routing vocabulary."""
     return _records_routing_from_terms(
-        vault_root, _records_routing_terms(state), _records_routing_facets(state)
+        vault_root, _records_routing_terms(state), _records_routing_facets(state),
+        require_visible_claims=require_visible_claims,
     )
 
 
@@ -3245,6 +3258,10 @@ def _observation_delta(
     vault_root: Path,
     state: Any,
     routing: Mapping[str, Any] | None,
+    *,
+    routing_available: bool = True,
+    source_version: tuple[int, str] | None = None,
+    pending: Any = None,
 ) -> None:
     """Maintain claimed-observation state after a compiled write; fail open."""
     with (
@@ -3265,6 +3282,9 @@ def _observation_delta(
                 routing=routing,
                 observation_aliases=(str(getattr(state, "path", "") or ""),),
                 facets=_records_routing_facets(state),
+                routing_available=routing_available,
+                source_version=source_version,
+                pending=pending,
             )
         except Exception:  # noqa: BLE001 -- observation advice never breaks a commit
             log.debug("observation due-state delta failed (non-fatal)", exc_info=True)
@@ -3460,10 +3480,22 @@ class _PageAdvice:
     previous: Any
     referent_previous: Any
     created: bool
+    source_version: tuple[int, str] | None
     prior_markdown: str | None = None
     related_pages: tuple[str, ...] = ()
     _ledger: Any = None
     _projection: Any = None
+    _pending: Any = None
+
+    def __post_init__(self) -> None:
+        from . import due_state
+
+        ref = _page_reference(self.state) if self.state.eligible_compiled else None
+        self._pending = due_state.stage_observation(
+            self.vault_root, self.path, ref=ref or "", terms=_records_routing_terms(self.state),
+            aliases=(self.path,), facets=_records_routing_facets(self.state),
+            source_version=self.source_version,
+        )
 
     def before(self) -> None:
         from . import capture_sweep
@@ -3480,7 +3512,7 @@ class _PageAdvice:
         from . import capture_sweep
 
         root, state, corpus = self.vault_root, self.state, self.corpus
-        routing = _records_routing(root, state)
+        routing = _records_routing(root, state, require_visible_claims=True)
         with call_spans.span("post_commit.capture_sweep"):
             sweep = capture_sweep.advisory(root, self._ledger, page_state=state, corpus=corpus)
         candidate = _entity_candidate_block(root, state, corpus, previous_state=self.previous)
@@ -3500,10 +3532,11 @@ class _PageAdvice:
         }
 
     def between(self, inside: Mapping[str, Any] | None) -> None:
-        # Without the routing the inside step decides, the observation family keeps its entry for
-        # this page until `due_state.reconcile` recomputes it.
-        if inside is not None:
-            _observation_delta(self.vault_root, self.state, inside.get("_routing"))
+        _observation_delta(
+            self.vault_root, self.state, inside.get("_routing") if inside is not None else None,
+            routing_available=inside is not None, source_version=self.source_version,
+            pending=self._pending,
+        )
         with (
             call_spans.meter(*call_spans.PROJECTION_WRITE_FIELDS) as measured,
             call_spans.span("post_commit.due_state", measured),
@@ -3536,24 +3569,38 @@ class TermsRoutingAdvice:
     terms: list[str]
     facets: dict[str, list[str]]
     aliases: tuple[str, ...]
+    source_version: tuple[int, str] | None
+    _pending: Any = None
+
+    def __post_init__(self) -> None:
+        from . import due_state
+
+        self._pending = due_state.stage_observation(
+            self.vault_root, self.path, ref=self.ref, terms=self.terms,
+            aliases=self.aliases, facets=self.facets, source_version=self.source_version,
+        )
 
     def before(self) -> None:
         return None
 
     def inside(self) -> dict[str, Any]:
         with call_spans.span("post_commit.records_routing"):
-            routing = _records_routing_from_terms(self.vault_root, self.terms, self.facets)
+            routing = _records_routing_from_terms(
+                self.vault_root, self.terms, self.facets, require_visible_claims=True,
+            )
         return {
             "_routing": routing,
             "records_routing": _records_routing_for_delivery(self.vault_root, routing),
         }
 
     def between(self, inside: Mapping[str, Any] | None) -> None:
-        if inside is not None:
-            terms_observation_delta(
-                self.vault_root, path=self.path, ref=self.ref, terms=self.terms,
-                routing=inside.get("_routing"), aliases=self.aliases, facets=self.facets,
-            )
+        terms_observation_delta(
+            self.vault_root, path=self.path, ref=self.ref, terms=self.terms,
+            routing=inside.get("_routing") if inside is not None else None,
+            aliases=self.aliases, facets=self.facets, routing_available=inside is not None,
+            source_version=self.source_version,
+            pending=self._pending,
+        )
 
     def due(self) -> dict[str, Any]:
         return {}
@@ -3568,6 +3615,9 @@ def terms_observation_delta(
     routing: Mapping[str, Any] | None,
     aliases: tuple[str, ...],
     facets: Mapping[str, Sequence[str]],
+    routing_available: bool = True,
+    source_version: tuple[int, str] | None = None,
+    pending: Any = None,
 ) -> None:
     """Maintain claimed-observation state after a write that names its own terms; fail open."""
     try:
@@ -3580,6 +3630,9 @@ def terms_observation_delta(
             due_state.apply_observation_write_delta(
                 vault_root, path=path, observation_ref=ref, terms=terms, routing=routing,
                 observation_aliases=aliases, facets=facets,
+                routing_available=routing_available,
+                source_version=source_version,
+                pending=pending,
             )
     except Exception:  # noqa: BLE001 -- due-state advice never breaks Evidence custody
         log.debug("Evidence observation due-state delta failed (non-fatal)", exc_info=True)
@@ -3645,6 +3698,7 @@ def commit_existing(
         advice = _PageAdvice(
             vault_root, preflight.path, preflight.after, preflight.after_corpus, record=record,
             previous=preflight.before, referent_previous=preflight.before, created=False,
+            source_version=write_advice.observation_version(vault_root, preflight.path),
             prior_markdown=preflight.before_source,
         )
         return replace(
@@ -6278,6 +6332,7 @@ def _creation_post_commit(
         advice = _PageAdvice(
             vault_root, preflight.destination, preflight.semantic_state, preflight.corpus,
             record=record, previous=None, created=True,
+            source_version=write_advice.observation_version(vault_root, preflight.destination),
             referent_previous=_predecessor_state(preflight.corpus, predecessor_path),
             related_pages=(predecessor_path,) if predecessor_path else (),
         )

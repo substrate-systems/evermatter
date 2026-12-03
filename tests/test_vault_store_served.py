@@ -10,6 +10,7 @@ boundary. The projector, the importer and the media writers reach the store thre
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import hashlib
 import json
 import logging
@@ -70,6 +71,7 @@ from exomem.cli_ops import OpError
 from exomem.collection_store import connection, runtime
 from exomem.governance import lifecycle
 from exomem.governance.principal import owner_principal, request_scope
+from exomem.records import _due_state_carrier as record_due_state_carrier
 from exomem.vault_store import derivation, derive, importer, projector, read, rederive, write
 from exomem.vault_store import media as store_media
 from exomem.vault_store import mode as store_mode
@@ -965,7 +967,7 @@ def claimed_work(root):
     import yaml
     from test_collection_store_writer import manifest_path
 
-    from exomem import due_state
+    from exomem import due_state, semantic_contract
     from exomem import vault as vault_module
 
     path = manifest_path()
@@ -978,6 +980,7 @@ def claimed_work(root):
          manifest_text=manifest, **guards)
     with request_scope(owner_principal(surface="mcp")):
         runtime._SERVERS[root.resolve()].call(lambda: due_state.reconcile(root))
+    semantic_contract.warm_corpus_context(root)
     return path
 
 
@@ -1068,6 +1071,7 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
             )
 
     assert (on_store, bound, seen) == (False, True, principal)
+    assert "withheld" not in reply and "sync" not in reply, reply
     # The save's own count, then the store thread's for comparison.
     assert counts == [(False, True, principal), (True, True, principal)]
     blocks = {
@@ -1237,6 +1241,199 @@ def test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_stat
     assert writes == {
         "record_page_write": [False], "apply_write_delta": [False], "check_and_record": [False]
     }
+
+
+@pytest.mark.parametrize("interleave", ["none", "record", "record_then_edit"])
+def test_a_served_read_repairs_an_observation_missed_after_commit(
+    stored, monkeypatch, interleave,
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_collection_store_s1_gate import _until
+
+    from exomem import due_state, records
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        work = claimed_work(stored)
+        server = runtime._SERVERS[stored.resolve()]
+        read_advice = server.read_write_advice
+        edit_errors = []
+
+        def no_advice_turn(_work):
+            if interleave != "none":
+                # The note is committed. A second client saves a reflecting Record before the
+                # first worker can persist the observation's advice.
+                with monkeypatch.context() as record:
+                    record.setattr(server, "read_write_advice", read_advice)
+                    record.setattr(records, "_due_state_carrier", record_due_state_carrier)
+                    with ThreadPoolExecutor(max_workers=1) as client:
+                        landed = client.submit(
+                            call, stored, "record_memory", action="append", collection=work,
+                            item={"title": "Quokka"}, why="an observation",
+                        ).result(timeout=15)
+                        if interleave == "record_then_edit":
+                            ((path,),) = store_rows(
+                                stored, "SELECT path FROM store_pages WHERE path LIKE ?",
+                                "%/Quokka census.md",
+                            )
+                            try:
+                                edited = client.submit(
+                                    call, stored, "edit_memory", path=path, why="revise the observation",
+                                    operation={
+                                        "kind": "replace_string", "old_string": "population grew",
+                                        "new_string": "population increased",
+                                        "relation_disposition": "reviewed_none",
+                                        "relation_review_reason": "the existing prose link is enough",
+                                    },
+                                ).result(timeout=15)
+                                assert edited["path"] == path
+                            except (AssertionError, ValueError) as error:
+                                edit_errors.append(error)
+                                raise
+                    assert landed["outcome"] == "committed", landed
+            raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_advice", no_advice_turn)
+            saved = call(stored, "remember", **{**QUOKKA, "status": "active"})
+        if edit_errors:
+            raise edit_errors[0]
+        assert saved["sync"] == {"state": "unavailable", "reason": "terminal_read_not_taken"}
+
+        after_grace = dt.datetime.now(dt.UTC) + dt.timedelta(
+            hours=due_state.OBSERVATION_GRACE_HOURS,
+        )
+        with request_scope(owner_principal(surface="mcp")):
+            rows = server.read_beside(
+                lambda: due_state.served_entries(stored, now=after_grace),
+                initial=None, progress=False, queue=False,
+            )
+        due = any(
+            row["category"] == "unreflected_observations" and row["path"] == saved["path"]
+            for row in rows
+        )
+        assert due is (interleave == "none")
+
+
+def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkeypatch):
+    from granted_writer import grant_writer
+    from test_collection_store_writer import CID, manifest_path, manifest_text
+
+    from exomem import due_state
+    from exomem.collection_store import capability
+    from exomem.collection_store.preview import bound_writer
+    from exomem.vocabulary import instances
+
+    worker_writes(monkeypatch)
+    # This case changes the reader's visible claims, without measuring corpus warm-up.
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setattr(
+        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1},
+    )
+    govern(stored, "Knowledge Base/Records/Fauna/**")
+    restricted = grant_writer(
+        stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+        writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"],
+        config_dir=tmp_path.parent,
+    )("external")
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    owner = owner_principal(surface="mcp")
+    hidden = manifest_path().replace("Work", "Fauna")
+    rival = (
+        manifest_text().replace(CID, "66666666-6666-4666-8666-666666666666")
+        .replace("title: Work", "title: Fauna")
+        .replace("strategy: markdown-items\n  source: Items", "strategy: sqlite\n  source: Summary")
+        .replace("\n---\n", "\nclaims:\n  match:\n    tags: [wildlife]\n---\n")
+    )
+
+    def no_advice_turn(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        visible = claimed_work(stored)
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_advice", no_advice_turn)
+            call(stored, "remember", **{
+                **QUOKKA, "status": "active", "tags": ["wildlife"],
+                "content": QUOKKA["content"].replace("[[Alpha]]", "[[Beta]]"),
+            })
+
+        def coverage(collection, principal):
+            def read_coverage():
+                writer = bound_writer(stored)
+                with writer.read_snapshot():
+                    return due_state.collection_observation_coverage(
+                        stored, collection, authorize_path=writer._operation.allows_file,
+                    )
+
+            with request_scope(principal):
+                return server.read_beside(read_coverage, initial=None, progress=False, queue=False)
+
+        before = coverage(visible, restricted)
+        assert len(before["pending"]) == 1
+        call(stored, "record_memory", action="create", why="a wildlife collection",
+             manifest_path=hidden, manifest_text=rival)
+        assert coverage(hidden, owner)["pending"] == before["pending"]
+        assert not coverage(visible, owner)["pending"]
+        assert coverage(visible, restricted) == before
+
+
+def test_a_write_racing_the_first_records_projection_keeps_its_observation(stored, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from exomem import due_state
+    from exomem.collection_store.preview import bound_writer
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    publishing, publish, delta_started = Event(), Event(), Event()
+    save, delta = due_state.save, due_state.apply_observation_write_delta
+
+    def pause_publication(root, payload):
+        if not publishing.is_set():
+            publishing.set()
+            assert publish.wait(15)
+        return save(root, payload)
+
+    def observe_delta(*args, **kwargs):
+        delta_started.set()
+        return delta(*args, **kwargs)
+
+    with store_thread(stored):
+        collection = claimed_work(stored)
+        due_state.state_path(stored).unlink()
+        server = runtime._SERVERS[stored.resolve()]
+        monkeypatch.setattr(due_state, "save", pause_publication)
+        monkeypatch.setattr(due_state, "apply_observation_write_delta", observe_delta)
+
+        def coverage():
+            writer = bound_writer(stored)
+            with writer.read_snapshot():
+                return due_state.collection_observation_coverage(
+                    stored, collection, authorize_path=writer._operation.allows_file,
+                )
+
+        with request_scope(owner_principal(surface="mcp")):
+            before = server.read_beside(coverage, initial=None, progress=False, queue=False)
+        assert before == {"complete": False, "unreflected": [], "pending": []}
+        assert publishing.wait(15)
+        with ThreadPoolExecutor(max_workers=1) as client:
+            saving = client.submit(call, stored, "remember", **{**QUOKKA, "status": "active"})
+            try:
+                assert delta_started.wait(15)
+            finally:
+                publish.set()
+            assert "path" in saving.result(timeout=15)
+        with request_scope(owner_principal(surface="mcp")):
+            after = server.read_beside(coverage, initial=None, progress=False, queue=False)
+        assert len(after["pending"]) == 1
 
 
 def test_a_worker_save_reserves_its_carrier_notice_while_the_store_thread_is_busy(

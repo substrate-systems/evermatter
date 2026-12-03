@@ -275,10 +275,28 @@ def _observation_entry(
     """This page's stored per-page entry for the collection, if the projection has one."""
     from . import due_state
 
-    categories = (due_state._load_shared(Path(vault_root)) or {}).get("categories") or {}
+    payload = due_state._load_shared(Path(vault_root)) or {}
+    categories = payload.get("categories") or {}
     pages = categories.get("unreflected_observations") or {}
-    for entry in due_state._unbucket(pages.get(page_path) if isinstance(pages, Mapping) else None):
+    unrouted = categories.get(due_state._UNROUTED_OBSERVATIONS) or {}
+    bucket = pages.get(page_path) if isinstance(pages, Mapping) else None
+    for entry in due_state._unbucket(bucket or unrouted.get(page_path)):
         component = entry.get("component")
+        if (
+            isinstance(component, Mapping)
+            and component.get("kind") == due_state._UNROUTED_OBSERVATION
+        ):
+            keep = due_state.routing_visibility(vault_root)
+            # The edit compares with the observation it replaced, so render its previous signal.
+            rebuilt = due_state._survivors_only(
+                vault_root, entry, keep, due_state._routing_snapshot(vault_root, payload, keep),
+                claims=payload.get("claims"), check_observation_version=False,
+            )
+            if (
+                rebuilt is not None
+                and (rebuilt.get("component") or {}).get("collection") == collection
+            ):
+                return rebuilt
         if (
             isinstance(component, Mapping)
             and component.get("collection") == collection

@@ -115,6 +115,25 @@ def current(vault_root: Path) -> Collector | None:
     return collector
 
 
+def observation_version(vault_root: Path, path: str) -> tuple[int, str] | None:
+    """The authored page's version on the leaf's own store connection."""
+    import sqlite3
+
+    from .collection_store.preview import bound_writer
+
+    writer = bound_writer(vault_root)
+    if writer is None or not path:
+        return None
+    try:
+        row = writer.connection.execute(
+            "SELECT revision, sha256 FROM store_pages WHERE path = ?", (path,)
+        ).fetchone()
+    except sqlite3.Error:
+        log.warning("write advice could not record the observation version")
+        return None
+    return (row[0], row[1]) if row is not None else None
+
+
 def fill(value: Any, blocks: Mapping[str, Mapping[str, Any]]) -> Any:
     """Replace each slot in a leaf result with its advice blocks, and drop slots left empty.
 
@@ -150,6 +169,7 @@ class Run:
         self.collector = collector
         self.canonical = canonical
         self.inside_blocks: dict[str, Mapping[str, Any]] = {}
+        self.inside_failed = False
         #: Why the advice that needs a snapshot did not run, or None when it ran.
         self.unavailable: str | None = None
         self.delivery = (
@@ -184,6 +204,8 @@ class Run:
                 blocks = _guarded("advice inside", advice.inside)
                 if blocks is not None:
                     self.inside_blocks[slot] = blocks
+                else:
+                    self.inside_failed = True
             if self.delivery is not None:
                 _guarded("vocabulary carrier", self.delivery.carrier_work)
 
@@ -217,7 +239,7 @@ class Run:
         terminal.pop("_worker_advice_unavailable", None)
         if "leaf_result" in terminal:
             terminal["leaf_result"] = fill(terminal["leaf_result"], blocks)
-        reason = self.unavailable or mark
+        reason = self.unavailable or (INSIDE_FAILED if self.inside_failed else mark)
         if reason is not None:
             return mutation_terminal.with_unavailable_worker_advice(terminal, reason)
         return terminal

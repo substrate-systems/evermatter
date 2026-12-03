@@ -6314,7 +6314,9 @@ def _record_observation_support(
     observation_ref: str,
     matched_terms: Iterable[str],
     observation_aliases: Iterable[str] = (),
+    authored_terms: Iterable[str] | None = None,
 ) -> dict[str, Any] | None:
+    link_fields: list[str] = []
     for name, spec in manifest.schema.fields.items():
         is_link = spec.type == "link" or (
             spec.type == "array" and spec.items is not None and spec.items.type == "link"
@@ -6325,22 +6327,35 @@ def _record_observation_support(
             observation_ref=observation_ref,
             observation_aliases=observation_aliases,
         ):
-            return {"support": "link"}
+            if authored_terms is None:
+                return {"support": "link"}
+            link_fields.append(name)
     matched = {
         unicodedata.normalize("NFKC", str(term)).strip().casefold()
         for term in matched_terms
     }
-    key_terms = sorted(
-        {
-            term
-            for name in manifest.schema.natural_key
-            if (term := unicodedata.normalize("NFKC", str(values.get(name) or ""))
-                .strip()
-                .casefold())
-            and term in matched
+    key_terms = {
+        name: term
+        for name in manifest.schema.natural_key
+        if (term := unicodedata.normalize("NFKC", str(values.get(name) or ""))
+            .strip().casefold())
+    }
+    if authored_terms is not None:
+        from . import collection_claims
+
+        # A deferred route keeps only key terms the author's signal could match.
+        matched = collection_claims.matched_claims(
+            collection_claims.normalize_terms(authored_terms), frozenset(key_terms.values()),
+        )
+    supported = sorted(set(key_terms.values()).intersection(matched))
+    if authored_terms is not None and (link_fields or supported):
+        return {
+            "support": "link" if link_fields else "natural_key",
+            "terms": supported,
+            "link_fields": link_fields,
+            "key_fields": {name: term for name, term in key_terms.items() if term in matched},
         }
-    )
-    return {"support": "natural_key", "terms": key_terms} if key_terms else None
+    return {"support": "natural_key", "terms": supported} if supported else None
 
 
 @call_spans.timed("audit.unreflected_observations")

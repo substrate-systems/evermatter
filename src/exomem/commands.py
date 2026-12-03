@@ -61,7 +61,21 @@ from . import client_config as client_config_module
 from . import cloud_cell as cloud_cell_module
 from . import compile_proposal as compile_proposal_module
 from . import context_pack as context_pack_module
-from . import context_refs
+from . import (
+    context_refs,
+    fastmcp_types,
+    find_types,
+    note_types,
+    operation_entries,
+    query_log,
+    retrieval_models,
+    semantic_census,
+    source_capture,
+    source_corrections,
+    upload_tokens,
+    vault,
+    vocabulary_resolution,
+)
 from . import context_roles as context_roles_module
 from . import context_views as context_views_module
 from . import contradiction_stance as contradiction_stance_module
@@ -85,20 +99,6 @@ from . import episode_nudge as episode_nudge_module
 from . import episode_workflow as episode_workflow_module
 from . import epistemic_graph as epistemic_graph_module
 from . import evolution as evolution_module
-from . import (
-    fastmcp_types,
-    find_types,
-    note_types,
-    operation_entries,
-    query_log,
-    retrieval_models,
-    semantic_census,
-    source_capture,
-    source_corrections,
-    upload_tokens,
-    vault,
-    vocabulary_resolution,
-)
 from . import find as find_module
 from . import foreground_priority as foreground_priority_module
 from . import freshness as freshness_module
@@ -5915,7 +5915,11 @@ def op_preserve(
     if (collector := write_advice.current(vault_root)) is not None:
         # A store-mode save routes on its request worker, after the commit.
         payload[write_advice.SLOT_KEY] = collector.defer(
-            semantic_writes.TermsRoutingAdvice(vault_root, **observation)
+            semantic_writes.TermsRoutingAdvice(
+                vault_root, **observation, source_version=write_advice.observation_version(
+                    vault_root, observation["path"]
+                ),
+            )
         )
         return payload
     with call_spans_module.span("post_commit.records_routing"):
