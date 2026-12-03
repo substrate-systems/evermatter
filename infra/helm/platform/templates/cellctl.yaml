@@ -54,6 +54,11 @@ int64 keeps Helm from printing a large JSON number as 1.073741824e+09.
 {{- $proofKeys := .Values.cellOperations.proofPublicKeys }}
 {{- $grantKeys := .Values.cellOperations.grantPublicKeys }}
 {{- $closedWorkload := .Values.cellOperations.enforcePodTemplates }}
+{{- $allowImportRegistration := .Values.cellOperations.allowProtectedImportRegistration }}
+{{- $importRegistrationUrl := printf "https://exomem-protected-executor.%s.svc:8770/internal/v1/import-recipient/register" .Values.cellctl.namespace }}
+{{- if and $allowImportRegistration (not $closedWorkload) }}
+{{- fail "cellOperations.allowProtectedImportRegistration requires closed pod templates" }}
+{{- end }}
 {{- $operationKeys := list }}
 {{- range concat $proofKeys $grantKeys }}
 {{- if has (trim .) $operationKeys }}
@@ -923,6 +928,24 @@ spec:
       expression: >-
         request.operation != 'DELETE' && request.?subResource.orValue('') == '' &&
           request.resource.resource in ['statefulsets', 'jobs']
+    - name: importRegistration
+      expression: >-
+        {{ if $allowImportRegistration -}}
+        request.resource.resource == 'statefulsets' &&
+          namespaceObject != null &&
+          namespaceObject.metadata.?labels.orValue({})[?'exomem.io/import-registration'].orValue('') == 'true'
+        {{- else }}false{{ end }}
+    {{- if $allowImportRegistration }}
+    - name: validImportProjection
+      expression: >-
+        variables.importRegistration && variables.podSpec.?volumes.orValue([]).exists(v,
+          v.name == 'import-recipient' && has(v.projected) && v.projected.defaultMode == 288 &&
+          v.projected.sources.size() == 2 &&
+          v.projected.sources[0] == {'serviceAccountToken': {
+            'audience': dyn({{ $importRegistrationUrl | toJson }}), 'expirationSeconds': dyn(600), 'path': dyn('token')}} &&
+          v.projected.sources[1] == {'configMap': {
+            'name': dyn('exomem-import-executor-ca'), 'items': dyn([{'key': 'ca.pem', 'path': 'ca.pem'}])}})
+    {{- end }}
     - name: isExportUpload
       expression: >-
         request.resource.resource == 'jobs' &&
@@ -1067,7 +1090,7 @@ spec:
          'EXOMEM_CLOUD_ARTIFACT_BROKER_URL', 'EXOMEM_CLOUD_MEDIA_SLOT_URL', 'EXOMEM_MEDIA_STORE_CONFIG',
          'EXOMEM_MEDIA_EDGE_URL', 'EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE', 'EXOMEM_MEDIA_ENGINES',
          'EXOMEM_VAULT_PATH', 'TMPDIR', 'EXOMEM_LOG_DIR', 'EXOMEM_PASSAGE_MATRIX_BYTES',
-         'EXOMEM_SOURCE_ERASURE_POLICY'] + variables.publicAnchorNames
+         'EXOMEM_SOURCE_ERASURE_POLICY'{{ if $allowImportRegistration }}, 'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL'{{ end }}] + variables.publicAnchorNames
     - name: servingPaths
       expression: >-
         {'EXOMEM_VAULT_PATH': '/data/vault', 'TMPDIR': '/data/scratch/tmp', 'EXOMEM_LOG_DIR': '/tmp/exomem-logs',
@@ -1080,7 +1103,10 @@ spec:
       expression: >-
         {'EXOMEM_CLOUD_ARTIFACT_BROKER_URL': {{ ternary .Values.artifactBroker.endpoint "" .Values.artifactBroker.enabled | toJson }},
          'EXOMEM_CLOUD_MEDIA_SLOT_URL': {{ ternary .Values.mediaSlotLease.endpoint "" .Values.mediaSlotLease.enabled | toJson }},
-         'EXOMEM_MEDIA_EDGE_URL': {{ ternary .Values.mediaEdge.endpoint "" .Values.mediaEdge.enabled | toJson }}}
+         'EXOMEM_MEDIA_EDGE_URL': {{ ternary .Values.mediaEdge.endpoint "" .Values.mediaEdge.enabled | toJson }}
+         {{- if $allowImportRegistration }},
+         'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL': {{ $importRegistrationUrl | toJson }}
+         {{- end }}}
     # The locked and the older backup store remain during the per-cell migration. Both bind the namespace's cell ID.
     - name: backupRepositories
       expression: >-
@@ -1167,6 +1193,14 @@ spec:
           variables.labels['pod-security.kubernetes.io/warn'] == 'restricted' &&
           variables.labels['pod-security.kubernetes.io/enforce-version'] == 'v1.35')
       message: cellctl may create or update a namespace only with its exomem.io/cloud-cell label and the restricted Pod Security labels at enforce-version v1.35.
+    # Only the platform may select a namespace for serving registration.
+    - expression: >-
+        request.resource.resource != 'namespaces' ||
+        (request.operation == 'UPDATE'
+          ? variables.labels[?'exomem.io/import-registration'] ==
+            dyn(oldObject).metadata.?labels.orValue({})[?'exomem.io/import-registration']
+          : !('exomem.io/import-registration' in variables.labels))
+      message: Only the platform may set or remove a namespace's import registration label.
     # 3. Every container and init container image cellctl runs must be
     # digest-pinned from one of the configured cell repositories, each matched
     # in full.
@@ -1222,21 +1256,45 @@ spec:
       message: A cell workload must use the runtime identity and security contexts that the platform supplies.
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'statefulsets' ||
-        (variables.podSpec.volumes.size() == (variables.workloadMediaFiles.size() > 0 ? 3 : 2) &&
+        (variables.podSpec.volumes.size() == (variables.workloadMediaFiles.size() > 0 ? 3 : 2) +
+            (variables.importRegistration ? 2 : 0) &&
           variables.validMediaVolumes &&
           variables.podSpec.volumes.all(v,
             v.name == 'data' ? has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == 'cell-data' &&
               !v.persistentVolumeClaim.?readOnly.orValue(false) :
             v.name == 'tmp' ? has(v.emptyDir) && v.emptyDir.medium == 'Memory' && v.emptyDir.sizeLimit == '64Mi' :
-            v.name == 'media' && variables.workloadMediaFiles.size() > 0) &&
+            (v.name == 'media' && variables.workloadMediaFiles.size() > 0)
+            {{- if $allowImportRegistration }} ||
+            (variables.importRegistration &&
+              (v.name == 'import-recipient' ? variables.validImportProjection :
+               v.name == 'import-reply' && has(v.emptyDir) &&
+                 v.emptyDir.?medium.orValue('') == 'Memory' && v.emptyDir.?sizeLimit.orValue('') == '64Ki'))
+            {{- end }}) &&
           variables.podSpec.initContainers[0].volumeMounts.size() == 2 &&
           variables.podSpec.initContainers[0].volumeMounts.all(m, m.name in ['data', 'tmp'] &&
             m.mountPath == '/' + m.name && !m.?readOnly.orValue(false)) &&
           variables.servingContainer.volumeMounts.size() == variables.podSpec.volumes.size() &&
           variables.servingContainer.volumeMounts.all(m,
             (m.name in ['data', 'tmp'] && m.mountPath == '/' + m.name && !m.?readOnly.orValue(false)) ||
-            (m.name == 'media' && variables.workloadMediaFiles.size() > 0 && m.mountPath == '/run/exomem/media' && m.readOnly)))
+            (m.name == 'media' && variables.workloadMediaFiles.size() > 0 && m.mountPath == '/run/exomem/media' && m.readOnly)
+            {{- if $allowImportRegistration }} ||
+            (variables.importRegistration &&
+              ((m.name == 'import-recipient' && m.mountPath == '/run/exomem/import-recipient' && m.?readOnly.orValue(false)) ||
+               (m.name == 'import-reply' && m.mountPath == '/run/exomem/import-reply' && !m.?readOnly.orValue(false))))
+            {{- end }}))
       message: A serving cell must mount only its own data, temporary directory and declared media files.
+    {{- if $allowImportRegistration }}
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (variables.importRegistration
+          ? variables.podSpec.?serviceAccountName.orValue('') == 'exomem-import-serving' &&
+            variables.servingContainer.env.exists(e, e.name == 'EXOMEM_CLOUD_SERVING_POD_UID') &&
+            variables.servingContainer.env.exists(e, e.name == 'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL') &&
+            variables.validImportProjection
+          : variables.podSpec.?serviceAccountName.orValue('default') in ['', 'default'] &&
+            variables.servingContainer.?env.orValue([]).all(e, e.name != 'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL'))
+      message: Only a protected serving container may take the dedicated account and the pinned import registration credential.
+    {{- end }}
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' || variables.servingContainer.name != 'prepare' ||
         (!has(variables.servingContainer.env) && !has(variables.servingContainer.volumeMounts))
@@ -1548,8 +1606,8 @@ spec:
     # volume -- which the restricted Pod Security profile allows -- is
     # denied, and so is any type a later Kubernetes adds. Projected sources
     # are an allowlist too (configMap, secret, downwardAPI), so a
-    # serviceAccountToken, clusterTrustBundle or podCertificate source is
-    # denied.
+    # clusterTrustBundle or podCertificate source is denied.
+    # The protected serving projection is the sole serviceAccountToken exception.
     - expression: >-
         !(request.resource.resource in ['statefulsets', 'jobs']) || request.operation == 'DELETE' ||
         !has(variables.podSpec.volumes) ||
@@ -1558,8 +1616,11 @@ spec:
           (has(v.persistentVolumeClaim) || has(v.emptyDir) || has(v.secret) || has(v.configMap) ||
             has(v.downwardAPI) || has(v.projected)) &&
           (!has(v.projected) || !has(v.projected.sources) ||
-            v.projected.sources.all(s, has(s.configMap) || has(s.secret) || has(s.downwardAPI))))
-      message: cellctl may run only pod templates whose volumes are persistentVolumeClaim, emptyDir, secret, configMap, downwardAPI or projected, with no CSI inline volume, and whose projected volume sources are configMap, secret or downwardAPI.
+            v.projected.sources.all(s, has(s.configMap) || has(s.secret) || has(s.downwardAPI))
+            {{- if $allowImportRegistration }} ||
+            (v.name == 'import-recipient' && variables.validImportProjection)
+            {{- end }}))
+      message: cellctl may run only pod templates whose volumes are persistentVolumeClaim, emptyDir, secret, configMap, downwardAPI or projected, with no CSI inline volume, and only the permitted projected volume sources.
     # 4d. ...and they run only in a namespace labelled for its own cell, the
     # label that puts it inside the isolation policy's namespaceSelector. An
     # exo-cell-* namespace someone else made without it never takes a pod.

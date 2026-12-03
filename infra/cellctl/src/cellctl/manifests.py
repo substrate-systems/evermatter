@@ -401,6 +401,7 @@ class CellManifestSpec:
     grant_public_key: str = ""
     grant_next_public_key: str = ""
     enforce_pod_templates: bool = False
+    import_registration_url: str = ""
     # cloud-multimodal-processing D7: the media engines switched on in this cell,
     # comma-separated, or "" to leave the image's default (every engine off).
     media_engines: str = ""
@@ -1085,6 +1086,44 @@ def _dedicated_placement(spec: CellManifestSpec) -> dict:
 def render_statefulset(spec: CellManifestSpec) -> dict:
     r = spec.resources
     annotations: dict[str, str] = {}
+    registration_account: dict = {}
+    registration_env: list[dict] = []
+    registration_mounts: list[dict] = []
+    registration_volumes: list[dict] = []
+    if spec.import_registration_url:
+        if not spec.enforce_pod_templates:
+            raise ValueError("import registration requires closed pod templates")
+        # The platform owns the serving account and the CA ConfigMap.
+        registration_account = {"serviceAccountName": "exomem-import-serving"}
+        registration_env = [
+            {"name": "EXOMEM_CLOUD_SERVING_POD_UID",
+             "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}}},
+            {"name": "EXOMEM_CLOUD_IMPORT_REGISTRATION_URL", "value": spec.import_registration_url},
+        ]
+        registration_mounts = [
+            {"name": "import-recipient", "mountPath": "/run/exomem/import-recipient", "readOnly": True},
+            {"name": "import-reply", "mountPath": "/run/exomem/import-reply"},
+        ]
+        registration_volumes = [
+            {
+                "name": "import-recipient",
+                "projected": {
+                    "defaultMode": 0o440,
+                    "sources": [
+                        {"serviceAccountToken": {
+                            "audience": spec.import_registration_url,
+                            "expirationSeconds": 600,
+                            "path": "token",
+                        }},
+                        {"configMap": {
+                            "name": "exomem-import-executor-ca",
+                            "items": [{"key": "ca.pem", "path": "ca.pem"}],
+                        }},
+                    ],
+                },
+            },
+            {"name": "import-reply", "emptyDir": {"medium": "Memory", "sizeLimit": "64Ki"}},
+        ]
     if spec.hold_kind:
         annotations[HOLD_ANNOTATION] = spec.hold_kind
         if spec.hold_started_at:
@@ -1153,6 +1192,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                 "spec": {
                     **_dedicated_placement(spec),
                     **_pod_security_fields(),
+                    **registration_account,
                     "restartPolicy": "Always",
                     "terminationGracePeriodSeconds": 30,
                     "initContainers": [
@@ -1197,7 +1237,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                                 {"name": "http", "containerPort": CELL_PORT, "protocol": "TCP"},
                                 {"name": "health", "containerPort": CELL_HEALTH_PORT, "protocol": "TCP"},
                             ],
-                            "env": _runtime_env(spec),
+                            "env": [*_runtime_env(spec), *registration_env],
                             "resources": {
                                 "requests": {
                                     "cpu": r.cpu_request,
@@ -1240,6 +1280,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                                 {"name": "data", "mountPath": "/data"},
                                 {"name": "tmp", "mountPath": "/tmp"},
                                 *_media_mounts(spec),
+                                *registration_mounts,
                             ],
                         }
                     ],
@@ -1250,6 +1291,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                         },
                         {"name": "tmp", "emptyDir": {"medium": "Memory", "sizeLimit": "64Mi"}},
                         *_media_volumes(spec),
+                        *registration_volumes,
                     ],
                 },
             },

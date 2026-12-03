@@ -4651,7 +4651,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     endpoint = "https://backup.example"
     bucket = "cell-backups"
     staging_bucket = "cell-staging"
-    cell_id, ordinary_cell_id = _cell_id(), _cell_id()
+    cell_id, ordinary_cell_id, registration_cell_id = _cell_id(), _cell_id(), _cell_id()
+    registration_url = "https://exomem-protected-executor.exomem-cloud.svc:8770/internal/v1/import-recipient/register"
     model_env = {"EXOMEM_DISABLE_CLIP": "1"}
     documents = _render_platform("templates/cellctl.yaml", settings=(
         *ARTIFACT_BROKER_ARGS,
@@ -4661,6 +4662,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
         "--set-string", "operatorDeploy.minimumRelease=1.2.3",
         "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "cellOperations.allowProtectedImportRegistration=true",
         "--set", "cellStorage.local.enabled=true",
         "--set", "cellStorage.local.reservations=false",
         "--set-json", f"cellOperations.proofPublicKeys={json.dumps([proof_key])}",
@@ -4691,9 +4693,17 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
                                                   profile["requests"]["memory"], profile["limits"]["memory"]),
     )
     ordinary_spec = replace(spec, cell_id=ordinary_cell_id, faces_hosted=False)
+    registration_spec = replace(ordinary_spec, cell_id=registration_cell_id,
+                                import_registration_url=registration_url)
+    registration_namespace = render_namespace(registration_spec)
+    registration_namespace["metadata"]["labels"]["exomem.io/import-registration"] = "true"
     _apply_server_side(k3s.name, [
-        render_namespace(spec), render_namespace(ordinary_spec),
+        render_namespace(spec), render_namespace(ordinary_spec), registration_namespace,
+        {"apiVersion": "v1", "kind": "ServiceAccount",
+         "metadata": {"name": "exomem-import-serving", "namespace": registration_spec.namespace},
+         "automountServiceAccountToken": False},
         *render_network_policies(spec), *render_network_policies(ordinary_spec),
+        *render_network_policies(registration_spec),
     ])
     controller = "--as=system:serviceaccount:exomem-cloud:cellctl"
 
@@ -4713,7 +4723,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
                             ciphertext_sha256="a" * 64, ciphertext_bytes=256)
     export_item = ExportRow(str(uuid.uuid4()), cell_id, "requested", now,
                             archive_bytes=64, archive_sha256="a" * 64, archive_version_id="example-version")
-    operations = [render_statefulset(spec), render_statefulset(ordinary_spec),
+    registration_workload = render_statefulset(registration_spec)
+    operations = [render_statefulset(spec), render_statefulset(ordinary_spec), registration_workload,
                   render_prepare_job(spec, node=k3s.name, image=image),
                   render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore, clone_restore,
                   render_restic_verify_job(spec, bucket_name=bucket, endpoint=endpoint, **verification),
@@ -4734,12 +4745,57 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         if status.get("observedGeneration") != policy["metadata"]["generation"] or "typeChecking" not in status:
             return False
         assert not status.get("typeChecking", {}).get("expressionWarnings"), status
-        return dry_run(backup).returncode == 0 and dry_run(operations[1]).returncode == 0
+        return all(dry_run(workload).returncode == 0 for workload in (backup, operations[1], registration_workload))
 
     _wait_for(policy_settled, timeout=60, description="admission to accept the current closed backup template")
     for operation in operations:
         result = dry_run(operation)
         assert result.returncode == 0, (operation["metadata"]["name"], result.stderr)
+
+    def registration_sources(pod):
+        return next(volume for volume in pod["volumes"] if volume["name"] == "import-recipient")["projected"]["sources"]
+
+    for edit, message in (
+        (lambda pod: pod.update(serviceAccountName="default"), "dedicated account"),
+        (lambda pod: registration_sources(pod)[0]["serviceAccountToken"].update(audience="another-audience"),
+         "mount only its own data"),
+        (lambda pod: registration_sources(pod)[0]["serviceAccountToken"].update(expirationSeconds=601),
+         "mount only its own data"),
+        (lambda pod: registration_sources(pod)[1]["configMap"].update(name="another-ca"),
+         "mount only its own data"),
+        (lambda pod: next(volume for volume in pod["volumes"] if volume["name"] == "import-reply")["emptyDir"].pop("medium"),
+         "mount only its own data"),
+        (lambda pod: pod["initContainers"][0]["volumeMounts"].append(
+            {"name": "import-recipient", "mountPath": "/run/exomem/import-recipient", "readOnly": True}),
+         "mount only its own data"),
+        (lambda pod: next(mount for mount in pod["containers"][0]["volumeMounts"]
+                          if mount["name"] == "import-recipient").update(subPath="token"),
+         "mount overrides"),
+        (lambda pod: next(entry for entry in pod["containers"][0]["env"]
+                          if entry["name"] == "EXOMEM_CLOUD_IMPORT_REGISTRATION_URL").update(
+             value="https://elsewhere.invalid/internal/v1/import-recipient/register"),
+         "model settings supplied by the platform"),
+    ):
+        changed = copy.deepcopy(registration_workload)
+        edit(changed["spec"]["template"]["spec"])
+        result = dry_run(changed)
+        assert result.returncode != 0 and message in result.stderr, (message, result.stderr)
+
+    premature = render_statefulset(replace(ordinary_spec, import_registration_url=registration_url))
+    result = dry_run(premature)
+    assert result.returncode != 0 and "mount only its own data" in result.stderr, result.stderr
+    requested_namespace = render_namespace(replace(ordinary_spec, cell_id=_cell_id()))
+    requested_namespace["metadata"]["labels"]["exomem.io/import-registration"] = "true"
+    result = dry_run(requested_namespace)
+    assert result.returncode != 0 and "Only the platform" in result.stderr, result.stderr
+    result = _kubectl(k3s.name, ["label", "--dry-run=server", "namespace", registration_spec.namespace,
+                                "exomem.io/import-registration-", controller], check=False)
+    assert result.returncode != 0 and "Only the platform" in result.stderr, result.stderr
+    serving = f"--as=system:serviceaccount:{registration_spec.namespace}:exomem-import-serving"
+    for identity in (controller, serving):
+        result = _kubectl(k3s.name, ["auth", "can-i", "create", "serviceaccounts", "--subresource=token",
+                                    "--namespace", registration_spec.namespace, identity], check=False)
+        assert result.stdout.strip() == "no", (result.stdout, result.stderr)
 
     protected = render_import_job(
         spec, replace(import_item, operation_grant="fixture-grant"), "import",

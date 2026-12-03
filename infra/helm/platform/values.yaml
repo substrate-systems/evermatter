@@ -388,6 +388,8 @@ cellOperations:
   proofPublicKeys: []
   # Activate after the workload rollout proves the new command vectors and supported recovery images.
   enforcePodTemplates: false
+  # Admit the serving registration projection only after the protected executor is qualified.
+  allowProtectedImportRegistration: false
   # Select the hourly retention policy for scheduled prunes after the fleet cost is measured.
   hourlyRetentionFloor: false
 
