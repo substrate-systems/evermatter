@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 from urllib.parse import quote, urlsplit
 
+from . import write_intake_pins
 from .cli_ops import OpError
 
 Decision = Literal["settle", "dismiss"]
@@ -120,7 +121,7 @@ def confirm(vault_root: Path, link: str) -> dict[str, Any]:
     from . import write_intake
 
     intake_id, _, secret = str(link).partition(".")
-    kept_inputs = False
+    kept_inputs, pins = False, ()
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
             row = _row(conn, intake_id) if intake_id and secret else None
@@ -135,13 +136,14 @@ def confirm(vault_root: Path, link: str) -> dict[str, Any]:
                 raise _stale("this link expired")
             if prepared["version"] != _version(row):
                 raise _stale("the save changed after this link was made")
-            reply, kept_inputs = _apply(
+            reply, kept_inputs, pins = _apply(
                 conn, intake_id, row, prepared["decision"], prepared.get("outcome")
             )
     except FileNotFoundError:
         raise _stale("this link was used, replaced or never issued") from None
     if kept_inputs:
         write_intake.release_inputs(Path(vault_root))
+    write_intake_pins.release(Path(vault_root), pins)
     return reply
 
 
@@ -165,9 +167,10 @@ def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
             if row is None:
                 raise _not_found(intake_id)
             _check_open(row, SETTLE)
-            reply, _ = _apply(conn, intake_id, row, SETTLE, outcome)
+            reply, _, pins = _apply(conn, intake_id, row, SETTLE, outcome)
     except FileNotFoundError:
         raise _not_found(intake_id) from None
+    write_intake_pins.release(Path(vault_root), pins)
     return reply
 
 
@@ -221,19 +224,27 @@ def _check_open(row: Any, decision: str) -> None:
 
 def _apply(
     conn: Any, intake_id: str, row: Any, decision: str, outcome: Any
-) -> tuple[dict[str, Any], bool]:
-    """Apply a confirmed decision inside the caller's transaction. The kept-custody mark stays."""
+) -> tuple[dict[str, Any], bool, tuple[str, ...]]:
+    """Apply a confirmed decision inside the caller's transaction. The kept-custody mark stays.
+
+    Returns the reply, whether kept originals need release, and the pinned files to release once the
+    transaction commits.
+    """
     from . import write_intake, write_intake_kept
 
     ref = write_intake.ref_for(intake_id)
     if decision == DISMISS:
+        pins = write_intake_pins.held_by(conn, intake_id)
         kept_inputs = write_intake.delete_row(conn, intake_id)
         return {
             "user_summary": "Dismissed: the kept save is removed.",
             "dismissed": ref,
-        }, kept_inputs
+        }, kept_inputs, pins
     now = time.time()
+    pins: tuple[str, ...] = ()
     if outcome == LANDED:
+        # The save is there: its kept files go with its input.
+        pins = write_intake_pins.drop(conn, intake_id)
         conn.execute(
             "UPDATE intake SET state = ?, arguments = NULL, error_code = NULL, error = NULL, "
             "outcome = ?, "
@@ -269,7 +280,7 @@ def _apply(
         )
         summary = f"Settled: the save did not land. {message}"
     write_intake_kept.bump_sequence(conn)
-    return {"user_summary": summary, "settled": {"ref": ref, "outcome": outcome}}, False
+    return {"user_summary": summary, "settled": {"ref": ref, "outcome": outcome}}, False, pins
 
 
 # --------------------------------------------------------------------------- the replies

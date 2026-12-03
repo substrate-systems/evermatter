@@ -9533,15 +9533,20 @@ def _busy_write_intake(
     """
     @wraps(function)
     def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:
-        from . import write_intake_kept
+        from . import write_intake_kept, write_intake_pins
 
-        try:
-            return _serve(command, injected, kwargs)
-        except Exception as error:
-            # Every synchronous exit passes here once: a refused covered save keeps its input before the reply.
-            if injected:
-                write_intake_kept.keep_exit(injected[0], command, _leaf_arguments(kwargs), error)
-            raise
+        # The files a save stages and does not store wait for its exit: a kept row takes them.
+        with write_intake_pins.deferral():
+            try:
+                return _serve(command, injected, kwargs)
+            except Exception as error:
+                # Every synchronous exit passes here once: a refused covered save keeps its input
+                # before the reply.
+                if injected:
+                    write_intake_kept.keep_exit(
+                        injected[0], command, _leaf_arguments(kwargs), error
+                    )
+                raise
 
     def _leaf_arguments(kwargs: dict[str, Any]) -> dict[str, Any]:
         control = invoke_control_arguments()

@@ -18,6 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from . import write_intake_pins
 from .cli_ops import OpError
 
 #: The `triage_memory` action that redeems a kept save; the door renders it as `review.redeem_save`.
@@ -110,13 +111,15 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     running = Running(Path(vault_root), intake_id, claim)
     token = write_intake._REDEEM.set(running)  # noqa: SLF001
     try:
-        result = writer_lease.invoke_command(
-            command,
-            *injected,
-            idempotency_key=key,
-            idempotency_principal_scope=principal_scope,
-            **leaf,
-        )
+        # The merged call resolves this row's pinned files, and no others, past the scope check.
+        with write_intake_pins.redeeming(taken.scope, taken.pins):
+            result = writer_lease.invoke_command(
+                command,
+                *injected,
+                idempotency_key=key,
+                idempotency_principal_scope=principal_scope,
+                **leaf,
+            )
     except Exception as error:
         if _uncommitted(error):
             _end(vault_root, intake_id, claim, _returned(error))
@@ -148,6 +151,8 @@ class _Taken:
         self.tool = (json.loads(row["surface"]) if row["surface"] else {}).get("tool")
         self.attempts = int(row["attempt_count"] or 0)
         self.fill = row["redeem_fill"]
+        self.scope = row["scope"]
+        self.pins = write_intake_pins.pinned_ids(row["file_states"])
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +210,8 @@ def _take(
                 unresolved = write_intake_access.unresolved_effect_sql()
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
-                    "redeem_key, redeem_fill, outcome, kept_custody, target_item, "
+                    "redeem_key, redeem_fill, outcome, kept_custody, target_item, scope, "
+                    "file_states, "
                     f"{unresolved} AS unresolved "
                     "FROM intake WHERE id = ?",
                     (intake_id,),
@@ -363,8 +369,9 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending) -
     now = time.time()
     applied = state == write_intake.APPLIED
     returned = state == write_intake_kept.KEPT
+    pins: tuple[str, ...] = ()
     with write_intake._write(vault_root) as conn:  # noqa: SLF001
-        conn.execute(
+        ended = conn.execute(
             "UPDATE intake SET state = ?, error_code = ?, error = COALESCE(?, error), "
             "outcome = COALESCE(?, outcome), updated_at = ?, finished_at = ?, "
             "owner_attempt = NULL, owner_phase = NULL, attempt_count = attempt_count + ?, "
@@ -385,8 +392,12 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending) -
                 write_intake_kept.REDEEMING,
                 claim,
             ),
-        )
+        ).rowcount
+        if ended and applied:
+            # The save landed: its kept files go with its input.
+            pins = write_intake_pins.drop(conn, intake_id)
         write_intake_kept.bump_sequence(conn)
+    write_intake_pins.release(vault_root, pins)
 
 
 def _kept(error: Exception, intake_id: str, row: _Taken) -> Exception:

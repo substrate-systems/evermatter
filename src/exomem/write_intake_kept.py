@@ -114,6 +114,8 @@ class Keeping:
     intake_id: str | None
     attempts: int = 0
     not_kept: NotKept | None = None
+    #: A new row that holds the attempt's input: it takes the attempt's staged files.
+    created: bool = False
 
 
 _MISSES_LOCK = threading.Lock()
@@ -300,6 +302,12 @@ class Attempt:
     #: A crash or outcome-unknown row: it records how its save ended even past a cap, without its
     #: input.
     ending: bool = False
+    #: The call that identifies the attempt, where the stored one names pinned files
+    #: (`write_intake_pins.Pinning.identity`).
+    identity: Mapping[str, Any] | None = None
+    #: The row's `file_states`, and the bytes of its pinned files, which the byte caps count.
+    files: Sequence[Mapping[str, Any]] = ()
+    pinned_bytes: int = 0
 
 
 def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECONDS,
@@ -335,6 +343,31 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECON
         log.debug("a refused save's input could not be kept", exc_info=True)
         _count_miss("unavailable")
         return Keeping(None, not_kept="unavailable")
+
+
+def keep_with_files(vault_root: Path, attempt: Attempt) -> Keeping:
+    """`keep`, where the save's unstored staged files go with a new row as pinned files.
+
+    The stored call names each by its pinned handle, and the row is found again by the files' bytes
+    (`write_intake_pins.identity`). The save's exit releases every staged file as the command
+    would have released it (`write_intake_pins.deferral`).
+    """
+    from . import write_intake, write_intake_pins
+
+    identity = write_intake_pins.identity(attempt.arguments)
+    # An applied row keeps no files: nothing would ever release them.
+    keeps = attempt.keeps_input and attempt.state != write_intake.APPLIED
+    files = write_intake_pins.waiting() if keeps else []
+    pinning = write_intake_pins.plan(attempt.arguments, files) if files else None
+    if pinning is None:
+        return keep(vault_root, replace(attempt, identity=identity))
+    keeping = keep(vault_root, replace(
+        attempt, arguments=pinning.arguments, identity=identity, files=pinning.states(),
+        pinned_bytes=pinning.size,
+    ))
+    if keeping.created and keeping.intake_id is not None:
+        write_intake_pins.pin(vault_root, keeping.intake_id, attempt.scope, pinning)
+    return keeping
 
 
 class _NotPrepared(Exception):
@@ -389,7 +422,8 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
                                  "WHERE claim_key = ? LIMIT 1", (attempt.claim_key,)).fetchone()
             if swept is not None:
                 return Keeping(swept["id"], attempts=swept["attempt_count"])
-        argument_digest = digest(attempt.arguments) if encoded is not None else None
+        identity = attempt.identity if attempt.identity is not None else attempt.arguments
+        argument_digest = digest(identity) if encoded is not None else None
         told_at = now if attempt.told else None
         error = write_intake._report_json(dict(attempt.error))  # noqa: SLF001
         existing = None if argument_digest is None else conn.execute(
@@ -409,7 +443,7 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
             bump_sequence(conn)
             return Keeping(existing["id"], attempts=existing["attempt_count"] + 1)
         scope_totals, cell_totals = _totals(conn, attempt.scope)
-        full = _full(limits, scope_totals, cell_totals, size)
+        full = _full(limits, scope_totals, cell_totals, size + attempt.pinned_bytes)
         if full is not None:
             _count_miss(full)
             if not attempt.ending:
@@ -418,6 +452,8 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
             # written without its input, and the reply says so.
             encoded, argument_digest = None, None
         intake_id = uuid.uuid4().hex
+        # Only a row that keeps the input takes the attempt's files.
+        pins = encoded is not None and bool(attempt.files)
         collection, item = (tuple(attempt.target) + (None, None))[:2]
         write_intake._add_declaration_marker(conn)  # noqa: SLF001 - one seek; an upgraded store lacks the column
         seq = conn.execute(
@@ -425,8 +461,9 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
             "next_attempt_at, error_code, error, finished_at, argument_form, argument_digest, attempt_count, "
             "scope, target_collection, target_item, claim_key, told_at, kept_custody, write_attempt, outcome, "
             # A kept row never replays, so it cannot change a declaration before a later save does.
-            "redeem_fill, declaration_change) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0)",
+            "redeem_fill, declaration_change, file_states, pinned_bytes) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, "
+            "?, ?)",
             (
                 intake_id, attempt.command, encoded, write_intake._json(dict(attempt.principal)),  # noqa: SLF001
                 write_intake._json(dict(attempt.surface)) if attempt.surface else None,  # noqa: SLF001
@@ -436,13 +473,15 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
                 _key_text(collection), _key_text(item), attempt.claim_key, told_at, attempt.write_attempt,
                 write_intake._json(dict(attempt.outcome)) if attempt.outcome else None,  # noqa: SLF001
                 attempt.fill,
+                write_intake._json(list(attempt.files)) if pins else None,  # noqa: SLF001
+                attempt.pinned_bytes if pins else 0,
             ),
         ).lastrowid
         if attempt.title:
             write_intake._add_titles(conn)  # noqa: SLF001
             conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, attempt.title))
         bump_sequence(conn)
-        return Keeping(intake_id, attempts=1, not_kept=full)
+        return Keeping(intake_id, attempts=1, not_kept=full, created=encoded is not None)
 
 
 def _key_text(value: Any) -> str | None:
@@ -733,7 +772,8 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
         return
     captured = capture(vault_root, command, leaf)
     if captured is not None:
-        mark(error, keep(Path(vault_root), captured.attempted(refusal)), fill=captured.fill)
+        kept = keep_with_files(Path(vault_root), captured.attempted(refusal))
+        mark(error, kept, fill=captured.fill)
 
 
 def _settle_unknown(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Exception,
@@ -755,7 +795,7 @@ def _settle_unknown(vault_root: Any, command: Any, leaf: Mapping[str, Any], erro
         refusal, state=write_intake.APPLIED if inferred else write_intake.FAILED,
         outcome={"inferred": True} if inferred else {"outcome_unknown": True},
     )
-    keeping = keep(Path(vault_root), replace(attempt, ending=True))
+    keeping = keep_with_files(Path(vault_root), replace(attempt, ending=True))
     mark(error, keeping, unconfirmed=captured.title or "the change", inferred=inferred)
 
 
@@ -777,7 +817,7 @@ def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
 
 def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                    result: Mapping[str, Any] | None) -> None:
-    from . import write_intake, write_intake_settle, write_intake_target
+    from . import write_intake, write_intake_pins, write_intake_settle, write_intake_target
     from .commands import save_custody
 
     if not write_intake.store_path(vault_root).exists():
@@ -785,7 +825,8 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     captured = capture(vault_root, command, leaf)
     if captured is None:
         return
-    argument_digest = digest(captured.arguments)
+    # A kept file save is found by its files' bytes, which a retry sends again under new handles.
+    argument_digest = digest(write_intake_pins.identity(captured.arguments) or captured.arguments)
     where = ("scope = ? AND command = ? AND argument_digest = ? AND state = ? AND superseded_at IS NULL "
              "AND kept_custody = 1")
     values = (captured.scope, captured.command, argument_digest, KEPT)
@@ -811,6 +852,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
         return  # no store yet: nothing was ever kept here
     if found is None and not superseding:
         return
+    pins: tuple[str, ...] = ()
     with _transaction(vault_root, deadline) as conn:
         now = time.time()
         if found is not None:
@@ -820,6 +862,8 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                 f"updated_at = ?, finished_at = ? WHERE id = ? AND {where}",
                 (write_intake.APPLIED, settled, now, now, found["id"], *values),
             ).rowcount
+            if changed:
+                pins = write_intake_pins.drop(conn, found["id"])
         else:
             # A superseded row is `kept`: a `not_landed` row leaves the failed saves with it, and
             # its redeem and owner review read it as every superseded row.
@@ -829,6 +873,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
             ).rowcount
         if changed:
             bump_sequence(conn)
+    write_intake_pins.release(vault_root, pins)
 
 
 def claims_named(vault_root: Path, keys: Sequence[str]) -> set[str]:
@@ -878,7 +923,9 @@ def keep_abandoned(vault_root: Any, captured: Capture, error: BaseException, *, 
         held = refusal.get("held")
         if isinstance(held, Mapping) and held.get("held_id"):
             return
-        keep(Path(vault_root), captured.attempted(refusal, told=False, claim_key=claim_key))
+        keep_with_files(
+            Path(vault_root), captured.attempted(refusal, told=False, claim_key=claim_key)
+        )
     except Exception:  # noqa: BLE001 - keeping never changes what the request ends with
         log.warning("an abandoned request's input could not be kept", exc_info=True)
 

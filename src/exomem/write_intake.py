@@ -4472,6 +4472,7 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
     A save that reached or may have reached its commit needs ``effect_checked``: the local owner
     confirms its effect was checked. The same save can then be sent again as a new save.
     """
+    from . import write_intake_pins
     from .write_intake_kept import KEPT
 
     named = context_refs.parse_ref(intake_id, NAMESPACE)
@@ -4497,6 +4498,7 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
                     "Check for the original effect, then dismiss it with "
                     "`evermatter intake dismiss <ref> --effect-checked` before sending it again.",
                 )
+            pins = write_intake_pins.held_by(conn, intake_id)
             kept_inputs = delete_row(conn, intake_id)
     except FileNotFoundError:
         raise OpError(
@@ -4504,6 +4506,7 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
         ) from None
     if kept_inputs:
         release_inputs(vault_root)
+    write_intake_pins.release(vault_root, pins)
     return {"dismissed": ref_for(intake_id)}
 
 
