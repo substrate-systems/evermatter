@@ -157,8 +157,10 @@ def test_a_title_while_the_store_opens_waits_for_the_answer_its_path_waits_for(m
             assert not server._requests
             opened.set()
 
-            assert by_path.result()[1], "the collection must hold rows, or the comparison proves nothing"
-            assert by_title.result() == by_path.result()
+            path_answer = by_path.result()
+            assert isinstance(path_answer, tuple), path_answer  # a refusal shows its code here
+            assert path_answer[1], "the collection must hold rows, or the comparison proves nothing"
+            assert by_title.result() == path_answer
     finally:
         opened.set()
         service.stop()
