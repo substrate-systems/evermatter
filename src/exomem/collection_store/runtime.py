@@ -2224,7 +2224,7 @@ class StoreServer:
         from ..governance.authorization_request import require_current_wire_origin
         from ..vault_store import mode as vault_store_mode
         from ..vault_store import read as vault_store_read
-        from ..writer_lease import lease_lock_waits
+        from ..writer_lease import lease_lock_waits, progress_check
         from . import capability, derived_rows, ownership
         from .governance import _StaleQueryHistoryProjection
         from .preview import preview_store
@@ -2298,9 +2298,14 @@ class StoreServer:
                 if token is None or handle is None or handle._closed or runtime._writer_token != token:
                     return None
                 try:
-                    # Only a snapshot read bounds its waits for the lease's lock.
-                    with lease_lock_waits(lock_waits.holding) if not borrow else nullcontext():
+                    if borrow:
                         runtime._admit(token, reads=True)
+                    else:
+                        # A snapshot read bounds its waits for the lease's lock. Its admission
+                        # trusts a fresh local grant: its release asks the coordinator before the
+                        # page leaves (D4).
+                        with lease_lock_waits(lock_waits.holding), progress_check():
+                            runtime._admit(token, reads=True)
                 except OpError as error:
                     if error.code != "WRITER_FENCED":
                         raise
@@ -2311,8 +2316,8 @@ class StoreServer:
             # flushes the writer waits for it. Its release checks the lease token and the move of the lease.
             # A service's runtime that is not yet reporting resolves its takeover in a checkout on the store thread.
             if runtime is not None and not (runtime._bootstrap and not runtime.reporting_ready(manager._fencing_token)):
-                capability.require_not_disabled(self.root)
                 if borrow:
+                    capability.require_not_disabled(self.root)
                     checkout.enter_context(manager._collection_store_checkout(
                         wait_for_publication=request_budget.store_read_checkpoint() is None))
                     # A rollback between the first check and borrowing must also refuse this read, as in ``checkout``.
@@ -2329,6 +2334,7 @@ class StoreServer:
                                 # moving during admission.
                                 return _WriterAdmission(records_query, open_writer=False)
                             raise
+                    # One rollback check after admission, as a borrow checks after its checkout.
                     capability.require_not_disabled(self.root)
                 handle = admitted_handle(token)
             if handle is None and borrow:
@@ -2399,7 +2405,8 @@ class StoreServer:
                 return True
 
             def verify_query_authority():
-                verify_lease_held()
+                if not current_query_writer():
+                    raise authority_changed()
                 try:
                     with lease_lock_waits(lock_waits.holding):
                         runtime._admit(token, reads=True)
@@ -2473,11 +2480,12 @@ class StoreServer:
                 nonlocal owner_released
                 with pin_release():
                     request_budget.checkpoint()
+                    # The login lookup may wait while the local policy, lease or store advances,
+                    # so every check of the release follows it: one recheck after the last wait
+                    # proves the release.
+                    require_current_wire_origin()
                     read_scope.finish()
                     recheck_owner_snapshot()
-                    if require_current_wire_origin():
-                        # The login lookup may wait while the local policy, lease or store advances.
-                        recheck_owner_snapshot()
                     request_budget.checkpoint()
                     yield
                     owner_released = True
