@@ -32,7 +32,7 @@
 - [ ] 4.2a Qualify signed cell images before rollout. Prove that the publisher can append eligible images but cannot alter existing entries or the floor. Verify ordinary and scratch admission with the registry unavailable and run the fleet-sized admission measurement. Prove that a pending unqualified release keeps serving and that a floor raise protects in-flight recovery.
 - [ ] 4.3 Encrypt owner exports to the grant's recipient, and serve the cell's import recipient on a gateway-authenticated route. Substrate (separate repository): the browser-side key pair, verified decryption and recipients in the grants. Confirm fresh export with a new key after loss. Prove the verified CLI and stopped-cell paths retain their existing use.
   - Publication: prove the protected source and staging binding, authenticated phase identities and exact provider version. Exercise a stopped cell, changed storage, late evidence after replacement, and bounded verification of a large archive. Verify Home and CLI accept only the version that matches the authenticated receipt.
-  - Imports: prove the gateway's exact ID proof, the owner API's independently sourced recipient and the worker's recipient check. Exercise replacement of the controller's recipient, stale generations, cancellation, retry and the enrolled cell's refusal of legacy grants.
+  - Imports: prove the exact gateway proof through the Cloud edge and the worker's recipient check. Exercise the prepare-to-resume wait, stale storage, cancellation, retry, an older owner API replica and refusal of legacy grants and recipient writes after enrolment.
 
 ## 5. Enforcement
 
