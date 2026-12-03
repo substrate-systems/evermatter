@@ -3105,7 +3105,9 @@ def restricted_summary(stored, tmp_path, monkeypatch):
     hidden = "55555555-5555-4555-8555-555555555555"
     manifest = manifest_path().replace("Work", "Fauna")
     overview = f"{Path(manifest).parent.as_posix()}/Summary/_summary.md"
-    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
+    monkeypatch.setattr(
+        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1},
+    )
     # A summary's own path passes the connector floor, but the canonical manifest is withheld.
     govern(stored, manifest)
     principal = grant_writer(
@@ -3116,22 +3118,28 @@ def restricted_summary(stored, tmp_path, monkeypatch):
     monkeypatch.setattr(instances, "configuration", lambda _root: None)
     text = (
         manifest_text().replace(CID, hidden).replace("title: Work", "title: Fauna")
-        .replace("strategy: markdown-items\n  source: Items\n", "strategy: sqlite\n  source: Summary\n")
+        .replace(
+            "strategy: markdown-items\n  source: Items\n", "strategy: sqlite\n  source: Summary\n",
+        )
     )
     with store_thread(stored):
         call(stored, "record_memory", action="create", why="declare a census",
              manifest_path=manifest, manifest_text=text)
         call(stored, "record_memory", action="append", collection=hidden, why="complete a census",
              item={"title": "Quokka census", "count": 1})
-        projector.store_thread_runner(stored)(lambda writer: writer.reconcile_views(pending_only=True))
+        publish = projector.store_thread_runner(stored)
+        publish(lambda writer: writer.reconcile_views(pending_only=True))
         assert read.page_exists(stored, overview)
         yield principal, overview, hidden
 
 
-def test_restricted_history_drops_events_that_name_a_withheld_summary(stored, restricted_summary):
+def test_restricted_history_drops_events_that_name_a_withheld_summary(
+    stored, restricted_summary, monkeypatch,
+):
     from test_collection_store_writer import manifest_path
 
     from exomem.collection_store import history, preview
+    from exomem.governance import connector_boundary
 
     principal, _overview, hidden = restricted_summary
     server = runtime._SERVERS[stored.resolve()]
@@ -3146,20 +3154,35 @@ def test_restricted_history_drops_events_that_name_a_withheld_summary(stored, re
     with request_scope(principal):
         events, note_allowed = server.call(collect, read_only=True, wake_maintenance=False)
 
-    assert events == {"status": "history_incomplete", "complete": False, "truncated": False, "events": []}
+    assert events == {
+        "status": "history_incomplete", "complete": False, "truncated": False, "events": [],
+    }
     assert note_allowed
     folder = (Path(manifest_path()).parent / "Items").as_posix()
+    former_path = f"{folder}/Former item.md"
 
     def owner_topology():
         writer = preview.bound_writer(stored)
         with writer.read_snapshot():
             operation = writer._operation
-            return operation.allows_history_path(folder), operation.allows_history_path(
-                f"{folder}/Unbound.md"
+            return (
+                operation.allows_history_path(folder), operation.allows_history_path(former_path),
+                operation.allows_file(former_path),
             )
 
     with request_scope(owner_principal(surface="mcp")):
-        assert server.call(owner_topology, read_only=True, wake_maintenance=False) == (True, False)
+        topology = server.call(owner_topology, read_only=True, wake_maintenance=False)
+        assert topology == (True, True, False)
+
+    permits = connector_boundary.permits
+    with monkeypatch.context() as connector:
+        connector.setattr(
+            connector_boundary, "permits",
+            lambda root, path, who, **kwargs: path != folder and permits(root, path, who, **kwargs),
+        )
+        with request_scope(owner_principal(surface="mcp")):
+            topology = server.call(owner_topology, read_only=True, wake_maintenance=False)
+            assert topology == (False, True, False)
 
 
 def test_restricted_summary_egress_withholds_the_owner_snapshot(stored, restricted_summary):
@@ -3191,10 +3214,15 @@ def test_restricted_current_state_skips_a_withheld_profile(stored, restricted_su
     principal, overview, _hidden = restricted_summary
     server = runtime._SERVERS[stored.resolve()]
     # The summary has a metric and the ordinary profile has a title.
-    anchors = (SimpleNamespace(kind="resource", path=overview), SimpleNamespace(kind="resource", path=ALPHA))
+    anchors = (
+        SimpleNamespace(kind="resource", path=overview),
+        SimpleNamespace(kind="resource", path=ALPHA),
+    )
     with request_scope(principal):
         entries = server.call(
-            lambda: working_set_state.current_state_for(stored, anchors=anchors, state_fields=("metric", "title")),
+            lambda: working_set_state.current_state_for(
+                stored, anchors=anchors, state_fields=("metric", "title"),
+            ),
             read_only=True, wake_maintenance=False,
         )
 
