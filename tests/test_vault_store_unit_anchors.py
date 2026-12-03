@@ -1834,6 +1834,141 @@ def test_history_that_changes_during_an_edits_census_is_not_published_over(
     assert stored_body(stored, LIFECYCLE_PAGE) == before
 
 
+def test_unrelated_commits_after_its_census_do_not_send_an_observation_back(
+    stored, monkeypatch,  # noqa: F811
+):
+    """Defect: publication proved the census only while at most 64 audit rows were written anywhere
+    since it ran. On a busy vault the observation went back for another census each run, and the
+    third run refused it as stale although its history never changed."""
+    from test_vault_store_served import commit
+
+    from exomem.collection_store import edit_back
+
+    directory = _served_page_with_a_lifecycle_record(stored)
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    census, counted = relation_review._stored_slot_names, []
+
+    def census_then_unrelated_commits(view, relative, admission):
+        names = census(view, relative, admission)
+        if relative == directory:
+            counted.append(relative)
+            if not runtime.on_store_thread(stored):
+                ferries = (f"Knowledge Base/Notes/Ferry {len(counted)}-{n}.md" for n in range(65))
+                commit(stored, puts=tuple(write.PagePut(path, b"# Ferry\n") for path in ferries))
+        return names
+
+    monkeypatch.setattr(relation_review, "_stored_slot_names", census_then_unrelated_commits)
+    with store_thread(stored):
+        call(stored, "observe_memory", path=LIFECYCLE_PAGE, idempotency_key="tide-log",
+             category="rule", content="Log the tide table.")
+
+    assert b"Log the tide table." in stored_body(stored, LIFECYCLE_PAGE)
+    # Commits elsewhere in the vault leave the census proven: the history is counted once.
+    assert len(counted) == 1
+
+
+def test_history_that_changes_after_its_census_is_counted_again_inside_the_commit(
+    stored, monkeypatch,  # noqa: F811
+):
+    """Defect: a change to the page's own history after its census sent the observation back for
+    another census. A history that kept changing between runs made the third run refuse it as
+    stale."""
+    from test_vault_store_served import commit
+
+    from exomem.collection_store import edit_back
+
+    directory = _served_page_with_a_lifecycle_record(stored)
+    slot = f"{directory}/prepared.json"
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    census, writer_side = relation_review._stored_slot_names, []
+
+    def census_then_history_change(view, relative, admission):
+        names = census(view, relative, admission)
+        if relative == directory:
+            writer_side.append(runtime.on_store_thread(stored))
+            if not writer_side[-1]:
+                # The same bytes again: the history's trail changes, its content does not.
+                commit(stored, puts=(write.PagePut(slot, stored_body(stored, slot)),))
+        return names
+
+    monkeypatch.setattr(relation_review, "_stored_slot_names", census_then_history_change)
+    with store_thread(stored):
+        call(stored, "observe_memory", path=LIFECYCLE_PAGE, idempotency_key="tide-log",
+             category="rule", content="Log the tide table.")
+
+    assert b"Log the tide table." in stored_body(stored, LIFECYCLE_PAGE)
+    # One census away from the writer, then one recount inside the commit, within its allowance.
+    assert writer_side == [False, True]
+
+
+def test_a_save_that_reads_its_history_first_records_one_successful_commit(
+    stored, monkeypatch,  # noqa: F811
+):
+    """Defect: the yield that sends a save to read its history away from the writer was raised
+    inside the commit metric, so each such save also recorded a failed commit."""
+    from exomem.collection_store import edit_back
+
+    _served_page_with_a_lifecycle_record(stored)
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    outcomes, observe = [], semantic_writes._observe_write_ms
+
+    def record(name, value_ms, labels):
+        if name == "exomem_write_commit_ms":
+            outcomes.append(labels["outcome"])
+        observe(name, value_ms, labels)
+
+    monkeypatch.setattr(semantic_writes, "_observe_write_ms", record)
+    with store_thread(stored):
+        call(stored, "observe_memory", path=LIFECYCLE_PAGE, idempotency_key="tide-log",
+             category="rule", content="Log the tide table.")
+
+    assert b"Log the tide table." in stored_body(stored, LIFECYCLE_PAGE)
+    assert outcomes == ["ok"]
+
+
+def test_a_page_with_no_lifecycle_history_saves_without_a_history_census(
+    stored, monkeypatch,  # noqa: F811
+):
+    """Defect: every stable save in store mode went back once to count its history away from the
+    writer, even when the page had no history to count, so its leaf ran twice."""
+    from exomem.collection_store import edit_back
+
+    page = (
+        f"---\ntitle: Tide\ntype: insight\nstatus: active\nexomem_id: {LIFECYCLE_PAGE_ID}\n"
+        "updated: 2026-07-15\nproject: public-project\n---\n\n# Tide\n\n"
+        "The dock is described in [[Dock]].\n\n## Observations\n\n- [rule] Check the tide.\n"
+    )
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        activation_manifest.ensure_manifest(stored)
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Save the tide page.", puts=(
+            write.PagePut(LIFECYCLE_PAGE, page.encode()),
+            write.PagePut(
+                "Knowledge Base/Notes/Insights/Dock.md",
+                b"---\ntitle: Dock\ntype: insight\nstatus: active\n"
+                b"exomem_id: 00000000-0000-4000-8000-000000000322\n"
+                b"updated: 2026-07-15\n---\n\n# Dock\n",
+            ),
+        )))
+        projector.Projector(stored, run=lambda work: work(writer)).run_pass()
+    assert relation_review.load_lifecycle_prepared(stored, LIFECYCLE_PAGE_ID) is None
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    collected, collect = [], semantic_writes._StoredHistoryRequest.collect
+
+    def counted_collect(request):
+        collected.append(request.key)
+        return collect(request)
+
+    monkeypatch.setattr(semantic_writes._StoredHistoryRequest, "collect", counted_collect)
+    with store_thread(stored):
+        call(stored, "observe_memory", path=LIFECYCLE_PAGE, idempotency_key="tide-log",
+             category="rule", content="Log the tide table.")
+
+    assert b"Log the tide table." in stored_body(stored, LIFECYCLE_PAGE)
+    assert relation_review.load_lifecycle_prepared(stored, LIFECYCLE_PAGE_ID) is not None
+    assert collected == []
+
+
 @pytest.mark.parametrize("withheld_history", [False, True])
 def test_withheld_history_does_not_change_a_scoped_writers_decision_limit(
     served, writer, public_matter_writer, withheld_history,  # noqa: F811

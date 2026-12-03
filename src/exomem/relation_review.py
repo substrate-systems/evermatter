@@ -58,7 +58,6 @@ _LIFECYCLE_MAX_DIRECTORY_ENTRIES = (
     _LIFECYCLE_MAX_DECISIONS + 1 + _LIFECYCLE_MAX_RESIDUE
 )
 _LIFECYCLE_MAX_IDENTITIES = 4_096
-_LIFECYCLE_AUDIT_RECHECK_LIMIT = 64
 _LIFECYCLE_TRASH_MAX_DIRECTORY_ENTRIES = 1_024
 _LIFECYCLE_TRASH_MAX_DIRECTORIES = 4_096
 _LIFECYCLE_TRASH_MAX_FILES = 16_384
@@ -1241,7 +1240,7 @@ class _StoredLifecycleCensus(vault.DirectoryCensusGuard):
 @dataclass(frozen=True, slots=True)
 class _LifecycleAudit:
     lineage: tuple[str, str]
-    seq: int
+    revision: int
     admission: tuple[str, str, frozenset[str]]
 
     @classmethod
@@ -1254,29 +1253,45 @@ class _LifecycleAudit:
         identity = store_identity(view.connection)
         if not identity.get("store_id") or not identity.get("instance_id"):
             return None
-        (seq,) = view.connection.execute("SELECT COALESCE(MAX(seq), 0) FROM store_audit").fetchone()
-        return cls((identity["store_id"], identity["instance_id"]), seq, admission.basis)
+        row = view.connection.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()
+        if row is None:
+            return None
+        return cls((identity["store_id"], identity["instance_id"]), row[0], admission.basis)
 
     def proves_names(self, view, relative: str, admission) -> bool:
+        """Whether no admitted entry of this directory changed since the census.
+
+        Every commit takes the next store revision, and the audit trail is indexed by path and
+        revision, so the proof reads only this directory's rows, and commits elsewhere never
+        invalidate it. Each side of a move has its own row.
+        """
+        from .vault_store.read import AFTER
+
         current = self.capture(view, admission)
-        if current is None or current.lineage != self.lineage or current.admission != self.admission:
+        if current is None or current.lineage != self.lineage:
             return False
-        if current.seq == self.seq:
+        if current.admission != self.admission:
+            return False
+        if current.revision == self.revision:
             return True
-        # A long trail needs a new census. Keep the publication check to one short audit seek.
-        if not 0 < current.seq - self.seq <= _LIFECYCLE_AUDIT_RECHECK_LIMIT:
+        conn = view.connection
+        # A migration or rollback does not name every changed path.
+        if conn.execute(
+            "SELECT 1 FROM store_audit WHERE path IS NULL AND revision > ? LIMIT 1",
+            (self.revision,),
+        ).fetchone():
             return False
         prefix = f"{relative}/"
-        for path, previous in view.connection.execute(
-            "SELECT path, from_path FROM store_audit WHERE seq > ? ORDER BY seq", (self.seq,),
+        slot = f"{prefix}prepared.json"
+        # Every edit rewrites the slot, so its rows are sought apart from the decisions' range.
+        for (path,) in conn.execute(
+            "SELECT path FROM store_audit WHERE path = ? AND revision > ? "
+            "UNION ALL SELECT path FROM store_audit WHERE path >= ? AND path < ? AND revision > ? "
+            "UNION ALL SELECT path FROM store_audit WHERE path > ? AND path < ? AND revision > ?",
+            (slot, self.revision, prefix, slot, self.revision, slot, prefix + AFTER, self.revision),
         ):
-            if path is None:  # A migration or rollback does not name every changed path.
+            if admission(prefix + path.removeprefix(prefix).partition("/")[0]):
                 return False
-            for candidate in (path, previous):
-                if candidate is not None and candidate.startswith(prefix):
-                    direct = prefix + candidate.removeprefix(prefix).partition("/")[0]
-                    if admission(direct):
-                        return False
         return True
 
 
@@ -1329,6 +1344,17 @@ def _scan_stored_lifecycle(
     return _StoredLifecycleScan(
         result, replace(census, admitted_names=admitted, audit=audit)
     )
+
+
+def holds_stored_history(root: Path, relative: str) -> bool:
+    """Whether the store holds any entry, admitted or not, under this lifecycle directory.
+
+    One bounded key read: a page with no history needs no census away from the writer.
+    """
+    from .vault_store import read
+
+    with read.snapshot(root, join_request=False) as view:
+        return next(view.children(relative), None) is not None
 
 
 def _recheck_stored_lifecycle_census(

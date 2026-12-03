@@ -2702,6 +2702,25 @@ def _stable_lifecycle_edit(preflight: ExistingPreflight) -> bool:
     )
 
 
+def _recount_stored_history(request: _StoredHistoryRequest) -> relation_review._StoredLifecycleScan:
+    from . import request_budget
+
+    try:
+        with (
+            call_spans.span("semantic.lifecycle_recount"),
+            relation_review.stored_history_allowance(),
+        ):
+            stored = request.collect()
+    except request_budget.ReadBudgetExhausted:
+        raise SemanticWriteError(
+            "STALE_SEMANTIC_WRITE",
+            "lifecycle history could not be checked in time; retry the edit",
+        ) from None
+    if stored is None:
+        raise _PrepareStoredHistory(request)
+    return stored
+
+
 def _stage_stored_lifecycle_history(
     root: Path, preflight: ExistingPreflight,
 ) -> tuple[_StoredHistoryKey, _StoredHistoryNames] | None:
@@ -2713,6 +2732,9 @@ def _stage_stored_lifecycle_history(
         return None
     slot = relation_review.lifecycle_prepared_path(root, preflight.after.identity).relative_to(root).as_posix()
     if not read.serves(root, slot):
+        return None
+    if not relation_review.holds_stored_history(root, slot.rpartition("/")[0]):
+        # No history yet: the commit counts the empty directory on the writer.
         return None
     request = _StoredHistoryRequest.of(root, preflight)
     if request.key not in history:
@@ -2726,9 +2748,15 @@ def _stage_stored_lifecycle_history(
     )
     try:
         with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
-            relation_review._recheck_stored_lifecycle_census(root, stored.guard, admission.prepare(), permit_recount=False)
+            relation_review._recheck_stored_lifecycle_census(
+                root, stored.guard, admission.prepare(), permit_recount=False,
+            )
     except vault.PathGuardError:
-        raise _PrepareStoredHistory(request) from None
+        # The directory itself changed since its census. Count it again here, within the census
+        # allowance, so a busy vault never sends the same edit back for a third run.
+        with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
+            stored = _recount_stored_history(request)
+        history[request.key] = stored
     try:
         return request.key, stored.require_names()
     except relation_review.RelationReviewError as error:
@@ -2853,10 +2881,6 @@ def _commit_existing_locked(
             if staged_lifecycle is not None:
                 expected, stored_history = staged_lifecycle
                 if _StoredHistoryRequest.of(root, preflight).key != expected:
-                    raise SemanticWriteError("STALE_SEMANTIC_WRITE", "lifecycle history changed; retry the edit")
-            elif _STORED_HISTORY.get() is not None:
-                slot = relation_review.lifecycle_prepared_path(root, preflight.after.identity).relative_to(root).as_posix()
-                if read.serves(root, slot):
                     raise SemanticWriteError("STALE_SEMANTIC_WRITE", "lifecycle history changed; retry the edit")
             # An edit that kept a reviewed-none decision in force records which
             # lifecycle decision it was, so the next edit finds it again. A
@@ -3539,6 +3563,11 @@ def commit_existing(
     returned payload changes.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
+    staged_lifecycle = None
+    if not preflight.contract_result.should_block:
+        # An edit that must read its history away from the writer yields here, before the commit
+        # metric opens, so the yield records no failed commit.
+        staged_lifecycle = _stage_stored_lifecycle_history(Path(vault_root), preflight)
     with _write_metric("exomem_write_commit_ms", str(preflight.operation)):
         committed = _commit_existing(
             vault_root,
@@ -3548,6 +3577,7 @@ def commit_existing(
             history_reason=history_reason,
             timings=timings,
             status_basis=status_basis,
+            staged_lifecycle=staged_lifecycle,
         )
     if not preflight.committed_replay:
         promotions.record_page_write(
@@ -3606,6 +3636,7 @@ def _commit_existing(
     derived_auxiliary_writes: tuple[tuple[str, vault.PlannedWrite], ...] = (),
     timings: MutationTimings | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
+    staged_lifecycle: tuple[_StoredHistoryKey, _StoredHistoryNames] | None = None,
 ) -> ExistingCommit:
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     root = Path(vault_root)
@@ -3615,7 +3646,6 @@ def _commit_existing(
             _blocking_reason(preflight.contract_result),
             preflight.contract_result.blocking_findings,
         )
-    staged_lifecycle = _stage_stored_lifecycle_history(root, preflight)
 
     try:
         closure_plan = preflight.source_closure_plan or source_closure.prepare_source_closure(
