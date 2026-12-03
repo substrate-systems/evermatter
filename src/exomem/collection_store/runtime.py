@@ -68,6 +68,12 @@ class _WriterAdmission(NamedTuple):
     open_writer: bool = True
 
 
+#: Why a snapshot read stopped waiting for the lease's lock, which a writer acquisition holds
+#: across a coordinator call.
+_LEASE_LOCK_BUSY = ("the store's writer lease is busy with the coordinator; "
+                    "send the same read again shortly")
+
+
 class _LeaseLockWaits:
     """The time a snapshot read may wait, in all, for the lease's lock inside its reader slot.
 
@@ -95,9 +101,7 @@ class _LeaseLockWaits:
         if not acquired:
             if not own:
                 raise request_budget.ReadBudgetExhausted()
-            raise connection.busy(
-                "the store's writer lease is busy with the coordinator; "
-                "send the same read again shortly")
+            raise connection.busy(_LEASE_LOCK_BUSY)
         try:
             if check is not None:
                 check()
@@ -2142,10 +2146,7 @@ class StoreServer:
             except request_budget.ReadBudgetExhausted:
                 # Only the wait for the lease's lock spends this allowance, and a coordinator
                 # call on the lease holds that lock. The read has not started its own allowance.
-                raise connection.busy(
-                    "the store's writer lease is busy with the coordinator; "
-                    "send the same read again shortly",
-                ) from None
+                raise connection.busy(_LEASE_LOCK_BUSY) from None
         if self.runtime is None and not self.await_open(until=until):
             raise self.unserved()
 

@@ -18,6 +18,7 @@ import datetime as dt
 from dataclasses import asdict, replace
 
 from .. import capabilities, item_keys
+from ..collection_store import connection as store_connection
 from ..structured_collections import declared_references
 from . import (
     cursors,
@@ -35,9 +36,9 @@ VERSION = 1
 CHAPTERS = ("collections", "import")
 #: Where a refusal points the caller, and whether the same request can succeed later.
 _REPAIRS = {
-    "QUERY_BUSY": ("query", "Retry shortly; the store's readers are in use.", True),
-    "QUERY_RELEASE_CHANGED": ("query", "The collection, the rules or the writer changed while this read ran; "
-                              "send the same read again.", True),
+    "QUERY_BUSY": ("query", store_connection.READ_REMEDIES["QUERY_BUSY"], True),
+    "QUERY_RELEASE_CHANGED": (
+        "query", store_connection.READ_REMEDIES["QUERY_RELEASE_CHANGED"], True),
     "QUERY_TIMEOUT": ("query", "Lower page.limit or narrow the local-day window. "
                       "Aggregates can use execution_profile analytics.", True),
     "QUERY_COST_LIMIT": ("query", "Lower page.limit or narrow the local-day window. "

@@ -107,12 +107,20 @@ def busy(message: str):
                    details={"status": "retryable", "committed": False})
 
 
+#: What the caller of a refused store read does next, by code. The query route's refusals
+#: (`query_engine.route._REPAIRS`) read their remedies for these codes here.
+READ_REMEDIES = {
+    "QUERY_RELEASE_CHANGED": "The collection, the rules or the writer changed while this read ran; "
+                             "send the same read again.",
+    "QUERY_BUSY": "Retry shortly; the store's readers are in use.",
+}
+
+
 def release_changed(message: str):
     """The refusal of a read whose collection kept changing, or whose release changed twice: retryable, nothing committed."""
     from ..cli_ops import OpError
 
-    return OpError("QUERY_RELEASE_CHANGED", message,
-                   "The collection, the rules or the writer changed while this read ran; send the same read again.",
+    return OpError("QUERY_RELEASE_CHANGED", message, READ_REMEDIES["QUERY_RELEASE_CHANGED"],
                    details={"status": "retryable", "committed": False})
 
 
@@ -120,7 +128,7 @@ def readers_busy(message: str):
     """The refusal of a read that no snapshot reader could serve: retryable, nothing committed."""
     from ..cli_ops import OpError
 
-    return OpError("QUERY_BUSY", message, "Retry shortly; the store's readers are in use.",
+    return OpError("QUERY_BUSY", message, READ_REMEDIES["QUERY_BUSY"],
                    details={"status": "retryable", "committed": False})
 
 
